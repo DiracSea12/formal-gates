@@ -302,7 +302,7 @@ func (f *Facade) hostWorkerContinuation(state *protocol.State, material WorkerMa
 	if err != nil {
 		return nil, err
 	}
-	if !reflect.DeepEqual(input.Pending, value.Input.Pending) || !reflect.DeepEqual(input.Execution, value.Input.Execution) || !reflect.DeepEqual(input.Validation, value.Input.Validation) {
+	if !jsonValuesEqual(input.Pending, value.Input.Pending) || !jsonValuesEqual(input.Execution, value.Input.Execution) || !jsonValuesEqual(input.Validation, value.Input.Validation) {
 		return nil, fmt.Errorf("host continuation input changed")
 	}
 	var result *protocol.WorkerResult
