@@ -703,16 +703,12 @@ func terminateWorkflowWorker(ctx context.Context, f *facade.Facade, intent proto
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for _, directory := range directories {
-		for harness.NativeJobAlive(directory) {
+		for !harness.NativeJobStopped(directory) {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-ticker.C:
 			}
-		}
-		var receipt map[string]any
-		if err := readJSONFileInto(filepath.Join(directory, "exit.json"), &receipt); err != nil {
-			return fmt.Errorf("native termination is UNKNOWN without its exit receipt: %w", err)
 		}
 		var request struct {
 			Engine struct {

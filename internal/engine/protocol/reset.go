@@ -217,6 +217,15 @@ func (e *Engine) stopControlledWorkers(s *State, request, reason string, revisio
 				}
 			}
 		}
+		exists := false
+		for _, intent := range s.PendingHostActions {
+			exists = exists || intent.Terminate != nil && intent.Terminate.WorkerActionID == id
+		}
+		// Keep the original target available until its signed termination is
+		// acknowledged or reconciled from the complete native stop proof.
+		if stopped && !nativeStopped && exists {
+			continue
+		}
 		if stopped {
 			if nativeStopped {
 				digest, err := e.facts().Digest()
@@ -244,10 +253,6 @@ func (e *Engine) stopControlledWorkers(s *State, request, reason string, revisio
 		}
 		if !known || receipt.Status == SpawnStatusUnknown {
 			continue
-		}
-		exists := false
-		for _, intent := range s.PendingHostActions {
-			exists = exists || intent.Terminate != nil && intent.Terminate.WorkerActionID == id
 		}
 		if exists {
 			continue

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -114,9 +115,36 @@ func ApplyNativeCommandLine(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CmdLine = syscall.EscapeArg(argv[0]) + ` /D /S /C "` + argv[4] + `"`
 }
 
-// Console break reaches the supervisor's cancellation handler and receipt path.
-func terminateJob(_ *exec.Cmd, pgid int) error {
-	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pgid))
+var getConsoleProcessList = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleProcessList")
+
+// Console break reaches the supervisor's receipt path only through a shared
+// console. Otherwise stopping the matched owner closes its job and stops the
+// owned child tree without manufacturing a completion receipt.
+func terminateJob(cmd *exec.Cmd, pgid int) error {
+	shared := false
+	processes := make([]uint32, 1)
+	for {
+		count, _, err := getConsoleProcessList.Call(uintptr(unsafe.Pointer(&processes[0])), uintptr(len(processes)))
+		if count == 0 {
+			if errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+				break
+			}
+			return err
+		}
+		if count > uintptr(len(processes)) {
+			processes = make([]uint32, count)
+			continue
+		}
+		shared = slices.Contains(processes[:count], uint32(pgid))
+		break
+	}
+	if shared {
+		err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pgid))
+		if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return err
+		}
+	}
+	return cmd.Process.Kill()
 }
 
 func processCreationTime(pid int) (time.Time, bool) {
