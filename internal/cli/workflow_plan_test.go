@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/settings"
 )
 
 func TestWorkflowViewsExposeTheLoadedPlanWithoutApprovingIt(t *testing.T) {
@@ -19,9 +22,19 @@ func TestWorkflowViewsExposeTheLoadedPlanWithoutApprovingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Validate the public command")+"\n## 方案\n\n```formal-gates-plan\n"+string(body)+"\n```\n")
-	intake, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
-	if err != nil {
+	var output, failures bytes.Buffer
+	if code := Run("formal-gates", []string{"workflow", "start", "--root", root, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Stdout: &output, Stderr: &failures}); code != 0 {
+		t.Fatal(code, &failures)
+	}
+	var intake struct {
+		facade.IntakePreview
+		Intake int `json:"intake"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &intake); err != nil {
 		t.Fatal(err)
+	}
+	if code := Run("formal-gates", []string{"workflow", "select", "--root", root, "--intake", strconv.Itoa(intake.Intake), "--configuration", settings.DefaultConfigurationName}, IO{Stderr: &failures}); code != 0 {
+		t.Fatal(code, &failures)
 	}
 	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, Request: facade.StartRequest{RunID: "planned-view", BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: engineWriterAdmission(t, root)})
 	if err != nil {

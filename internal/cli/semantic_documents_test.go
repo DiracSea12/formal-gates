@@ -334,13 +334,14 @@ func TestRequirementAndMaterialSelectionsSharePublishedPositions(t *testing.T) {
 	}
 	document := strconv.Itoa(documents[0].Position)
 	for attempt := 0; attempt < 2; attempt++ {
+		before := snapshotIntakePayloads(t, root)
 		invoke("workflow", "start", "--precheck", "--root", root, "--document", document,
 			"--solution-document", strconv.Itoa(materials[0].Position), "--artifact-document", strconv.Itoa(materials[2].Position))
 		var preview facade.IntakePreview
 		if err := json.Unmarshal(out.Bytes(), &preview); err != nil || preview.RequirementDocument == nil || preview.IntakeCandidate.RequirementSource != "need.md" || preview.IntakeCandidate.SolutionSource != "aaa.txt" || len(preview.Materials) != 3 {
 			t.Errorf("published requirement position selected another material: %+v %v", preview, err)
 		}
-		assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate)
+		assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), before)
 	}
 	invoke("requirement", "show", "--root", root, "--document", document)
 	var shown facade.IntakePreview

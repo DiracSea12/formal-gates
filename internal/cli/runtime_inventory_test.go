@@ -6,6 +6,7 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/prompts"
+	"formal-gates/internal/settings"
 	"formal-gates/internal/validate"
 )
 
@@ -78,9 +80,20 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 		cliGit(t, project, args...)
 	}
 	base := strings.TrimSpace(cliGit(t, project, "rev-parse", "HEAD"))
-	intake, err := facade.PrepareIntake(project, "requirements.md", "", nil, true)
-	if err != nil {
+	output.Reset()
+	failures.Reset()
+	if code := Run("formal-gates", []string{"workflow", "start", "--root", project, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Stdout: &output, Stderr: &failures}); code != 0 {
+		t.Fatal(code, &failures)
+	}
+	var intake struct {
+		facade.IntakePreview
+		Intake int `json:"intake"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &intake); err != nil {
 		t.Fatal(err)
+	}
+	if code := Run("formal-gates", []string{"workflow", "select", "--root", project, "--intake", strconv.Itoa(intake.Intake), "--configuration", settings.DefaultConfigurationName}, IO{Stderr: &failures}); code != 0 {
+		t.Fatal(code, &failures)
 	}
 	f, run, err := facade.Start(facade.StartOptions{Root: project, ArtifactRoot: project, RuntimeFiles: admission.RuntimeFiles, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}, Request: facade.StartRequest{RunID: "inventory", VCS: "git", Provider: admission.Provider, BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: intake.IntakeCandidate}})
 	if err != nil {

@@ -16,15 +16,47 @@ import (
 	"formal-gates/internal/engine/testkit"
 )
 
-func assertIntakePayloadWithoutRun(t *testing.T, root string, want facade.IntakeConfirmationReceipt) {
+func snapshotIntakePayloads(t *testing.T, root string) map[string]string {
 	t.Helper()
 	paths, err := facade.OriginalPayloadPaths(workflowPayloadDirectory(root, "", "intake"))
-	if err != nil || len(paths) != 1 {
-		t.Fatal("original intake candidate not saved", paths, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[path] = string(body)
+	}
+	return files
+}
+
+func assertIntakePayloadWithoutRun(t *testing.T, root string, want facade.IntakeConfirmationReceipt, output []byte, before map[string]string) {
+	t.Helper()
+	var published struct {
+		Intake int `json:"intake"`
+	}
+	if err := json.Unmarshal(output, &published); err != nil || published.Intake < 1 || want.IntakeID == "" {
+		t.Fatal("precheck did not publish its original intake identity and position", string(output), err)
+	}
+	path, selected, err := selectOriginalPayload(workflowPayloadDirectory(root, "", "intake"), published.Intake, &bytes.Buffer{})
+	if err != nil || !selected {
+		t.Fatal("published intake position was not selectable", published.Intake, err)
 	}
 	var got facade.IntakeConfirmationReceipt
-	if err := readJSONFileInto(paths[0], &got); err != nil || !reflect.DeepEqual(got, want) {
+	if err := readJSONFileInto(path, &got); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal("original candidate content changed", got, err)
+	}
+	after := snapshotIntakePayloads(t, root)
+	if _, exists := before[path]; exists || len(after) != len(before)+1 {
+		t.Fatal("precheck did not publish exactly its new intake", path, before, after)
+	}
+	for original, body := range before {
+		if actual, exists := after[original]; !exists || actual != body {
+			t.Fatal("precheck changed an existing original intake", original)
+		}
 	}
 	for _, path := range []string{facade.EngineNamespace, ".gates/registry.json"} {
 		if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
@@ -71,14 +103,22 @@ func TestIntakeSelectsOriginalDocumentsAndMaterialPositions(t *testing.T) {
 	if preview.IntakeCandidate.RequirementSource != "need.md" || len(preview.Materials) != 3 || preview.IntakeCandidate.SolutionRevision != preview.Materials[0].Revision {
 		t.Fatal("selected original materials were rebound", preview)
 	}
-	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate)
+	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), nil)
 	original, err := os.ReadFile(filepath.Join(root, "design.txt"))
 	if err != nil || string(original) != "Complete independent solution\r\n原文  " {
 		t.Fatal("precheck changed original bytes", err)
 	}
+	before := snapshotIntakePayloads(t, root)
 	invoke("workflow", "start", "--root", root, "--precheck", "--document", strconv.Itoa(needPosition), "--solution-document", "1", "--artifact-document", "3")
-	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate)
-	t.Log("document position 1 and material positions 1/3 preserved full original intake; repeated preparation reused the same payload without run/registry")
+	var repeated facade.IntakePreview
+	if err := json.Unmarshal(out.Bytes(), &repeated); err != nil {
+		t.Fatal(err)
+	}
+	if repeated.IntakeCandidate.IntakeID == preview.IntakeCandidate.IntakeID || !reflect.DeepEqual(repeated.Materials, preview.Materials) || repeated.IntakeCandidate.Digest != preview.IntakeCandidate.Digest {
+		t.Fatal("repeated precheck lost material bindings or reused intake identity", repeated)
+	}
+	assertIntakePayloadWithoutRun(t, root, repeated.IntakeCandidate, out.Bytes(), before)
+	t.Log("published positions preserved full original intake; repeated preparation published an independent identity and preserved existing payload bytes without run/registry")
 }
 
 func TestIntakePrecheckPreservesMaterialBytes(t *testing.T) {
@@ -135,6 +175,7 @@ func TestIntakePrecheckPreservesMaterialBytes(t *testing.T) {
 				flags = append(flags, "--solution-document", strconv.Itoa(positions["design.md"]), "--artifact-document", strconv.Itoa(positions["reference.txt"]))
 			}
 			for range 2 {
+				before := snapshotIntakePayloads(t, root)
 				if invoke(flags...) != 0 {
 					t.Fatal(stderr.String())
 				}
@@ -150,7 +191,7 @@ func TestIntakePrecheckPreservesMaterialBytes(t *testing.T) {
 						t.Fatal("selected material lost its original bytes", material)
 					}
 				}
-				assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate)
+				assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), before)
 			}
 			ordinary := "# 普通需求与方案\r\n保留原文、空格  和引号 \"原样\"。\r\n"
 			mustWriteCLI(t, filepath.Join(root, "ordinary.md"), ordinary)
@@ -173,6 +214,7 @@ func TestIntakePrecheckPreservesMaterialBytes(t *testing.T) {
 						t.Fatal("ordinary material missing from choices", choices)
 					}
 				}
+				before := snapshotIntakePayloads(t, root)
 				if code := invoke(flags...); code != 0 {
 					t.Fatal("ordinary material preparation failed", stderr.String())
 				}
@@ -180,15 +222,8 @@ func TestIntakePrecheckPreservesMaterialBytes(t *testing.T) {
 				if err := json.Unmarshal(out.Bytes(), &preview); err != nil || preview.RequirementDocument != nil || preview.Content != strings.ReplaceAll(ordinary, "\r\n", "\n") {
 					t.Fatal("ordinary material lost original content", preview, err)
 				}
-				paths, err := facade.OriginalPayloadPaths(workflowPayloadDirectory(root, "", "intake"))
-				if err != nil || len(paths) == 0 {
-					t.Fatal("ordinary candidate was not saved", paths, err)
-				}
-				var saved facade.IntakeConfirmationReceipt
-				if err := readJSONFileInto(paths[len(paths)-1], &saved); err != nil || !reflect.DeepEqual(saved, preview.IntakeCandidate) {
-					t.Fatal("ordinary candidate content changed", saved, err)
-				}
-				if _, err := facade.CheckIntakeCandidate(root, saved, true); err == nil {
+				assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), before)
+				if _, err := facade.CheckIntakeCandidate(root, preview.IntakeCandidate, true); err == nil {
 					t.Fatal("start confirmation accepted invalid requirement structure")
 				}
 				if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {

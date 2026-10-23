@@ -21,7 +21,7 @@ func TestWorkflowPublicSurface(t *testing.T) {
 		actual = append(actual, entry)
 	}
 	slices.Sort(actual)
-	expected := []string{"diagnose", "drive", "execution-options", "guard-preview", "handoff", "message", "next", "progress", "replan", "serve", "show", "start", "status", "submit", "worker"}
+	expected := []string{"diagnose", "drive", "execution-options", "guard-preview", "handoff", "message", "next", "progress", "replan", "select", "serve", "show", "start", "status", "submit", "worker"}
 	if !reflect.DeepEqual(actual, expected) {
 		t.Fatalf("public workflow entries=%v want=%v", actual, expected)
 	}
@@ -65,7 +65,7 @@ func TestWorkflowPrecheckSavesOriginalPayloadAndShowsExactConfirmationContent(t 
 	if len(report.Materials) != 1 || report.Materials[0].Content != report.Content || report.Materials[0].Revision != report.Revision || report.Candidate.RequirementRevision != report.Revision || report.Candidate.SolutionRevision != report.Revision || report.Candidate.Digest == "" {
 		t.Fatal("precheck did not prepare its exact single-file intake candidate")
 	}
-	assertIntakePayloadWithoutRun(t, root, report.Candidate)
+	assertIntakePayloadWithoutRun(t, root, report.Candidate, out.Bytes(), nil)
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != body {
 		t.Fatal("precheck changed the source bytes")
@@ -97,7 +97,7 @@ func TestWorkflowPrecheckAssignsMissingIdentitiesWithoutChangingMaterial(t *test
 	if err != nil || string(after) != body {
 		t.Fatal("precheck rewrote the source material", err)
 	}
-	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate)
+	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), nil)
 }
 
 func TestWorkflowPrecheckMaterialSelectionDoesNotConfirmOrStart(t *testing.T) {
@@ -117,12 +117,12 @@ func TestWorkflowPrecheckMaterialSelectionDoesNotConfirmOrStart(t *testing.T) {
 	if len(preview.Materials) != 3 || preview.RequirementDocument == nil || preview.IntakeCandidate.RequirementSource != "request.md" || preview.IntakeCandidate.SolutionRevision != preview.Materials[0].Revision {
 		t.Fatal("precheck lost explicit material selection")
 	}
+	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), nil)
 	out.Reset()
 	stderr.Reset()
 	if code := Run("formal-gates", []string{"workflow", "start", "--root", t.TempDir(), "--run-id", "unconfirmed", "--intake", "1"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "select an original displayed payload") {
 		t.Fatalf("preview substituted for explicit confirmation receipt: %s", stderr.String())
 	}
-	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate)
 }
 
 func TestWorkflowUnsupportedStateIsDiagnosticOnly(t *testing.T) {
