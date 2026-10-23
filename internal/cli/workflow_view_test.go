@@ -656,6 +656,11 @@ func TestWorkflowDirectNodeRequestSelectsOriginalChild(t *testing.T) {
 
 func workflowSplitFixture(t *testing.T, f *facade.Facade, root string) {
 	t.Helper()
+	workflowTopologyFixture(t, f, root, &protocol.TopologyDecision{Decision: "split", Slices: []string{"core", "tooling"}, SplitCount: 2, Parallel: "two independent components", ACOwners: []protocol.ACOwner{{AC: "AC-001", Owner: "master-merge"}}})
+}
+
+func workflowTopologyFixture(t *testing.T, f *facade.Facade, root string, topology *protocol.TopologyDecision) {
+	t.Helper()
 	run, err := f.Show()
 	if err != nil {
 		t.Fatal(err)
@@ -793,19 +798,20 @@ func workflowSplitFixture(t *testing.T, f *facade.Facade, root string) {
 			t.Fatal(err)
 		}
 	}
-	request, err := protocol.NewRequestEvent("split-request", protocol.ControlConfirmTopology, protocol.AskOption{ID: "split", Label: "two components"})
+	request, err := protocol.NewRequestEvent("topology-request", protocol.ControlConfirmTopology, protocol.AskOption{ID: protocol.AskOptionID(topology.Decision), Label: "component topology"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	submit(request)
 	ask := run.PendingAsks[0]
-	topology := &protocol.TopologyDecision{Decision: "split", Slices: []string{"core", "tooling"}, SplitCount: 2, Parallel: "two independent components", ACOwners: []protocol.ACOwner{{AC: "AC-001", Owner: "master-merge"}}}
-	confirmedPlan, err := f.DevelopmentPlan(protocol.RouteDecision{}, *topology)
-	if err != nil {
-		t.Fatal(err)
+	if topology.Decision == "split" {
+		confirmedPlan, err := f.DevelopmentPlan(protocol.RouteDecision{}, *topology)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topology.DevelopmentPlan = &confirmedPlan.Confirmation
 	}
-	topology.DevelopmentPlan = &confirmedPlan.Confirmation
-	decision, err := protocol.NewReviewDecideEvent("split-confirmation", protocol.RequestID(ask.RequestID), ask.Token, "split", protocol.ReviewDecisionPayload{Topology: topology})
+	decision, err := protocol.NewReviewDecideEvent("topology-confirmation", protocol.RequestID(ask.RequestID), ask.Token, protocol.AskOptionID(topology.Decision), protocol.ReviewDecisionPayload{Topology: topology})
 	if err != nil {
 		t.Fatal(err)
 	}

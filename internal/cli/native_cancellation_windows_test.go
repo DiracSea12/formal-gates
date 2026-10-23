@@ -24,6 +24,9 @@ import (
 // The native peer acknowledges its issued identity without calling a model.
 // The supervisor, process tree and termination consumer execute their real code.
 func TestMain(m *testing.M) {
+	if os.Getenv("WORKFLOW_HOST_BOUNDARY_PEER") == "1" {
+		os.Exit(workflowHostBoundaryPeer())
+	}
 	if os.Getenv("WINDOWS_NATIVE_CANCELLATION_PEER") != "1" {
 		os.Exit(m.Run())
 	}

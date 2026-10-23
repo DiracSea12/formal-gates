@@ -116,6 +116,16 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 		if refreshErr := refreshWorkflowChildren(root, &result); err == nil {
 			err = refreshErr
 		}
+		if result.Boundary == "HOST_WORKER" || result.Boundary == "HOST_ACTION" {
+			if len(result.Run.PendingAsks) != 0 {
+				result.Boundary = string(decision.KindAsk)
+			}
+			for _, child := range result.Children {
+				if len(child.Run.PendingAsks) != 0 {
+					result.Boundary = string(decision.KindAsk)
+				}
+			}
+		}
 		result.Progress.Issued = len(result.Run.PendingActions)
 		result.Progress.Running = len(active)
 		result.Progress.Decisions = len(result.Run.PendingAsks)
@@ -287,21 +297,21 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 					return result, nil
 				}
 			}
+			if len(result.HostActions) != 0 {
+				result.Boundary = "HOST_ACTION"
+				return result, nil
+			}
+			if len(result.HostWorkers) != 0 {
+				result.Boundary = "HOST_WORKER"
+				return result, nil
+			}
+			for _, child := range result.Children {
+				if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" {
+					result.Boundary = child.Boundary
+					return result, nil
+				}
+			}
 			if len(active) == 0 {
-				if len(result.HostActions) != 0 {
-					result.Boundary = "HOST_ACTION"
-					return result, nil
-				}
-				if len(result.HostWorkers) != 0 {
-					result.Boundary = "HOST_WORKER"
-					return result, nil
-				}
-				for _, child := range result.Children {
-					if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" {
-						result.Boundary = child.Boundary
-						return result, nil
-					}
-				}
 				if len(result.Blocked) > 0 {
 					result.Boundary = "BLOCKED"
 					return result, nil
