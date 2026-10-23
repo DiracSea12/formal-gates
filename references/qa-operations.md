@@ -32,9 +32,14 @@ command 或 argv，并须提供相应的新调用。最终批准与执行载荷�
 `ARGV` 必须提供非空数组和非空 executable，不能提供 `command`；后续参数可以是空
 字符串，空格、引号和特殊字符都是该参数的原值。`SHELL` 必须提供非空 `command`，
 不能提供非空 `argv`。操作不含 cwd、env、插件、条件或循环字段。完整 shell 文本可以
-表达已批准的环境设置或目录切换；程序不改写文本。执行目录由 registered QA workspace
-提供。程序同时从这个 registered workspace 注入 `FORMAL_GATES_WORKSPACE` 环境变量；
-需要根目录的 shell 操作用 `"$FORMAL_GATES_WORKSPACE"` 引用，其他文件使用仓库相对路径。
+表达已批准的环境设置或目录切换；程序不改写文本。默认 cwd 已为 registered QA workspace
+的注册候选源目录，普通 `ARGV` 无需 `cd`，也不展开 shell 变量。程序从这个 registered
+workspace 注入 `FORMAL_GATES_WORKSPACE` 环境变量。确需 `SHELL` 时须匹配实际系统：
+Windows 由 `COMSPEC`（未设置时用 `cmd.exe`）以 `/D /S /C` 执行，以
+`"%FORMAL_GATES_WORKSPACE%"` 引用；POSIX 由 `/bin/sh -c` 执行，以
+`"$FORMAL_GATES_WORKSPACE"` 引用，其他文件使用仓库相对路径。不假定外部工具存在，
+按实际可用的原生工具或标准库选择操作。完整套件按项目实际测试目录或入口执行，
+核实真正发现与运行的测试数；空套件或零 exit 不能代替完整覆盖。
 模型不填写物理工作区路径；已批准的 `command`、`argv` 与 `stdin` 保持原文。固定物理
 目录的原操作必须经原设计/审查责任修订，程序不会把它改成另一工作区。
 每例实际注入独立的 `FORMAL_GATES_QA_INPUT_DIR`、`FORMAL_GATES_QA_WORK_DIR`、
