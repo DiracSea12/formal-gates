@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Reset 预览绑定请求事务终态（2026-10-23）
+
+- 改动：Reset 请求在统一提交点完成配置应用和事务收尾后，按实际生效的状态生成本次 Ask 的保留与清理预览；完整需求材料和 child 快照沿既有载体保存。确认复用同一预览计算，后续范围变化仍拒绝旧预览，重放和恢复不刷新旧 Ask。
+- 验证：主 run 与 child、有无外部材料的八项回归先在原源码实际失败，修后通过；相关 Reset、配置和写入前观察检查通过。原 `TestParentAbortAfterUnconfirmedResetCleansBothChildren` 全文及断言未改，实际完整通过，覆盖未确认 Reset 后父子终止、原资源清理、终态重放与重复恢复；原始输出和状态证据保留在 `.gates/tmp/reset-preview-repair/`。未调用真实业务模型或推进真实项目 run，未运行全套 CI，定时任务保持暂停。
+
 ### 启动前需求澄清标记（2026-10-23）
 
 - 受理：明确需求澄清、核对需求与方案、路线草案、选择配置、对话确认启动的顺序。先查上下文与事实，只询问实质缺口，完整明确的需求须说明无需继续提问。

@@ -89,6 +89,20 @@ func (s *State) ResetPreview() ResetPreview {
 	p.Digest = p.CanonicalDigest()
 	return p
 }
+
+func (e *Engine) resetPreview(s *State, observed *ResetPreview) ResetPreview {
+	p := s.ResetPreview()
+	p.Work = s.RequirementWork(e.cfg.Definition)
+	if observed != nil {
+		p.RequirementRevision = observed.RequirementRevision
+		p.Intake = observed.Intake
+		p.Children = observed.Children
+		p.ChildPreviews = observed.ChildPreviews
+	}
+	p.Digest = p.CanonicalDigest()
+	return p
+}
+
 func (e *Engine) acceptResetDecision(s *State, ask PendingAsk, d *DecidePayload) error {
 	if ask.Control != ControlReset {
 		return validationError("reset payload requires the reset Ask")
@@ -102,13 +116,7 @@ func (e *Engine) acceptResetDecision(s *State, ask PendingAsk, d *DecidePayload)
 	if d.Choice != "proceed" || d.Reset == nil || ask.Reset == nil || d.Reset.PreviewDigest != ask.Reset.Digest || d.Reset.Reason == "" || d.Reset.Applied || d.Reset.Confirmed {
 		return validationError("reset requires the exact preservation/cleanup preview and reason")
 	}
-	current := s.ResetPreview()
-	current.Work = s.RequirementWork(e.cfg.Definition)
-	current.RequirementRevision = ask.Reset.RequirementRevision
-	current.Intake = ask.Reset.Intake
-	current.Children = ask.Reset.Children
-	current.ChildPreviews = ask.Reset.ChildPreviews
-	current.Digest = current.CanonicalDigest()
+	current := e.resetPreview(s, ask.Reset)
 	if current.Digest != ask.Reset.Digest {
 		return validationError("reset preview is superseded; request a fresh preview")
 	}

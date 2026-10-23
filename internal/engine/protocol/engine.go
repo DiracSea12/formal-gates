@@ -301,6 +301,11 @@ func (e *Engine) commitEffects(state *State, expectedRevision uint64, input Obse
 		return 0, nil, err
 	}
 	if event != nil {
+		if ask, ok := state.PendingAsks[event.Acceptance.RequestID]; ok && event.Acceptance.Kind == string(KindRequestControl) && ask.Control == ControlReset {
+			preview := e.resetPreview(state, ask.Reset)
+			ask.Reset = &preview
+			state.PendingAsks[ask.RequestID] = ask
+		}
 		event.Acceptance.Refill = append(event.Acceptance.Refill, refill...)
 		state.Events[event.Acceptance.EventID] = *event
 	}
@@ -1342,16 +1347,9 @@ func (e *Engine) admitEvent(ev Event, digest string, state *State, revision, nex
 			ask.BaseGeneration = state.requirementGeneration()
 		}
 		if ev.Request.Control == ControlReset {
-			preview := state.ResetPreview()
-			preview.Work = state.RequirementWork(e.cfg.Definition)
-			if ev.resetPreview != nil {
-				preview.RequirementRevision = ev.resetPreview.RequirementRevision
-				preview.Intake = ev.resetPreview.Intake
-				preview.Children = ev.resetPreview.Children
-				preview.ChildPreviews = ev.resetPreview.ChildPreviews
-				preview.Digest = preview.CanonicalDigest()
-			}
-			ask.Reset = &preview
+			// Bind local scope at commit, after transaction effects; retain the
+			// facade's exact material registration and child observations.
+			ask.Reset = ev.resetPreview
 			ask.Options = []AskOption{{ID: "proceed", Label: "Reset with this exact preservation and cleanup preview"}, {ID: "decline", Label: "Keep the current run"}}
 		}
 		if ev.Request.Control == ControlContinueNode {
