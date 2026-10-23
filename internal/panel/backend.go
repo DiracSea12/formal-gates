@@ -407,8 +407,7 @@ func (b Backend) Use(name string, expected map[string]string) (settings.Effectiv
 
 // panelEditableSettings are the only global settings the panel edits.
 var panelEditableSettings = map[string]bool{
-	"panelIdleTimeout": true,
-	"panelSelection":   true,
+	"panelSelection": true,
 }
 
 // EditPanelSetting changes one panel-owned global setting in its own overlay

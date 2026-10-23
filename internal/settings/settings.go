@@ -24,14 +24,12 @@ type Values struct {
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 
-	// PanelIdleTimeout is in seconds; 0 disables the timeout.
-	PanelIdleTimeout int  `json:"panelIdleTimeout"`
-	PanelSelection   bool `json:"panelSelection"`
+	PanelSelection bool `json:"panelSelection"`
 }
 
 // commonFields are the overlay fields owned by Values; the remaining scalar
 // fields belong to platform adapters.
-var commonFields = []string{"qaCapacity", "tokenCap", "capacity", "model", "reasoningEffort", "panelIdleTimeout", "panelSelection"}
+var commonFields = []string{"qaCapacity", "tokenCap", "capacity", "model", "reasoningEffort", "panelSelection"}
 
 type Effective struct {
 	Values              Values            `json:"values"`
@@ -51,8 +49,7 @@ type input struct {
 	Model           *string `json:"model,omitempty"`
 	ReasoningEffort *string `json:"reasoningEffort,omitempty"`
 
-	PanelIdleTimeout *int  `json:"panelIdleTimeout,omitempty"`
-	PanelSelection   *bool `json:"panelSelection,omitempty"`
+	PanelSelection *bool `json:"panelSelection,omitempty"`
 }
 
 // Freeze resolves only the selected native platform into the persisted values.
@@ -95,7 +92,7 @@ func Load(root, home string) (Effective, error) {
 
 func load(root, home, candidatePath string, candidate []byte) (Effective, []ConfigurationOption, error) {
 	nativeFields := host.Configuration()
-	e := Effective{Values: Values{QACapacity: 4, Capacity: 16, PanelIdleTimeout: 300, PanelSelection: true, Native: map[string]string{}}, Sources: map[string]string{}, Files: overlayPaths(root, home), Revisions: map[string]string{"user": "", "project": ""}}
+	e := Effective{Values: Values{QACapacity: 4, Capacity: 16, PanelSelection: true, Native: map[string]string{}}, Sources: map[string]string{}, Files: overlayPaths(root, home), Revisions: map[string]string{"user": "", "project": ""}}
 	configurations := newConfigurationSet()
 	for _, name := range commonFields {
 		e.Sources[name] = "default"
@@ -165,6 +162,8 @@ func applyOverlay(e *Effective, configurations *configurationSet, path string, d
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
 		return fmt.Errorf("%s: expected a JSON object: %v", path, err)
 	}
+	// Overlay inputs may include an ignored panelIdleTimeout field.
+	delete(raw, "panelIdleTimeout")
 	for field, value := range raw {
 		if _, ok := e.Sources[field]; !ok && field != "configurations" && field != "configuration" {
 			return fmt.Errorf("%s: unknown configuration field %q; see references/user-configuration.md", path, field)
@@ -235,12 +234,6 @@ func applyOverlay(e *Effective, configurations *configurationSet, path string, d
 			return fmt.Errorf("%s: reasoningEffort: expected minimal, low, medium, high, xhigh, max, or ultra", path)
 		}
 		e.Values.ReasoningEffort = *in.ReasoningEffort
-	}
-	if in.PanelIdleTimeout != nil {
-		if *in.PanelIdleTimeout < 0 || *in.PanelIdleTimeout > 86400 {
-			return fmt.Errorf("%s: panelIdleTimeout: use seconds from 0 to 86400 (0 disables the timeout)", path)
-		}
-		e.Values.PanelIdleTimeout = *in.PanelIdleTimeout
 	}
 	if in.PanelSelection != nil {
 		e.Values.PanelSelection = *in.PanelSelection

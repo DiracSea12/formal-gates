@@ -307,7 +307,7 @@ func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
 	}
 	firstPID := firstSvc.proc.Cmd.Process.Pid
 
-	// The child dies (idle timeout equivalent); the next ensure must not
+	// The child exits; the next ensure must not
 	// reuse the dead process.
 	_ = firstSvc.proc.Cmd.Process.Kill()
 	select {

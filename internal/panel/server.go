@@ -12,15 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/harness"
-	"formal-gates/internal/settings"
 )
 
 // Result is the resolved answer for one window's caller, stored in memory and
 // readable by every waiter; the window itself may stay open afterwards.
 type Result struct {
-	Status        string   `json:"status"` // selected | timeout | cancelled | closed | superseded
+	Status        string   `json:"status"` // selected | cancelled | closed | superseded
 	Configuration string   `json:"configuration,omitempty"`
 	Disabled      []string `json:"disabled,omitempty"`
 	Reason        string   `json:"reason,omitempty"`
@@ -54,7 +52,6 @@ type windowSession struct {
 	mode       string // intake | library
 	created    time.Time
 	seen       time.Time
-	activity   time.Time
 	open       bool
 	result     *Result
 	done       chan struct{}
@@ -163,7 +160,6 @@ func (s *Server) openWindow(intakePath string) (Window, bool, error) {
 		intakePath: intakePath,
 		mode:       mode,
 		created:    now,
-		activity:   now,
 		open:       true,
 		done:       make(chan struct{}),
 	}
@@ -177,7 +173,7 @@ func (s *Server) windowURL(id string) string {
 
 // launchBrowser starts the service-owned managed browser for a freshly
 // opened window and attaches its closer, so every window end — close,
-// selection, timeout, heartbeat loss, or service shutdown — stops exactly
+// selection, heartbeat loss, or service shutdown — stops exactly
 // that window's browser and removes its per-window profile directory.
 // A reused window already has its browser; callers must not call this twice
 // for one window.
@@ -312,14 +308,12 @@ func (s *Server) closeWindow(w *windowSession, result Result) {
 	}
 }
 
-// sweep applies heartbeat expiry, user-idle timeout, and intake freshness to
+// sweep applies heartbeat expiry and intake freshness to
 // every open window at the injectable clock.
 func (s *Server) sweep() {
 	now := s.now()
-	idle := s.idleTimeout()
 	s.mu.Lock()
 	var expired []*windowSession
-	var timedOut []*windowSession
 	var supersedeCheck []*windowSession
 	for _, w := range s.windows {
 		if !w.open {
@@ -333,10 +327,6 @@ func (s *Server) sweep() {
 			expired = append(expired, w)
 			continue
 		}
-		if idle > 0 && now.Sub(w.activity) > idle {
-			timedOut = append(timedOut, w)
-			continue
-		}
 		if w.mode == "intake" && w.result == nil {
 			supersedeCheck = append(supersedeCheck, w)
 		}
@@ -344,9 +334,6 @@ func (s *Server) sweep() {
 	s.mu.Unlock()
 	for _, w := range expired {
 		s.closeWindow(w, s.endResult(w, "cancelled"))
-	}
-	for _, w := range timedOut {
-		s.closeWindow(w, s.timeoutResult(w))
 	}
 	for _, w := range supersedeCheck {
 		check, err := s.backend.CheckIntakeFreshness(w.intakePath)
@@ -370,49 +357,6 @@ func (s *Server) endResult(w *windowSession, intake string) Result {
 		return Result{Status: intake}
 	}
 	return Result{Status: "closed"}
-}
-
-// timeoutResult resolves an intake timeout to the current active pointer's
-// target; an unreadable or invalid active value reports the reason instead of
-// inventing a selection.
-func (s *Server) timeoutResult(w *windowSession) Result {
-	s.mu.Lock()
-	mode := w.mode
-	s.mu.Unlock()
-	if mode != "intake" {
-		return Result{Status: "closed"}
-	}
-	state, err := s.backend.State()
-	if err != nil {
-		return Result{Status: "timeout", Reason: err.Error()}
-	}
-	if state.Error != "" {
-		return Result{Status: "timeout", Reason: state.Error}
-	}
-	for _, option := range state.Configurations {
-		if !option.Active {
-			continue
-		}
-		if err := facade.ValidateStartConfiguration(option.Configuration); err != nil {
-			return Result{Status: "timeout", Reason: err.Error()}
-		}
-		disabled := []string{}
-		if option.Configuration.FlowSelection != nil {
-			disabled = option.Configuration.FlowSelection.Disabled
-		}
-		return Result{Status: "timeout", Configuration: option.Name, Disabled: disabled}
-	}
-	return Result{Status: "timeout", Reason: "no active configuration"}
-}
-
-// idleTimeout reads panelIdleTimeout from the current settings; zero disables
-// the user-idle timeout only, never heartbeat expiry.
-func (s *Server) idleTimeout() time.Duration {
-	effective, err := settings.Load(s.backend.Root, s.backend.Home)
-	if err != nil {
-		return 0
-	}
-	return time.Duration(effective.Values.PanelIdleTimeout) * time.Second
 }
 
 // closeAll shuts every open window with the end result for its mode.

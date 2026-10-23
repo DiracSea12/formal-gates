@@ -66,7 +66,7 @@ func EditField(root, home, scope string, position int, value string, remove bool
 		}
 		var encoded []byte
 		switch name {
-		case "capacity", "qaCapacity", "tokenCap", "panelIdleTimeout":
+		case "capacity", "qaCapacity", "tokenCap":
 			number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 			if err != nil {
 				return fmt.Errorf("%s: expected an integer: %w", name, err)

@@ -32,7 +32,7 @@ func settingsCommand(t *testing.T, root, home string, args ...string) []byte {
 
 func TestSettingsScalarNamesUseThePublishedFieldEditor(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	for _, test := range []struct{ name, value string }{{"panelSelection", "false"}, {"panelSelection", "true"}, {"panelSelection", "false"}, {"panelIdleTimeout", "42"}} {
+	for _, test := range []struct{ name, value string }{{"panelSelection", "false"}, {"panelSelection", "true"}, {"panelSelection", "false"}, {"capacity", "42"}} {
 		var out, stderr bytes.Buffer
 		code, err := runSettings([]string{"set", test.name, test.value, "--root", root, "--home", home}, IO{Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")})
 		if err != nil || code != 0 {
@@ -43,12 +43,12 @@ func TestSettingsScalarNamesUseThePublishedFieldEditor(t *testing.T) {
 			t.Fatal(err)
 		}
 		if test.name == "panelSelection" && strconv.FormatBool(written.Values.PanelSelection) != test.value ||
-			test.name == "panelIdleTimeout" && strconv.Itoa(written.Values.PanelIdleTimeout) != test.value {
+			test.name == "capacity" && strconv.Itoa(written.Values.Capacity) != test.value {
 			t.Fatalf("named scalar value was not persisted: %s=%s, got %+v", test.name, test.value, written.Values)
 		}
 	}
 	effective, err := settings.Load(root, home)
-	if err != nil || effective.Values.PanelSelection || effective.Values.PanelIdleTimeout != 42 {
+	if err != nil || effective.Values.PanelSelection || effective.Values.Capacity != 42 {
 		t.Fatal("named scalar edit did not use Settings Values", effective.Values, err)
 	}
 	fields, err := settings.EditableFields(effective)
@@ -61,7 +61,7 @@ func TestSettingsScalarNamesUseThePublishedFieldEditor(t *testing.T) {
 		}
 	}
 	effective, err = settings.Load(root, home)
-	if err != nil || !effective.Values.PanelSelection || effective.Values.PanelIdleTimeout != 42 {
+	if err != nil || !effective.Values.PanelSelection || effective.Values.Capacity != 42 {
 		t.Fatal("position and name editors did not share one owner", effective.Values, err)
 	}
 }
@@ -407,7 +407,7 @@ func TestSettingsRoundLimitsPanelFieldsRenameAndRevisions(t *testing.T) {
 		return shown
 	}
 	initial := show()
-	if len(initial.RoundLimits) != len(settings.RoundLimitNodes) || !reflect.DeepEqual(initial.Revisions, map[string]string{"user": "", "project": ""}) || initial.Effective.Values.PanelIdleTimeout != 300 || !initial.Effective.Values.PanelSelection {
+	if len(initial.RoundLimits) != len(settings.RoundLimitNodes) || !reflect.DeepEqual(initial.Revisions, map[string]string{"user": "", "project": ""}) || initial.Effective.Values.Capacity != 16 || !initial.Effective.Values.PanelSelection {
 		t.Fatalf("initial view: %+v", initial)
 	}
 	for i, limit := range initial.RoundLimits {

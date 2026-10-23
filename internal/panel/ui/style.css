@@ -183,11 +183,9 @@ button{font:inherit;color:inherit;cursor:pointer}
 /* Built-in entries can never be save targets, so save mode fades them and
    marks it with a not-allowed cursor. */
 .cfg.skip{opacity:.45;cursor:not-allowed}
-/* Panel-owned settings at the drawer bottom: two fields only (selection switch
-   and idle timeout), laid out as one label/input column. */
+/* Panel selection preference at the drawer bottom. */
 .setrow{padding:10px 12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--mute)}
 .setrow label{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
-.setrow input[type=number]{width:90px;padding:4px 8px}
 .setrow input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
 
 /* Floating legend / zoom control; swatches mirror the real node and edge look:

@@ -201,12 +201,12 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("non-panel setting = %d", response.StatusCode)
 	}
-	response = panelPost(t, server, host, token, "/api/settings", `{"name":"panelIdleTimeout","value":"600","expected":{"user":"","project":""}}`)
+	response = panelPost(t, server, host, token, "/api/settings", `{"name":"panelSelection","value":"false","expected":{"user":"","project":""}}`)
 	response.Body.Close()
 	if response.StatusCode != http.StatusConflict {
 		t.Fatalf("stale setting revision = %d", response.StatusCode)
 	}
-	response = panelPost(t, server, host, token, "/api/settings", `{"name":"panelIdleTimeout","value":"600","expected":`+mustJSON(t, panelRevisions(t, b))+`}`)
+	response = panelPost(t, server, host, token, "/api/settings", `{"name":"panelSelection","value":"false","expected":`+mustJSON(t, panelRevisions(t, b))+`}`)
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("panel setting = %d", response.StatusCode)

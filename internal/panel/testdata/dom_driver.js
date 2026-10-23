@@ -123,7 +123,7 @@ if (params.get("probe") === "revisions") {
 	const conflict = await untilReal(() => { const b = q(".banner.show"); return b && /别处被修改/.test(b.textContent) ? b : null; }, 900);
 	ok("external edit shows conflict banner naming a layer", !!conflict && /用户层|项目层/.test(conflict.textContent));
 	const sExt = await state();
-	ok("external value visible in state", !!(sExt.effective && sExt.effective.values && sExt.effective.values.panelIdleTimeout === 77));
+	ok("external value visible in state", !!(sExt.effective && sExt.effective.values && sExt.effective.values.capacity === 17));
 	step = "stale flag edit rejected";
 	const errText = () => ((q(".banner.show") || {}).textContent || "") + "|" + ((q("#msg") || {}).textContent || "");
 	click(q("#setrow input[type=checkbox]"));
@@ -150,7 +150,7 @@ if (params.get("probe") === "revisions") {
 	const sDone = await state();
 	const doneCfg = (sDone.configurations || []).find(c => c.name === targetName);
 	ok("stored draft applied", !!(doneCfg && doneCfg.configuration.flowSelection && (doneCfg.configuration.flowSelection.disabled || []).includes("repair")));
-	ok("external edit still present", !!(sDone.effective && sDone.effective.values && sDone.effective.values.panelIdleTimeout === 77));
+	ok("external edit still present", !!(sDone.effective && sDone.effective.values && sDone.effective.values.capacity === 17));
 	fin();
 	return;
 }
@@ -764,14 +764,10 @@ if (window.__PANEL__ && window.__PANEL__.mode === "intake") {
 // library window flows
 await until(() => document.querySelectorAll(".node").length >= 1);
 step="drawer opens by default";ok("drawer opens by default", !!q(".drawer.open"));
-step="settings row rendered";ok("settings row rendered", !!q("#setrow input[type=number]"));
+step="settings row rendered";ok("settings row rendered", !!q("#setrow input[type=checkbox]"));
+ok("panel has no idle timeout editor", !q("#setrow input[type=number]"));
 
 // panel settings write through the real API
-const idle = q("#setrow input[type=number]");
-setVal(idle, "42"); fire(idle, "change");
-const st1 = await until(async () => { const s = await state(); return s.effective && s.effective.values && s.effective.values.panelIdleTimeout === 42 ? s : null; });
-step="panelIdleTimeout persisted via /api/settings";ok("panelIdleTimeout persisted via /api/settings", !!st1);
-await must(() => !idle.isConnected && q("#setrow input[type=number]")?.value === "42", "panelIdleTimeout refresh completes");
 const sel = q("#setrow input[type=checkbox]");
 click(sel);
 const st2 = await until(async () => { const s = await state(); return s.effective && s.effective.values && s.effective.values.panelSelection === false ? s : null; });

@@ -162,7 +162,7 @@ func TestServerWindowWritesNeedOriginAndToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := fmt.Sprintf(`{"window":%q,"activity":true}`, window.ID)
+	body := fmt.Sprintf(`{"window":%q}`, window.ID)
 	for _, path := range []string{"/api/window/heartbeat", "/api/window/close", "/api/window/select"} {
 		request, _ := http.NewRequest("POST", "http://"+server.Addr()+path, strings.NewReader(body))
 		response, err := http.DefaultClient.Do(request)
@@ -262,75 +262,76 @@ func TestServerWindowReuseAndDistinctPaths(t *testing.T) {
 	}
 }
 
-func TestServerHeartbeatLossCancelsIntakeAndHeartbeatIsNotActivity(t *testing.T) {
+func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
-	putJSON(t, userConfigPath(home), `{"panelIdleTimeout":60}`)
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
 	if _, err := settings.UseConfiguration(root, home, "project", "面板", nil); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.ReadFile(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
 	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: home})
-
-	// Heartbeats alone keep the connection alive but never count as user
-	// activity: the idle timeout still fires with the active-pointer result.
-	window, _ := server.NewWindow(candidate)
-	for i := 0; i < 5; i++ {
+	window, err := server.NewWindow(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 720; i++ {
 		clock.advance(10 * time.Second)
-		serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q}`, window.ID)).Body.Close()
+		response := serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q}`, window.ID))
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("heartbeat %d = %d", i, response.StatusCode)
+		}
+		server.sweep()
 	}
-	clock.advance(11 * time.Second) // idle 61s > 60s, heartbeat age 11s < 15s
-	server.sweep()
-	<-window.Done
-	result := window.Result()
-	if result.Status != "timeout" || result.Configuration != "面板" {
-		t.Fatalf("timeout result = %+v", result)
-	}
-
-	// Real activity resets the idle clock; losing the heartbeat afterwards
-	// still cancels the intake waiter.
-	second, _ := server.NewWindow(candidate)
-	clock.advance(10 * time.Second)
-	serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q,"activity":true}`, second.ID)).Body.Close()
-	clock.advance(10 * time.Second)
-	serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q}`, second.ID)).Body.Close()
-	clock.advance(10 * time.Second)
-	server.sweep()
 	select {
-	case <-second.Done:
-		t.Fatal("recent user activity window closed early")
+	case <-window.Done:
+		t.Fatalf("healthy unselected window ended: %+v", window.Result())
 	default:
 	}
-	clock.advance(20 * time.Second) // heartbeat age 40s > 15s
+	if result := window.Result(); result.Status != "" || result.Configuration != "" {
+		t.Fatalf("unsolicited selection: %+v", result)
+	}
+	after, err := os.ReadFile(candidate)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("unselected receipt changed: %v", err)
+	}
+	response := panelGet(t, server, "/api/window?window="+window.ID)
+	if out := bodyJSON(t, response); out["open"] != true {
+		t.Fatalf("healthy window = %v", out)
+	}
+	clock.advance(heartbeatExpiry + time.Second)
 	server.sweep()
-	<-second.Done
-	if r := second.Result(); r.Status != "cancelled" {
-		t.Fatalf("heartbeat-loss result = %+v", r)
+	<-window.Done
+	if result := window.Result(); result.Status != "cancelled" || result.Configuration != "" {
+		t.Fatalf("lost intake = %+v", result)
 	}
 }
 
-func TestServerZeroIdleDisablesUserTimeoutOnly(t *testing.T) {
-	home := panelHome(t)
-	root := t.TempDir()
-	putJSON(t, userConfigPath(home), `{"panelIdleTimeout":0}`)
-	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, _ := server.NewWindow("")
-	for i := 0; i < 5; i++ {
+func TestServerLibraryHeartbeatLossClosesWindow(t *testing.T) {
+	server, clock, _ := startPanelServer(t, Backend{Root: t.TempDir(), Home: panelHome(t)})
+	window, err := server.NewWindow("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 36; i++ {
 		clock.advance(10 * time.Second)
 		serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q}`, window.ID)).Body.Close()
+		server.sweep()
 	}
-	server.sweep()
 	response := panelGet(t, server, "/api/window?window="+window.ID)
-	out := bodyJSON(t, response)
-	if out["open"] != true {
-		t.Fatal("panelIdleTimeout=0 closed an idle window")
+	if out := bodyJSON(t, response); out["open"] != true {
+		t.Fatalf("healthy library = %v", out)
 	}
-	clock.advance(20 * time.Second)
+	clock.advance(heartbeatExpiry + time.Second)
 	server.sweep()
 	<-window.Done
-	if r := window.Result(); r.Status != "closed" {
-		t.Fatalf("library heartbeat-loss result = %+v", r)
+	if result := window.Result(); result.Status != "closed" {
+		t.Fatalf("lost library = %+v", result)
 	}
 }
 

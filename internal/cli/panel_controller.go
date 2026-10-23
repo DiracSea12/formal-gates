@@ -96,7 +96,7 @@ func (c *panelController) ensureService(ctx context.Context, root string) (panel
 	if svc, ok := c.services[root]; ok {
 		select {
 		case <-svc.proc.Done():
-			// The owned child exited on its own (idle timeout, last window
+			// The owned child exited on its own (last window
 			// closed); evict it and re-enter the normal ensure path.
 			delete(c.services, root)
 			c.mu.Unlock()

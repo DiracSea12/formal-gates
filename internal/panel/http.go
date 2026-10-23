@@ -263,7 +263,7 @@ func (h *handler) intakeCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, check)
 }
 
-// windowStatusRequest and windowActivityRequest are the typed bodies and query
+// Window request types carry the bodies and query
 // for the window session endpoints.
 type windowSelectRequest struct {
 	Intake        string `json:"intake,omitempty"`
@@ -272,8 +272,7 @@ type windowSelectRequest struct {
 }
 
 type windowHeartbeatRequest struct {
-	Window   string `json:"window"`
-	Activity bool   `json:"activity"`
+	Window string `json:"window"`
 }
 
 type windowCloseRequest struct {
@@ -434,9 +433,6 @@ func (h *handler) windowHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.seen = h.server.now()
-	if request.Activity {
-		session.activity = session.seen
-	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 

@@ -732,14 +732,14 @@ func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}
-	putJSON(t, projectConfigPath(root), `{"panelIdleTimeout":120}`)
+	putJSON(t, projectConfigPath(root), `{"panelSelection":false}`)
 	revisions := panelRevisions(t, b)
-	if _, err := b.EditPanelSetting("panelIdleTimeout", "600", revisions); err != nil {
+	if _, err := b.EditPanelSetting("panelSelection", "true", revisions); err != nil {
 		t.Fatal(err)
 	}
 	effective, err := settings.Load(root, home)
-	if err != nil || effective.Values.PanelIdleTimeout != 600 {
-		t.Fatalf("idle timeout = %v %v", effective.Values.PanelIdleTimeout, err)
+	if err != nil || !effective.Values.PanelSelection {
+		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
 	if _, err := b.EditPanelSetting("panelSelection", "false", panelRevisions(t, b)); err != nil {
 		t.Fatal(err)
@@ -748,11 +748,14 @@ func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
 	if err != nil || effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
+	if _, err := b.EditPanelSetting("panelIdleTimeout", "300", panelRevisions(t, b)); err == nil {
+		t.Fatal("retired panel setting wrote")
+	}
 	if _, err := b.EditPanelSetting("capacity", "9", panelRevisions(t, b)); err == nil {
 		t.Fatal("non-panel flag wrote")
 	}
-	if _, err := b.EditPanelSetting("panelIdleTimeout", "bogus", panelRevisions(t, b)); err == nil {
-		t.Fatal("invalid integer wrote")
+	if _, err := b.EditPanelSetting("panelSelection", "bogus", panelRevisions(t, b)); err == nil {
+		t.Fatal("invalid boolean wrote")
 	}
 }
 

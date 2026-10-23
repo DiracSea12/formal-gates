@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -176,17 +175,17 @@ func TestEditFieldUsesLoaderValidationBeforeWriting(t *testing.T) {
 	}
 }
 
-func TestPanelSettingsUseDefaultsRangeAndScalarEdits(t *testing.T) {
+func TestPanelSelectionUsesDefaultsAndScalarEdits(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	effective, err := Load(root, home)
-	if err != nil || effective.Values.PanelIdleTimeout != 300 || !effective.Values.PanelSelection || effective.Sources["panelIdleTimeout"] != "default" || effective.Sources["panelSelection"] != "default" {
+	if err != nil || !effective.Values.PanelSelection || effective.Sources["panelSelection"] != "default" {
 		t.Fatalf("panel defaults: %+v %v", effective, err)
 	}
-	idle, selection := settingPosition(t, root, home, "panelIdleTimeout"), settingPosition(t, root, home, "panelSelection")
+	selection := settingPosition(t, root, home, "panelSelection")
 	for _, bad := range []struct {
 		position int
 		value    string
-	}{{idle, "-1"}, {idle, "86401"}, {idle, "ten"}, {selection, "maybe"}} {
+	}{{selection, "maybe"}} {
 		if _, err := EditField(root, home, "project", bad.position, bad.value, false, nil); err == nil {
 			t.Fatalf("invalid panel value %q accepted", bad.value)
 		}
@@ -195,19 +194,14 @@ func TestPanelSettingsUseDefaultsRangeAndScalarEdits(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("invalid panel value changed project: %v", err)
 	}
-	for _, value := range []string{"0", "86400"} {
-		if effective, err := EditField(root, home, "project", idle, value, false, nil); err != nil || strconv.Itoa(effective.Values.PanelIdleTimeout) != value {
-			t.Fatalf("panelIdleTimeout %s: %+v %v", value, effective.Values, err)
-		}
-	}
 	effective, err = EditField(root, home, "project", selection, "false\n", false, nil)
 	if err != nil || effective.Values.PanelSelection || effective.Sources["panelSelection"] != path {
 		t.Fatalf("panelSelection edit: %+v %v", effective, err)
 	}
 	data, err := os.ReadFile(path)
 	var raw map[string]json.RawMessage
-	if err != nil || json.Unmarshal(data, &raw) != nil || string(raw["panelSelection"]) != "false" || string(raw["panelIdleTimeout"]) != "86400" {
-		t.Fatalf("panel values were not stored as JSON boolean and integer: %s %v", data, err)
+	if err != nil || json.Unmarshal(data, &raw) != nil || string(raw["panelSelection"]) != "false" {
+		t.Fatalf("panel values were not stored as a JSON boolean: %s %v", data, err)
 	}
 	putConfig(t, path, `{"panelSelection":"false"}`)
 	if _, err := Load(root, home); err == nil {
@@ -415,5 +409,46 @@ func TestConfigurationBindingResolverRunsInsideOverlayWindow(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOverlayIgnoresRetiredPanelIdleField(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	path := overlayPaths(root, home)[1]
+	for _, legacy := range []string{"300", "null", `"ignored"`} {
+		original := `{"panelIdleTimeout":` + legacy + `,"panelSelection":false,"capacity":17}`
+		putConfig(t, path, original)
+		effective, err := Load(root, home)
+		if err != nil || effective.Values.PanelSelection || effective.Values.Capacity != 17 {
+			t.Fatalf("supported overlay: %+v %v", effective, err)
+		}
+		fields, err := EditableFields(effective)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range fields {
+			if field.Name == "panelIdleTimeout" {
+				t.Fatal("retired field is editable")
+			}
+		}
+		data, err := json.Marshal(effective.Values)
+		var raw map[string]json.RawMessage
+		if err != nil || json.Unmarshal(data, &raw) != nil {
+			t.Fatalf("values JSON: %s %v", data, err)
+		}
+		if _, exists := raw["panelIdleTimeout"]; exists {
+			t.Fatal("retired field published in values")
+		}
+		if _, exists := effective.Sources["panelIdleTimeout"]; exists {
+			t.Fatal("retired field published in sources")
+		}
+		stored, err := os.ReadFile(path)
+		if err != nil || string(stored) != original {
+			t.Fatalf("load rewrote overlay: %s %v", stored, err)
+		}
+	}
+	putConfig(t, path, `{"panelIdleTimeout":300,"unknownPanelField":1}`)
+	if _, err := Load(root, home); err == nil {
+		t.Fatal("unrelated unknown field accepted")
 	}
 }

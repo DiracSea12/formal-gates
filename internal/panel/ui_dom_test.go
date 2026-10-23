@@ -194,13 +194,12 @@ func startDomServer(t *testing.T, b Backend, ready chan struct{}, wraps ...func(
 // keepDomWindowAlive posts the page's own heartbeat for one window until the
 // test ends, so a browser that is still cold-starting on a loaded runner cannot
 // outlast heartbeatGrace before the page's first heartbeat. It adds no UI
-// evidence: the runtime idle timeout still keys off real activity
-// (activity=false), and every assertion still comes from the driver's
+// evidence: every assertion still comes from the driver's
 // RESULT/END block and the server state the page wrote.
 func keepDomWindowAlive(t *testing.T, server *Server, windowID string) {
 	t.Helper()
 	host := server.Addr()
-	body := fmt.Sprintf(`{"window":%q,"activity":false}`, windowID)
+	body := fmt.Sprintf(`{"window":%q}`, windowID)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() {
@@ -258,7 +257,7 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 			t.Fatalf("configuration %q missing after DOM flows; have %v", want, names)
 		}
 	}
-	if state.Effective.Values.PanelIdleTimeout != 42 || state.Effective.Values.PanelSelection {
+	if state.Effective.Values.PanelSelection {
 		t.Fatalf("panel settings not persisted: %+v", state.Effective.Values)
 	}
 }
@@ -564,7 +563,18 @@ func TestPanelDOMRevisionConflict(t *testing.T) {
 			t.Errorf("external edit state: %v", err)
 			return
 		}
-		if _, err := b.EditPanelSetting("panelIdleTimeout", "77", st.Effective.Revisions); err != nil {
+		fields, err := settings.EditableFields(st.Effective)
+		if err != nil {
+			t.Errorf("external fields: %v", err)
+			return
+		}
+		capacityPosition := 0
+		for _, field := range fields {
+			if field.Name == "capacity" {
+				capacityPosition = field.Position
+			}
+		}
+		if _, err := settings.EditField(root, home, "project", capacityPosition, "17", false, st.Effective.Revisions); err != nil {
 			t.Errorf("external edit: %v", err)
 		}
 	}()

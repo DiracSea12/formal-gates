@@ -53,7 +53,6 @@ let saveMode = false;
 let runID = null;          // selected run; "" means library view
 let closing = false;
 let optSeq = 0;            // stale async guard for execution options
-let activity = false;      // real user activity since last heartbeat
 let gone = false;
 let downSince = 0;         // first failure of the current poll-failure streak; a successful poll clears it
 let pendingDo = null;      // continuation to run after a successful dirty-guard save
@@ -63,8 +62,6 @@ let requirementContext = "";
 let requirementSeq = 0;
 const boundOpen = {};      // configuration name -> bound-run list expanded
 
-if (DOM) ["click", "keydown", "wheel", "pointerdown", "touchstart", "dragstart"].forEach(ev =>
-	document.addEventListener(ev, () => { activity = true; }, { capture: true, passive: true }));
 
 // ---------- configuration semantics (mirroring settings.Configuration) ----------
 function dis(work, id) { return !!(work.flowSelection && (work.flowSelection.disabled || []).includes(id)); }
@@ -1498,7 +1495,7 @@ function uniqueName(base) {
 	for (let i = 2; ; i++) if (!names.has(base + " " + i)) return base + " " + i;
 }
 
-// ---------- panel settings (the two panel-owned fields only) ----------
+// ---------- panel selection preference ----------
 async function editSetting(name, value) {
 	// The write is expected against the draft baseline, not a fresh re-read:
 	// an intervening external edit must surface as a conflict instead of being
@@ -1518,11 +1515,6 @@ function renderSettingsRow() {
 	cb.onchange = () => editSetting("panelSelection", cb.checked ? "true" : "false");
 	selLab.appendChild(cb); selLab.appendChild(document.createTextNode(" 受理时用面板选择（关闭则走对话）"));
 	row.appendChild(selLab);
-	const toLab = el("label"); toLab.appendChild(document.createTextNode("空闲超时（秒，0 不超时）"));
-	const inp = document.createElement("input"); inp.type = "number"; inp.min = "0"; inp.max = "86400"; inp.value = v.panelIdleTimeout || 0;
-	inp.onchange = () => { const n = Math.max(0, Math.min(86400, parseInt(inp.value) || 0)); inp.value = n; editSetting("panelIdleTimeout", n); };
-	toLab.appendChild(inp);
-	row.appendChild(toLab);
 }
 
 // ---------- save mode ----------
@@ -1731,8 +1723,7 @@ async function pollWindow() {
 	if (!w.open) {
 		gone = true;
 		const r = w.result || {};
-		if (r.status === "timeout") showClosed("空闲超时，窗口已关闭。" + (r.configuration ? `已按当前启用配置「${r.configuration}」作为本次选择。` : ""));
-		else if (r.status === "selected") showClosed("已选择「" + (r.configuration || "") + "」。");
+		if (r.status === "selected") showClosed("已选择「" + (r.configuration || "") + "」。");
 		else showClosed("窗口会话已结束。");
 		return;
 	}
@@ -1785,8 +1776,7 @@ function settleTerminal() {
 async function heartbeat() {
 	if (gone || !BOOT.window) return;
 	try {
-		await api.post("/api/window/heartbeat", { window: BOOT.window, activity });
-		activity = false;
+		await api.post("/api/window/heartbeat", { window: BOOT.window });
 	} catch (e) {
 		if (String(e.message).includes("404") || String(e.message).includes("unknown window")) {
 			gone = true;
