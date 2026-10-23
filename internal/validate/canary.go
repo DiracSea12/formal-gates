@@ -897,7 +897,6 @@ func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)
 		releaseRoot := filepath.Join(tempRoot, "stable-release", canary.host)
 		canaryHome := filepath.Join(tempRoot, "stable-home", canary.host)
 		canaryLocalAppData := filepath.Join(tempRoot, "stable-localappdata", canary.host)
-		registry := filepath.Join(canaryHome, ".formal-gates", "registry.json")
 		launcher := filepath.Join(canaryHome, ".local", "bin", nativeBinaryName())
 		if runtime.GOOS == "windows" {
 			launcher = filepath.Join(canaryLocalAppData, "formal-gates", "bin", nativeBinaryName())
@@ -988,12 +987,13 @@ func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)
 			addCheck(tc.name+"-host-instructions", false, detail)
 			continue
 		}
-		uninstalled, err := Uninstall(UninstallOptions{Host: tc.host, Scope: "project", Project: project, RegistryPath: registry})
-		if err != nil {
-			addCheck(tc.name+"-uninstall", false, err.Error())
+		uninstallCommand := exec.Command(launcher, "uninstall", "--host", tc.host, "--scope", "project", "--project", project)
+		uninstallCommand.Env = stableEnv
+		if output, uninstallErr := uninstallCommand.CombinedOutput(); uninstallErr != nil {
+			addCheck(tc.name+"-uninstall", false, fmt.Sprintf("%v (%s)", uninstallErr, strings.TrimSpace(string(output))))
 			continue
 		}
-		if detail := uninstalledInstallDetail(uninstalled); detail != "" {
+		if detail := uninstalledInstallDetail(UninstallReport{Targets: report.Targets}); detail != "" {
 			addCheck(tc.name+"-uninstall", false, detail)
 			continue
 		}

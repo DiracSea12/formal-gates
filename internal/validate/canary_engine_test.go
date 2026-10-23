@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,9 +17,80 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
+	"formal-gates/internal/settings"
 )
+
+func TestPortableCanaryKeepsAmbientSettings(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	home := t.TempDir()
+	localAppData := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
+	source := portablePackageFixture(t)
+	config := filepath.Join(home, ".config", "formal-gates", "config.json")
+	lock := config + ".lock"
+	configBytes := []byte("{\"capacity\":7}\n")
+	lockBytes := []byte("ambient settings lock\n")
+	for path, content := range map[string][]byte{config: configBytes, lock: lockBytes} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := settings.LockConfigurations(t.TempDir(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(filepath.Join(source, "bin", nativeBinaryName()), "canary", "portable", "--root", source, "--format", "json")
+	command.Env = canaryEnvironment(home, localAppData)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err = command.Run()
+	release()
+	t.Logf("portable report:\n%s", stdout.String())
+	if err != nil {
+		t.Errorf("portable canary failed with ambient settings locked: %v\n%s", err, stderr.String())
+	}
+	var report PortableCanaryReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"package-validate": true, "prompt-catalog": true, "write-block-hook": true}
+	for _, hostName := range host.InstallableNames() {
+		for _, suffix := range []string{"", "-installed-binary-regression", "-bootstrap", "-installed-binary-canary", "-candidate-install-fenced", "-candidate-workflow-fenced", "-installed-binary-fault-recovery", "-uninstall"} {
+			want["install-"+hostName+"-native-runtime"+suffix] = true
+		}
+	}
+	for _, check := range report.Checks {
+		if !want[check.Name] {
+			t.Errorf("unexpected or repeated canary check: %s", check.Name)
+		}
+		delete(want, check.Name)
+		if check.Status != "PASS" {
+			t.Errorf("canary check %s: %s: %s", check.Name, check.Status, check.Detail)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("portable canary omitted checks: %v", want)
+	}
+	for path, content := range map[string][]byte{config: configBytes, lock: lockBytes} {
+		actual, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(actual, content) {
+			t.Errorf("portable canary changed ambient settings %s: %q %v", path, actual, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".formal-gates", "registry.json")); !os.IsNotExist(err) {
+		t.Errorf("portable canary used the ambient install registry: %v", err)
+	}
+}
 
 func TestPortableEngineWorkflowUsesInstalledFullRoute(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
