@@ -59,6 +59,8 @@ let downSince = 0;         // first failure of the current poll-failure streak; 
 let pendingDo = null;      // continuation to run after a successful dirty-guard save
 let inspSig = "";          // inspector content signature; rebuilds only on change
 let inspGen = 0;           // bumped on each inspector rebuild so stale async work bails
+let requirementContext = "";
+let requirementSeq = 0;
 const boundOpen = {};      // configuration name -> bound-run list expanded
 
 if (DOM) ["click", "keydown", "wheel", "pointerdown", "touchstart", "dragstart"].forEach(ev =>
@@ -614,11 +616,12 @@ canvas.addEventListener("dblclick", e => { if (overChrome(e.target)) return; vie
 canvas.addEventListener("wheel", e => { if (overChrome(e.target)) return; e.preventDefault(); const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; const nz = Math.min(ZMAX, Math.max(ZMIN, view.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12))); view.x = mx - (mx - view.x) * nz / view.z; view.y = my - (my - view.y) * nz / view.z; view.z = nz; viewAdjusted = true; applyView(); }, { passive: false });
 document.addEventListener("keydown", e => {
 	if (e.key === "Escape") {
+		if (!$("#requirementPanel").hidden) { closeRequirement(); return; }
 		if ($("#drawer").classList.contains("open")) { closeDrawer(); return; }
 		if ($("#banner").classList.contains("show")) { $("#banner").classList.remove("show"); return; }
 		if (sel) { sel = null; selKey = null; render(); } return;
 	}
-	if (e.target.closest("input,select,textarea")) return;
+	if (e.target.closest("input,select,textarea,#requirementPanel")) return;
 	// Arrow keys pan by 40px steps. The delta is expressed as content movement,
 	// so left and up (which reveal content from those sides) carry positive
 	// deltas.
@@ -1617,9 +1620,77 @@ function renderHeader() {
 function render() {
 	if (!state) return;
 	renderHeader(); renderRunSelector(); renderNodes(lastSigs); renderInspector(); renderDrawer(); renderFooter();
+	syncRequirementContext();
 	lastSigs = snapshot();
 }
 let lastSigs = null;
+
+// ---------- requirement reader ----------
+function currentRequirementContext() {
+	const run = selectedRun();
+	return run ? "run:" + run.runId : (BOOT.intakePath ? "intake:" + BOOT.intakePath : "library");
+}
+function syncRequirementContext() {
+	const context = currentRequirementContext();
+	if (context === requirementContext) return;
+	requirementContext = context;
+	requirementSeq++;
+	$("#requirementSource").textContent = "";
+	$("#requirementVersion").textContent = "";
+	$("#requirementContent").textContent = "";
+	$("#requirementContent").scrollTop = 0;
+	$("#requirementStatus").textContent = "";
+	if (!$("#requirementPanel").hidden) void loadRequirement();
+}
+async function loadRequirement() {
+	if (gone || !$("#requirementPanel") || $("#requirementPanel").hidden) return;
+	const context = currentRequirementContext(), seq = ++requirementSeq;
+	if (context === "library") {
+		$("#requirementStatus").textContent = "当前为配置库视图。选择一个流程，即可阅读它绑定的需求全文。";
+		return;
+	}
+	const status = $("#requirementStatus"), content = $("#requirementContent");
+	if (!content.textContent) status.textContent = "正在读取需求全文…";
+	try {
+		const run = selectedRun();
+		const doc = await api.get("/api/requirement?window=" + encodeURIComponent(BOOT.window) + (run ? "&runId=" + encodeURIComponent(run.runId) : ""));
+		if (gone || seq !== requirementSeq || context !== currentRequirementContext() || !$("#requirementPanel") || $("#requirementPanel").hidden) return;
+		$("#requirementSource").textContent = doc.source || "";
+		$("#requirementSource").title = doc.source || "";
+		$("#requirementVersion").textContent = doc.revision ? "版本 " + doc.revision.slice(0, 12) : "";
+		$("#requirementVersion").title = doc.revision || "";
+		status.classList.toggle("pending", !!doc.source && (doc.intake || doc.revision !== doc.boundRevision));
+		status.textContent = !doc.source ? "当前上下文尚未绑定需求文件。" : doc.revision !== doc.boundRevision ? "文件已更新 · 此版本尚未确认" : doc.intake ? "受理材料 · 尚未确认启动" : "与当前已确认的需求版本一致";
+		if (content.textContent !== doc.content) {
+			const top = content.scrollTop;
+			content.textContent = doc.content;
+			content.scrollTop = top;
+		}
+	} catch (error) {
+		if (gone || seq !== requirementSeq || context !== currentRequirementContext() || !$("#requirementPanel") || $("#requirementPanel").hidden) return;
+		status.classList.add("pending");
+		status.textContent = "读取失败，将自动重试：" + error.message;
+		content.textContent = "";
+		$("#requirementVersion").textContent = "";
+	}
+}
+function closeRequirement() {
+	$("#requirementPanel").hidden = true;
+	requirementSeq++;
+	$("#requirementBtn").setAttribute("aria-expanded", "false");
+	$("#requirementBtn").focus();
+}
+if (DOM) {
+	$("#requirementBtn").onclick = () => {
+		if (!$("#requirementPanel").hidden) { closeRequirement(); return; }
+		$("#requirementPanel").hidden = false;
+		$("#requirementBtn").setAttribute("aria-expanded", "true");
+		syncRequirementContext();
+		void loadRequirement();
+		$("#requirementClose").focus();
+	};
+	$("#requirementClose").onclick = closeRequirement;
+}
 
 // ---------- dialog ----------
 function dlg({ title, msg, input, ok = "确定", cancel = "取消", extra, danger }) {
@@ -1688,7 +1759,7 @@ async function poll() {
 			else settleTerminal();
 		}
 		await pollWindow();
-		if (!gone) render();
+		if (!gone) { render(); await loadRequirement(); }
 	} catch (e) {
 		if (!downSince) downSince = Date.now();
 		if (Date.now() - downSince >= POLL_DEAD_MS) {

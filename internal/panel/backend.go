@@ -4,6 +4,7 @@
 package panel
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,49 @@ type IntakeCheck struct {
 	Reason     string                `json:"reason,omitempty"`
 	Preview    *facade.IntakePreview `json:"preview,omitempty"`
 	Selection  *IntakeSelection      `json:"selection,omitempty"`
+}
+
+// RequirementDocument carries the full source text and its intake-normalized
+// Revision, while BoundRevision remains the existing receipt's revision.
+type RequirementDocument struct {
+	Source        string `json:"source"`
+	Content       string `json:"content"`
+	Revision      string `json:"revision"`
+	BoundRevision string `json:"boundRevision"`
+	Intake        bool   `json:"intake"`
+}
+
+func (b Backend) Requirement(intakePath, runID string) (RequirementDocument, error) {
+	var receipt *facade.IntakeConfirmationReceipt
+	if runID != "" {
+		run, err := openRun(b.Root, runID)
+		if err != nil {
+			return RequirementDocument{}, err
+		}
+		receipt = run.IntakeConfirmationReceipt
+	} else if intakePath != "" {
+		original, check, err := b.intakeReceipt(intakePath)
+		if err != nil {
+			return RequirementDocument{}, err
+		}
+		if check.Superseded {
+			return RequirementDocument{}, errors.New(check.Reason)
+		}
+		receipt = &original
+	}
+	if receipt == nil || receipt.RequirementSource == "" {
+		return RequirementDocument{}, nil
+	}
+	source := filepath.Clean(receipt.RequirementSource)
+	if !filepath.IsLocal(source) || source == "." {
+		return RequirementDocument{}, errors.New("requirement document must be within the project")
+	}
+	data, err := os.ReadFile(filepath.Join(b.Root, source))
+	if err != nil {
+		return RequirementDocument{}, fmt.Errorf("无法读取需求文件 %s：%w", receipt.RequirementSource, err)
+	}
+	return RequirementDocument{Source: receipt.RequirementSource, Content: string(data),
+		Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(string(data), "\r\n", "\n")))), BoundRevision: receipt.RequirementRevision, Intake: runID == ""}, nil
 }
 
 // State reads the merged library, overlay revisions, bindings, and every

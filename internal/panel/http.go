@@ -286,10 +286,34 @@ type windowCloseRequest struct {
 func (h *handler) registerWindowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/instance", h.instanceIdentity)
 	mux.HandleFunc("GET /api/window", h.windowGet)
+	mux.HandleFunc("GET /api/requirement", h.requirement)
 	mux.HandleFunc("POST /api/windows/open", h.windowOpen)
 	mux.HandleFunc("POST /api/window/heartbeat", h.windowHeartbeat)
 	mux.HandleFunc("POST /api/window/select", h.windowSelect)
 	mux.HandleFunc("POST /api/window/close", h.windowClose)
+}
+
+func (h *handler) requirement(w http.ResponseWriter, r *http.Request) {
+	if !h.guardRead(w, r) {
+		return
+	}
+	h.server.mu.Lock()
+	session, known := h.server.windows[r.URL.Query().Get("window")]
+	intake := ""
+	if known {
+		intake = session.intakePath
+	}
+	h.server.mu.Unlock()
+	if !known {
+		writeError(w, http.StatusNotFound, "unknown window")
+		return
+	}
+	document, err := h.backend.Requirement(intake, r.URL.Query().Get("runId"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, document)
 }
 
 // windowOpenRequest opens or reuses an editor window for a lifecycle client.

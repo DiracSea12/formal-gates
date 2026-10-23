@@ -37,6 +37,18 @@ button{font:inherit;color:inherit;cursor:pointer}
 .header{min-height:56px;display:flex;align-items:center;gap:12px;padding:8px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .iconbtn{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;display:flex;align-items:center;gap:6px}
 .iconbtn:hover{border-color:#3b4763}
+#requirementBtn[aria-expanded="true"]{background:#203051;border-color:#5877b4;color:#c9daff}
+.requirement-panel{position:absolute;right:0;top:0;bottom:0;width:min(540px,100%);z-index:21;display:flex;flex-direction:column;min-width:0;background:linear-gradient(145deg,#181f2d,#121721 55%);border-left:1px solid #38465f;box-shadow:-18px 0 48px #0006}
+.requirement-panel[hidden]{display:none}
+.requirement-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 22px 12px;flex-shrink:0}
+.requirement-head h2{margin:3px 0 0;font-size:20px;font-weight:600;letter-spacing:.03em}
+.requirement-eyebrow{font-size:11px;letter-spacing:.08em;color:var(--accent)}
+.requirement-meta{padding:0 22px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--mute);overflow-wrap:anywhere;flex-shrink:0}
+#requirementSource{font-weight:600;color:#c4cfe3}
+#requirementVersion{font:11px/1.8 Consolas,monospace;color:var(--dim)}
+#requirementStatus{margin:8px 0 0;color:var(--ok)}
+#requirementStatus.pending{color:var(--warn)}
+.requirement-content{margin:0;padding:22px;min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;font:13px/1.85 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:#e0e6f2;user-select:text;-webkit-user-select:text}
 .cfgname{font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px}
 .badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid}
 .curmark{color:var(--accent);font-size:12px}
@@ -348,6 +360,10 @@ input:focus{border-color:var(--accent)}
   .inspector:not(.open){transform:translateY(105%);visibility:hidden;pointer-events:none;transition:transform .35s cubic-bezier(.2,.9,.3,1),visibility 0s .35s}
   .body:has(#insp.open) .zoombar{right:10px}
   .drawer{width:86%;max-width:340px}
+  .requirement-panel{width:100%;border-left:0}
+  .requirement-head{padding:14px 16px 10px}
+  .requirement-meta{padding:0 16px 12px}
+  .requirement-content{padding:16px;font-size:13px}
   .footer{padding:8px 10px}
   .banner{max-width:92%;left:50%}
   /* The zoombar keeps the right corner, so the legend caps its width to stay

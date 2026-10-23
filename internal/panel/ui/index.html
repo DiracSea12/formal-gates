@@ -15,6 +15,7 @@
     <div class="cfgname"><span id="cfgTitle"></span><span class="curmark" id="curBadge" style="display:none">（当前）</span><span class="badge dirty" id="dirtyBadge" style="display:none">未保存</span></div>
     <div class="runinfo" id="runinfo"></div>
     <select id="runSel" class="runsel" style="display:none"></select>
+    <button class="iconbtn" id="requirementBtn" aria-expanded="false" aria-controls="requirementPanel">▤ 当前需求</button>
   </div>
   <div class="banner" id="banner"></div>
   <div class="body">
@@ -40,6 +41,11 @@
       <div class="legend"><span><i class="sw on"></i>已选择</span><span><i class="sw done"></i>已完成（只读）</span><span><i class="sw running"></i>正在运行</span><span><i class="sw off"></i>未选择</span><span><i class="sw sel"></i>当前编辑</span><span><i class="sw loop"></i>返修回环</span></div>
     </div>
     <div class="inspector" id="insp"></div>
+    <aside class="requirement-panel" id="requirementPanel" aria-labelledby="requirementTitle" hidden>
+      <div class="requirement-head"><div><span class="requirement-eyebrow">只读 · 自动同步</span><h2 id="requirementTitle">当前需求</h2></div><button class="iconbtn" id="requirementClose" aria-label="关闭需求侧栏" title="关闭需求侧栏（Esc）">✕</button></div>
+      <div class="requirement-meta"><div id="requirementSource"></div><div id="requirementVersion"></div><p id="requirementStatus" role="status" aria-live="polite"></p></div>
+      <pre class="requirement-content" id="requirementContent" tabindex="0" aria-label="需求文件全文"></pre>
+    </aside>
     <div class="scrim" id="scrim"></div>
     <div class="drawer" id="drawer">
       <div class="hd"><b>配置库</b><button class="iconbtn" id="newCfg">＋ 新建</button></div>
