@@ -3,14 +3,14 @@ package harness
 // The shared ACP session layer. Every ACP host adapter runs the same
 // sequence over the plain transport: read the dispatch's common inputs,
 // spawn the host child, initialize gated by the platform's capability check,
-// the adapter's optional authenticate step, session/new (or the platform's
-// resume method for a carried identity), bind the negotiated configOptions
+// session/new (or the platform's resume method for a carried identity),
+// bind the negotiated configOptions
 // selection through set_config_option readback, then run one unbounded
 // session/prompt turn gated on the host's end_turn.
 // An adapter supplies only its real deltas as spec fields: the launch argv,
 // the transport hooks, the resume method, the error-family prefix, whether it
 // drives session/close, the create's additional-server list, the capability
-// gate and the authenticate step. Everything else is this file.
+// gate. Everything else is this file.
 
 import (
 	"fmt"
@@ -79,8 +79,7 @@ func newACPDispatch(request any, directory string, capture func() (map[string]an
 // carried identity, the error-family prefix on the run's refusals, the
 // create's additional-server list (nil is the empty list), whether the
 // adapter drives session/close, the capability gate over the host's
-// initialize answer, and the optional authenticate step between the
-// handshake and the create.
+// initialize answer.
 type acpSessionSpec struct {
 	prefix       string
 	argv         []string
@@ -89,7 +88,6 @@ type acpSessionSpec struct {
 	servers      []any
 	sessionClose bool
 	capable      func(initialize any) error
-	authenticate func(client *nativeClient) error
 }
 
 // acpSession is one live ACP host session: the client transport, the observed
@@ -117,9 +115,9 @@ func (d *acpDispatch) connect(spec acpSessionSpec) (*acpSession, error) {
 }
 
 // open runs the shared protocol front: the initialize handshake gated by the
-// platform's capability check, the adapter's optional authenticate step,
-// then session/new — or the platform's resume method when the dispatch
-// carries an identity — and the observed-identity binding: the host's answer
+// platform's capability check, then session/new — or the platform's resume
+// method when the dispatch carries an identity — and the observed-identity
+// binding: the host's answer
 // must name the session it opened or the exact identity it was asked to
 // continue.
 func (s *acpSession) open() error {
@@ -131,11 +129,6 @@ func (s *acpSession) open() error {
 	s.initialize = initialize
 	if err := s.spec.capable(initialize); err != nil {
 		return err
-	}
-	if s.spec.authenticate != nil {
-		if err := s.spec.authenticate(s.client); err != nil {
-			return err
-		}
 	}
 	servers := s.spec.servers
 	if servers == nil {

@@ -3,10 +3,10 @@ package harness
 // The Devin adapter serves `formal-gates harness native <dir>` for the devin
 // provider. The native host is the standalone agent binary's `acp`
 // subcommand: one child process speaks newline-delimited JSON-RPC 2.0 over
-// stdio and this adapter is the ACP client. A dispatch is initialize,
-// authenticate when an API key resolves, session/new (session/load for a
-// carried identity), session/set_mode when a
-// read-only or permission-mapped request applies, session/set_config_option
+// stdio and this adapter is the ACP client. Account authentication belongs
+// to the native CLI and its inherited environment. A dispatch is initialize,
+// session/new (session/load for a carried identity), session/set_mode when
+// a read-only or permission-mapped request applies, session/set_config_option
 // for a requested model or effort, and session/prompt with the issued prompt
 // text; the turn ends when the host answers stopReason "end_turn".
 //
@@ -129,50 +129,6 @@ func devinCapable(initialize any) error {
 	return nil
 }
 
-// devinAuthenticate is this host's extra handshake step: the ACP service
-// refuses session/new until an authenticate request carries the account's
-// API key. With no resolvable key the step is skipped and session/new
-// returns the host's own authentication answer.
-func devinAuthenticate(client *nativeClient) error {
-	key := devinAPIKey()
-	if key == "" {
-		return nil
-	}
-	_, err := client.request("authenticate", map[string]any{
-		"methodId": "devin-api-key", "meta": map[string]any{"api_key": key}})
-	return err
-}
-
-// devinAPIKey resolves the authenticate credential: DEVIN_API_KEY first,
-// then the windsurf_api_key line of the standalone CLI's credentials file.
-func devinAPIKey() string {
-	if key := os.Getenv("DEVIN_API_KEY"); key != "" {
-		return key
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "devin", "credentials.toml"))
-	if err != nil {
-		return ""
-	}
-	return devinCredential(string(body), "windsurf_api_key")
-}
-
-// devinCredential reads one name's value out of simple key = value lines;
-// surrounding quotes on the value are stripped.
-func devinCredential(body, name string) string {
-	for _, line := range strings.Split(body, "\n") {
-		key, value, found := strings.Cut(line, "=")
-		if !found || strings.TrimSpace(key) != name {
-			continue
-		}
-		return strings.Trim(strings.TrimSpace(value), `"'`)
-	}
-	return ""
-}
-
 func devinExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
 	dispatch, err := newACPDispatch(request, directory, devinCaptureBinding)
 	if err != nil {
@@ -216,13 +172,12 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 		servers = []any{nativePickParams(server, "name", "command", "args", "env")}
 	}
 	session, err := dispatch.connect(acpSessionSpec{
-		prefix:       "DEVIN",
-		argv:         []string{dispatch.executable, "acp"},
-		hooks:        hooks,
-		resume:       "session/load",
-		servers:      servers,
-		capable:      devinCapable,
-		authenticate: devinAuthenticate,
+		prefix:  "DEVIN",
+		argv:    []string{dispatch.executable, "acp"},
+		hooks:   hooks,
+		resume:  "session/load",
+		servers: servers,
+		capable: devinCapable,
 	})
 	if err != nil {
 		return nil, err

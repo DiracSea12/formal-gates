@@ -46,10 +46,8 @@ type devinScenario struct {
 // before it is serialised.
 func newDevinScenario(t *testing.T, stepsFor func(workspace, directory string) []peerStep, customize func(request map[string]any)) *devinScenario {
 	t.Helper()
-	// The authenticate credential lookup stays off the developer's real
-	// store: DEVIN_API_KEY is empty and every root os.UserConfigDir consults
-	// points at an empty directory. Tests that exercise the step set their
-	// own source.
+	// Account fixtures use isolated configuration roots and never inherit
+	// the developer's credential environment or files.
 	t.Setenv("DEVIN_API_KEY", "")
 	configRoot := t.TempDir()
 	t.Setenv("AppData", configRoot)
@@ -119,7 +117,7 @@ func devinSuccessSteps(t *testing.T) func(workspace, directory string) []peerSte
 		return []peerStep{
 			{On: `"method":"initialize"`,
 				Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
-				Send:   `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}}`},
+				Send:   `{"id":"@ID@","result":{"protocolVersion":1,"authMethods":[{"id":"devin-browser","name":"Log in with browser","description":"Sign in via your browser"}],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}}`},
 			{On: `"method":"session/new"`,
 				Params: map[string]any{"cwd": workspace, "mcpServers": devinExpectedServers(t, directory)},
 				Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"},{"id":"plan"}]},` +
@@ -321,157 +319,138 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 	}
 }
 
-// A resolvable API key rides the host's own authenticate step between
-// initialize and session/new: the peer asserts the exact methodId and
-// meta.api_key, the echo proves the wire order, and the session opens.
-func TestDevinExecuteAuthenticatesBeforeSessionNew(t *testing.T) {
-	run := func(t *testing.T, key string) *devinScenario {
-		t.Helper()
-		stepsFor := func(workspace, directory string) []peerStep {
-			steps := devinSuccessSteps(t)(workspace, directory)
-			authenticate := peerStep{On: `"method":"authenticate"`,
-				Params: map[string]any{"methodId": "devin-api-key", "meta": map[string]any{"api_key": key}},
-				Send:   `{"id":"@ID@","result":{}}`}
-			steps = append(steps[:1], append([]peerStep{authenticate}, steps[1:]...)...)
-			// The authenticate frame takes counter id 2, so the prompt's
-			// hardcoded response id shifts from 4 to 5.
-			steps[len(steps)-1].Send = strings.Replace(steps[len(steps)-1].Send, `"id":4`, `"id":5`, 1)
-			return steps
+// The native host owns account authentication. The child inherits the user's
+// account environment and configuration path, and only advertises browser
+// login; account credentials must never trigger an authenticate request.
+func TestDevinRunNativeInheritsAccount(t *testing.T) {
+	for _, source := range []string{"environment", "credentials file"} {
+		for _, entry := range []string{"new", "load", "probe"} {
+			t.Run(source+"/"+entry, func(t *testing.T) {
+				stepsFor := func(workspace, directory string) []peerStep {
+					steps := devinSuccessSteps(t)(workspace, directory)
+					if entry == "load" {
+						steps[1].On = `"method":"session/load"`
+						steps[1].Params.(map[string]any)["sessionId"] = "d-1"
+					}
+					if entry == "probe" {
+						steps = steps[:2]
+						steps[1].Params.(map[string]any)["mcpServers"] = []any{}
+					}
+					return append(steps, peerStep{On: `"method":"authenticate"`,
+						Send: `{"id":"@ID@","error":{"code":-32602,"message":"Invalid params"}}`})
+				}
+				scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
+					if entry == "load" {
+						request["identity"] = "d-1"
+					}
+					if entry == "probe" {
+						request["probe"] = true
+					}
+				})
+				credentials := ""
+				const credentialBody = "windsurf_api_key = \"fixture-account-key\"\n"
+				if source == "environment" {
+					t.Setenv("DEVIN_API_KEY", "fixture-account-key")
+				} else {
+					configDir, err := os.UserConfigDir()
+					if err != nil {
+						t.Fatal(err)
+					}
+					credentials = filepath.Join(configDir, "devin", "credentials.toml")
+					if err := os.MkdirAll(filepath.Dir(credentials), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(credentials, []byte(credentialBody), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				scriptPath := filepath.Join(filepath.Dir(scenario.echoPath), "peer.json")
+				var script peerScript
+				if err := json.Unmarshal(readTestFileBytes(t, scriptPath), &script); err != nil {
+					t.Fatal(err)
+				}
+				script.Environment = map[string]string{}
+				for _, key := range []string{"HOME", "AppData", "XDG_CONFIG_HOME", "DEVIN_API_KEY"} {
+					script.Environment[key] = os.Getenv(key)
+				}
+				if err := writeAtomicJSON(scriptPath, script); err != nil {
+					t.Fatal(err)
+				}
+
+				var errout bytes.Buffer
+				code := 0
+				stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+				if code != 0 || errout.Len() != 0 {
+					t.Fatalf("code = %d, stderr = %q", code, errout.String())
+				}
+				value := decodeTestJSON(t, stdout)
+				if getOf(value, "provider") != "devin" || !valuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+					t.Fatalf("receipt = %v", value)
+				}
+				if entry == "probe" {
+					if !valuesEqual(getOf(value, "model_calls"), 0) {
+						t.Fatalf("probe report = %v", value)
+					}
+					for _, name := range []string{"source.json", "native-source.json", "answer.json"} {
+						if _, err := os.Stat(filepath.Join(scenario.directory, name)); !os.IsNotExist(err) {
+							t.Fatalf("a probe must not land %s", name)
+						}
+					}
+				} else {
+					if getOf(value, "identity") != "d-1" || getOf(getOf(value, "native_result"), "stopReason") != "end_turn" {
+						t.Fatalf("turn receipt = %v", value)
+					}
+					if source, err := NativeJobSource("devin", scenario.directory); err != nil || !valuesEqual(source, value) {
+						t.Fatalf("source differs from receipt: %v, %v", source, err)
+					}
+					if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != devinTestAnswerJSON {
+						t.Fatalf("answer.json = %s", body)
+					}
+				}
+				echo := readTestFile(t, scenario.echoPath)
+				if strings.Contains(echo, `"method":"authenticate"`) {
+					t.Fatalf("account inheritance must not send authenticate:\n%s", echo)
+				}
+				method := "session/new"
+				if entry == "load" {
+					method = "session/load"
+				}
+				if frame := devinFrameByID(t, echo, 2); getOf(frame, "method") != method {
+					t.Fatalf("frame 2 = %v", frame)
+				}
+				if credentials != "" && readTestFile(t, credentials) != credentialBody {
+					t.Fatal("account credentials changed")
+				}
+			})
 		}
-		return newDevinScenario(t, stepsFor, nil)
 	}
-	assert := func(t *testing.T, scenario *devinScenario) {
-		t.Helper()
-		var errout bytes.Buffer
-		code := 0
-		stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-		if code != 0 {
-			t.Fatalf("code = %d, stderr = %q", code, errout.String())
-		}
-		if textOf(getOf(decodeTestJSON(t, stdout), "identity")) != "d-1" {
-			t.Fatalf("receipt = %v", stdout)
-		}
-		echo := readTestFile(t, scenario.echoPath)
-		initializeAt := strings.Index(echo, `"method":"initialize"`)
-		authenticateAt := strings.Index(echo, `"method":"authenticate"`)
-		createAt := strings.Index(echo, `"method":"session/new"`)
-		if initializeAt < 0 || !(initializeAt < authenticateAt && authenticateAt < createAt) {
-			t.Fatalf("wire order must be initialize, authenticate, session/new:\n%s", echo)
-		}
-	}
-	t.Run("environment key", func(t *testing.T) {
-		scenario := run(t, "peer-key")
-		t.Setenv("DEVIN_API_KEY", "peer-key")
-		assert(t, scenario)
-	})
-	t.Run("credentials file key", func(t *testing.T) {
-		scenario := run(t, "file-key")
-		// The scenario pins os.UserConfigDir to an empty root; the file the
-		// lookup reads is the fixture written there.
-		configDir, err := os.UserConfigDir()
-		if err != nil {
-			t.Fatal(err)
-		}
-		credentials := filepath.Join(configDir, "devin", "credentials.toml")
-		if err := os.MkdirAll(filepath.Dir(credentials), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(credentials, []byte("windsurf_api_key = \"file-key\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		assert(t, scenario)
-	})
 }
 
-// With no resolvable key the authenticate step is skipped entirely: the host
-// sees initialize then session/new and its own answer carries the outcome -
-// no fabricated credential and no pre-empted refusal.
-func TestDevinExecuteSkipsAuthenticateWithoutKey(t *testing.T) {
+// An unavailable inherited account remains the host's own refusal. The
+// adapter must neither start a login flow nor fabricate session evidence.
+func TestDevinRunNativePreservesAuthenticationError(t *testing.T) {
 	stepsFor := func(workspace, directory string) []peerStep {
-		return []peerStep{
-			{On: `"method":"initialize"`, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
-			{On: `"method":"session/new"`,
-				Params: map[string]any{"cwd": workspace, "mcpServers": []any{}},
-				Send:   `{"id":"@ID@","result":{"sessionId":"d-9","configOptions":[{"id":"model","currentValue":"probe-model"}]}}`},
-		}
+		steps := devinSuccessSteps(t)(workspace, directory)[:2]
+		steps[1].Send = `{"id":"@ID@","error":{"code":-32000,"message":"Authentication required"}}`
+		return append(steps, peerStep{On: `"method":"authenticate"`,
+			Send: `{"id":"@ID@","error":{"code":-32602,"message":"Invalid params"}}`})
 	}
-	scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
-		request["probe"] = true
-	})
+	scenario := newDevinScenario(t, stepsFor, nil)
+	t.Setenv("DEVIN_API_KEY", "fixture-account-key")
 	var errout bytes.Buffer
 	code := 0
 	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-	if code != 0 {
-		t.Fatalf("code = %d, stderr = %q", code, errout.String())
+	const want = `RuntimeBlocked: DEVIN_NATIVE session/new: {"code":-32000,"message":"Authentication required"}`
+	if code != 1 || stdout != "" || errout.String() != want+"\n" || nativeRecordError(t, scenario.directory) != want {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, errout.String())
 	}
-	if textOf(getOf(decodeTestJSON(t, stdout), "provider")) != "devin" {
-		t.Fatalf("receipt = %v", stdout)
-	}
-	echo := readTestFile(t, scenario.echoPath)
-	for _, want := range []string{`"method":"initialize"`, `"method":"session/new"`} {
-		if !strings.Contains(echo, want) {
-			t.Fatalf("echo missing %s:\n%s", want, echo)
+	for _, name := range []string{"identity.json", "source.json", "native-source.json", "answer.json"} {
+		if _, err := os.Stat(filepath.Join(scenario.directory, name)); !os.IsNotExist(err) {
+			t.Fatalf("a refused session must not land %s", name)
 		}
 	}
-	if strings.Contains(echo, "authenticate") {
-		t.Fatalf("a keyless run must not send authenticate:\n%s", echo)
-	}
-}
-
-// The credentials file is simple key = value lines: the named key's value is
-// returned with its quotes stripped, whether other fields share the file or
-// not, and a file without the line yields nothing.
-func TestDevinCredentialReadsSimpleKeyLines(t *testing.T) {
-	cases := []struct {
-		name string
-		body string
-		want string
-	}{
-		{"only the key line", "windsurf_api_key = \"file-key\"\n", "file-key"},
-		{"key line missing", "api_server_url = \"https://example\"\ndevin_api_url = \"https://api\"\n", ""},
-		{"other fields coexist", "api_server_url = \"https://example\"\nwindsurf_api_key = \"file-key\"\ndevin_api_url = \"https://api\"\n", "file-key"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := devinCredential(tc.body, "windsurf_api_key"); got != tc.want {
-				t.Fatalf("devinCredential = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// DEVIN_API_KEY wins over the credentials file; the file applies only when
-// the environment carries no key, and neither source yields no key.
-func TestDevinAPIKeyPrefersEnvironment(t *testing.T) {
-	t.Setenv("DEVIN_API_KEY", "")
-	configRoot := t.TempDir()
-	t.Setenv("AppData", configRoot)
-	t.Setenv("XDG_CONFIG_HOME", configRoot)
-	t.Setenv("HOME", configRoot)
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentials := filepath.Join(configDir, "devin", "credentials.toml")
-	if err := os.MkdirAll(filepath.Dir(credentials), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(credentials, []byte("windsurf_api_key = \"file-key\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DEVIN_API_KEY", "env-key")
-	if got := devinAPIKey(); got != "env-key" {
-		t.Fatalf("environment key must win: %q", got)
-	}
-	t.Setenv("DEVIN_API_KEY", "")
-	if got := devinAPIKey(); got != "file-key" {
-		t.Fatalf("credentials file key = %q", got)
-	}
-	if err := os.Remove(credentials); err != nil {
-		t.Fatal(err)
-	}
-	if got := devinAPIKey(); got != "" {
-		t.Fatalf("no source must yield no key: %q", got)
+	if echo := readTestFile(t, scenario.echoPath); strings.Count(echo, "\n") != 2 || strings.Contains(echo, `"method":"authenticate"`) {
+		t.Fatalf("a refused session must stop after initialize and session/new:\n%s", echo)
 	}
 }
 
