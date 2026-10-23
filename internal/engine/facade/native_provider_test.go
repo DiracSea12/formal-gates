@@ -250,6 +250,9 @@ func startNativeProviderDriver(t *testing.T, name string) (*validationDriver, *n
 	receipt := testReceipt()
 	receipt.RequirementSource, receipt.Artifacts[0].Path = ".gates/requirements.md", ".gates/requirements.md"
 	receipt.RequirementRevision, receipt.Artifacts[0].Revision = revision, revision
+	if err := CompleteIntakeClarification(&receipt); err != nil {
+		t.Fatal(err)
+	}
 	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, VCSRunner: runner, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
@@ -710,6 +713,9 @@ func TestP4PublicDeletionPreservesCandidateAndDelivery(t *testing.T) {
 			receipt := testReceipt()
 			receipt.RequirementSource, receipt.Artifacts[0].Path = ".gates/requirements.md", ".gates/requirements.md"
 			receipt.RequirementRevision, receipt.Artifacts[0].Revision = revision, revision
+			if err := CompleteIntakeClarification(&receipt); err != nil {
+				t.Fatal(err)
+			}
 			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, VCSRunner: runner, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: "p4", RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 			if err != nil {
 				t.Fatal(err)

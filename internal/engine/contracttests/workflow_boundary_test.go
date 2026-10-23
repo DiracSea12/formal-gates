@@ -67,13 +67,17 @@ const workflowIntakeDocument = "# Delivery\n\n## 需求点\n\n### REQ-001：命�
 func workflowIntakeReceipt() facade.IntakeConfirmationReceipt {
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(workflowIntakeDocument)))
 	solution := fmt.Sprintf("%x", sha256.Sum256([]byte("# Solution\n")))
-	return facade.IntakeConfirmationReceipt{
+	receipt := facade.IntakeConfirmationReceipt{
 		IntakeID: "11111111111111111111111111111111",
 		Source:   facade.DefaultIntakeSource, Authority: facade.DefaultIntakeAuthority, Transport: facade.DefaultIntakeTransport,
 		RequirementSource: "requirements.md", RequirementRevision: revision,
 		Artifacts:      []facade.IntakeArtifact{{Path: "requirements.md", Revision: revision}, {Path: "design.md", Revision: solution}},
 		SolutionSource: "design.md", SolutionRevision: solution, SolutionDigest: "sha256:" + solution,
 	}
+	if err := facade.CompleteIntakeClarification(&receipt); err != nil {
+		panic(err)
+	}
+	return receipt
 }
 
 func verticalStartRequest(runID string, receipt facade.IntakeConfirmationReceipt) facade.StartRequest {

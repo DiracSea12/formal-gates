@@ -368,6 +368,7 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 	fs.Var(&artifactDocuments, "artifact-document", "original displayed confirmation material position; repeatable")
 	listMaterials := fs.Bool("materials", false, "list project confirmation materials without saving a candidate")
 	precheck := fs.Bool("precheck", false, "read and project the complete requirement before confirmation; creates no run")
+	clarificationComplete := fs.Bool("clarification-complete", false, "explicitly record completed requirement clarification for the current materials; only with --precheck")
 	saveCandidate := fs.String("save-candidate", "", "save the complete program-generated intake candidate; creates no run")
 	requirementPath := fs.String("requirement", "", "requirement document path for --precheck")
 	solutionPath := fs.String("solution", "", "solution material for --precheck; defaults to the requirement document")
@@ -375,6 +376,9 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 	fs.Var(&artifacts, "artifact", "additional confirmation material for --precheck; repeat as needed")
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
+	}
+	if *clarificationComplete && (!*precheck || *listMaterials) {
+		return 1, fmt.Errorf("--clarification-complete requires --precheck with selected intake materials; startup never records clarification completion")
 	}
 	if *precheck {
 		if *listMaterials {
@@ -394,6 +398,11 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 		}
 		if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
 			return 1, err
+		}
+		if *clarificationComplete {
+			if err := facade.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
+				return 1, err
+			}
 		}
 		position := 0
 		if *saveCandidate != "" {

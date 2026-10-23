@@ -1,6 +1,7 @@
 package facade
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,37 @@ import (
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/requirement"
 )
+
+const InvalidIntakeClarification = "INVALID_INTAKE_CLARIFICATION"
+
+// CompleteIntakeClarification records the caller's explicit completion of
+// requirement clarification for these materials; it does not confirm startup.
+func CompleteIntakeClarification(receipt *IntakeConfirmationReceipt) error {
+	digest, err := IntakeDigest(*receipt)
+	if err == nil {
+		receipt.ClarificationDigest = digest
+	}
+	return err
+}
+
+func validateIntakeClarification(receipt IntakeConfirmationReceipt) error {
+	if receipt.ClarificationDigest == "" {
+		return fmt.Errorf("%s: requirement clarification completion is missing; complete clarification and precheck with --clarification-complete", InvalidIntakeClarification)
+	}
+	value, ok := strings.CutPrefix(receipt.ClarificationDigest, "sha256:")
+	decoded, err := hex.DecodeString(value)
+	if !ok || err != nil || len(decoded) != 32 || strings.ToLower(value) != value {
+		return fmt.Errorf("%s: clarificationDigest must be a lowercase sha256 digest", InvalidIntakeClarification)
+	}
+	digest, err := IntakeDigest(receipt)
+	if err != nil {
+		return err
+	}
+	if receipt.ClarificationDigest != digest {
+		return fmt.Errorf("%s: requirement clarification completion is outdated for the current materials; clarify the changed requirements and precheck with --clarification-complete", InvalidIntakeClarification)
+	}
+	return nil
+}
 
 // IntakeMaterial is the complete normalized content shown for confirmation.
 type IntakeMaterial = protocol.IntakeMaterial
@@ -130,6 +162,7 @@ func prepareConfirmedIntake(root string, receipt *IntakeConfirmationReceipt, str
 	}
 	preview, err := PrepareIntake(root, receipt.RequirementSource, receipt.SolutionSource, paths, structured)
 	preview.IntakeCandidate.IntakeID = receipt.IntakeID
+	preview.IntakeCandidate.ClarificationDigest = receipt.ClarificationDigest
 	return preview, err
 }
 

@@ -28,7 +28,7 @@ import (
 
 func testReceipt() IntakeConfirmationReceipt {
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(validationDocument)))
-	return IntakeConfirmationReceipt{
+	receipt := IntakeConfirmationReceipt{
 		IntakeID:          "11111111111111111111111111111111",
 		Source:            DefaultIntakeSource,
 		Authority:         DefaultIntakeAuthority,
@@ -37,6 +37,10 @@ func testReceipt() IntakeConfirmationReceipt {
 		Artifacts:        []IntakeArtifact{{Path: "requirements.md", Revision: revision}},
 		SolutionRevision: revision, SolutionDigest: "sha256:" + revision,
 	}
+	if err := CompleteIntakeClarification(&receipt); err != nil {
+		panic(err)
+	}
+	return receipt
 }
 
 func TestTerminalRunRetainsOnlyDurableEvidenceAndReplaysReadOnly(t *testing.T) {

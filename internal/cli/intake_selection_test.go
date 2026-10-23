@@ -18,6 +18,9 @@ import (
 
 func chooseCLIIntake(t *testing.T, root string, receipt *facade.IntakeConfirmationReceipt, configuration string) {
 	t.Helper()
+	if err := facade.CompleteIntakeClarification(receipt); err != nil {
+		t.Fatal(err)
+	}
 	if receipt.IntakeID == "" {
 		if err := facade.IdentifyIntake(receipt); err != nil {
 			t.Fatal(err)
@@ -122,7 +125,7 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
 	var output bytes.Buffer
-	if _, err := runWorkflowStart([]string{"--root", root, "--precheck", "--requirement", "requirements.md"}, IO{Stdout: &output}); err != nil {
+	if _, err := runWorkflowStart([]string{"--root", root, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Stdout: &output}); err != nil {
 		t.Fatal(err)
 	}
 	var intake struct {

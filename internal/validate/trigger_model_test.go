@@ -51,10 +51,29 @@ func TestSkillDescriptionDeclaresTriggerModel(t *testing.T) {
 }
 func TestSkillIntakeBodyDeclaresDefaultRemindOnce(t *testing.T) {
 	skill := readWorktreeFile(t, "SKILL.md")
-	for _, rule := range []string{"默认提醒一次", "检测到复杂需求，建议走 formal-gates 流程", "非修改性的提问、解释、诊断和 review 不触发正式流程", "主代理不得自行触发", "先做材料预检并读取结构投影，再展示该文件全文与精确 revision", "REQ/AC 结构须在启动确认前通过校验", "用户在对话明确回复", "模型据此调用 confirm_start 或既有 workflow start", "程序不扫描聊天或鉴别回复来源", "不再请求启动弹窗"} {
+	for _, rule := range []string{"默认提醒一次", "检测到复杂需求，建议走 formal-gates 流程", "非修改性的提问、解释、诊断和 review 不触发正式流程", "主代理不得自行触发", "先读取上下文、仓库和既有决定", "只询问影响范围、公开行为、验收或主要架构的实质缺口", "完整明确的需求不反复提问，但须明确说明无待澄清问题", "workflow start --precheck --clarification-complete", "读取结构投影，再展示该文件全文与精确 revision", "REQ/AC 结构须在启动确认前通过校验", "用户在对话明确回复", "模型据此调用 confirm_start 或既有 workflow start", "程序不扫描聊天或鉴别回复来源", "不再请求启动弹窗"} {
 		assertHasText(t, skill, rule)
 	}
 }
+func TestSkillIntakeExplainsOrderedSteps(t *testing.T) {
+	skill := readWorktreeFile(t, "SKILL.md")
+	_, order, found := strings.Cut(skill, "按“")
+	if !found {
+		t.Fatal("intake order is absent")
+	}
+	order, _, found = strings.Cut(order, "”的顺序受理")
+	if !found {
+		t.Fatal("intake order is incomplete")
+	}
+	for _, step := range []string{"需求澄清", "核对需求与方案", "路线草案", "面板或对话选配置", "对话确认启动"} {
+		_, remaining, found := strings.Cut(order, step)
+		if !found {
+			t.Fatalf("intake step %q is missing or out of order", step)
+		}
+		order = remaining
+	}
+}
+
 func TestSkillDelegatesAdvancementToCurrentCLI(t *testing.T) {
 	skill := readWorktreeFile(t, "SKILL.md")
 	assertHasText(t, skill, "主代理只负责需求语义、事实核实、完整材料展示和真实用户决定")

@@ -533,6 +533,11 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	if strings.TrimSpace(options.Request.IntakeConfirmationReceipt.Digest) != "" && options.Request.IntakeConfirmationReceipt.Digest != digest {
 		return nil, Run{}, fmt.Errorf("%s: intake confirmation digest mismatch", InvalidIntakeConfirmation)
 	}
+	if sliceStart == nil {
+		if err := validateIntakeClarification(req.IntakeConfirmationReceipt); err != nil {
+			return nil, Run{}, err
+		}
+	}
 	var initialMaterials *IntakePreview
 	if strings.TrimSpace(options.ArtifactRoot) != "" && sliceStart == nil {
 		preview, err := captureIntake(options.ArtifactRoot, &req.IntakeConfirmationReceipt)

@@ -127,7 +127,7 @@ func TestWorkflowStartBindsConfigurationAfterStructuredPrecheck(t *testing.T) {
 	var out, stderr bytes.Buffer
 	streams := IO{Stdout: &out, Stderr: &stderr}
 	candidatePath := filepath.Join(t.TempDir(), "intake.json")
-	if code := runWithHostConfirmation(t, []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "requirements.md", "--save-candidate", candidatePath}, streams); code != 0 {
+	if code := runWithHostConfirmation(t, []string{"workflow", "start", "--precheck", "--clarification-complete", "--root", root, "--requirement", "requirements.md", "--save-candidate", candidatePath}, streams); code != 0 {
 		t.Fatal(code, stderr.String())
 	}
 	var preview facade.IntakePreview

@@ -852,6 +852,9 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 
 func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, facade.Run, error) {
 	t.Helper()
+	if err := facade.CompleteIntakeClarification(&options.Request.IntakeConfirmationReceipt); err != nil {
+		t.Fatal(err)
+	}
 	if options.Request.IntakeConfirmationReceipt.IntakeID == "" {
 		if err := facade.IdentifyIntake(&options.Request.IntakeConfirmationReceipt); err != nil {
 			t.Fatal(err)

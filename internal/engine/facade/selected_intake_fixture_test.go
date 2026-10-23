@@ -9,6 +9,9 @@ func prepareIdentifiedIntake(t *testing.T, root, requirement, solution string, a
 	t.Helper()
 	preview, err := PrepareIntake(root, requirement, solution, artifacts, structured)
 	if err == nil {
+		err = CompleteIntakeClarification(&preview.IntakeCandidate)
+	}
+	if err == nil {
 		err = IdentifyIntake(&preview.IntakeCandidate)
 	}
 	return preview, err

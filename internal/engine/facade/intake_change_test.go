@@ -432,6 +432,7 @@ func TestResetReconfirmsCurrentSelectedMaterials(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeReset.IntakeCandidate.IntakeID = initial.IntakeCandidate.IntakeID
+	beforeReset.IntakeCandidate.ClarificationDigest = initial.IntakeCandidate.ClarificationDigest
 	request, err := f.PrepareControl(ControlInput{Request: protocol.ControlReset})
 	if err != nil {
 		t.Fatal(err)

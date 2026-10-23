@@ -35,8 +35,9 @@ installed-target 身份精确匹配；不匹配返回 `UNSUPPORTED_RUN_VERSION`�
 
 ## 启动前受理
 
-主代理先从仓库和已确认记录解决事实问题，只有影响范围、公开行为、验收或主要架构的
-未决选择才询问。无待澄清问题时明确说明。完整需求与方案写入唯一正式
+主代理先读取上下文，从仓库和已确认记录解决事实问题，只有影响范围、公开行为、验收或主要架构的
+实质缺口才询问。完整明确的需求不反复提问，但须明确说明无待澄清问题。向用户回述需求与
+重大技术选择、核对方案，消除实质缺口后明确说明需求澄清已完成，再拟定路线草案。完整需求与方案写入唯一正式
 UTF-8 Markdown 文件；不要求用户原始输入采用固定模板。
 
 主代理只创作标题、要求、验收条件、来源和方案的语义正文，路线草案随方案材料保存。固定 Markdown 章节、
@@ -83,11 +84,11 @@ Markdown fenced JSON 块写入同一正式需求文件的方案节。JSON 直接
 主代理按 [SKILL.md](../SKILL.md) 的路线变更规则提示用户；同一结构 revision 不重复通知，
 不因提案更新主动重新弹出配置面板。当前来源改变不绕过原拓扑、计划确认或宿主权限策略。
 
-**次序固定为：材料预检与结构投影 → 展示完整文件与精确 revision → 校验配置与材料 → 用户在对话明确确认开始 → start。**
+**次序固定为：需求澄清 → 核对需求与方案 → 路线草案 → 显式标记并预检、展示完整文件与精确 revision → 面板或对话选配置 → 用户在对话明确确认开始 → start。**
 启动前预检使用 start 的材料准备模式，保存载荷，不创建 run：
 
 ```bash
-formal-gates workflow start --precheck --document <原需求文档序号>
+formal-gates workflow start --precheck --clarification-complete --document <原需求文档序号>
 ```
 
 输出 `content` 全文、`revision` 精确内容摘要、`requirementDocument` 结构投影，以及
@@ -100,11 +101,22 @@ formal-gates workflow start --precheck --document <原需求文档序号>
 固定 transport 均由程序组装，无需手抄。预检默认把完整 candidate 存入项目所属的
 `.gates/tmp/intake` 载荷目录，返回 `intake` 序号；保存候选不代表确认，不创建 run，
 不读取或写入 admission/registry。材料选择 flags 仅供 precheck；正常 start 只接收
-由宿主原生确认通道接纳的原载荷。精确 `--requirement/--solution/--artifact` 与
+在完整展示后取得用户对话启动确认的原载荷。精确 `--requirement/--solution/--artifact` 与
 `--save-candidate` 文件接口仅供人工或程序集成。预检总是尝试解析 REQ/AC 结构；
 普通材料也可形成候选，不能把候选已保存当作材料合格。启动确认前严格校验需求结构。
 材料或配置校验失败先修正，不请求确认；材料修改后重新预检、展示和确认。确认前可以拟定待审路线，但不启动开发 run、不批准或执行拆分拓扑、不派发后续代理。预检的通过
 不是产品审、技术审或 QA 的 PASS。
+
+`--clarification-complete` 是调用方对需求澄清实际完成的显式声明，只能与选定材料的
+`--precheck` 使用；普通预览和材料列表不产生标记。程序在原 receipt 的 `clarificationDigest`
+记录既有 canonical `digest`，覆盖需求、方案及全部 artifacts；标记不参与自身摘要。
+Prepare 不产生标记；Check 与当前材料重读只保留原标记，不因材料变化刷新它。公共主 run Start 校验标记缺失、格式无效、
+与当前材料版本不符，返回 `INVALID_INTAKE_CLARIFICATION` 及具体原因，且不创建 run；
+MCP `confirm_start`、CLI 和直接 Start 共用该校验，不自动补标记。材料修改后必须重新澄清核对
+并显式预检。模型负责真实澄清，程序不鉴别聊天来源、不追加弹窗或签名。已有 run 的 Open
+恢复与 child 的父级继承不追加此启动前置。保存或启用配置、历史标记、选路证据和
+`confirmation=conversation` 均不替代当前材料标记。普通设置库面板随时可开；受理面板顺序
+由上述受理规则约束，面板及 SelectIntake 本身不增加澄清硬门。
 
 ### 面板与对话选择流程
 

@@ -16,8 +16,11 @@ not severity: project boundaries and P0–P3 definitions belong to
 | current-authority | P1 | `references/install-and-hooks.md` | Installation transactions, host guidance, hooks and actual capability qualification. |
 | current-authority | P1 | `references/qa-operations.md` | Approved QA recipes, actual execution receipts and exact operation authority. |
 
-Structural precheck and full-file/revision confirmation precede development-run
-start. Start binds the confirmed typed intake receipt; first drive registers it
+Requirement clarification, checking the requirements and solution, and a draft route
+precede intake configuration selection and conversational startup confirmation.
+Explicit clarification completion binds all current intake materials; public Start
+rejects missing, invalid, or outdated markers. Structural precheck and full-file/revision
+confirmation precede development-run start. Start binds the confirmed typed intake receipt; first drive registers it
 without repeating confirmation. Formal execution consumes issued work on the
 selected platform automatically; user choices remain typed Ask decisions.
 

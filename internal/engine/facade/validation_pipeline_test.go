@@ -307,6 +307,9 @@ func startValidationDriverAtVCS(t *testing.T, root, provider string, runner vcs.
 	}
 	receipt := preview.IntakeCandidate
 	receipt.Coverage = inventory
+	if err := CompleteIntakeClarification(&receipt); err != nil {
+		t.Fatal(err)
+	}
 	_, mocked := runner.(*testkit.FrozenGitRepo)
 	var f *Facade
 	var r Run

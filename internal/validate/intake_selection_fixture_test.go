@@ -7,6 +7,9 @@ import (
 )
 
 func chooseValidationIntake(root string, receipt *facade.IntakeConfirmationReceipt, configuration string, home ...string) error {
+	if err := facade.CompleteIntakeClarification(receipt); err != nil {
+		return err
+	}
 	if err := facade.IdentifyIntake(receipt); err != nil {
 		return err
 	}

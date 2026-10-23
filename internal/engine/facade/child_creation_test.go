@@ -358,6 +358,9 @@ func nativeMasterAt(t *testing.T, root, base string, inventory *protocol.Coverag
 	receipt := testReceipt()
 	receipt.Coverage = inventory
 	receipt.RequirementRevision, receipt.Artifacts[0].Revision = revision, revision
+	if err := CompleteIntakeClarification(&receipt); err != nil {
+		t.Fatal(err)
+	}
 	var selection *protocol.FlowSelection
 	if len(selections) > 0 {
 		selection = selections[0]
@@ -1217,6 +1220,7 @@ func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			current.IntakeCandidate.IntakeID = preview.IntakeCandidate.IntakeID
+			current.IntakeCandidate.ClarificationDigest = preview.IntakeCandidate.ClarificationDigest
 			master.control(protocol.ControlConfirmTopology, "split", protocol.ReviewDecisionPayload{Topology: splitTopologyDecision(protocol.ACOwner{AC: "AC-001", Owner: "lane-core"})})
 			master.drive()
 			parent := driverState(t, master)

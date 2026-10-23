@@ -79,6 +79,9 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
 		t.Fatal(err)
 	}
+	if err := facade.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
+		t.Fatal(err)
+	}
 	candidate, position, err := facade.SaveOriginalPayload(workflowPayloadDirectory(canonical, "", "intake"), mustJSON(t, preview.IntakeCandidate))
 	if err != nil {
 		t.Fatal(err)
