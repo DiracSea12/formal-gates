@@ -38,6 +38,11 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			for _, instruction := range []string{"completion submits the implementation candidate", "Do not use remainingWork only to wait for these checks", "编辑与调用准备完成后提交候选", "未经执行不得声称检查通过"} {
+				if !strings.Contains(before.Prompt, instruction) {
+					t.Fatalf("%s completion guidance omits the honest program-check boundary: %s", role, instruction)
+				}
+			}
 			prior := &protocol.WorkerResult{ActionID: "edit", Digest: "accepted-partial", Outcome: protocol.OutcomePass, Validation: result.Validation}
 			if role == "engine.development.batch.v6" {
 				input.Validation.Development.Result = prior
@@ -51,7 +56,7 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 			if reflect.DeepEqual(before, after) || !strings.Contains(after.Prompt, result.Validation.Development.RemainingWork) || before.Input.Pending != after.Input.Pending {
 				t.Fatal("progress did not change material while retaining issued action/attempt")
 			}
-			finalRaw := []byte(`{"summary":"Completed the public command","completion":{"dod":[],"handoff":"Ready for approved checks"}}`)
+			finalRaw := []byte(`{"summary":"Implementation candidate ready; approved checks have not run","completion":{"dod":[],"handoff":"Program must freeze the candidate and run approved checks; no check result is claimed"}}`)
 			final, err := DecodeResultWithPaths(input, "final", finalRaw, "original-final-output", []string{})
 			if err != nil {
 				t.Fatal(err)
@@ -86,6 +91,9 @@ func TestReadOnlyDevelopmentPreparationRetainsOriginalDuty(t *testing.T) {
 	material, err := Render(input, catalog)
 	if err != nil || !material.ReadOnly {
 		t.Fatal("missing EDIT calls did not retain the read-only preparation duty", err)
+	}
+	if strings.Contains(material.Prompt, "completion submits the implementation candidate") {
+		t.Fatal("read-only EDIT preparation received writable completion guidance")
 	}
 	commands := []string{"project-edit", "project-build", "project-tests"}
 	raw, err := json.Marshal(DevelopmentContinuation{Commands: commands, Summary: "Prepared declared calls without changing files", RemainingWork: "Implement public behavior and run the approved calls"})

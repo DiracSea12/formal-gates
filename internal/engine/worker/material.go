@@ -112,7 +112,7 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 		instructions += " Associate only actual test material files with cases or their referenced shared steps. Remove temporary build and test outputs from the workspace before reporting completion, or produce them outside the workspace. Do not return a separate development path declaration."
 	}
 	if completionBatch(input) != nil && !value.ReadOnly {
-		instructions += " completion.dod is an ordered array matching the issued batch criteria, each with non-empty semantic evidence; do not copy IDs. Approved command execution and its evidence belong to the program."
+		instructions += " completion.dod is an ordered array matching the issued batch criteria, each with non-empty semantic evidence; do not copy IDs. completion submits the implementation candidate once edits and required calls are ready; the program then freezes it, runs approved checks and decides batch completion. In DoD/handoff, distinguish implementation evidence from checks pending program execution; never claim unexecuted results. Do not use remainingWork only to wait for these checks. 编辑与调用准备完成后提交候选；DoD/交接如实标明待程序验证，未经执行不得声称检查通过；仅等待批准检查不填 remainingWork。"
 	}
 	schema, err := ResultSchema(input)
 	if err != nil {
