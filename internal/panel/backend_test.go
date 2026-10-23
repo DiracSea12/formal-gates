@@ -857,7 +857,7 @@ func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, f
 			t.Fatal(err)
 		}
 	}
-	directory := filepath.Join(options.Root, ".gates", "payloads", "intake")
+	directory := filepath.Join(options.Root, ".gates", "tmp", "intake")
 	position, err := facade.SaveOriginalCandidate(directory, options.Request.IntakeConfirmationReceipt)
 	if err != nil {
 		t.Fatal(err)

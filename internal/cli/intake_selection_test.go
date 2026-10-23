@@ -102,7 +102,7 @@ func TestIntakeChoiceSupportsRelativeProjectAndExactCandidate(t *testing.T) {
 		if selection.IntakeID != preview.IntakeCandidate.IntakeID || selection.Configuration != settings.DefaultConfigurationName || !filepath.IsAbs(selection.Candidate) {
 			t.Fatalf("selection lost candidate identity: %+v", selection)
 		}
-		body, err := os.ReadFile(filepath.Join(root, ".gates", "payloads", "intake-selection", selection.IntakeID))
+		body, err := os.ReadFile(filepath.Join(root, ".gates", "tmp", "intake-selection", selection.IntakeID))
 		if err != nil {
 			t.Fatal(err)
 		}

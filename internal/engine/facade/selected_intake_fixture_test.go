@@ -27,7 +27,7 @@ func selectOriginalIntake(t *testing.T, options StartOptions) {
 		}
 		configuration = effective.ConfigurationName
 	}
-	directory := filepath.Join(options.Root, ".gates", "payloads", "intake")
+	directory := filepath.Join(options.Root, ".gates", "tmp", "intake")
 	position, err := SaveOriginalCandidate(directory, options.Request.IntakeConfirmationReceipt)
 	if err != nil {
 		t.Fatal(err)

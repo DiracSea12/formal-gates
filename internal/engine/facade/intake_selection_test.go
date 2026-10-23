@@ -20,7 +20,7 @@ func publishSelectionIntake(t *testing.T, root string) (IntakeConfirmationReceip
 	if err := IdentifyIntake(&preview.IntakeCandidate); err != nil {
 		t.Fatal(err)
 	}
-	directory := filepath.Join(root, ".gates", "payloads", "intake")
+	directory := filepath.Join(root, ".gates", "tmp", "intake")
 	position, err := SaveOriginalCandidate(directory, preview.IntakeCandidate)
 	if err != nil {
 		t.Fatal(err)

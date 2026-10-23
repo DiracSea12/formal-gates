@@ -37,7 +37,7 @@ func intakeSelectionPath(root, identity string) (string, error) {
 	if err != nil || len(decoded) != 16 {
 		return "", fmt.Errorf("%s: precheck a new intake and explicitly select its configuration", IntakeSelectionRequired)
 	}
-	return filepath.Join(root, ".gates", "payloads", "intake-selection", identity), nil
+	return filepath.Join(root, ".gates", "tmp", "intake-selection", identity), nil
 }
 
 // SelectIntake validates and records an explicit configuration choice. Saving

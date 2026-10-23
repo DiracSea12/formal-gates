@@ -85,7 +85,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	if err := json.Unmarshal(body, &original); err != nil {
 		t.Fatal(err)
 	}
-	body, err = os.ReadFile(filepath.Join(root, ".gates", "payloads", "intake-selection", original.IntakeID))
+	body, err = os.ReadFile(filepath.Join(root, ".gates", "tmp", "intake-selection", original.IntakeID))
 	if err != nil {
 		t.Fatal(err)
 	}

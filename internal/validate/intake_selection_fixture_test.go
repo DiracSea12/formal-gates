@@ -10,7 +10,7 @@ func chooseValidationIntake(root string, receipt *facade.IntakeConfirmationRecei
 	if err := facade.IdentifyIntake(receipt); err != nil {
 		return err
 	}
-	directory := filepath.Join(root, ".gates", "payloads", "intake")
+	directory := filepath.Join(root, ".gates", "tmp", "intake")
 	position, err := facade.SaveOriginalCandidate(directory, *receipt)
 	if err != nil {
 		return err

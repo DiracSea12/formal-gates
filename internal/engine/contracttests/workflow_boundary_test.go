@@ -45,7 +45,7 @@ func verifiedStartFixture(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	receipt := workflowIntakeReceipt()
-	directory := filepath.Join(root, ".gates", "payloads", "intake")
+	directory := filepath.Join(root, ".gates", "tmp", "intake")
 	position, err := facade.SaveOriginalCandidate(directory, receipt)
 	if err != nil {
 		t.Fatal(err)
