@@ -262,6 +262,44 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 	}
 }
 
+func TestPanelDOMSaveTarget(t *testing.T) {
+	browser := panelBrowser(t)
+	home := panelHome(t)
+	root := t.TempDir()
+	for scope, name := range map[string]string{"project": "工作", "user": "用户配置"} {
+		if _, err := settings.SaveConfiguration(root, home, scope, name, "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := settings.UseConfiguration(root, home, "project", "工作", nil); err != nil {
+		t.Fatal(err)
+	}
+	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	window, err := server.NewWindow("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	dump := cdpDOM(t, browser, window.URL+"&probe=savetarget", 390, 844)
+	domResults(t, dump)
+	state, err := (Backend{Root: root, Home: home}).State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, option := range state.Configurations {
+		if option.Name == "工作" {
+			t.Fatal("explicitly deleted target still exists")
+		}
+		if option.Name == "用户配置" {
+			found = option.Scope == "user" && reflect.DeepEqual(option.Configuration.FlowSelection.Disabled, []string{"repair"})
+		}
+	}
+	if !found {
+		t.Fatal("dropdown save did not persist the source draft in the selected user configuration")
+	}
+}
+
 func TestPanelDOMSupersededIntake(t *testing.T) {
 	browser := panelBrowser(t)
 	home := panelHome(t)

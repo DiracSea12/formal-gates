@@ -332,6 +332,9 @@ input:focus{border-color:var(--accent)}
 .savebar .sm.dan{color:#fca5a5;border-color:rgba(251,129,129,.5)}
 .savebar .hint{font-size:11px;color:var(--dim)}
 .savebar input[type=text]{background:#0d1117}
+.save-existing select{flex:1;min-width:0;width:auto}
+.save-existing button{flex:none}
+.savebar button:disabled{opacity:.45;cursor:default}
 /* Closed window: the page body is replaced by one line explaining why, so this
    is the only thing left on screen. */
 .closed{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:15px}

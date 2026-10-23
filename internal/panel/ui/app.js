@@ -1519,19 +1519,53 @@ function renderSettingsRow() {
 
 // ---------- save mode ----------
 function renderSaveBar() {
-	const bar = $("#saveBar"); bar.textContent = "";
+	const bar = $("#saveBar");
+	if (saveMode && $("#drawer").classList.contains("open") && bar.contains(document.activeElement)) return;
+	const nameDraft = bar.querySelector("input[type=text]")?.value;
+	const scopeDraft = bar.querySelector('[aria-label="新配置保存位置"]')?.value;
+	const targetDraft = bar.querySelector('[aria-label="保存到已有配置"]')?.value;
+	bar.textContent = "";
 	if (!saveMode || !$("#drawer").classList.contains("open")) return;
 	const box = el("div", "savebar");
 	const bound = boundRuns(editing);
-	box.appendChild(el("div", "", "点列表中的配置保存到它；或存为新配置："));
+	box.appendChild(el("div", "", "存为新配置，或选择已有配置保存："));
 	const row1 = el("div", "row");
-	const nameInp = document.createElement("input"); nameInp.type = "text"; nameInp.value = uniqueName(editing + " 副本");
+	const nameInp = document.createElement("input"); nameInp.type = "text"; nameInp.value = nameDraft ?? uniqueName(editing + " 副本");
+	nameInp.setAttribute("aria-label", "新配置名称");
 	const scopeSel = document.createElement("select"); scopeSel.style.width = "90px";
+	scopeSel.setAttribute("aria-label", "新配置保存位置");
 	scopeSel.appendChild(new Option("项目", "project")); scopeSel.appendChild(new Option("用户", "user"));
+	if (scopeDraft) scopeSel.value = scopeDraft;
 	const create = el("button", "sm", "存为新配置");
 	create.onclick = () => { const nm = nameInp.value.trim(); if (nm) doSave(scopeSel.value, nm, false); };
 	row1.appendChild(nameInp); row1.appendChild(scopeSel); row1.appendChild(create);
 	box.appendChild(row1);
+	const row2 = el("div", "row save-existing");
+	const targetSel = document.createElement("select");
+	targetSel.setAttribute("aria-label", "保存到已有配置");
+	targetSel.appendChild(new Option("选择已有配置…", ""));
+	for (const o of state.configurations || []) {
+		if (!isBuiltin(o)) targetSel.appendChild(new Option(`${o.name}（${scopeLabel(o)}）`, JSON.stringify([o.scope || "project", o.name])));
+	}
+	if (targetDraft) {
+		if (![...targetSel.options].some(o => o.value === targetDraft)) {
+			const missing = new Option("目标已不可用，请重新选择", targetDraft);
+			missing.disabled = true;
+			targetSel.appendChild(missing);
+		}
+		targetSel.value = targetDraft;
+	}
+	const overwrite = el("button", "sm", "保存");
+	const updateTarget = () => { overwrite.disabled = !targetSel.value || targetSel.selectedOptions[0].disabled; };
+	targetSel.onchange = updateTarget;
+	updateTarget();
+	overwrite.onclick = () => {
+		const target = (state.configurations || []).find(o => !isBuiltin(o) && JSON.stringify([o.scope || "project", o.name]) === targetSel.value);
+		if (target) saveTarget(target);
+		else { toast("目标已不可用，请重新选择"); renderSaveBar(); }
+	};
+	row2.appendChild(targetSel); row2.appendChild(overwrite);
+	box.appendChild(row2);
 	const hint = el("div", "hint");
 	const boundNote = bound.length <= 2 ? `（${bound.map(runRef).join("、")}）` : "";
 	hint.textContent = bound.length ? `「${editing}」被 ${bound.length} 个未结束 run 绑定${boundNote}；保存它影响其后续派发。` : "保存到其他配置不影响任何已绑定 run。";

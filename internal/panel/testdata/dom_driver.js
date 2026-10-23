@@ -34,6 +34,73 @@ const insideViewport = (elm, name) => {
 
 const params = new URLSearchParams(location.search);
 
+if (params.get("probe") === "savetarget") {
+	await must(() => q("#cfgTitle").textContent === "工作", "source configuration loaded");
+	click(nodeByResp("repair"));
+	click(await until(() => q('.inspector button.tg[data-f="enabled"]')));
+	await must(() => dirtyShown(), "source draft changed");
+	const draft = JSON.stringify(work);
+	click(q("#save"));
+	await until(() => q("#saveBar .savebar"));
+	const target = q('#saveBar select[aria-label="保存到已有配置"]');
+	ok("existing save target dropdown is available", !!target);
+	if (!target) { fin(); return; }
+	const targetSelect = () => q('#saveBar select[aria-label="保存到已有配置"]');
+	const saveExisting = () => btn(q("#saveBar .save-existing"), "保存");
+	const initialState = await state();
+	const source = initialState.configurations.find(o => o.name === "工作").configuration;
+	const requests = [], realFetch = window.fetch.bind(window);
+	window.fetch = (url, init) => {
+		if (url === "/api/configurations" && init?.method === "POST") requests.push(JSON.parse(init.body));
+		return realFetch(url, init);
+	};
+	ok("target list contains writable configuration names and scopes only", target.options.length === 3 && [...target.options].slice(1).every(o => /工作（项目层）|用户配置（用户层）/.test(o.textContent)));
+	ok("unselected target cannot save", saveExisting().disabled);
+	const userTarget = JSON.stringify(["user", "用户配置"]);
+	setVal(target, userTarget); fire(target, "change");
+	target.focus();
+	await poll();
+	ok("focused target survives refresh without closing native selection", targetSelect() === target && document.activeElement === target && target.value === userTarget);
+	const nameInput = q("#saveBar input[type=text]");
+	setVal(nameInput, "独立的新名称");
+	setVal(q('#saveBar select[aria-label="新配置保存位置"]'), "user");
+	nameInput.focus();
+	await poll();
+	ok("focused new configuration name survives refresh", q("#saveBar input[type=text]") === nameInput && document.activeElement === nameInput && nameInput.value === "独立的新名称");
+	nameInput.blur();
+	await poll();
+	ok("refresh preserves both independent save inputs and target", q("#saveBar input[type=text]").value === "独立的新名称" && q('#saveBar select[aria-label="新配置保存位置"]').value === "user" && targetSelect().value === userTarget);
+	ok("selecting target neither switches source nor changes draft", editing === "工作" && JSON.stringify(work) === draft && dirtyShown() && requests.length === 0);
+	await must(() => q("#drawer").getBoundingClientRect().left >= -1, "save drawer opening animation completes");
+	for (const control of [targetSelect(), saveExisting(), q("#saveBar input[type=text]"), btn(q("#saveBar"), "存为新配置")]) insideViewport(control, control.getAttribute("aria-label") || control.textContent);
+	click(saveExisting());
+	const cancelDialog = await until(() => q(".dlg"));
+	ok("dropdown overwrite uses original confirmation naming target", !!cancelDialog && /用户配置.*用户层/.test(cancelDialog.textContent));
+	click(btn(cancelDialog, "取消"));
+	ok("cancel leaves original source draft and no save request", editing === "工作" && JSON.stringify(work) === draft && requests.length === 0);
+	click(saveExisting());
+	click(btn(await until(() => q(".dlg")), "覆盖"));
+	await must(() => editing === "用户配置" && !dirtyShown(), "confirmed dropdown save completes");
+	const savedRequest = requests.find(r => r.operation === "save");
+	ok("actual save request carries selected scope identity revision and full draft", !!savedRequest && savedRequest.scope === "user" && savedRequest.name === "用户配置" && savedRequest.overwrite === true && savedRequest.runId === "" && JSON.stringify(savedRequest.expected) === JSON.stringify(initialState.revisions) && JSON.stringify(savedRequest.candidate) === draft);
+	const savedState = await state();
+	ok("selected user configuration holds draft and original source is unchanged", savedState.configurations.find(o => o.name === "用户配置").configuration.flowSelection.disabled.includes("repair") && JSON.stringify(savedState.configurations.find(o => o.name === "工作").configuration) === JSON.stringify(source));
+	click(nodeByResp("repair"));
+	click(await until(() => q('.inspector button.tg[data-f="enabled"]')));
+	click(q("#save"));
+	await until(() => targetSelect());
+	setVal(targetSelect(), JSON.stringify(["project", "工作"])); fire(targetSelect(), "change");
+	const pendingDraft = JSON.stringify(work);
+	const beforeDelete = await state();
+	await api.post("/api/configurations", { operation: "delete", scope: "project", name: "工作", expected: beforeDelete.revisions });
+	await poll();
+	ok("removed target remains unavailable without selecting a different configuration", targetSelect().value === JSON.stringify(["project", "工作"]) && targetSelect().selectedOptions[0].disabled && saveExisting().disabled);
+	click(saveExisting());
+	ok("missing target cannot save or replace the draft", requests.filter(r => r.operation === "save").length === 1 && editing === "用户配置" && JSON.stringify(work) === pendingDraft);
+	fin();
+	return;
+}
+
 if (params.get("probe") === "bounds") {
 	// Settle until the element's rect stops changing, so slide/fade transitions
 	// cannot produce mid-animation bounds.
@@ -137,7 +204,9 @@ if (params.get("probe") === "revisions") {
 	click(q("#save"));
 	await until(() => !!q("#saveBar .savebar"), 60);
 	const targetName = q("#cfgTitle").textContent;
-	click(row(targetName));
+	const staleTarget = q('#saveBar select[aria-label="保存到已有配置"]');
+	setVal(staleTarget, JSON.stringify([option(targetName).scope || "project", targetName])); fire(staleTarget, "change");
+	click(btn(q("#saveBar .save-existing"), "保存"));
 	const saveErr = await until(() => /changed since|已更改|修订|别处被修改/i.test(errText()) ? errText() : null, 180);
 	ok("stale config save rejected", !!saveErr);
 	ok("draft kept after rejected save", dirtyShown() && q("#cfgTitle").textContent === targetName);
