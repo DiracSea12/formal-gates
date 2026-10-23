@@ -710,6 +710,7 @@ const (
 // host. File verification and canonical digesting belong to the facade before
 // admission. The initial receipt remains separate from later confirmed revisions.
 type IntakeConfirmationReceipt struct {
+	IntakeID            string             `json:"intakeID,omitempty"`
 	Coverage            *CoverageInventory `json:"coverage,omitempty"`
 	Source              string             `json:"source"`
 	Authority           IntakeAuthority    `json:"authority"`

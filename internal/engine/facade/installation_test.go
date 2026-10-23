@@ -108,7 +108,7 @@ func TestStartRecoveryKeepsAdmissionThroughRootAlias(t *testing.T) {
 	if err := writeJSONAtomic(startIntentPath(root, runID), startIntent{RunID: runID, Admission: *admission}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Start(StartOptions{Root: alias, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: runID, IntakeConfirmationReceipt: testReceipt()}, Admission: admission}); err != nil {
+	if _, _, err := startWithSelectedIntake(t, StartOptions{Root: alias, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: runID, IntakeConfirmationReceipt: testReceipt()}, Admission: admission}); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := Open(root, runID)
@@ -204,7 +204,7 @@ func TestCandidateWriterRequiresCompleteAdmission(t *testing.T) {
 			case "provider":
 				incomplete.Provider = ""
 			}
-			_, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "missing-" + missing, IntakeConfirmationReceipt: testReceipt()}, Admission: &incomplete})
+			_, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "missing-" + missing, IntakeConfirmationReceipt: testReceipt()}, Admission: &incomplete})
 			if err == nil || !strings.Contains(err.Error(), UnregisteredInstall) {
 				t.Fatalf("incomplete binding=%v", err)
 			}
@@ -214,7 +214,7 @@ func TestCandidateWriterRequiresCompleteAdmission(t *testing.T) {
 		})
 	}
 	wrongProvider := *a
-	if _, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "provider-mismatch", Provider: "zcode", IntakeConfirmationReceipt: testReceipt()}, Admission: &wrongProvider}); err == nil || !strings.Contains(err.Error(), UnregisteredInstall) {
+	if _, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "provider-mismatch", Provider: "zcode", IntakeConfirmationReceipt: testReceipt()}, Admission: &wrongProvider}); err == nil || !strings.Contains(err.Error(), UnregisteredInstall) {
 		t.Fatalf("provider mismatch=%v", err)
 	}
 }
@@ -237,7 +237,7 @@ func TestStaleStartRecoveryRetainsItsOriginalPrefix(t *testing.T) {
 	}
 	before := installationFiles(t, filepath.Join(root, EngineNamespace))
 	next := advanceInstallation(t, *a)
-	_, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: id, IntakeConfirmationReceipt: testReceipt()}, Admission: &next})
+	_, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: id, IntakeConfirmationReceipt: testReceipt()}, Admission: &next})
 	if !errors.Is(err, errStaleFencingToken) {
 		t.Fatalf("stale prefix recovery=%v", err)
 	}
@@ -254,7 +254,7 @@ func TestPersistenceRecoveryUsesOwningInstallation(t *testing.T) {
 				root := t.TempDir()
 				verifiedStartFixture(t, root)
 				a := testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)
-				f, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "recovery", IntakeConfirmationReceipt: testReceipt()}, Admission: a})
+				f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "recovery", IntakeConfirmationReceipt: testReceipt()}, Admission: a})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -488,7 +488,7 @@ func TestNewInstallationStartsWithoutWritingFencedOwnerPeer(t *testing.T) {
 	old := startIntervalRun(t, root, "old-owner", transcript)
 	before := installationFiles(t, old.stateDir)
 	next := advanceInstallation(t, old.admission)
-	f, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Owner: OwnerBinding{Transcript: transcript, Provider: meteredProvider}, Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "new-owner", IntakeConfirmationReceipt: testReceipt()}, Admission: &next})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Owner: OwnerBinding{Transcript: transcript, Provider: meteredProvider}, Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "new-owner", IntakeConfirmationReceipt: testReceipt()}, Admission: &next})
 	if err != nil {
 		t.Fatalf("new installation start=%v", err)
 	}
@@ -511,7 +511,7 @@ func TestFencedTerminalWindowsRetainEvidenceAndAllowPureReplay(t *testing.T) {
 		t.Run(window, func(t *testing.T) {
 			root := t.TempDir()
 			verifiedStartFixture(t, root)
-			f, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "terminal", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
+			f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "terminal", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -628,7 +628,7 @@ func TestRegistryWindowFencesDelayedProcessAndReleasesAfterCrash(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	verifiedStartFixture(t, root)
-	f, _, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "process-window", IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "process-window", IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +690,7 @@ func TestRegistryWindowFencesDelayedProcessAndReleasesAfterCrash(t *testing.T) {
 	currentRoot := t.TempDir()
 	verifiedStartFixture(t, currentRoot)
 	currentAdmission := testAdmission(t, currentRoot, "current", "sha256:package", DefaultProvider)
-	current, _, err := Start(StartOptions{Root: currentRoot, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "process-window", IntakeConfirmationReceipt: testReceipt()}, Admission: currentAdmission})
+	current, _, err := startWithSelectedIntake(t, StartOptions{Root: currentRoot, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "process-window", IntakeConfirmationReceipt: testReceipt()}, Admission: currentAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -101,7 +101,10 @@ func confirmationTools() []any {
 		tool("worker", "Execute only an original issued host worker: claim binds the real calling subagent, workspace and submit use its original managed tools, observe admits completed native facts. For initial work spawn the host's actual child with fork_turns=none and the issued model/effort; when hostWorkers supplies identity, continue that original child with its current material, without inventing a resume action. Never start an independent same-platform session; report HOST_SUBAGENT_UNAVAILABLE when no native child tool exists.", map[string]any{
 			"material": map[string]any{"type": "string", "description": "Exact original published material path. Required for parallel dispatch; derives scope without root/run/child/worker positions."}, "root": root, "run": position("Original run position"), "child": position("Original child position"), "worker": position("Original issued worker position for claim or observe"), "operation": map[string]any{"type": "string", "enum": []string{"claim", "workspace", "submit", "observe"}}, "arguments": map[string]any{"type": "object", "description": "Original workspace operation or direct semantic body from the issued material; program validates its exact schema"},
 		}, "operation"),
-		tool("confirm_start", "Start the workflow after the user explicitly confirms the complete displayed requirements, solution, exact revisions, and saved configuration in conversation. Call only after that reply; selecting a configuration alone is not startup authorization. The program revalidates the saved intake, configuration and installation admission, then starts the run without a native confirmation form; existing CLI workflow start uses the same path when MCP is unavailable. Control decisions and native answers keep their separate native confirmations.", map[string]any{
+		tool("select_intake", "Record the user's explicit configuration choice for this original intake, independently of startup confirmation. Saving or activating a configuration does not select an intake. Closes its open panel after selection; works without a panel.", map[string]any{
+			"root": root, "intake": position("Original published intake position"), "configuration": map[string]any{"type": "string", "description": "Explicit saved configuration choice"},
+		}, "intake", "configuration"),
+		tool("confirm_start", "Start the workflow after the user explicitly confirms the complete displayed requirements, solution, exact revisions, and saved configuration in conversation. Call only after that reply; selecting a configuration alone is not startup authorization. A prior independent select_intake or panel selection for this exact published intake is required; configuration parameters, saved defaults and startup confirmation never create that choice. The program revalidates the saved intake, selection, configuration and installation admission, then starts the run without a native confirmation form; existing CLI workflow start uses the same path when MCP is unavailable. Control decisions and native answers keep their separate native confirmations.", map[string]any{
 			"root": root, "intake": position("Original intake position published by workflow start --precheck"),
 			"summary":       map[string]any{"type": "string", "description": "Optional human-readable startup summary; it does not supply startup authorization."},
 			"baseSnapshot":  map[string]any{"type": "string", "description": "User-specified native base revision or immutable identity for the run; the program validates and binds it. Omitted uses the current native snapshot."},
@@ -120,7 +123,7 @@ func confirmationTools() []any {
 			"question": position("Original pending question position published by native show"),
 			"decision": position("Original saved decision position published by native respond"),
 		}, "question", "decision"),
-		tool("configure", "Open flow configuration panel and wait for its result without occupying the ordinary control-call slot; native confirmations remain exclusive. Before the first intake panel, prepare this project's draft route in the formal requirement document solution using the formal-gates-plan block and precheck the same material. The draft is for review and display, not development authorization. Before intake selection, use settings show, settings show --gates and settings execution-options to enumerate current nodes and each choice/configuration option and its consequences; never hardcode node or value lists. Tell the user panel and conversation are not exclusive: while panel is open they may reply with choices, ask the agent to call configure, or run formal-gates config in a terminal; the panel remains available later. panelSelection controls default opening: still open the panel when enabled, while accepting conversation choices without disabling panelSelection or closing the panel first. Save conversation choices through existing settings; after displaying the complete intake and obtaining the user's explicit conversation startup confirmation, pass the original intake and saved configuration to confirm_start. Existing selection validation closes that intake window and resolves this configure waiter as selected, then starts directly without a native startup form. Do not wait for timeout or ask the user to click the panel again. With no open window, conversation selection does not start a panel service or open a window. When the user says 打开面板 or asks to open the panel, actually call configure and use force if needed; do not only repeat instructions. With intake, selected/timeout returns saved configuration for confirm_start; neither panel save nor conversation selection approves startup or starts a formal workflow. Require an explicit conversation startup decision after displaying the complete intake, and keep confirm_control native confirmation. Cancelled or superseded panel results alone do not start anything; a later explicit conversation choice must revalidate the current candidate, refresh/display it if stale, and obtain explicit conversation startup confirmation. If disabled/unavailable, explain the reason and use equivalent settings/conversation choices. During a run, edit its bound configuration; no rebinding. Read the route projection from precheck/window/show flow or drive run.flow; machine output retains the full Run field flowProgress. The projection includes routeChanges and planRevision; follow SKILL.md for route-change notification, summarize actual structural changes and tell the user they can say 打开面板 or run formal-gates config in the project terminal. Do not reopen the panel automatically. Added instances inherit the same saved role configuration, including disabled roles. Preserve existing topology/development-plan confirmation and host permissions. Mention the panel alongside existing approval/blockage/progress/completion messages, not in a separate unsolicited reminder.", map[string]any{
+		tool("configure", "Open flow configuration panel and wait for its result without occupying the ordinary control-call slot; native confirmations remain exclusive. Before the first intake panel, prepare this project's draft route in the formal requirement document solution using the formal-gates-plan block and precheck the same material. The draft is for review and display, not development authorization. Before intake selection, use settings show, settings show --gates and settings execution-options to enumerate current nodes and each choice/configuration option and its consequences; never hardcode node or value lists. Tell the user panel and conversation are not exclusive: while panel is open they may reply with choices, ask the agent to call configure, or run formal-gates config in a terminal; the panel remains available later. panelSelection controls default opening: still open the panel when enabled, while accepting conversation choices without disabling panelSelection or closing the panel first. Save conversation choices through existing settings, then call select_intake with the original intake and saved configuration as a separate selection step. That step closes the corresponding intake window and resolves this configure waiter as selected. Only after complete display and explicit conversation startup confirmation call confirm_start, which cannot create selection evidence. Do not wait for timeout or ask the user to click the panel again. With no open window, conversation selection does not start a panel service or open a window. When the user says 打开面板 or asks to open the panel, actually call configure and use force if needed; do not only repeat instructions. With intake, selected records its explicit choice; timeout only displays a default configuration and still needs an explicit selection step before confirm_start; neither panel save nor conversation selection approves startup or starts a formal workflow. Require an explicit conversation startup decision after displaying the complete intake, and keep confirm_control native confirmation. Cancelled or superseded panel results alone do not start anything; a later explicit conversation choice must revalidate the current candidate, refresh/display it if stale, and obtain explicit conversation startup confirmation. If disabled/unavailable, explain the reason and use equivalent settings/conversation choices. During a run, edit its bound configuration; no rebinding. Read the route projection from precheck/window/show flow or drive run.flow; machine output retains the full Run field flowProgress. The projection includes routeChanges and planRevision; follow SKILL.md for route-change notification, summarize actual structural changes and tell the user they can say 打开面板 or run formal-gates config in the project terminal. Do not reopen the panel automatically. Added instances inherit the same saved role configuration, including disabled roles. Preserve existing topology/development-plan confirmation and host permissions. Mention the panel alongside existing approval/blockage/progress/completion messages, not in a separate unsolicited reminder.", map[string]any{
 			"root":   map[string]any{"type": "string", "description": "Project directory; defaults to the service's current directory."},
 			"intake": position("Original intake position published by workflow start --precheck"),
 			"force":  map[string]any{"type": "boolean", "description": "Open the panel even when panelSelection is disabled"},
@@ -207,6 +210,22 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 			return nil, err
 		}
 		return result, nil
+	case "select_intake":
+		var input struct {
+			Root          string `json:"root"`
+			Intake        int    `json:"intake"`
+			Configuration string `json:"configuration"`
+		}
+		if err := harness.StrictDecode(raw, &input); err != nil {
+			return nil, err
+		}
+		root, err := rootPath(input.Root)
+		if err != nil {
+			return nil, err
+		}
+		invocation.panelCtl = streams.panelCtl
+		args = []string{"--root", root, "--intake", strconv.Itoa(input.Intake), "--configuration", input.Configuration}
+		execute = runWorkflowSelect
 	case "confirm_start":
 		var input struct {
 			Root          string `json:"root"`
@@ -241,15 +260,7 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 		if err != nil {
 			return nil, err
 		}
-		if streams.panelCtl != nil {
-			ctx := streams.Context
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			if err := streams.panelCtl.selectConfiguration(ctx, root, input.Intake, configuration.ConfigurationName); err != nil {
-				return nil, err
-			}
-		}
+
 		args = append(args, "--configuration", configuration.ConfigurationName)
 		if packageRoot != "" {
 			args = append(args, "--package-root", packageRoot)

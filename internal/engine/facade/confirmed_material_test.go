@@ -42,11 +42,11 @@ func TestConfirmedMaterialsReachOriginalWorkerReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "design.md", []string{"reference.md"}, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "design.md", []string{"reference.md"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := Start(StartOptions{Root: root, ArtifactRoot: root, Capacity: 2, Request: StartRequest{RunID: "confirmed-material", Provider: "zcode", VCS: "git", BaseSnapshot: strings.TrimSpace(string(head)), DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "material-runtime", "sha256:package", "zcode")})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 2, Request: StartRequest{RunID: "confirmed-material", Provider: "zcode", VCS: "git", BaseSnapshot: strings.TrimSpace(string(head)), DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "material-runtime", "sha256:package", "zcode")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,14 +222,14 @@ func TestSettledFindingReachesReadinessMaterial(t *testing.T) {
 	if len(document.Requirements) != 1 || len(document.Requirements[0].AcceptanceConditions) != 1 {
 		t.Fatal("the standard REQ/AC producer did not freeze the expected obligation")
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if preview.RequirementDocument == nil || !reflect.DeepEqual(*preview.RequirementDocument, document) {
 		t.Fatal("typed intake differs from the standard document parser")
 	}
-	f, _, err := Start(StartOptions{Root: root, ArtifactRoot: root, Capacity: 2,
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 2,
 		Request:   StartRequest{RunID: "settled-material", Provider: "zcode", VCS: "git", BaseSnapshot: identities[0], DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate},
 		Admission: testAdmission(t, root, "material-runtime", "sha256:package", "zcode"),
 	})

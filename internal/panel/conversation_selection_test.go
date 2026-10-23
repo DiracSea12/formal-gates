@@ -2,12 +2,14 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/settings"
 )
 
@@ -64,6 +66,9 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 		t.Fatal("invalid configuration resolved waiter")
 	default:
 	}
+	if _, err := facade.SelectIntake(root, candidate, "对话", home); err != nil {
+		t.Fatal(err)
+	}
 	if err := SelectOpenIntake(ctx, root, candidate, "对话"); err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +76,25 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	case <-window.Done:
 	default:
 		t.Fatal("conversation selection did not resolve original waiter")
+	}
+	body, err := os.ReadFile(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original facade.IntakeConfirmationReceipt
+	if err := json.Unmarshal(body, &original); err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(filepath.Join(root, ".gates", "payloads", "intake-selection", original.IntakeID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chosen facade.IntakeSelection
+	if err := json.Unmarshal(body, &chosen); err != nil {
+		t.Fatal(err)
+	}
+	if chosen.IntakeID != original.IntakeID || chosen.Candidate != candidate || chosen.Configuration != "对话" {
+		t.Fatalf("panel choice evidence: %+v", chosen)
 	}
 	result := window.Result()
 	if result.Status != "selected" || result.Configuration != "对话" || closed != 1 {

@@ -31,12 +31,12 @@ func TestUnconfirmedSliceDisplaysOnlyItsReviewedAllocation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(planDocument(t, draft)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	intake, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	intake, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ensureEditableConfiguration(t, root)
-	f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{RunID: "allocated-slices", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{RunID: "allocated-slices", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,11 +150,11 @@ func TestRequirementPlanTravelsThroughIntakeReviewAndConfirmation(t *testing.T) 
 			if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(document), 0600); err != nil {
 				t.Fatal(err)
 			}
-			intake, err := PrepareIntake(root, "requirements.md", "", nil, true)
+			intake, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 			if err != nil || intake.Flow.PlanSource != "draft" || intake.Flow.PlanConfirmed || len(intake.Flow.DevelopmentBatches) != 1 || intake.Flow.DevelopmentBatches[0].ID != "command" {
 				t.Fatalf("intake did not project the original plan: %+v %v", intake.Flow, err)
 			}
-			f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "planned-command", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: testAdmission(t, root, "target", "sha256:package", DefaultProvider)})
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "planned-command", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: testAdmission(t, root, "target", "sha256:package", DefaultProvider)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +244,7 @@ func TestRequirementPlanHasOneRevisionBoundSource(t *testing.T) {
 	}
 	write("requirements.md", planDocument(t, commandPlan()))
 	write("solution.md", "# Solution\n\nUse the documented command.\n")
-	preview, err := PrepareIntake(root, "requirements.md", "solution.md", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "solution.md", nil, true)
 	if err != nil || len(preview.Flow.DevelopmentBatches) != 1 {
 		t.Fatal("separate solution hid the requirement-owned route", err)
 	}
@@ -252,12 +252,12 @@ func TestRequirementPlanHasOneRevisionBoundSource(t *testing.T) {
 	if _, err := CheckIntakeCandidate(root, preview.IntakeCandidate, true); err == nil {
 		t.Fatal("changed requirement reused the old draft revision")
 	}
-	fresh, err := PrepareIntake(root, "requirements.md", "solution.md", nil, true)
+	fresh, err := prepareIdentifiedIntake(t, root, "requirements.md", "solution.md", nil, true)
 	if err != nil || fresh.Flow.PlanRevision != "" || len(fresh.Flow.DevelopmentBatches) != 0 {
 		t.Fatal("unplanned material invented or retained a route", err)
 	}
 	write("solution.md", planDocument(t, commandPlan()))
-	if _, err := PrepareIntake(root, "requirements.md", "solution.md", nil, true); err == nil || !strings.Contains(err.Error(), "belongs in the requirement document") {
+	if _, err := prepareIdentifiedIntake(t, root, "requirements.md", "solution.md", nil, true); err == nil || !strings.Contains(err.Error(), "belongs in the requirement document") {
 		t.Fatal("separate solution became another draft authority", err)
 	}
 }

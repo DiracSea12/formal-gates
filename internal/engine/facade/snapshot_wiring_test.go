@@ -122,7 +122,7 @@ func snapshotCommitOne(t *testing.T, root, message string) string {
 func startSnapshotRun(t *testing.T, root, runID, base string) *Facade {
 	t.Helper()
 	receipt := testReceipt()
-	f, _, err := Start(StartOptions{Root: root, Request: StartRequest{
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Request: StartRequest{
 		RunID: runID, BaseSnapshot: base,
 		DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest,
 		IntakeConfirmationReceipt: receipt,
@@ -187,7 +187,7 @@ func TestStartAcceptsAncestorBaseAndRejectsDivergent(t *testing.T) {
 				}
 				return
 			}
-			_, _, err := Start(StartOptions{Root: root, Request: StartRequest{
+			_, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Request: StartRequest{
 				RunID: "snapshot-reject-" + strings.ReplaceAll(strings.ReplaceAll(name, " ", "-"), "/", "-"), BaseSnapshot: tc.base,
 				DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest,
 				IntakeConfirmationReceipt: testReceipt(),

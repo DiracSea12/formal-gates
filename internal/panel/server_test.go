@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/settings"
 )
 
@@ -94,7 +95,11 @@ func intakeFixture(t *testing.T, root string) string {
 	t.Helper()
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
 	candidate := filepath.Join(root, "intake-candidate.json")
-	data, _ := json.Marshal(panelReceipt(root, "requirements.md"))
+	receipt := panelReceipt(root, "requirements.md")
+	if err := facade.IdentifyIntake(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(receipt)
 	putJSON(t, candidate, string(data))
 	return candidate
 }

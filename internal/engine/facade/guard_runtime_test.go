@@ -165,7 +165,7 @@ func TestCostPublicChainHoldsPendingThenRecordsExactUsage(t *testing.T) {
 	writeTranscript(t, transcript, []string{
 		`{"type":"assistant","uuid":"u1","message":{"usage":{"input_tokens":11,"output_tokens":7,"cache_read_input_tokens":3}}}`,
 	})
-	f, r, err := Start(StartOptions{Capacity: 1, Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "cost-chain", Provider: "claude-code", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", "claude-code")})
+	f, r, err := startWithSelectedIntake(t, StartOptions{Capacity: 1, Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "cost-chain", Provider: "claude-code", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", "claude-code")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestOwnerBaselineAndTerminalDelta(t *testing.T) {
 	writeTranscript(t, transcript, []string{
 		`{"type":"assistant","uuid":"base-1","message":{"usage":{"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":10}}}`,
 	})
-	f, run, err := Start(StartOptions{Root: root, Owner: OwnerBinding{Transcript: transcript, Provider: "claude-code"}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "owner-run", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: OwnerBinding{Transcript: transcript, Provider: "claude-code"}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "owner-run", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestOwnerMissingBaselineMarksUnavailable(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	verifiedStartFixture(t, root)
-	f, _, err := Start(StartOptions{Root: root, Owner: OwnerBinding{Transcript: filepath.Join(root, "missing.jsonl"), Provider: "claude-code"}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "owner-missing", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: OwnerBinding{Transcript: filepath.Join(root, "missing.jsonl"), Provider: "claude-code"}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "owner-missing", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,12 +29,13 @@ import (
 func testReceipt() IntakeConfirmationReceipt {
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(validationDocument)))
 	return IntakeConfirmationReceipt{
+		IntakeID:          "11111111111111111111111111111111",
 		Source:            DefaultIntakeSource,
 		Authority:         DefaultIntakeAuthority,
 		Transport:         DefaultIntakeTransport,
 		RequirementSource: "requirements.md", RequirementRevision: revision,
 		Artifacts:        []IntakeArtifact{{Path: "requirements.md", Revision: revision}},
-		SolutionRevision: "solution-rev", SolutionDigest: "sha256:solution",
+		SolutionRevision: revision, SolutionDigest: "sha256:" + revision,
 	}
 }
 
@@ -126,6 +127,7 @@ func TestConcurrentStartSameRunIDHasSingleOwner(t *testing.T) {
 		DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt(),
 	}
 	admission := testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)
+	selectOriginalIntake(t, StartOptions{Root: root, Request: request})
 	start := make(chan struct{})
 	type result struct {
 		f   *Facade
@@ -188,7 +190,7 @@ func TestStartRecoversIncompleteStartIntent(t *testing.T) {
 	if err := writeJSONAtomic(startIntentPath(root, runID), startIntent{RunID: runID, Admission: *testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)}); err != nil {
 		t.Fatal(err)
 	}
-	f, run, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{
 		RunID: runID, BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource,
 		DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt(),
 	}, Admission: testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)})
@@ -225,7 +227,7 @@ func TestCompletedRunEvidenceSurvivesSameIDStartRetry(t *testing.T) {
 		RunID: run.RunID, BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource,
 		DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt(),
 	}, Admission: &f.admission}
-	if _, _, err := Start(retry); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, _, err := startWithSelectedIntake(t, retry); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("same-ID start on the completed run = %v", err)
 	}
 	after, readErr := os.ReadFile(summaryPath)
@@ -245,6 +247,7 @@ func TestStartHonorsAdmissionLockAndRechecksGeneration(t *testing.T) {
 	root := t.TempDir()
 	verifiedStartFixture(t, root)
 	admission := testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)
+	selectOriginalIntake(t, StartOptions{Root: root, Request: StartRequest{IntakeConfirmationReceipt: testReceipt()}})
 	unlock, err := coordination.AcquirePath(admission.RegistryPath+".lock", "admission")
 	if err != nil {
 		t.Fatal(err)
@@ -392,7 +395,7 @@ func TestStartCanonicalizesArtifactsAndChecksSolutionDigest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "design.md"), solution, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "design.md", nil, false)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "design.md", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +403,7 @@ func TestStartCanonicalizesArtifactsAndChecksSolutionDigest(t *testing.T) {
 	receipt.RequirementSource = "./requirements.md"
 	receipt.Artifacts[0], receipt.Artifacts[1] = receipt.Artifacts[1], receipt.Artifacts[0]
 	receipt.Artifacts[0].Path = "./requirements.md"
-	f, _, err := Start(StartOptions{Root: root, ArtifactRoot: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{
 		RunID: "canonical-artifacts", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource,
 		DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt,
 	}, Admission: testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)})

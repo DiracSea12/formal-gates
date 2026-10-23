@@ -325,7 +325,7 @@ func (h *ServiceHandle) windowStatus(ctx context.Context, id string, wait bool) 
 	return view.Open, view.Result, nil
 }
 
-// SelectOpenIntake applies a conversation choice to an existing intake window.
+// SelectOpenIntake closes an existing window for an already recorded choice.
 // It neither starts a service nor opens a window when no panel is active.
 func SelectOpenIntake(ctx context.Context, root, intakePath, configuration string) error {
 	canonical, err := CanonicalRoot(root)

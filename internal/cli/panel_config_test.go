@@ -226,7 +226,7 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"confirm_start", "confirm_control", "confirm_native", "configure"} {
+	for _, want := range []string{"confirm_start", "confirm_control", "confirm_native", "configure", "select_intake"} {
 		if _, ok := names[want]; !ok {
 			t.Fatalf("tools/list missing %s: %v", want, names)
 		}

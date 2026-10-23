@@ -21,7 +21,7 @@ func TestRunsBoundToOneConfigurationReadItsSavedValueAtDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.RunID = "shared-second"
-	second, _, err := Start(StartOptions{Root: root, Request: req, Admission: &first.admission})
+	second, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Request: req, Admission: &first.admission})
 	if err != nil {
 		t.Fatal(err)
 	}

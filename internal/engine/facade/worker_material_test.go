@@ -600,7 +600,7 @@ func workerMaterialHostFacade(t *testing.T, provider string, owner OwnerBinding)
 	if _, err := settings.UseConfiguration(root, home, "project", "工作", nil); err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := Start(StartOptions{Root: root, Owner: owner, Request: StartRequest{RunID: "worker-material", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: admission, Capacity: 2})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: owner, Request: StartRequest{RunID: "worker-material", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: admission, Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

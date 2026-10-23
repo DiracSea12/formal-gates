@@ -267,12 +267,12 @@ func TestReplanWithDisabledReadinessPreservesSelectionAndRenewsPreparation(t *te
 			if !development {
 				disabled = append(disabled, "development")
 			}
-			intake, err := PrepareIntake(root, "requirements.md", "", nil, true)
+			intake, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			configureFlowNodes(t, root, disabled...)
-			f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{
 				RunID: "selected-replan", BaseSnapshot: base,
 				IntakeConfirmationReceipt: intake.IntakeCandidate,
 			}, Admission: testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)})

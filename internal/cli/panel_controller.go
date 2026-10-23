@@ -256,18 +256,3 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 	}
 	return panel.Result{}, fmt.Errorf("panel wait ended without a window result")
 }
-
-func (c *panelController) selectConfiguration(ctx context.Context, root string, intake int, configuration string) error {
-	canonical, err := panel.CanonicalRoot(root)
-	if err != nil {
-		return err
-	}
-	candidate, done, err := selectOriginalPayload(workflowPayloadDirectory(canonical, "", "intake"), intake, io.Discard)
-	if err != nil {
-		return err
-	}
-	if !done {
-		return fmt.Errorf("no saved intake candidates exist for this project")
-	}
-	return panel.SelectOpenIntake(ctx, root, candidate, configuration)
-}

@@ -21,7 +21,7 @@ func configurationBindingIntake(t *testing.T, root string) IntakeConfirmationRec
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(validationDocument), 0600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, false)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,7 @@ func TestConfigurationChangesRejectACommittingStart(t *testing.T) {
 			}
 			name := effective.ConfigurationName
 			receipt := configurationBindingIntake(t, root)
+			selectOriginalIntake(t, StartOptions{Root: root, Configuration: name, Request: StartRequest{IntakeConfirmationReceipt: receipt}})
 			releaseAdmission, err := coordination.AcquirePath(admission.RegistryPath+".lock", "installation write")
 			if err != nil {
 				t.Fatal(err)
@@ -171,6 +172,7 @@ func TestConfigurationChangesPrecedeAWaitingStart(t *testing.T) {
 			options := StartOptions{Root: root, ArtifactRoot: root, VCSRunner: testkit.NewFrozenGitRepo(), Configuration: "工作", Admission: admission, Request: StartRequest{
 				RunID: "configured-start", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: configurationBindingIntake(t, root),
 			}}
+			selectOriginalIntake(t, options)
 			revisions, err := settings.Revisions(root, home)
 			if err != nil {
 				t.Fatal(err)
@@ -244,7 +246,7 @@ func TestConfigurationChangesPrecedeAWaitingStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			verifiedStartFixture(t, root)
-			f, run, err := Start(options)
+			f, run, err := startWithSelectedIntake(t, options)
 			if err != nil || run.Status != "ACTIVE" || run.Configuration.Name != "工作" {
 				t.Fatalf("same-path restart failed: status=%s binding=%q error=%v", run.Status, run.Configuration.Name, err)
 			}
@@ -296,7 +298,7 @@ func TestStartRevalidatesSelectionAndInitialApplicationBeforeBinding(t *testing.
 				}
 				return fmt.Errorf("capacity field is missing")
 			}}
-			f, _, err := Start(options)
+			f, _, err := startWithSelectedIntake(t, options)
 			if disableAll {
 				if err == nil || !strings.Contains(err.Error(), "at least one enabled") {
 					t.Fatal("an all-disabled selection reached startup commit", err)
@@ -332,7 +334,7 @@ func TestStartResolvesNativeBaseBeforeBindingItsConfiguration(t *testing.T) {
 	}
 	request.RunID, request.FlowSelection = "confirmed-start", nil
 	resolutions := 0
-	f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Configuration: "工作", Admission: &original.admission, Request: request, VCSRunner: &configurationChangeRunner{Runner: vcs.ExecRunner{}, change: func() error {
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Configuration: "工作", Admission: &original.admission, Request: request, VCSRunner: &configurationChangeRunner{Runner: vcs.ExecRunner{}, change: func() error {
 		resolutions++
 		for _, path := range []string{
 			filepath.Join(home, ".config", "formal-gates", "config.json.lock"),
@@ -369,7 +371,7 @@ func TestStartRequiresAConfigurationBindingName(t *testing.T) {
 		t.Fatal(err)
 	}
 	effective.ConfigurationName = ""
-	_, _, err = Start(StartOptions{Root: root, Settings: &effective, VCSRunner: testkit.NewFrozenGitRepo(), Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{
+	_, _, err = startWithSelectedIntake(t, StartOptions{Root: root, Settings: &effective, VCSRunner: testkit.NewFrozenGitRepo(), Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{
 		RunID: "unnamed-start", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: configurationBindingIntake(t, root),
 	}})
 	if err == nil || !strings.Contains(err.Error(), "configuration binding name is required") {

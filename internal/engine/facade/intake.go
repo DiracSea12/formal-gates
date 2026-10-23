@@ -128,7 +128,9 @@ func prepareConfirmedIntake(root string, receipt *IntakeConfirmationReceipt, str
 	for i, artifact := range receipt.Artifacts {
 		paths[i] = artifact.Path
 	}
-	return PrepareIntake(root, receipt.RequirementSource, receipt.SolutionSource, paths, structured)
+	preview, err := PrepareIntake(root, receipt.RequirementSource, receipt.SolutionSource, paths, structured)
+	preview.IntakeCandidate.IntakeID = receipt.IntakeID
+	return preview, err
 }
 
 // MaterialDelta is the complete ordered difference for one confirmed material.

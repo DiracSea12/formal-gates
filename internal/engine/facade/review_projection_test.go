@@ -425,7 +425,7 @@ func TestMinimalSelectionRunCarriesReviewFace(t *testing.T) {
 		RunID: "minimal-review-face", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource,
 		DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt(),
 	}
-	f, run, err := Start(StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: request, Admission: testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: request, Admission: testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

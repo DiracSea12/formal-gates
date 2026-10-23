@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/panel"
 )
 
 // selectWorkflowRun resolves a public reentry from existing engine authority.
@@ -110,4 +112,52 @@ func selectWorkflowRun(root string, runID *string, position int, out io.Writer) 
 	selected := runs[position-1]
 	*runID = selected.id
 	return selected.facade, true, selected.openErr
+}
+
+func runWorkflowSelect(args []string, streams IO) (int, error) {
+	flags := newFlagSet("workflow select", streams)
+	root := flags.String("root", ".", "project directory")
+	intake := flags.Int("intake", 0, "original intake position")
+	candidate := flags.String("intake-receipt", "", "exact original intake candidate file")
+	configuration := flags.String("configuration", "", "explicit saved configuration choice")
+	if code, err, done := parseFlagSet(flags, args, streams.Stdout); done {
+		return code, err
+	}
+	if *intake < 0 || (*intake == 0 && *candidate == "") || (*intake != 0 && *candidate != "") {
+		return 1, fmt.Errorf("select an original intake position")
+	}
+	absRoot, err := panel.CanonicalRoot(*root)
+	if err != nil {
+		return 1, err
+	}
+	*root = absRoot
+	path := *candidate
+	if path != "" {
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return 1, err
+		}
+	} else {
+		var done bool
+		path, done, err = selectOriginalPayload(workflowPayloadDirectory(*root, "", "intake"), *intake, streams.Stdout)
+		if err != nil {
+			return 1, err
+		}
+		if !done {
+			return 1, fmt.Errorf("no saved intake candidate")
+		}
+	}
+	selection, err := facade.SelectIntake(*root, path, *configuration)
+	if err != nil {
+		return 1, err
+	}
+
+	ctx := streams.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := panel.SelectOpenIntake(ctx, *root, path, selection.Configuration); err != nil {
+		return 1, err
+	}
+	return printValue(streams.Stdout, selection, nil)
 }

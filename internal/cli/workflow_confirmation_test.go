@@ -169,7 +169,7 @@ func TestWorkflowConfirmationStartPreservesCurrentHostOwner(t *testing.T) {
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestConversationStartUsesOnlyTheDisplayedCompleteMaterial(t *testing.T) {
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestWorkflowConfirmationStartsBindIndependentRunIdentities(t *testing.T) {
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestWorkflowStartPreservesInstallationAdmissionBeforeRunCreation(t *testing
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +616,7 @@ func TestWorkflowConfirmationStartUsesOriginalNativeBaseSelection(t *testing.T) 
 	cliGit(t, root, "commit", "-q", "-m", "divergent")
 	divergent := cliGit(t, root, "rev-parse", "HEAD")
 	cliGit(t, root, "checkout", "-q", "--detach", head)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -635,6 +635,7 @@ func TestWorkflowConfirmationStartUsesOriginalNativeBaseSelection(t *testing.T) 
 		{name: "unsupported native vcs", configuration: settings.DefaultConfigurationName, base: base, vcs: "unsupported-vcs", wantError: `unsupported VCS "unsupported-vcs"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			chooseCLIIntake(t, root, &preview.IntakeCandidate, test.configuration)
 			before, err := filepath.Glob(filepath.Join(root, facade.EngineNamespace, "*", "state.json"))
 			if err != nil {
 				t.Fatal(err)
@@ -785,7 +786,7 @@ func TestConfirmStartPackageRootSelectsRegisteredHost(t *testing.T) {
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Engine admission selects the installed package root.")+"\n## 方案\n\nUse the installed package root.\n")
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -888,7 +889,7 @@ func hostPermissionProject(t *testing.T, root string) (position int) {
 	saveReviewOnlyConfiguration(t, root)
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Confirm through the host permission gate.")+"\n## 方案\n\nRecord the confirming channel with the run.\n")
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1078,7 +1079,7 @@ func TestWorkflowServeRootSuppliesOmittedProjectRoot(t *testing.T) {
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareCLIIntakeChoice(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

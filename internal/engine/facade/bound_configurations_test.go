@@ -49,7 +49,7 @@ func TestBoundConfigurationsListUnfinishedRunsUnderTheirMaster(t *testing.T) {
 	start := func(id string) *Facade {
 		t.Helper()
 		request := StartRequest{RunID: id, BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}
-		f, _, err := Start(StartOptions{Root: root, Configuration: "工作", Request: request, Admission: admission})
+		f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Configuration: "工作", Request: request, Admission: admission})
 		if err != nil {
 			t.Fatal(err)
 		}

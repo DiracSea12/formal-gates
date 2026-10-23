@@ -2,7 +2,9 @@ package contracttests
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,29 +41,38 @@ func verifiedStartFixture(t *testing.T, root string) {
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(workflowIntakeDocument), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "design.md"), []byte("# Solution\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	receipt := workflowIntakeReceipt()
+	directory := filepath.Join(root, ".gates", "payloads", "intake")
+	position, err := facade.SaveOriginalCandidate(directory, receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := facade.OriginalPayloadPaths(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := facade.SelectIntake(root, paths[position-1], "记录"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // workflowIntakeDocument is the minimal parseable requirement document carried
 // by the start fixture's requirements.md.
 const workflowIntakeDocument = "# Delivery\n\n## 需求点\n\n### REQ-001：命令\n\n#### 要求\n命令验证输入。\n\n#### 验收条件\n- AC-001：正常输入成功，错误输入拒绝。\n\n#### 来源\n用户要求。\n"
 
-// workflowIntakeReceipt is intentionally independent of the façade package's test
-// fixture.  The revisions are opaque bindings here because this test does not
-// use ArtifactRoot; artifact byte recomputation is covered by the public
-// façade's ArtifactRoot path.
+// workflowIntakeReceipt binds the requirement and solution bytes in the fixture.
 func workflowIntakeReceipt() facade.IntakeConfirmationReceipt {
+	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(workflowIntakeDocument)))
+	solution := fmt.Sprintf("%x", sha256.Sum256([]byte("# Solution\n")))
 	return facade.IntakeConfirmationReceipt{
-		Source:              facade.DefaultIntakeSource,
-		Authority:           facade.DefaultIntakeAuthority,
-		Transport:           facade.DefaultIntakeTransport,
-		RequirementSource:   "requirements.md",
-		RequirementRevision: "req-r1",
-		Artifacts: []facade.IntakeArtifact{
-			{Path: "requirements.md", Revision: "req-r1"},
-			{Path: "design.md", Revision: "sol-r1"},
-		},
-		SolutionRevision: "sol-r1",
-		SolutionDigest:   "sha256:solution-r1",
+		IntakeID: "11111111111111111111111111111111",
+		Source:   facade.DefaultIntakeSource, Authority: facade.DefaultIntakeAuthority, Transport: facade.DefaultIntakeTransport,
+		RequirementSource: "requirements.md", RequirementRevision: revision,
+		Artifacts:      []facade.IntakeArtifact{{Path: "requirements.md", Revision: revision}, {Path: "design.md", Revision: solution}},
+		SolutionSource: "design.md", SolutionRevision: solution, SolutionDigest: "sha256:" + solution,
 	}
 }
 

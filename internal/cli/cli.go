@@ -346,6 +346,7 @@ func runWorkflow(program string, args []string, streams IO) (int, error) {
 }
 
 var workflowSubcommands = map[string]func([]string, IO) (int, error){
+	"select":            runWorkflowSelect,
 	"worker":            runWorkflowWorker,
 	"execution-options": runWorkflowExecutionOptions,
 	"replan":            runWorkflowReplan, "handoff": runWorkflowHandoff, "message": runWorkflowMessage, "progress": runWorkflowProgress, "start": runWorkflowStart, "drive": runWorkflowDrive, "submit": runWorkflowSubmit, "show": runWorkflowShow, "status": runWorkflowStatus, "next": runWorkflowNext, "diagnose": runWorkflowDiagnose, "guard-preview": runWorkflowGuardPreview, "serve": runWorkflowServe,
@@ -389,6 +390,9 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 		}
 		preview, err := facade.PrepareIntake(*root, *requirementPath, *solutionPath, artifacts, structured)
 		if err != nil {
+			return 1, err
+		}
+		if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
 			return 1, err
 		}
 		position := 0

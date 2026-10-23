@@ -65,12 +65,12 @@ func TestCheckpointGateUsesCompletedRequirementPoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ensureEditableConfiguration(t, root)
-	f, run, err := Start(StartOptions{Root: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}

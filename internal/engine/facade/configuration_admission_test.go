@@ -76,7 +76,7 @@ func TestStartRejectsAllDisabledConfigurationBeforeRunWrite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(validationDocument), 0600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,14 +104,14 @@ func TestIntakeAlwaysProjectsStructuredRequirementWhenAvailable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(validationDocument), 0600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, false)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, false)
 	if err != nil || preview.RequirementDocument == nil || len(preview.RequirementDocument.Requirements) != 1 {
 		t.Fatal("precheck skipped structured projection", err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte("Plain material"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PrepareIntake(root, "requirements.md", "", nil, true); err == nil {
+	if _, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true); err == nil {
 		t.Fatal("strict precheck accepted unstructured material")
 	}
 }

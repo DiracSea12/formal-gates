@@ -33,7 +33,7 @@ func TestPreparedIntakeBindsSelectedMaterialAndStartsThroughOriginalAdmission(t 
 					t.Fatal(err)
 				}
 			}
-			preview, err := PrepareIntake(root, filepath.Join(root, "requirements.md"), "./design.md", []string{"reference.md", "./reference.md"}, true)
+			preview, err := prepareIdentifiedIntake(t, root, filepath.Join(root, "requirements.md"), "./design.md", []string{"reference.md", "./reference.md"}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,6 +64,7 @@ func TestPreparedIntakeBindsSelectedMaterialAndStartsThroughOriginalAdmission(t 
 			}
 			// This fixture supplies the displayed material's explicit user confirmation.
 			verifiedStartFixture(t, root)
+			selectOriginalIntake(t, StartOptions{Root: root, Request: StartRequest{IntakeConfirmationReceipt: receipt}})
 			if changed != "" {
 				if err := os.WriteFile(filepath.Join(root, changed), []byte(contents[changed]+"changed\n"), 0600); err != nil {
 					t.Fatal(err)
@@ -98,14 +99,14 @@ func TestPreparedIntakeKeepsSingleFileDefaultAndUnstructuredMaterial(t *testing.
 	if err := os.WriteFile(path, []byte("# Confirmed request and solution\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, false)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, false)
 	if err != nil || len(preview.Materials) != 1 || preview.RequirementDocument != nil || preview.IntakeCandidate.SolutionRevision != preview.Revision || preview.IntakeCandidate.SolutionDigest != "sha256:"+preview.Revision {
 		t.Fatalf("single-file unstructured preview: %+v %v", preview, err)
 	}
-	if _, err := PrepareIntake(root, "requirements.md", "", nil, true); err == nil {
+	if _, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true); err == nil {
 		t.Fatal("precheck skipped REQ/AC structure")
 	}
-	if _, err := PrepareIntake(root, "../requirements.md", "", nil, false); err == nil {
+	if _, err := prepareIdentifiedIntake(t, root, "../requirements.md", "", nil, false); err == nil {
 		t.Fatal("selection escaped the project")
 	}
 }
@@ -119,11 +120,11 @@ func TestStartRejectsUnstructuredConfirmedIntakeBeforeBootstrap(t *testing.T) {
 	if err := os.WriteFile(path, content, 0600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, false)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, precheckErr := PrepareIntake(root, "requirements.md", "", nil, true)
+	_, precheckErr := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if precheckErr == nil {
 		t.Fatal("structured precheck accepted unstructured material")
 	}
@@ -149,11 +150,11 @@ func TestPreparedIntakeStartBindsPrecheckedDocument(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "prepared-start", VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "intake-runtime", "sha256:package", DefaultProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "prepared-start", VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "intake-runtime", "sha256:package", DefaultProvider)})
 	if err != nil || run.Status != "ACTIVE" || !reflect.DeepEqual(run.IntakeConfirmationReceipt, &preview.IntakeCandidate) {
 		t.Fatalf("Start did not accept its prechecked candidate: %+v %v", run, err)
 	}
@@ -181,7 +182,7 @@ func TestPreparedIntakeStartReusesGeneratedSourceIdentities(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestPreparedIntakeStartReusesGeneratedSourceIdentities(t *testing.T) {
 		t.Fatalf("precheck source projection: %+v", document)
 	}
 	// The fixture confirms this exact displayed material before Start.
-	f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "semantic-intake", VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "semantic-intake-runtime", "sha256:package", DefaultProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "semantic-intake", VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "semantic-intake-runtime", "sha256:package", DefaultProvider)})
 	if err != nil || run.Status != "ACTIVE" || !reflect.DeepEqual(run.IntakeConfirmationReceipt, &preview.IntakeCandidate) {
 		t.Fatalf("confirmed semantic material failed original Start: %+v %v", run, err)
 	}
@@ -247,7 +248,7 @@ func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.
 			selected.calls = 0
 			root := testkit.ShortRoot(t)
 			base := snapshotRepoCommits(t, root)[0]
-			preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+			preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -273,7 +274,7 @@ func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("INTAKE_NATIVE_ROOT", "native-A")
-			f, run, err := Start(options)
+			f, run, err := startWithSelectedIntake(t, options)
 			if err != nil || selected.calls != 1 || unselected.calls != 0 {
 				t.Fatalf("selected top-level discovery: %v selected=%d unselected=%d", err, selected.calls, unselected.calls)
 			}
@@ -333,7 +334,7 @@ func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.
 			fresh := options
 			fresh.Request.RunID = "native-fresh"
 			fresh.Settings = &loaded
-			_, next, err := Start(fresh)
+			_, next, err := startWithSelectedIntake(t, fresh)
 			if err != nil || selected.calls != 2 || next.Settings.Values.Native["intakeNativeRoot"] != "native-B" {
 				t.Fatalf("new run did not discover B: %v %+v calls=%d", err, next.Settings, selected.calls)
 			}
@@ -353,11 +354,12 @@ func TestStartRejectsInvalidIntakeAndResolverFailureBeforeIntent(t *testing.T) {
 		t.Run(invalid, func(t *testing.T) {
 			root := t.TempDir()
 			base := snapshotRepoCommits(t, root)[0]
-			preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+			preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			options := StartOptions{Root: root, Request: StartRequest{RunID: "intake-refusal", VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "intake-refusal-runtime", "sha256:package", adapter.ID)}
+			selectOriginalIntake(t, options)
 			switch invalid {
 			case "admission":
 				options.Admission = nil
@@ -396,7 +398,7 @@ func TestNativeStartKeepsFrozenPathsForColdWorkerAndResume(t *testing.T) {
 	}
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
-	preview, err := PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +466,7 @@ func main() {
 		t.Fatal(err)
 	}
 	options := StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "native-paths", VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: admission}
-	f, run, err := Start(options)
+	f, run, err := startWithSelectedIntake(t, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +618,7 @@ func main() {
 	}
 	options.Request.RunID = "native-paths-fresh"
 	options.Settings = &loaded
-	_, fresh, err := Start(options)
+	_, fresh, err := startWithSelectedIntake(t, options)
 	if err != nil || fresh.Settings.Values.Native["workbuddyHome"] != homeB || fresh.Settings.Values.Native["workbuddyConfigRoot"] != nativeB || fresh.Settings.Values.Native["workbuddyExecutable"] != filepath.Join(binB, peerName) {
 		t.Fatalf("new run did not resolve B: %+v %v", fresh.Settings, err)
 	}

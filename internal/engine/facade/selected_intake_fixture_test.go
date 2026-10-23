@@ -1,0 +1,48 @@
+package facade
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func prepareIdentifiedIntake(t *testing.T, root, requirement, solution string, artifacts []string, structured bool) (IntakePreview, error) {
+	t.Helper()
+	preview, err := PrepareIntake(root, requirement, solution, artifacts, structured)
+	if err == nil {
+		err = IdentifyIntake(&preview.IntakeCandidate)
+	}
+	return preview, err
+}
+
+func selectOriginalIntake(t *testing.T, options StartOptions) {
+	t.Helper()
+	configuration := options.Configuration
+	if options.Settings != nil {
+		configuration = options.Settings.ConfigurationName
+	}
+	if configuration == "" {
+		effective, err := StartConfiguration(options.Root, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		configuration = effective.ConfigurationName
+	}
+	directory := filepath.Join(options.Root, ".gates", "payloads", "intake")
+	position, err := SaveOriginalCandidate(directory, options.Request.IntakeConfirmationReceipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := OriginalPayloadPaths(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SelectIntake(options.Root, paths[position-1], configuration); err != nil {
+		t.Fatalf("fixture intake choice: %v", err)
+	}
+}
+
+func startWithSelectedIntake(t *testing.T, options StartOptions) (*Facade, Run, error) {
+	t.Helper()
+	selectOriginalIntake(t, options)
+	return Start(options)
+}

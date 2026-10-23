@@ -19,12 +19,12 @@ func TestRequirementChangeRetiresPendingPlanConfirmation(t *testing.T) {
 		t.Run(string(control), func(t *testing.T) {
 			root := t.TempDir()
 			base := snapshotRepoCommits(t, root)[0]
-			intake, err := PrepareIntake(root, "requirements.md", "", nil, true)
+			intake, err := prepareIdentifiedIntake(t, root, "requirements.md", "", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			configureFlowNodes(t, root, "product-review", "start-readiness", "qa", "gate", "repair")
-			f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{
 				RunID: "development-confirmation", BaseSnapshot: base,
 				IntakeConfirmationReceipt: intake.IntakeCandidate,
 			}, Admission: testAdmission(t, root, "target-1", "sha256:package", DefaultProvider)})

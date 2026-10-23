@@ -67,6 +67,7 @@ const (
 // for diagnostics and is always set to "engine" by Start. MasterRunID and
 // SliceID bind Controller-created children; public Start creates top-level runs.
 type StartRequest struct {
+	IntakeSelection           *IntakeSelection          `json:"intakeSelection,omitempty"`
 	FlowSelection             *protocol.FlowSelection   `json:"flowSelection,omitempty"`
 	RuntimeFiles              *vcs.RuntimeFiles         `json:"runtimeFiles,omitempty"`
 	VCS                       string                    `json:"vcs,omitempty"`
@@ -511,6 +512,63 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 			return nil, Run{}, err
 		}
 	}
+
+	if effective.ConfigurationName == "" {
+		return nil, Run{}, fmt.Errorf("engine start: configuration binding name is required")
+	}
+	req.IntakeConfirmationReceipt = canonicalizeIntakeReceipt(req.IntakeConfirmationReceipt)
+	if err := validateConfirmation(req.IntakeConfirmationReceipt); err != nil {
+		return nil, Run{}, err
+	}
+	if strings.TrimSpace(options.ArtifactRoot) != "" {
+		if err := validateArtifactBindings(options.ArtifactRoot, req.IntakeConfirmationReceipt); err != nil {
+			return nil, Run{}, err
+		}
+	}
+	digest, err := IntakeDigest(req.IntakeConfirmationReceipt)
+	if err != nil {
+		return nil, Run{}, err
+	}
+	req.IntakeConfirmationReceipt.Digest = digest
+	if strings.TrimSpace(options.Request.IntakeConfirmationReceipt.Digest) != "" && options.Request.IntakeConfirmationReceipt.Digest != digest {
+		return nil, Run{}, fmt.Errorf("%s: intake confirmation digest mismatch", InvalidIntakeConfirmation)
+	}
+	var initialMaterials *IntakePreview
+	if strings.TrimSpace(options.ArtifactRoot) != "" && sliceStart == nil {
+		preview, err := captureIntake(options.ArtifactRoot, &req.IntakeConfirmationReceipt)
+		if err != nil {
+			return nil, Run{}, err
+		}
+		initialMaterials = &preview
+	}
+
+	confirmation := req.IntakeConfirmationReceipt
+	if sliceStart != nil {
+		confirmation = *sliceStart.Binding.InheritedIntake
+	}
+	activation, err := initialGuarantee(root, confirmation)
+	if err != nil {
+		return nil, Run{}, err
+	}
+	if sliceStart == nil {
+		selectionPath, err := intakeSelectionPath(root, req.IntakeConfirmationReceipt.IntakeID)
+		if err != nil {
+			return nil, Run{}, err
+		}
+		if _, err := os.Stat(selectionPath); err != nil {
+			return nil, Run{}, fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
+		}
+		selectionUnlock, err := coordination.AcquireExistingPathWaiting(selectionPath+".lock", "intake configuration choice")
+		if err != nil {
+			return nil, Run{}, err
+		}
+		defer selectionUnlock()
+		var selection IntakeSelection
+		if err := validateIntakeSelection(root, req.IntakeConfirmationReceipt, *effective, &selection); err != nil {
+			return nil, Run{}, err
+		}
+		req.IntakeSelection = &selection
+	}
 	runUnlock, err := coordination.AcquireRun(root, req.RunID)
 	if err != nil {
 		return nil, Run{}, err
@@ -597,31 +655,6 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	if strings.TrimSpace(req.DefinitionDigest) == "" {
 		req.DefinitionDigest = definition.WorkflowDefinitionDigest
 	}
-	req.IntakeConfirmationReceipt = canonicalizeIntakeReceipt(req.IntakeConfirmationReceipt)
-	if err := validateConfirmation(req.IntakeConfirmationReceipt); err != nil {
-		return nil, Run{}, err
-	}
-	if strings.TrimSpace(options.ArtifactRoot) != "" {
-		if err := validateArtifactBindings(options.ArtifactRoot, req.IntakeConfirmationReceipt); err != nil {
-			return nil, Run{}, err
-		}
-	}
-	digest, err := IntakeDigest(req.IntakeConfirmationReceipt)
-	if err != nil {
-		return nil, Run{}, err
-	}
-	req.IntakeConfirmationReceipt.Digest = digest
-	if strings.TrimSpace(options.Request.IntakeConfirmationReceipt.Digest) != "" && options.Request.IntakeConfirmationReceipt.Digest != digest {
-		return nil, Run{}, fmt.Errorf("%s: intake confirmation digest mismatch", InvalidIntakeConfirmation)
-	}
-	var initialMaterials *IntakePreview
-	if strings.TrimSpace(options.ArtifactRoot) != "" && sliceStart == nil {
-		preview, err := captureIntake(options.ArtifactRoot, &req.IntakeConfirmationReceipt)
-		if err != nil {
-			return nil, Run{}, err
-		}
-		initialMaterials = &preview
-	}
 	if options.Capacity < 0 {
 		return nil, Run{}, fmt.Errorf("engine start: capacity must be non-negative")
 	}
@@ -673,14 +706,6 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	}
 	if established {
 		return nil, Run{}, fmt.Errorf("engine start: run %q already exists", req.RunID)
-	}
-	confirmation := req.IntakeConfirmationReceipt
-	if sliceStart != nil {
-		confirmation = *sliceStart.Binding.InheritedIntake
-	}
-	activation, err := initialGuarantee(root, confirmation)
-	if err != nil {
-		return nil, Run{}, err
 	}
 	if sliceStart != nil {
 		activation.RequirementRevision = sliceStart.Binding.RequirementRevision

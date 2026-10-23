@@ -59,6 +59,7 @@ func writerIntakeReceipt(t *testing.T, root string) facade.IntakeConfirmationRec
 	if err != nil {
 		t.Fatal(err)
 	}
+	chooseCLIIntake(t, root, &preview.IntakeCandidate, "")
 	return preview.IntakeCandidate
 }
 

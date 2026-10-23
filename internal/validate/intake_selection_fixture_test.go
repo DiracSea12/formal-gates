@@ -1,0 +1,31 @@
+package validate
+
+import (
+	"path/filepath"
+
+	"formal-gates/internal/engine/facade"
+)
+
+func chooseValidationIntake(root string, receipt *facade.IntakeConfirmationReceipt, configuration string, home ...string) error {
+	if err := facade.IdentifyIntake(receipt); err != nil {
+		return err
+	}
+	directory := filepath.Join(root, ".gates", "payloads", "intake")
+	position, err := facade.SaveOriginalCandidate(directory, *receipt)
+	if err != nil {
+		return err
+	}
+	paths, err := facade.OriginalPayloadPaths(directory)
+	if err != nil {
+		return err
+	}
+	if configuration == "" {
+		effective, err := facade.StartConfiguration(root, "")
+		if err != nil {
+			return err
+		}
+		configuration = effective.ConfigurationName
+	}
+	_, err = facade.SelectIntake(root, paths[position-1], configuration, home...)
+	return err
+}

@@ -202,7 +202,7 @@ func panelRun(t *testing.T, home string) (string, *facade.Facade, facade.Run) {
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial command")
 	base := panelGit(t, root, "rev-parse", "HEAD")
 	admission, _ := panelAdmission(t, root, "panel-target", "zcode")
-	f, run, err := facade.Start(facade.StartOptions{Root: root,
+	f, run, err := startPanelRun(t, facade.StartOptions{Root: root,
 		Request: facade.StartRequest{RunID: "panel-run", Provider: "zcode", VCS: "git",
 			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
@@ -223,7 +223,7 @@ func panelBoundRun(t *testing.T, root, home, runID, configName string) facade.Ru
 	}
 	base := panelGit(t, root, "rev-parse", "HEAD")
 	admission, _ := panelAdmission(t, root, runID+"-target", "zcode")
-	_, run, err := facade.Start(facade.StartOptions{Root: root, Configuration: configName,
+	_, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: configName,
 		Request: facade.StartRequest{RunID: runID, Provider: "zcode", VCS: "git",
 			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
@@ -344,7 +344,7 @@ func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
 	root, _, original := panelRun(t, home)
 	base := panelGit(t, root, "rev-parse", "HEAD")
 	admission, _ := panelAdmission(t, root, "full-route-target", "zcode")
-	_, run, err := facade.Start(facade.StartOptions{Root: root, Configuration: settings.FullConfigurationName,
+	_, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: settings.FullConfigurationName,
 		Request: facade.StartRequest{RunID: "full-route-run", Provider: "zcode", VCS: "git", BaseSnapshot: base,
 			DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
 		Admission: admission, Capacity: 2})
@@ -674,7 +674,7 @@ func TestPanelIntakeCheckReportsSupersededAndSelection(t *testing.T) {
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial")
 	base := panelGit(t, root, "rev-parse", "HEAD")
 	admission, _ := panelAdmission(t, root, "panel-intake", "zcode")
-	if _, _, err := facade.Start(facade.StartOptions{Root: root,
+	if _, _, err := startPanelRun(t, facade.StartOptions{Root: root,
 		Request: facade.StartRequest{RunID: "intake-consumer", Provider: "zcode", VCS: "git",
 			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
@@ -848,4 +848,30 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 			t.Fatalf("gate API exposed content or empty metadata: %s", recorder.Body.String())
 		}
 	}
+}
+
+func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, facade.Run, error) {
+	t.Helper()
+	if options.Request.IntakeConfirmationReceipt.IntakeID == "" {
+		if err := facade.IdentifyIntake(&options.Request.IntakeConfirmationReceipt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	directory := filepath.Join(options.Root, ".gates", "payloads", "intake")
+	position, err := facade.SaveOriginalCandidate(directory, options.Request.IntakeConfirmationReceipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := facade.OriginalPayloadPaths(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration, err := facade.StartConfiguration(options.Root, options.Configuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := facade.SelectIntake(options.Root, paths[position-1], configuration.ConfigurationName); err != nil {
+		t.Fatal(err)
+	}
+	return facade.Start(options)
 }

@@ -472,25 +472,36 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 		h.server.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": true, "result": result})
 	}
-	fresh, err := h.server.backend.CheckIntakeFreshness(session.intakePath)
+	var selection facade.IntakeSelection
+	var err error
+	if request.Intake != "" {
+		selection, err = facade.CheckIntakeSelection(h.server.backend.Root, session.intakePath, request.Configuration)
+	} else {
+		selection, err = facade.SelectIntake(h.server.backend.Root, session.intakePath, request.Configuration, h.server.backend.Home)
+	}
+	if err != nil {
+		if strings.HasPrefix(err.Error(), facade.InvalidIntakeConfirmation) || os.IsNotExist(err) {
+			supersede(err.Error())
+			return
+		}
+		fail(w, err)
+		return
+	}
+	_, options, err := settings.LoadConfigurations(h.server.backend.Root, h.server.backend.Home)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if fresh.Superseded {
-		supersede(fresh.Reason)
-		return
-	}
-	check, err := h.server.backend.CheckIntake(session.intakePath, request.Configuration)
+	configured, err := settings.SelectConfiguration(options, selection.Configuration)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if check.Superseded {
-		supersede(check.Reason)
-		return
+	disabled := []string{}
+	if configured.Configuration.FlowSelection != nil {
+		disabled = configured.Configuration.FlowSelection.Disabled
 	}
-	result := Result{Status: "selected", Configuration: check.Selection.Configuration, Disabled: check.Selection.Disabled}
+	result := Result{Status: "selected", Configuration: selection.Configuration, Disabled: disabled}
 	h.server.closeWindow(session, result)
 	writeJSON(w, map[string]any{"ok": true, "result": result})
 }

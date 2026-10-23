@@ -373,7 +373,7 @@ func nativeMasterAt(t *testing.T, root, base string, inventory *protocol.Coverag
 			t.Fatal(err)
 		}
 	}
-	f, run, err := Start(StartOptions{Root: root, Capacity: 16, Admission: admission, Request: StartRequest{RunID: "validation", Provider: host.Default, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, Admission: admission, Request: StartRequest{RunID: "validation", Provider: host.Default, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1186,12 +1186,12 @@ func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			preview, err := PrepareIntake(root, "requirements.md", "design.md", []string{"reference.md"}, true)
+			preview, err := prepareIdentifiedIntake(t, root, "requirements.md", "design.md", []string{"reference.md"}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ensureEditableConfiguration(t, root)
-			f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", host.Default), Request: StartRequest{RunID: "validation", Provider: host.Default, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", host.Default), Request: StartRequest{RunID: "validation", Provider: host.Default, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1216,6 +1216,7 @@ func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			current.IntakeCandidate.IntakeID = preview.IntakeCandidate.IntakeID
 			master.control(protocol.ControlConfirmTopology, "split", protocol.ReviewDecisionPayload{Topology: splitTopologyDecision(protocol.ACOwner{AC: "AC-001", Owner: "lane-core"})})
 			master.drive()
 			parent := driverState(t, master)

@@ -66,16 +66,15 @@ func coexistenceCandidateActiveState(t *testing.T, project, runID string) string
 	if err := os.WriteFile(filepath.Join(project, "requirements.md"), []byte(testRequirementDocument("Sample requirement.")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	receipt := facade.IntakeConfirmationReceipt{
-		Source:              facade.DefaultIntakeSource,
-		Authority:           facade.DefaultIntakeAuthority,
-		Transport:           facade.DefaultIntakeTransport,
-		RequirementSource:   "requirements.md",
-		RequirementRevision: "req-coexistence",
-		Artifacts:           []facade.IntakeArtifact{{Path: "requirements.md", Revision: "req-coexistence"}},
-		SolutionRevision:    "sol-coexistence",
-		SolutionDigest:      "sha256:sol-coexistence",
+	preview, err := facade.PrepareIntake(project, "requirements.md", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
 	}
+	receipt := preview.IntakeCandidate
+	if err := chooseValidationIntake(project, &receipt, name, home); err != nil {
+		t.Fatal(err)
+	}
+
 	admission := engineAdmissionFixture(t, project, "sha256:coexistence-candidate", "coexistence-candidate-target")
 	source := repoRootValidateTest(t)
 	for _, directory := range []string{"prompts", "gates"} {

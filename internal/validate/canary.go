@@ -343,6 +343,21 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 	}
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(document)))
 	receipt := protocol.IntakeConfirmationReceipt{Source: facade.DefaultIntakeSource, Authority: facade.DefaultIntakeAuthority, Transport: facade.DefaultIntakeTransport, RequirementSource: "requirement.md", RequirementRevision: revision, Artifacts: []protocol.IntakeArtifact{{Path: "requirement.md", Revision: revision}}, SolutionRevision: revision, SolutionDigest: "sha256:" + revision}
+	if err := facade.IdentifyIntake(&receipt); err != nil {
+		return err
+	}
+	directory := filepath.Join(root, ".gates", "payloads", "intake")
+	position, err := facade.SaveOriginalCandidate(directory, receipt)
+	if err != nil {
+		return err
+	}
+	paths, err := facade.OriginalPayloadPaths(directory)
+	if err != nil {
+		return err
+	}
+	if _, err := facade.SelectIntake(root, paths[position-1], name, home); err != nil {
+		return err
+	}
 	f, run, err := facade.Start(facade.StartOptions{Configuration: name, Settings: &configuration, RuntimeFiles: admission.RuntimeFiles, Root: root, ArtifactRoot: root, Capacity: 8, Request: facade.StartRequest{RunID: "canary", VCS: "git", BaseSnapshot: strings.TrimSpace(base), Provider: admission.Provider, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 	if err != nil {
 		return err

@@ -219,6 +219,9 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	if err != nil {
 		return facade.Run{}, err
 	}
+	if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
+		return facade.Run{}, err
+	}
 	position, err := facade.SaveOriginalCandidate(filepath.Join(root, ".gates", "tmp", "intake"), preview.IntakeCandidate)
 	if err != nil {
 		return facade.Run{}, err
@@ -241,6 +244,13 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	}
 	configuration, err := settings.SelectConfiguration(configurations, "")
 	if err != nil {
+		return facade.Run{}, err
+	}
+	paths, err := facade.OriginalPayloadPaths(filepath.Join(root, ".gates", "tmp", "intake"))
+	if err != nil {
+		return facade.Run{}, err
+	}
+	if _, err := facade.SelectIntake(root, paths[position-1], configuration.Name, home); err != nil {
 		return facade.Run{}, err
 	}
 	baseCommand := exec.Command("git", "-C", root, "rev-parse", "HEAD")
@@ -280,7 +290,7 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	if run.Configuration.Name != configuration.Name || !reflect.DeepEqual(run.Configuration.Configuration, configuration.Configuration) || !reflect.DeepEqual(request.FlowSelection, configuration.Configuration.FlowSelection) || !reflect.DeepEqual(request.FlowSelection, run.FlowSelection) {
 		t.Fatal("started run changed the selected saved configuration", configuration, run.Configuration)
 	}
-	paths, err := facade.OriginalPayloadPaths(filepath.Join(root, facade.EngineNamespace, response.RunID, "payloads", "intake"))
+	paths, err = facade.OriginalPayloadPaths(filepath.Join(root, facade.EngineNamespace, response.RunID, "payloads", "intake"))
 	if err != nil || len(paths) != 1 {
 		t.Fatal("started run omitted its complete original intake", paths, err)
 	}

@@ -282,7 +282,7 @@ func TestWorkspaceMaterialPreservesCommittedSourceArtifact(t *testing.T) {
 	base := snapshotRepoCommits(t, root)[0]
 	d := nativeMasterAt(t, root, base, nil)
 	passPreDevelopmentReviews(t, d, commandPlan())
-	intake, err := PrepareIntake(root, "requirements.md", "", []string{"app.go"}, true)
+	intake, err := prepareIdentifiedIntake(t, root, "requirements.md", "", []string{"app.go"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

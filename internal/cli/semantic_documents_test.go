@@ -76,6 +76,7 @@ func TestWorkflowStartUsesParsedPackageRootForAdmission(t *testing.T) {
 	if err := saveWorkflowCandidate(candidatePath, candidate); err != nil {
 		t.Fatal(err)
 	}
+	chooseCLIIntake(t, root, &candidate, "仅评审")
 	candidate.Confirmation = "conversation"
 	for _, test := range []struct {
 		name  string
@@ -148,6 +149,7 @@ func TestWorkflowStartBindsConfigurationAfterStructuredPrecheck(t *testing.T) {
 		if expectSelection {
 			saveReviewOnlyConfiguration(t, root)
 		}
+		chooseCLIIntake(t, root, &candidate, test.configuration)
 		out.Reset()
 		stderr.Reset()
 		args := []string{"workflow", "start", "--root", root, "--run-id", test.runID, "--intake-receipt", candidatePath, "--vcs", "git", "--machine"}

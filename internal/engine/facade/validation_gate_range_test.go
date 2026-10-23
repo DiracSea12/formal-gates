@@ -13,7 +13,8 @@ import (
 func TestStartRequiresNativeBaseBeforeWriting(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	_, _, err := Start(StartOptions{Root: root, Request: StartRequest{RunID: "missing-base", IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "target", "package", DefaultProvider)})
+	verifiedStartFixture(t, root)
+	_, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Request: StartRequest{RunID: "missing-base", IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "target", "package", DefaultProvider)})
 	if err == nil {
 		t.Fatal("run without native base accepted")
 	}

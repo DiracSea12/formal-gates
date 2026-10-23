@@ -232,12 +232,12 @@ func TestOrdinaryMaterialsRetainSolutionRevision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	preview, err := PrepareIntake(root, "notes.txt", "design.txt", nil, false)
+	preview, err := prepareIdentifiedIntake(t, root, "notes.txt", "design.txt", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	verifiedStartFixture(t, root)
-	f, run, err := Start(StartOptions{Root: root, ArtifactRoot: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "ordinary-material-change", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "ordinary-intake", "sha256:package", DefaultProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "ordinary-material-change", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "ordinary-intake", "sha256:package", DefaultProvider)})
 	if err != nil {
 		t.Fatal(err)
 	}

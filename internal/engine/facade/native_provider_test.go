@@ -241,7 +241,7 @@ func startNativeProviderDriver(t *testing.T, name string) (*validationDriver, *n
 	receipt := testReceipt()
 	receipt.RequirementSource, receipt.Artifacts[0].Path = ".gates/requirements.md", ".gates/requirements.md"
 	receipt.RequirementRevision, receipt.Artifacts[0].Revision = revision, revision
-	f, run, err := Start(StartOptions{Root: root, Capacity: 16, VCSRunner: runner, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, VCSRunner: runner, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestStartPersistsSelectedVCS(t *testing.T) {
 				}
 				requirement = ".gates/requirements.md"
 			}
-			preview, err := PrepareIntake(root, requirement, "", nil, true)
+			preview, err := prepareIdentifiedIntake(t, root, requirement, "", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -293,7 +293,7 @@ func TestStartPersistsSelectedVCS(t *testing.T) {
 			}
 			for i, input := range inputs {
 				runID := fmt.Sprintf("selected-%s-%d", name, i)
-				f, _, err := Start(StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, VCSRunner: runner, Admission: admission, Request: StartRequest{VCS: input, RunID: runID, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+				f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, VCSRunner: runner, Admission: admission, Request: StartRequest{VCS: input, RunID: runID, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 				if err != nil {
 					t.Fatalf("start with VCS %q: %v", input, err)
 				}
@@ -345,7 +345,7 @@ func TestStartRejectsUnsupportedNativeVCS(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	verifiedStartFixture(t, root)
-	_, _, err := Start(StartOptions{Root: root, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: "unsupported-vcs", RunID: "bad-vcs", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: testReceipt()}})
+	_, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: "unsupported-vcs", RunID: "bad-vcs", BaseSnapshot: testkit.FrozenSnapshot, IntakeConfirmationReceipt: testReceipt()}})
 	if err == nil || !strings.Contains(err.Error(), `unsupported VCS "unsupported-vcs"`) {
 		t.Fatalf("unsupported native provider was accepted: %v", err)
 	}
@@ -700,7 +700,7 @@ func TestP4PublicDeletionPreservesCandidateAndDelivery(t *testing.T) {
 			receipt := testReceipt()
 			receipt.RequirementSource, receipt.Artifacts[0].Path = ".gates/requirements.md", ".gates/requirements.md"
 			receipt.RequirementRevision, receipt.Artifacts[0].Revision = revision, revision
-			f, run, err := Start(StartOptions{Root: root, Capacity: 16, VCSRunner: runner, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: "p4", RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, VCSRunner: runner, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider), Request: StartRequest{VCS: "p4", RunID: "validation", Provider: DefaultProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 			if err != nil {
 				t.Fatal(err)
 			}

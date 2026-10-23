@@ -524,6 +524,9 @@ func admissionStartCurrent(project, target, registry, recordID, runID string) (f
 	if err != nil {
 		return facade.Run{}, err
 	}
+	if err := chooseValidationIntake(project, &receipt, ""); err != nil {
+		return facade.Run{}, err
+	}
 	_, run, err := facade.Start(facade.StartOptions{Root: project, ArtifactRoot: project, Capacity: 1, Request: facade.StartRequest{RunID: runID, VCS: "git", BaseSnapshot: base, Provider: admission.Provider, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 	return run, err
 }

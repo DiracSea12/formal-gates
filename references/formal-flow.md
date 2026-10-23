@@ -115,17 +115,29 @@ formal-gates workflow start --precheck --document <原需求文档序号>
 也可让代理调用 `configure`，或在终端运行 `formal-gates config`，之后随时还能打开。
 按 `panelSelection` 默认偏好呼出面板，默认开时仍用原 `intake` 序号调用 `configure`。
 `configure` 保持等待结果，但不独占同连接其它控制调用；原生确认操作仍互斥。
-面板打开期间，对话选好后通过既有 `settings` 保存配置；完整展示并取得明确的对话启动确认后，向 `confirm_start` 提供原 `intake`
-和 `configuration`。既有选择校验接纳后关闭该受理的对应窗口，让原 `configure` 得到 `selected`，
-并直接启动；不要求先关开关或面板、不等超时、不要求再点面板。
+面板打开期间，对话选好后通过既有 `settings` 保存配置，再向 `select_intake` 提供原 `intake`
+和 `configuration`。独立选择步骤校验接纳后关闭该受理的对应窗口，让原 `configure` 得到 `selected`。
+完整展示并取得明确的对话启动确认后，才向 `confirm_start` 提供同一原 `intake` 与所选配置；不要求先关开关或面板、不等超时、不要求再点面板。
 无已开窗口时，对话选择不启动面板服务或另开窗口。已有 run 不妨碍新受理候选打开面板。
 面板保存和对话选择都不代表启动批准、不自行触发正式流程；启动需在完整展示后取得用户明确的对话确认；流程内控制操作保留原生确认。
 面板中的“选好了”只返回已保存配置与关闭的节点，不代表用户批准启动。
-`selected` 或 `timeout` 结果仍须取得用户明确的对话启动确认；结果含校验错误时先处理错误。
+`selected` 表示选择证据已保存；`timeout` 携带的配置只是展示默认值，必须另行明确选择。选择完成后仍须取得用户明确的对话启动确认；结果含校验错误时先处理错误。
 `cancelled` 或 `superseded` 本身不触发启动；用户随后明确对话选择时重新校验当前候选，失效先重新预检与展示，再取得用户明确的对话启动确认。
-`disabled` 或 `unavailable` 时说明原因，用 `settings` 与对话完成同等选择；
+`disabled` 或 `unavailable` 时说明原因，用 `settings` 保存配置后，以 `select_intake` 记录对话选择；
 用户明确要求打开可传 `force`。终端 `formal-gates config` 不受选择模式开关限制，
 也不携带受理候选。
+
+独立对话选择使用 `select_intake {intake, configuration}`；无 MCP 时使用
+`workflow select --intake <原序号> --configuration <已保存配置名>`，精确文件集成使用
+`workflow select --intake-receipt <原候选文件> --configuration <已保存配置名>`。
+这些入口和面板“选好了”都调用公共选择方法，不启动 run、不请求启动弹窗。
+保存或启用配置、打开面板、关闭 `panelSelection`、传启动配置参数均不能代替本次选择。
+每次预检发布独立 `intakeID`，材料 digest 仍仅表达原材料绑定；同内容的新受理不能借用历史选择。
+选择证据唯一归属在该 intake 的原载荷证据中，绑定原候选文件、intakeID、材料 digest 与配置名；
+明确重选原子替换该份证据，启动在同一选择锁内核原候选并保存当时的选择事实到原 request。
+公共主 run 启动在触碰 run 锁、恢复意图或 run 目录之前强制核验选择；child 沿已授权 parent 继承。
+配置按名读取当前保存值，运行中原配置修改与既有拓扑/计划确认规则保持。
+旧候选没有本次 intakeID 时应重新预检并独立选择。
 
 ### Typed intake receipt
 
@@ -198,7 +210,7 @@ Event、原 request/token、当前 revision 和展示材料。`confirm_control` 
 完整确认文件提供原项目和 run 目标；显式提供 `--root` 或 `--run-id` 时只核对一致性。
 同 Event 的精确重放由原接纳台账处理，不重放副作用。
 
-`confirm_start.configuration` 只选择启动绑定名，不改启用指针；省略时取指针目标。
+`confirm_start.configuration` 只指定启动绑定名，不改启用指针、不记录受理选择；省略时取指针目标，仍须与本次独立选择的配置名相符。
 run 不能换绑，运行中编辑该名的保存配置，在下一次派发评估生效，不生成配置或执行选择 Ask。
 初始路线 Ask 仍确认精确开发计划与拓扑，不选门子集；门、QA、节点从库当前值取，批准时重算。
 待决 Ask 的配置字段按批准时库值计算；因配置变化失效的候选作废重发。

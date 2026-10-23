@@ -84,6 +84,11 @@ func (p *installedStartProject) prepareIntake(t *testing.T, requirementPath stri
 		t.Fatalf("prepare original intake: %v %s", err, output)
 	}
 	p.preview, p.intake, p.intakePosition = response.IntakePreview, response.IntakeCandidate, response.Position
+	effective, err := facade.StartConfiguration(p.project, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.call(t, nil, "workflow", "select", "--root", p.project, "--intake", fmt.Sprint(p.intakePosition), "--configuration", effective.ConfigurationName)
 }
 
 func (p installedStartProject) git(t *testing.T, args ...string) string {

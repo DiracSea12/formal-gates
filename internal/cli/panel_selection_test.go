@@ -50,7 +50,7 @@ func TestConversationSelectsPendingPanelAndStartsConfirmedIntake(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	for _, form := range []string{"name", "position", "default"} {
+	for _, form := range []string{"name", "position", "default", "terminal"} {
 		t.Run(form, func(t *testing.T) { exercisePendingPanelSelection(t, true, form) })
 	}
 }
@@ -74,6 +74,9 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	}
 	canonical, err := panel.CanonicalRoot(root)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
 		t.Fatal(err)
 	}
 	candidate, position, err := facade.SaveOriginalPayload(workflowPayloadDirectory(canonical, "", "intake"), mustJSON(t, preview.IntakeCandidate))
@@ -165,6 +168,14 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	default:
 	}
 	if conversation {
+		if form == "terminal" {
+			if _, err := runWorkflowSelect([]string{"--root", root, "--intake", strconv.Itoa(position), "--configuration", expectedConfiguration}, IO{Stdout: io.Discard}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			send(4, "select_intake", map[string]any{"intake": position, "configuration": expectedConfiguration})
+			waitSelectionOutput(t, &out, `"id":4`)
+		}
 		send(3, "confirm_start", map[string]any{"intake": position, "configuration": selection})
 		waitSelectionOutput(t, &out, `"id":3`)
 	} else {
