@@ -135,7 +135,7 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"claimed": true, "material": ref, "tools": schemas, "instruction": "The original material must have been read completely before claim. Use this exact material path for every call. Call worker operation=workspace with original workspace arguments or operation=submit with direct submit_semantics. CLI: workflow worker --material <original path> --operation workspace|submit --arguments '<JSON>'. Direct native reads, edits and commands are not permitted."}, nil
+		return map[string]any{"claimed": true, "material": ref, "tools": schemas, "instruction": "The original material must have been read completely before claim. Use this exact material path for every call. Call worker operation=workspace with original workspace arguments or operation=submit with direct submit_semantics. CLI: workflow worker --material <original path> --operation workspace|submit --arguments '<JSON>'. Direct native read-only access is permitted only to read the original signed material completely for bootstrap before claim. Business workspace reads, edits and commands must use the managed workspace tools; direct native access for them is not permitted."}, nil
 	}
 	directory, turn, err := f.HostWorkerExecution(ref, session, input.Operation == "observe")
 	if err != nil {
