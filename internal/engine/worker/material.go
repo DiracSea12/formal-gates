@@ -479,8 +479,8 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 	}
 	blocks = append(blocks, "[Action input]\n"+string(context), fmt.Sprintf("[Dispatch]\nrole=%s vcs=%s readOnly=%t", input.Handler, input.VCS, value.ReadOnly))
 
-	if planRole || input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7" || input.Handler == "engine.qa.design.v6" {
-		instructions += " Approved commands run in the registered workspace. Refer to workspace content by relative paths; SHELL may use \"$FORMAL_GATES_WORKSPACE\" for its root. The program supplies that variable; do not copy a physical directory into a command."
+	if planRole || input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7" || input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.execution.v4" && len(input.Validation.CommandCases) > 0 {
+		instructions += " Approved commands default to the registered candidate workspace as cwd; use repository-relative paths without an extra cd. ARGV preserves each argument literally and does not expand shell variables. SHELL must match the execution platform: Windows uses COMSPEC (default cmd.exe) /D /S /C and \"%FORMAL_GATES_WORKSPACE%\"; POSIX uses /bin/sh -c and \"$FORMAL_GATES_WORKSPACE\". The program supplies that workspace variable; do not copy physical directories into commands. Choose tools confirmed available in the execution environment. Complete-suite checks must use the project's actual test entry or directory and verify how many tests were actually discovered and run; an empty suite or zero exit alone does not establish coverage."
 	}
 	if planRole {
 		instructions += " Proposal artifacts select original read/listing entries; newArtifacts names only new authored files."
