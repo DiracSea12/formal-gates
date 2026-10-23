@@ -12,7 +12,7 @@
 //
 // A launcher that starts the app-server is that client, so it has to answer. The
 // credential is the one the host already provisioned for this account; this file
-// only reads it, through the host's own cipher, which is entirely local:
+// reads its local account material through the host's own cipher:
 //
 //     key = sha256(ZCODE_CREDENTIAL_SECRET
 //                  || "zcode-credential-fallback:<platform>:<homedir>:<user>")
@@ -21,24 +21,19 @@
 // No keychain and no user interaction are involved, and a value the host stored in
 // the clear is returned as it is.
 //
-// The account whose credential is spent is named the host's own way: the
-// provider's identity entry a login wrote, or -- when a desktop OAuth login
-// left no identity entry -- that login's current records, the encrypted
-// oauth:active_provider family plus the same family's user_info id. The
-// accountType argument carries the provider's family (the catalogue's
-// access.accountType, or the request's own accountAccess value) and is spent
-// only on that second source; the id addresses one exact retained key, so
-// several retained accounts are normal and neither the first nor the last one
-// is ever taken.
+// The current account comes from the provider identity or active desktop OAuth
+// family and user-info ID. Supported credentials are retained account-provider
+// API keys and native project access tokens resolved from that account's saved
+// project-key location. Project tokens are obtained from the native endpoint
+// with the existing login; this helper never writes the native credential store.
 //
-// usage: node zcode_credential.mjs <providerId> [storeFile] [accountType]
-//
-// stdout: the credential, or nothing. Never a diagnostic, so a caller cannot
-// mistake a message for a secret. Exit 3 means "this host has no such provider".
+// stdout contains only the credential. Exit 3 means no matching credential;
+// exit 4 means native credential resolution failed.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const PREFIX = 'enc:v1:';
 const ACCOUNT_KEY_PREFIX = 'account-provider:coding-plan:';
@@ -75,6 +70,65 @@ function decrypt(value) {
     .toString('utf8');
 }
 
+async function projectCredential(identity) {
+  const script = process.argv[5] || '';
+  const mode = process.argv[6] || '';
+  if (!script || !mode) return '';
+  const family = decrypt(store[OAUTH_ACTIVE_PROVIDER_KEY] || '').trim();
+  if (family !== accountType) return '';
+  const user = JSON.parse(decrypt(store[oauthUserInfoKey(family)] || '{}'));
+  if (String(user.id ?? '') !== identity) return '';
+  const setting = JSON.parse(fs.readFileSync(path.join(path.dirname(storeFile), 'setting.json'), 'utf8'));
+  if (setting.providerFamilyDomain !== family
+      || setting.providerFamilyConnectionSelections?.[family]?.kind !== mode) return '';
+  const login = decrypt(store[`oauth:${family}:access_token`] || '').trim().replace(/^Bearer\s+/i, '');
+  if (!login) return '';
+  const locations = [];
+  for (const [key, value] of Object.entries(store)) {
+    if (!key.startsWith('project-key-location:v1:')) continue;
+    const scope = JSON.parse(decodeURIComponent(key.slice('project-key-location:v1:'.length)));
+    if (!Array.isArray(scope) || scope.length !== 6 || scope[1] !== family
+        || String(scope[2]) !== identity || scope[4] !== 1) continue;
+    const team = scope[3];
+    if (mode === 'team-coding-plan' ? !team : team != null) continue;
+    if (mode !== 'team-coding-plan' && scope[5] !== 'non-team') continue;
+    const origin = new URL(scope[0]).origin;
+    const location = JSON.parse(decrypt(value));
+    if (![location.organizationId, location.projectId, location.apiKeyId]
+      .every(value => typeof value === 'string' && value.trim())) continue;
+    if (team && (location.organizationId !== team.organizationId || location.projectId !== team.projectId)) continue;
+    locations.push({ origin, ...location });
+  }
+  // Several project scopes must never select an arbitrary account or project.
+  if (locations.length !== 1) return '';
+  const location = locations[0];
+  const versionText = execFileSync(process.execPath, [script, '--version'], {
+    encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+  }).trim();
+  const version = versionText.match(/(?:^|\s)(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:$|\s)/)?.[1];
+  if (!version) throw new Error('native_version_unavailable');
+  const endpoint = location.origin + '/api/biz/v1/organization/'
+    + encodeURIComponent(location.organizationId) + '/projects/' + encodeURIComponent(location.projectId)
+    + '/api_keys/' + encodeURIComponent(location.apiKeyId) + '/access_tokens';
+  const response = await fetch(endpoint, {
+    method: 'POST', headers: { Authorization: `Bearer ${login}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientType: 'zcode', clientVersion: version }),
+    signal: AbortSignal.timeout(30000), redirect: 'error',
+  });
+  if (!response.ok) throw new Error(`project_token_http_${response.status}`);
+  const result = await response.json();
+  const token = result?.data;
+  const enabled = token?.enable ?? true;
+  if (enabled === false) return '';
+  if (![0, '0', 200, '200'].includes(result?.code) || enabled !== true || token.tokenType !== 'Bearer'
+      || typeof token.accessToken !== 'string' || !token.accessToken.trim()
+      || !Number.isFinite(token.expiresIn) || token.expiresIn <= 0
+      || !Number.isFinite(token.expiresAt) || token.expiresAt * 1000 <= Date.now()) {
+    throw new Error('project_token_invalid_response');
+  }
+  return token.accessToken.trim();
+}
+
 let store;
 try {
   store = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
@@ -82,7 +136,7 @@ try {
   process.exit(3);
 }
 
-try {
+async function main() {
   let identity = decrypt(store[`account-provider:${providerId}:identity`] || '').trim();
   if (!identity && accountType) {
     // A desktop OAuth login keeps no identity entry; its current account is
@@ -96,14 +150,17 @@ try {
       }
     }
   }
-  if (!identity) process.exit(3);
+  if (!identity) { process.exitCode = 3; return; }
   const wanted = ACCOUNT_KEY_PREFIX + providerId + IDENTITY_SEPARATOR
     + encodeURIComponent(identity) + ACCOUNT_KEY_SUFFIX;
-  const plain = decrypt(store[wanted] || '').trim();
-  if (!plain) process.exit(3);
+  const plain = decrypt(store[wanted] || '').trim() || await projectCredential(identity);
+  if (!plain) { process.exitCode = 3; return; }
   process.stdout.write(plain);
-  process.exit(0);
+}
+try {
+  await main();
 } catch (error) {
-  process.stderr.write(`credential for ${providerId} could not be read: ${error.message}\n`);
-  process.exit(4);
+  const code = error?.cause?.code || (error.message.startsWith("project_token_") ? error.message : "credential_resolution_failed");
+  process.stderr.write(`credential for ${providerId} could not be resolved: ${code}\n`);
+  process.exitCode = 4;
 }

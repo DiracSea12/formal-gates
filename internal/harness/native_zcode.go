@@ -428,7 +428,7 @@ func zcodeCredentialHelperPath() (string, error) {
 // evidence -- answers go through the reply loop, which records the method and
 // the status only -- and is never logged, written or reported by this
 // transport.
-func zcodeRequestAuth(node, provider, accountType string, environment map[string]string) string {
+func zcodeRequestAuth(node, provider, accountType string, environment map[string]string, script ...string) string {
 	if provider == "" || environment[zcodeCredentialHelperEnv] == "" {
 		return ""
 	}
@@ -437,7 +437,9 @@ func zcodeRequestAuth(node, provider, accountType string, environment map[string
 		return ""
 	}
 	var stdout bytes.Buffer
-	cmd := exec.Command(node, helper, provider, environment[zcodeCredentialHelperEnv], accountType)
+	args := []string{helper, provider, environment[zcodeCredentialHelperEnv], accountType}
+	args = append(args, script...)
+	cmd := exec.Command(node, args...)
 	cmd.Env = nativeChildEnvironment(environment)
 	cmd.Stdout = &stdout
 	// Credential helper stderr is discarded and never recorded.
@@ -464,6 +466,7 @@ func zcodeRequestAuth(node, provider, accountType string, environment map[string
 // native-events.jsonl is the only durable record of the whole turn.
 type zcodeClient struct {
 	executable  string
+	script      string
 	environment map[string]string
 	hostData    string
 	client      *nativeClient
@@ -691,7 +694,7 @@ func newZcodeClient(launch map[string]any, workspace, directory string, environm
 	if err != nil {
 		return nil, err
 	}
-	z := &zcodeClient{executable: textOf(executableValue), hostData: environment["ZCODE_DATA_BASE_DIR"], environment: environment, directory: directory}
+	z := &zcodeClient{executable: textOf(executableValue), script: textOf(launch["script"]), hostData: environment["ZCODE_DATA_BASE_DIR"], environment: environment, directory: directory}
 	z.client, err = newNativeClientWithEnv(nativeHooks{
 		transportPrefix: "ZCODE_TRANSPORT",
 		requestPrefix:   "ZCODE_NATIVE",
@@ -748,7 +751,7 @@ func (z *zcodeClient) respond(method string, params any) (*nativeReply, error) {
 		// catalogue's access rules do; without it only an identity entry names
 		// the account.
 		accountType, _ := getOf(getOf(params, "accountAccess"), "accountType").(string)
-		secret := zcodeRequestAuth(z.executable, provider, accountType, z.environment)
+		secret := zcodeRequestAuth(z.executable, provider, accountType, z.environment, z.script, textOf(getOf(getOf(params, "accountAccess"), "mode")))
 		if secret == "" {
 			return &nativeReply{
 				payload: map[string]any{"result": map[string]any{
@@ -1149,9 +1152,8 @@ func zcodeStoreAccountProvider(key string) string {
 // zcodeProvisionedAccountProviders is the account providers the host's own
 // credential store says are provisioned (provisioned_account_providers).
 //
-// The store's key names are the host's provisioning index: the identity a
-// login recorded and every retained per-account credential both name their
-// provider, and the first mention in document order is the provider's place.
+// Retained credential keys and the desktop's selected family/plan name the
+// candidate providers; each is checked through the same credential helper.
 // The bound request credential reader confirms that the current account has
 // its exact secret; retained secrets for other accounts do not grant provider
 // availability.
@@ -1173,12 +1175,22 @@ func zcodeProvisionedAccountProviders(catalogue string, client *zcodeClient) ([]
 			candidates = append(candidates, provider)
 		}
 	}
-	if len(candidates) == 0 {
-		return []string{}, nil
-	}
 	known, err := zcodeCatalogueAccountRules(catalogue)
 	if err != nil {
 		return nil, err
+	}
+	// Desktop OAuth selects its account provider in settings, independently
+	// of the retained account-provider API-key index.
+	declared := make([]string, 0, len(known))
+	for provider := range known {
+		declared = append(declared, provider)
+	}
+	selected, err := zcodeHostSelectedAccountProvider(catalogue, declared, client.hostData)
+	if err != nil {
+		return nil, err
+	}
+	if selected != "" && !zcodeContainsString(candidates, selected) {
+		candidates = append(candidates, selected)
 	}
 	provisioned := []string{}
 	for _, provider := range candidates {
@@ -1187,7 +1199,7 @@ func zcodeProvisionedAccountProviders(catalogue string, client *zcodeClient) ([]
 			continue
 		}
 		family, _ := objectOrEmpty(access)[zcodeAccessFamilyKey].(string)
-		if zcodeRequestAuth(client.executable, provider, family, client.environment) != "" {
+		if zcodeRequestAuth(client.executable, provider, family, client.environment, client.script, textOf(objectOrEmpty(access)[zcodeAccessModeKey])) != "" {
 			provisioned = append(provisioned, provider)
 		}
 	}
@@ -1558,10 +1570,11 @@ func zcodeSelectionOptions(snapshot any, target string) host.SelectionCatalogue 
 // absence surfaces only there, after the session evidence exists.
 type zcodeRequest struct {
 	*nativeDispatch
-	previous   string
-	wanted     map[string]any
-	effort     string
-	wantedMode string
+	previous         string
+	wanted           map[string]any
+	effort           string
+	wantedMode       string
+	selectionOptions bool
 }
 
 // zcodeParseRequest resolves the request's shared dispatch, then its own
@@ -1571,7 +1584,7 @@ func zcodeParseRequest(request any, directory string) (zcodeRequest, error) {
 	if err != nil {
 		return zcodeRequest{}, err
 	}
-	req := zcodeRequest{nativeDispatch: dispatch}
+	req := zcodeRequest{nativeDispatch: dispatch, selectionOptions: getOf(request, "selection_options") == true}
 	req.previous, _ = getOrOf(request, "identity", "").(string)
 	modelValue, _ := getOrOf(request, "model", "").(string)
 	req.wanted, err = zcodeReference(modelValue)
@@ -1701,11 +1714,14 @@ func zcodeOpenSession(req zcodeRequest, directory string, probe bool) (*zcodeSes
 	}); err != nil {
 		return nil, err
 	}
-	configured, err := client.applySelection(snapshot, req.wanted, req.effort, directory, req.workspace)
-	if err != nil {
-		return nil, err
+	s.configured = zcodeSelection(snapshot)
+	if !req.selectionOptions {
+		configured, err := client.applySelection(snapshot, req.wanted, req.effort, directory, req.workspace)
+		if err != nil {
+			return nil, err
+		}
+		s.configured = configured
 	}
-	s.configured = configured
 	if req.readOnly {
 		if err := writeAtomicJSON(filepath.Join(directory, "tool-policy.json"), map[string]any{
 			"read_only": true,

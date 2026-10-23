@@ -6,13 +6,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"formal-gates/internal/settings"
 
@@ -714,5 +719,121 @@ func TestZcodeResolvePathsDerivesScriptFromDesktopShellLookup(t *testing.T) {
 	launch := objectOrEmpty(getOf(binding, "launch"))
 	if textOf(getOf(launch, "executable")) != node || textOf(getOf(launch, "script")) != script {
 		t.Fatalf("binding launch = %v, want node + the bundled script", launch)
+	}
+}
+
+// Desktop OAuth uses the exact persisted project scope without creating keys
+// or changing the native account store.
+func TestZcodeDesktopProjectCredentialsUseExactOAuthScope(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available")
+	}
+	helper, err := filepath.Abs(zcodeCredentialHelper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	secret := "fixture-desktop-secret"
+	versionScript := filepath.Join(home, "native.cjs")
+	if err := os.WriteFile(versionScript, []byte(`console.log("zcode 0.17.0")`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	var disabled atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/biz/v1/organization/org-a/projects/project-a/api_keys/key-a/access_tokens" || r.Header.Get("Authorization") != "Bearer fixture-login" {
+			t.Error("native token method, project identity, or OAuth input changed")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, map[string]string{"clientType": "zcode", "clientVersion": "0.17.0"}) {
+			t.Error("native client identity was lost")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if disabled.Load() {
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"enable": false}})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"enabled": true, "accessToken": "fixture-project-token", "tokenType": "Bearer", "expiresIn": 600, "expiresAt": time.Now().Unix() + 600}})
+	}))
+	defer server.Close()
+	scope, err := json.Marshal([]any{server.URL, "family-a", "account-a", nil, 1, "non-team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := map[string]string{
+		"oauth:active_provider":                                    zcodeTestEncrypt(t, secret, "family-a"),
+		"oauth:family-a:user_info":                                 zcodeTestEncrypt(t, secret, `{"id":"account-a"}`),
+		"oauth:family-a:access_token":                              zcodeTestEncrypt(t, secret, "fixture-login"),
+		"project-key-location:v1:" + url.PathEscape(string(scope)): zcodeTestEncrypt(t, secret, `{"organizationId":"org-a","projectId":"project-a","apiKeyId":"key-a"}`),
+	}
+	storeFile := filepath.Join(home, "credentials.json")
+	writeStore := func() {
+		t.Helper()
+		body, err := json.Marshal(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(storeFile, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStore()
+	if err := os.WriteFile(filepath.Join(home, "setting.json"), []byte(`{"providerFamilyDomain":"family-a","providerFamilyConnectionSelections":{"family-a":{"kind":"individual-coding-plan"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	query := func(want string, code int) {
+		t.Helper()
+		before, err := os.ReadFile(storeFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(node, helper, "provider-a", storeFile, "family-a", versionScript, "individual-coding-plan")
+		cmd.Env = nativeChildEnvironment(map[string]string{"ZCODE_CREDENTIAL_SECRET": secret})
+		body, err := cmd.Output()
+		got := 0
+		if err != nil {
+			exit, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatal(err)
+			}
+			got = exit.ExitCode()
+			if strings.Contains(string(exit.Stderr), "fixture-login") || strings.Contains(string(exit.Stderr), "fixture-project-token") {
+				t.Fatal("secret leaked to diagnostics")
+			}
+		}
+		if got != code || string(body) != want {
+			t.Fatalf("credential result: exit=%d bytes=%d, want exit=%d bytes=%d", got, len(body), code, len(want))
+		}
+		after, err := os.ReadFile(storeFile)
+		if err != nil || string(after) != string(before) {
+			t.Fatal("credential acquisition changed native account state", err)
+		}
+	}
+	query("fixture-project-token", 0)
+	query("fixture-project-token", 0)
+	if calls.Load() != 2 {
+		t.Fatal("recreated helper did not resolve its own current native token")
+	}
+	disabled.Store(true)
+	query("", 3)
+	disabled.Store(false)
+	previous := calls.Load()
+	store["oauth:family-a:user_info"] = zcodeTestEncrypt(t, secret, `{"id":"account-b"}`)
+	writeStore()
+	query("", 3)
+	store["oauth:active_provider"] = zcodeTestEncrypt(t, secret, "family-b")
+	writeStore()
+	query("", 3)
+	delete(store, "oauth:family-a:access_token")
+	writeStore()
+	query("", 3)
+	if calls.Load() != previous {
+		t.Fatal("account switch or logout spent the retained project scope")
 	}
 }

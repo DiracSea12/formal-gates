@@ -10,6 +10,7 @@ package harness
 // POSIX-only because the peer runs behind a #!/bin/sh wrapper.
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1263,4 +1264,28 @@ func TestZcodeProbeAccountOverlayMatchesNativeLoginState(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestZcodeCatalogueDoesNotRequireCurrentModel(t *testing.T) {
+	settings := `{"model":{"available":[{"ref":{"providerId":"p1","modelId":"selected"},"name":"Selected","reasoning":{"levels":[{"value":"native-large"}],"defaultLevel":"native-large"}}]}}`
+	s := newZcodeScenario(t, func(string) []peerStep {
+		return []peerStep{
+			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("catalogue-session", settings)},
+			{On: `"method":"session/close"`, Params: map[string]any{"sessionId": "catalogue-session"}, Send: `{"id":"@ID@","result":{}}`},
+		}
+	}, func(request map[string]any) {
+		request["selection_options"], request["selection_model"] = true, `{"modelId":"selected","providerId":"p1"}`
+	})
+	result, err := zcodeExecute(s.request, s.directory, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result["selection_options"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), "native-large") || strings.Contains(string(encoded), "setModel") {
+		t.Fatal("target-specific native reasoning metadata was lost", string(encoded))
+	}
+	assertSelectionMethods(t, s.echoPath, []string{"session/create", "session/close"})
 }
