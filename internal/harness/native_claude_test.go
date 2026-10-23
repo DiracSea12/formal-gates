@@ -132,8 +132,15 @@ func TestClaudeResolvePathsDerivesScriptFromExtensionCliJS(t *testing.T) {
 	for i := 2; i+1 < len(argv); i++ {
 		options[argv[i]] = argv[i+1]
 	}
-	if options["--tools"] != "" || options["--allowedTools"] != "mcp__formal-gates__workspace,mcp__formal-gates__submit_semantics" || options["--settings"] != settingsPath {
+	if options["--tools"] != "" || options["--allowedTools"] != "mcp__formal-gates__workspace,mcp__formal-gates__submit_semantics" || options["--settings"] != "" {
 		t.Fatalf("managed tool selection or native settings changed: %v", argv)
+	}
+	if nativeBindingEnvironment(binding)["CLAUDE_CONFIG_DIR"] != native["claudeConfigRoot"] {
+		t.Fatalf("native configuration path was not carried: %v", binding)
+	}
+	mcp, err := readJSONFile(options["--mcp-config"])
+	if err != nil || getOf(getOf(mcp, "mcpServers"), "formal-gates") == nil {
+		t.Fatalf("native MCP configuration file: %v %v", mcp, err)
 	}
 	if body, err := os.ReadFile(settingsPath); err != nil || string(body) != string(denyRule) {
 		t.Fatalf("native explicit deny changed: %s %v", body, err)

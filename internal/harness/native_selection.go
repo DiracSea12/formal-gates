@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -40,6 +41,11 @@ func (p *nativePlatform) SelectionOptions(root, runtimeTarget string, native map
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if nativeStderr, openErr := os.Open(filepath.Join(directory, "host.stderr")); openErr == nil {
+			stderr.WriteByte('\n')
+			_, _ = io.Copy(&stderr, io.LimitReader(nativeStderr, 8*1024))
+			nativeStderr.Close()
+		}
 		return host.SelectionCatalogue{}, fmt.Errorf("%s native model options: %w: %s", p.InstallName, err, stderr.String())
 	}
 	var result struct {
@@ -82,8 +88,9 @@ func nativeControlRequest(client *nativeClient, subtype string) (any, error) {
 	}
 }
 
-func nativeSelectionControl(launch map[string]any, workspace, directory string, environment map[string]string) (*nativeClient, error) {
-	return newNativeClientWithEnv(nativeHooks{transportPrefix: "NATIVE_SELECTION"}, nativeArgv(launch, "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--settings", `{"disableAllHooks":true}`), workspace, directory, environment)
+func nativeSelectionControl(launch map[string]any, workspace, directory string, environment map[string]string, customizationArgs ...string) (*nativeClient, error) {
+	args := []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config"}
+	return newNativeClientWithEnv(nativeHooks{transportPrefix: "NATIVE_SELECTION"}, nativeArgv(launch, append(args, customizationArgs...)...), workspace, directory, environment)
 }
 
 func nativeStringValues(values any, key string) []string {

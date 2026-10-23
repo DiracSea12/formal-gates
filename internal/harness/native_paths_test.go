@@ -412,7 +412,7 @@ func TestClaudeArgumentsRequireFrozenConfigRoot(t *testing.T) {
 	if err != nil || cwd != root {
 		t.Fatal(args, cwd, err)
 	}
-	if !reflect.DeepEqual(args[len(args)-4:], []string{"--resume", "original-session", "--settings", filepath.Join(a, "settings.json")}) {
+	if !reflect.DeepEqual(args[len(args)-2:], []string{"--resume", "original-session"}) || argsFlag(args, "--settings") != "" {
 		t.Fatal("arguments lost frozen config root/session", args)
 	}
 	if _, _, err := claudeArguments(map[string]any{}, root, map[string]any{"executable": "frozen-executable"}, root, map[string]string{}, "prompt"); err == nil {

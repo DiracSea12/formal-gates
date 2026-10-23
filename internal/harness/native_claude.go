@@ -142,7 +142,7 @@ var claudeStream = streamAdapter{provider: "claude", prefix: "CLAUDE", capture: 
 
 func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, target string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "Claude SDK initialize and get_settings"}
-	client, err := nativeSelectionControl(launch, workspace, directory, environment)
+	client, err := nativeSelectionControl(launch, workspace, directory, environment, "--safe-mode")
 	if err != nil {
 		return catalogue, err
 	}
@@ -156,7 +156,14 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 		return catalogue, err
 	}
 	effective := getOf(settings, "effective")
-	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(getOf(effective, "model")), Effort: nativeSelectionString(getOf(effective, "effortLevel"))}
+	applied := getOf(settings, "applied")
+	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(getOf(applied, "model")), Effort: nativeSelectionString(getOf(applied, "effort"))}
+	if catalogue.Current.Model == "" {
+		catalogue.Current.Model = nativeSelectionString(getOf(effective, "model"))
+	}
+	if catalogue.Current.Effort == "" {
+		catalogue.Current.Effort = nativeSelectionString(getOf(effective, "effortLevel"))
+	}
 	modelValue := func(entry any) string {
 		value := nativeSelectionString(getOf(entry, "resolvedModel"))
 		if value == "" {
@@ -167,6 +174,9 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 	entries := listOf(getOf(initialized, "models"))
 	for _, entry := range entries {
 		value := modelValue(entry)
+		if catalogue.Current.Model == "" && getOf(entry, "value") == "default" {
+			catalogue.Current.Model = value
+		}
 		if getOf(entry, "value") == catalogue.Current.Model {
 			catalogue.Current.Model = value
 		}
@@ -227,11 +237,11 @@ func claudeArguments(request any, directory string, launch map[string]any, works
 	if err != nil {
 		return nil, "", err
 	}
-	config, err := canonicalBody(map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": server["command"], "args": server["args"]}}})
-	if err != nil {
+	config := filepath.Join(directory, "mcp-config.json")
+	if err := writeAtomicJSON(config, map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": server["command"], "args": server["args"]}}}); err != nil {
 		return nil, "", err
 	}
-	argv = append(argv, "--tools", "", "--strict-mcp-config", "--mcp-config", string(config), "--allowedTools", nativeAllowedMCPTools)
+	argv = append(argv, "--tools", "", "--strict-mcp-config", "--mcp-config", config, "--allowedTools", nativeAllowedMCPTools)
 	for _, option := range []struct{ key, flag string }{{"identity", "--resume"}, {"model", "--model"}, {"reasoning_effort", "--effort"}} {
 		if value, _ := getOf(request, option.key).(string); value != "" {
 			argv = append(argv, option.flag, value)
@@ -240,12 +250,6 @@ func claudeArguments(request any, directory string, launch map[string]any, works
 	configRoot := environment["CLAUDE_CONFIG_DIR"]
 	if configRoot == "" {
 		return nil, "", &blockedError{message: "CLAUDE_CONFIG: frozen native paths required"}
-	}
-	settings := filepath.Join(configRoot, "settings.json")
-	if _, err := os.Stat(settings); err == nil {
-		argv = append(argv, "--settings", settings)
-	} else if !os.IsNotExist(err) {
-		return nil, "", err
 	}
 	return argv, workspace, nil
 }

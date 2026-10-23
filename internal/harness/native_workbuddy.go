@@ -24,7 +24,7 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 	if err != nil {
 		return catalogue, err
 	}
-	client, err := nativeSelectionControl(runtimeLaunch, workspace, directory, environment)
+	client, err := nativeSelectionControl(runtimeLaunch, workspace, directory, environment, "--mcp-config", `{"mcpServers":{}}`, "--settings", `{"disableAllHooks":true}`)
 	if err != nil {
 		return catalogue, err
 	}

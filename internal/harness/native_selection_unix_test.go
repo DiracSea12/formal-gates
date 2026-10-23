@@ -111,7 +111,7 @@ func assertSelectionMethods(t *testing.T, path string, expected []string) {
 func TestClaudeSelectionOptionsUseRegisteredBindingWithoutUserTurn(t *testing.T) {
 	runtimeTarget, _ := selectionRuntime(t)
 	root, home := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
-	executable, echo := startPeer(t, peerScript{Args: selectionControlArgs(), Workspace: root, Environment: map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude")}, Steps: []peerStep{
+	executable, echo := startPeer(t, peerScript{Args: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--safe-mode"}, Workspace: root, Environment: map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude")}, Steps: []peerStep{
 		{On: `"subtype":"initialize"`, Send: selectionControlReply("models-1", `{"models":[{"value":"native-alias","resolvedModel":"exact-model","displayName":"Native label","supportsEffort":true,"supportedEffortLevels":["native-small","native-large"]}],"account":{"token":"must-not-return"}}`)},
 		{On: `"subtype":"get_settings"`, Send: selectionControlReply("models-2", `{"effective":{"model":"native-alias","effortLevel":"native-small"}}`)},
 	}})
@@ -441,5 +441,21 @@ func TestCursorSelectionOptionsRetainUnreportedEfforts(t *testing.T) {
 	encoded, err := json.Marshal(catalogue)
 	if err != nil || !strings.Contains(string(encoded), `"efforts":null`) {
 		t.Fatalf("unknown effort projection: %s %v", encoded, err)
+	}
+}
+
+func TestSelectionOptionsReportsNativeStartupStderr(t *testing.T) {
+	runtimeTarget, _ := selectionRuntime(t)
+	root, home := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
+	for _, message := range []string{"guard rejected original settings\n", "original rejection\n" + strings.Repeat("x", 16*1024)} {
+		executable, _ := startPeer(t, peerScript{Steps: []peerStep{{Stderr: message, Close: true, ExitCode: 78}}})
+		adapter, err := host.LookupAdapter("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, map[string]string{"claudeExecutable": executable, "claudeHome": home}, "")
+		if err == nil || !strings.Contains(err.Error(), "Native output closed") || !strings.Contains(err.Error(), message[:min(len(message), 8*1024)]) || len(err.Error()) > 9*1024 {
+			t.Fatalf("original native startup error was lost or unbounded: %v", err)
+		}
 	}
 }

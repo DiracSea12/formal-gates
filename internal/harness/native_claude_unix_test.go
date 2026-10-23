@@ -95,7 +95,7 @@ func TestClaudeCLI(t *testing.T) {
 	fmt.Fprint(os.Stderr, peer.Stderr)
 	for _, event := range peer.Events {
 		if getOf(event, "type") == "result" && getOf(event, "is_error") == false && peer.Semantics != nil {
-			peerSubmitSemantics(textOf(listOf(getOf(getOf(getOf(decodeTestJSON(t, argsFlag(peer.Args, "--mcp-config")), "mcpServers"), "formal-gates"), "args"))[2]), peer.Semantics)
+			peerSubmitSemantics(textOf(listOf(getOf(getOf(getOf(decodeTestJSON(t, readTestFile(t, argsFlag(peer.Args, "--mcp-config"))), "mcpServers"), "formal-gates"), "args"))[2]), peer.Semantics)
 		}
 	}
 	for _, event := range peer.Events {
@@ -186,14 +186,16 @@ func (s *claudeScenario) save(t *testing.T, toolExecutable ...string) {
 	if len(toolExecutable) != 0 {
 		executable = toolExecutable[0]
 	}
-	mcpConfig := mustCanonical(t, map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": executable, "args": []any{"harness", "native-tools", s.directory}}}})
+	mcpConfig := filepath.Join(s.directory, "mcp-config.json")
+	if err := writeAtomicJSON(mcpConfig, map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": executable, "args": []any{"harness", "native-tools", s.directory}}}}); err != nil {
+		t.Fatal(err)
+	}
 	s.peer.Args = append(s.peer.Args, "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--allowedTools", "mcp__formal-gates__workspace,mcp__formal-gates__submit_semantics")
 	for _, option := range []struct{ key, flag string }{{"identity", "--resume"}, {"model", "--model"}, {"reasoning_effort", "--effort"}} {
 		if value, _ := s.request[option.key].(string); value != "" {
 			s.peer.Args = append(s.peer.Args, option.flag, value)
 		}
 	}
-	s.peer.Args = append(s.peer.Args, "--settings", filepath.Join(s.peer.Environment["CLAUDE_CONFIG_DIR"], "settings.json"))
 	body, err := json.Marshal(s.peer)
 	if err != nil {
 		t.Fatal(err)
