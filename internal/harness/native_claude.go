@@ -5,12 +5,14 @@ package harness
 // observer for live completion and recovery; it never replays a prompt.
 
 import (
+	"fmt"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -135,10 +137,55 @@ func claudeCheckSelection(request any, selection map[string]any) error {
 	if effort, _ := getOf(request, "reasoning_effort").(string); effort != "" && !valuesEqual(selection["reasoning_effort"], effort) {
 		return &blockedError{message: "CLAUDE_CONFIG: effort selection was not applied"}
 	}
+	if nativeSelectionString(getOf(getOf(request, "options"), "autoCompactWindow")) != "" {
+		state := getOf(selection, "auto_compact_state")
+		window, err := strconv.ParseFloat(textOf(getOf(state, "effective_window")), 64)
+		if err != nil || window <= 0 || nativeSelectionString(getOf(state, "source")) == "" {
+			return &blockedError{message: "CLAUDE_CONFIG: native auto-compaction state is missing"}
+		}
+	}
 	return nil
 }
 
-var claudeStream = streamAdapter{provider: "claude", prefix: "CLAUDE", capture: claudeCaptureBinding, probe: claudeProbe, selectionOptions: claudeSelectionOptions, arguments: claudeArguments, selection: streamSelection, checkSelection: claudeCheckSelection, sessionUnavailable: streamSessionUnavailable}
+var claudeStream = streamAdapter{provider: "claude", prefix: "CLAUDE", capture: claudeCaptureBinding, probe: claudeProbe, selectionOptions: claudeSelectionOptions, arguments: claudeArguments, selection: claudeSelection, checkSelection: claudeCheckSelection, sessionUnavailable: streamSessionUnavailable, checkResult: claudeCheckFastMode}
+
+func claudeSelection(request, event any) map[string]any {
+	if nativeSelectionString(getOf(getOf(request, "options"), "autoCompactWindow")) != "" && getOf(event, "type") == "autocompact_state" {
+		return map[string]any{"auto_compact_state": getOf(event, "value")}
+	}
+	return streamSelection(request, event)
+}
+
+func claudeValidateOptions(request any) error {
+	for key, value := range objectOrEmpty(getOf(request, "options")) {
+		text, ok := value.(string)
+		if key == "autoCompactWindow" && ok {
+			if text == "auto" {
+				continue
+			}
+			number, err := strconv.ParseInt(text, 10, 64)
+			if err == nil && number >= 100000 && number <= 1000000 {
+				continue
+			}
+		}
+		if key != "fast_mode" || value != "on" && value != "off" {
+			return fmt.Errorf("CLAUDE_CONFIG: unsupported native option %s=%v", key, value)
+		}
+	}
+	return nil
+}
+
+func claudeCheckFastMode(request, response any) error {
+	mode := nativeSelectionString(getOf(getOf(request, "options"), "fast_mode"))
+	if mode == "" {
+		return nil
+	}
+	state := nativeSelectionString(getOf(response, "fast_mode_state"))
+	if mode == "off" && state == "off" || mode == "on" && (state == "on" || state == "cooldown") {
+		return nil
+	}
+	return &blockedError{message: fmt.Sprintf("CLAUDE_CONFIG: fast mode %s was not applied (state=%s, reason=%s)", mode, state, nativeSelectionString(getOf(response, "fast_mode_disabled_reason")))}
+}
 
 func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, target string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "Claude SDK initialize and get_settings"}
@@ -192,6 +239,17 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 		}
 		seen[value] = true
 		option := host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "displayName"))}
+		if getOf(entry, "supportsFastMode") == true {
+			mode := "off"
+			if getOf(effective, "fastMode") == true {
+				mode = "on"
+			}
+			option.Options = []host.SelectionOption{{ID: "fast_mode", Label: "速度", Kind: "select", Current: mode, Choices: []host.SelectionOptionValue{{Value: "off", Label: "标准"}, {Value: "on", Label: "快速"}}}}
+			if value == catalogue.Current.Model {
+				catalogue.Current.Options = map[string]string{"fast_mode": mode}
+				catalogue.Default.Options = map[string]string{"fast_mode": mode}
+			}
+		}
 		if value == target || target == "" && value == catalogue.Current.Model {
 			option.Efforts = nativeStringValues(getOf(entry, "supportedEffortLevels"), "")
 			if getOf(entry, "supportsEffort") == false {
@@ -207,10 +265,49 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 	if target == "" || target == catalogue.Current.Model {
 		catalogue.Default.Effort = catalogue.Current.Effort
 	}
+	catalogue.Options = []host.SelectionOption{{ID: "autoCompactWindow", Label: "自动压缩阈值（auto 或 100000–1000000）", Kind: "text"}}
+	if window := getOf(effective, "autoCompactWindow"); window != nil {
+		value := textOf(window)
+		catalogue.Options[0].Current = value
+		if catalogue.Current.Options == nil {
+			catalogue.Current.Options = map[string]string{}
+		}
+		if catalogue.Default.Options == nil {
+			catalogue.Default.Options = map[string]string{}
+		}
+		catalogue.Current.Options["autoCompactWindow"] = value
+		catalogue.Default.Options["autoCompactWindow"] = value
+	}
 	return catalogue, nil
 }
 
 func claudeExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
+	if err := claudeValidateOptions(request); err != nil {
+		return nil, err
+	}
+	if !probe && nativeSelectionString(getOf(getOf(request, "options"), "fast_mode")) != "" {
+		binding, err := nativeExecutionBinding(request, claudeCaptureBinding)
+		if err != nil {
+			return nil, err
+		}
+		args := []string{"--safe-mode", "--fast-mode", nativeSelectionString(getOf(getOf(request, "options"), "fast_mode"))}
+		if model := nativeSelectionString(getOf(request, "model")); model != "" {
+			args = append(args, "--model", model)
+		}
+		client, err := nativeSelectionControl(objectOrEmpty(getOf(binding, "launch")), nativeSelectionString(getOf(request, "workspace")), directory, nativeBindingEnvironment(binding), args...)
+		if err != nil {
+			return nil, err
+		}
+		defer client.close()
+		initialized, err := nativeControlRequest(client, "initialize")
+		if err != nil {
+			return nil, err
+		}
+		if err := claudeCheckFastMode(request, initialized); err != nil {
+			return nil, err
+		}
+		client.close()
+	}
 	return streamExecute(claudeStream, request, directory, probe)
 }
 func claudeReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
@@ -232,6 +329,9 @@ func claudeProbe(launch map[string]any, workspace string, environment map[string
 	return map[string]any{"provider": "claude", "executable": executable, "version": strings.TrimSpace(string(version)), "capabilities": map[string]any{"source": "cli-version", "selection_observed": false}, "selection": map[string]any{}, "model_calls": 0}, nil
 }
 func claudeArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, prompt string) ([]string, string, error) {
+	if err := claudeValidateOptions(request); err != nil {
+		return nil, "", err
+	}
 	argv := nativeArgv(launch, "-p", prompt, "--output-format", "stream-json", "--verbose", "--include-hook-events")
 	server, err := nativeToolServer(directory)
 	if err != nil {
@@ -246,6 +346,12 @@ func claudeArguments(request any, directory string, launch map[string]any, works
 		if value, _ := getOf(request, option.key).(string); value != "" {
 			argv = append(argv, option.flag, value)
 		}
+	}
+	if mode := nativeSelectionString(getOf(getOf(request, "options"), "fast_mode")); mode != "" {
+		argv = append(argv, "--fast-mode", mode)
+	}
+	if window := nativeSelectionString(getOf(getOf(request, "options"), "autoCompactWindow")); window != "" {
+		argv = append(argv, "--autocompact", window)
 	}
 	configRoot := environment["CLAUDE_CONFIG_DIR"]
 	if configRoot == "" {

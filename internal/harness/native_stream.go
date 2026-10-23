@@ -2,6 +2,7 @@ package harness
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,8 @@ import (
 type streamAdapter struct {
 	usageTranscript    func(string, map[string]any, string, []string) (string, error)
 	stdinPrompt        bool
-	checkResult        func(any) error
+	prepareInput       func(*nativeClient, any, string, string) error
+	checkResult        func(any, any) error
 	checkMessage       func(any) error
 	repeatedInit       func(map[string]any, map[string]any) bool
 	provider, prefix   string
@@ -21,7 +23,7 @@ type streamAdapter struct {
 	probe              func(map[string]any, string, map[string]string) (map[string]any, error)
 	selectionOptions   func(map[string]any, string, string, map[string]string, string) (host.SelectionCatalogue, error)
 	arguments          func(any, string, map[string]any, string, map[string]string, string) ([]string, string, error)
-	selection          func(any) map[string]any
+	selection          func(any, any) map[string]any
 	checkSelection     func(any, map[string]any) error
 	sessionUnavailable func(string, string) error
 	cleanup            func(string)
@@ -73,9 +75,12 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 	if adapter.cleanup != nil {
 		defer adapter.cleanup(nativeWorkspace)
 	}
-	// Closing stdin after the prompt input lets print mode start without
-	// waiting for additional piped text; no SDK control input is used.
-	if adapter.stdinPrompt {
+	// Print mode starts after the adapter prepares its input and stdin closes.
+	if adapter.prepareInput != nil {
+		if err := adapter.prepareInput(client, request, directory, prompt); err != nil {
+			return nil, err
+		}
+	} else if adapter.stdinPrompt {
 		if _, err := client.stdin.Write([]byte(prompt)); err != nil {
 			return nil, err
 		}
@@ -128,9 +133,16 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 				break
 			}
 			if valuesEqual(getOf(message, "type"), "system") && valuesEqual(getOf(message, "subtype"), "init") {
-				selection = adapter.selection(message)
-				nativeSource["selection"] = selection
 				changed = true
+			}
+			if fragment := adapter.selection(request, message); len(fragment) != 0 {
+				maps.Copy(selection, fragment)
+				nativeSource["selection"] = selection
+				if !changed {
+					if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
+						return nil, err
+					}
+				}
 			}
 			if requested, _ := getOf(request, "identity").(string); requested != "" && requested != identity {
 				// Keep the observed identity as evidence, without publishing it
@@ -209,7 +221,7 @@ func streamObserve(adapter streamAdapter, directory string) (map[string]any, err
 		return nil, &blockedError{message: adapter.prefix + "_PROCESS: native process did not exit successfully: " + textOf(process)}
 	}
 	var terminal map[string]any
-	var selection map[string]any
+	selection := map[string]any{}
 	var initialization map[string]any
 	assistantIDs := []string{}
 	err = forEachNativeEvent(directory, func(value any) error {
@@ -227,11 +239,11 @@ func streamObserve(adapter streamAdapter, directory string) (map[string]any, err
 			if session, _ := event["session_id"].(string); session != "" && session != identity {
 				return &blockedError{message: adapter.prefix + "_BINDING: mixed native session identities"}
 			}
+			maps.Copy(selection, adapter.selection(request, event))
 			if valuesEqual(event["type"], "system") && valuesEqual(event["subtype"], "init") {
 				if !valuesEqual(event["session_id"], identity) || !valuesEqual(resolveNativePath(textOf(event["cwd"])), resolveNativePath(textOf(getOrOf(source, "nativeWorkspace", getOf(source, "workspace"))))) {
 					return &blockedError{message: adapter.prefix + "_BINDING: native init does not match the session workspace"}
 				}
-				selection = adapter.selection(event)
 				if initialization == nil {
 					initialization = event
 				}
@@ -244,7 +256,7 @@ func streamObserve(adapter streamAdapter, directory string) (map[string]any, err
 					return &blockedError{message: adapter.prefix + "_RESULT: native result failed: " + textOf(event)}
 				}
 				if adapter.checkResult != nil {
-					if err := adapter.checkResult(event); err != nil {
+					if err := adapter.checkResult(request, event); err != nil {
 						return err
 					}
 				}
@@ -293,7 +305,10 @@ func streamReconcile(adapter streamAdapter, directory string, process any) (map[
 // identity or final answer. Claude identifies them with parent_tool_use_id.
 func streamSubagent(event any) bool { return getOf(event, "parent_tool_use_id") != nil }
 
-func streamSelection(event any) map[string]any {
+func streamSelection(_ any, event any) map[string]any {
+	if getOf(event, "type") != "system" || getOf(event, "subtype") != "init" {
+		return nil
+	}
 	return map[string]any{"model": getOf(event, "model"), "reasoning_effort": getOf(event, "effort")}
 }
 

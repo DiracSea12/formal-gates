@@ -10,8 +10,8 @@ import (
 )
 
 func TestCompletedCallPreservesIssuedExecutionChoice(t *testing.T) {
-	explicit := ExecutionChoice{Provider: host.Claude, Model: "issued-model", ReasoningEffort: "high"}
-	other := ExecutionChoice{Provider: host.Codex, Model: "other-model", ReasoningEffort: "low"}
+	explicit := ExecutionChoice{Provider: host.Claude, Model: "issued-model", ReasoningEffort: "high", Options: map[string]string{"service_tier": "fast", "model_context_window": "12345"}}
+	other := ExecutionChoice{Provider: host.Codex, Model: "other-model", ReasoningEffort: "low", Options: map[string]string{"service_tier": "default", "model_context_window": "54321"}}
 	for _, test := range []struct {
 		name    string
 		issued  ExecutionChoice
@@ -65,12 +65,18 @@ func TestCompletedCallPreservesIssuedExecutionChoice(t *testing.T) {
 			}
 			assertChoice := func(stage string) {
 				t.Helper()
-				if actual, known := reopened.LoadMustSucceed(t).State.ActionExecutionChoice(action); !known || actual != test.want {
+				if actual, known := reopened.LoadMustSucceed(t).State.ActionExecutionChoice(action); !known || !actual.Equal(test.want) {
 					t.Fatalf("%s call lost its issued execution choice: %+v/%t, want %+v", stage, actual, known, test.want)
 				}
 			}
 			assertChoice("recovered")
-			if input, ok := reopened.LoadMustSucceed(t).State.WorkerInput(action, reopened.cfg.Definition); !ok || input.Execution != test.want || input.Provider != test.want.Provider {
+			detached, _ := reopened.LoadMustSucceed(t).State.ActionExecutionChoice(action)
+			if len(detached.Options) > 0 {
+				detached.Options["service_tier"] = "external-change"
+				assertChoice("detached-read")
+			}
+
+			if input, ok := reopened.LoadMustSucceed(t).State.WorkerInput(action, reopened.cfg.Definition); !ok || !input.Execution.Equal(test.want) || input.Provider != test.want.Provider {
 				t.Fatal("recovered worker input changed the native execution choice", input.Execution, ok)
 			}
 			reopened.cfg.WorkerExecution = nil
@@ -102,7 +108,7 @@ func TestCompletedCallPreservesIssuedExecutionChoice(t *testing.T) {
 			if completed.Results[action].Outcome != OutcomePass || completed.Cost == nil || completed.Cost.OutputTokens != 7 {
 				t.Fatal("completed call lost result or original dispatch cost", completed.Cost)
 			}
-			if execution := completed.SpawnReceipts[action].Execution; execution == nil || *execution != test.want {
+			if execution := completed.SpawnReceipts[action].Execution; execution == nil || !execution.Equal(test.want) {
 				t.Fatal("durable receipt lost the actual signed choice", execution)
 			}
 			if _, _, current := completed.workerActionTarget(action); current {

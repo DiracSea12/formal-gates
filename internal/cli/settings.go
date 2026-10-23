@@ -54,8 +54,23 @@ func runSettings(args []string, streams IO) (int, error) {
 	fs.StringVar(&execution.Platform, "platform", "", "native platform name or displayed position")
 	fs.StringVar(&execution.Model, "model", "", "native model name, label or displayed position")
 	fs.StringVar(&execution.Effort, "effort", "", "native effort name or displayed position")
+	var executionOptions stringListFlag
+	fs.Var(&executionOptions, "option", "native model option key=value; repeatable")
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
+	}
+	if len(executionOptions) > 0 {
+		execution.Options = map[string]string{}
+		for _, option := range executionOptions {
+			key, value, ok := strings.Cut(option, "=")
+			if !ok || key == "" || value == "" {
+				return 1, fmt.Errorf("--option requires key=value")
+			}
+			if _, duplicate := execution.Options[key]; duplicate {
+				return 1, fmt.Errorf("duplicate native option %q", key)
+			}
+			execution.Options[key] = value
+		}
 	}
 	if homeErr != nil && *userHome == "" {
 		return 1, homeErr
@@ -86,8 +101,8 @@ func runSettings(args []string, streams IO) (int, error) {
 			*value, supplied["value"] = scalarValue, true
 		}
 	}
-	if execution.Node == "" && (supplied["platform"] || supplied["model"] || supplied["effort"]) {
-		return 1, fmt.Errorf("--platform, --model and --effort require --execution-node")
+	if execution.Node == "" && (supplied["platform"] || supplied["model"] || supplied["effort"] || supplied["option"]) {
+		return 1, fmt.Errorf("--platform, --model, --effort and --option require --execution-node")
 	}
 	if supplied["enabled"] && *flowNode == "" && *qaMode == "" {
 		return 1, fmt.Errorf("--enabled requires --flow-node or --qa-mode")

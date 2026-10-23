@@ -12,6 +12,15 @@ import (
 	"formal-gates/internal/host"
 )
 
+func nativeRequestOptions(request map[string]any) map[string]string {
+	var options map[string]string
+	body, err := json.Marshal(request["options"])
+	if err == nil {
+		_ = json.Unmarshal(body, &options)
+	}
+	return options
+}
+
 func hostInvocation(request map[string]any) (host.CodexInvocation, error) {
 	var ref host.CodexInvocation
 	body, err := json.Marshal(request["host"])
@@ -86,6 +95,9 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 		return ref, turn, err
 	}
 	choice := material.Input.Execution
+	if len(choice.Options) != 0 {
+		return ref, turn, fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: current Codex host child API cannot transmit native model options")
+	}
 	if turn.Model == "" || turn.Effort == "" || choice.Model != "" && choice.Model != turn.Model || choice.ReasoningEffort != "" && choice.ReasoningEffort != turn.Effort {
 		return ref, turn, fmt.Errorf("host worker native model/effort differs or is unavailable: observed %s/%s, issued %s/%s", turn.Model, turn.Effort, choice.Model, choice.ReasoningEffort)
 	}

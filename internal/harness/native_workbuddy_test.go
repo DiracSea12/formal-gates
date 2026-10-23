@@ -34,7 +34,9 @@ func TestWorkBuddyResolvePathsDerivesScriptFromPathAnchor(t *testing.T) {
 	if err := os.WriteFile(script, []byte(`
 if (process.env.CODEBUDDY_FORCE_LITE_WB_BUNDLE !== "1") process.exit(91);
 const args = process.argv.slice(2);
-if (args.length === 1 && args[0] === "--help") {
+if (JSON.stringify(args) === JSON.stringify(["config", "get", "autoCompactWindow"])) {
+  process.exit(0);
+} else if (args.length === 1 && args[0] === "--help") {
   console.log("--resume --session-id stream-json --mcp-config --tools --permission-mode dontAsk");
 } else {
   const expected = ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--settings", '{"disableAllHooks":true}'];
@@ -110,7 +112,7 @@ if (args.length === 1 && args[0] === "--help") {
 		for _, model := range catalogue.Models {
 			ids = append(ids, model.Value)
 		}
-		if !reflect.DeepEqual(ids, []string{"native-default", "native-fast", "native-balanced", "native-selected", "native-other"}) || catalogue.Default != (host.ModelSelection{Model: "native-default"}) || catalogue.Current != catalogue.Default {
+		if !reflect.DeepEqual(ids, []string{"native-default", "native-fast", "native-balanced", "native-selected", "native-other"}) || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "native-default"}) || !reflect.DeepEqual(catalogue.Current, catalogue.Default) {
 			t.Fatalf("native catalogue: %+v", catalogue)
 		}
 		if target == "native-selected" && (!reflect.DeepEqual(catalogue.Models[3].Efforts, []string{"native-low", "native-high"}) || catalogue.Models[3].DefaultEffort != "native-high") {

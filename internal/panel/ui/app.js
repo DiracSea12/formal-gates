@@ -94,6 +94,7 @@ function setExec(work, id, patch) {
 		provider: patch.provider !== undefined ? patch.provider : cur.provider || "",
 		model: patch.model !== undefined ? patch.model : cur.model || "",
 		reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : cur.reasoningEffort || "",
+		...((patch.options !== undefined || cur.options) ? { options: { ...(patch.options !== undefined ? patch.options : cur.options) } } : {}),
 	};
 }
 // Gates: undefined/null = all discovered ordinary gates; array = explicit list.
@@ -888,6 +889,7 @@ function effectiveChoice(options, ex) {
 	if (ex.provider && ex.provider !== value.provider) value = { provider: ex.provider };
 	if (ex.model) value.model = ex.model;
 	if (ex.reasoningEffort) value.reasoningEffort = ex.reasoningEffort;
+	if (value.options || ex.options) value.options = { ...(value.options || {}), ...(ex.options || {}) };
 	return value;
 }
 // Poll-driven rebuilds keep a focused draft control untouched; a committed
@@ -1115,8 +1117,8 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 	};
 	const commit = patch => {
 		const from = patch.provider !== undefined ? "model" : patch.model !== undefined ? "effort" : "";
-		if (from === "model") { patch.model = ""; patch.reasoningEffort = ""; }
-		else if (from === "effort") patch.reasoningEffort = "";
+		if (from === "model") { patch.model = ""; patch.reasoningEffort = ""; patch.options = {}; }
+		else if (from === "effort") { patch.reasoningEffort = ""; patch.options = {}; }
 		const prev = snapshot(); setExec(work, sel, patch); change(prev, ["dirty", "exec", "optKey"]);
 		if (from) renderExecFields(i, meta, currentLocked(), editingName, gen, { wrap: target, from });
 	};
@@ -1150,7 +1152,12 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 			live.textContent = "";
 			// The current model's tuple answers the row; anything else (error,
 			// unavailable) replaces the sibling-rendered form with its own view.
-			if (landed && landed.catalogue) { fillEfforts(live, landed, execOf(work, sel), currentLocked(), false); syncInspectorSignature(); return; }
+			if (landed && landed.catalogue) {
+				if ((landed.catalogue.options || []).length || (landed.catalogue.models || []).some(m => (m.options || []).length)) {
+					renderExecFields(i, meta, currentLocked(), editingName, gen, { wrap: target, from: "effort" });
+				} else { fillEfforts(live, landed, execOf(work, sel), currentLocked(), false); syncInspectorSignature(); }
+				return;
+			}
 			renderExecFields(i, meta, currentLocked(), editingName, gen, { wrap: target, from: update ? update.from : "model" });
 		});
 	}
@@ -1211,13 +1218,66 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 	const mf = el("div", "field"); mf.dataset.exec = "model"; mf.appendChild(el("label", "", "模型（按平台实时获取）"));
 	const selM = document.createElement("select"); selM.disabled = locked; selM.dataset.f = "model";
 	selM.appendChild(new Option("跟随默认（" + defaultLabel + "）", "", false, !ex.model));
-	for (const m of cat.models || []) selM.appendChild(new Option(m.label || m.value, m.value, false, m.value === ex.model));
+	const models = cat.models || [];
+	const selectedModel = models.find(m => m.value === (ex.model || defaultModel));
+	const grouped = models.some(m => m.family);
+	const families = new Set();
+	for (const m of models) {
+		const family = m.family || m.value;
+		if (grouped && families.has(family)) continue;
+		families.add(family);
+		const selected = ex.model && (m.value === ex.model || m.family && selectedModel && m.family === selectedModel.family);
+		selM.appendChild(new Option(grouped ? m.familyLabel || m.label || family : m.label || m.value, selected ? ex.model : m.value, false, !!selected));
+	}
 	if (ex.model && !(cat.models || []).some(m => m.value === ex.model)) selM.appendChild(new Option(ex.model + "（目录未报告）", ex.model, false, true));
 	mf.appendChild(selM); wrap.appendChild(mf);
+	if (grouped && selectedModel) {
+		const vf = el("div", "field"); vf.dataset.exec = "variant";
+		vf.appendChild(el("label", "", "模型规格（推理 / 速度 / 上下文）"));
+		const variants = document.createElement("select"); variants.dataset.f = "variant"; variants.disabled = locked;
+		if (!ex.model) variants.appendChild(new Option("跟随默认（" + defaultLabel + "）", "", false, true));
+		for (const m of models.filter(m => selectedModel.family ? m.family === selectedModel.family : m.value === selectedModel.value)) {
+			variants.appendChild(new Option(m.label || m.value, m.value, false, m.value === ex.model));
+		}
+		variants.onchange = () => commit({ model: variants.value });
+		vf.appendChild(variants); wrap.appendChild(vf);
+	}
+	if (selectedModel && (selectedModel.contextTokens || selectedModel.outputTokens)) {
+		const limits = [];
+		if (selectedModel.contextTokens) limits.push("上下文上限 " + selectedModel.contextTokens.toLocaleString() + " tokens");
+		if (selectedModel.outputTokens) limits.push("输出上限 " + selectedModel.outputTokens.toLocaleString() + " tokens");
+		wrap.appendChild(el("div", "hint", limits.join("；") + "（原生模型上限）"));
+	}
 	const ef = el("div", "field"); ef.dataset.exec = "effort"; ef.appendChild(el("label", "", "推理强度"));
 	const efforts = el("div", "efforts");
 	fillEfforts(efforts, options, ex, locked, pending);
 	ef.appendChild(efforts); wrap.appendChild(ef);
+	for (const option of [...(cat.options || []), ...((selectedModel && selectedModel.options) || [])]) {
+		const field = el("div", "field"); field.dataset.exec = "option";
+		field.appendChild(el("label", "", option.label || option.id));
+		const configured = (ex.options || {})[option.id];
+		const inherited = ((effectiveChoice(options, {}).options || {})[option.id]) || option.current || "";
+		const control = document.createElement(option.kind === "integer" || option.kind === "text" ? "input" : "select");
+		control.dataset.f = "option:" + option.id; control.disabled = locked;
+		if (option.kind === "integer" || option.kind === "text") {
+			control.type = option.kind === "integer" ? "number" : "text";
+			if (option.kind === "integer") control.step = "1";
+			if (option.min != null) control.min = option.min;
+			if (option.max != null) control.max = option.max;
+			control.value = configured || ""; control.placeholder = "跟随默认" + (inherited ? "（" + inherited + "）" : "");
+		} else {
+			control.appendChild(new Option("跟随默认" + (inherited ? "（" + inherited + "）" : ""), "", false, !configured));
+			for (const choice of option.choices || []) control.appendChild(new Option(choice.label || choice.value, choice.value, false, choice.value === configured));
+			if (configured && !(option.choices || []).some(c => c.value === configured)) control.appendChild(new Option(configured + "（目录未报告）", configured, false, true));
+		}
+		control.onchange = () => {
+			if (!control.reportValidity()) return;
+			const native = { ...(execOf(work, sel).options || {}) };
+			if (control.value) native[option.id] = control.value; else delete native[option.id];
+			const prev = snapshot(); setExec(work, sel, { options: native }); change(prev, ["dirty", "exec", "optKey"]);
+		};
+		field.appendChild(control); wrap.appendChild(field);
+	}
 	selP.onchange = () => {
 		commit({ provider: selP.value });
 	};

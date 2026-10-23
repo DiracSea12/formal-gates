@@ -642,7 +642,7 @@ func TestDevinSelectionCatalogue(t *testing.T) {
 	}
 	t.Run("models reported", func(t *testing.T) {
 		catalogue := `{"families":[` +
-			`{"family_label":"SWE","models":[{"model_uid":"swe-2-high","label":"SWE 2 High"},{"model_uid":"swe-2-medium","label":"SWE 2 Medium"}]},` +
+			`{"family_uid":"swe","family_label":"SWE","variants":[{"model_uid":"swe-2-high","label":"SWE 2 High","max_context_tokens":262000,"max_output_tokens":128000},{"model_uid":"swe-2-medium","label":"SWE 2 Medium"}]},` +
 			`{"family_label":"Adaptive","models":[{"model_uid":"adaptive","label":"Adaptive","variants":[{"model_uid":"adaptive","label":"Adaptive"}]}]}` +
 			`]}`
 		result := run(t, peerScript{
@@ -658,6 +658,9 @@ func TestDevinSelectionCatalogue(t *testing.T) {
 		}
 		if options.Models[0].Value != "swe-2-high" || options.Models[0].Label != "SWE 2 High" {
 			t.Fatalf("model[0] = %+v", options.Models[0])
+		}
+		if got := options.Models[0]; got.Family != "swe" || got.FamilyLabel != "SWE" || got.ContextTokens != 262000 || got.OutputTokens != 128000 {
+			t.Fatalf("native family and limits lost: %+v", got)
 		}
 		if options.Source != "devin models list --format json" {
 			t.Fatalf("source = %v", options.Source)

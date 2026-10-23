@@ -458,6 +458,7 @@ type settingsSelectionPlatform struct {
 	root       string
 	target     string
 	models     []string
+	options    []host.SelectionOption
 }
 
 func (platform *settingsSelectionPlatform) HostDescriptor() *host.Descriptor {
@@ -471,11 +472,11 @@ func (platform *settingsSelectionPlatform) SelectionOptions(root, target string,
 	platform.models = append(platform.models, model)
 	switch model {
 	case "":
-		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: "careful", Label: "Careful", Efforts: []string{"medium", "high"}}, {Value: "fast", Label: "Fast", Efforts: []string{"low"}}}, Source: "native fixture"}, nil
+		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: "careful", Label: "Careful", Efforts: []string{"medium", "high"}}, {Value: "fast", Label: "Fast", Efforts: []string{"low"}}}, Source: "native fixture", Options: platform.options}, nil
 	case "careful":
-		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: model, Label: "Careful", Efforts: []string{"medium", "high"}}}, Source: "native careful fixture"}, nil
+		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: model, Label: "Careful", Efforts: []string{"medium", "high"}}}, Source: "native careful fixture", Options: platform.options}, nil
 	case "fast":
-		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: model, Label: "Fast", Efforts: []string{"low"}}}, Source: "native fast fixture"}, nil
+		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: model, Label: "Fast", Efforts: []string{"low"}}}, Source: "native fast fixture", Options: platform.options}, nil
 	default:
 		return host.SelectionCatalogue{}, fmt.Errorf("unexpected model %q", model)
 	}
@@ -494,6 +495,9 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	}
 	home := t.TempDir()
 	platform := &settingsSelectionPlatform{descriptor: host.Descriptor{ID: "settings-native-options"}, root: root, target: admission.Target}
+	min, max := int64(10), int64(10000)
+	platform.options = []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer", Min: &min, Max: &max}}
+
 	if err := host.Register(platform); err != nil {
 		t.Fatal(err)
 	}
@@ -525,11 +529,11 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	if platformPosition == "" {
 		t.Fatalf("native platform position missing: %s", shown)
 	}
-	settingsCommand(t, root, home, "set", "--configuration", "用户方案", "--execution-node", "qa-blackbox", "--platform", platformPosition, "--model", "1", "--effort", "2")
+	settingsCommand(t, root, home, "set", "--configuration", "用户方案", "--execution-node", "qa-blackbox", "--platform", platformPosition, "--model", "1", "--effort", "2", "--option", "speed=fast", "--option", "context=512")
 	settingsCommand(t, root, home, "set", "--configuration", "用户方案", "--execution-node", "qa-whitebox", "--platform", platform.descriptor.ID, "--model", "Fast", "--effort", "low")
 	_, choices, err := settings.LoadConfigurations(root, home)
 	selected, selectErr := settings.SelectConfiguration(choices, "用户方案")
-	if err != nil || selectErr != nil || selected.Configuration.Execution["qa-blackbox"].Model != "careful" || selected.Configuration.Execution["qa-blackbox"].ReasoningEffort != "high" || selected.Configuration.Execution["qa-whitebox"].Model != "fast" || selected.Configuration.Execution["qa-whitebox"].ReasoningEffort != "low" || !reflect.DeepEqual(platform.models, []string{"", "", "careful", "", "fast"}) {
+	if err != nil || selectErr != nil || selected.Configuration.Execution["qa-blackbox"].Model != "careful" || selected.Configuration.Execution["qa-blackbox"].ReasoningEffort != "high" || !reflect.DeepEqual(selected.Configuration.Execution["qa-blackbox"].Options, map[string]string{"speed": "fast", "context": "512"}) || len(selected.Configuration.Execution["qa-whitebox"].Options) != 0 || selected.Configuration.Execution["qa-whitebox"].Model != "fast" || selected.Configuration.Execution["qa-whitebox"].ReasoningEffort != "low" || !reflect.DeepEqual(platform.models, []string{"", "", "careful", "", "fast"}) {
 		t.Fatalf("native model identity or independent QA choices lost: %+v calls=%v %v %v", selected, platform.models, err, selectErr)
 	}
 	prior, err := os.ReadFile(path)
@@ -540,6 +544,9 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	if code, err := runSettings([]string{"set", "--root", root, "--home", home, "--configuration", "用户方案", "--execution-node", "qa-whitebox", "--effort", "high"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || err == nil {
 		t.Fatal("unsupported native effort accepted")
 	}
+	if code, err := runSettings([]string{"set", "--root", root, "--home", home, "--configuration", "用户方案", "--execution-node", "qa-blackbox", "--option", "context=0"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || err == nil {
+		t.Fatal("out-of-range native option accepted")
+	}
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(prior, after) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, "writer-exclusive")) {
 		t.Fatal("settings candidate changed rejected bytes or the running workflow", err)
@@ -547,7 +554,7 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	settingsCommand(t, root, home, "remove", "--configuration", "用户方案", "--execution-node", "qa-blackbox")
 	_, choices, err = settings.LoadConfigurations(root, home)
 	selected, selectErr = settings.SelectConfiguration(choices, "用户方案")
-	if err != nil || selectErr != nil || selected.Configuration.Execution["qa-blackbox"] != (settings.ExecutionChoice{}) || selected.Configuration.Execution["qa-whitebox"].Model != "fast" {
+	if err != nil || selectErr != nil || !selected.Configuration.Execution["qa-blackbox"].Equal(settings.ExecutionChoice{}) || selected.Configuration.Execution["qa-whitebox"].Model != "fast" {
 		t.Fatal("execution removal changed another group", selected, err, selectErr)
 	}
 }

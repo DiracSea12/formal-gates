@@ -145,15 +145,16 @@ const (
 // snapshot 与执行责任任一变化，都不能复用原 Attempt。
 // model 或 reasoningEffort 缺字段时读取 run 冻结值；显式空值使用原生默认。
 type AttemptBindings struct {
-	Task            runtime.TaskKey `json:"task"`
-	Snapshot        string          `json:"snapshot"`
-	Responsibility  string          `json:"responsibility"`
-	Model           *string         `json:"model,omitempty"`
-	ReasoningEffort *string         `json:"reasoningEffort,omitempty"`
+	Task            runtime.TaskKey   `json:"task"`
+	Snapshot        string            `json:"snapshot"`
+	Responsibility  string            `json:"responsibility"`
+	Model           *string           `json:"model,omitempty"`
+	ReasoningEffort *string           `json:"reasoningEffort,omitempty"`
+	Options         map[string]string `json:"options,omitempty"`
 }
 
 func (b AttemptBindings) Equal(other AttemptBindings) bool {
-	return b.Task == other.Task && b.Snapshot == other.Snapshot && b.Responsibility == other.Responsibility && equalExecutionValue(b.Model, other.Model) && equalExecutionValue(b.ReasoningEffort, other.ReasoningEffort)
+	return b.Task == other.Task && b.Snapshot == other.Snapshot && b.Responsibility == other.Responsibility && equalExecutionValue(b.Model, other.Model) && equalExecutionValue(b.ReasoningEffort, other.ReasoningEffort) && (ExecutionChoice{Options: b.Options}).Equal(ExecutionChoice{Options: other.Options})
 }
 
 func equalExecutionValue(a, b *string) bool {

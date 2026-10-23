@@ -125,7 +125,7 @@ func TestClaudeSelectionOptionsUseRegisteredBindingWithoutUserTurn(t *testing.T)
 		t.Fatal(err)
 	}
 	want := host.ModelOption{Value: "exact-model", Label: "Native label", Efforts: []string{"native-small", "native-large"}, DefaultEffort: "native-small"}
-	if len(catalogue.Models) != 1 || !reflect.DeepEqual(catalogue.Models[0], want) || catalogue.Current != (host.ModelSelection{Model: "exact-model", Effort: "native-small"}) || catalogue.Default != catalogue.Current {
+	if len(catalogue.Models) != 1 || !reflect.DeepEqual(catalogue.Models[0], want) || !reflect.DeepEqual(catalogue.Current, host.ModelSelection{Model: "exact-model", Effort: "native-small"}) || !reflect.DeepEqual(catalogue.Default, catalogue.Current) {
 		t.Fatalf("native catalogue: %+v", catalogue)
 	}
 	encoded, _ := json.Marshal(catalogue)
@@ -145,18 +145,44 @@ func TestWorkBuddySelectionOptionsKeepNativeModelEfforts(t *testing.T) {
 		{On: `"subtype":"initialize"`, Send: selectionControlReply("models-1", `{"currentModelId":"original","account":{"token":"must-not-return"}}`)},
 		{On: `"subtype":"get_available_models"`, Send: selectionControlReply("models-2", `{"rawModels":[{"id":"original","name":"Original","supportsReasoning":false},{"id":"selected","name":"Selected","supportsReasoning":true,"reasoning":{"defaultEffort":"native-high","supportedEfforts":["native-low","native-high"]}}]}`)},
 	}})
-	catalogue, err := workbuddySelectionOptions(map[string]any{"executable": executable}, root, t.TempDir(), map[string]string{}, "selected")
+	wrapper := filepath.Join(t.TempDir(), "workbuddy")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1" = config ] && [ "$2" = get ] && [ "$3" = autoCompactWindow ] && [ "$#" -eq 3 ]; then printf '345678\n345678\n'; exit 0; fi
+exec '`+strings.ReplaceAll(executable, "'", `'"'"'`)+`' "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	catalogue, err := workbuddySelectionOptions(map[string]any{"executable": wrapper}, root, t.TempDir(), map[string]string{}, "selected")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalogue.Models) != 2 || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-low", "native-high"}) || catalogue.Models[0].Efforts != nil || catalogue.Models[1].DefaultEffort != "native-high" || catalogue.Default != (host.ModelSelection{Model: "original"}) || catalogue.Current.Effort != "" {
+	if len(catalogue.Models) != 2 || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-low", "native-high"}) || catalogue.Models[0].Efforts != nil || catalogue.Models[1].DefaultEffort != "native-high" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original"}) || catalogue.Current.Effort != "" {
 		t.Fatalf("native catalogue: %+v", catalogue)
+	}
+	if catalogue.Current.Options["autoCompactWindow"] != "345678" || len(catalogue.Options) != 1 || catalogue.Options[0].Current != "345678" {
+		t.Fatalf("native compression settings: %+v", catalogue)
 	}
 	encoded, _ := json.Marshal(catalogue)
 	if strings.Contains(string(encoded), "must-not-return") {
 		t.Fatal("selection catalogue exposed account metadata")
 	}
 	assertSelectionMethods(t, echo, []string{"initialize", "get_available_models"})
+}
+
+func TestSelectionOptionsReportsNativeStartupStderr(t *testing.T) {
+	runtimeTarget, _ := selectionRuntime(t)
+	root, home := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
+	for _, message := range []string{"guard rejected original settings\n", "original rejection\n" + strings.Repeat("x", 16*1024)} {
+		executable, _ := startPeer(t, peerScript{Steps: []peerStep{{Stderr: message, Close: true, ExitCode: 78}}})
+		adapter, err := host.LookupAdapter("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, map[string]string{"claudeExecutable": executable, "claudeHome": home}, "")
+		if err == nil || !strings.Contains(err.Error(), "Native output closed") || !strings.Contains(err.Error(), message[:min(len(message), 8*1024)]) || len(err.Error()) > 9*1024 {
+			t.Fatalf("original native startup error was lost or unbounded: %v", err)
+		}
+	}
 }
 
 func TestWorkBuddyReasoningSelectorUsesNativeCLIChoices(t *testing.T) {
@@ -177,7 +203,7 @@ func TestCodexSelectionOptionsReadNativePagesAndConfiguration(t *testing.T) {
 		{On: `"method":"initialize"`, Params: map[string]any{"clientInfo": map[string]any{"name": "formal-gates", "title": "Formal Gates", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}}, Send: `{"id":"@ID@","result":{}}`},
 		{On: `"method":"config/read"`, Params: map[string]any{"cwd": root, "includeLayers": false}, Send: `{"id":"@ID@","result":{"config":{"model":"original","model_reasoning_effort":"native-small"}}}`},
 		{On: `"method":"model/list"`, Params: map[string]any{"includeHidden": true}, Send: `{"id":"@ID@","result":{"data":[{"id":"row-one","model":"original","displayName":"Original","isDefault":true,"defaultReasoningEffort":"native-small","supportedReasoningEfforts":[{"reasoningEffort":"native-small"}]}],"nextCursor":"opaque-page"}}`},
-		{On: `"cursor":"opaque-page"`, Params: map[string]any{"includeHidden": true, "cursor": "opaque-page"}, Send: `{"id":"@ID@","result":{"data":[{"id":"row-two","model":"selected","displayName":"Selected","defaultReasoningEffort":"native-large","supportedReasoningEfforts":[{"reasoningEffort":"native-large"}]}],"nextCursor":null}}`},
+		{On: `"cursor":"opaque-page"`, Params: map[string]any{"includeHidden": true, "cursor": "opaque-page"}, Send: `{"id":"@ID@","result":{"data":[{"id":"row-two","model":"selected","displayName":"Selected","defaultReasoningEffort":"native-large","supportedReasoningEfforts":[{"reasoningEffort":"native-large"}],"serviceTiers":[{"id":"native-fast","name":"Native Fast"}]}],"nextCursor":null}}`},
 	}})
 	binding, err := buildCaptureBinding("codex", map[string]any{"executable": executable})
 	if err != nil {
@@ -188,8 +214,11 @@ func TestCodexSelectionOptionsReadNativePagesAndConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalogue := result["selection_options"].(host.SelectionCatalogue)
-	if len(catalogue.Models) != 2 || catalogue.Models[0].Efforts != nil || catalogue.Models[1].Value != "selected" || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-large"}) || catalogue.Models[1].DefaultEffort != "native-large" || catalogue.Default != (host.ModelSelection{Model: "original", Effort: "native-small"}) {
+	if len(catalogue.Models) != 2 || catalogue.Models[0].Efforts != nil || catalogue.Models[1].Value != "selected" || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-large"}) || catalogue.Models[1].DefaultEffort != "native-large" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original", Effort: "native-small"}) {
 		t.Fatalf("native catalogue: %+v", catalogue)
+	}
+	if len(catalogue.Options) != 1 || catalogue.Options[0].ID != "model_context_window" || catalogue.Options[0].Kind != "integer" || len(catalogue.Models[1].Options) != 1 || len(catalogue.Models[1].Options[0].Choices) != 1 || catalogue.Models[1].Options[0].Choices[0].Value != "native-fast" {
+		t.Fatalf("native writable options missing: %+v", catalogue)
 	}
 	assertSelectionMethods(t, echo, []string{"initialize", "initialized", "config/read", "model/list", "model/list"})
 }
@@ -224,7 +253,7 @@ func TestDSHSelectionOptionsQueryOnlyTargetFreshSession(t *testing.T) {
 					t.Fatalf("target reasoning: %+v", catalogue)
 				}
 			}
-			if len(catalogue.Models) != 2 || catalogue.Current.Model != `["provider","original"]` || catalogue.Default != (host.ModelSelection{Model: `["provider","original"]`, Effort: "native-small"}) {
+			if len(catalogue.Models) != 2 || catalogue.Current.Model != `["provider","original"]` || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: `["provider","original"]`, Effort: "native-small"}) {
 				t.Fatalf("original choices: %+v", catalogue)
 			}
 			assertSelectionMethods(t, s.echoPath, append(methods, "session/close"))
@@ -441,21 +470,5 @@ func TestCursorSelectionOptionsRetainUnreportedEfforts(t *testing.T) {
 	encoded, err := json.Marshal(catalogue)
 	if err != nil || !strings.Contains(string(encoded), `"efforts":null`) {
 		t.Fatalf("unknown effort projection: %s %v", encoded, err)
-	}
-}
-
-func TestSelectionOptionsReportsNativeStartupStderr(t *testing.T) {
-	runtimeTarget, _ := selectionRuntime(t)
-	root, home := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
-	for _, message := range []string{"guard rejected original settings\n", "original rejection\n" + strings.Repeat("x", 16*1024)} {
-		executable, _ := startPeer(t, peerScript{Steps: []peerStep{{Stderr: message, Close: true, ExitCode: 78}}})
-		adapter, err := host.LookupAdapter("claude")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, map[string]string{"claudeExecutable": executable, "claudeHome": home}, "")
-		if err == nil || !strings.Contains(err.Error(), "Native output closed") || !strings.Contains(err.Error(), message[:min(len(message), 8*1024)]) || len(err.Error()) > 9*1024 {
-			t.Fatalf("original native startup error was lost or unbounded: %v", err)
-		}
 	}
 }

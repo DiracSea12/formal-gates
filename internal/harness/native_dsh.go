@@ -688,6 +688,9 @@ func runNativeJob(directory string, services ...ExecutionServices) (map[string]a
 	if err != nil {
 		return nil, err
 	}
+	if err := impl.checkOptions(request); err != nil {
+		return nil, err
+	}
 	// The registry's execute wrapper: a captured binding is validated before
 	// the implementation runs (NativeAdapter.execute). An empty binding
 	// object is nothing captured, so there is nothing to validate.

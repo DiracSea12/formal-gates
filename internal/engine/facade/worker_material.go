@@ -355,8 +355,11 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 	known := map[string]any{"provider": provider, "prompt": value.Prompt, "schema": value.ResultSchema, "read_only": value.ReadOnly, "workspace": workspace, "runtime_files": f.runtimeFiles}
 	known["model"] = value.Input.Execution.Model
 	known["reasoning_effort"] = value.Input.Execution.ReasoningEffort
+	if len(value.Input.Execution.Options) > 0 {
+		known["options"] = value.Input.Execution.Clone().Options
+	}
 	if originalRequest != nil {
-		for _, key := range []string{"binding", "permission_mode", "native_store", "model", "reasoning_effort", "runtime_files", "controller", "host"} {
+		for _, key := range []string{"binding", "permission_mode", "native_store", "model", "reasoning_effort", "options", "runtime_files", "controller", "host"} {
 			known[key] = originalRequest[key]
 		}
 	}
@@ -372,7 +375,7 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 	}
 	for key := range request {
 		switch key {
-		case "engine", "provider", "prompt", "schema", "read_only", "workspace", "identity", "binding", "model", "reasoning_effort", "permission_mode", "native_store", "probe", "runtime_files", "host", "controller":
+		case "engine", "provider", "prompt", "schema", "read_only", "workspace", "identity", "binding", "model", "reasoning_effort", "options", "permission_mode", "native_store", "probe", "runtime_files", "host", "controller":
 		default:
 			return release, fmt.Errorf("worker execution has unissued field %s", key)
 		}

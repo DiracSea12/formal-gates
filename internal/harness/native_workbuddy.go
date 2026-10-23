@@ -16,7 +16,7 @@ import (
 	"formal-gates/internal/settings"
 )
 
-var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyCaptureBinding, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyArguments, selection: streamSelection, checkSelection: workbuddyCheckSelection, sessionUnavailable: streamSessionUnavailable, stdinPrompt: true, cleanup: workbuddyCleanup, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, repeatedInit: workbuddyRepeatedInit, usageTranscript: workbuddyUsageTranscript}
+var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyCaptureBinding, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyArguments, selection: streamSelection, checkSelection: workbuddyCheckSelection, sessionUnavailable: streamSessionUnavailable, stdinPrompt: true, prepareInput: workbuddyPrepareInput, cleanup: workbuddyCleanup, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, repeatedInit: workbuddyRepeatedInit, usageTranscript: workbuddyUsageTranscript}
 
 func workbuddySelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, target string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "WorkBuddy initialize and get_available_models"}
@@ -66,6 +66,18 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 			option.DefaultEffort = effort
 		}
 		catalogue.Models = append(catalogue.Models, option)
+	}
+	workbuddyContextOptions(&catalogue, models, target)
+	current, err := workbuddyCompressionCurrent(runtimeLaunch, workspace, environment)
+	if err != nil {
+		return catalogue, err
+	}
+	catalogue.Options[len(catalogue.Options)-1].Current = current
+	if current != "" {
+		if catalogue.Current.Options == nil {
+			catalogue.Current.Options = map[string]string{}
+		}
+		catalogue.Current.Options["autoCompactWindow"] = current
 	}
 	return catalogue, nil
 }
@@ -255,6 +267,9 @@ func workbuddyProbe(launch map[string]any, workspace string, environment map[str
 }
 func workbuddyValidateBinding(binding any) error { return validateNativeBinding(binding, "workbuddy") }
 func workbuddyVerifySource(directory string, source any) error {
+	if err := workbuddyVerifyOptionEvidence(directory); err != nil {
+		return err
+	}
 	if err := verifyNativeSource(directory, source, "workbuddy"); err != nil {
 		return err
 	}
@@ -268,9 +283,16 @@ func workbuddyVerifySource(directory string, source any) error {
 	return nil
 }
 func workbuddyExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
-	return streamExecute(workbuddyStream, request, directory, probe)
+	result, err := streamExecute(workbuddyStream, request, directory, probe)
+	if err == nil && !probe {
+		err = workbuddyVerifyOptionEvidence(directory)
+	}
+	return result, err
 }
 func workbuddyReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
+	if err := workbuddyVerifyOptionEvidence(directory); err != nil {
+		return nil, err
+	}
 	if original, err := readJSONFile(filepath.Join(directory, "native-source.json")); err == nil {
 		defer workbuddyCleanup(textOf(getOf(original, "nativeWorkspace")))
 	}
@@ -278,6 +300,10 @@ func workbuddyReconcile(directory string, process any, services ...ExecutionServ
 }
 func workbuddyArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, prompt string) ([]string, string, error) {
 	runtimeLaunch, err := workbuddyRuntimeLaunch(launch)
+	if err != nil {
+		return nil, "", err
+	}
+	nativeConfig, err := workbuddyOptionConfig(request)
 	if err != nil {
 		return nil, "", err
 	}
@@ -331,6 +357,13 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 		permission = "dontAsk"
 	}
 	argv := nativeArgv(runtimeLaunch, "--print", "--verbose", "--output-format", "stream-json", "--input-format", "text", "--tools", "", "--strict-mcp-config", "--mcp-config", configPath, "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--permission-mode", permission, "--allowedTools", nativeAllowedMCPTools)
+	if len(nativeConfig) > 0 {
+		for index := range argv {
+			if argv[index] == "--input-format" {
+				argv[index+1] = "stream-json"
+			}
+		}
+	}
 	if model, _ := getOf(request, "model").(string); model != "" {
 		argv = append(argv, "--model", model)
 	}
@@ -359,7 +392,7 @@ func workbuddyCheckSelection(request any, selection map[string]any) error {
 	}
 	return nil
 }
-func workbuddyCheckResult(result any) error {
+func workbuddyCheckResult(_ any, result any) error {
 	if getOf(result, "subtype") != "success" || textOf(getOf(result, "uuid")) == "" {
 		return &blockedError{message: "WORKBUDDY_RESULT: successful native result UUID required"}
 	}

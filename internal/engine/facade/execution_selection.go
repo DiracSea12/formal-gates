@@ -2,6 +2,7 @@ package facade
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,10 +15,11 @@ import (
 // ExecutionSelectionInput names current choices by their displayed position or
 // semantic value. Omitted fields inherit the effective choice on the same platform.
 type ExecutionSelectionInput struct {
-	Node     string `json:"node"`
-	Platform string `json:"platform,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
+	Node     string            `json:"node"`
+	Platform string            `json:"platform,omitempty"`
+	Model    string            `json:"model,omitempty"`
+	Effort   string            `json:"effort,omitempty"`
+	Options  map[string]string `json:"options,omitempty"`
 }
 
 type ExecutionOptions struct {
@@ -126,7 +128,7 @@ func QueryExecutionOptions(root, runtimeTarget string, native map[string]string,
 	if err != nil {
 		return ExecutionOptions{}, err
 	}
-	effective := current
+	effective := current.Clone()
 	platform := effective.Provider
 	if input.Platform != "" {
 		descriptor, err := selectionPlatform(input.Platform)
@@ -205,7 +207,7 @@ type ExecutionSelection struct {
 
 // PrepareExecutionSelection resolves and validates a tuple against native choices.
 func PrepareExecutionSelection(root, runtimeTarget string, native map[string]string, current protocol.ExecutionChoice, input ExecutionSelectionInput) (*ExecutionSelection, error) {
-	if input.Platform == "" && input.Model == "" && input.Effort == "" {
+	if input.Platform == "" && input.Model == "" && input.Effort == "" && input.Options == nil {
 		return nil, fmt.Errorf("execution selection requires a platform, model or effort")
 	}
 	options, err := QueryExecutionOptions(root, runtimeTarget, native, current, input)
@@ -215,7 +217,7 @@ func PrepareExecutionSelection(root, runtimeTarget string, native map[string]str
 	if options.Unavailable {
 		return nil, fmt.Errorf("platform %q has no execution selection adapter (available: %v)", options.Platform, options.Platforms)
 	}
-	choice := options.Effective
+	choice := options.Effective.Clone()
 	if options.Platform != choice.Provider {
 		choice = protocol.ExecutionChoice{Provider: options.Platform}
 	}
@@ -249,6 +251,12 @@ func PrepareExecutionSelection(root, runtimeTarget string, native map[string]str
 			}
 		}
 	}
+	if input.Options != nil {
+		if choice.Options == nil {
+			choice.Options = map[string]string{}
+		}
+		maps.Copy(choice.Options, input.Options)
+	}
 	if err := validateExecutionChoice(choice, options.Catalogue); err != nil {
 		return nil, err
 	}
@@ -256,7 +264,7 @@ func PrepareExecutionSelection(root, runtimeTarget string, native map[string]str
 }
 
 func validateExecutionChoice(choice protocol.ExecutionChoice, catalogue host.SelectionCatalogue) error {
-	if choice.Model == "" && choice.ReasoningEffort == "" {
+	if choice.Model == "" && choice.ReasoningEffort == "" && len(choice.Options) == 0 {
 		return nil
 	}
 	model := choice.Model
@@ -266,11 +274,13 @@ func validateExecutionChoice(choice protocol.ExecutionChoice, catalogue host.Sel
 	if model == "" {
 		model = catalogue.Default.Model
 	}
+	available := slices.Clone(catalogue.Options)
 	if model != "" {
 		option, err := selectionModel(catalogue, model)
 		if err != nil {
 			return err
 		}
+		available = append(available, option.Options...)
 		if choice.ReasoningEffort != "" {
 			switch {
 			case option.Efforts == nil:
@@ -283,6 +293,30 @@ func validateExecutionChoice(choice protocol.ExecutionChoice, catalogue host.Sel
 		}
 	} else if choice.ReasoningEffort != "" {
 		return fmt.Errorf("native platform %q did not report a model or effort options", choice.Provider)
+	}
+	for id, value := range choice.Options {
+		index := slices.IndexFunc(available, func(option host.SelectionOption) bool { return option.ID == id })
+		if index < 0 {
+			return fmt.Errorf("native option %q is unavailable for platform %q/model %q", id, choice.Provider, model)
+		}
+		option := available[index]
+		switch option.Kind {
+		case "select":
+			if !slices.ContainsFunc(option.Choices, func(candidate host.SelectionOptionValue) bool { return candidate.Value == value }) {
+				return fmt.Errorf("native option %q has unavailable value %q", id, value)
+			}
+		case "text":
+			if value == "" {
+				return fmt.Errorf("native option %q requires a non-empty string", id)
+			}
+		case "integer":
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || option.Min != nil && n < *option.Min || option.Max != nil && n > *option.Max {
+				return fmt.Errorf("native option %q is outside its integer bounds", id)
+			}
+		default:
+			return fmt.Errorf("native option %q is not writable", id)
+		}
 	}
 	return nil
 }

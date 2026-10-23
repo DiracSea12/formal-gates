@@ -109,7 +109,7 @@ func TestLibraryExecutionRebindsOnlyUnclaimedDispatch(t *testing.T) {
 				}
 				return nil, nil
 			}
-			saved := ExecutionChoice{Provider: host.Claude, Model: "chosen-native-model", ReasoningEffort: "high"}
+			saved := ExecutionChoice{Provider: host.Claude, Model: "chosen-native-model", ReasoningEffort: "high", Options: map[string]string{"context": "4242", "speed": "fast"}}
 			library.value = executionLibrary("product-review", saved)
 			if _, _, err := e.Drive(Observation{}); err != nil {
 				t.Fatal(err)
@@ -119,13 +119,13 @@ func TestLibraryExecutionRebindsOnlyUnclaimedDispatch(t *testing.T) {
 			if claimed {
 				want = before.executionChoice(original.Bindings)
 			}
-			if got, ok := after.ActionExecutionChoice(action); !ok || got != want {
+			if got, ok := after.ActionExecutionChoice(action); !ok || !got.Equal(want) {
 				t.Fatalf("execution binding = %+v/%t, want %+v", got, ok, want)
 			}
-			if after.EffectiveExecutionChoice("product-review") != saved || after.PendingActions[action] != pending || after.Attempts[pending.Task].ID != original.ID || after.Attempts[pending.Task].Attempts != original.Attempts || after.RunProvider != before.RunProvider || !reflect.DeepEqual(after.FlowSelection, before.FlowSelection) {
+			if !after.EffectiveExecutionChoice("product-review").Equal(saved) || after.PendingActions[action] != pending || after.Attempts[pending.Task].ID != original.ID || after.Attempts[pending.Task].Attempts != original.Attempts || after.RunProvider != before.RunProvider || !reflect.DeepEqual(after.FlowSelection, before.FlowSelection) {
 				t.Fatal("library value changed execution identity, policy, controller or flow selection")
 			}
-			if input, ok := after.WorkerInput(action, e.cfg.Definition); !ok || input.Execution != want || input.Provider != want.Provider {
+			if input, ok := after.WorkerInput(action, e.cfg.Definition); !ok || !input.Execution.Equal(want) || input.Provider != want.Provider {
 				t.Fatal("native material did not project its action's execution choice", input)
 			}
 			history := after.AppliedConfigurations
@@ -137,7 +137,7 @@ func TestLibraryExecutionRebindsOnlyUnclaimedDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			recovered := reopened.LoadMustSucceed(t).State
-			if got, _ := recovered.ActionExecutionChoice(action); got != want || recovered.EffectiveExecutionChoice("product-review") != saved {
+			if got, _ := recovered.ActionExecutionChoice(action); !got.Equal(want) || !recovered.EffectiveExecutionChoice("product-review").Equal(saved) {
 				t.Fatal("restart changed original or future execution choice")
 			}
 		})
@@ -252,7 +252,7 @@ func TestUnavailableConfigurationHoldsNewDispatchUntilResolved(t *testing.T) {
 		t.Fatal("a transient read stopped dispatch", plan, err)
 	}
 	reconcile(t, e)
-	if state := e.LoadMustSucceed(t).State; len(state.AppliedConfigurations) != 1 || state.EffectiveExecutionChoice("product-review") != (ExecutionChoice{Provider: testProvider}) {
+	if state := e.LoadMustSucceed(t).State; len(state.AppliedConfigurations) != 1 || !state.EffectiveExecutionChoice("product-review").Equal(ExecutionChoice{Provider: testProvider}) {
 		t.Fatal("a transient read replaced the applied value", state.AppliedConfigurations)
 	}
 
@@ -284,7 +284,7 @@ func TestMergeQAExecutionFollowsSelectedQAModes(t *testing.T) {
 		state := &State{RunProvider: host.Codex, SliceChild: &SliceChildBinding{MasterRunID: "master", SliceID: "core"}, SelectedGates: []string{mergeQAGateID}, Validation: &Validation{Generation: 1}}
 		state.AppliedConfigurations = []AppliedConfiguration{{Configuration: settings.Configuration{QAModes: sample.modes, Execution: map[string]ExecutionChoice{"qa-blackbox": black, "qa-whitebox": white}}}}
 		task := pipelineTask(cd, "engine.qa.design.v6", state.nextDesignScope(coverage.ReviewMerge, cd))
-		if node := state.ExecutionNode(task, cd); state.EffectiveExecutionChoice(node) != sample.want {
+		if node := state.ExecutionNode(task, cd); !state.EffectiveExecutionChoice(node).Equal(sample.want) {
 			t.Fatalf("merge QA with modes %v used %q %+v", sample.modes, node, state.EffectiveExecutionChoice(node))
 		}
 	}
@@ -325,7 +325,7 @@ func TestExecutionBindingsPreserveFieldPresence(t *testing.T) {
 			if err := json.Unmarshal(body, &recovered); err != nil {
 				t.Fatal(err)
 			}
-			if got, ok := recovered.ActionExecutionChoice(reviewAction); !ok || got != test.want {
+			if got, ok := recovered.ActionExecutionChoice(reviewAction); !ok || !got.Equal(test.want) {
 				t.Fatal("original binding lost frozen value or explicit omission", got, ok, test.want)
 			}
 			if !bindings.Equal(recovered.Attempts[pending.Task].Bindings) {
@@ -337,7 +337,7 @@ func TestExecutionBindingsPreserveFieldPresence(t *testing.T) {
 	if (AttemptBindings{}).Equal(AttemptBindings{Model: &empty}) || (AttemptBindings{}).Equal(AttemptBindings{ReasoningEffort: &empty}) || (AttemptBindings{Model: &empty}).Equal(AttemptBindings{Model: &empty, ReasoningEffort: &empty}) {
 		t.Fatal("field presence was discarded from binding identity")
 	}
-	if got := (&State{RunProvider: host.Codex}).executionChoice(AttemptBindings{Responsibility: host.Claude}); got != (ExecutionChoice{Provider: host.Claude}) {
+	if got := (&State{RunProvider: host.Codex}).executionChoice(AttemptBindings{Responsibility: host.Claude}); !got.Equal(ExecutionChoice{Provider: host.Claude}) {
 		t.Fatal("missing fields invented a model or effort", got)
 	}
 }
@@ -363,7 +363,7 @@ func TestPlatformSelectionPreservesNativeOmissionAfterRestart(t *testing.T) {
 	if bindings.Model == nil || bindings.ReasoningEffort == nil || *bindings.Model != "" || *bindings.ReasoningEffort != "" {
 		t.Fatal("platform-only selection did not persist explicit native omission", bindings)
 	}
-	if input, ok := s.WorkerInput(action, e.cfg.Definition); !ok || input.Execution != (ExecutionChoice{Provider: host.Claude}) {
+	if input, ok := s.WorkerInput(action, e.cfg.Definition); !ok || !input.Execution.Equal(ExecutionChoice{Provider: host.Claude}) {
 		t.Fatal("restart substituted run settings for native defaults", input.Execution, ok)
 	}
 }
@@ -372,7 +372,7 @@ func TestLibraryExecutionPreservesParallelAndAuxiliaryResponsibilities(t *testin
 	t.Parallel()
 	e, before, issued := parallelValidationInputState(t)
 	library := bindLibrary(t, e, settings.Configuration{QAModes: []string{"blackbox", "whitebox"}})
-	saved := ExecutionChoice{Provider: host.Claude, Model: "qa-model", ReasoningEffort: "off"}
+	saved := ExecutionChoice{Provider: host.Claude, Model: "qa-model", ReasoningEffort: "off", Options: map[string]string{"context": "65536", "speed": "normal"}}
 	library.value = settings.Configuration{QAModes: []string{"blackbox", "whitebox"}, Execution: map[string]ExecutionChoice{"qa-blackbox": saved}}
 	reconcile(t, e)
 	after := e.LoadMustSucceed(t).State
@@ -387,7 +387,7 @@ func TestLibraryExecutionPreservesParallelAndAuxiliaryResponsibilities(t *testin
 			other++
 		}
 		input, ok := after.WorkerInput(action.ActionID, e.cfg.Definition)
-		if !ok || input.Execution != want {
+		if !ok || !input.Execution.Equal(want) {
 			t.Fatal("parallel responsibility used another stage's choice", action.Task, input.Execution, want)
 		}
 	}
@@ -396,7 +396,7 @@ func TestLibraryExecutionPreservesParallelAndAuxiliaryResponsibilities(t *testin
 	}
 	for _, handler := range []string{"engine.merge.resolve.v3", "engine.validation.observation.v2"} {
 		task := pipelineTask(e.cfg.Definition, handler, "auxiliary")
-		if node := after.ExecutionNode(task, e.cfg.Definition); node != "" || after.EffectiveExecutionChoice(node) != before.EffectiveExecutionChoice("") {
+		if node := after.ExecutionNode(task, e.cfg.Definition); node != "" || !after.EffectiveExecutionChoice(node).Equal(before.EffectiveExecutionChoice("")) {
 			t.Fatal("auxiliary worker became a different selectable responsibility", node)
 		}
 	}
@@ -501,7 +501,7 @@ func TestResumedWorkerKeepsOriginalChoiceAndExactStop(t *testing.T) {
 	delete(s.PendingHostActions, resume.ActionID)
 	s.AppliedConfigurations = append(s.AppliedConfigurations, AppliedConfiguration{Revision: 4, Configuration: executionLibrary("development", ExecutionChoice{Provider: host.Codex, Model: "future-model"})})
 	input, nativeIdentity, err := s.WorkerExecutionIdentity(pending.ActionID, pending.AttemptID, resume.ActionID, e.cfg.Definition)
-	if err != nil || nativeIdentity != identity || input.Execution != choice {
+	if err != nil || nativeIdentity != identity || !input.Execution.Equal(choice) {
 		t.Fatal("settled resume lost its original execution selection", input.Execution, nativeIdentity, err)
 	}
 	if _, err := e.stopControlledWorkers(s, "stop-original", "Stop ", 5, true); err != nil {
@@ -518,7 +518,7 @@ func TestResumedWorkerKeepsOriginalChoiceAndExactStop(t *testing.T) {
 	if _, err := e.stopControlledWorkers(s, "stop-original", "Stop ", 6, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := s.ActionExecutionChoice(pending.ActionID); !ok || got != choice || s.executionChoice(s.ObsoleteActions[pending.ActionID].Bindings) != choice {
+	if got, ok := s.ActionExecutionChoice(pending.ActionID); !ok || !got.Equal(choice) || !s.executionChoice(s.ObsoleteActions[pending.ActionID].Bindings).Equal(choice) {
 		t.Fatal("retirement changed the original execution selection", got, ok)
 	}
 }
@@ -554,11 +554,11 @@ func TestQALibraryExecutionRefreshesOnlyUnclaimedGroup(t *testing.T) {
 			want = white
 			whiteCount++
 		}
-		if got, ok := after.ActionExecutionChoice(action.ActionID); !ok || got != want {
+		if got, ok := after.ActionExecutionChoice(action.ActionID); !ok || !got.Equal(want) {
 			t.Fatal("group value changed another group or native-owned call", action.Task, got, want)
 		}
 	}
-	if whiteCount == 0 || after.EffectiveExecutionChoice("qa-blackbox") != black || after.EffectiveExecutionChoice("qa-whitebox") != white {
+	if whiteCount == 0 || !after.EffectiveExecutionChoice("qa-blackbox").Equal(black) || !after.EffectiveExecutionChoice("qa-whitebox").Equal(white) {
 		t.Fatal("QA group values were not independent")
 	}
 	entry := ConfirmedRevision{StateRevision: 100, Revision: "revised-requirement"}
@@ -597,7 +597,7 @@ func TestConfigurationExecutionInheritsOnlyTheSelectedPlatformDefaults(t *testin
 			if err := json.Unmarshal(body, &recovered); err != nil {
 				t.Fatal(err)
 			}
-			if got := recovered.EffectiveExecutionChoice("qa-blackbox"); got != sample.want {
+			if got := recovered.EffectiveExecutionChoice("qa-blackbox"); !got.Equal(sample.want) {
 				t.Fatalf("configuration choice = %+v, want %+v", got, sample.want)
 			}
 		})

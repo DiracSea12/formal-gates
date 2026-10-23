@@ -19,6 +19,9 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, sess
 	if original != material {
 		return fmt.Errorf("host worker material changed before preparation")
 	}
+	if len(nativeRequestOptions(request)) != 0 {
+		return fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: current Codex host child API cannot transmit native model options; select native defaults")
+	}
 	if request["provider"] != "codex" {
 		return fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: native controller facts are unavailable for %v", request["provider"])
 	}

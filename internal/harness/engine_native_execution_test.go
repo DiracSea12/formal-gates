@@ -215,7 +215,7 @@ func engineNativeFixtureWith(t *testing.T, installed bool, qaModes []string) (*f
 		t.Fatal("reopened native fixture lost its complete saved execution configuration", run.Configuration)
 	}
 	for _, node := range definition.ExecutionNodes() {
-		if choice := run.Configuration.Configuration.Execution[node.ID]; choice != (settings.ExecutionChoice{Provider: host.Codex}) {
+		if choice := run.Configuration.Configuration.Execution[node.ID]; !choice.Equal(settings.ExecutionChoice{Provider: host.Codex}) {
 			t.Fatal("reopened native fixture changed its worker platform", node.ID, choice)
 		}
 	}

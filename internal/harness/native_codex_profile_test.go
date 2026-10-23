@@ -55,6 +55,7 @@ func codexProfilePeer(path string) {
 				thread = textOf(getOf(params, "threadId"))
 			}
 			configuration := map[string]any{"thread": map[string]any{"id": thread, "ephemeral": false}, "cwd": getOf(params, "cwd"), "model": getOf(params, "model"), "sandbox": map[string]any{"type": sandbox}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}
+			configuration["serviceTier"] = getOf(params, "serviceTier")
 			if os.Getenv("FORMAL_GATES_CODEX_PROFILE_ACK") != "missing" {
 				if os.Getenv("FORMAL_GATES_CODEX_PROFILE_ACK") == "different" {
 					profile = "another-profile"
@@ -71,6 +72,54 @@ func codexProfilePeer(path string) {
 		if err := encoder.Encode(response); err != nil {
 			panic(err)
 		}
+	}
+}
+
+func TestCodexOptionsReachNativeThreadAndPersistForRecovery(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprint(resume), func(t *testing.T) {
+			root := resolveNativePath(t.TempDir())
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding, err := NativeBinding("codex", settings.Values{Native: map[string]string{"codexExecutable": executable, "codexHome": root, "codexConfigRoot": root}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(root, "peer.jsonl")
+			objectOrEmpty(binding["environment"])["FORMAL_GATES_CODEX_PROFILE_PEER"] = log
+			request := map[string]any{"provider": "codex", "binding": binding, "workspace": root, "prompt": "metadata peer", "read_only": false, "model": "profile-model", "options": map[string]any{"service_tier": "native-fast", "model_context_window": "262000"}}
+			if resume {
+				request["identity"] = "existing-thread"
+			}
+			if err := writeAtomicJSON(filepath.Join(root, "native-request.json"), request); err != nil {
+				t.Fatal(err)
+			}
+			_, err = codexExecute(request, root, false)
+			if err == nil || !strings.Contains(err.Error(), "profile peer stops before model execution") {
+				t.Fatalf("native execution: %v", err)
+			}
+			source, err := readJSONFile(filepath.Join(root, "native-source.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := getOf(source, "thread_request")
+			if getOf(sent, "serviceTier") != "native-fast" || textOf(getOf(getOf(sent, "config"), "model_context_window")) != "262000" {
+				t.Fatalf("options not sent: %v", sent)
+			}
+			if err := codexVerifyOptions(request, sent); err != nil {
+				t.Fatal(err)
+			}
+			objectOrEmpty(getOf(sent, "config"))["model_context_window"] = 1
+			if err := codexVerifyOptions(request, sent); err == nil {
+				t.Fatal("changed recovery context accepted")
+			}
+			request["options"] = map[string]any{"unknown": "x"}
+			if err := codexVerifyOptions(request, sent); err == nil {
+				t.Fatal("unknown option accepted")
+			}
+		})
 	}
 }
 

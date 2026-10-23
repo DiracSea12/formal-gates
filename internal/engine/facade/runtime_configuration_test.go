@@ -94,7 +94,7 @@ func TestRunsBoundToOneConfigurationReadItsSavedValueAtDispatch(t *testing.T) {
 		if string(actual) != frozen[f.runID] {
 			t.Fatal("library edit changed frozen Values", f.runID)
 		}
-		if run.Configuration.Name != "工作" || run.Configuration.Configuration.Execution["product-review"] != choice || len(snap.State.AppliedConfigurations) != 2 {
+		if run.Configuration.Name != "工作" || !run.Configuration.Configuration.Execution["product-review"].Equal(choice) || len(snap.State.AppliedConfigurations) != 2 {
 			t.Fatal("run did not read the shared named configuration", f.runID, run.Configuration)
 		}
 		if len(run.PendingActions) != 1 {
@@ -209,7 +209,7 @@ func TestChildReadsMasterBoundConfigurationAfterCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := child.engine.Load()
-	if err != nil || before.State.ConfigurationName() != driverState(t, master).ConfigurationName() || before.State.EffectiveExecutionChoice("development") != first {
+	if err != nil || before.State.ConfigurationName() != driverState(t, master).ConfigurationName() || !before.State.EffectiveExecutionChoice("development").Equal(first) {
 		t.Fatal("child did not inherit the master's binding", err)
 	}
 	saved := saveExecution(t, master.f, ExecutionSelectionInput{Node: "development", Model: "Fast"})
@@ -221,7 +221,7 @@ func TestChildReadsMasterBoundConfigurationAfterCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := reopened.engine.Load()
-	if err != nil || after.State.EffectiveExecutionChoice("development") != saved || after.State.ConfigurationName() != before.State.ConfigurationName() {
+	if err != nil || !after.State.EffectiveExecutionChoice("development").Equal(saved) || after.State.ConfigurationName() != before.State.ConfigurationName() {
 		t.Fatal("child kept a creation execution snapshot instead of reading the bound name", err)
 	}
 }

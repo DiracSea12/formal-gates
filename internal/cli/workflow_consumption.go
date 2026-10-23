@@ -50,6 +50,7 @@ type workflowHostWorker struct {
 	Workspace       string                `json:"workspace"`
 	Model           string                `json:"model,omitempty"`
 	ReasoningEffort string                `json:"reasoningEffort,omitempty"`
+	Options         map[string]string     `json:"options,omitempty"`
 	ResumeActionID  string                `json:"resumeActionId,omitempty"`
 	Identity        string                `json:"identity,omitempty"`
 	State           string                `json:"state,omitempty"`
@@ -465,6 +466,17 @@ func workflowWorkerForHost(f *facade.Facade, streams IO, ref facade.WorkerMateri
 	if provider.ID != host.Codex {
 		return nil, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: verified native host worker integration is unavailable for %s", provider.InstallName)
 	}
+	if body, err := json.Marshal(request["options"]); err != nil {
+		return nil, err
+	} else {
+		var options map[string]string
+		if err := json.Unmarshal(body, &options); err != nil {
+			return nil, err
+		}
+		if len(options) > 0 {
+			return nil, fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: current Codex host child API cannot transmit native model options; select native defaults")
+		}
+	}
 	if request["host"] == nil && provider.ID == host.Codex {
 		run, err := f.Show()
 		if err != nil {
@@ -478,6 +490,7 @@ func workflowWorkerForHost(f *facade.Facade, streams IO, ref facade.WorkerMateri
 			return nil, err
 		}
 	}
+
 	model, _ := request["model"].(string)
 	effort, _ := request["reasoning_effort"].(string)
 	projected := &workflowHostWorker{Material: original, Provider: provider.InstallName, Workspace: request["workspace"].(string), Model: model, ReasoningEffort: effort, ResumeActionID: resume.ActionID}

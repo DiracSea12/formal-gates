@@ -68,6 +68,7 @@ func (s *State) executionChoice(b AttemptBindings) ExecutionChoice {
 	if b.ReasoningEffort != nil {
 		choice.ReasoningEffort = *b.ReasoningEffort
 	}
+	choice.Options = (ExecutionChoice{Options: b.Options}).Clone().Options
 	return choice
 }
 
@@ -75,7 +76,7 @@ func (s *State) executionChoice(b AttemptBindings) ExecutionChoice {
 // It does not resolve a current stage choice for a previously issued action.
 func (s *State) ActionExecutionChoice(actionID string) (ExecutionChoice, bool) {
 	if receipt, ok := s.SpawnReceipts[actionID]; ok && receipt.Execution != nil {
-		return *receipt.Execution, true
+		return receipt.Execution.Clone(), true
 	}
 	if _, attempt, current := s.workerActionTarget(actionID); current {
 		return s.executionChoice(attempt.Bindings), true
@@ -174,6 +175,7 @@ func (e *Engine) rebindUnclaimedExecution(s *State, node string, choice Executio
 	for _, pending := range unclaimed {
 		attempt := s.Attempts[pending.Task]
 		attempt.Bindings.Responsibility, attempt.Bindings.Model, attempt.Bindings.ReasoningEffort = choice.Provider, &choice.Model, &choice.ReasoningEffort
+		attempt.Bindings.Options = choice.Clone().Options
 		s.Attempts[pending.Task] = attempt
 	}
 	return nil

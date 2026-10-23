@@ -228,7 +228,7 @@ func TestSavedVerificationRouteWaitsForClaimedExecution(t *testing.T) {
 		t.Fatal("configuration withdrew the claimed execution")
 	}
 	actual, known := closing.ActionExecutionChoice(old)
-	if !known || actual != choice {
+	if !known || !actual.Equal(choice) {
 		t.Fatal("claimed execution lost its issued configuration", actual, choice)
 	}
 	assertNoConfigurationWithdrawal(t, closing)

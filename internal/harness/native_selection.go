@@ -61,7 +61,12 @@ func (p *nativePlatform) SelectionOptions(root, runtimeTarget string, native map
 }
 
 func nativeModelSelection(value any) host.ModelSelection {
-	return host.ModelSelection{Model: nativeSelectionString(getOf(value, "model")), Effort: nativeSelectionString(getOf(value, "reasoning_effort"))}
+	selection := host.ModelSelection{Model: nativeSelectionString(getOf(value, "model")), Effort: nativeSelectionString(getOf(value, "reasoning_effort"))}
+	body, err := json.Marshal(getOf(value, "options"))
+	if err == nil {
+		_ = json.Unmarshal(body, &selection.Options)
+	}
+	return selection
 }
 
 func nativeSelectionString(value any) string { text, _ := value.(string); return text }

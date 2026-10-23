@@ -143,24 +143,24 @@ func TestSavedPartialExecutionChoicesKeepNativeOmissions(t *testing.T) {
 		{ExecutionSelectionInput{Node: "product-review", Model: "Fast"}, protocol.ExecutionChoice{Provider: platform.descriptor.ID, Model: "opaque-fast", ReasoningEffort: "high"}},
 		{ExecutionSelectionInput{Node: "product-review", Effort: "1"}, protocol.ExecutionChoice{Provider: platform.descriptor.ID, Model: "opaque-fast", ReasoningEffort: "low"}},
 	} {
-		if got := saveExecution(t, f, step.input); got != step.want {
+		if got := saveExecution(t, f, step.input); !got.Equal(step.want) {
 			t.Fatalf("saved choice for %+v = %+v, want %+v", step.input, got, step.want)
 		}
 	}
 	run, err := f.Drive()
-	if err != nil || run.ExecutionNodes[0].Execution != (protocol.ExecutionChoice{Provider: platform.descriptor.ID, Model: "opaque-fast", ReasoningEffort: "low"}) {
+	if err != nil || !run.ExecutionNodes[0].Execution.Equal(protocol.ExecutionChoice{Provider: platform.descriptor.ID, Model: "opaque-fast", ReasoningEffort: "low"}) {
 		t.Fatal("run did not read the saved partial choices", run.ExecutionNodes, err)
 	}
 	withoutDefault := selectionPlatformFixture(t, "unreported-default", false)
 	withoutDefault.descriptor.Installable = false
-	if got := saveExecution(t, f, ExecutionSelectionInput{Node: "product-review", Platform: withoutDefault.descriptor.ID}); got != (protocol.ExecutionChoice{Provider: withoutDefault.descriptor.ID}) {
+	if got := saveExecution(t, f, ExecutionSelectionInput{Node: "product-review", Platform: withoutDefault.descriptor.ID}); !got.Equal(protocol.ExecutionChoice{Provider: withoutDefault.descriptor.ID}) {
 		t.Fatal("unreported native defaults were invented", got)
 	}
 	defaultOutsideList := selectionPlatformFixture(t, "native-default", true)
 	defaultOutsideList.options = func(root, runtimeTarget string, native map[string]string, model string) (host.SelectionCatalogue, error) {
 		return host.SelectionCatalogue{Default: host.ModelSelection{Model: "native-default-outside-list", Effort: "native-default-effort"}, Models: []host.ModelOption{{Value: "listed-model", Label: "Listed"}}}, nil
 	}
-	if got := saveExecution(t, f, ExecutionSelectionInput{Node: "product-review", Platform: defaultOutsideList.descriptor.ID}); got != (protocol.ExecutionChoice{Provider: defaultOutsideList.descriptor.ID}) {
+	if got := saveExecution(t, f, ExecutionSelectionInput{Node: "product-review", Platform: defaultOutsideList.descriptor.ID}); !got.Equal(protocol.ExecutionChoice{Provider: defaultOutsideList.descriptor.ID}) {
 		t.Fatal("native default outside the choice list was materialized or replaced", got)
 	}
 }
@@ -229,13 +229,24 @@ func TestSavedExecutionRefreshesReadyAndPreservesClaim(t *testing.T) {
 	}
 	originalBytes := readWorkerFile(t, ready.Path)
 	platform := selectionPlatformFixture(t, "selected", true)
-	saveExecution(t, f, ExecutionSelectionInput{Node: "product-review", Platform: platform.descriptor.ID, Model: "Careful", Effort: "high"})
+	originalOptions := platform.options
+	platform.options = func(root, target string, native map[string]string, model string) (host.SelectionCatalogue, error) {
+		catalogue, err := originalOptions(root, target, native, model)
+		min, max := int64(10), int64(10000)
+		catalogue.Models[1].Options = []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer", Min: &min, Max: &max}}
+		return catalogue, err
+	}
+
+	saveExecution(t, f, ExecutionSelectionInput{Node: "product-review", Platform: platform.descriptor.ID, Model: "Careful", Effort: "high", Options: map[string]string{"speed": "fast", "context": "512"}})
 	if _, err := f.Drive(); err != nil {
 		t.Fatal(err)
 	}
 	request, _, directory, selected, err := f.WorkerExecutionRequest(ready, "")
 	if err != nil || selected == ready || selected.ActionID != ready.ActionID || selected.AttemptID != ready.AttemptID || request["provider"] != platform.descriptor.InstallName || request["model"] != "opaque-careful" || request["reasoning_effort"] != "high" {
 		t.Fatalf("Ready reference was not refreshed from the current attempt: %+v %+v %v", selected, request, err)
+	}
+	if !reflect.DeepEqual(nativeRequestOptions(request), map[string]string{"speed": "fast", "context": "512"}) {
+		t.Fatal("issued native request lost original option map", request["options"])
 	}
 	if !bytes.Equal(originalBytes, readWorkerFile(t, ready.Path)) {
 		t.Fatal("new Ready rendering overwrote original material bytes")
@@ -275,7 +286,7 @@ func TestSavedExecutionRefreshesReadyAndPreservesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	choice, ok := snap.State.ActionExecutionChoice(ready.ActionID)
-	if !ok || choice.Provider != platform.descriptor.ID || choice.Model != "opaque-careful" || choice.ReasoningEffort != "high" || snap.State.EffectiveExecutionChoice("product-review").Provider != next.descriptor.ID {
+	if !ok || choice.Provider != platform.descriptor.ID || choice.Model != "opaque-careful" || choice.ReasoningEffort != "high" || !reflect.DeepEqual(choice.Options, map[string]string{"speed": "fast", "context": "512"}) || snap.State.EffectiveExecutionChoice("product-review").Provider != next.descriptor.ID {
 		t.Fatal("a later saved value replaced original action responsibility", choice)
 	}
 }
@@ -302,7 +313,7 @@ func TestQAExecutionGroupsSelectAndRetainTheirWholePipeline(t *testing.T) {
 		mode := input.Manifest.Binding.ReviewKind
 		state := driverState(t, d)
 		worker, ok := state.WorkerInput(id, d.f.definition)
-		if !ok || worker.Execution != want[mode] || state.ExecutionNode(input.Binding.Task, d.f.definition) != "qa-"+strings.ToLower(string(mode)) {
+		if !ok || !worker.Execution.Equal(want[mode]) || state.ExecutionNode(input.Binding.Task, d.f.definition) != "qa-"+strings.ToLower(string(mode)) {
 			t.Fatal("QA worker lost its group's complete tuple", input.Handler, mode, worker.Execution, want[mode])
 		}
 		entry := protocol.ConfirmedRevision{StateRevision: 100, Revision: "revised-requirement", WorkDecisions: []protocol.RequirementWorkDecision{{Work: protocol.RequirementWork{Task: input.Binding.Task}, Disposition: protocol.RequirementWorkRedo}}}
@@ -355,8 +366,36 @@ func TestQAExecutionGroupsSelectAndRetainTheirWholePipeline(t *testing.T) {
 	}
 	d.reopen()
 	for mode, choice := range want {
-		if got := driverState(t, d).EffectiveExecutionChoice("qa-" + strings.ToLower(string(mode))); got != choice {
+		if got := driverState(t, d).EffectiveExecutionChoice("qa-" + strings.ToLower(string(mode))); !got.Equal(choice) {
 			t.Fatal("restart changed one group's saved tuple", mode, got, choice)
 		}
+	}
+}
+
+func TestNativeExecutionOptionsValidateAdvertisedValues(t *testing.T) {
+	min, max := int64(10), int64(100)
+	catalogue := host.SelectionCatalogue{Current: host.ModelSelection{Model: "m"}, Models: []host.ModelOption{{Value: "m", Options: []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer", Min: &min, Max: &max}, {ID: "observed", Kind: "display", Current: "native"}, {ID: "window", Kind: "text"}}}}}
+	for _, test := range []struct {
+		name    string
+		options map[string]string
+		valid   bool
+	}{
+		{"valid", map[string]string{"speed": "fast", "context": "42"}, true},
+		{"text auto", map[string]string{"window": "auto"}, true},
+		{"text original integer", map[string]string{"window": "345678"}, true},
+		{"empty text", map[string]string{"window": ""}, false},
+		{"unknown", map[string]string{"imaginary": "yes"}, false},
+		{"enum", map[string]string{"speed": "impossible"}, false},
+		{"integer", map[string]string{"context": "10.5"}, false},
+		{"below", map[string]string{"context": "9"}, false},
+		{"above", map[string]string{"context": "101"}, false},
+		{"readonly", map[string]string{"observed": "changed"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateExecutionChoice(protocol.ExecutionChoice{Provider: host.Codex, Options: test.options}, catalogue)
+			if (err == nil) != test.valid {
+				t.Fatal("native option validation", err)
+			}
+		})
 	}
 }

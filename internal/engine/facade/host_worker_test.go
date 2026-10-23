@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -638,4 +639,43 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 		t.Fatal("second normal continuation", repeated, err)
 	}
 
+}
+
+func TestHostWorkerRejectsUnsupportedOptionsBeforeNativeClaim(t *testing.T) {
+	f, root, original := hostWorkerFacade(t, "controller-session")
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.EditConfiguration(root, home, "project", run.Configuration.Name, nil, func(configuration *settings.Configuration) error {
+		choice := configuration.Execution["product-review"]
+		choice.Options = map[string]string{"service_tier": "fast"}
+		configuration.Execution["product-review"] = choice
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.Drive(); err != nil {
+		t.Fatal(err)
+	}
+	request, _, directory, material, err := f.WorkerExecutionRequest(original, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nativeRequestOptions(request)) != 1 {
+		t.Fatal("fixture did not issue configured native options")
+	}
+	if err = f.PrepareHostWorker(material, "", "controller-session", home); err == nil || !strings.Contains(err.Error(), "HOST_OPTIONS_UNAVAILABLE") {
+		t.Fatal("same-host route discarded unsupported model options", err)
+	}
+	if _, err = os.Stat(filepath.Join(directory, "native-request.json")); !os.IsNotExist(err) {
+		t.Fatal("unsupported options prepared a native child")
+	}
+	if _, err = os.Stat(filepath.Join(directory, "owner")); !os.IsNotExist(err) {
+		t.Fatal("unsupported options claimed a native child")
+	}
 }

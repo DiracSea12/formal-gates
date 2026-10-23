@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"encoding/json"
 	"fmt"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
@@ -15,6 +16,7 @@ type nativeImplementation struct {
 	captureConfigured func(settings.Values) (map[string]any, error)
 	capture           func() (map[string]any, error)
 	validateBinding   func(binding any) error
+	validateOptions   func(request any) error
 	verifySource      func(directory string, source any) error
 	verifyStart       func(request, acknowledgement any, identity string) error
 	inheritInvocation func(directory string, request map[string]any, source any) error
@@ -30,9 +32,9 @@ func init() {
 	}{
 		{"dsh", nativeImplementation{resolvePaths: dshResolvePaths, fixturePaths: dshFixturePaths, captureConfigured: dshConfiguredBinding, verifySource: dshVerifySource, verifyStart: acpVerifyStart, reconcile: dshReconcile, execute: dshExecute}},
 		{"zcode", nativeImplementation{resolvePaths: zcodeResolvePaths, fixturePaths: zcodeFixturePaths, captureConfigured: zcodeConfiguredBinding, verifySource: zcodeVerifySource, verifyStart: zcodeVerifyStart, reconcile: zcodeReconcile, execute: zcodeExecute}},
-		{"claude", nativeImplementation{resolvePaths: claudeResolvePaths, fixturePaths: claudeFixturePaths, captureConfigured: claudeConfiguredBinding, verifySource: claudeVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: claudeReconcile, execute: claudeExecute}},
-		{"codex", nativeImplementation{resolvePaths: codexResolvePaths, fixturePaths: codexFixturePaths, captureConfigured: codexConfiguredBinding, verifySource: codexVerifySource, verifyStart: codexCheckConfiguration, reconcile: codexReconcile, execute: codexExecute}},
-		{"workbuddy", nativeImplementation{resolvePaths: workbuddyResolvePaths, fixturePaths: workbuddyFixturePaths, cleanup: workbuddyInvocationCleanup, captureConfigured: workbuddyConfiguredBinding, verifySource: workbuddyVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: workbuddyReconcile, execute: workbuddyExecute}},
+		{"claude", nativeImplementation{resolvePaths: claudeResolvePaths, fixturePaths: claudeFixturePaths, captureConfigured: claudeConfiguredBinding, verifySource: claudeVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: claudeReconcile, execute: claudeExecute, validateOptions: claudeValidateOptions}},
+		{"codex", nativeImplementation{resolvePaths: codexResolvePaths, fixturePaths: codexFixturePaths, captureConfigured: codexConfiguredBinding, verifySource: codexVerifySource, verifyStart: codexCheckConfiguration, reconcile: codexReconcile, execute: codexExecute, validateOptions: func(request any) error { return codexApplyOptions(request, map[string]any{"config": map[string]any{}}) }}},
+		{"workbuddy", nativeImplementation{resolvePaths: workbuddyResolvePaths, fixturePaths: workbuddyFixturePaths, cleanup: workbuddyInvocationCleanup, captureConfigured: workbuddyConfiguredBinding, verifySource: workbuddyVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: workbuddyReconcile, execute: workbuddyExecute, validateOptions: workbuddyValidateOptions}},
 		{"cursor", nativeImplementation{resolvePaths: cursorResolvePaths, fixturePaths: cursorFixturePaths, captureConfigured: cursorConfiguredBinding, verifySource: cursorVerifySource, verifyStart: nativeInitAcknowledgement, inheritInvocation: cursorInheritInvocation, reconcile: cursorReconcile, execute: cursorExecute}},
 		{"devin", nativeImplementation{resolvePaths: devinResolvePaths, fixturePaths: devinFixturePaths, captureConfigured: devinConfiguredBinding, verifySource: devinVerifySource, verifyStart: acpVerifyStart, reconcile: devinReconcile, execute: devinExecute}},
 	}
@@ -51,6 +53,30 @@ func init() {
 			panic(err)
 		}
 	}
+}
+
+// checkOptions rejects unimplemented native parameters at the common execution
+// boundary. Implemented adapters own their original parsing and validation.
+func (implementation nativeImplementation) checkOptions(request any) error {
+	value := getOf(request, "options")
+	if value == nil {
+		return nil
+	}
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var options map[string]string
+	if err = json.Unmarshal(body, &options); err != nil {
+		return fmt.Errorf("native options must be an object of string values: %w", err)
+	}
+	if len(options) == 0 {
+		return nil
+	}
+	if implementation.validateOptions == nil {
+		return fmt.Errorf("NATIVE_OPTIONS_UNAVAILABLE: %v does not support these native model options", getOf(request, "provider"))
+	}
+	return implementation.validateOptions(request)
 }
 
 // nativeCapture resolves live native paths and freezes them into a binding.

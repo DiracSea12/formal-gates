@@ -1085,7 +1085,7 @@ func (s *State) issueInto(issued decision.IssuedSet, nextRevision uint64, snapsh
 			IssuedAction: action,
 			ID:           "att:" + action.Task.String() + ":" + strconv.FormatUint(nextRevision, 10),
 			Bindings: AttemptBindings{
-				Task: action.Task, Snapshot: snapshot, Responsibility: choice.Provider, Model: &choice.Model, ReasoningEffort: &choice.ReasoningEffort,
+				Task: action.Task, Snapshot: snapshot, Responsibility: choice.Provider, Model: &choice.Model, ReasoningEffort: &choice.ReasoningEffort, Options: choice.Clone().Options,
 			},
 			Plan: plan,
 			// Attempts counts transient executions observed for this logical

@@ -434,6 +434,9 @@ func codexCheckConfiguration(request, configuration any, thread string) error {
 	}
 	selected, _ := getOf(configuration, "model").(string)
 	requested, _ := getOf(request, "model").(string)
+	if tier := getOf(getOf(request, "options"), "service_tier"); tier != nil && !valuesEqual(tier, getOf(configuration, "serviceTier")) {
+		return &blockedError{message: "CODEX_CONFIG: native service tier differs"}
+	}
 	if selected == "" || (requested != "" && selected != requested) {
 		return &blockedError{message: "CODEX_CONFIG: native model selection differs or is missing"}
 	}
@@ -527,6 +530,9 @@ func codexExecute(request any, directory string, probe bool, services ...Executi
 		return nil, err
 	}
 	params := map[string]any{"cwd": workspace, "config": map[string]any{"bypass_hook_trust": true, "features.shell_tool": false, "features.unified_exec": false, "tools.view_image": false, "web_search": "disabled"}}
+	if err := codexApplyOptions(request, params); err != nil {
+		return nil, err
+	}
 	if readOnly {
 		params["sandbox"] = "read-only"
 	} else if profile := environment["CODEX_PERMISSION_PROFILE"]; profile != "" {
@@ -704,6 +710,14 @@ func codexSelectionOptions(client *nativeClient, workspace, target string) (host
 	}
 	config := getOf(configuration, "config")
 	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(getOf(config, "model")), Effort: nativeSelectionString(getOf(config, "model_reasoning_effort"))}
+	for _, key := range []string{"service_tier", "model_context_window"} {
+		if value := getOf(config, key); value != nil {
+			if catalogue.Current.Options == nil {
+				catalogue.Current.Options = map[string]string{}
+			}
+			catalogue.Current.Options[key] = textOf(value)
+		}
+	}
 	cursor := ""
 	for {
 		params := map[string]any{"includeHidden": true}
@@ -727,6 +741,15 @@ func codexSelectionOptions(client *nativeClient, workspace, target string) (host
 				option := &catalogue.Models[len(catalogue.Models)-1]
 				option.Efforts = nativeStringValues(getOf(entry, "supportedReasoningEfforts"), "reasoningEffort")
 				option.DefaultEffort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
+				tiers := []host.SelectionOptionValue{}
+				for _, tier := range listOf(getOf(entry, "serviceTiers")) {
+					if id := nativeSelectionString(getOf(tier, "id")); id != "" {
+						tiers = append(tiers, host.SelectionOptionValue{Value: id, Label: nativeSelectionString(getOf(tier, "name"))})
+					}
+				}
+				if len(tiers) > 0 {
+					option.Options = []host.SelectionOption{{ID: "service_tier", Label: "速度 / 服务档位", Kind: "select", Choices: tiers, Current: nativeSelectionString(getOf(config, "service_tier"))}}
+				}
 			}
 			if value == catalogue.Current.Model && catalogue.Current.Effort == "" {
 				catalogue.Current.Effort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
@@ -738,6 +761,11 @@ func codexSelectionOptions(client *nativeClient, workspace, target string) (host
 		}
 	}
 	catalogue.Default = catalogue.Current
+	contextWindow := ""
+	if value := getOf(config, "model_context_window"); value != nil {
+		contextWindow = textOf(value)
+	}
+	catalogue.Options = []host.SelectionOption{{ID: "model_context_window", Label: "上下文窗口（tokens）", Kind: "integer", Current: contextWindow}}
 	return catalogue, nil
 }
 
@@ -771,6 +799,9 @@ func codexObserve(directory string, services ...ExecutionServices) (map[string]a
 	}
 	if !valuesEqual(expected, getOf(source, "turn_request")) {
 		return nil, &blockedError{message: "CODEX_BINDING: original turn request differs"}
+	}
+	if err := codexVerifyOptions(request, getOf(source, "thread_request")); err != nil {
+		return nil, err
 	}
 	if err = codexCheckConfiguration(request, getOf(source, "configuration"), thread); err != nil {
 		return nil, err

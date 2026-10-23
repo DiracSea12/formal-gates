@@ -1,23 +1,45 @@
 package host
 
 type ModelSelection struct {
-	Model  string `json:"model,omitempty"`
-	Effort string `json:"effort,omitempty"`
+	Model   string            `json:"model,omitempty"`
+	Effort  string            `json:"effort,omitempty"`
+	Options map[string]string `json:"options,omitempty"`
+}
+
+type SelectionOptionValue struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+type SelectionOption struct {
+	ID      string                 `json:"id"`
+	Label   string                 `json:"label"`
+	Kind    string                 `json:"kind"`
+	Choices []SelectionOptionValue `json:"choices,omitempty"`
+	Current string                 `json:"current,omitempty"`
+	Min     *int64                 `json:"min,omitempty"`
+	Max     *int64                 `json:"max,omitempty"`
 }
 
 type ModelOption struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Value         string            `json:"value"`
+	Label         string            `json:"label"`
+	Family        string            `json:"family,omitempty"`
+	FamilyLabel   string            `json:"familyLabel,omitempty"`
+	ContextTokens int               `json:"contextTokens,omitempty"`
+	OutputTokens  int               `json:"outputTokens,omitempty"`
+	Options       []SelectionOption `json:"options,omitempty"`
 	// nil means unreported; an empty non-nil slice means unsupported.
 	Efforts       []string `json:"efforts"`
 	DefaultEffort string   `json:"defaultEffort,omitempty"`
 }
 
 type SelectionCatalogue struct {
-	Models  []ModelOption  `json:"models"`
-	Current ModelSelection `json:"current"`
-	Default ModelSelection `json:"default"`
-	Source  string         `json:"source"`
+	Models  []ModelOption     `json:"models"`
+	Current ModelSelection    `json:"current"`
+	Default ModelSelection    `json:"default"`
+	Source  string            `json:"source"`
+	Options []SelectionOption `json:"options,omitempty"`
 }
 
 // SelectionAdapter queries native metadata in the admitted runtime that owns its assets.

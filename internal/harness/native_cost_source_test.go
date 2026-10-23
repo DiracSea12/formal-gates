@@ -268,7 +268,7 @@ func workbuddyMeteredNativeJob(t *testing.T, root, invocation, id string, usage,
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "session", "workspace": root, "nativeWorkspace": root, "selection": streamSelection(initialization), "process": map[string]any{"exit_code": 0, "error": ""}}); err != nil {
+	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "session", "workspace": root, "nativeWorkspace": root, "selection": streamSelection(nil, initialization), "process": map[string]any{"exit_code": 0, "error": ""}}); err != nil {
 		t.Fatal(err)
 	}
 	source, err := streamObserve(workbuddyStream, directory)

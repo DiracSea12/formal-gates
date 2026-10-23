@@ -320,7 +320,7 @@ func configurationChanges(previous, current settings.Configuration) []string {
 	for key := range keys {
 		before, beforePresent := previous.Execution[key]
 		after, afterPresent := current.Execution[key]
-		if beforePresent != afterPresent || before != after {
+		if beforePresent != afterPresent || !before.Equal(after) {
 			changed = append(changed, "execution."+key)
 		}
 	}

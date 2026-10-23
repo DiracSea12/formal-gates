@@ -315,7 +315,7 @@ func nodeResponsibilitiesDiffer(current, candidate settings.Configuration, node 
 	if flowDisabled(current, disabled) != flowDisabled(candidate, disabled) {
 		return true
 	}
-	if current.EffectiveExecutionChoice(node, settings.ExecutionChoice{}) != candidate.EffectiveExecutionChoice(node, settings.ExecutionChoice{}) {
+	if !current.EffectiveExecutionChoice(node, settings.ExecutionChoice{}).Equal(candidate.EffectiveExecutionChoice(node, settings.ExecutionChoice{})) {
 		return true
 	}
 	limitKey := node

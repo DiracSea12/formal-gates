@@ -279,13 +279,13 @@ func TestNamedConfigurationInputUsesLoaderValidationBeforeWriting(t *testing.T) 
 func TestConfigurationExecutionDefaultsKeepPlatformBoundaries(t *testing.T) {
 	defaults := ExecutionChoice{Provider: host.Codex, Model: "run-model", ReasoningEffort: "high"}
 	configuration := Configuration{Execution: map[string]ExecutionChoice{"development": {Model: "chosen"}, "qa-blackbox": {Provider: host.WorkBuddy, ReasoningEffort: "medium"}}}
-	if got := configuration.EffectiveExecutionChoice("development", defaults); got != (ExecutionChoice{Provider: host.Codex, Model: "chosen", ReasoningEffort: "high"}) {
+	if got := configuration.EffectiveExecutionChoice("development", defaults); !got.Equal(ExecutionChoice{Provider: host.Codex, Model: "chosen", ReasoningEffort: "high"}) {
 		t.Fatal("same-platform configuration lost run defaults", got)
 	}
-	if got := configuration.EffectiveExecutionChoice("qa-blackbox", defaults); got != (ExecutionChoice{Provider: host.WorkBuddy, ReasoningEffort: "medium"}) {
+	if got := configuration.EffectiveExecutionChoice("qa-blackbox", defaults); !got.Equal(ExecutionChoice{Provider: host.WorkBuddy, ReasoningEffort: "medium"}) {
 		t.Fatal("platform change retained another platform's model", got)
 	}
-	if got := configuration.EffectiveExecutionChoice("qa-whitebox", defaults); got != defaults {
+	if got := configuration.EffectiveExecutionChoice("qa-whitebox", defaults); !got.Equal(defaults) {
 		t.Fatal("unconfigured execution group changed run defaults", got)
 	}
 }
@@ -934,5 +934,43 @@ func TestConfigurationQATogglesNormalizeEffectiveSelection(t *testing.T) {
 	configuration.SetQAMode("blackbox", false)
 	if len(configuration.QAModes) != 0 || !reflect.DeepEqual(configuration.FlowSelection.Disabled, []string{"qa"}) {
 		t.Fatalf("closing an empty selection did not disable QA: %+v", configuration)
+	}
+}
+
+func TestExecutionOptionsInheritByKeyWithoutAliasing(t *testing.T) {
+	defaults := ExecutionChoice{Provider: host.Codex, Options: map[string]string{"speed": "normal", "context": "100"}}
+	configuration := Configuration{Execution: map[string]ExecutionChoice{"development": {Options: map[string]string{"context": "200"}}, "qa-whitebox": {Provider: host.Claude}}}
+	expected := ExecutionChoice{Provider: host.Codex, Options: map[string]string{"speed": "normal", "context": "200"}}
+	actual := configuration.EffectiveExecutionChoice("development", defaults)
+	if !actual.Equal(expected) {
+		t.Fatal("per-key native option inheritance changed", actual)
+	}
+	actual.Options["speed"] = "fast"
+	actual.Options["context"] = "300"
+	if defaults.Options["speed"] != "normal" || configuration.Execution["development"].Options["context"] != "200" {
+		t.Fatal("effective options alias saved defaults/configuration")
+	}
+	cloned := CloneConfiguration(configuration)
+	cloned.Execution["development"].Options["context"] = "400"
+	if configuration.Execution["development"].Options["context"] != "200" {
+		t.Fatal("configuration clone aliases native choices")
+	}
+	if got := configuration.EffectiveExecutionChoice("qa-whitebox", defaults); len(got.Options) != 0 {
+		t.Fatal("platform switch retained another platform's options")
+	}
+	t.Run("parallel", func(t *testing.T) {
+		for range 8 {
+			t.Run("reader", func(t *testing.T) {
+				t.Parallel()
+				got := configuration.EffectiveExecutionChoice("development", defaults)
+				if !got.Equal(expected) {
+					t.Error("parallel read changed option values")
+				}
+				got.Options["context"] = "500"
+			})
+		}
+	})
+	if !configuration.EffectiveExecutionChoice("development", defaults).Equal(expected) {
+		t.Fatal("parallel worker changed saved choices")
 	}
 }

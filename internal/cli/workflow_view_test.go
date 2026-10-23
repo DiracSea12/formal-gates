@@ -838,7 +838,7 @@ func TestWorkflowViewSeparatesQAExecutionGroupsFromFlowSwitch(t *testing.T) {
 		}
 	}
 	for index, node := range execution {
-		if node["node"] != index+1 || node["description"] == "" || node["execution"] != run.ExecutionNodes[index].Execution {
+		if node["node"] != index+1 || node["description"] == "" || !reflect.DeepEqual(node["execution"], run.ExecutionNodes[index].Execution) {
 			t.Fatal("execution choice lost its selection identity or effective tuple", node)
 		}
 	}

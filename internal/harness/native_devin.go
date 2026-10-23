@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -433,51 +434,47 @@ func devinSelectionOptions(executable, workspace string, environment map[string]
 		catalogue.Source += ": unparseable output"
 		return map[string]any{"selection_options": catalogue, "model_calls": 0}, nil
 	}
-	seen := map[string]bool{}
-	for _, model := range devinListedModels(value) {
-		uid := nativeSelectionString(getOf(model, "model_uid"))
-		if uid == "" || seen[uid] {
-			continue
-		}
-		seen[uid] = true
-		label := nativeSelectionString(getOf(model, "label"))
-		if label == "" {
-			label = uid
-		}
-		catalogue.Models = append(catalogue.Models, host.ModelOption{
-			Value: uid,
-			Label: label,
-		})
-	}
+	catalogue.Models = devinListedModels(value)
 	if len(catalogue.Models) == 0 {
 		catalogue.Source += ": no models reported"
 	}
 	return map[string]any{"selection_options": catalogue, "model_calls": 0}, nil
 }
 
-// devinListedModels collects every object carrying a model_uid string from
-// the catalogue payload: the list answer is organized by model family, so the
-// entries are found wherever the report puts them, never invented.
-func devinListedModels(value any) []any {
-	out := []any{}
-	var walk func(v any)
-	walk = func(v any) {
+// devinListedModels preserves native family membership and exact variant identities.
+func devinListedModels(value any) []host.ModelOption {
+	out := []host.ModelOption{}
+	seen := map[string]bool{}
+	var walk func(any, string, string)
+	walk = func(v any, family, familyLabel string) {
 		switch typed := v.(type) {
 		case map[string]any:
-			if _, isString := typed["model_uid"].(string); isString {
-				out = append(out, typed)
+			if id := nativeSelectionString(typed["family_uid"]); id != "" {
+				family, familyLabel = id, nativeSelectionString(typed["family_label"])
+			}
+			if uid := nativeSelectionString(typed["model_uid"]); uid != "" {
+				if seen[uid] {
+					return
+				}
+				seen[uid] = true
+				label := nativeSelectionString(typed["label"])
+				if label == "" {
+					label = uid
+				}
+				number := func(key string) int { n, _ := strconv.Atoi(textOf(typed[key])); return n }
+				out = append(out, host.ModelOption{Value: uid, Label: label, Family: family, FamilyLabel: familyLabel, ContextTokens: number("max_context_tokens"), OutputTokens: number("max_output_tokens")})
 				return
 			}
 			for _, item := range typed {
-				walk(item)
+				walk(item, family, familyLabel)
 			}
 		case []any:
 			for _, item := range typed {
-				walk(item)
+				walk(item, family, familyLabel)
 			}
 		}
 	}
-	walk(value)
+	walk(value, "", "")
 	return out
 }
 

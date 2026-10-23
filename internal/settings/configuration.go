@@ -23,9 +23,20 @@ type FlowSelection struct {
 // ExecutionChoice preserves native values. On the run platform, omitted values
 // inherit run defaults. Changing platform leaves omitted native options unset.
 type ExecutionChoice struct {
-	Provider        string `json:"provider,omitempty"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	Provider        string            `json:"provider,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
+	Options         map[string]string `json:"options,omitempty"`
+}
+
+// Equal compares the complete native execution choice by value.
+func (choice ExecutionChoice) Equal(other ExecutionChoice) bool {
+	return choice.Provider == other.Provider && choice.Model == other.Model && choice.ReasoningEffort == other.ReasoningEffort && maps.Equal(choice.Options, other.Options)
+}
+
+func (choice ExecutionChoice) Clone() ExecutionChoice {
+	choice.Options = maps.Clone(choice.Options)
+	return choice
 }
 
 // Configuration groups workflow choices. A nil Gates selects all discovered
@@ -108,6 +119,7 @@ func (configuration *Configuration) SetFlowNodeEnabled(node string, enabled bool
 }
 
 func (configuration Configuration) EffectiveExecutionChoice(node string, defaults ExecutionChoice) ExecutionChoice {
+	defaults = defaults.Clone()
 	choice := configuration.Execution[node]
 	if choice.Provider != "" && choice.Provider != defaults.Provider {
 		defaults = ExecutionChoice{Provider: choice.Provider}
@@ -117,6 +129,12 @@ func (configuration Configuration) EffectiveExecutionChoice(node string, default
 	}
 	if choice.ReasoningEffort != "" {
 		defaults.ReasoningEffort = choice.ReasoningEffort
+	}
+	if len(choice.Options) > 0 {
+		if defaults.Options == nil {
+			defaults.Options = map[string]string{}
+		}
+		maps.Copy(defaults.Options, choice.Options)
 	}
 	return defaults
 }
@@ -185,6 +203,13 @@ func ValidateConfiguration(configuration Configuration) error {
 		}
 		if choice.Model != "" && strings.TrimSpace(choice.Model) == "" || choice.ReasoningEffort != "" && strings.TrimSpace(choice.ReasoningEffort) == "" {
 			return fmt.Errorf("execution node %s: model and effort must be nonempty values or omitted", node)
+		}
+	}
+	for node, choice := range configuration.Execution {
+		for key, value := range choice.Options {
+			if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+				return fmt.Errorf("execution node %s: native option keys and values must be nonempty", node)
+			}
 		}
 	}
 	for node, limit := range configuration.RoundLimits {
@@ -326,6 +351,9 @@ func CloneConfiguration(configuration Configuration) Configuration {
 	}
 	configuration.QAModes = slices.Clone(configuration.QAModes)
 	configuration.Execution = maps.Clone(configuration.Execution)
+	for node, choice := range configuration.Execution {
+		configuration.Execution[node] = choice.Clone()
+	}
 	configuration.RoundLimits = maps.Clone(configuration.RoundLimits)
 	if configuration.Gates != nil {
 		gates := slices.Clone(*configuration.Gates)
