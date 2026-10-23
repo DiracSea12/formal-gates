@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 开发与 QA 调用的命令表示说明（2026-10-23）
+
+- 改动：公共材料明确开发／返修 commands 各项为原可执行 shell 命令文本，不带 ARGV／SHELL 展示前缀或把 JSON 参数数组字符串化；QA 仍按 kind 与 argv／command 提交结构化操作，原平台、注册目录和全量测试发现约束保留。仅调整说明，不改结果 schema、命令参数、执行器或状态。
+- 验证与限制：主代理独立核原真实失败为 cmd.exe 收到字面 ARGV 命令、退出 1 且 Python 未启动；同一原开发者修正调用后，原安装程序两检查通过，实际运行 19 个测试和 12 个真实 CLI 子进程。源码材料／调用承接等五项窄测试及 Windows 真实 shell 测试通过；三项 facade 收据长跑无结果后人工中止，未计作通过。本项未热装活动运行、未重复调用真实模型，不把原安装实跑结果视为模型已遵循新说明。
+
 ### 公共消费者及时返回宿主派发边界（2026-10-23）
 
 - 改动：原 HOST_WORKER／HOST_ACTION 及 child 边界不再等待无关原生调用结束；退出前仍收回本地观察、刷新原投影并保留当前 Ask 优先级，原监督进程与接纳路径不变。
