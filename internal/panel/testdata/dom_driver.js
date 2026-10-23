@@ -420,7 +420,7 @@ if (params.get("probe") === "gates") {
 	ok("selecting full route does not activate or start a run", libraryAfter.active === libraryBefore.active && JSON.stringify(libraryAfter.runs) === JSON.stringify(libraryBefore.runs));
 	click(nodeByResp("qa-blackbox"));
 	const warning = await until(() => q(".inspector .warning"));
-	ok("blackbox cost warning is visible and shared with its node tooltip", !!warning && warning.textContent === "黑盒 QA 涉及实际操作与验证，工作量、耗时和 token 消耗可能较大。" && nodeByResp("qa-blackbox").title === warning.textContent);
+	ok("blackbox warning retains cost and platform advice and is shared with its node tooltip", !!warning && /工作量、耗时和 token 消耗可能较大/.test(warning.textContent) && warning.textContent.includes("建议搭配真实测试平台使用") && nodeByResp("qa-blackbox").title === warning.textContent);
 	click(nodeByResp("qa-whitebox"));
 	ok("whitebox does not inherit the blackbox warning", !q(".inspector .warning") && !nodeByResp("qa-whitebox").title);
 	click(q("#save"));

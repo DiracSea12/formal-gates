@@ -29,7 +29,7 @@ const RESP = [
 	{ id: "product-review", t: "产品审查", round: "product-review", rh: "跑满后每加一轮需你授权" },
 	{ id: "start-readiness", t: "开发前技术审查", round: "tech-review", rh: "跑满后每加一轮需你授权" },
 	{ id: "development", t: "初始开发实现" },
-	{ id: "qa-blackbox", t: "黑盒 QA", qa: "blackbox", round: "qa-blackbox", rh: "设计↔审查返工连续 FAIL 的上限", warning: "黑盒 QA 涉及实际操作与验证，工作量、耗时和 token 消耗可能较大。" },
+	{ id: "qa-blackbox", t: "黑盒 QA", qa: "blackbox", round: "qa-blackbox", rh: "设计↔审查返工连续 FAIL 的上限", warning: "黑盒 QA 涉及实际操作与验证，工作量、耗时和 token 消耗可能较大。建议搭配真实测试平台使用。" },
 	{ id: "qa-whitebox", t: "白盒 QA", qa: "whitebox", round: "qa-whitebox", rh: "设计↔审查返工连续 FAIL 的上限" },
 	{ id: "gate", t: "质量门", d: "已选普通门 + 合并门" },
 	{ id: "repair", t: "业务返修", round: "repair", rh: "验证轮与返修轮合计达到上限后需授权", d: "已成立问题的返修" },
