@@ -81,16 +81,13 @@ func newACPDispatch(request any, directory string, capture func() (map[string]an
 // adapter drives session/close, the capability gate over the host's
 // initialize answer.
 type acpSessionSpec struct {
-	prefix string
-	argv   []string
-	// processDirectory selects startup configuration without changing the
-	// issued business workspace in session/new, session/load or evidence.
-	processDirectory string
-	hooks            nativeHooks
-	resume           string
-	servers          []any
-	sessionClose     bool
-	capable          func(initialize any) error
+	prefix       string
+	argv         []string
+	hooks        nativeHooks
+	resume       string
+	servers      []any
+	sessionClose bool
+	capable      func(initialize any) error
 }
 
 // acpSession is one live ACP host session: the client transport, the observed
@@ -110,11 +107,7 @@ type acpSession struct {
 // connect spawns the host child under the platform's transport contract. The
 // session is not protocol-started: defer close and call open.
 func (d *acpDispatch) connect(spec acpSessionSpec) (*acpSession, error) {
-	directory := spec.processDirectory
-	if directory == "" {
-		directory = d.workspace
-	}
-	client, err := newNativeClientWithEnv(spec.hooks, spec.argv, directory, d.directory, d.environment)
+	client, err := newNativeClientWithEnv(spec.hooks, spec.argv, d.workspace, d.directory, d.environment)
 	if err != nil {
 		return nil, err
 	}

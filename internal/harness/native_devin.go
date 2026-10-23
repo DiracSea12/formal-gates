@@ -161,25 +161,21 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 			eventsErr = err
 		}
 	}
-	// Devin loads local MCP configuration from its process directory. A short
-	// private directory also fits Windows process cwd limits; the ACP business
-	// cwd and the MCP callback keep their issued paths.
-	processDirectory := ""
+	var servers []any
 	if !probe {
-		var err error
-		processDirectory, err = devinToolDirectory(directory)
+		server, err := devinToolServer(directory)
 		if err != nil {
 			return nil, err
 		}
-		defer os.RemoveAll(processDirectory)
+		servers = []any{server}
 	}
 	session, err := dispatch.connect(acpSessionSpec{
-		prefix:           "DEVIN",
-		argv:             []string{dispatch.executable, "acp"},
-		processDirectory: processDirectory,
-		hooks:            hooks,
-		resume:           "session/load",
-		capable:          devinCapable,
+		prefix:  "DEVIN",
+		argv:    []string{dispatch.executable, "acp"},
+		servers: servers,
+		hooks:   hooks,
+		resume:  "session/load",
+		capable: devinCapable,
 	})
 	if err != nil {
 		return nil, err
@@ -254,30 +250,18 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 	return source, nil
 }
 
-func devinToolDirectory(directory string) (root string, err error) {
+func devinToolServer(directory string) (map[string]any, error) {
 	server, err := nativeToolServer(directory)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	root, err = os.MkdirTemp("", "formal-gates-devin-")
+	digest, err := CanonicalDigest(resolveNativePath(directory))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer func(path string) {
-		if err != nil {
-			os.RemoveAll(path)
-		}
-	}(root)
-	config := filepath.Join(root, ".devin", "mcp_config.local.json")
-	if err = os.MkdirAll(filepath.Dir(config), 0700); err != nil {
-		return "", err
-	}
-	if err = writeAtomicJSON(config, map[string]any{"mcpServers": map[string]any{
-		"formal-gates": nativePickParams(server, "command", "args"),
-	}}); err != nil {
-		return "", err
-	}
-	return root, nil
+	// Devin retains existing server names, so each invocation names its own callback.
+	server["name"] = "formal-gates-" + digest
+	return server, nil
 }
 
 // devinObserve turns the recorded ACP traffic into the bound source receipt.

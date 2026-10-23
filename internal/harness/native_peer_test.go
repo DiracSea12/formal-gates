@@ -49,12 +49,11 @@ type peerScript struct {
 	Args        []string          `json:"args,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	Workspace   string            `json:"workspace,omitempty"`
-	// LocalMCPJob requires the native local configuration to bind this job.
-	// Semantic calls use the directory parsed from that configuration.
-	LocalMCPJob     string     `json:"localMCPJob,omitempty"`
-	LocalMCPCommand string     `json:"localMCPCommand,omitempty"`
-	Steps           []peerStep `json:"steps"`
-	Echo            string     `json:"echo"`
+	// MCPJob binds semantic calls to the callback in the actual ACP request.
+	MCPJob     string     `json:"mcpJob,omitempty"`
+	MCPCommand string     `json:"mcpCommand,omitempty"`
+	Steps      []peerStep `json:"steps"`
+	Echo       string     `json:"echo"`
 	// PeerPID names a file the peer writes its own process id into at
 	// startup, so a cancellation test can assert the child really died.
 	PeerPID string `json:"peerPid,omitempty"`
@@ -111,19 +110,6 @@ func runScriptedPeer(scriptPath string) int {
 			return 91
 		}
 	}
-	if script.LocalMCPJob != "" {
-		config, err := readJSONFile(filepath.Join(".devin", "mcp_config.local.json"))
-		server := getOf(getOf(config, "mcpServers"), "formal-gates")
-		args := listOf(getOf(server, "args"))
-		if err != nil || getOf(server, "command") != script.LocalMCPCommand ||
-			!valuesEqual(args, []any{"harness", "native-tools", script.LocalMCPJob}) {
-			fmt.Fprintf(os.Stderr, "local MCP configuration differs from issued job: %v\n", err)
-			return 91
-		}
-		for i := range script.Steps {
-			script.Steps[i].SemanticJob = textOf(args[2])
-		}
-	}
 	var echo *os.File
 	if script.Echo != "" {
 		cwd, err := os.Getwd()
@@ -151,6 +137,22 @@ func runScriptedPeer(scriptPath string) int {
 		}
 		if echo != nil {
 			echo.WriteString(line)
+		}
+		if script.MCPJob != "" {
+			frame, decodeErr := decodeNativeJSON([]byte(line))
+			method := getOf(frame, "method")
+			if decodeErr == nil && (method == "session/new" || method == "session/load") {
+				servers := listOf(getOf(getOf(frame, "params"), "mcpServers"))
+				if len(servers) != 1 || getOf(servers[0], "name") == "formal-gates" ||
+					getOf(servers[0], "command") != script.MCPCommand ||
+					!valuesEqual(getOf(servers[0], "args"), []any{"harness", "native-tools", script.MCPJob}) {
+					fmt.Fprintln(os.Stderr, "ACP MCP server differs from issued job")
+					return 91
+				}
+				for i := range script.Steps {
+					script.Steps[i].SemanticJob = textOf(listOf(getOf(servers[0], "args"))[2])
+				}
+			}
 		}
 		for i := range script.Steps {
 			step := script.Steps[i]
