@@ -291,20 +291,26 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 			release = nil
 		}
 	}()
+	err = f.admitExecution(directory, request, binding, outer)
+	return release, err
+}
+
+func (f *Facade) admitExecution(directory string, request map[string]any, binding nativeWorkerBinding, outer map[string]any) error {
+	ref := outer["engine"]
 	snap, err := f.engine.Load()
 	if err != nil {
-		return release, err
+		return err
 	}
 	if binding.WorkerMaterial == nil {
-		return release, f.admitCheckExecution(snap.State, binding.ActionID, directory, request)
+		return f.admitCheckExecution(snap.State, binding.ActionID, directory, request)
 	}
 	material := *binding.WorkerMaterial
 	if request["probe"] == true {
-		return release, fmt.Errorf("an issued worker requires execution; host probes are independent harness work")
+		return fmt.Errorf("an issued worker requires execution; host probes are independent harness work")
 	}
 	input, identity, err := snap.State.WorkerExecutionIdentity(material.ActionID, material.AttemptID, binding.ResumeActionID, f.definition)
 	if err != nil {
-		return release, err
+		return err
 	}
 	var value worker.Material
 	var originalRequest map[string]any
@@ -312,37 +318,37 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 	if ownerErr == nil || request["host"] != nil {
 		original, err := readNativeWorkerInvocation(f.root, f.runID, directory)
 		if err != nil {
-			return release, err
+			return err
 		}
 		if *original.binding.WorkerMaterial != material || original.binding.ResumeActionID != binding.ResumeActionID || !reflect.DeepEqual(original.material.Input.Pending, input.Pending) || workerInvocationDelivered(snap.State, original) {
-			return release, fmt.Errorf("worker execution differs from its claimed original action/attempt")
+			return fmt.Errorf("worker execution differs from its claimed original action/attempt")
 		}
 		value = original.material
 		originalRequest = original.request
 	} else if !os.IsNotExist(ownerErr) {
-		return release, ownerErr
+		return ownerErr
 	} else {
 		if binding.ResumeActionID != "" && snap.State.HostActionReceipts[binding.ResumeActionID].Status != "" {
-			return release, fmt.Errorf("worker resume is already executed; observe its original claimed invocation")
+			return fmt.Errorf("worker resume is already executed; observe its original claimed invocation")
 		}
 		catalog, err := prompts.LoadPromptCatalog(f.admission.Target)
 		if err != nil {
-			return release, err
+			return err
 		}
 		expected, err := f.workerMaterial(input, catalog, false)
 		if err != nil {
-			return release, err
+			return err
 		}
 		if expected != material {
-			return release, fmt.Errorf("worker execution material differs from current issuance")
+			return fmt.Errorf("worker execution material differs from current issuance")
 		}
 		value, err = readWorkerMaterial(material)
 		if err != nil {
-			return release, err
+			return err
 		}
 	}
 	if !sameExecutionPath(directory, WorkerExecutionDirectory(material, binding.ResumeActionID)) {
-		return release, fmt.Errorf("worker execution must use its original owned job directory")
+		return fmt.Errorf("worker execution must use its original owned job directory")
 	}
 	provider := value.Input.Provider
 	if descriptor, lookupErr := host.Lookup(provider); lookupErr == nil {
@@ -365,7 +371,7 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 	}
 	for key, expected := range known {
 		if actual, supplied := request[key]; supplied && !jsonValuesEqual(actual, expected) {
-			return release, fmt.Errorf("worker execution %s differs from issued material", key)
+			return fmt.Errorf("worker execution %s differs from issued material", key)
 		}
 		if expected == nil || originalRequest == nil && (key == "model" || key == "reasoning_effort") && expected == "" {
 			delete(request, key)
@@ -377,16 +383,16 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 		switch key {
 		case "engine", "provider", "prompt", "schema", "read_only", "workspace", "identity", "binding", "model", "reasoning_effort", "options", "permission_mode", "native_store", "probe", "runtime_files", "host", "controller":
 		default:
-			return release, fmt.Errorf("worker execution has unissued field %s", key)
+			return fmt.Errorf("worker execution has unissued field %s", key)
 		}
 	}
 	if request["host"] != nil {
 		if _, _, err := f.verifyHostWorker(request, value); err != nil {
-			return release, err
+			return err
 		}
 	}
 	if requested, _ := request["identity"].(string); identity != "" && requested != "" && requested != identity {
-		return release, fmt.Errorf("worker resume identity differs from its signed intent")
+		return fmt.Errorf("worker resume identity differs from its signed intent")
 	}
 	if identity != "" {
 		request["identity"] = identity
@@ -394,7 +400,7 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 	if outer["kind"] == "native" {
 		expected := f.workerSupervisorRequest(directory, workspace, ref)
 		if !jsonValuesEqual(outer, expected) {
-			return release, fmt.Errorf("supervised native invocation differs from the issued worker")
+			return fmt.Errorf("supervised native invocation differs from the issued worker")
 		}
 		if err := f.admission.write(func() error {
 			body, err := json.Marshal(request)
@@ -403,10 +409,10 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 			}
 			return writeFileAtomic(filepath.Join(directory, "native-request.json"), body, 0600)
 		}); err != nil {
-			return release, err
+			return err
 		}
 	}
-	return release, nil
+	return nil
 }
 
 func sameExecutionPath(a, b string) bool {
@@ -428,6 +434,11 @@ func (f *Facade) WorkerExecutionRequest(material WorkerMaterial, resumeActionID 
 	if err != nil {
 		return nil, nil, "", WorkerMaterial{}, err
 	}
+	defer release()
+	return f.workerExecutionRequest(material, resumeActionID)
+}
+
+func (f *Facade) workerExecutionRequest(material WorkerMaterial, resumeActionID string) (map[string]any, map[string]any, string, WorkerMaterial, error) {
 	snap, err := f.engine.Load()
 	var input protocol.WorkerInput
 	if err == nil {
@@ -461,17 +472,15 @@ func (f *Facade) WorkerExecutionRequest(material WorkerMaterial, resumeActionID 
 			}
 		}
 	}
-	release()
 	if err != nil {
 		return nil, nil, "", WorkerMaterial{}, err
 	}
 	if selected != nil {
 		material = *selected.binding.WorkerMaterial
-		release, err := AdmitExecution(selected.directory, selected.request)
+		err := f.admitExecution(selected.directory, selected.request, selected.binding, selected.request)
 		if err != nil {
 			return nil, nil, "", WorkerMaterial{}, err
 		}
-		release()
 		return selected.request, f.workerSupervisorRequest(selected.directory, selected.request["workspace"].(string), selected.request["engine"]), selected.directory, material, nil
 	}
 	directory := WorkerExecutionDirectory(material, resumeActionID)
@@ -483,11 +492,10 @@ func (f *Facade) WorkerExecutionRequest(material WorkerMaterial, resumeActionID 
 			}
 		}
 	}
-	release, err = AdmitExecution(directory, request)
+	err = f.admitExecution(directory, request, nativeWorkerBinding{Root: f.root, RunID: f.runID, WorkerMaterial: &material, ResumeActionID: resumeActionID}, request)
 	if err != nil {
 		return nil, nil, "", WorkerMaterial{}, err
 	}
-	release()
 	return request, f.workerSupervisorRequest(directory, request["workspace"].(string), request["engine"]), directory, material, nil
 }
 

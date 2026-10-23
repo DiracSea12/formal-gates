@@ -45,6 +45,7 @@ type workflowConsumption struct {
 // workflowHostWorker projects original issued work for the controlling host.
 // The host creates its real subagent; this value does not claim execution.
 type workflowHostWorker struct {
+	directory       string
 	Material        facade.WorkerMaterial `json:"material"`
 	Provider        string                `json:"provider"`
 	Workspace       string                `json:"workspace"`
@@ -251,10 +252,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				if hostWorker != nil {
 					hostWorker.Worker = index + 1
 					if hostWorker.State == "completed" {
-						directory, _, err := f.HostWorkerExecution(hostWorker.Material, "", true)
-						if err == nil {
-							err = acceptWorkflowHostWorker(f, hostWorker.Material, directory)
-						}
+						err := acceptWorkflowHostWorker(f, hostWorker.Material, hostWorker.directory)
 						if err != nil {
 							result.Blocked[id] = err.Error()
 						} else {
@@ -477,47 +475,23 @@ func workflowWorkerForHost(f *facade.Facade, streams IO, ref facade.WorkerMateri
 			return nil, fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: current Codex host child API cannot transmit native model options; select native defaults")
 		}
 	}
-	if request["host"] == nil && provider.ID == host.Codex {
-		run, err := f.Show()
-		if err != nil {
-			return nil, err
-		}
-		session, nativeHome, err := workflowWorkerCaller(streams, run)
-		if err != nil {
-			return nil, err
-		}
-		if err := f.PrepareHostWorker(original, resume.ActionID, session, nativeHome); err != nil {
-			return nil, err
-		}
+	run, err := f.Show()
+	if err != nil {
+		return nil, err
 	}
-
+	session, nativeHome, callerErr := workflowWorkerCaller(streams, run)
+	projection, err := f.ProjectHostWorker(original, resume.ActionID, session, nativeHome, callerErr)
+	if err != nil {
+		return nil, err
+	}
+	if projection.Independent {
+		return nil, nil
+	}
+	request = projection.Request
 	model, _ := request["model"].(string)
 	effort, _ := request["reasoning_effort"].(string)
-	projected := &workflowHostWorker{Material: original, Provider: provider.InstallName, Workspace: request["workspace"].(string), Model: model, ReasoningEffort: effort, ResumeActionID: resume.ActionID}
-	if request["host"] == nil && resume.ActionID == "" {
-		projected.Identity, err = f.HostWorkerContinuation(original)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if request["host"] != nil {
-		var source host.CodexInvocation
-		body, err := json.Marshal(request["host"])
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(body, &source); err != nil {
-			return nil, err
-		}
-		directory, turn, err := f.HostWorkerExecution(original, "", true)
-		if err != nil {
-			return nil, err
-		}
-		if err := f.ObserveWorkerStart(original, directory, f.HostWorkerStartEvidence); err != nil {
-			return nil, err
-		}
-		projected.Identity, projected.State = source.Session, turn.State
-	}
+	projected := &workflowHostWorker{directory: projection.Directory, Material: projection.Material, Provider: provider.InstallName, Workspace: request["workspace"].(string), Model: model, ReasoningEffort: effort, ResumeActionID: resume.ActionID, Identity: projection.Identity, State: projection.State}
+
 	return projected, nil
 }
 

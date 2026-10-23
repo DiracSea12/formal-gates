@@ -107,7 +107,12 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 // ClaimHostWorker binds the current issued material to the actual calling
 // child. The original native rollout supplies parent, turn and model facts.
 func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, session, nativeHome string) (string, error) {
-	request, _, directory, original, err := f.WorkerExecutionRequest(material, resumeActionID)
+	release, err := f.acquireWriteWindow()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	request, _, directory, original, err := f.workerExecutionRequest(material, resumeActionID)
 	if err != nil {
 		return "", err
 	}
@@ -151,7 +156,16 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	}
 	continuation := ""
 	if request["host"] == nil && resumeActionID == "" {
-		continuation, err = f.HostWorkerContinuation(material)
+		snap, loadErr := f.engine.Load()
+		if loadErr != nil {
+			return "", loadErr
+		}
+		previous, previousErr := f.hostWorkerContinuation(snap.State, material)
+		err = previousErr
+		if err == nil && previous != nil {
+			prior, decodeErr := hostInvocation(previous.request)
+			err, continuation = decodeErr, prior.Session
+		}
 		if err != nil {
 			return "", err
 		}
@@ -184,10 +198,7 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if _, _, err := f.verifyHostWorker(request, value); err != nil {
 		return "", err
 	}
-	release, err := f.acquireWriteWindow()
-	if err != nil {
-		return "", err
-	}
+	alreadyClaimed := false
 	snap, err := f.engine.Load()
 	if err == nil {
 		if receipt, found := snap.State.SpawnReceipts[material.ActionID]; found && receipt.Correlation != ref.Session {
@@ -219,6 +230,7 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 						err = fmt.Errorf("worker is already bound to another native child")
 					} else {
 						request, ref = existing, bound
+						alreadyClaimed = true
 					}
 				} else if err == nil {
 					if existing["controller"] != nil {
@@ -245,7 +257,8 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 			err = fmt.Errorf("host worker action/attempt changed before receipt")
 		}
 	}
-	if err == nil {
+	// Published tool facts bind the first claimed request bytes.
+	if err == nil && !alreadyClaimed {
 		err = f.admission.write(func() error {
 			if err := os.MkdirAll(directory, 0700); err != nil {
 				return err
@@ -260,7 +273,6 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if err == nil {
 		err = f.observeWorkerExecution(material, directory, f.HostWorkerStartEvidence)
 	}
-	release()
 	if err != nil {
 		return "", err
 	}
@@ -293,17 +305,25 @@ func (f *Facade) hostWorkerReferencePath(session string) (string, error) {
 	return "", fmt.Errorf("owning installation record is unavailable")
 }
 
-func (f *Facade) hostWorkerContinuation(state *protocol.State, material WorkerMaterial) (*nativeWorkerInvocation, error) {
+func (f *Facade) hostWorkerContinuationInput(state *protocol.State, material WorkerMaterial) (protocol.WorkerInput, error) {
 	input, _, err := state.WorkerExecutionIdentity(material.ActionID, material.AttemptID, "", f.definition)
 	if err != nil {
-		return nil, err
+		return protocol.WorkerInput{}, err
 	}
 	value, err := readWorkerMaterial(material)
 	if err != nil {
-		return nil, err
+		return protocol.WorkerInput{}, err
 	}
 	if !jsonValuesEqual(input.Pending, value.Input.Pending) || !jsonValuesEqual(input.Execution, value.Input.Execution) || !jsonValuesEqual(input.Validation, value.Input.Validation) {
-		return nil, fmt.Errorf("host continuation input changed")
+		return protocol.WorkerInput{}, fmt.Errorf("host continuation input changed")
+	}
+	return input, nil
+}
+
+func (f *Facade) hostWorkerContinuation(state *protocol.State, material WorkerMaterial) (*nativeWorkerInvocation, error) {
+	input, err := f.hostWorkerContinuationInput(state, material)
+	if err != nil {
+		return nil, err
 	}
 	var result *protocol.WorkerResult
 	if input.Validation != nil {
@@ -360,11 +380,29 @@ func (f *Facade) hostWorkerContinuation(state *protocol.State, material WorkerMa
 	return &previous, nil
 }
 
-// HostWorkerContinuation projects the original child for a newly issued call.
+// HostWorkerContinuation projects the original child for the current issued call.
 func (f *Facade) HostWorkerContinuation(material WorkerMaterial) (string, error) {
+	release, err := f.acquireWriteWindow()
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	snap, err := f.engine.Load()
 	if err != nil {
 		return "", err
+	}
+	invocations, err := claimedWorkerInvocations(f.root, f.runID, material.ActionID, material.AttemptID)
+	if err != nil {
+		return "", err
+	}
+	for _, invocation := range invocations {
+		if *invocation.binding.WorkerMaterial == material && invocation.request["host"] != nil {
+			if _, err := f.hostWorkerContinuationInput(snap.State, material); err != nil {
+				return "", err
+			}
+			ref, _, err := f.verifyHostWorker(invocation.request, invocation.material)
+			return ref.Session, err
+		}
 	}
 	previous, err := f.hostWorkerContinuation(snap.State, material)
 	if err != nil || previous == nil {
