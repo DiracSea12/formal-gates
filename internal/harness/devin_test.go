@@ -2,7 +2,9 @@ package harness
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,6 +86,10 @@ func TestDevinResolvePathsReportsUnavailable(t *testing.T) {
 // A configured executable path that does not exist fails at spawn with the
 // real error - ACP was never spoken, so no identity or source may land.
 func TestDevinExecuteMissingExecutableFailsAtSpawn(t *testing.T) {
+	temporary := t.TempDir()
+	for _, key := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(key, temporary)
+	}
 	directory, workspace := t.TempDir(), t.TempDir()
 	missing := filepath.Join(t.TempDir(), "devin.exe")
 	request := map[string]any{
@@ -104,6 +110,75 @@ func TestDevinExecuteMissingExecutableFailsAtSpawn(t *testing.T) {
 		if _, statErr := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(statErr) {
 			t.Fatalf("a failed spawn must not land %s", name)
 		}
+	}
+	entries, err := os.ReadDir(temporary)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed native spawn retained temporary configuration: %v, %v", entries, err)
+	}
+}
+
+func TestDevinToolDirectoryBindsOriginalInvocation(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	seen := map[string]bool{}
+	for range 2 {
+		startup, err := devinToolDirectory(directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(startup) })
+		if seen[startup] {
+			t.Fatal("repeated startup reused its temporary configuration")
+		}
+		seen[startup] = true
+		config, err := readJSONFile(filepath.Join(startup, ".devin", "mcp_config.local.json"))
+		expected := map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{
+			"command": binary, "args": []any{"harness", "native-tools", directory},
+		}}}
+		if err != nil || !valuesEqual(config, expected) {
+			t.Fatalf("native configuration does not bind the original invocation: %v, %v", config, err)
+		}
+	}
+}
+
+func TestDevinToolDirectoryReportsUnavailableTemporaryDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(key, file)
+	}
+	if startup, err := devinToolDirectory(t.TempDir()); err == nil || startup != "" {
+		t.Fatalf("invalid temporary directory returned %q, %v", startup, err)
+	}
+}
+
+func TestDevinPeerRejectsUnreadableLocalMCPConfiguration(t *testing.T) {
+	for _, content := range []string{"", "{"} {
+		t.Run(strconv.Quote(content), func(t *testing.T) {
+			startup := t.TempDir()
+			if content != "" {
+				path := filepath.Join(startup, ".devin", "mcp_config.local.json")
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			binary, _ := os.Executable()
+			executable, _ := startPeer(t, peerScript{Args: []string{"acp"}, LocalMCPJob: t.TempDir(), LocalMCPCommand: binary})
+			cmd := exec.Command(executable, "acp")
+			cmd.Dir = startup
+			body, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(body), "local MCP configuration differs") {
+				t.Fatalf("peer accepted unreadable native configuration: %s, %v", body, err)
+			}
+		})
 	}
 }
 

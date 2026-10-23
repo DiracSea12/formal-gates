@@ -84,31 +84,27 @@ func newDevinScenario(t *testing.T, stepsFor func(workspace, directory string) [
 	if customize != nil {
 		customize(request)
 	}
+	if request["probe"] != true {
+		script.Workspace = ""
+		script.LocalMCPJob = directory
+		var err error
+		script.LocalMCPCommand, err = os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	script.Echo = echoPath
+	if err := writeAtomicJSON(filepath.Join(filepath.Dir(echoPath), "peer.json"), script); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
 	return &devinScenario{request: request, directory: directory, workspace: workspace, echoPath: echoPath}
 }
 
-// devinExpectedServers is the wire shape the adapter must put in
-// session/new.mcpServers: the mounted semantic-tools server under ACP's
-// name/command/args/env contract.
-func devinExpectedServers(t *testing.T, directory string) []any {
-	t.Helper()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return []any{map[string]any{
-		"name":    "formal-gates",
-		"command": binary,
-		"args":    []any{"harness", "native-tools", directory},
-		"env":     []any{},
-	}}
-}
-
 // devinSuccessSteps is the happy ACP sequence: capability handshake,
-// session/new with the mounted tools server, the read-only session mode, and
+// session/new with the issued business cwd, the read-only session mode, and
 // one session/update notification before the completed prompt result. The
 // prompt's frame id is the client's deterministic counter: initialize=1,
 // session/new=2, session/set_mode=3, session/prompt=4.
@@ -119,7 +115,7 @@ func devinSuccessSteps(t *testing.T) func(workspace, directory string) []peerSte
 				Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
 				Send:   `{"id":"@ID@","result":{"protocolVersion":1,"authMethods":[{"id":"devin-browser","name":"Log in with browser","description":"Sign in via your browser"}],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}}`},
 			{On: `"method":"session/new"`,
-				Params: map[string]any{"cwd": workspace, "mcpServers": devinExpectedServers(t, directory)},
+				Params: map[string]any{"cwd": workspace, "mcpServers": []any{}},
 				Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"},{"id":"plan"}]},` +
 					`"configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"}]}}`},
 			{On: `"method":"session/set_mode"`,
@@ -163,6 +159,13 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	}
 	if errout.Len() != 0 {
 		t.Fatalf("stderr = %q", errout.String())
+	}
+	startup := readTestFile(t, scenario.echoPath+".cwd")
+	if resolveNativePath(startup) == scenario.workspace || filepath.Dir(startup) != os.TempDir() {
+		t.Fatalf("native startup must have its own temporary directory: %s", startup)
+	}
+	if _, err := os.Stat(startup); !os.IsNotExist(err) {
+		t.Fatalf("native startup directory was not removed: %v", err)
 	}
 	if !strings.HasSuffix(stdout, "\n") || strings.Count(stdout, "\n") != 1 {
 		t.Fatalf("stdout = %q", stdout)
@@ -238,8 +241,8 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if !strings.Contains(events, `"stopReason":"end_turn"`) {
 		t.Fatalf("events missing the terminal frame:\n%s", events)
 	}
-	// The outbound sequence: initialize, session/new (with the mounted tools
-	// server), session/set_mode, session/prompt. session/close and
+	// The outbound sequence: initialize, session/new, session/set_mode,
+	// session/prompt. session/close and
 	// session/resume never leave this client.
 	echo := readTestFile(t, scenario.echoPath)
 	for _, want := range []string{
@@ -316,6 +319,107 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(scenario.directory, name)); !os.IsNotExist(err) {
 			t.Fatalf("a probe must not land %s", name)
 		}
+	}
+	if cwd := readTestFile(t, scenario.echoPath+".cwd"); resolveNativePath(cwd) != scenario.workspace {
+		t.Fatalf("probe startup cwd = %s", cwd)
+	}
+}
+
+func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
+	first := newDevinScenario(t, devinSuccessSteps(t), nil)
+	second := newDevinScenario(t, func(_, directory string) []peerStep {
+		return devinSuccessSteps(t)(first.workspace, directory)
+	}, func(request map[string]any) { request["workspace"] = first.workspace })
+	scenarios := []*devinScenario{first, second}
+	for i, scenario := range scenarios {
+		path := filepath.Join(filepath.Dir(scenario.echoPath), "peer.json")
+		var script peerScript
+		if err := json.Unmarshal(readTestFileBytes(t, path), &script); err != nil {
+			t.Fatal(err)
+		}
+		answer := objectOrEmpty(decodeTestJSON(t, devinTestAnswerJSON))
+		answer["summary"] = strconv.Itoa(i)
+		script.Steps[3].Semantics = answer
+		if err := writeAtomicJSON(path, script); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type result struct {
+		index  int
+		source map[string]any
+		err    error
+	}
+	results := make(chan result, len(scenarios))
+	for i, scenario := range scenarios {
+		go func() {
+			source, err := devinExecute(scenario.request, scenario.directory, false)
+			results <- result{i, source, err}
+		}()
+	}
+	startups := map[string]bool{}
+	completed := make([]result, 0, len(scenarios))
+	for range scenarios {
+		completed = append(completed, <-results)
+	}
+	for _, got := range completed {
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		scenario := scenarios[got.index]
+		answer, err := readJSONFile(filepath.Join(scenario.directory, "answer.json"))
+		if err != nil || getOf(answer, "summary") != strconv.Itoa(got.index) {
+			t.Fatalf("callback returned another invocation's answer: %v, %v", answer, err)
+		}
+		original, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json"))
+		if err != nil || !valuesEqual(original, scenario.request) {
+			t.Fatalf("issued request changed: %v, %v", original, err)
+		}
+		startup := readTestFile(t, scenario.echoPath+".cwd")
+		if startups[startup] || resolveNativePath(startup) == first.workspace {
+			t.Fatalf("startup context is shared: %s", startup)
+		}
+		startups[startup] = true
+		if _, err := os.Stat(startup); !os.IsNotExist(err) {
+			t.Fatalf("startup directory remains: %v", err)
+		}
+		source, err := readJSONFile(filepath.Join(scenario.directory, "native-source.json"))
+		if err != nil || getOf(source, "workspace") != first.workspace || getOf(got.source, "identity") != "d-1" {
+			t.Fatalf("source identity/workspace changed: %v, %v", source, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(first.workspace, ".devin")); !os.IsNotExist(err) {
+		t.Fatalf("business workspace has native configuration: %v", err)
+	}
+}
+
+func TestDevinLongInvocationDirectory(t *testing.T) {
+	scenario := newDevinScenario(t, devinSuccessSteps(t), nil)
+	directory := filepath.Join(scenario.directory, strings.Repeat("a", 90), strings.Repeat("b", 90), strings.Repeat("c", 90))
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), scenario.request); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(scenario.echoPath), "peer.json")
+	var script peerScript
+	if err := json.Unmarshal(readTestFileBytes(t, path), &script); err != nil {
+		t.Fatal(err)
+	}
+	script.LocalMCPJob = directory
+	script.Steps = devinSuccessSteps(t)(scenario.workspace, directory)
+	if err := writeAtomicJSON(path, script); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devinExecute(scenario.request, directory, false); err != nil {
+		t.Fatal(err)
+	}
+	if answer := readTestFile(t, filepath.Join(directory, "answer.json")); answer != devinTestAnswerJSON {
+		t.Fatalf("long-path callback answer = %s", answer)
+	}
+	startup := readTestFile(t, scenario.echoPath+".cwd")
+	if strings.HasPrefix(startup, directory) || filepath.Dir(startup) != os.TempDir() {
+		t.Fatalf("startup must not inherit the long invocation path: %s", startup)
 	}
 }
 
@@ -533,7 +637,7 @@ func TestDevinExecuteResumeUnavailable(t *testing.T) {
 					{On: `"method":"initialize"`,
 						Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
 					{On: `"method":"session/load"`,
-						Params: map[string]any{"cwd": workspace, "mcpServers": devinExpectedServers(t, directory), "sessionId": "d-old"},
+						Params: map[string]any{"cwd": workspace, "mcpServers": []any{}, "sessionId": "d-old"},
 						Send:   `{"id":"@ID@","error":` + tc.errBody + `}`},
 				}
 			}
@@ -780,11 +884,6 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 		pidFile = filepath.Join(directory, "peer.pid")
 		for i := range steps {
 			switch steps[i].On {
-			case `"method":"session/new"`:
-				// harness native runs in the built binary, so its tools-server
-				// command is that binary, not this test image; the argv the
-				// peer asserts still proves the wire.
-				steps[i].Params = nil
 			case `"method":"session/prompt"`:
 				steps[i] = peerStep{On: `"method":"session/prompt"`, IgnoreEOF: true}
 			}
@@ -799,6 +898,7 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 	if err := json.Unmarshal(readTestFileBytes(t, scriptPath), &script); err != nil {
 		t.Fatal(err)
 	}
+	script.LocalMCPCommand = binary
 	script.PeerPID = pidFile
 	if err := writeAtomicJSON(scriptPath, script); err != nil {
 		t.Fatal(err)

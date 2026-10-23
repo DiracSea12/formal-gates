@@ -49,8 +49,12 @@ type peerScript struct {
 	Args        []string          `json:"args,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	Workspace   string            `json:"workspace,omitempty"`
-	Steps       []peerStep        `json:"steps"`
-	Echo        string            `json:"echo"`
+	// LocalMCPJob requires the native local configuration to bind this job.
+	// Semantic calls use the directory parsed from that configuration.
+	LocalMCPJob     string     `json:"localMCPJob,omitempty"`
+	LocalMCPCommand string     `json:"localMCPCommand,omitempty"`
+	Steps           []peerStep `json:"steps"`
+	Echo            string     `json:"echo"`
 	// PeerPID names a file the peer writes its own process id into at
 	// startup, so a cancellation test can assert the child really died.
 	PeerPID string `json:"peerPid,omitempty"`
@@ -107,8 +111,25 @@ func runScriptedPeer(scriptPath string) int {
 			return 91
 		}
 	}
+	if script.LocalMCPJob != "" {
+		config, err := readJSONFile(filepath.Join(".devin", "mcp_config.local.json"))
+		server := getOf(getOf(config, "mcpServers"), "formal-gates")
+		args := listOf(getOf(server, "args"))
+		if err != nil || getOf(server, "command") != script.LocalMCPCommand ||
+			!valuesEqual(args, []any{"harness", "native-tools", script.LocalMCPJob}) {
+			fmt.Fprintf(os.Stderr, "local MCP configuration differs from issued job: %v\n", err)
+			return 91
+		}
+		for i := range script.Steps {
+			script.Steps[i].SemanticJob = textOf(args[2])
+		}
+	}
 	var echo *os.File
 	if script.Echo != "" {
+		cwd, err := os.Getwd()
+		if err != nil || os.WriteFile(script.Echo+".cwd", []byte(cwd), 0600) != nil {
+			return 91
+		}
 		echo, _ = os.OpenFile(script.Echo, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	}
 	ignoreEOF := false

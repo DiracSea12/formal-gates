@@ -161,23 +161,25 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 			eventsErr = err
 		}
 	}
-	// ACP names a stdio server by name/command/args/env; the host's own
-	// transport keys must not ride along. A probe mounts no server.
-	servers := []any{}
+	// Devin loads local MCP configuration from its process directory. A short
+	// private directory also fits Windows process cwd limits; the ACP business
+	// cwd and the MCP callback keep their issued paths.
+	processDirectory := ""
 	if !probe {
-		server, err := nativeToolServer(directory)
+		var err error
+		processDirectory, err = devinToolDirectory(directory)
 		if err != nil {
 			return nil, err
 		}
-		servers = []any{nativePickParams(server, "name", "command", "args", "env")}
+		defer os.RemoveAll(processDirectory)
 	}
 	session, err := dispatch.connect(acpSessionSpec{
-		prefix:  "DEVIN",
-		argv:    []string{dispatch.executable, "acp"},
-		hooks:   hooks,
-		resume:  "session/load",
-		servers: servers,
-		capable: devinCapable,
+		prefix:           "DEVIN",
+		argv:             []string{dispatch.executable, "acp"},
+		processDirectory: processDirectory,
+		hooks:            hooks,
+		resume:           "session/load",
+		capable:          devinCapable,
 	})
 	if err != nil {
 		return nil, err
@@ -250,6 +252,32 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 		return nil, err
 	}
 	return source, nil
+}
+
+func devinToolDirectory(directory string) (root string, err error) {
+	server, err := nativeToolServer(directory)
+	if err != nil {
+		return "", err
+	}
+	root, err = os.MkdirTemp("", "formal-gates-devin-")
+	if err != nil {
+		return "", err
+	}
+	defer func(path string) {
+		if err != nil {
+			os.RemoveAll(path)
+		}
+	}(root)
+	config := filepath.Join(root, ".devin", "mcp_config.local.json")
+	if err = os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		return "", err
+	}
+	if err = writeAtomicJSON(config, map[string]any{"mcpServers": map[string]any{
+		"formal-gates": nativePickParams(server, "command", "args"),
+	}}); err != nil {
+		return "", err
+	}
+	return root, nil
 }
 
 // devinObserve turns the recorded ACP traffic into the bound source receipt.
