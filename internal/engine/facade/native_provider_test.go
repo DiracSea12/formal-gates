@@ -38,6 +38,7 @@ func nativeFixtureDirectory(t *testing.T) string {
 
 type nativeProviderRunner struct {
 	port, user, client  string
+	tickets             string
 	log                 *os.File
 	lost                bool
 	interruptDelivery   bool
@@ -78,7 +79,7 @@ func (r *nativeProviderRunner) RunRaw(dir, command string, input []byte, args ..
 		}
 		cmd := exec.Command(command, append([]string{"-d", absolute}, args...)...)
 		cmd.Dir, cmd.Stdin = dir, bytes.NewReader(input)
-		cmd.Env = append(os.Environ(), "P4PORT="+r.port)
+		cmd.Env = append(os.Environ(), "P4PORT="+r.port, "P4TICKETS="+r.tickets)
 		body, err = cmd.Output()
 		if err != nil {
 			detail := err.Error()
@@ -189,6 +190,7 @@ func nativeProviderFixture(t *testing.T, name string) (string, string, *nativePr
 		}
 		t.Cleanup(func() { server.Process.Kill(); server.Wait() })
 		runner.port, runner.user, runner.client = port, "fixture", "main"
+		runner.tickets = filepath.Join(serverRoot, "tickets")
 		ready := false
 		for i := 0; i < 50; i++ {
 			if _, err := runner.Run("", "p4", "info"); err == nil {
@@ -199,6 +201,13 @@ func nativeProviderFixture(t *testing.T, name string) (string, string, *nativePr
 		}
 		if !ready {
 			t.Fatal("private p4d did not start")
+		}
+		const password = "Fixture-Local-73!Password"
+		if _, err := runner.RunRaw("", "p4", []byte(password+"\n"+password+"\n"), "passwd"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runner.RunRaw("", "p4", []byte(password+"\n"), "login"); err != nil {
+			t.Fatal(err)
 		}
 		if err := os.MkdirAll(root, 0755); err != nil {
 			t.Fatal(err)
@@ -279,6 +288,7 @@ func TestStartPersistsSelectedVCS(t *testing.T) {
 					t.Setenv("P4PORT", nativeRunner.port)
 					t.Setenv("P4USER", nativeRunner.user)
 					t.Setenv("P4CLIENT", nativeRunner.client)
+					t.Setenv("P4TICKETS", nativeRunner.tickets)
 				}
 				requirement = ".gates/requirements.md"
 			}
