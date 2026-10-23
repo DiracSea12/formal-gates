@@ -379,6 +379,18 @@ func (h *handler) windowGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown window")
 		return
 	}
+	if intake, _ := view["intakePath"].(string); intake != "" {
+		check, err := h.backend.CheckIntakeFreshness(intake)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if check.Superseded {
+			view["superseded"], view["reason"] = true, check.Reason
+		} else if check.Preview != nil {
+			view["flow"] = check.Preview.Flow
+		}
+	}
 	writeJSON(w, view)
 }
 

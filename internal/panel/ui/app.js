@@ -271,7 +271,7 @@ async function guardDirtyThen(next) {
 // development batches and their gates → parallel slices (each own dev + slice
 // gates, no QA inside) → mainline merge → merge QA + merge gate →
 // verification QA and ordinary gates in parallel → repair → verification.
-// Before a plan is confirmed the canvas is an explicitly marked schematic.
+// The engine selects the current draft, proposal or confirmed plan.
 //
 // Every repeated development node names its role in the label (开发批次 /
 // 开发分片 / 开发分片 · 分片门) because those boxes are the only ones whose
@@ -279,6 +279,8 @@ async function guardDirtyThen(next) {
 // their own names so a lane of batches never reads as one more review stage.
 function buildGraph() {
 	const run = selectedRun();
+	const flow = (run && run.flow) || (!run && winInfo && winInfo.mode === "intake" && winInfo.flow);
+	const draft = !!(flow && !flow.planConfirmed);
 	const nodes = [], edges = [], groups = [];
 	// X and Y are the column and row pitches in px. X stays wider than one node
 	// box (NODE_W = 220, mirrored by .node width in style.css) so horizontal
@@ -293,13 +295,14 @@ function buildGraph() {
 	// closes the flow (the seal). Both flags describe the graph, not runtime
 	// state.
 	const put = (key, resp, label, sub, col, row, op, terminal, gateStatus) => {
-		nodes.push({ key, resp, label, sub, op: !!op, terminal: !!terminal, gateStatus, x: 40 + col * X, y: 50 + row * Y });
+		const node = { key, resp, label, sub, op: !!op, terminal: !!terminal, preview: draft && resp !== "product-review" && resp !== "start-readiness", gateStatus, x: 40 + col * X, y: 50 + row * Y };
+		nodes.push(node);
+		return node;
 	};
 	const link = (a, b, cls) => edges.push({ a, b, cls });
 	const qaMergeResp = () => nodeEnabled(work, "qa-whitebox") ? "qa-whitebox" : nodeEnabled(work, "qa-blackbox") ? "qa-blackbox" : null;
 	const verifyTail = col => {
-		let col2 = col;
-		const qaOn = nodeEnabled(work, "qa-blackbox") || nodeEnabled(work, "qa-whitebox");
+		const col2 = col;
 		put("v-qa-b", "qa-blackbox", "验证·黑盒 QA", "执行验收", col2, 0.4);
 		put("v-qa-w", "qa-whitebox", "验证·白盒 QA", "执行验收", col2, 1.4);
 		put("v-gate", "gate", "验证·质量门", "已选普通门", col2, 2.4);
@@ -323,163 +326,112 @@ function buildGraph() {
 		for (const h of heads) link("v-repair", h, "loop"); // 返修后回到验证
 		return heads;
 	};
+	const planned = (flow && flow.developmentBatches) || [];
+	if (planned.length && draft) groups.push({ x: 16, y: 0, w: 700, h: 26,
+		label: flow.planSource === "proposal" ? "待确认路线 · 审查后提案，尚未授权开发" : "待审路线 · 依据当前需求拟定，审查后可调整" });
+	const slices = ((run && run.slices) || []).slice();
+	for (const b of planned) {
+		if (b.owner && b.owner !== "master-merge" && !slices.some(s => s.id === b.owner) && (draft || b.required === false)) {
+			slices.push({ id: b.owner });
+		}
+	}
+	const split = slices.length > 0;
+	const batches = planned.filter(b => b.required !== false && (!draft || !b.owner || b.owner === "master-merge"));
+	const initial = batches.filter(b => b.owner !== "master-merge" || !split);
+	const integration = batches.filter(b => b.owner === "master-merge" && split);
+	const entries = [];
+	const masterGates = {};
+	const sliceGatesByOwner = new Map();
+	const ownerOf = new Map(planned.map(b => [b.id, b.owner]));
+	const addBatch = (b, key, gateKey, col, row, slice) => {
+		const preview = draft || !!(slice && (!slice.flow || !slice.flow.planConfirmed));
+		const status = preview ? "" : ({ QUEUED: "待执行", ISSUED: "已派发", RUNNING: "运行中", VALIDATING: "验证中", TERMINAL: "已完成" }[b.status] || b.status || "");
+		const label = slice ? "开发分片 " + slice.id + " · 批次 " + b.id : "开发批次 " + b.id;
+		const sub = slice && slice.enteredMainline ? "已进主线，随主线配置" : [slice ? "" : b.owner || "", status].filter(Boolean).join(" · ");
+		put(key, "development", label, sub, col, row).preview = preview;
+		put(gateKey, "gate", slice ? "分片 " + slice.id + " · 批次 " + b.id + " 质量门" : "批次 " + b.id + " · 质量门", "已选普通门", col + (slice ? SLICE_DX : 1), row, false, false, preview ? undefined : b.gate && b.gate.status).preview = preview;
+		const gates = slice ? sliceGatesByOwner.get(slice.id) : masterGates;
+		gates[b.id] = gateKey;
+		entries.push({ batch: b, key, gates });
+		link(key, gateKey);
+	};
+	const tails = (list, gates = masterGates) => list.filter(b => !list.some(next => (next.dependsOn || []).includes(b.id))).map(b => gates[b.id]);
 	const mergeTail = (fromKeys, col) => {
 		put("op-merge", "", "主线合并", "不可配置操作", col, 1, true);
 		for (const f of fromKeys) link(f, "op-merge");
+		integration.forEach((b, i) => addBatch(b, "n-dev-" + b.id, "n-gate-" + b.id, col + 1 + i * 2, 1));
+		const mergeHeads = integration.length ? tails(integration) : ["op-merge"];
+		const next = col + integration.length * 2 + 1;
 		const mqa = qaMergeResp();
-		put("m-gate", "gate", "合并门", "", col + 1, mqa ? 1.5 : 1);
-		if (mqa) put("m-qa", mqa, "合并 QA", mqa === "qa-whitebox" ? "跟随白盒配置" : "跟随黑盒配置", col + 1, 0.5);
-		link("op-merge", "m-gate");
-		if (mqa) link("op-merge", "m-qa");
-		const heads = verifyTail(col + 2);
+		put("m-gate", "gate", "合并门", "", next, mqa ? 1.5 : 1);
+		if (mqa) put("m-qa", mqa, "合并 QA", mqa === "qa-whitebox" ? "跟随白盒配置" : "跟随黑盒配置", next, 0.5);
+		for (const f of mergeHeads) { link(f, "m-gate"); if (mqa) link(f, "m-qa"); }
+		const heads = verifyTail(next + 1);
 		for (const h of heads) {
 			if (h === "v-gate") link("m-gate", h);
 			else if (mqa) link("m-qa", h);
 		}
 	};
-
-	const flow = run && run.flow;
-	// Master dev chain draws only batches the engine requires of this run;
-	// slice-owned batches are rendered inside their slice. An omitted required
-	// flag counts as required for this filter, while required:false marks the
-	// batches the engine does not own under this run's merge ownership — the
-	// owning slice child run supplies their progress.
-	const batches = ((flow && flow.developmentBatches) || []).filter(b => b.required !== false);
-	const slices = (run && run.slices) || [];
-	// Any slice switches the mainline to the split shape: slice batches and
-	// their gate render inside the slice lane, the slice gates feed the merge
-	// operation, and only the master's own batches stay in the dev chain.
-	const split = slices.length > 0;
-	// planReady is the one prerequisite for drawing the real flow: an intake
-	// window, a run without flow, or a run whose development plan is still
-	// unconfirmed all render the schematic below instead.
-	const planReady = !!(flow && flow.planConfirmed);
-
-	if (!run || !planReady) {
-		// Schematic: two serial batches with ordinary gates, then two parallel
-		// slices. The actual counts come from topology confirmation.
-		put("n-product-review", "product-review", "产品审查", "", 0, 1);
-		put("n-start-readiness", "start-readiness", "开发前技术审查", "", 1, 1);
-		put("n-dev-0", "development", "开发批次 1", "", 2, 1);
-		put("n-gate-0", "gate", "批次 1 · 质量门", "已选普通门", 3, 1);
-		put("n-dev-1", "development", "开发批次 2", "批次串行", 4, 1);
-		put("n-gate-1", "gate", "批次 2 · 质量门", "已选普通门", 5, 1);
-		put("n-qa-blackbox", "qa-blackbox", "黑盒 QA 设计/审查", "与开发并行", 2.6, 0);
-		put("n-qa-whitebox", "qa-whitebox", "白盒 QA 设计/审查", "与开发并行", 2.6, 2.1);
-		link("n-product-review", "n-start-readiness"); link("n-start-readiness", "n-dev-0");
-		link("n-dev-0", "n-gate-0"); link("n-gate-0", "n-dev-1"); link("n-dev-1", "n-gate-1");
-		link("n-start-readiness", "n-qa-blackbox"); link("n-start-readiness", "n-qa-whitebox");
-		put("s0-dev", "development", "开发分片 A", "", 6, 0.3);
-		put("s0-gate", "gate", "开发分片 A · 分片门", "", 6.95, 0.3);
-		put("s1-dev", "development", "开发分片 B", "", 6, 1.7);
-		put("s1-gate", "gate", "开发分片 B · 分片门", "", 6.95, 1.7);
-		link("n-gate-1", "s0-dev"); link("n-gate-1", "s1-dev"); link("s0-dev", "s0-gate"); link("s1-dev", "s1-gate");
-		mergeTail(["s0-gate", "s1-gate"], 7.95);
-		groups.push({ x: 16, y: 0, w: 900, h: 26, label: "示意图 · 受理阶段的批次与分片数量以拓扑确认为准；分片内无 QA" });
-		return { nodes, edges, groups, schematic: true };
-	}
-
-	// Actual dependencies leave each batch through its own projected gate.
 	put("n-product-review", "product-review", "产品审查", "", 0, 1);
 	put("n-start-readiness", "start-readiness", "开发前技术审查", "", 1, 1);
 	link("n-product-review", "n-start-readiness");
-	const batchKey = {};
-	const batchGateKey = {};
-	batches.forEach((b, i) => {
-		const key = "n-dev-" + b.id;
-		batchKey[b.id] = key;
-		batchGateKey[b.id] = "n-gate-" + b.id;
-		const statusText = { QUEUED: "排队", ISSUED: "已签发", RUNNING: "运行中", VALIDATING: "校验中", TERMINAL: "已完成" }[b.status] || b.status;
-		put(key, "development", "开发批次 " + b.id, [b.owner || "", statusText].filter(Boolean).join(" · "), 2 + i * 2, split ? 0.15 : 0.7);
-		put(batchGateKey[b.id], "gate", "批次 " + b.id + " · 质量门", "已选普通门", 3 + i * 2, split ? 0.15 : 0.7, false, false, b.gate && b.gate.status);
-		link(key, batchGateKey[b.id]);
-	});
-	for (const b of batches) {
-		const deps = (b.dependsOn || []).filter(d => batchKey[d]);
-		for (const d of deps) link(batchGateKey[d], batchKey[b.id]);
-		if (!deps.length) link("n-start-readiness", batchKey[b.id]);
-	}
-	if (!batches.length) {
-		put("n-dev", "development", "初始开发实现", "", 2, split ? 0.6 : 1);
+	initial.forEach((b, i) => addBatch(b, "n-dev-" + b.id, "n-gate-" + b.id, 2 + i * 2, split ? 0.15 : 0.7));
+	if (!planned.length && !split) {
+		put("n-dev", "development", "开发路线待拟定", "批次与分片待拟定", 2, 0.15);
 		link("n-start-readiness", "n-dev");
 	}
-	const devHeads = batches.length ? batches.filter(b => !batches.some(next => (next.dependsOn || []).includes(b.id))).map(b => batchGateKey[b.id]) : ["n-dev"];
+	const devHeads = initial.length ? tails(initial) : !planned.length && !split ? ["n-dev"] : ["n-start-readiness"];
 	put("n-qa-blackbox", "qa-blackbox", "黑盒 QA 设计/审查", "与开发并行", 2, 1.6); link("n-start-readiness", "n-qa-blackbox");
 	put("n-qa-whitebox", "qa-whitebox", "白盒 QA 设计/审查", "与开发并行", 2, 2.4); link("n-start-readiness", "n-qa-whitebox");
-
 	if (split) {
-		const sliceCol = 2 + Math.max(batches.length * 2, 1) + 0.6;
+		const sliceCol = 2 + Math.max(initial.length * 2, 1) + 0.6;
 		const sliceGateCol = len => sliceCol + Math.max(len * 2 * SLICE_DX, SLICE_DX) + 0.15;
 		const sliceGates = [];
-		// Owner-plan batches map batch IDs to their owning slice; child-owned
-		// ones carry no master status, the child run supplies its own.
-		const ownerOf = {};
-		for (const b of flow.developmentBatches || []) if (b.owner) ownerOf[b.id] = b.owner;
 		let widest = 1;
-		// Pass 1: create every slice's nodes and maps so a batch in one slice
-		// can depend on a batch the sorted list has not reached yet.
-		const sliceInfo = slices.map((s, i) => {
+		for (const [i, s] of slices.entries()) {
+			const gates = {};
+			sliceGatesByOwner.set(s.id, gates);
 			const row = 0.2 + i * 1.35;
-			// A slice that entered the mainline runs under the master
-			// configuration, so its nodes say so instead of reporting the child
-			// run's own status.
-			const entered = s.enteredMainline;
-			const childBatches = (s.flow && s.flow.developmentBatches) || [];
-			if (childBatches.length > widest) widest = childBatches.length;
-			const localKey = {};
-			const localGateKey = {};
-			childBatches.forEach((b, j) => {
-				const key = "sl-dev-" + s.id + "-" + b.id;
-				localKey[b.id] = key;
-				localGateKey[b.id] = "sl-batch-gate-" + s.id + "-" + b.id;
-				const st = { QUEUED: "待执行", ISSUED: "已派发", RUNNING: "执行中", VALIDATING: "验证中", TERMINAL: "已结束" }[b.status] || "";
-				put(key, "development", "开发分片 " + s.id + " · 批次 " + b.id,
-					(entered ? "已进主线，随主线配置" : st || (s.status || "")), sliceCol + j * 2 * SLICE_DX, row);
-				put(localGateKey[b.id], "gate", "分片 " + s.id + " · 批次 " + b.id + " 质量门", "已选普通门", sliceCol + (j * 2 + 1) * SLICE_DX, row, false, false, b.gate && b.gate.status);
-				link(key, localGateKey[b.id]);
-			});
+			const childBatches = (s.flow && s.flow.developmentBatches && s.flow.developmentBatches.length ? s.flow.developmentBatches : planned.filter(b => b.owner === s.id && (draft || b.required === false))) || [];
+			widest = Math.max(widest, childBatches.length);
+			childBatches.forEach((b, j) => addBatch(b, "sl-dev-" + s.id + "-" + b.id, "sl-batch-gate-" + s.id + "-" + b.id, sliceCol + j * 2 * SLICE_DX, row, s));
 			const gt = "sl-gate-" + s.id;
-			put(gt, "gate", "开发分片 " + s.id + " · 分片门", entered ? "已进主线" : "", sliceGateCol(childBatches.length), row);
-			if (!childBatches.length) {
-				const dv = "sl-dev-" + s.id;
-				put(dv, "development", "开发分片 " + s.id, (entered ? "已进主线，随主线配置" : "运行中 " + (s.status || "")), sliceCol, row);
-				localKey[""] = dv;
+			put(gt, "gate", "开发分片 " + s.id + " · 分片门", s.enteredMainline ? "已进主线" : "", sliceGateCol(childBatches.length), row);
+			if (childBatches.length) for (const key of tails(childBatches, gates)) link(key, gt);
+			else {
+				const key = "sl-dev-" + s.id;
+				put(key, "development", "开发分片 " + s.id, "开发计划待确认", sliceCol, row);
+				link("n-start-readiness", key);
+				link(key, gt);
 			}
 			sliceGates.push(gt);
-			// Lane strip: one header band per slice row, starting 20px left of
-			// the first batch column and spanning the batch pitches plus the
-			// gate. h = 26 is exactly one 16px text line + 8px padding + 2px
-			// border (style.css .group under border-box), and y = 22 + row*Y
-			// puts its bottom 2px above the row's node top edge
-			// (y = 50 + row*Y), so the strip never covers a node box. The label
-			// is whitespace-nowrap, so it has to stay short enough for that
-			// single fixed line instead of growing the strip.
-			groups.push({ x: 20 + sliceCol * X, y: 22 + row * Y, w: X * Math.max(2, childBatches.length * 2 * SLICE_DX + 1.15), h: 26, label: "开发分片 " + s.id + (entered ? " · 已进主线，随主线配置" : "") });
-			return { s, localKey, localGateKey, childBatches, gt };
-		});
-		// Pass 2: dependency edges can now resolve cross-slice sources.
-		for (const info of sliceInfo) {
-			if (!info.childBatches.length) { for (const d of devHeads) link(d, info.localKey[""]); link(info.localKey[""], info.gt); continue; }
-			for (const b of info.childBatches) {
-				let incoming = false;
-				for (const d of b.dependsOn || []) {
-					if (info.localKey[d]) { link(info.localGateKey[d], info.localKey[b.id]); incoming = true; continue; }
-					const src = ownerOf[d] && ownerOf[d] !== info.s.id ? "sl-batch-gate-" + ownerOf[d] + "-" + d : batchGateKey[d];
-					if (src && nodes.some(n => n.key === src)) { link(src, info.localKey[b.id]); incoming = true; }
-				}
-				if (!incoming) for (const d of devHeads) link(d, info.localKey[b.id]);
-			}
-			for (const b of info.childBatches.filter(b => !info.childBatches.some(next => (next.dependsOn || []).includes(b.id)))) link(info.localGateKey[b.id], info.gt);
+			groups.push({ x: 20 + sliceCol * X, y: 22 + row * Y, w: X * Math.max(2, childBatches.length * 2 * SLICE_DX + 1.15), h: 26, label: "开发分片 " + s.id + (s.enteredMainline ? " · 已进主线，随主线配置" : "") });
 		}
-		mergeTail(sliceGates, sliceCol + widest * 2 * SLICE_DX + 1.2);
+		mergeTail([...devHeads.filter(key => key !== "n-start-readiness"), ...sliceGates], sliceCol + widest * 2 * SLICE_DX + 1.2);
 	} else {
-		verifyTail(2 + Math.max(batches.length * 2, 1) + 0.8);
+		verifyTail(2 + Math.max(initial.length * 2, 1) + 0.8);
 		for (const d of devHeads) link(d, "v-gate");
 	}
+	// Batch IDs belong to their plan; cross-owner edges use the parent's IDs.
+	for (const { batch: b, key, gates } of entries) {
+		const deps = [];
+		for (const id of b.dependsOn || []) {
+			const ownerGates = sliceGatesByOwner.get(ownerOf.get(id));
+			const source = gates[id] || masterGates[id] || (ownerGates && ownerGates[id]);
+			if (source) deps.push(source);
+		}
+		for (const source of deps) link(source, key);
+		if (split && b.owner === "master-merge") {
+			if (!(b.dependsOn || []).some(id => integration.some(other => other.id === id))) link("op-merge", key);
+		} else if (!deps.length) {
+			link("n-start-readiness", key);
+		}
+	}
+
 	// QA design/review feeds its verification-execution counterpart.
 	if (nodeEnabled(work, "qa-blackbox") && nodes.some(n => n.key === "v-qa-b")) link("n-qa-blackbox", "v-qa-b");
 	if (nodeEnabled(work, "qa-whitebox") && nodes.some(n => n.key === "v-qa-w")) link("n-qa-whitebox", "v-qa-w");
-	return { nodes, edges, groups, schematic: false };
+	return { nodes, edges, groups };
 }
 
 // ---------- view / pan / zoom ----------
@@ -676,7 +628,8 @@ document.addEventListener("keydown", e => {
 
 // ---------- node rendering ----------
 let graph = { nodes: [], edges: [], groups: [] };
-function nodeStatusClass(resp, gateStatus) {
+function nodeStatusClass(resp, gateStatus, preview) {
+	if (preview) return "";
 	if (gateStatus !== undefined) return gateStatus === "RUNNING" ? " running" : gateStatus === "PASS" || gateStatus === "NOT_APPLICABLE" ? " done" : gateStatus === "FAIL" ? " failed" : "";
 	const st = nodeState(resp);
 	if (!st) return "";
@@ -684,7 +637,8 @@ function nodeStatusClass(resp, gateStatus) {
 	if (st.completed || st.bypassed) return " done";
 	return "";
 }
-function nodeStatusText(resp, gateStatus) {
+function nodeStatusText(resp, gateStatus, preview) {
+	if (preview) return null;
 	if (gateStatus !== undefined) return { DISABLED: "未启用", NOT_APPLICABLE: "不适用", QUEUED: "待验证", RUNNING: "运行中", PASS: "已通过", FAIL: "未通过" }[gateStatus] || "";
 	const st = nodeState(resp);
 	if (!st) return null;
@@ -704,9 +658,9 @@ function nodeStatusText(resp, gateStatus) {
 let nodesSig = "";
 function nodesSignature() {
 	return JSON.stringify([
-		graph.nodes.map(n => [n.key, n.resp, n.label, n.sub, n.op, n.terminal, n.gateStatus, n.x, n.y]),
+		graph.nodes.map(n => [n.key, n.resp, n.label, n.sub, n.op, n.terminal, n.preview, n.gateStatus, n.x, n.y]),
 		graph.groups, graph.edges, sel, selKey,
-		graph.nodes.map(n => n.op ? null : [nodeStatusClass(n.resp, n.gateStatus), nodeStatusText(n.resp, n.gateStatus), nodeEnabled(work, n.resp), execOf(work, n.resp)]),
+		graph.nodes.map(n => n.op ? null : [nodeStatusClass(n.resp, n.gateStatus, n.preview), nodeStatusText(n.resp, n.gateStatus, n.preview), nodeEnabled(work, n.resp), execOf(work, n.resp)]),
 	]);
 }
 // renderNodes rebuilds the graph model on every render and compares only the
@@ -730,7 +684,7 @@ function renderNodes(prev) {
 		// responsibility, so every repeated instance of the selected responsibility
 		// highlights. An op node never takes disabled: it has no configuration to
 		// switch off, and its resp is empty.
-		const e = el("div", "node" + (n.op ? " op" : "") + (n.terminal ? " terminal" : "") + (n.op ? "" : nodeStatusClass(n.resp, n.gateStatus))
+		const e = el("div", "node" + (n.op ? " op" : "") + (n.terminal ? " terminal" : "") + (n.op ? "" : nodeStatusClass(n.resp, n.gateStatus, n.preview))
 			+ (n.resp && !nodeEnabled(work, n.resp) ? " disabled" : "") + (sel === n.resp && RESP.find(r => r.id === n.resp) ? " sel" : ""));
 		e.style.left = n.x + "px"; e.style.top = n.y + "px"; e.dataset.key = n.key; if (n.resp) e.dataset.resp = n.resp; e.tabIndex = n.op ? -1 : 0;
 		const meta = RESP.find(r => r.id === n.resp);
@@ -738,7 +692,7 @@ function renderNodes(prev) {
 		// Title and status share one header row (.head > .t + .st): a long label
 		// wraps inside its own column instead of running under the status pill.
 		// Configurable nodes show selection unless a runtime status applies.
-		const status = n.op ? "" : nodeStatusText(n.resp, n.gateStatus) || (nodeEnabled(work, n.resp) ? "已选择" : "未选择");
+		const status = n.op ? "" : nodeStatusText(n.resp, n.gateStatus, n.preview) || (nodeEnabled(work, n.resp) ? "已选择" : "未选择");
 		const head = el("div", "head");
 		head.appendChild(el("div", "t", n.label));
 		if (status) head.appendChild(el("div", "st", status));

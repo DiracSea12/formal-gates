@@ -8,13 +8,16 @@ import (
 )
 
 // FlowProgress is the read-only flow-structure projection the panel renders:
-// the confirmed development plan's batches with their task status, and which
+// the current proposal or confirmed plan's batches, their task status, and which
 // slice children have actually entered the mainline. All facts come from the
 // loaded engine state; nothing here is inferred or persisted.
 type FlowProgress struct {
-	// PlanConfirmed reports whether a development plan has been confirmed;
-	// before that the batch list is empty and the canvas is schematic.
+	// PlanConfirmed alone identifies execution authorization. PlanRevision is
+	// only a display identity for the route's structure.
 	PlanConfirmed        bool                       `json:"planConfirmed"`
+	PlanSource           string                     `json:"planSource,omitempty"`
+	PlanRevision         string                     `json:"planRevision,omitempty"`
+	RouteChanges         []string                   `json:"routeChanges,omitempty"`
 	DevelopmentBatches   []DevelopmentBatchProgress `json:"developmentBatches,omitempty"`
 	EnteredMainlineSlice []string                   `json:"enteredMainlineSlices,omitempty"`
 }
@@ -88,7 +91,12 @@ func (s *State) developmentGateProgress(task runtime.TaskKey, batch DevelopmentB
 func (s *State) flowProgress(cd *compiler.CompiledDefinition) FlowProgress {
 	progress := FlowProgress{}
 	_, plan, _ := s.confirmedDevelopmentPlan()
+	var original *GranularityReview
+	if s.SliceChild == nil && s.Validation != nil {
+		original, _ = ParseDevelopmentPlan(s.Validation.Document.Content)
+	}
 	if plan != nil {
+		progress.PlanSource = "confirmed"
 		progress.PlanConfirmed = true
 		for _, batch := range plan.Batches {
 			entry := DevelopmentBatchProgress{
@@ -104,6 +112,17 @@ func (s *State) flowProgress(cd *compiler.CompiledDefinition) FlowProgress {
 				entry.Gate = s.developmentGateProgress(task, batch)
 			}
 			progress.DevelopmentBatches = append(progress.DevelopmentBatches, entry)
+		}
+	} else if plan = s.ReadinessProposal(); plan != nil {
+		progress = DevelopmentPlanFlow(plan, "proposal")
+	} else {
+		plan = original
+		progress = DevelopmentPlanFlow(plan, "draft")
+	}
+	if plan != nil {
+		progress.PlanRevision = digestOfCanonical(planStructure(plan))
+		if progress.PlanSource != "draft" {
+			progress.RouteChanges = planChanges(original, plan)
 		}
 	}
 	for sliceID, childID := range s.SliceChildren {

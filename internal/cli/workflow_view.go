@@ -27,6 +27,7 @@ func workflowRunView(run facade.Run) map[string]any {
 	}
 	view := map[string]any{"runId": run.RunID, "status": run.Status, "revision": run.Revision, "next": next}
 	view["nodeStates"] = run.NodeStates
+	view["flow"] = run.FlowProgress
 	if run.SummaryPath != "" {
 		view["summaryPath"] = run.SummaryPath
 	}

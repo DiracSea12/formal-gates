@@ -542,11 +542,12 @@ func (b Backend) CheckIntakeFreshness(candidatePath string) (IntakeCheck, error)
 	if err != nil || check.Superseded {
 		return check, err
 	}
-	if _, err := facade.CheckIntakeCandidate(b.Root, receipt, false); err != nil {
+	preview, err := facade.CheckIntakeCandidate(b.Root, receipt, false)
+	if err != nil {
 		if strings.HasPrefix(err.Error(), facade.InvalidIntakeConfirmation) {
 			return IntakeCheck{Superseded: true, Reason: err.Error()}, nil
 		}
 		return IntakeCheck{}, err
 	}
-	return IntakeCheck{}, nil
+	return IntakeCheck{Preview: &preview}, nil
 }

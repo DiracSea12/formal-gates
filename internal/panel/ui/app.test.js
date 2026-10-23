@@ -129,6 +129,49 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 	eq("re-enable removes id", w.flowSelection.disabled, []);
 }
 
+// A route is the engine's current proposal even before confirmation or children.
+{
+	const flow = { planSource: "draft", planConfirmed: false, planRevision: "initial", developmentBatches: [
+		{ id: "api", owner: "server", required: false, deliverable: "接口" },
+		{ id: "page", owner: "web", required: false, deliverable: "页面", dependsOn: ["api"] },
+		{ id: "wire", owner: "master-merge", required: true, deliverable: "联调", dependsOn: ["page"] },
+	] };
+	A.env.state = { runs: [{ runId: "draft", configuration: "工作", flow, nodes: [{ node: "development", running: true }, { node: "product-review", running: true }] }] };
+	A.env.runID = "draft";
+	A.env.editing = "工作";
+	A.env.work = { flowSelection: { disabled: ["repair", "qa"] }, qaModes: [], execution: { development: { provider: "workbuddy", model: "Hy3", reasoningEffort: "high" } } };
+	const original = structuredClone(A.env.work);
+	const g = A.buildGraph();
+	const edge = (a, b) => g.edges.some(e => e.a === a && e.b === b);
+	check("draft renders exact project batches before children exist", g.nodes.filter(n => n.resp === "development").map(n => n.key).sort().join() === ["sl-dev-server-api", "sl-dev-web-page", "n-dev-wire"].sort().join());
+	check("draft explicitly says it awaits review", g.groups.some(gr => gr.label.includes("待审路线")));
+	check("draft preserves cross-slice batch-gate dependencies", edge("sl-batch-gate-server-api", "sl-dev-web-page"));
+	check("merge-owned work follows actual integration", edge("op-merge", "n-dev-wire") && g.nodes.find(n => n.key === "n-dev-wire").x > g.nodes.find(n => n.key === "op-merge").x);
+	check("draft has no invented execution status", !g.nodes.some(n => n.sub && /运行中|执行中/.test(n.sub)) && !g.nodes.some(n => n.gateStatus));
+	check("plan preparation is not shown as batch execution", g.nodes.filter(n => n.resp === "development").every(n => A.nodeStatusText(n.resp, n.gateStatus, n.preview) === null));
+	check("draft retains actual review progress", A.nodeStatusText("product-review", undefined, g.nodes.find(n => n.resp === "product-review").preview) === "运行中");
+	check("draft does not activate disabled QA or repair", !g.nodes.some(n => n.key === "m-qa") && !A.nodeEnabled(A.env.work, "repair"));
+	eq("rendering a route preserves all saved choices", A.env.work, original);
+	flow.planSource = "proposal";
+	flow.developmentBatches.push({ id: "polish", owner: "web", required: false, dependsOn: ["page"] });
+	const updated = A.buildGraph();
+	check("proposal refresh exposes new batch with shared responsibility", updated.nodes.some(n => n.key === "sl-dev-web-polish" && n.resp === "development"));
+	check("proposal labels awaiting confirmation", updated.groups.some(gr => gr.label.includes("待确认路线")));
+	flow.planConfirmed = true; flow.planSource = "confirmed";
+	check("confirmed owner plan is visible before child creation", A.buildGraph().nodes.some(n => n.key === "sl-dev-server-api"));
+	A.env.state.runs[0].slices = [{ id: "server", flow: { planConfirmed: true, developmentBatches: [{ id: "api", required: true, status: "RUNNING", gate: { status: "QUEUED" } }] } }];
+	const executing = A.buildGraph();
+	check("real child progress replaces the planned slice status", executing.nodes.find(n => n.key === "sl-dev-server-api").sub === "运行中" && executing.nodes.find(n => n.key === "sl-batch-gate-server-api").gateStatus === "QUEUED");
+	check("confirmed plan does not retain draft labels", !executing.groups.some(gr => /待审路线|待确认路线/.test(gr.label)));
+	A.env.state = { runs: [] }; A.env.runID = "";
+	A.env.winInfo = { mode: "intake", flow };
+	check("intake renders its own canonical route", A.buildGraph().nodes.some(n => n.key === "sl-dev-web-polish"));
+	A.env.winInfo = null;
+	const empty = A.buildGraph();
+	check("missing draft has one pending development responsibility", empty.nodes.filter(n => n.resp === "development").length === 1 && empty.nodes.some(n => n.label.includes("待拟定")));
+	check("missing draft invents no slices or merge", !empty.nodes.some(n => n.key.startsWith("sl-") || n.key === "op-merge"));
+}
+
 // --- buildGraph: anchors, real batches, slice graphs, merge operation ---
 {
 	A.env.state = { runs: [] };
@@ -141,8 +184,8 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 	check("merge QA absent when both QA modes off", !g.nodes.some(n => n.key === "m-qa"));
 	check("verification->repair edge", g.edges.some(e => e.a === "v-gate" && e.b === "v-repair"));
 	check("repair->verification loop edge", g.edges.some(e => e.a === "v-repair" && e.cls === "loop"));
-	check("schematic merge is a non-configurable operation", g.nodes.some(n => n.key === "op-merge" && n.op === true && !n.resp));
-	check("schematic batch gates separate consecutive development", g.edges.some(e => e.a === "n-dev-0" && e.b === "n-gate-0") && g.edges.some(e => e.a === "n-gate-0" && e.b === "n-dev-1") && g.edges.some(e => e.a === "n-dev-1" && e.b === "n-gate-1"));
+	check("unplanned library does not invent integration", !g.nodes.some(n => n.key === "op-merge"));
+	check("pending development remains connected to verification", g.edges.some(e => e.a === "n-start-readiness" && e.b === "n-dev") && g.edges.some(e => e.a === "n-dev" && e.b === "v-gate"));
 }
 {
 	A.env.state = { runs: [{
@@ -224,11 +267,51 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 	check("seal sits right of the repair node", seal.x > node("v-repair").x);
 	eq("every verification head gets one return loop edge", g.edges.filter(e => e.cls === "loop").map(e => e.b).sort(), ["v-gate", "v-qa-b"]);
 	A.env.runID = ""; A.env.state = { runs: [] };
-	const schematic = A.buildGraph();
-	eq("schematic slice label names its role", (schematic.nodes.find(n => n.key === "s0-dev") || {}).label, "开发分片 A");
-	eq("schematic slice gate label names its role", (schematic.nodes.find(n => n.key === "s0-gate") || {}).label, "开发分片 A · 分片门");
-	check("schematic shows the terminal seal node", schematic.nodes.some(n => n.key === "v-seal" && n.op && n.terminal));
+	const pending = A.buildGraph();
+	check("unplanned library has no fictitious slice labels", !pending.nodes.some(n => n.key.startsWith("sl-")));
+	check("unplanned library retains the shared gate responsibility", pending.nodes.some(n => n.resp === "gate"));
+	check("pending route shows the terminal seal node", pending.nodes.some(n => n.key === "v-seal" && n.op && n.terminal));
 }
+// Child plans own their batch identifiers, including names shared with siblings.
+{
+	A.env.state = { runs: [{ runId: "scoped", configuration: "工作",
+		flow: { planConfirmed: true, developmentBatches: [
+			{ id: "command", required: true },
+			{ id: "core-plan", owner: "core", required: false },
+			{ id: "tooling-plan", owner: "tooling", required: false },
+		] },
+		slices: ["core", "tooling"].map(id => ({ id, flow: { planConfirmed: true, developmentBatches: [
+			{ id: "command", required: true },
+			{ id: "confirm", required: true, dependsOn: ["command"] },
+		] } })),
+	}] };
+	A.env.runID = "scoped";
+	A.env.work = { flowSelection: { disabled: [] }, qaModes: [] };
+	const graph = A.buildGraph();
+	const edge = (a, b) => graph.edges.some(e => e.a === a && e.b === b);
+	for (const id of ["core", "tooling"]) {
+		check("child root retains its scoped entry " + id, edge("n-start-readiness", "sl-dev-" + id + "-command"));
+		check("child dependency stays inside its own plan " + id, edge("sl-batch-gate-" + id + "-command", "sl-dev-" + id + "-confirm"));
+		check("child tail reaches its own slice gate " + id, edge("sl-batch-gate-" + id + "-confirm", "sl-gate-" + id));
+		check("independent child does not wait on the main batch " + id, !edge("n-gate-command", "sl-dev-" + id + "-command"));
+	}
+	check("sibling-local names create no undeclared cross-slice edge", !graph.edges.some(e => e.a.startsWith("sl-batch-gate-core-") && e.b.startsWith("sl-dev-tooling-") || e.a.startsWith("sl-batch-gate-tooling-") && e.b.startsWith("sl-dev-core-")));
+	check("parallel main branch reaches the integration join", edge("n-gate-command", "op-merge"));
+	A.env.state = { runs: [{ runId: "draft-dependencies", flow: { planConfirmed: false, planSource: "draft", developmentBatches: [
+		{ id: "base", required: true },
+		{ id: "api", owner: "core", required: false, dependsOn: ["base"] },
+		{ id: "page", owner: "web", required: false, dependsOn: ["api"] },
+		{ id: "independent", owner: "storage", required: false },
+	] } }] };
+	A.env.runID = "draft-dependencies";
+	const planned = A.buildGraph();
+	const dependency = (a, b) => planned.edges.some(e => e.a === a && e.b === b);
+	check("explicit parent-plan dependency connects main and slice", dependency("n-gate-base", "sl-dev-core-api"));
+	check("explicit parent-plan dependency connects slice owners", dependency("sl-batch-gate-core-api", "sl-dev-web-page"));
+	check("dependency-free draft slice starts in parallel", dependency("n-start-readiness", "sl-dev-storage-independent") && !dependency("n-gate-base", "sl-dev-storage-independent"));
+	A.env.runID = ""; A.env.state = { runs: [] };
+}
+
 // Cross-slice dependency must resolve even when the depended-on slice sorts later.
 {
 	A.env.state = { runs: [{

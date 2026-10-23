@@ -677,10 +677,10 @@ if (params.get("probe") === "intakectx") {
 	ok("intake footer shows the select action", pickShown());
 	ok("run selector hidden during intake", !q("#runSel") || q("#runSel").style.display === "none");
 	ok("intake header announces a new run", !!(q("#runinfo") && q("#runinfo").textContent.includes("受理阶段/新建run")));
-	ok("intake graph marked schematic", [...document.querySelectorAll(".group")].some(g => g.textContent.includes("示意图")));
-	ok("schematic shows an ordinary gate for each development batch", !!q('.node[data-key="n-gate-0"]') && !!q('.node[data-key="n-gate-1"]'));
-	const schematicNodes = [...document.querySelectorAll(".node")].map(n => ({ x: parseFloat(n.style.left), y: parseFloat(n.style.top), w: n.offsetWidth, h: n.offsetHeight }));
-	ok("schematic node boxes do not overlap", schematicNodes.every((a, i) => schematicNodes.slice(i + 1).every(b => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)));
+	ok("intake without a draft announces the pending route", !!q('.node[data-key="n-dev"]') && q('.node[data-key="n-dev"]').textContent.includes("待拟定"));
+	ok("intake without a draft invents no batches or slices", document.querySelectorAll('.node[data-resp="development"]').length === 1 && !q('.node[data-key^="sl-"]') && !q('.node[data-key="op-merge"]'));
+	const pendingNodes = [...document.querySelectorAll(".node")].map(n => ({ x: parseFloat(n.style.left), y: parseFloat(n.style.top), w: n.offsetWidth, h: n.offsetHeight }));
+	ok("pending route node boxes do not overlap", pendingNodes.every((a, i) => pendingNodes.slice(i + 1).every(b => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)));
 	for (const id of ["product-review", "start-readiness", "development", "qa-blackbox", "qa-whitebox", "gate", "repair"]) {
 		click(nodeByResp(id));
 		const tg = await until(() => q(".inspector .tg"), 60);

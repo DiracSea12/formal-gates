@@ -1756,6 +1756,16 @@ func (f *Facade) project(snapshot *protocol.Snapshot) (Run, error) {
 			return Run{}, err
 		}
 		parentSnapshot = current
+		if !run.FlowProgress.PlanConfirmed && current.State.ChildCreationCurrent() && current.State.SliceChildren[snap.State.SliceChild.SliceID] == f.runID {
+			proposal, err := current.State.SliceDevelopmentPlan(snap.State.SliceChild.SliceID)
+			if err != nil {
+				return Run{}, err
+			}
+			run.FlowProgress = protocol.DevelopmentPlanFlow(proposal, "proposal")
+			for i := range run.FlowProgress.DevelopmentBatches {
+				run.FlowProgress.DevelopmentBatches[i].Required = true
+			}
+		}
 		for id, ask := range current.State.PendingAsks {
 			if ask.Control == protocol.ControlRequestRequirementChange && !ask.Resolved {
 				run.Next = decision.NextResult{Kind: decision.KindAsk, Ask: &decision.AskPayload{Requests: []string{"master:" + run.MasterRunID + ":" + id}}}

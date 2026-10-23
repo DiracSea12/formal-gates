@@ -39,7 +39,7 @@ installed-target 身份精确匹配；不匹配返回 `UNSUPPORTED_RUN_VERSION`�
 未决选择才询问。无待澄清问题时明确说明。完整需求与方案写入唯一正式
 UTF-8 Markdown 文件；不要求用户原始输入采用固定模板。
 
-主代理只创作标题、要求、验收条件、来源和方案的语义正文。固定 Markdown 章节、
+主代理只创作标题、要求、验收条件、来源和方案的语义正文，路线草案随方案材料保存。固定 Markdown 章节、
 REQ/AC 身份及未修改原文由 `requirement` 程序入口持有，不手写模板或重录已存内容。
 
 ```bash
@@ -56,6 +56,32 @@ formal-gates requirement edit --root <repo> --item <原需求序号> \
 省略字段保留原字节，新增名称和正文可创作。返回原完整材料与精确 revision，编辑或保存
 不代表用户确认。全部改变产品/流程行为及需要 QA 保证的义务须进入需求点；纯实现位置、
 代码边界与未来约束留在方案正文，不伪装为 QA 的 AC。
+
+### 待审路线材料
+
+主代理在首次打开配置面板前拟定本项目路线，把一处信息串为 `formal-gates-plan` 的
+Markdown fenced JSON 块写入同一正式需求文件的方案节。JSON 直接使用既有
+[`GranularityReview`](../internal/engine/protocol/development_plan.go) 结构：`reason`、
+`batches`、`verificationTier`，以及适用的 checkpoint 字段；批次通过 `owner` 表达分片或主线职责、
+`dependsOn` 表达依赖，无依赖的批次可并行。批次完整性、DoD、验证与交接要求仍采用
+[开发计划合同](../prompts/actions/development-plan.md)，不得只填展示用的节点名称。
+沿既有 `requirement append` 或 `requirement edit --solution <完整方案正文>` 写入，
+不新增路线文件、CLI 参数或面板专用计划。省略的字段按 requirement 原语义保留，
+更新方案时保留其中仍适用的正文与唯一草案块。
+
+预检解析并校验该草案，`flow` 给出当前路线；无草案的兼容入口显示待拟定，不虚构批次或分片。
+路线属于原材料的完整展示与 revision 绑定，修改后重新预检、展示和取得对话启动确认。
+审查接收同一完整文档；产品审只通过 findings 提出路线问题，技术审或原计划准备职责
+在既有 `granularityReview` 返回完整提案。草案不是拓扑批准或开发授权。
+
+以下 `flow` 指同一条路线投影：预检结果、受理窗口及普通 `workflow show` 使用 `flow`，
+普通 `workflow drive` 使用 `run.flow`；`--machine` 保留完整 Run 的 `flowProgress` 字段，
+对应 show 的 `flowProgress`、drive 的 `run.flowProgress`。这些入口的路线字段语义一致。
+`flow.planSource` 为 `draft`、`proposal` 或 `confirmed`，依次表示原材料草案、当前有效提案、
+已确认计划；后者优先。`flow.planRevision` 标识路线结构，`flow.routeChanges` 给出相对原草案的
+结构变化，不将仅理由、说明文字或同义排序变化列为路线修改。受理窗口与运行窗口使用同一投影。
+主代理按 [SKILL.md](../SKILL.md) 的路线变更规则提示用户；同一结构 revision 不重复通知，
+不因提案更新主动重新弹出配置面板。当前来源改变不绕过原拓扑、计划确认或宿主权限策略。
 
 **次序固定为：材料预检与结构投影 → 展示完整文件与精确 revision → 校验配置与材料 → 用户在对话明确确认开始 → start。**
 启动前预检使用 start 的材料准备模式，保存载荷，不创建 run：
@@ -77,7 +103,7 @@ formal-gates workflow start --precheck --document <原需求文档序号>
 由宿主原生确认通道接纳的原载荷。精确 `--requirement/--solution/--artifact` 与
 `--save-candidate` 文件接口仅供人工或程序集成。预检总是尝试解析 REQ/AC 结构；
 普通材料也可形成候选，不能把候选已保存当作材料合格。启动确认前严格校验需求结构。
-材料或配置校验失败先修正，不请求确认；材料修改后重新预检、展示和确认。确认前不启动开发 run、不确定拆分拓扑或派发后续代理。预检的通过
+材料或配置校验失败先修正，不请求确认；材料修改后重新预检、展示和确认。确认前可以拟定待审路线，但不启动开发 run、不批准或执行拆分拓扑、不派发后续代理。预检的通过
 不是产品审、技术审或 QA 的 PASS。
 
 ### 面板与对话选择流程
@@ -245,7 +271,8 @@ spawn、result、lifecycle 和 HostAction receipt 绑定同一 action、provider
 
 ## 开发之前
 
-先独立产品审，再独立技术审；fresh review 读取完整最新确认文档。raw candidate、
+先独立产品审，再独立技术审；fresh review 读取完整最新确认文档及其绑定的路线草案。
+产品审通过 findings 核实路线对需求的覆盖与交付边界，不返回开发计划；技术审结合草案和已接受的产品审意见形成完整提案。raw candidate、
 Operator 逐项核实、用户 finding/remedy 决定与 effective status 分层保存。请求用户
 处置前，逐项展示问题、正常路径错误、后果、建议、ID、等级及定级理由；不完整展示
 不能作为授权。严重度和项目范围唯一以 [审查契约](../prompts/reviewer-base.md) 为准。
@@ -264,8 +291,10 @@ P2/P3 逐项处置并修订，不因级别本身复审。审查修订先生成�
 变更包；meaning-preserved 保留适用 PASS，meaning-changed 明示失效、回退和容量后授权。
 用户主动变化以 ImpactSet 逐项决定重走/续用，UNKNOWN 按受影响建议处理。
 
-技术审形成 `granularityReview`：Batch→Subtask、依赖、接口、状态边界、DoD、验证、
+技术审沿草案形成或修订 `granularityReview`：Batch→Subtask、依赖、接口、状态边界、DoD、验证、
 恢复与交接。审查者只选择既有检查调用或提出验证目标，不填写 command/parts；缺少调用由开发者准备，程序绑定并执行。
+技术审关闭时，原开发计划准备职责使用同一草案与计划合同，不增加第二个计划入口。
+审后提案和已确认计划由既有结果与确认记录持有，面板取当前有效来源；草案不替代这些确认。
 用户确认精确 split 拓扑或 no-split 理由之后，确认精确开发计划。
 门集合、QA、节点与执行选择由绑定配置的库内当前值决定，不逐 run 或分片选门。
 配置默认值与编辑方式见[用户与项目设置](user-configuration.md)。

@@ -232,7 +232,7 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 		}
 	}
 	configure := names["configure"]
-	for _, guidance := range []string{"settings show", "execution-options", "panel and conversation are not exclusive", "while panel is open", "panelSelection controls default opening", "without disabling panelSelection", "resolves this configure waiter as selected", "confirm_start", "confirm_control"} {
+	for _, guidance := range []string{"settings show", "execution-options", "panel and conversation are not exclusive", "while panel is open", "panelSelection controls default opening", "without disabling panelSelection", "resolves this configure waiter as selected", "confirm_start", "confirm_control", "formal-gates-plan", "not development authorization", "actually call configure", "drive run.flow", "flowProgress", "routeChanges", "planRevision", "formal-gates config in the project terminal", "reopen the panel automatically", "including disabled roles"} {
 		if !strings.Contains(configure.Description, guidance) {
 			t.Errorf("configure guidance missing %q: %s", guidance, configure.Description)
 		}

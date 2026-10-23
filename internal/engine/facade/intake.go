@@ -21,6 +21,7 @@ type IntakePreview struct {
 	Revision            string                                   `json:"revision"`
 	RequirementDocument *requirement.FrozenRequirementProjection `json:"requirementDocument,omitempty"`
 	Materials           []IntakeMaterial                         `json:"materials"`
+	Flow                protocol.FlowProgress                    `json:"flow"`
 	IntakeCandidate     IntakeConfirmationReceipt                `json:"intakeCandidate"`
 }
 
@@ -88,8 +89,22 @@ func PrepareIntake(root, requirementPath, solutionPath string, artifacts []strin
 			} else if structured {
 				return IntakePreview{}, err
 			}
+			plan, err := protocol.ParseDevelopmentPlan(content)
+			if err != nil {
+				return IntakePreview{}, err
+			}
+			preview.Flow = protocol.DevelopmentPlanFlow(plan, "draft")
 		}
 		if path == solutionPath {
+			if path != requirementPath {
+				plan, err := protocol.ParseDevelopmentPlan(content)
+				if err != nil {
+					return IntakePreview{}, err
+				}
+				if plan != nil {
+					return IntakePreview{}, fmt.Errorf("formal-gates-plan belongs in the requirement document %s", requirementPath)
+				}
+			}
 			preview.IntakeCandidate.SolutionRevision, preview.IntakeCandidate.SolutionDigest = revision, "sha256:"+revision
 		}
 	}

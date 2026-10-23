@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/runtime"
 	"formal-gates/internal/settings"
@@ -1269,3 +1270,90 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 	keepDomWindowAlive(t, mobileServer, mobileWindow.ID)
 	domResults(t, cdpDOM(t, browser, mobileWindow.URL+"&probe=bounds&wantW=390&wantH=844", 390, 844))
 }
+
+func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
+	browser := panelBrowser(t)
+	home := panelHome(t)
+	root := t.TempDir()
+	configuration := settings.Configuration{
+		FlowSelection: &settings.FlowSelection{Disabled: []string{"qa", "repair"}},
+		Execution: map[string]settings.ExecutionChoice{
+			"development": {Provider: "workbuddy", Model: "Hy3", ReasoningEffort: "high"},
+			"gate":        {Provider: "workbuddy", Model: "Hy3", ReasoningEffort: "high"},
+		},
+	}
+	if _, err := settings.WriteConfiguration(root, home, "project", "项目路线", configuration, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.UseConfiguration(root, home, "project", "项目路线", nil); err != nil {
+		t.Fatal(err)
+	}
+	plan := protocol.GranularityReview{Reason: "接口与页面分片，合并后联调", VerificationTier: "FINAL"}
+	for i, owner := range []string{"server", "web", "master-merge"} {
+		id := []string{"api", "page", "wire"}[i]
+		batch := protocol.DevelopmentBatch{ID: id, Owner: owner, Deliverable: "完成 " + id, RequirementPoints: []string{"REQ-001/AC-001"},
+			Subtasks:    []protocol.DevelopmentSubtask{{ID: id + "-task", Description: "实现职责"}},
+			PublicEntry: "app.go", Artifacts: []string{"app.go"}, Interfaces: "函数调用", StateBoundary: "无持久状态", Risk: "普通输入边界",
+			DoD:      []protocol.DevelopmentCriterion{{ID: id + "-done", Description: "验收通过"}},
+			Checks:   []protocol.DevelopmentCheck{{ID: "build", Purpose: protocol.CheckFullBuild, Command: "go build ./..."}, {ID: "tests", Purpose: protocol.CheckFullTests, Command: "go test ./..."}},
+			Rollback: "回退提交", Recovery: "重复构建", Handoff: "明确输入输出", ContextCost: "小范围",
+		}
+		if i > 0 {
+			batch.DependsOn = []string{plan.Batches[i-1].ID}
+		}
+		plan.Batches = append(plan.Batches, batch)
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement+"\n```formal-gates-plan\n"+string(data)+"\n```\n")
+	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(preview.IntakeCandidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, "intake.json")
+	putJSON(t, candidate, string(data))
+	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, intakeDevelopmentPlanProbe))
+	window, err := server.NewWindow(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	domResults(t, runDOM(t, browser, window.URL, "--window-size=1440,900"))
+	if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
+		t.Fatalf("viewing an intake created workflow state: %v", err)
+	}
+}
+
+const intakeDevelopmentPlanProbe = `
+(async () => {
+const results = [];
+const q = selector => document.querySelector(selector);
+const ok = (name, condition) => results.push((condition ? "PASS " : "FAIL ") + name);
+const wait = async condition => { for (let i = 0; i < 180; i++) { if (condition()) return true; await new Promise(r => setTimeout(r, 50)); } return false; };
+const click = element => element && element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+await wait(() => q('.node[data-key="n-dev-wire"]'));
+ok("intake window receives the material-bound draft", !!winInfo.flow && winInfo.flow.planSource === "draft" && winInfo.flow.planConfirmed === false);
+ok("draft stage is visible", [...document.querySelectorAll(".group")].some(g => g.textContent.includes("待审路线")));
+const development = () => [...document.querySelectorAll('.node[data-resp="development"]')];
+ok("only original project batches are rendered", development().map(n => n.dataset.key).sort().join() === ["n-dev-wire", "sl-dev-server-api", "sl-dev-web-page"].sort().join());
+ok("cross-slice dependency leaves the preceding batch gate", graph.edges.some(e => e.a === "sl-batch-gate-server-api" && e.b === "sl-dev-web-page"));
+ok("integration batch follows mainline merge", graph.edges.some(e => e.a === "op-merge" && e.b === "n-dev-wire"));
+ok("draft batches show selection rather than execution", development().every(n => n.querySelector(".st").textContent === "已选择" && !n.classList.contains("running")));
+ok("all repeated development nodes inherit platform model and effort", development().every(n => n.textContent.includes("workbuddy") && n.textContent.includes("Hy3") && n.textContent.includes("high")));
+ok("disabled responsibilities stay disabled", !q('.node[data-key="m-qa"]') && q('.node[data-key="v-repair"]').classList.contains("disabled"));
+const boxes = [...document.querySelectorAll(".node")].map(n => ({ x: parseFloat(n.style.left), y: parseFloat(n.style.top), w: n.offsetWidth, h: n.offsetHeight }));
+ok("draft cards do not overlap", boxes.every((a, i) => boxes.slice(i + 1).every(b => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)));
+click(q('.node[data-key="sl-dev-web-page"]'));
+await wait(() => q(".inspector .tg"));
+click(q(".inspector .tg"));
+ok("one toggle updates every repeated development instance", development().length === 3 && development().every(n => n.classList.contains("disabled")));
+ok("development toggle preserves separate gate choices", [...document.querySelectorAll('.node[data-resp="gate"]')].every(n => !n.classList.contains("disabled")));
+const output = document.createElement("pre"); output.id = "probeResult"; output.textContent = "RESULT\n" + results.join("\n") + "\nEND"; document.body.appendChild(output);
+})().catch(error => { const output = document.createElement("pre"); output.id = "probeResult"; output.textContent = "RESULT\nFAIL intake route: " + error.message + "\nEND"; document.body.appendChild(output); });
+`

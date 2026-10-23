@@ -525,6 +525,25 @@ func TestWorkflowSplitFixtureUsesEachReviewExecutionProvider(t *testing.T) {
 	if err != nil || len(run.SliceChildren) != 2 {
 		t.Fatal("configured reviews did not reach the original split", err)
 	}
+	for _, machine := range []bool{false, true} {
+		args := []string{"workflow", "show", "--root", root, "--run-id", run.RunID}
+		key := "flow"
+		if machine {
+			args, key = append(args, "--machine"), "flowProgress"
+		}
+		var out, stderr bytes.Buffer
+		if code := Run("formal-gates", args, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
+			t.Fatal(stderr.String())
+		}
+		var view map[string]json.RawMessage
+		if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		var flow protocol.FlowProgress
+		if err := json.Unmarshal(view[key], &flow); err != nil || !flow.PlanConfirmed || flow.PlanSource != "confirmed" || len(flow.DevelopmentBatches) != 3 || !reflect.DeepEqual(flow, run.FlowProgress) {
+			t.Fatalf("CLI %s lost the original reviewed split: %+v %v", key, flow, err)
+		}
+	}
 	for _, id := range append([]string{run.RunID}, run.SliceChildren["core"], run.SliceChildren["tooling"]) {
 		child, err := facade.Open(root, id)
 		if err != nil {
