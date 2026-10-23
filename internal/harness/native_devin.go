@@ -6,7 +6,7 @@ package harness
 // stdio and this adapter is the ACP client. Account authentication belongs
 // to the native CLI and its inherited environment. A dispatch is initialize,
 // session/new (session/load for a carried identity), session/set_mode when
-// a read-only or permission-mapped request applies, session/set_config_option
+// an explicit permission mode applies, session/set_config_option
 // for a requested model or effort, and session/prompt with the issued prompt
 // text; the turn ends when the host answers stopReason "end_turn".
 //
@@ -196,16 +196,11 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 			"model_calls":  0,
 		}, nil
 	}
-	// The mode is applied before the first turn only: a read-only request
-	// takes the host's own no-code-changes mode, an explicit
-	// permission_mode is set verbatim, and any other request leaves the
-	// session in its host default. The availableModes the session
-	// reported validate the name when they are advertised; the host's
-	// set_mode answer does not reject unknown modes.
+	// An explicit permission_mode selects the host mode; otherwise the session
+	// retains its host mode. Business read-only policy belongs to the managed
+	// workspace tools, since Devin's ask profile excludes MCP tools.
+	// Advertised modes validate the name because set_mode accepts unknown modes.
 	mode, _ := getOrOf(request, "permission_mode", "").(string)
-	if dispatch.readOnly {
-		mode = "ask"
-	}
 	if mode != "" {
 		if advertised := nativeStringValues(getOf(getOf(session.created, "modes"), "availableModes"), "id"); len(advertised) > 0 {
 			found := false

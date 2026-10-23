@@ -123,10 +123,10 @@ func devinPeerServers(t *testing.T, script *peerScript, directory, command strin
 }
 
 // devinSuccessSteps is the happy ACP sequence: capability handshake,
-// session/new with the issued business cwd, the read-only session mode, and
+// session/new with the issued business cwd and the inherited host mode, and
 // one session/update notification before the completed prompt result. The
 // prompt's frame id is the client's deterministic counter: initialize=1,
-// session/new=2, session/set_mode=3, session/prompt=4.
+// session/new=2, session/prompt=3.
 func devinSuccessSteps(t *testing.T) func(workspace, directory string) []peerStep {
 	return func(workspace, directory string) []peerStep {
 		return []peerStep{
@@ -137,14 +137,11 @@ func devinSuccessSteps(t *testing.T) func(workspace, directory string) []peerSte
 				Params: map[string]any{"cwd": workspace, "mcpServers": []any{}},
 				Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"},{"id":"plan"}]},` +
 					`"configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"}]}}`},
-			{On: `"method":"session/set_mode"`,
-				Params: map[string]any{"sessionId": "d-1", "modeId": "ask"},
-				Send:   `{"id":"@ID@","result":{}}`},
 			{On: `"method":"session/prompt"`,
 				Semantics: devinTestAnswer,
 				Params:    map[string]any{"sessionId": "d-1", "prompt": []any{map[string]any{"type": "text", "text": devinTestPrompt}}},
 				Send: `{"method":"session/update","params":{"sessionId":"d-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}` + "\n" +
-					`{"id":4,"result":{"stopReason":"end_turn","usage":{"totalTokens":15,"inputTokens":12,"outputTokens":3}}}`},
+					`{"id":"@ID@","result":{"stopReason":"end_turn","usage":{"totalTokens":15,"inputTokens":12,"outputTokens":3}}}`},
 		}
 	}
 }
@@ -256,21 +253,20 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if !strings.Contains(events, `"stopReason":"end_turn"`) {
 		t.Fatalf("events missing the terminal frame:\n%s", events)
 	}
-	// The outbound sequence: initialize, session/new, session/set_mode,
+	// The outbound sequence: initialize, session/new,
 	// session/prompt. session/close and
 	// session/resume never leave this client.
 	echo := readTestFile(t, scenario.echoPath)
 	for _, want := range []string{
 		`"method":"initialize"`,
 		`"method":"session/new"`,
-		`"method":"session/set_mode"`,
 		`"method":"session/prompt"`,
 	} {
 		if !strings.Contains(echo, want) {
 			t.Fatalf("echo missing %s:\n%s", want, echo)
 		}
 	}
-	for _, absent := range []string{`"method":"session/close"`, `"method":"session/resume"`, `"method":"session/set_config_option"`} {
+	for _, absent := range []string{`"method":"session/set_mode"`, `"method":"session/close"`, `"method":"session/resume"`, `"method":"session/set_config_option"`} {
 		if strings.Contains(echo, absent) {
 			t.Fatalf("echo must not contain %s:\n%s", absent, echo)
 		}
@@ -283,6 +279,66 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(scenario.directory, "interaction-status.json")); statErr == nil {
 		if records, err := readJSONFile(filepath.Join(scenario.directory, "interaction-status.json")); err != nil || len(listOf(records)) != 0 {
 			t.Fatalf("interaction-status must be empty: %v", records)
+		}
+	}
+}
+
+func TestDevinSessionModeIsIndependentOfWorkspacePolicy(t *testing.T) {
+	for _, readOnly := range []bool{true, false} {
+		for _, resumed := range []bool{false, true} {
+			for _, mode := range []string{"", "plan"} {
+				policy, entry, selection := "writable", "new", "inherited"
+				if readOnly {
+					policy = "read-only"
+				}
+				if resumed {
+					entry = "load"
+				}
+				if mode != "" {
+					selection = mode
+				}
+				name := policy + "/" + entry + "/" + selection
+				t.Run(name, func(t *testing.T) {
+					stepsFor := func(workspace, directory string) []peerStep {
+						steps := devinSuccessSteps(t)(workspace, directory)
+						if resumed {
+							steps[1].On = `"method":"session/load"`
+							steps[1].Params.(map[string]any)["sessionId"] = "d-1"
+						}
+						if mode != "" {
+							steps = append(steps[:2], peerStep{On: `"method":"session/set_mode"`,
+								Params: map[string]any{"sessionId": "d-1", "modeId": mode},
+								Send:   `{"id":"@ID@","result":{}}`}, steps[2])
+						}
+						return steps
+					}
+					scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
+						request["read_only"] = readOnly
+						if resumed {
+							request["identity"] = "d-1"
+						}
+						if mode != "" {
+							request["permission_mode"] = mode
+						}
+					})
+					if _, err := devinExecute(scenario.request, scenario.directory, false); err != nil {
+						t.Fatalf("%v\n%s", err, readTestFile(t, filepath.Join(scenario.directory, "host.stderr")))
+					}
+					echo := readTestFile(t, scenario.echoPath)
+					if mode == "" && strings.Contains(echo, `"method":"session/set_mode"`) {
+						t.Fatalf("workspace policy changed the inherited session mode:\n%s", echo)
+					}
+					if mode != "" {
+						frame := devinFrameByID(t, echo, 3)
+						if getOf(frame, "method") != "session/set_mode" || getOf(getOf(frame, "params"), "modeId") != mode {
+							t.Fatalf("explicit host mode changed: %v", frame)
+						}
+					}
+					if answer := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); answer != devinTestAnswerJSON {
+						t.Fatalf("semantic tool submission changed: %s", answer)
+					}
+				})
+			}
 		}
 	}
 }
@@ -354,7 +410,7 @@ func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
 		}
 		answer := objectOrEmpty(decodeTestJSON(t, devinTestAnswerJSON))
 		answer["summary"] = strconv.Itoa(i)
-		script.Steps[3].Semantics = answer
+		script.Steps[2].Semantics = answer
 		if err := writeAtomicJSON(path, script); err != nil {
 			t.Fatal(err)
 		}
@@ -606,16 +662,13 @@ func TestDevinPermissionAnsweredInline(t *testing.T) {
 						Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
 					{On: `"method":"session/new"`,
 						Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"}]},"configOptions":[{"id":"model","currentValue":"test-model"}]}}`},
-					{On: `"method":"session/set_mode"`,
-						Params: map[string]any{"sessionId": "d-1", "modeId": "ask"},
-						Send:   `{"id":"@ID@","result":{}}`},
 					// The reverse request arrives inside the turn; the
 					// terminal result only follows a valid outcome reply.
 					{On: `"method":"session/prompt"`,
 						Send: `{"jsonrpc":"2.0","id":41,"method":"session/request_permission","params":{"sessionId":"d-1","toolCall":{"toolCallId":"call-9"},"options":` + options + `}}`},
 					{On: `"outcome":"` + wantOutcome + `"`,
 						Semantics: devinTestAnswer,
-						Send:      `{"id":4,"result":{"stopReason":"end_turn","usage":{"totalTokens":5}}}`},
+						Send:      `{"id":3,"result":{"stopReason":"end_turn","usage":{"totalTokens":5}}}`},
 				}
 			}
 			scenario := newDevinScenario(t, stepsFor, nil)
@@ -846,7 +899,7 @@ func TestDevinExecuteRefusals(t *testing.T) {
 		steps := devinSuccessSteps(t)(workspace, directory)
 		for i := range steps {
 			if steps[i].On == `"method":"session/prompt"` {
-				steps[i].Send = `{"id":4,"result":{"stopReason":"max_tokens"}}`
+				steps[i].Send = `{"id":"@ID@","result":{"stopReason":"max_tokens"}}`
 			}
 		}
 		return steps
@@ -861,7 +914,7 @@ func TestDevinExecuteRefusals(t *testing.T) {
 		{"identity missing", identitySteps, nil, "RuntimeBlocked: DEVIN_BINDING: missing or changed identity"},
 		{"config readback", configSteps, func(request map[string]any) { request["model"] = "test-model" },
 			"RuntimeBlocked: DEVIN_CONFIG: model selection was not applied"},
-		{"mode not offered", modeSteps, nil, "RuntimeBlocked: DEVIN_CONFIG: host does not offer session mode ask"},
+		{"mode not offered", modeSteps, func(request map[string]any) { request["permission_mode"] = "ask" }, "RuntimeBlocked: DEVIN_CONFIG: host does not offer session mode ask"},
 		{"stop reason", stopSteps, nil, "RuntimeBlocked: DEVIN_STOP: max_tokens"},
 	}
 	for _, tc := range cases {
