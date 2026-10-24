@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 正式需求与用户控制指引一致（2026-10-24）
+
+- 说明：同步 SKILL 顶部受管指令、正文、正式流程和安装权限说明，明确普通宿主权限与用户专属控制的适用范围；保存唯一正式需求全文及原材料的范围承接说明；REQ-007/REQ-009 与原 AC 已补入“不锚定任何特定项目、设备或系统，可用于任何地方”及用户级跨工程共享作用域约束，保持 11REQ/11AC。
+- 限制：需求中列明的自狗粮、简单项目完整实跑、真实 GUI/终端、双门与安装要求仍各以实际证据为准；文档保存不表示这些验收已执行或完成。
+- 验证：本提交仅改文档，继承同一源码树的上一提交编译证据，未重复执行编译，原日志 `.gates/tmp/workflow-efficiency-history/20261024T043032Z-6c3c8af3/logs/workflow-guidance.txt`。仅编译，未运行全量测试、正式 run、真实业务模型或重新安装；不据此声称双门或正式实跑完成。
+
+- 最终集成验证：最终冻结候选的复杂度门、实现质量门均 PASS，原 P1/P2 及已采纳 P3 均闭合；实际隔离浏览器完成流程操作取消、关闭重开、保留原确认、原意见搁置并重载，Windows 真实 PTY 的 no/yes/yes 通过，MCP 原反馈正文与结构结果同源。独立 oracle 在 nil 全测授权及两次 reopen 后正常接纳原 QA，完整测试零启动工件（5.059s）；跨工程 user scope 的两个 project override 前置均通过（3.407s），具体原调用、stdout/stderr 双流、只执行一次及 consumer 定向验证通过。原证据见 `.gates/tmp/workflow-efficiency-root/independent-verification.md` 和 `.gates/tmp/workflow-efficiency-review/20261024T121622Z-83b33c6b/complexity-review.md`、同目录 `quality-review.md`。这些是最终候选集成证据，不表示9个中间树分别执行过这些验证；未运行仓库全测、真实业务模型、原正式 run、安装、Unix 实跑或完整 textmeter，缺少真实原生 API 的职责仍为 BLOCKED。
+
 ### 签名终止接纳后的原目标收尾（2026-10-24）
 
 - 改动：控制停止沿原 worker 和签名终止意图核真实停止及已接纳回执，满足后正常退役，未完成原证明时仍保留原目标；正常推进与恢复共用收尾路径。

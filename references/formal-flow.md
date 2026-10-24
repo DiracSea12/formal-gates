@@ -185,13 +185,21 @@ formal-gates workflow diagnose --root <repo> --run-id <id>
 formal-gates workflow diagnose --path <state-or-summary.json>
 ```
 
-启动使用主宿主 `confirm_start`；当前候选使用 `confirm_control`，参数 `candidate` 复用原载荷序号。
+普通控制的启动使用主宿主 `confirm_start`；当前候选使用 `confirm_control`，参数 `candidate` 复用原载荷序号。用户专属控制使用下述直接用户入口，不受普通宿主自动批准影响。
 三个确认工具由 `formal-gates workflow serve` 提供；`confirm_native` 的 `question/decision` 复用原生问题序号。
 `confirm_start` 根据用户的明确对话启动决定执行；`confirm_control` 与 `confirm_native` 使用绑定原操作的宿主原生确认，不能传入 `approved` 或替宿主回答。
 确认请求采用无待填写字段的标准 MCP Form；宿主权限策略决定直接接受还是向用户询问，服务只接纳原请求的 `action=accept`。
 宿主 YOLO/bypass 不额外弹窗，也不透传子执行弹窗；需要询问时使用宿主原生界面。取消、拒绝、缺少有效 action、能力缺失或已取消的调用均不执行；修改后可重新确认当前候选。普通数据收集表单不属于操作确认，不删除其字段，也不自动填写答案。模型、自动应答 hook 和另起的 headless client 不能伪造宿主响应。
 `confirm_control` 接纳当前操作并返回下一边界；完成后沿既有 `workflow drive` 消费已授权工作，
 不在确认工具调用内启动模型，也不为连续机械推进增加逐步确认。
+
+### 用户专属控制
+
+用户级配置可能由任意项目共享；程序不把当前项目当作全部使用者。共享配置减少职责、创建受限选择、删除或改名均须由实际用户入口提交，即使当前项目没有运行。项目级未绑定模板与已有配置的纯模型／推理参数编辑仍可正常保存；用户级修改按该源文件原值比较，不能把本地项目覆盖误当作共享原值。
+
+回退、跳过必须用户主动提出，程序展示具体目标与失效影响后由用户在面板或真实交互式 CLI 确认。模型不能申请弹窗或提交这些决定；宿主 YOLO/bypass 不替代本项确认。产品审、技术审的完整原反馈主要在对话展示、面板辅助查看，其采纳、驳回及搁置同样由用户决定。全量测试必须单独确认具体原调用，不能继承启动或计划批准。
+
+公共用户控制入口检查原候选、当前版本和真实交互来源；拒绝、取消不执行，修改后可重试。路线面板保存后续节点选择直接生效，无须重复弹窗；CLI 修改活跃绑定配置并减少节点、QA 或普通门时要求真实终端交互，模型或管道写入拒绝。非绑定配置以及仅模型、推理强度等执行选择的修改不因此受阻。已经领取的执行保持原配置。
 
 流程职责及黑盒/白盒 QA 组通过 `settings show` 查看、在保存配置中修改，保留原相对顺序与并行关系。
 QA 启用后按原设计→独立审查→执行链运行；QA 关闭也关闭 merge QA。
@@ -217,8 +225,7 @@ start/show/status/next/drive/submit 默认展示当前语义问题、短选择�
 决定使用 `next --ask --choice`：默认展示的 `ask` 先编号当前 run
 未决 Ask，再按子 run 的稳定顺序编号已建立的当前子流程 Ask；程序绑定原目标，`--machine` 保留本地投影。
 `choice` 是真实用户选择，`reason` 只填写必要理由。程序保存完整
-Event、原 request/token、当前 revision 和展示材料。`confirm_control` 读取原候选并显示具体操作，
-宿主按其权限策略确认后直接接纳原对象；陈旧候选沿原 freshness 检查拒绝，不能重新绑定到另一个 Ask。
+Event、原 request/token、当前 revision 和展示材料。普通控制由 `confirm_control` 读取原候选并按宿主权限策略接纳；用户专属操作只经直接用户控制入口。陈旧候选沿原 freshness 检查拒绝，不能重新绑定到另一个 Ask。
 完整确认文件提供原项目和 run 目标；显式提供 `--root` 或 `--run-id` 时只核对一致性。
 同 Event 的精确重放由原接纳台账处理，不重放副作用。
 
@@ -233,7 +240,7 @@ run 不能换绑，运行中编辑该名的保存配置，在下一次派发评�
 [绑定与运行中生效](user-configuration.md#绑定与运行中生效)。
 
 运行中可让代理调用 `configure`，或在自己的终端运行 `formal-gates config`。
-面板不提供换绑或回退；回退通过对话提出，沿原 reset/需求变更确认路径处理。
+run 不允许换绑；用户主动提出回退或跳过后，在面板用户控制区或真实交互式 CLI 核对具体目标与影响并确认，沿原 reset/需求变更确认路径处理。
 代理在已有的授权、确认、异常、进度和结束汇报中顺带提醒这两个打开入口，
 不为提醒面板单独发消息。窗口不可用时继续用对话与 `settings`，不削减配置能力。
 
@@ -260,16 +267,13 @@ revision 和 freshness，用户不抄 run ID 或工作清单。缺少的输入�
 ## 原生运行时派发
 
 Next 只返回 Ready、HostAction、Ask、Wait、Operator、Complete 六类边界。普通
-`workflow drive` 消费已签发任务、收取原始结果和继续推进。同宿主同平台返回原
-`hostWorkers`，由宿主真正的子代理按原模型与推理强度、`fork_turns=none` 执行；子代理
-主代理只传递原材料引用与执行选择，完整职责由程序提供。子代理先以原 `material.path` 调用 `worker claim`，完整阅读领取返回的 `prompt`，再以原路径调用返回的受管工作区工具、提交与观察。`workspace action=context` 返回本角色可读业务分区与原条目序号；选择 `section`、`entry`，以可选 `from/to` 分页读取其完整原文。索引不替代业务原文，继续、重复领取与恢复沿原签发材料和原发布记录读取，不重编号。此读取不授予物理文件编辑权。
+`workflow drive` 的现有消费者直接执行已签发任务、接纳原结果并继续推进，同宿主任务不由主代理逐步转交。程序只调用真实可用的原生子代理接口；接口缺失时返回 `HOST_SUBAGENT_UNAVAILABLE` 和原任务的可恢复位置，不改用同平台独立会话。已绑定的真实子代理仍按原材料、原执行身份与原发布记录完成读取、提交、观察和恢复。`workspace action=context` 返回当前职责的业务索引；按原 `section`、`entry` 及可选 `from/to` 读取完整原文，索引不替代内容，也不授予物理文件编辑权。
 
 观察职责读取 `gateImpacts` 后，以 `workspace action=comparison` 的原 `entry` 选择该门影响项。
 返回的 `changes` 是原门完整范围，`slices` 是原子分片范围，`changesSincePrevious` 是此前
 PASS 候选至当前候选的增量；程序持有原生版本身份，调用方不提供 snapshot 字符串。
 所有范围按该项原 `TestOwnedPaths` 排除 QA 正文与读取来源，普通开发者测试仍参与比较。
-恢复使用原身份及签发意图；`hostActions` 要求宿主中断原子代理，随后 `drive` 观察真实
-终态。跨平台使用原独立原生运行器，已经领取的独立执行保持原来源。无经核实的宿主
+恢复使用原身份及签发意图；终止沿程序可调用的宿主接口并观察真实终态，缺少接口时明确报告能力阻塞，不要求主代理机械转交。跨平台使用原独立原生运行器，已经领取的独立执行保持原来源。无经核实的宿主
 能力时报告 `HOST_SUBAGENT_UNAVAILABLE`，不另起同平台会话。
 到真实用户决定、具体执行阻塞或完成时返回。控制 submit 接纳后
 使用同一消费者推进，worker receipt/result 接纳不递归启动消费者。
@@ -416,8 +420,7 @@ PENDING、SENDING、ACCEPTED、FAILED 是原队列的投递事实；缺原生 ac
 --changed-item <实际改变> --transitive-impact <影响> --carry-reason <保留理由>` 只准备当前未终结
 run 的计划重审：正式需求字节/revision 不变，product/topology 结论保留，逐项 work
 仍由用户选择 carry/redo 并给理由。按各子命令帮助选择原 work/child 的序号和新的影响解释，不写固定 JSON 外壳；
-程序保存完整 RequirementChangeInput，省略 classification/redo。原候选经 `confirm_control` 的宿主原生确认后才重做
-start-readiness；优化或增加 Batch 必须由新技审生成完整计划并经 route/plan 再确认。
+程序保存完整 RequirementChangeInput；用户主动提出并通过用户专属入口确认具体影响后才执行。相同需求的重排保留产品、技术及拓扑结论，只重新确认变更的路线或计划；不能因停止未授权检查等执行限制自动重做技术审。真正的需求变化仍先展示影响，由用户决定是否回退及重做哪些节点，不启用保存配置关闭的审查。
 不能通过自由任务正文绕过。普通相同需求的重复提交继续拒绝。
 
 `workflow handoff --worker <开发者序号> --reason <用户理由>` 请求原 typed recovery Ask；
