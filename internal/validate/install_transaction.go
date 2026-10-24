@@ -57,6 +57,23 @@ func prepareInstallTree(candidate stagedInstallTree, source PackageReceiptReport
 	return candidate, nil
 }
 
+func preserveStagedPrompts(candidate stagedInstallTree, entries []PackageEntry) (stagedInstallTree, error) {
+	for _, entry := range entries {
+		path := filepath.FromSlash(entry.Path)
+		if err := copyFile(filepath.Join(candidate.Destination, path), filepath.Join(candidate.Temp, path), os.FileMode(entry.Mode)); err != nil {
+			return candidate, err
+		}
+	}
+	if len(entries) != 0 {
+		var err error
+		candidate.Prepared, err = PackageReceipt(candidate.Temp, candidate.Source)
+		if err != nil {
+			return candidate, err
+		}
+	}
+	return candidate, nil
+}
+
 func switchPreparedInstallTree(candidate *stagedInstallTree, force bool) error {
 	if exists(candidate.Destination) {
 		if !force {

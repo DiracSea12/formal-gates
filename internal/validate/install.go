@@ -276,6 +276,14 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		}
 	}
 
+	preservedPrompts := map[string][]PackageEntry{}
+	for _, target := range targets {
+		entries, err := preservedInstallPrompts(registryPath, target.targetPath, sourcePackage)
+		if err != nil {
+			return InstallReport{}, err
+		}
+		preservedPrompts[target.targetPath] = entries
+	}
 	transactionParent := filepath.Dir(registryPath)
 	if transactionParent == "." || transactionParent == "" {
 		transactionParent = filepath.Dir(targets[0].targetPath)
@@ -435,6 +443,11 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		if prepareErr != nil {
 			return InstallReport{}, rollbackAll(prepareErr)
 		}
+		candidate, prepareErr = preserveStagedPrompts(candidate, preservedPrompts[target.targetPath])
+		if prepareErr != nil {
+			_ = os.RemoveAll(candidate.Temp)
+			return InstallReport{}, rollbackAll(prepareErr)
+		}
 		staged = append(staged, candidate)
 	}
 	outer.Phase = "prepared"
@@ -526,6 +539,7 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		record.VCSIdentity = vcsIdentity
 		record.PackageDigest = sourcePackage.Digest
 		record.InstalledDigest = installedReceipt.Digest
+		record.RuntimeDigest = runtimePackageDigest(installedReceipt.Entries)
 		if !exists(record.ResourceRoot) {
 			if err := os.MkdirAll(record.ResourceRoot, 0o700); err != nil {
 				return InstallReport{}, rollbackAll(fmt.Errorf("resource root setup failed: %w", err))
@@ -1333,6 +1347,7 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 		return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: bootstrap source inventory failed: %w", expectedErr))
 	}
 	targetDigests := map[string]string{}
+	targetRuntimeDigests := map[string]string{}
 	for _, target := range targets {
 		if targetErr := assertInstallSource(target.targetPath); targetErr != nil {
 			writeBootstrapAdmissionRejection(registryPath, target, options, "", fmt.Sprintf("bootstrap target is not an installed artifact: %v", targetErr))
@@ -1359,12 +1374,23 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 			}
 		}
 		if !sameInstallPackageFiles(targetExpected, targetReceipt.Entries) {
-			return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: bootstrap target differs from source package"))
+			editableDifference := false
+			for _, record := range existingRegistry.Records {
+				if samePath(record.Target, target.targetPath) && record.RuntimeDigest != "" &&
+					record.RuntimeDigest == runtimePackageDigest(targetReceipt.Entries) &&
+					record.RuntimeDigest == runtimePackageDigest(targetExpected) {
+					editableDifference = true
+				}
+			}
+			if !editableDifference {
+				return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: bootstrap target differs from source package"))
+			}
 		}
 		if targetErr := validateInstallPackage(target.targetPath); targetErr != nil {
 			return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: bootstrap target package validation failed: %w", targetErr))
 		}
 		targetDigests[canonicalRegistryPath(target.targetPath)] = targetReceipt.Digest
+		targetRuntimeDigests[canonicalRegistryPath(target.targetPath)] = runtimePackageDigest(targetReceipt.Entries)
 		if targetErr := runInstalledBinarySmoke(filepath.Join(target.targetPath, "bin", nativeBinaryName())); targetErr != nil {
 			writeBootstrapAdmissionRejection(registryPath, target, options, "", fmt.Sprintf("bootstrap target smoke failed: %v", targetErr))
 			return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: bootstrap target smoke failed: %w", targetErr))
@@ -1380,7 +1406,7 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 				writeBootstrapAdmissionRejection(registryPath, targets[0], options, record.ID, fmt.Sprintf("an existing active target is not an installed artifact: %v", targetErr))
 				return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: existing registry target %q is not an installed artifact", record.Target))
 			}
-			targetReceipt, targetErr := PackageReceipt(record.Target)
+			targetReceipt, targetErr := verifyRegisteredTargetIdentity(record)
 			if targetErr != nil {
 				return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: existing registry target receipt failed: %w", targetErr))
 			}
@@ -1388,6 +1414,7 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 				return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: existing registry target package validation failed: %w", targetErr))
 			}
 			targetDigests[targetKey] = targetReceipt.Digest
+			targetRuntimeDigests[targetKey] = runtimePackageDigest(targetReceipt.Entries)
 		}
 	}
 	if targetErr := runInstalledBinarySmoke(targets[0].launcherPath); targetErr != nil {
@@ -1418,6 +1445,10 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 					expected.VCSIdentity = outer.VCSIdentity
 					expected.PackageDigest = source.Digest
 					expected.InstalledDigest = targetDigests[canonicalRegistryPath(target.targetPath)]
+					expected.RuntimeDigest = record.RuntimeDigest
+					if record.RuntimeDigest != "" && record.RuntimeDigest == targetRuntimeDigests[canonicalRegistryPath(target.targetPath)] {
+						expected.InstalledDigest = record.InstalledDigest
+					}
 					if bootstrapReleasePreservesIdentity(record, source.Root, expected.InstalledDigest) {
 						// The release tree is the normalized copy owned by this
 						// record. Keep the original source package identity instead
@@ -1460,6 +1491,13 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 		desired.VCSIdentity = outer.VCSIdentity
 		desired.PackageDigest = source.Digest
 		desired.InstalledDigest = targetDigests[canonicalRegistryPath(target.targetPath)]
+		desired.RuntimeDigest = targetRuntimeDigests[canonicalRegistryPath(target.targetPath)]
+		if existing, ok := existingByID[desired.ID]; ok {
+			desired.RuntimeDigest = existing.RuntimeDigest
+			if existing.RuntimeDigest != "" && existing.RuntimeDigest == targetRuntimeDigests[canonicalRegistryPath(target.targetPath)] {
+				desired.InstalledDigest = existing.InstalledDigest
+			}
+		}
 		if existing, ok := existingByID[desired.ID]; ok && bootstrapReleasePreservesIdentity(existing, source.Root, desired.InstalledDigest) {
 			desired.VCSIdentity = existing.VCSIdentity
 			desired.PackageDigest = existing.PackageDigest
@@ -1607,7 +1645,8 @@ func sameRegistryBinding(left, right RegistryRecord) bool {
 func sameRegistryIdentity(left, right RegistryRecord) bool {
 	return left.VCSIdentity == right.VCSIdentity &&
 		left.PackageDigest == right.PackageDigest &&
-		left.InstalledDigest == right.InstalledDigest
+		left.InstalledDigest == right.InstalledDigest &&
+		left.RuntimeDigest == right.RuntimeDigest
 }
 
 func nowReceiptTime() string {

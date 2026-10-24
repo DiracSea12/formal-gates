@@ -171,7 +171,7 @@ func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registr
 	identityKeys := map[string]bool{}
 	for _, item := range candidates {
 		record := item.record
-		key := strings.Join([]string{canonicalRegistryPath(record.Target), canonicalRegistryPath(record.LauncherPath), record.VCSIdentity, record.PackageDigest, record.InstalledDigest}, "\x00")
+		key := strings.Join([]string{canonicalRegistryPath(record.Target), canonicalRegistryPath(record.LauncherPath), record.VCSIdentity, record.PackageDigest, record.InstalledDigest, record.RuntimeDigest}, "\x00")
 		identityKeys[key] = true
 	}
 	if len(identityKeys) > 1 {

@@ -100,6 +100,8 @@ func TestAdmissionRejectsStaleInstalledDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := document.Records[0]
+	// Records without a separate program identity retain full-tree admission.
+	record.RuntimeDigest = ""
 	record.InstalledDigest = strings.Repeat("0", 64)
 	repairCommitRegistry(t, registry, record)
 	receipt, err := AdmitRegistry(registry, report.Targets[0].RegistryRecordID)

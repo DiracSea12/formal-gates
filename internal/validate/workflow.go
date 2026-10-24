@@ -62,7 +62,11 @@ func verifyRegisteredTargetIdentity(record RegistryRecord) (PackageReceiptReport
 	if err != nil {
 		return receipt, fmt.Errorf("UNREGISTERED_INSTALL: registered target identity cannot be read: %w", err)
 	}
-	if receipt.Digest != record.InstalledDigest {
+	digest, expected := receipt.Digest, record.InstalledDigest
+	if record.RuntimeDigest != "" {
+		digest, expected = runtimePackageDigest(receipt.Entries), record.RuntimeDigest
+	}
+	if digest != expected {
 		return receipt, fmt.Errorf("UNREGISTERED_INSTALL: registered target digest is stale")
 	}
 	return receipt, nil

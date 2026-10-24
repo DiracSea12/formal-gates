@@ -337,11 +337,7 @@ func PackageReceipt(root string, disjointFrom ...string) (PackageReceiptReport, 
 		return PackageReceiptReport{}, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
-	hash := sha256.New()
-	for _, entry := range entries {
-		fmt.Fprintf(hash, "%s\x00%o\x00%d\x00%s\n", entry.Path, entry.Mode, entry.Size, entry.SHA256)
-	}
-	digest := hex.EncodeToString(hash.Sum(nil))
+	digest := packageEntriesDigest(entries)
 	receipt := PackageReceiptReport{Root: root, Digest: digest, Entries: entries, Disjoint: map[string]string{}, GeneratedAt: "sha256:" + digest}
 	for _, other := range disjointFrom {
 		if strings.TrimSpace(other) == "" {
@@ -418,24 +414,26 @@ type RegistryRecord struct {
 	// for this target.  It is intentionally separate from Target: the host
 	// skill tree is a candidate/runtime payload, while hooks must invoke this
 	// fixed launcher path.
-	LauncherPath    string            `json:"launcherPath"`
-	Scope           string            `json:"scope"`
-	Host            string            `json:"host"`
-	HookConfig      string            `json:"hookConfig,omitempty"`
-	SkipHooks       bool              `json:"skipHooks,omitempty"`
-	ProjectRoot     string            `json:"projectRoot"`
-	StateRoot       string            `json:"stateRoot"`
-	ResourceRoot    string            `json:"resourceRoot"`
-	RuntimeSibling  string            `json:"runtimeSibling"`
-	ReleaseRoot     string            `json:"releaseRoot,omitempty"`
-	VCSIdentity     string            `json:"vcsIdentity,omitempty"`
-	PackageDigest   string            `json:"packageDigest,omitempty"`
-	InstalledDigest string            `json:"installedDigest,omitempty"`
-	CanonicalPaths  map[string]string `json:"canonicalPaths"`
-	Status          string            `json:"status"`
-	Generation      uint64            `json:"generation,omitempty"`
-	Lease           string            `json:"lease,omitempty"`
-	Token           string            `json:"token,omitempty"`
+	LauncherPath    string `json:"launcherPath"`
+	Scope           string `json:"scope"`
+	Host            string `json:"host"`
+	HookConfig      string `json:"hookConfig,omitempty"`
+	SkipHooks       bool   `json:"skipHooks,omitempty"`
+	ProjectRoot     string `json:"projectRoot"`
+	StateRoot       string `json:"stateRoot"`
+	ResourceRoot    string `json:"resourceRoot"`
+	RuntimeSibling  string `json:"runtimeSibling"`
+	ReleaseRoot     string `json:"releaseRoot,omitempty"`
+	VCSIdentity     string `json:"vcsIdentity,omitempty"`
+	PackageDigest   string `json:"packageDigest,omitempty"`
+	InstalledDigest string `json:"installedDigest,omitempty"`
+	// RuntimeDigest binds all installed bytes except the editable prompt MDs.
+	RuntimeDigest  string            `json:"runtimeDigest,omitempty"`
+	CanonicalPaths map[string]string `json:"canonicalPaths"`
+	Status         string            `json:"status"`
+	Generation     uint64            `json:"generation,omitempty"`
+	Lease          string            `json:"lease,omitempty"`
+	Token          string            `json:"token,omitempty"`
 }
 
 type RegistryDocument struct {
