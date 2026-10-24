@@ -232,7 +232,7 @@ func TestNodeContinuationRepeatedChoiceRetainsAuthorizedReplacement(t *testing.T
 			d.drive()
 			fresh, binding := d.action("engine.development.batch.v6")
 			if fresh == old || binding.Binding.RequirementRevision != input.Binding.RequirementRevision {
-				t.Fatal("later target discarded an already authorized development replacement")
+				t.Fatalf("later target discarded an already authorized development replacement: original=%s replacement=%s originalRequirement=%s replacementRequirement=%s", old, fresh, input.Binding.RequirementRevision, binding.Binding.RequirementRevision)
 			}
 			state := driverState(t, d)
 			if state.Decisions[string(first.Event.Decide.Request)].Continuation.AppliedRevision == 0 {
@@ -287,6 +287,15 @@ func TestNodeContinuationConcurrentAuthorizationsKeepDistinctBatchIdentity(t *te
 						}
 						d.submit(event)
 					}
+					correlation := intent.Correlation
+					if correlation == "" {
+						correlation = intent.ActionID
+					}
+					event, err := protocol.NewAgentHostActionReceiptEvent(protocol.EventID("termination-receipt:"+id), id, intent.Operation, d.host(), correlation, intent.PayloadDigest, protocol.HostActionStatusExecuted, "", protocol.LifecycleEvidence{Identity: intent.Terminate.Identity, Event: protocol.LifecycleStop})
+					if err != nil {
+						t.Fatal(err)
+					}
+					d.submit(event)
 				}
 			}
 			if reopen {
@@ -298,7 +307,7 @@ func TestNodeContinuationConcurrentAuthorizationsKeepDistinctBatchIdentity(t *te
 			firstAuthority := state.Decisions[string(first.Event.Decide.Request)]
 			secondAuthority := state.Decisions[string(secondChoice.Event.Decide.Request)]
 			if firstAuthority.Continuation.AppliedRevision != secondAuthority.Continuation.AppliedRevision || firstAuthority.Revision == secondAuthority.Revision {
-				t.Fatal("normal source did not exercise distinct authorizations in one application transaction")
+				t.Fatalf("normal source did not exercise distinct authorizations in one application transaction: firstDecision=%d secondDecision=%d firstApplication=%d secondApplication=%d", firstAuthority.Revision, secondAuthority.Revision, firstAuthority.Continuation.AppliedRevision, secondAuthority.Continuation.AppliedRevision)
 			}
 			command, commandInput := planBatchAction(d, "command")
 			tooling, toolingInput := planBatchAction(d, "tooling")

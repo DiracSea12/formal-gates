@@ -217,13 +217,18 @@ func (e *Engine) stopControlledWorkers(s *State, request, reason string, revisio
 				}
 			}
 		}
-		exists := false
+		exists, acknowledged := false, false
 		for _, intent := range s.PendingHostActions {
-			exists = exists || intent.Terminate != nil && intent.Terminate.WorkerActionID == id
+			if intent.Terminate != nil && intent.Terminate.WorkerActionID == id {
+				exists = true
+				if receipt, recorded := s.HostActionReceipts[intent.ActionID]; recorded && receipt.Status == HostActionStatusExecuted {
+					acknowledged = true
+				}
+			}
 		}
 		// Keep the original target available until its signed termination is
 		// acknowledged or reconciled from the complete native stop proof.
-		if stopped && !nativeStopped && exists {
+		if stopped && !nativeStopped && exists && !acknowledged {
 			continue
 		}
 		if stopped {

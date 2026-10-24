@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 签名终止接纳后的原目标收尾（2026-10-24）
+
+- 改动：控制停止沿原 worker 和签名终止意图核真实停止及已接纳回执，满足后正常退役，未完成原证明时仍保留原目标；正常推进与恢复共用收尾路径。
+- 对照：并行授权用例提交原终止 action 的真实协议回执，保留各决定与实际 application revision，不以缺回执的手工状态代替正常停止。
+- 验证：本功能中间树 `go build ./...` 与本提交改动测试源码的相关包 `go test -c` 编译成功，原日志 `.gates/tmp/workflow-efficiency-history/20261024T043032Z-6c3c8af3/logs/worker-retirement.txt`。仅编译，未运行全量测试、正式 run、真实业务模型或重新安装；不据此声称双门或正式实跑完成。
+
 ### 原材料体积与可核对的进程时段（2026-10-24）
 
 - 改动：进度投影列出原职责材料、实际调用和复用来源，体积数字由原工件可追溯；原生进程与检查时段分别取可用区间并集，原目录和身份在重读、重开时保留。
