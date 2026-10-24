@@ -111,7 +111,7 @@ func readTerminalReviewDisposition(reader *bufio.Reader, out io.Writer) (string,
 		if choice == "" {
 			continue
 		}
-		if _, err := fmt.Fprint(out, "处置理由（留空取消）： "); err != nil {
+		if _, err := fmt.Fprint(out, "补充说明（采纳可留空；驳回或搁置需说明）： "); err != nil {
 			return "", "", err
 		}
 		reason, err := reader.ReadString('\n')
@@ -123,7 +123,10 @@ func readTerminalReviewDisposition(reader *bufio.Reader, out io.Writer) (string,
 		}
 		reason = strings.TrimSpace(reason)
 		if reason == "" {
-			return "", "", nil
+			if choice != "CONFIRM" {
+				return "", "", nil
+			}
+			reason = acceptedReviewWithoutComment
 		}
 		return choice, reason, nil
 	}

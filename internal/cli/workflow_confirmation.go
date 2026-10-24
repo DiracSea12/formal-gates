@@ -99,6 +99,9 @@ func confirmationTools() []any {
 		return map[string]any{"name": name, "description": description, "inputSchema": map[string]any{"type": "object", "properties": properties, "required": append([]string{}, required...), "additionalProperties": false}}
 	}
 	return []any{
+		tool("drive", "Continue the original selected workflow through its existing consumer. The program executes issued work and presents pending review choices through this current host's native form, then continues to the next actual boundary. It does not create a run, select a route, bypass a user decision, or authorize full tests.", map[string]any{
+			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
+		}),
 		tool("worker", "Execute only an original issued host worker: claim binds the real calling subagent and returns its complete prompt and managed tools. Read that prompt completely; workspace action=context reads the issued role's original business sections on demand. Workspace and submit use those original managed tools, observe admits completed native facts. The consumer owns dispatch and recovery; a missing program-callable native child API is HOST_SUBAGENT_UNAVAILABLE, not permission for the controlling model to create or continue workers. Never start an independent same-platform session.", map[string]any{
 			"material": map[string]any{"type": "string", "description": "Exact original published material path. Required for parallel dispatch; derives scope without root/run/child/worker positions."}, "root": root, "run": position("Original run position"), "child": position("Original child position"), "worker": position("Original issued worker position for claim or observe"), "operation": map[string]any{"type": "string", "enum": []string{"claim", "workspace", "submit", "observe"}}, "arguments": map[string]any{"type": "object", "description": "Original workspace operation or direct semantic body using the prompt and tool schemas returned by claim; program validates its exact schema"},
 		}, "operation"),
@@ -134,7 +137,7 @@ func confirmationTools() []any {
 
 func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm func(any) error, serveRoot, packageRoot string) (any, error) {
 	var output, errors bytes.Buffer
-	invocation := IO{Stdin: bytes.NewReader(nil), Stdout: &output, Stderr: &errors, Context: streams.Context, confirmation: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
+	invocation := IO{Stdin: bytes.NewReader(nil), Stdout: &output, Stderr: &errors, Context: streams.Context, confirmation: confirm, nativeForm: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
 	// Control decisions and native answers use the serving host's channel.
 	// Startup instead carries the user's conversational decision.
 	if name != "confirm_start" {
@@ -164,6 +167,23 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 	var args []string
 	var execute func([]string, IO) (int, error)
 	switch name {
+	case "drive":
+		var input struct {
+			Root string `json:"root"`
+			Run  int    `json:"run"`
+		}
+		if err := harness.StrictDecode(raw, &input); err != nil {
+			return nil, err
+		}
+		if input.Run < 0 {
+			return nil, fmt.Errorf("select an original top-level run position")
+		}
+		root, err := rootPath(input.Root)
+		if err != nil {
+			return nil, err
+		}
+		args = []string{"--root", root, "--run", strconv.Itoa(input.Run)}
+		execute = runWorkflowDrive
 	case "worker":
 		var input workflowWorkerInput
 		if err := harness.StrictDecode(raw, &input); err != nil {

@@ -49,8 +49,7 @@ type windowSession struct {
 	server     *Server
 	id         string
 	intakePath string
-	review     *ReviewWindow
-	mode       string // intake | library | review
+	mode       string // intake | library
 	created    time.Time
 	seen       time.Time
 	open       bool
@@ -137,27 +136,8 @@ func (s *Server) NewWindow(intakePath string) (Window, error) {
 // openWindow registers or reuses a window and reports whether an existing
 // live window answered the request.
 func (s *Server) openWindow(intakePath string) (Window, bool, error) {
-	return s.openWindowFor(intakePath, nil)
-}
-
-func (s *Server) openWindowFor(intakePath string, review *ReviewWindow) (Window, bool, error) {
-	if review != nil {
-		if intakePath != "" {
-			return Window{}, false, fmt.Errorf("review confirmation cannot edit intake configuration")
-		}
-		if _, err := s.backend.ReviewPrompt(*review); err != nil {
-			return Window{}, false, err
-		}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if review != nil {
-		for _, w := range s.windows {
-			if w.open && w.review != nil && *w.review == *review {
-				return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, true, nil
-			}
-		}
-	}
 	if intakePath != "" {
 		for _, w := range s.windows {
 			if w.open && w.intakePath == intakePath {
@@ -173,15 +153,11 @@ func (s *Server) openWindowFor(intakePath string, review *ReviewWindow) (Window,
 	if intakePath != "" {
 		mode = "intake"
 	}
-	if review != nil {
-		mode = "review"
-	}
 	now := s.now()
 	w := &windowSession{
 		server:     s,
 		id:         hex.EncodeToString(id),
 		intakePath: intakePath,
-		review:     review,
 		mode:       mode,
 		created:    now,
 		open:       true,

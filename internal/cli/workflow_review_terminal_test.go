@@ -18,7 +18,7 @@ import (
 
 func terminalReviewFixture(t *testing.T) (string, *facade.Facade, facade.Run) {
 	t.Helper()
-	root, f, _, verification := terminalReviewSourceFixture(t)
+	root, f, _, verification := terminalReviewSourceFixture(t, false, false)
 	_, run, err := f.SubmitControl(verification)
 	if err != nil {
 		t.Fatal(err)
@@ -29,9 +29,12 @@ func terminalReviewFixture(t *testing.T) (string, *facade.Facade, facade.Run) {
 	return root, f, run
 }
 
-func terminalReviewSourceFixture(t *testing.T, noFindings ...bool) (string, *facade.Facade, facade.Run, facade.ControlCandidate) {
+func terminalReviewSourceFixture(t *testing.T, noFindings, reviewOnly bool) (string, *facade.Facade, facade.Run, facade.ControlCandidate) {
 	t.Helper()
 	root := t.TempDir()
+	if reviewOnly {
+		saveReviewOnlyConfiguration(t, root)
+	}
 	f := startAdmittedEngineRun(t, root)
 	run, err := f.Drive()
 	if err != nil {
@@ -55,7 +58,7 @@ func terminalReviewSourceFixture(t *testing.T, noFindings ...bool) (string, *fac
 	}
 	evidence := protocol.ReviewResultEvidence{Action: review.ProductReview, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: "PASS", Message: "Original terminal review conclusion", Findings: []review.Finding{{Severity: "P3", Message: "Original terminal review suggestion", NormalPath: "documented command invocation", ActualError: "missing documentation detail", DeferralImpact: "The consequence remains in the original report", Locations: []string{"requirements.md"}}}}
 	findings := []protocol.ReviewFindingVerification{{Valid: true, Reason: "The original suggestion concerns a missing command documentation detail"}}
-	if len(noFindings) > 0 && noFindings[0] {
+	if noFindings {
 		evidence.Findings = []review.Finding{}
 		findings = []protocol.ReviewFindingVerification{}
 	}

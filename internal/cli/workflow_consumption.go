@@ -149,6 +149,12 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 		result.Run = run
 		result.HostWorkers = nil
 		result.HostActions = nil
+		if changed, confirmationErr := confirmWorkflowReviewFindings(streams, f, run); confirmationErr != nil {
+			return result, confirmationErr
+		} else if changed {
+			advance = true
+			continue
+		}
 		if run.Status == "COMPLETE" || run.Status == "ABORTED" || run.Status == "SLICE_READY" {
 			if len(active) == 0 {
 				result.Boundary = run.Status

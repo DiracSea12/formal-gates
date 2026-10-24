@@ -11,8 +11,6 @@ import (
 	"sync"
 
 	"formal-gates/internal/coordination"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
@@ -198,42 +196,6 @@ resolve:
 
 func (s *controlledService) instance() panel.Instance {
 	return s.descriptor
-}
-
-// presentReviews opens current user-disposition windows without delaying the
-// original feedback returned to the host conversation.
-type reviewConfirmationWindow struct {
-	instance panel.Instance
-	window   panel.WindowDescriptor
-}
-
-func (c *panelController) presentReviews(ctx context.Context, root string, runs []facade.Run) ([]reviewConfirmationWindow, error) {
-	canonical, err := panel.CanonicalRoot(root)
-	if err != nil {
-		return nil, err
-	}
-	windows := []reviewConfirmationWindow{}
-	var instance panel.Instance
-	for _, run := range runs {
-		for _, ask := range run.PendingAsks {
-			if ask.Control != protocol.ControlReviewFindingDecision {
-				continue
-			}
-			if instance.Addr == "" {
-				instance, _, err = c.ensureService(ctx, canonical)
-				if err != nil {
-					return windows, err
-				}
-			}
-			window, err := panel.OpenReviewWindowOn(ctx, instance, panel.ReviewWindow{RunID: run.RunID})
-			if err != nil {
-				return windows, err
-			}
-			windows = append(windows, reviewConfirmationWindow{instance: instance, window: window})
-			break
-		}
-	}
-	return windows, nil
 }
 
 // configure implements the MCP configure tool: ensure the project service,

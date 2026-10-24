@@ -1208,6 +1208,15 @@ type mcpFrame struct {
 	Params    json.RawMessage
 }
 
+// Form collects structured input on the requesting host's MCP connection.
+// Content is populated only by its accepted response; the caller validates its
+// business fields before applying any operation.
+type Form struct {
+	Message         string
+	RequestedSchema map[string]any
+	Content         json.RawMessage
+}
+
 // confirmWaiter is one outstanding elicitation request routed by its form ID.
 type confirmWaiter struct {
 	reply chan mcpFrame
@@ -1376,7 +1385,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 		return n, err == nil
 	}
 	// confirmAnswer classifies one routed elicitation reply.
-	confirmAnswer := func(response mcpFrame) error {
+	confirmAnswer := func(response mcpFrame, form *Form) error {
 		if len(response.Error) != 0 {
 			var message string
 			if json.Unmarshal(response.Error, &message) == nil {
@@ -1385,13 +1394,21 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			return fmt.Errorf("native confirmation failed: %s", response.Error)
 		}
 		var result struct {
-			Action string `json:"action"`
+			Action  string          `json:"action"`
+			Content json.RawMessage `json:"content"`
 		}
 		if err := json.Unmarshal(response.Result, &result); err != nil {
 			return fmt.Errorf("native confirmation has no supported host action")
 		}
 		switch result.Action {
 		case "accept":
+			if form != nil {
+				var content map[string]json.RawMessage
+				if err := json.Unmarshal(result.Content, &content); err != nil || content == nil {
+					return fmt.Errorf("native form acceptance requires structured content")
+				}
+				form.Content = result.Content
+			}
 			return nil
 		case "decline", "cancel":
 			return fmt.Errorf("native confirmation %s; operation was not executed", result.Action)
@@ -1401,12 +1418,26 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 	}
 	makeConfirm := func(callCtx context.Context) func(any) error {
 		return func(value any) error {
+			form, structured := value.(*Form)
+			if structured {
+				if form == nil {
+					return fmt.Errorf("native form is missing its request")
+				}
+				form.Content = nil
+			}
 			if !formSupported {
 				return fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: the current host does not support MCP form elicitation")
 			}
-			message, err := confirmationMessage(value)
-			if err != nil {
-				return err
+			message := ""
+			schema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+			if structured {
+				message, schema = form.Message, form.RequestedSchema
+			} else {
+				var err error
+				message, err = confirmationMessage(value)
+				if err != nil {
+					return err
+				}
 			}
 			id := "formal-gates-confirmation-" + strconv.Itoa(int(confirmationID.Add(1)))
 			waiter := &confirmWaiter{reply: make(chan mcpFrame, 1)}
@@ -1428,7 +1459,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			}()
 			if err := encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": map[string]any{
 				"mode": "form", "message": message,
-				"requestedSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+				"requestedSchema": schema,
 			}}); err != nil {
 				return err
 			}
@@ -1452,7 +1483,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			confirmMu.Unlock()
 			select {
 			case response := <-waiter.reply:
-				return confirmAnswer(response)
+				return confirmAnswer(response, form)
 			case <-callCtx.Done():
 				// EOF ends the host, but a reply that was already routed to
 				// this exact form still counts; an explicit cancellation
@@ -1460,7 +1491,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				if errors.Is(context.Cause(callCtx), io.EOF) {
 					select {
 					case response := <-waiter.reply:
-						return confirmAnswer(response)
+						return confirmAnswer(response, form)
 					default:
 					}
 				}

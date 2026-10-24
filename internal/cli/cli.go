@@ -30,6 +30,9 @@ type IO struct {
 	Stdout, Stderr io.Writer
 	Context        context.Context
 	confirmation   func(any) error
+	// Native business forms retain the requesting connection independently of
+	// ordinary host permission auto-approval.
+	nativeForm func(any) error
 	// confirmationChannel records conversational startup or the serving host's
 	// channel for control decisions and native answers.
 	confirmationChannel host.ConfirmationChannel
@@ -629,7 +632,6 @@ func runWorkflowDrive(args []string, streams IO) (int, error) {
 		return printCurrentWorkflowRun(streams, f, err)
 	}
 	value, executionErr := consumeWorkflow(streams, f, *root, *runID)
-	executionErr = errors.Join(executionErr, presentWorkflowReviewConfirmations(streams, f, *root))
 	return printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
 }
 
@@ -850,7 +852,6 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	}
 	if !*singleStep && workflowControlEvent(event) {
 		value, executionErr := consumeWorkflow(streams, f, *root, *runID)
-		executionErr = errors.Join(executionErr, presentWorkflowReviewConfirmations(streams, f, *root))
 		value.Acceptance = &acceptance
 		return printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
 	}
