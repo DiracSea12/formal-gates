@@ -80,6 +80,7 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 		cliGit(t, project, args...)
 	}
 	base := strings.TrimSpace(cliGit(t, project, "rev-parse", "HEAD"))
+	setIntakePanelPreference(t, project, false)
 	output.Reset()
 	failures.Reset()
 	if code := Run("formal-gates", []string{"workflow", "start", "--root", project, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Stdout: &output, Stderr: &failures}); code != 0 {

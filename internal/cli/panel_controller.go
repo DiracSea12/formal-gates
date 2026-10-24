@@ -230,13 +230,7 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 		}
 		intakePath = selected
 	}
-	instance, _, err := c.ensureService(ctx, canonical)
-	if err != nil {
-		return panel.Result{}, err
-	}
-	// The service launches and owns the managed browser for a fresh window;
-	// an open failure (no desktop, no browser) reports the real reason.
-	desc, err := panel.OpenWindowOn(ctx, instance, intakePath)
+	instance, desc, err := c.openWindow(ctx, canonical, intakePath)
 	if err != nil {
 		return panel.Result{Status: "unavailable", Reason: err.Error()}, nil
 	}
@@ -255,4 +249,19 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 		return panel.Result{Status: "closed"}, nil
 	}
 	return panel.Result{}, fmt.Errorf("panel wait ended without a window result")
+}
+
+// openWindow uses the per-project service's original window lifecycle. The
+// service owns each browser and reuses the same live intake window.
+func (c *panelController) openWindow(ctx context.Context, root, intakePath string) (panel.Instance, panel.WindowDescriptor, error) {
+	canonical, err := panel.CanonicalRoot(root)
+	if err != nil {
+		return panel.Instance{}, panel.WindowDescriptor{}, err
+	}
+	instance, _, err := c.ensureService(ctx, canonical)
+	if err != nil {
+		return instance, panel.WindowDescriptor{}, err
+	}
+	descriptor, err := panel.OpenWindowOn(ctx, instance, intakePath)
+	return instance, descriptor, err
 }

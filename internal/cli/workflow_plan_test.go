@@ -16,6 +16,7 @@ import (
 func TestWorkflowViewsExposeTheLoadedPlanWithoutApprovingIt(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
+	setIntakePanelPreference(t, root, false)
 	plan := protocol.GranularityReview{Reason: "One command boundary", Batches: []protocol.DevelopmentBatch{{ID: "command", Subtasks: []protocol.DevelopmentSubtask{{ID: "input", Description: "Validate command input"}}, Deliverable: "Validated command", PublicEntry: "app run", Artifacts: []string{"app.go"}, Interfaces: "Command arguments", StateBoundary: "No durable state", Risk: "Invalid input", DoD: []protocol.DevelopmentCriterion{{ID: "contract", Description: "Normal and invalid inputs follow the contract"}}, Checks: []protocol.DevelopmentCheck{{ID: "test", Goal: "Verify the public command"}}, Rollback: "Revert command", Recovery: "Retry from original source", Handoff: "Record verified command outcomes", ContextCost: "One command"}}}
 	body, err := json.Marshal(plan)
 	if err != nil {

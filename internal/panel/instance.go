@@ -332,6 +332,13 @@ func SelectOpenIntake(ctx context.Context, root, intakePath, configuration strin
 	if err != nil {
 		return err
 	}
+	if !filepath.IsAbs(intakePath) {
+		intakePath = filepath.Join(canonical, intakePath)
+	}
+	intakePath, err = CanonicalRoot(intakePath)
+	if err != nil {
+		return err
+	}
 	_, recordPath := instancePaths(canonical)
 	data, err := os.ReadFile(recordPath)
 	if errors.Is(err, os.ErrNotExist) {

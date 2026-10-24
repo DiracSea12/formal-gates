@@ -177,9 +177,8 @@ func TestConfigCommandIgnoresPanelSelection(t *testing.T) {
 	}
 }
 
-// TestWorkflowServeListsConfigureTool: the installed MCP seam discovers
-// configure beside the three unchanged confirmation tools, with a closed
-// additionalProperties schema carrying exactly root/intake/force.
+// The installed MCP seam exposes configure with a closed schema carrying
+// exactly root/intake/force and the program-owned initial opening contract.
 func TestWorkflowServeListsConfigureTool(t *testing.T) {
 	wire := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}}}}` + "\n" +
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n"
@@ -232,7 +231,7 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 		}
 	}
 	configure := names["configure"]
-	for _, guidance := range []string{"settings show", "execution-options", "panel and conversation are not exclusive", "while panel is open", "panelSelection controls default opening", "without disabling panelSelection", "resolves this configure waiter as selected", "confirm_start", "confirm_control", "formal-gates-plan", "not development authorization", "actually call configure", "drive run.flow", "flowProgress", "routeChanges", "planRevision", "formal-gates config in the project terminal", "reopen the panel automatically", "including disabled roles"} {
+	for _, guidance := range []string{"settings show", "execution-options", "panel and conversation are not exclusive", "while panel is open", "automatically opens the initial intake panel", "must not make a separate first configure call", "without disabling panelSelection", "resolves the original panel waiter", "only when the user explicitly requests", "confirm_start", "confirm_control", "formal-gates-plan", "not development authorization", "actually call configure", "drive run.flow", "flowProgress", "routeChanges", "planRevision", "formal-gates config in the project terminal", "reopen the panel automatically", "including disabled roles"} {
 		if !strings.Contains(configure.Description, guidance) {
 			t.Errorf("configure guidance missing %q: %s", guidance, configure.Description)
 		}

@@ -416,7 +416,14 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		return printPayloadValue(streams.Stdout, preview, "intake", position)
+		candidatePath := *saveCandidate
+		if candidatePath == "" {
+			candidatePath, _, err = selectOriginalPayload(workflowPayloadDirectory(*root, "", "intake"), position, io.Discard)
+			if err != nil {
+				return 1, err
+			}
+		}
+		return printInitialIntakePreview(streams, *root, candidatePath, preview, position, *clarificationComplete)
 	}
 	if *requirementPath != "" || *solutionPath != "" || len(artifacts) != 0 || *saveCandidate != "" || *document != 0 || *solutionDocument != 0 || len(artifactDocuments) != 0 || *listMaterials {
 		return 1, fmt.Errorf("--requirement, --solution and --artifact are only available with --precheck; start requires the confirmed intake receipt")

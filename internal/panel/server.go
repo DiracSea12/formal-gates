@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -136,6 +137,16 @@ func (s *Server) NewWindow(intakePath string) (Window, error) {
 // openWindow registers or reuses a window and reports whether an existing
 // live window answered the request.
 func (s *Server) openWindow(intakePath string) (Window, bool, error) {
+	if intakePath != "" {
+		if !filepath.IsAbs(intakePath) {
+			intakePath = filepath.Join(s.backend.Root, intakePath)
+		}
+		var err error
+		intakePath, err = CanonicalRoot(intakePath)
+		if err != nil {
+			return Window{}, false, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if intakePath != "" {

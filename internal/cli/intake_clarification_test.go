@@ -15,6 +15,7 @@ import (
 
 func TestIntakePrecheckMarksClarificationOnlyWhenExplicit(t *testing.T) {
 	root := t.TempDir()
+	setIntakePanelPreference(t, root, false)
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Accept the selected input."))
 	for _, marked := range []bool{false, true} {
 		var output bytes.Buffer
@@ -41,6 +42,14 @@ func TestIntakePrecheckMarksClarificationOnlyWhenExplicit(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "requires --precheck with selected intake materials") {
 			t.Fatalf("unsupported clarification flag accepted: %v", err)
 		}
+	}
+}
+
+func setIntakePanelPreference(t *testing.T, root string, enabled bool) {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	if code, err := runSettings([]string{"set", "panelSelection", strconv.FormatBool(enabled), "--root", root, "--scope", "project"}, IO{Stdout: &out, Stderr: &stderr}); err != nil || code != 0 {
+		t.Fatal("set actual intake panel preference", code, err, stderr.String())
 	}
 }
 

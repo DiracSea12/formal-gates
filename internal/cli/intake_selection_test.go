@@ -121,6 +121,7 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 		return
 	}
 	root := t.TempDir()
+	setIntakePanelPreference(t, root, false)
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)

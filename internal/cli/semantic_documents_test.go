@@ -119,6 +119,7 @@ func TestWorkflowStartBindsConfigurationAfterStructuredPrecheck(t *testing.T) {
 		return
 	}
 	root := t.TempDir()
+	setIntakePanelPreference(t, root, false)
 	startAdmittedEngineRun(t, root)
 	for _, args := range [][]string{{"init"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.invalid"}, {"add", "requirements.md"}, {"commit", "-m", "Confirmed input"}} {
 		cliGit(t, root, args...)
