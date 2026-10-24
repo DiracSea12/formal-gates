@@ -15,7 +15,7 @@ import (
 	"formal-gates/internal/settings"
 )
 
-//go:embed ui/index.html ui/app.js ui/style.css
+//go:embed ui/index.html ui/app.js ui/style.css ui/review.html ui/review.js
 var ui embed.FS
 
 // configurationRequest is the typed body for POST /api/configurations.
@@ -291,6 +291,7 @@ func (h *handler) registerWindowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/instance", h.instanceIdentity)
 	mux.HandleFunc("GET /api/window", h.windowGet)
 	mux.HandleFunc("GET /api/requirement", h.requirement)
+	mux.HandleFunc("GET /api/review-prompt", h.reviewPrompt)
 	mux.HandleFunc("POST /api/windows/open", h.windowOpen)
 	mux.HandleFunc("POST /api/window/heartbeat", h.windowHeartbeat)
 	mux.HandleFunc("POST /api/window/select", h.windowSelect)
@@ -323,7 +324,8 @@ func (h *handler) requirement(w http.ResponseWriter, r *http.Request) {
 // windowOpenRequest opens or reuses an editor window for a lifecycle client.
 // It manages windows only; nothing here starts, resets, or drives a run.
 type windowOpenRequest struct {
-	Intake string `json:"intake"`
+	Intake string        `json:"intake"`
+	Review *ReviewWindow `json:"review,omitempty"`
 }
 
 func (h *handler) windowOpen(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +336,7 @@ func (h *handler) windowOpen(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	window, reused, err := h.server.openWindow(request.Intake)
+	window, reused, err := h.server.openWindowFor(request.Intake, request.Review)
 	if err != nil {
 		fail(w, err)
 		return
@@ -555,6 +557,7 @@ func (h *handler) registerAssetRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", h.page)
 	mux.HandleFunc("GET /app.js", h.asset("ui/app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", h.asset("ui/style.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /review.js", h.asset("ui/review.js", "text/javascript; charset=utf-8"))
 }
 
 func (h *handler) asset(path, contentType string) http.HandlerFunc {
@@ -600,7 +603,11 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	page, err := ui.ReadFile("ui/index.html")
+	path := "ui/index.html"
+	if bootstrap["mode"] == "review" {
+		path = "ui/review.html"
+	}
+	page, err := ui.ReadFile(path)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -623,6 +630,23 @@ func (h *handler) reviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, value)
+}
+
+func (h *handler) reviewPrompt(w http.ResponseWriter, r *http.Request) {
+	if !h.guardRead(w, r) {
+		return
+	}
+	session, ok := h.server.session(r.URL.Query().Get("window"))
+	if !ok || session.review == nil {
+		writeError(w, http.StatusNotFound, "unknown review confirmation window")
+		return
+	}
+	prompt, err := h.backend.ReviewPrompt(*session.review)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, prompt)
 }
 func (h *handler) reviewDisposition(w http.ResponseWriter, r *http.Request) {
 	if !h.guardWrite(w, r) {

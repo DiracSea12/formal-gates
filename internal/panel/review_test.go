@@ -15,7 +15,7 @@ import (
 	"formal-gates/internal/lifecycle"
 )
 
-func panelReviewFixture(t *testing.T) (Backend, *facade.Facade, facade.Run) {
+func panelReviewFixture(t *testing.T, extraFindings ...review.Finding) (Backend, *facade.Facade, facade.Run) {
 	t.Helper()
 	home := panelHome(t)
 	root, f, _ := panelRun(t, home)
@@ -41,6 +41,7 @@ func panelReviewFixture(t *testing.T) (Backend, *facade.Facade, facade.Run) {
 		t.Fatal(err)
 	}
 	evidence := protocol.ReviewResultEvidence{Action: review.ProductReview, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: "PASS", Message: "Original conclusion <script>must remain inert</script>", Findings: []review.Finding{{Severity: "P3", Message: "Original suggested option", NormalPath: "documented option", ActualError: "missing wording", DeferralImpact: "The original consequence remains visible\n" + strings.Repeat("Complete original consequence remains readable without horizontal overflow. ", 70), Locations: []string{"requirements.md"}}}}
+	evidence.Findings = append(evidence.Findings, extraFindings...)
 	result, err := protocol.NewReviewWorkerResultEvent("review-result", id, "zcode", "original-product-report", evidence)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +71,11 @@ func panelReviewFixture(t *testing.T) (Backend, *facade.Facade, facade.Run) {
 	for _, name := range review.RequiredVerificationChecks() {
 		checks = append(checks, "Independent fixture checked "+name+" against the original source and declared normal scenario")
 	}
-	candidate, err := f.PrepareControl(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Verification: checks, Findings: []protocol.ReviewFindingVerification{{Valid: false, Reason: "Independent advice disagrees but cannot delete the original user-visible concern"}}}})
+	judgments := []protocol.ReviewFindingVerification{}
+	for range evidence.Findings {
+		judgments = append(judgments, protocol.ReviewFindingVerification{Valid: false, Reason: "Independent advice disagrees but cannot delete the original user-visible concern"})
+	}
+	candidate, err := f.PrepareControl(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Verification: checks, Findings: judgments}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>formal-gates · 审查意见确认</title>
+<link rel="stylesheet" href="/style.css">
+<script>window.__PANEL__=__PANEL_BOOTSTRAP__;</script>
+<style>
+body {
+  margin:0;
+  display:block;
+  padding:20px;
+  box-sizing:border-box;
+  height:100dvh;
+}
+.review-dialog {
+  width:min(760px,100%);
+  height:100%;
+  margin:auto;
+  display:flex;
+  flex-direction:column;
+  border:1px solid #33425f;
+  border-radius:18px;
+  background:#111722;
+  overflow:hidden;
+}
+.review-dialog header {
+  padding:20px 24px;
+  border-bottom:1px solid #2b354b;
+}
+.review-dialog h1 {
+  font-size:23px;
+  margin:0 0 8px;
+}
+.review-dialog p {
+  margin:6px 0;
+  color:#aebcd2;
+  line-height:1.6;
+}
+.review-dialog main {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+  padding:8px 24px 20px;
+}
+.review-dialog section {
+  border-bottom:1px solid #283248;
+  padding:14px 0;
+}
+.review-dialog h2 {
+  font-size:15px;
+  color:#9cadca;
+  margin:0 0 8px;
+}
+.review-dialog pre {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  font:inherit;
+  line-height:1.65;
+  margin:0;
+}
+.review-dialog form {
+  padding:16px 24px 20px;
+  border-top:1px solid #33425f;
+  background:#171f2e;
+  flex-shrink:0;
+}
+.review-dialog textarea {
+  box-sizing:border-box;
+  width:100%;
+  resize:vertical;
+  max-height:18vh;
+  margin:8px 0;
+  padding:10px 12px;
+  background:#101723;
+  color:#e3eaf6;
+  border:1px solid #526484;
+  border-radius:8px;
+  font:inherit;
+  line-height:1.45;
+}
+.review-dialog textarea:focus {
+  outline:2px solid #8596ff;
+  outline-offset:2px;
+}
+.review-actions {
+  display:flex;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-top:8px;
+}
+.review-actions button {
+  flex:1;
+  min-width:95px;
+}
+.review-dialog [role=alert] {
+  color:#ffbaad;
+}
+.review-dialog small {
+  color:#aebcd2;
+  display:block;
+  margin-top:10px;
+}
+@media(max-height:550px) {
+  body { padding:4px; }
+  .review-dialog header { padding:10px 16px; }
+  .review-dialog form { padding:8px 16px; }
+  .review-dialog textarea { min-height:36px; }
+  .review-dialog main { padding:8px 16px; }
+}
+</style>
+</head>
+<body>
+<div class="review-dialog" role="dialog" aria-labelledby="title" aria-describedby="explanation">
+<header><h1 id="title">审查意见确认</h1><p id="explanation">完整反馈同时保留在对话中。请亲自选择这条意见的处置；关闭窗口保留待决定状态。</p></header>
+<main id="content" tabindex="0" aria-label="原始审查反馈"></main>
+<form id="decisionForm"><label for="reason">处置理由</label><textarea id="reason" rows="2" required placeholder="简要说明采纳、驳回或暂时搁置的原因"></textarea><p id="error" role="alert"></p><div class="review-actions"><button class="b pri" name="decision" value="CONFIRM" type="submit">采纳</button><button class="b" name="decision" value="DISMISS" type="submit">驳回</button><button class="b" name="decision" value="DEFER" type="submit">搁置</button><button class="b" id="cancel" type="button">暂不决定</button></div><small>采纳后仍需确认对应修订；搁置保留意见及影响。权限模式不会代替你的选择。</small></form>
+</div><script src="/review.js"></script>
+</body></html>

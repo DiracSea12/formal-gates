@@ -134,7 +134,7 @@ func confirmationTools() []any {
 
 func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm func(any) error, serveRoot, packageRoot string) (any, error) {
 	var output, errors bytes.Buffer
-	invocation := IO{Stdin: bytes.NewReader(nil), Stdout: &output, Stderr: &errors, Context: streams.Context, confirmation: confirm, owner: streams.owner}
+	invocation := IO{Stdin: bytes.NewReader(nil), Stdout: &output, Stderr: &errors, Context: streams.Context, confirmation: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
 	// Control decisions and native answers use the serving host's channel.
 	// Startup instead carries the user's conversational decision.
 	if name != "confirm_start" {

@@ -390,20 +390,31 @@ func workflowConsumptionView(value workflowConsumption, runs map[string]map[stri
 }
 
 func printCurrentWorkflowConsumption(streams IO, f *facade.Facade, value workflowConsumption, machine bool, executionErr error) (int, error) {
-	if machine {
-		return printWorkflowConsumption(streams, value, executionErr)
-	}
 	runs, err := f.ControlRuns()
 	if err != nil {
 		return 1, errors.Join(executionErr, err)
 	}
+	refresh := func(current *workflowConsumption, run facade.Run) {
+		current.Run = run
+		current.Progress.Decisions = len(run.PendingAsks)
+		if current.Boundary == string(decision.KindAsk) && len(run.PendingAsks) == 0 && run.Next.Kind != decision.KindAsk {
+			current.Boundary = string(run.Next.Kind)
+		}
+	}
+	refresh(&value, runs[0])
 	children := make(map[string]workflowConsumption, len(runs)-1)
 	for _, run := range runs[1:] {
 		child := value.Children[run.RunID]
-		child.Run = run
+		refresh(&child, run)
 		children[run.RunID] = child
+		if len(run.PendingAsks) != 0 || run.Next.Kind == decision.KindAsk {
+			value.Boundary = string(decision.KindAsk)
+		}
 	}
-	value.Run, value.Children = runs[0], children
+	value.Children = children
+	if machine {
+		return printWorkflowConsumption(streams, value, executionErr)
+	}
 	views := workflowControlRunViews(runs)
 	if err := writeTerminalReviewFeedback(streams, runs); err != nil {
 		return 1, errors.Join(executionErr, err)

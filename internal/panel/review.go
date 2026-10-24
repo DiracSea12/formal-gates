@@ -7,6 +7,7 @@ import (
 
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/review"
 )
 
 // ReviewDocument is derived from the same original review projection as the CLI.
@@ -69,6 +70,7 @@ type reviewDispositionRequest struct {
 	EffectiveRevision int    `json:"effectiveRevision"`
 	Decision          string `json:"decision"`
 	Reason            string `json:"reason"`
+	RequestID         string `json:"requestId,omitempty"`
 }
 
 func (b Backend) disposeReview(input reviewDispositionRequest) error {
@@ -102,6 +104,9 @@ func (b Backend) disposeReview(input reviewDispositionRequest) error {
 					if ask.Control != protocol.ControlReviewFindingDecision {
 						continue
 					}
+					if input.RequestID != "" && input.RequestID != ask.RequestID {
+						continue
+					}
 					if !slices.ContainsFunc(ask.Options, func(option protocol.AskOption) bool {
 						return string(option.ID) == strings.ToLower(input.Decision)+":"+finding.ID
 					}) {
@@ -111,6 +116,9 @@ func (b Backend) disposeReview(input reviewDispositionRequest) error {
 					if err != nil {
 						return err
 					}
+					if control.Run.Revision != run.Revision || control.Event.Decide == nil || string(control.Event.Decide.Request) != ask.RequestID {
+						return fmt.Errorf("审查反馈已变化，请重新阅读当前反馈后确认")
+					}
 					_, _, err = f.SubmitUserControl(control, func(any) error { return nil })
 					return err
 				}
@@ -118,6 +126,49 @@ func (b Backend) disposeReview(input reviewDispositionRequest) error {
 		}
 	}
 	return fmt.Errorf("该意见已处理或不再属于当前待决定反馈，请刷新后查看")
+}
+
+// ReviewWindow scopes one presentation to a run; original Asks own its decisions.
+type ReviewWindow struct {
+	RunID string `json:"runId"`
+}
+
+type reviewPrompt struct {
+	ReviewWindow
+	RequestID         string         `json:"requestId"`
+	Action            string         `json:"action"`
+	ResultDigest      string         `json:"resultDigest"`
+	FindingDigest     string         `json:"findingDigest"`
+	EffectiveRevision int            `json:"effectiveRevision"`
+	Message           string         `json:"message"`
+	Status            string         `json:"status"`
+	Finding           review.Finding `json:"finding"`
+}
+
+func (b Backend) ReviewPrompt(input ReviewWindow) (reviewPrompt, error) {
+	run, err := openRun(b.Root, input.RunID)
+	if err != nil {
+		return reviewPrompt{}, err
+	}
+	for _, ask := range run.PendingAsks {
+		if ask.Control != protocol.ControlReviewFindingDecision {
+			continue
+		}
+		for _, action := range run.Review.Actions {
+			for _, candidate := range action.Candidates {
+				if candidate.Excluded {
+					continue
+				}
+				for _, finding := range candidate.Findings {
+					if finding.EffectiveDecision != "" || !slices.ContainsFunc(ask.Options, func(option protocol.AskOption) bool { return string(option.ID) == "confirm:"+finding.ID }) {
+						continue
+					}
+					return reviewPrompt{ReviewWindow: input, RequestID: ask.RequestID, Action: action.Action, ResultDigest: candidate.ResultDigest, FindingDigest: finding.Digest, EffectiveRevision: action.EffectiveRevision, Message: candidate.Message, Status: candidate.RawStatus, Finding: finding.Evidence}, nil
+				}
+			}
+		}
+	}
+	return reviewPrompt{}, fmt.Errorf("该审查意见已处理或不再等待决定，请重新查看当前反馈")
 }
 
 type continuationRequest struct {

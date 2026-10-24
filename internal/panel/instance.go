@@ -228,7 +228,16 @@ func (h *ServiceHandle) Serve(ctx context.Context) error {
 // endpoint. An empty intake opens a library/run window; the same intake
 // candidate returns its existing window with Reused set.
 func (h *ServiceHandle) OpenWindow(ctx context.Context, intakePath string) (WindowDescriptor, error) {
-	body, err := json.Marshal(map[string]string{"intake": intakePath})
+	return h.openWindow(ctx, windowOpenRequest{Intake: intakePath})
+}
+
+// OpenReviewWindowOn displays one original pending Ask without opening configuration editing.
+func OpenReviewWindowOn(ctx context.Context, instance Instance, review ReviewWindow) (WindowDescriptor, error) {
+	return (&ServiceHandle{Instance: instance}).openWindow(ctx, windowOpenRequest{Review: &review})
+}
+
+func (h *ServiceHandle) openWindow(ctx context.Context, input windowOpenRequest) (WindowDescriptor, error) {
+	body, err := json.Marshal(input)
 	if err != nil {
 		return WindowDescriptor{}, err
 	}

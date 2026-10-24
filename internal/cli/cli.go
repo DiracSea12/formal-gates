@@ -617,12 +617,19 @@ func runWorkflowDrive(args []string, streams IO) (int, error) {
 	}
 	if *singleStep {
 		run, err := f.Drive()
+		if err == nil {
+			err = presentWorkflowReviewConfirmations(streams, f, *root)
+		}
+		if err == nil {
+			run, err = f.Show()
+		}
 		if *machine {
 			return printValue(streams.Stdout, run, err)
 		}
 		return printCurrentWorkflowRun(streams, f, err)
 	}
 	value, executionErr := consumeWorkflow(streams, f, *root, *runID)
+	executionErr = errors.Join(executionErr, presentWorkflowReviewConfirmations(streams, f, *root))
 	return printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
 }
 
@@ -743,6 +750,13 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		if err := presentWorkflowReviewConfirmations(streams, f, *root); err != nil {
+			return 1, err
+		}
+		run, err = f.Show()
+		if err != nil {
+			return 1, err
+		}
 		if *machine {
 			return printJSON(streams.Stdout, map[string]any{"acceptance": acceptance, "next": run.Next, "run": run})
 		}
@@ -808,6 +822,16 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	if userControl {
 		confirmUser, interactionErr := terminalControlConfirmation(streams)
 		if interactionErr != nil {
+			if decision := saved.Event.Decide; decision != nil && decision.Review != nil && decision.Review.Correction != nil {
+				if err := presentWorkflowReviewConfirmations(streams, f, *root); err != nil {
+					return 1, err
+				}
+				current, err := f.Show()
+				if err != nil {
+					return 1, err
+				}
+				return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current}, *machine, nil)
+			}
 			return 1, interactionErr
 		}
 		confirmUser, err = confirmSavedFile(*confirmationPath, confirmUser)
@@ -826,8 +850,16 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	}
 	if !*singleStep && workflowControlEvent(event) {
 		value, executionErr := consumeWorkflow(streams, f, *root, *runID)
+		executionErr = errors.Join(executionErr, presentWorkflowReviewConfirmations(streams, f, *root))
 		value.Acceptance = &acceptance
 		return printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
+	}
+	if err := presentWorkflowReviewConfirmations(streams, f, *root); err != nil {
+		return 1, err
+	}
+	run, err = f.Show()
+	if err != nil {
+		return 1, err
 	}
 	if *machine {
 		return printJSON(streams.Stdout, map[string]any{"acceptance": acceptance, "next": run.Next, "run": run})
