@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/requirement"
 )
 
@@ -37,7 +38,7 @@ func LocationSchema(withRequirement bool) map[string]any {
 	if withRequirement {
 		properties["requirementLine"] = selection
 	}
-	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "description": "Select one original read number (optional line), or listing/entry numbers. requirementLine, when offered, selects a line in the original current requirement. The program supplies the source path."}
+	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "description": "Select one original read number (optional line), or listing/entry numbers. requirementLine, when offered, selects a published business-view line of the current requirement. The program supplies the original source path and line."}
 }
 
 func LocationPaths(locations []Location, facts []LocationFact, document requirement.FrozenRequirementProjection) ([]string, error) {
@@ -48,7 +49,14 @@ func LocationPaths(locations []Location, facts []LocationFact, document requirem
 			if location.Read != 0 || location.Listing != 0 || location.Entry != 0 || location.Line != 0 || document.Path == "" {
 				return nil, fmt.Errorf("requirement location selects only an original requirement line")
 			}
-			path, content, line = document.Path, document.Content, location.RequirementLine
+			_, sourceLines, err := protocol.RequirementBusinessProjection(document.Content)
+			if err != nil {
+				return nil, err
+			}
+			if location.RequirementLine < 1 || location.RequirementLine > len(sourceLines) {
+				return nil, fmt.Errorf("location line is outside the original published content")
+			}
+			path, content, line = document.Path, document.Content, sourceLines[location.RequirementLine-1]
 		} else {
 			number, kind := location.Read, "read"
 			if location.Read == 0 {

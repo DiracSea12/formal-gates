@@ -1,5 +1,14 @@
 # QA 固定操作契约
 
+领取原材料后，先完整阅读返回的职责 prompt，再通过受管 `workspace action=context` 查看
+当前角色可读分区。既有用例、共享准备、覆盖关系、批准调用和原修订原因从相应分区按需
+读取；`entry` 始终选择原条目序号，可用 `from/to` 分页。初始索引不替代原文，也不授权
+重新创作未要求修改的内容。部分完成、保留、删除、替换和覆盖仍沿原语义结果合同，
+重复领取及恢复继续读取原签发内容；黑盒和门审只取得各自职责允许的上下文。
+观察职责的门影响项使用原 `gateImpacts` 序号调用 `workspace action=comparison`，
+分别取得原门完整范围、子分片范围与此前 PASS 候选至当前候选的增量。程序保留原版本
+身份，比较正文和发布读取均按该项原 QA 文件归属排除，不按测试文件名猜测归属。
+
 `coverage.AcceptanceCase.operations` 与 `coverage.SharedStep.operations` 是 QA 设计
 创作的有序操作载荷。它们随完整 case/shared-step 内容进入既有审查身份、manifest digest
 和冻结。步骤、前置说明与 oracle 表达固定语义；完整可照做的批准用例也可暂不声明命令。

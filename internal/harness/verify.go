@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"path/filepath"
+	"reflect"
 )
 
 // Verification refusals are split into two families, because the caller maps
@@ -117,7 +118,7 @@ func exactRational(value any) (*big.Rat, bool) {
 	return nil, false
 }
 
-// valuesEqual compares two decoded JSON values, treating two numeric literals as
+// valuesEqual compares decoded or constructed JSON values, treating numeric literals as
 // equal when they denote the same number.
 func valuesEqual(a, b any) bool {
 	// Numeric values compare by exact value across representations: a number on
@@ -158,5 +159,5 @@ func valuesEqual(a, b any) bool {
 	case nil:
 		return b == nil
 	}
-	return a == b
+	return reflect.DeepEqual(a, b)
 }

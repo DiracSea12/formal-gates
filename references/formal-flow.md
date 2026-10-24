@@ -262,7 +262,12 @@ revision 和 freshness，用户不抄 run ID 或工作清单。缺少的输入�
 Next 只返回 Ready、HostAction、Ask、Wait、Operator、Complete 六类边界。普通
 `workflow drive` 消费已签发任务、收取原始结果和继续推进。同宿主同平台返回原
 `hostWorkers`，由宿主真正的子代理按原模型与推理强度、`fork_turns=none` 执行；子代理
-先完整读取 `material.path` 再 `worker claim`，以原路径调用受管工作区、提交与观察。
+主代理只传递原材料引用与执行选择，完整职责由程序提供。子代理先以原 `material.path` 调用 `worker claim`，完整阅读领取返回的 `prompt`，再以原路径调用返回的受管工作区工具、提交与观察。`workspace action=context` 返回本角色可读业务分区与原条目序号；选择 `section`、`entry`，以可选 `from/to` 分页读取其完整原文。索引不替代业务原文，继续、重复领取与恢复沿原签发材料和原发布记录读取，不重编号。此读取不授予物理文件编辑权。
+
+观察职责读取 `gateImpacts` 后，以 `workspace action=comparison` 的原 `entry` 选择该门影响项。
+返回的 `changes` 是原门完整范围，`slices` 是原子分片范围，`changesSincePrevious` 是此前
+PASS 候选至当前候选的增量；程序持有原生版本身份，调用方不提供 snapshot 字符串。
+所有范围按该项原 `TestOwnedPaths` 排除 QA 正文与读取来源，普通开发者测试仍参与比较。
 恢复使用原身份及签发意图；`hostActions` 要求宿主中断原子代理，随后 `drive` 观察真实
 终态。跨平台使用原独立原生运行器，已经领取的独立执行保持原来源。无经核实的宿主
 能力时报告 `HOST_SUBAGENT_UNAVAILABLE`，不另起同平台会话。

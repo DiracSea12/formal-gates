@@ -94,9 +94,6 @@ func admissionSource(t *testing.T) string {
 	for _, action := range catalog.Actions {
 		admissionWrite(t, filepath.Join(root, "prompts", "actions", action.ID+".md"), action.Content, 0o600)
 	}
-	for _, rules := range catalog.RoleRules {
-		admissionWrite(t, filepath.Join(root, "prompts", "roles", rules.ID+".md"), rules.Content, 0o600)
-	}
 	admissionWrite(t, filepath.Join(root, "gates", "admission-gate.md"), "# sample gate\n", 0o600)
 	admissionWrite(t, filepath.Join(root, "agents", "agent.md"), "agent\n", 0o600)
 	admissionWrite(t, filepath.Join(root, "references", "reference.md"), "reference\n", 0o600)

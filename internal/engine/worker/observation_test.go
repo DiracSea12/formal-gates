@@ -38,7 +38,8 @@ func TestObservationSameAsSelectsOnlyIssuedRelatedCandidates(t *testing.T) {
 	}
 	catalog := prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "validation-observation", Content: "Judge actual evidence"}}}
 	material, err := Render(input, catalog)
-	if err != nil || !strings.Contains(material.Prompt, "original verified root cause") || !strings.Contains(material.Prompt, "original-source-digest") {
+	context, _ := contextBytes(t, input)
+	if err != nil || !strings.Contains(string(context), "original verified root cause") || material.Input.Validation.Observation.Problems[0].Findings[0].Evidence.PayloadDigest != "original-source-digest" {
 		t.Fatalf("existing candidate lacks its original semantic/source evidence: %v", err)
 	}
 	selected = 3
@@ -75,7 +76,7 @@ func TestObservationSameAsSelectsOnlyIssuedRelatedCandidates(t *testing.T) {
 	}
 	items := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["findings"].(map[string]any)["prefixItems"].([]any)
 	selection := items[0].(map[string]any)["properties"].(map[string]any)["sameAs"].(map[string]any)
-	if selection["type"] != "integer" || !reflect.DeepEqual(selection["enum"], []int{1, 3}) || !strings.Contains(selection["description"].(string), "1 = existing problem") || !strings.Contains(selection["description"].(string), "3 = issued finding") {
+	if selection["type"] != "integer" || !reflect.DeepEqual(selection["enum"], []int{1, 3}) || !strings.Contains(selection["description"].(string), "existing problems first") {
 		t.Fatal("selection schema lost the exact issued choices or original evidence source")
 	}
 	input.Validation.Observation.Problems = nil
@@ -145,7 +146,7 @@ func TestObservationJudgmentAssemblesOrderedIssuedIdentities(t *testing.T) {
 	}
 	catalog := prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "validation-observation", Content: "Judge actual evidence"}}}
 	material, err := Render(input, catalog)
-	if err != nil || !material.ReadOnly || !strings.Contains(material.Prompt, "exactly their issued input order") || !strings.Contains(material.Prompt, "preserve real P0/P1") {
+	if err != nil || !material.ReadOnly || len(material.Prompts.Actions) != 1 || material.Prompts.Actions[0].Content != "Judge actual evidence" {
 		t.Fatalf("material lost duty/permission contract: %v", err)
 	}
 }

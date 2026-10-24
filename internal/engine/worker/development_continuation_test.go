@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
 
@@ -33,15 +32,13 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 			if result.Outcome != protocol.OutcomePass || result.FailureClass != "" || result.Validation.Status != "CONTINUE" || result.Validation.Development.Completion != nil || result.Validation.Development.RemainingWork != "Implement the public command and its oracle" || result.PayloadDigest != "original-native-output" || string(raw) != original {
 				t.Fatalf("partial semantics/evidence changed: %#v", result)
 			}
-			catalog := prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "development-worker"}}}
+			catalog := materialCatalog(t)
 			before, err := Render(input, catalog)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, instruction := range []string{"completion submits the implementation candidate", "Do not use remainingWork only to wait for these checks", "编辑与调用准备完成后提交候选", "未经执行不得声称检查通过"} {
-				if !strings.Contains(before.Prompt, instruction) {
-					t.Fatalf("%s completion guidance omits the honest program-check boundary: %s", role, instruction)
-				}
+			if before.ReadOnly {
+				t.Fatal("writable candidate unexpectedly became preparation only")
 			}
 			prior := &protocol.WorkerResult{ActionID: "edit", Digest: "accepted-partial", Outcome: protocol.OutcomePass, Validation: result.Validation}
 			if role == "engine.development.batch.v6" {
@@ -53,7 +50,7 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if reflect.DeepEqual(before, after) || !strings.Contains(after.Prompt, result.Validation.Development.RemainingWork) || before.Input.Pending != after.Input.Pending {
+			if reflect.DeepEqual(before, after) || !strings.Contains(string(func() []byte { raw, _ := contextBytes(t, input); return raw }()), result.Validation.Development.RemainingWork) || before.Input.Pending != after.Input.Pending {
 				t.Fatal("progress did not change material while retaining issued action/attempt")
 			}
 			finalRaw := []byte(`{"summary":"Implementation candidate ready; approved checks have not run","completion":{"dod":[],"handoff":"Program must freeze the candidate and run approved checks; no check result is claimed"}}`)
@@ -87,7 +84,7 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 
 func TestReadOnlyDevelopmentPreparationRetainsOriginalDuty(t *testing.T) {
 	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: "engine.development.batch.v6", Pending: protocol.PendingAction{ActionID: "edit", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &protocol.ValidationInput{Development: &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "batch", Checks: []protocol.DevelopmentCheck{{ID: "edit", Purpose: protocol.CheckEdit, Goal: "Check each mutation"}, {ID: "build", Purpose: protocol.CheckFullBuild, Goal: "Build the project"}, {ID: "tests", Purpose: protocol.CheckFullTests, Goal: "Test public behavior"}}}}}}
-	catalog := prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "development-worker"}}}
+	catalog := materialCatalog(t)
 	material, err := Render(input, catalog)
 	if err != nil || !material.ReadOnly {
 		t.Fatal("missing EDIT calls did not retain the read-only preparation duty", err)
@@ -126,7 +123,7 @@ func TestReadOnlyDevelopmentPreparationRetainsOriginalDuty(t *testing.T) {
 	}
 	input.Validation.Development.Result = &protocol.WorkerResult{ActionID: result.ActionID, Digest: "accepted-preparation", Outcome: result.Outcome, Validation: result.Validation}
 	continued, err := Render(input, catalog)
-	if err != nil || continued.ReadOnly || continued.Input.Pending != material.Input.Pending || !strings.Contains(continued.Prompt, result.Validation.Development.RemainingWork) {
+	if err != nil || continued.ReadOnly || continued.Input.Pending != material.Input.Pending || !strings.Contains(string(func() []byte { raw, _ := contextBytes(t, input); return raw }()), result.Validation.Development.RemainingWork) {
 		t.Fatal("prepared calls did not continue the original writable action and attempt", err)
 	}
 	continuation := []byte(`{"summary":"implemented one function","remainingWork":"implement the other function"}`)

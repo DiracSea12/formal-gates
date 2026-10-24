@@ -1,8 +1,10 @@
 package facade
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,12 +12,17 @@ import (
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/harness"
 )
 
 func TestQARevisionMaterialCarriesOriginalConfirmedInstruction(t *testing.T) {
 	t.Parallel()
 	d := newValidationDriver(t, "blackbox", "quality")
-	d.reviewReady()
+	_, initial := d.action("engine.qa.design.v6")
+	originalManifest := simpleManifest(initial)
+	originalManifest.SharedSteps = []coverage.SharedStep{{ID: "setup", Procedure: "Prepare the documented clean project", Operations: []coverage.Operation{{Kind: coverage.OperationShell, Command: nativeFixtureCommand("printf prepared", "echo prepared")}}}}
+	originalManifest.Cases[0].SharedSteps = []string{"setup"}
+	d.reviewReadyWithManifest(originalManifest)
 	thaw := func(kind, reason string) ControlCandidate {
 		t.Helper()
 		request, err := d.f.PrepareControl(ControlInput{Request: protocol.ControlValidation, Validation: &ValidationControlInput{Kind: kind, Mode: coverage.ReviewBlackbox, Category: "CASE_EXECUTABILITY", Cases: []int{1}}})
@@ -58,7 +65,8 @@ func TestQARevisionMaterialCarriesOriginalConfirmedInstruction(t *testing.T) {
 		if err := json.Unmarshal(body, &material); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(material.Prompt, expected) || !strings.Contains(material.Prompt, "CASE_EXECUTABILITY") || !strings.Contains(material.Prompt, requestID) {
+		context := materialContextBytes(t, material)
+		if !strings.Contains(string(context), expected) || !strings.Contains(string(context), "CASE_EXECUTABILITY") || strings.Contains(string(context), requestID) || material.Input.Validation.RevisionInstruction.Decision.RequestID != requestID {
 			t.Fatal("actual issued material omitted original instruction, category or identity")
 		}
 	}
@@ -70,9 +78,74 @@ func TestQARevisionMaterialCarriesOriginalConfirmedInstruction(t *testing.T) {
 	if againID != id || !reflect.DeepEqual(before, again) {
 		t.Fatal("reopen changed original revision instruction")
 	}
-	manifest := input.Manifest
-	manifest.Cases[0].Preconditions += "; use the documented setup"
-	d.business(id, protocol.ValidationResult{Binding: input.Binding, Status: "PASS", Manifest: &manifest})
+	material, err := readWorkerMaterial(d.run.WorkerMaterials[id])
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, _, directory, _, err := d.f.WorkerExecutionRequest(d.run.WorkerMaterials[id], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	requestBody, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "native-request.json"), requestBody, 0600); err != nil {
+		t.Fatal(err)
+	}
+	readContext := func(section string, entry int) map[string]any {
+		t.Helper()
+		wire, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "workspace", "arguments": map[string]any{"action": "context", "section": section, "entry": entry}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errout bytes.Buffer
+		if code := harness.NativeTools(directory, bytes.NewReader(wire), &out, &errout, harness.ExecutionServices{Admit: AdmitExecution}); code != 0 {
+			t.Fatal("managed original-context read failed", errout.String())
+		}
+		var response struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.Result.IsError || len(response.Result.Content) != 1 {
+			t.Fatal("managed original-context read rejected", out.String(), err)
+		}
+		var page struct {
+			Lines []string `json:"lines"`
+		}
+		if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &page); err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]any
+		if err := json.Unmarshal([]byte(strings.Join(page.Lines, "")), &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	if readContext("revision", 1)["reason"] != reason || readContext("cases", 2)["oracle"] != input.Manifest.Cases[1].Oracle || readContext("sharedSteps", 1)["procedure"] != originalManifest.SharedSteps[0].Procedure {
+		t.Fatal("managed reads changed persisted cases, shared preparation or current accepted reason")
+	}
+	preconditions := input.Manifest.Cases[0].Preconditions + "; use the documented setup"
+	raw, err := json.Marshal(worker.CaseRevisions{Cases: []worker.CaseChange{{Preconditions: &preconditions}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := worker.DecodeResultWithPaths(material.Input, "increment", raw, "original-semantic-result", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := *decoded.Result.Validation.Manifest
+	if !reflect.DeepEqual(manifest.Cases[1:], input.Manifest.Cases[1:]) || !reflect.DeepEqual(manifest.SharedSteps, input.Manifest.SharedSteps) || !reflect.DeepEqual(manifest.Edges, input.Manifest.Edges) || manifest.Binding != input.Manifest.Binding || decoded.Result.Validation.Binding != input.Binding {
+		t.Fatal("increment rewrote untouched cases, shared preparation, coverage or signed binding")
+	}
+	d.business(id, *decoded.Result.Validation)
 	reviewAction, reviewInput := d.action("engine.qa.review.rationale.v2")
 	if !reflect.DeepEqual(reviewInput.RevisionInstruction, instruction) {
 		t.Fatal("independent review did not receive the same confirmed instruction")
@@ -80,6 +153,15 @@ func TestQARevisionMaterialCarriesOriginalConfirmedInstruction(t *testing.T) {
 	checkMaterial(reviewAction, reason, instruction.Decision.RequestID)
 	approved := approvedReview(manifest)
 	d.business(reviewAction, protocol.ValidationResult{Binding: reviewInput.Binding, Status: "PASS", Review: &approved})
+	d.drive()
+	d.materialize()
+	qa, executionInput := d.action("engine.qa.execution.v4")
+	if len(executionInput.ExecutionFacts) == 0 {
+		t.Fatal("revised approved cases did not reach native execution facts")
+	}
+	report := executionFor(executionInput)
+	tool, environment := protocol.ExecutionIdentities(executionInput.ExecutionFacts)
+	d.business(qa, protocol.ValidationResult{Binding: executionInput.Binding, Status: "PASS", Execution: &report, Tool: tool, Environment: environment})
 	d.drive()
 	later := "Use the new current setup and preserve its exact return code."
 	next := thaw("QA_ARTIFACT_REPAIR", later)

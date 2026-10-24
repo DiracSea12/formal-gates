@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"formal-gates/internal/engine/protocol"
@@ -20,7 +19,7 @@ func TestReadinessMaterialAndSemanticBodyCarryTechnicalClassification(t *testing
 		t.Fatal(err)
 	}
 	item := material.ResultSchema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)
-	if !slices.Contains(item["required"].([]any), any("category")) || !strings.Contains(material.Prompt, "implementation-detail has severity P2 or P3") {
+	if !slices.Contains(item["required"].([]any), any("category")) {
 		t.Fatal("material lost required classification")
 	}
 	choices := item["anyOf"].([]any)

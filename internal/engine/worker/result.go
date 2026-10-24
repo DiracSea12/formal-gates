@@ -998,22 +998,44 @@ func findings(values []Finding, facts []LocationFact, document requirement.Froze
 	// Frozen requirement reads supply finding locations only. Physical file
 	// selections keep their original pathless requirement facts.
 	locationFacts := slices.Clone(facts)
+	sourceLines := map[int][]int{}
 	for index, fact := range locationFacts {
-		if fact.Kind == "requirement" && document.Path != "" && string(fact.Content) == document.Content {
-			locationFacts[index] = LocationFact{Kind: "read", Paths: []string{document.Path}, Content: fact.Content}
+		path, content := "", ""
+		if fact.Kind == "requirement" && document.Path != "" {
+			path, content = document.Path, document.Content
 		}
-		if fact.Kind == "material" && len(fact.Paths) == 1 && len(materials) > 0 {
+		if fact.Kind == "material" && len(fact.Paths) == 1 {
 			for _, material := range materials {
-				if fact.Paths[0] == material.Path && string(fact.Content) == material.Content {
-					locationFacts[index] = LocationFact{Kind: "read", Paths: fact.Paths, Content: fact.Content}
+				if fact.Paths[0] == material.Path {
+					path, content = material.Path, material.Content
 					break
 				}
 			}
 		}
+		if path == "" {
+			continue
+		}
+		business, lines, err := protocol.RequirementBusinessProjection(content)
+		if err != nil {
+			return nil, err
+		}
+		if string(fact.Content) == business {
+			locationFacts[index] = LocationFact{Kind: "read", Paths: []string{path}, Content: []byte(content)}
+			sourceLines[index+1] = lines
+		}
 	}
 	result := make([]review.Finding, 0, len(values))
 	for _, item := range values {
-		locations, err := LocationPaths(item.Locations, locationFacts, document)
+		selected := slices.Clone(item.Locations)
+		for index, location := range selected {
+			if lines, ok := sourceLines[location.Read]; ok && location.Line != 0 {
+				if location.Line < 1 || location.Line > len(lines) {
+					return nil, fmt.Errorf("location line is outside the original published content")
+				}
+				selected[index].Line = lines[location.Line-1]
+			}
+		}
+		locations, err := LocationPaths(selected, locationFacts, document)
 		if err != nil {
 			return nil, err
 		}

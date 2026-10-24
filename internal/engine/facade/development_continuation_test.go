@@ -96,6 +96,9 @@ func TestReadOnlyDevelopmentPreparationRetainsNativeContinuation(t *testing.T) {
 				}
 				return worker.ResultSource{Answer: raw, Digest: digest, Identity: actual["session"].(string)}, nil
 			}
+			if err := os.WriteFile(filepath.Join(d.f.admission.Target, "prompts", "actions", "development-worker.md"), []byte("# Subsequent development duty\n\nUser-edited later source.\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			if receiptFirst {
 				d.receipt(id)
 			}
@@ -130,8 +133,11 @@ func TestReadOnlyDevelopmentPreparationRetainsNativeContinuation(t *testing.T) {
 			d.drive()
 			continuedRef := d.run.WorkerMaterials[id]
 			continued, err := readWorkerMaterial(continuedRef)
-			if err != nil || continued.ReadOnly || continuedRef.AttemptID != ref.AttemptID || continued.Input.Pending != pending || continued.Input.Validation.Binding != input.Binding || !reflect.DeepEqual(continued.Input.Validation.Development.Result, &first) || !strings.Contains(continued.Prompt, progress.RemainingWork) {
+			if err != nil || continued.ReadOnly || continuedRef.AttemptID != ref.AttemptID || continued.Input.Pending != pending || continued.Input.Validation.Binding != input.Binding || !reflect.DeepEqual(continued.Input.Validation.Development.Result, &first) || !strings.Contains(string(materialContextBytes(t, continued)), progress.RemainingWork) {
 				t.Fatal("persistent preparation did not continue the same writable action with its exact feedback", err)
+			}
+			if !reflect.DeepEqual(continued.Prompts, material.Prompts) || strings.Contains(continued.Prompt, "User-edited later source") {
+				t.Fatal("same action continuation replaced its originally signed MD source")
 			}
 			state = driverState(t, d)
 			if !reflect.DeepEqual(state.Results[id], first) || !reflect.DeepEqual(state.SpawnReceipts[id], receipt) || !reflect.DeepEqual(state.Attempts[input.Binding.Task], attempt) || len(state.RecoverableResults[id]) != 0 {
@@ -275,17 +281,26 @@ func TestDevelopmentFailedCheckRetainsIssuedObligation(t *testing.T) {
 	if err != nil || !strings.Contains(string(stdout), "build: actual source check") {
 		t.Fatalf("original failed stdout: %s %v", stdout, err)
 	}
-	var contextInput protocol.WorkerInput
-	contextJSON := strings.Split(strings.Split(material.Prompt, "[Action input]\n")[1], "\n\n[Dispatch]")[0]
-	if err := json.Unmarshal([]byte(contextJSON), &contextInput); err != nil {
+	sections, err := worker.ContextSections(material.Input)
+	if err != nil {
 		t.Fatal(err)
 	}
-	projected := contextInput.Validation.Development
-	if !reflect.DeepEqual(projected.Batch, feedback.Batch) || projected.Result == nil || projected.Result.Outcome != feedback.Result.Outcome || projected.Result.FailureClass != feedback.Result.FailureClass || projected.Result.InterruptionReason != feedback.Result.InterruptionReason || projected.Result.InvalidReason != feedback.Result.InvalidReason || projected.Result.Validation == nil || projected.Result.Validation.Status != feedback.Result.Validation.Status || !reflect.DeepEqual(projected.Result.Validation.Development, feedback.Result.Validation.Development) || len(projected.Checks) != 1 || projected.Checks[0].ExitCode != feedback.Checks[0].ExitCode || projected.Checks[0].Stdout != feedback.Checks[0].Stdout || projected.Checks[0].Stderr != feedback.Checks[0].Stderr {
-		t.Fatal("material lost confirmed work or actual check observations")
+	if len(sections["checkResults"]) != 1 || len(sections["development"]) != 1 || len(sections["progress"]) != 1 {
+		t.Fatal("continuation context lost current batch, failure or unfinished result")
 	}
-	if contextInput.Validation.Workspace != nil || projected.Checks[0].Directory != "" || strings.Contains(material.Prompt, input.Workspace.Path) {
-		t.Fatal("semantic prompt requires program-owned physical paths")
+	contextJSON, err := json.Marshal(sections["checkResults"][0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check protocol.CheckEvidence
+	if err := json.Unmarshal(contextJSON, &check); err != nil {
+		t.Fatal(err)
+	}
+	if check.ExitCode != feedback.Checks[0].ExitCode || check.Stdout != feedback.Checks[0].Stdout || check.Stderr != feedback.Checks[0].Stderr || check.StdoutText != feedback.Checks[0].StdoutText || check.StderrText != feedback.Checks[0].StderrText {
+		t.Fatal("on-demand continuation lost original failed streams")
+	}
+	if check.Directory != "" || strings.Contains(string(contextJSON), input.Workspace.Path) {
+		t.Fatal("semantic context exposed program-owned physical workspace")
 	}
 	if err := os.WriteFile(filepath.Join(input.Workspace.Path, "app.go"), []byte("package main\n// incomplete change\n"), 0600); err != nil {
 		t.Fatal(err)

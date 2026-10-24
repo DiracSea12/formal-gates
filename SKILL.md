@@ -51,7 +51,7 @@ formal-gates workflow start --precheck --clarification-complete --document <原�
 
 `workflow drive` 消费原签发职责；主代理不另建任务、补排步骤或手工恢复。遇控制决定时，核实并展示程序当前候选与原因，只提交语义选择和必要理由；程序在语义准备时保存完整确认载荷并公布 `confirmationCandidate` 序号，调用主宿主 `confirm_control`，传入 `candidate` 原序号，由宿主按其权限策略确认后直接提交原对象。普通 CLI 的确认参数不能替代宿主响应。选择方式见[公共控制入口](references/formal-flow.md#启动与-run-控制)。
 
-`drive` 返回 `hostWorkers` 时，同宿主同平台使用宿主真正的子代理，按原模型与推理强度、`fork_turns=none` 首次派发；若返回 `identity`，将当前材料交回该原子代理继续同一职责，不另建子代理或制造恢复意图。子代理先完整读取原 `material.path`，再用 `worker` 的 `claim` 领取，后续工作区、结果和观察都使用该原路径。恢复沿原身份与签发意图；`hostActions` 的终止职责由宿主中断原子代理，再由 `drive` 核实原生终态。跨平台保留原生独立运行器，已经领取的独立执行保持原来源。宿主能力或真实来源不可用时明确报告 `HOST_SUBAGENT_UNAVAILABLE`，不另开同平台独立会话。
+`drive` 返回 `hostWorkers` 时，同宿主同平台使用宿主真正的子代理，按原模型与推理强度、`fork_turns=none` 首次派发；若返回 `identity`，将当前材料交回该原子代理继续同一职责，不另建子代理或制造恢复意图。主代理传递原材料引用与执行选择，职责由程序提供，不另写自由业务载荷。子代理先用原 `material.path` 调用 `worker` 的 `claim` 领取，再完整阅读返回的 `prompt`；以受管 `workspace action=context` 查看当前角色的业务分区索引，按原 `section`、`entry` 和可选 `from/to` 行号读取完整原文。既有用例、共享准备、批准调用、覆盖、修订原因和当前事实均从该入口按需读取，不能把初始索引当作完整业务内容。后续工作区、结果和观察都使用该原路径。恢复沿原身份与签发意图；`hostActions` 的终止职责由宿主中断原子代理，再由 `drive` 核实原生终态。跨平台保留原生独立运行器，已经领取的独立执行保持原来源。宿主能力或真实来源不可用时明确报告 `HOST_SUBAGENT_UNAVAILABLE`，不另开同平台独立会话。
 
 程序为每个开发 Batch 派发全新的零上下文代理，批内连续和恢复沿用原身份，开发会话不跨批复用。批次任务书只写仓库无法恢复的决策理由、已知问题/债务及下一任务，不复制可由 VCS、代码或测试推导的内容。
 

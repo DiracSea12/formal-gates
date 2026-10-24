@@ -16,9 +16,7 @@ import (
 
 var IDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-var RequiredActionIDs = []string{"development-plan", "development-worker", "product-review", "qa-design", "qa-execution", "qa-review", "start-readiness", "validation-observation"}
-
-var roleRuleIDs = []string{"gate", "qa", "qa-design-blackbox", "qa-design-whitebox", "qa-execution-blackbox", "qa-execution-whitebox", "qa-review-blackbox", "qa-review-whitebox"}
+var RequiredActionIDs = []string{"development-plan", "development-worker", "gate", "merge-resolution", "product-review", "qa-design-blackbox", "qa-design-whitebox", "qa-execution-blackbox", "qa-execution-whitebox", "qa-review-blackbox", "qa-review-whitebox", "repair-verification", "repair-worker", "start-readiness", "validation-observation"}
 
 // 内置 QA 模式与合并验证的保留 ID。它们不是门文件，而是 CLI 识别的内置条目：
 // blackbox（黑盒，真实 QA：在 QA 隔离工作区按当前需求设计、快照后对主工作区已构建
@@ -39,10 +37,9 @@ type PromptDefinition struct {
 }
 
 type PromptCatalog struct {
-	Base      string
-	Gates     []PromptDefinition
-	Actions   []PromptDefinition
-	RoleRules []PromptDefinition
+	Base    string
+	Gates   []PromptDefinition
+	Actions []PromptDefinition
 }
 
 func LoadPromptCatalog(root string) (PromptCatalog, error) {
@@ -67,19 +64,11 @@ func LoadPromptCatalog(root string) (PromptCatalog, error) {
 	if err := validatePromptIDs("actions", actions, RequiredActionIDs); err != nil {
 		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
 	}
-	roleRules, err := discoverPromptDirectory(filepath.Join(root, "prompts", "roles"))
-	if err != nil {
-		return PromptCatalog{}, fmt.Errorf("role rules: %w", err)
-	}
-	if err := validatePromptIDs("role rules", roleRules, roleRuleIDs); err != nil {
-		return PromptCatalog{}, fmt.Errorf("role rules: %w", err)
-	}
 
 	return PromptCatalog{
-		Base:      base,
-		Gates:     gates,
-		Actions:   actions,
-		RoleRules: roleRules,
+		Base:    base,
+		Gates:   gates,
+		Actions: actions,
 	}, nil
 }
 
@@ -120,15 +109,6 @@ func (catalog PromptCatalog) Action(id string) (PromptDefinition, bool) {
 	for _, action := range catalog.Actions {
 		if action.ID == id {
 			return action, true
-		}
-	}
-	return PromptDefinition{}, false
-}
-
-func (catalog PromptCatalog) RoleRule(id string) (PromptDefinition, bool) {
-	for _, rules := range catalog.RoleRules {
-		if rules.ID == id {
-			return rules, true
 		}
 	}
 	return PromptDefinition{}, false

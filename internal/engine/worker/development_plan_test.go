@@ -114,8 +114,8 @@ func TestDisabledDevelopmentKeepsTechnicalReviewWithoutPlan(t *testing.T) {
 	}
 	input.DevelopmentDisabled = false
 	material, err = Render(input, catalog)
-	if err != nil || strings.Count(material.Prompt, "shared-execution-plan-contract") != 1 {
-		t.Fatal("technical review did not receive the shared development contract", err)
+	if err != nil || strings.Count(material.Prompt, "technical-review-duty") != 1 || strings.Contains(material.Prompt, "shared-execution-plan-contract") {
+		t.Fatal("technical review did not retain its single complete editable duty", err)
 	}
 	input.Handler, input.Review, input.Validation = "engine.development.plan.v1", nil, &protocol.ValidationInput{}
 	material, err = Render(input, catalog)

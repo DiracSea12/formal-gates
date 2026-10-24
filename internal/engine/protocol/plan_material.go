@@ -13,30 +13,61 @@ import (
 // ParseDevelopmentPlan reads the optional, non-authorizing route proposal in
 // the requirement document. The document's existing revision binds its bytes.
 func ParseDevelopmentPlan(content string) (*GranularityReview, error) {
+	plan, _, _, err := parseDevelopmentPlan(content)
+	return plan, err
+}
+
+// RequirementBusinessContent retains the original document bytes outside its
+// validated formal-gates-plan block, including business examples and fences.
+func RequirementBusinessContent(content string) (string, error) {
+	business, _, err := RequirementBusinessProjection(content)
+	return business, err
+}
+
+// RequirementBusinessProjection maps each retained business line to its original
+// frozen source line while preserving the retained bytes exactly.
+func RequirementBusinessProjection(content string) (string, []int, error) {
+	_, business, sourceLines, err := parseDevelopmentPlan(content)
+	return business, sourceLines, err
+}
+
+func parseDevelopmentPlan(content string) (*GranularityReview, string, []int, error) {
+	var business strings.Builder
+	sourceLines := []int{}
+	retain := func(original string, line int) {
+		business.WriteString(original)
+		if original != "" {
+			sourceLines = append(sourceLines, line)
+		}
+	}
 	var plan *GranularityReview
 	var fence byte
 	var width int
 	var selected bool
 	var body []string
-	for _, line := range strings.Split(content, "\n") {
+	for index, original := range strings.SplitAfter(content, "\n") {
+		line := strings.TrimSuffix(original, "\n")
 		trimmed := strings.TrimSpace(line)
 		if fence != 0 {
+			if !selected {
+				retain(original, index+1)
+			}
 			if len(trimmed) >= width && strings.Trim(trimmed, string(fence)) == "" {
 				if selected {
 					if plan != nil {
-						return nil, fmt.Errorf("requirement document must contain at most one formal-gates-plan block")
+						return nil, "", nil, fmt.Errorf("requirement document must contain at most one formal-gates-plan block")
 					}
 					var value GranularityReview
 					decoder := json.NewDecoder(bytes.NewBufferString(strings.Join(body, "\n")))
 					decoder.DisallowUnknownFields()
 					if err := decoder.Decode(&value); err != nil {
-						return nil, fmt.Errorf("formal-gates-plan: %w", err)
+						return nil, "", nil, fmt.Errorf("formal-gates-plan: %w", err)
 					}
 					if err := decoder.Decode(new(any)); err != io.EOF {
-						return nil, fmt.Errorf("formal-gates-plan must contain one JSON development plan")
+						return nil, "", nil, fmt.Errorf("formal-gates-plan must contain one JSON development plan")
 					}
 					if err := ValidateGranularity(&value); err != nil {
-						return nil, fmt.Errorf("formal-gates-plan: %w", err)
+						return nil, "", nil, fmt.Errorf("formal-gates-plan: %w", err)
 					}
 					plan = &value
 				}
@@ -47,19 +78,24 @@ func ParseDevelopmentPlan(content string) (*GranularityReview, error) {
 			continue
 		}
 		if len(trimmed) < 3 || trimmed[0] != '`' && trimmed[0] != '~' {
+			retain(original, index+1)
 			continue
 		}
 		width = len(trimmed) - len(strings.TrimLeft(trimmed, string(trimmed[0])))
 		if width < 3 {
+			retain(original, index+1)
 			continue
 		}
 		fence = trimmed[0]
 		selected = strings.TrimSpace(trimmed[width:]) == "formal-gates-plan"
+		if !selected {
+			retain(original, index+1)
+		}
 	}
 	if selected {
-		return nil, fmt.Errorf("formal-gates-plan block is not closed")
+		return nil, "", nil, fmt.Errorf("formal-gates-plan block is not closed")
 	}
-	return plan, nil
+	return plan, business.String(), sourceLines, nil
 }
 
 // DevelopmentPlanFlow projects a proposal without task or authorization facts.

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
+	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/requirement"
 	"maps"
 )
@@ -45,6 +47,9 @@ func (s *State) WorkerExecutionIdentity(actionID, attemptID, resumeActionID stri
 // WorkerInput is a projection of an issued action, not another work ledger.
 // Review and Validation carry their existing owners' exact business context.
 type WorkerInput struct {
+	ImplementationBase       string                                  `json:"implementationBase,omitempty"`
+	ImplementationChanges    []vcs.Change                            `json:"implementationChanges,omitempty"`
+	WorkspaceFiles           []string                                `json:"workspaceFiles,omitempty"`
 	Execution                ExecutionChoice                         `json:"execution"`
 	DevelopmentDisabled      bool                                    `json:"developmentDisabled,omitempty"`
 	RequirementPoints        []requirement.Point                     `json:"requirementPoints"`
@@ -171,6 +176,14 @@ func (s *State) WorkerInput(id string, cd *compiler.CompiledDefinition) (WorkerI
 			}
 		}
 		input.ApprovedPlan = plan
+	}
+	switch input.Handler {
+	case "engine.development.batch.v6", "engine.repair.v7", "engine.merge.resolve.v3", "engine.gate.v3":
+		input.ImplementationBase = s.BaseSnapshot
+	case "engine.qa.design.v6", "engine.qa.review.rationale.v2":
+		if input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
+			input.ImplementationBase = s.BaseSnapshot
+		}
 	}
 	input.RequirementPoints = s.workerRequirementPoints(input)
 	return input, true

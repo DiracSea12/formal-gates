@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -171,6 +172,18 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	if err != nil {
 		t.Fatal(err)
 	}
+	issued, err := readWorkerMaterial(material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, tools, err := harness.HostWorkerPromptAndToolSchemas(winner.directory)
+	if err != nil || prompt != issued.Prompt || len(tools) == 0 {
+		t.Fatal("claim did not publish the original signed prompt and managed tools", err)
+	}
+	var originalRequest map[string]any
+	if err := json.Unmarshal(original, &originalRequest); err != nil || originalRequest["prompt"] != prompt {
+		t.Fatal("claimed prompt differs from its original native request", err)
+	}
 	for _, session := range children {
 		if session != winner.session {
 			if _, err := f.ClaimHostWorker(material, "", session, nativeHome); err == nil {
@@ -205,6 +218,9 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	}
 	if after, err := os.ReadFile(filepath.Join(winner.directory, "native-request.json")); err != nil || !bytes.Equal(original, after) {
 		t.Fatal("same-child recovery changed the original request bytes bound to published facts", err)
+	}
+	if repeatedPrompt, repeatedTools, err := harness.HostWorkerPromptAndToolSchemas(winner.directory); err != nil || repeatedPrompt != prompt || !reflect.DeepEqual(repeatedTools, tools) {
+		t.Fatal("same-child recovery changed the original prompt or tools", err)
 	}
 	if _, err := harness.InvokeHostWorkerTool(winner.directory, "workspace", winner.session, json.RawMessage(`{"action":"requirement"}`), harness.ExecutionServices{Admit: AdmitExecution}); err != nil {
 		t.Fatal("same-child recovery invalidated the original published facts", err)

@@ -338,7 +338,7 @@ func workflowConsumptionView(value workflowConsumption, runs map[string]map[stri
 			workers = append(workers, value.HostWorkers[key])
 		}
 		view["hostWorkers"] = workers
-		view["hostInstruction"] = "For unclaimed materials use the host's actual native subagent tool with fork_turns=none and issued model/effort. Tell the child to read its original material path completely before worker operation=claim; claim binds managed tools and disallows native file reads or edits. Use the exact material path for all calls. A claimed identity must be observed or resumed through its original intent, never spawned again. If unavailable, report HOST_SUBAGENT_UNAVAILABLE; do not start an independent same-platform session."
+		view["hostInstruction"] = "For unclaimed materials use the host's actual native subagent tool with fork_turns=none and issued model/effort. Pass the original material reference; the child calls worker operation=claim, reads the returned prompt completely and uses workspace action=context for its original business context. The issued prompt and managed reads supply the responsibility; do not compose another business payload. Use the exact material path for all calls. A claimed identity must be observed or resumed through its original intent, never spawned again. If unavailable, report HOST_SUBAGENT_UNAVAILABLE; do not start an independent same-platform session."
 	}
 	if value.Acceptance != nil {
 		view["acceptance"] = map[string]any{"status": value.Acceptance.Status, "revision": value.Acceptance.Revision}

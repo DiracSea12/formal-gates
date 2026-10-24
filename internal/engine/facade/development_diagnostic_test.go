@@ -60,15 +60,21 @@ func TestFailedDevelopmentBuildCarriesOriginalDiagnosticsToContinuation(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			actionInput := strings.Split(strings.Split(material.Prompt, "[Action input]\n")[1], "\n\n[Dispatch]")[0]
-			var projection protocol.WorkerInput
-			if err := json.Unmarshal([]byte(actionInput), &projection); err != nil {
+			sections, err := worker.ContextSections(material.Input)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if projection.Validation == nil || projection.Validation.Development == nil || len(projection.Validation.Development.Checks) != 1 {
-				t.Fatal("original failed check was omitted from continuation")
+			if len(sections["checkResults"]) != 1 {
+				t.Fatal("original failed check omitted from context")
 			}
-			check := projection.Validation.Development.Checks[0]
+			raw, err := json.Marshal(sections["checkResults"][0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var check protocol.CheckEvidence
+			if err := json.Unmarshal(raw, &check); err != nil {
+				t.Fatal(err)
+			}
 			if check.StdoutText != string(stdout) || check.StderrText != string(stderr) ||
 				check.ExitCode != evidence.ExitCode || check.Error != evidence.Error ||
 				check.Stdout != evidence.Stdout || check.Stderr != evidence.Stderr ||

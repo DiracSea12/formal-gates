@@ -103,41 +103,76 @@ func TestValidateStandaloneGateResult(t *testing.T) {
 	}
 }
 
-// Typed worker material carries the shared contract for readonly judgments;
-// implementation and whitebox authors receive their scoped author contract.
+// Independent judgments receive the current shared MD exactly once. Authors
+// and executors use their scoped action, regardless of workspace write access.
 func TestSharedReviewerContractInjectedIntoReviewersOnly(t *testing.T) {
-	root := promptPackage(t, map[string]string{"quality": "checks"})
-	catalog, err := prompts.LoadPromptCatalog(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := promptPackage(t, map[string]string{"quality": "Gate-specific assertion from MD."})
 	roles := []struct {
-		handler  string
-		action   review.Action
-		readOnly bool
+		handler     string
+		action      review.Action
+		duty        string
+		mode        coverage.ReviewKind
+		independent bool
 	}{
-		{"engine.review.worker.v3", review.ProductReview, true}, {"engine.readiness.plan.v6", review.StartReadiness, true}, {"engine.qa.review.rationale.v2", "", true}, {"engine.development.batch.v6", "", false}, {"engine.qa.execution.v4", "", true}, {"engine.repair.verify.v2", "", true}, {"engine.qa.design.v6", "", false},
+		{"engine.review.worker.v3", review.ProductReview, "product-review", "", true},
+		{"engine.readiness.plan.v6", review.StartReadiness, "start-readiness", "", true},
+		{"engine.qa.review.rationale.v2", "", "qa-review-whitebox", coverage.ReviewWhitebox, true},
+		{"engine.qa.review.rationale.v2", "", "qa-review-blackbox", coverage.ReviewBlackbox, true},
+		{"engine.development.batch.v6", "", "development-worker", "", false},
+		{"engine.qa.execution.v4", "", "qa-execution-whitebox", coverage.ReviewWhitebox, false},
+		{"engine.qa.execution.v4", "", "qa-execution-blackbox", coverage.ReviewBlackbox, false},
+		{"engine.repair.verify.v2", "", "repair-verification", "", false},
+		{"engine.qa.design.v6", "", "qa-design-whitebox", coverage.ReviewWhitebox, false},
+		{"engine.qa.design.v6", "", "qa-design-blackbox", coverage.ReviewBlackbox, false},
+		{"engine.gate.v3", "", "gate", "", true},
+		{"engine.validation.observation.v2", "", "validation-observation", "", true},
 	}
-	for _, role := range roles {
-		input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "contract", Provider: "codex", VCS: "git", Handler: role.handler, Pending: protocol.PendingAction{ActionID: "contract:" + role.handler, AttemptID: "attempt"}}
-		input.RequirementDocument.Content = "Confirmed requirement"
-		if role.action != "" {
-			input.Review = &protocol.WorkerReviewInput{Action: role.action, RequirementRevision: "revision"}
-		} else {
-			input.Validation = &protocol.ValidationInput{Handler: role.handler}
-			input.Validation.Manifest.Binding.ReviewKind = coverage.ReviewWhitebox
-			if role.handler == "engine.repair.verify.v2" {
-				input.Validation.Repair = &protocol.RepairInput{}
-				input.Validation.Contract = &coverage.CoverageContract{}
-			}
-		}
-		material, err := worker.Render(input, catalog)
+	for _, contract := range []string{"Shared judgment boundary from the installed MD.", "用户编辑后的独立审查边界。"} {
+		writeTestFile(t, filepath.Join(root, "prompts", "reviewer-base.md"), contract)
+		catalog, err := prompts.LoadPromptCatalog(root)
 		if err != nil {
-			t.Fatalf("%s: %v", role.handler, err)
+			t.Fatal(err)
 		}
-		injected := strings.HasPrefix(material.Prompt, "[Shared reviewer contract]\nshared contract\n")
-		if injected != role.readOnly {
-			t.Fatalf("%s shared-contract scope=%t, want %t", role.handler, injected, role.readOnly)
+		for _, role := range roles {
+			input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "contract", Provider: "codex", VCS: "git", Handler: role.handler, Pending: protocol.PendingAction{ActionID: "contract:" + role.handler, AttemptID: "attempt"}}
+			input.RequirementDocument.Content = "Confirmed requirement"
+			if role.action != "" {
+				input.Review = &protocol.WorkerReviewInput{Action: role.action, RequirementRevision: "revision"}
+			} else {
+				input.Validation = &protocol.ValidationInput{Handler: role.handler}
+				input.Validation.Manifest.Binding.ReviewKind = role.mode
+				if role.handler == "engine.gate.v3" {
+					input.Validation.Gate = &protocol.GateInput{Gate: "quality"}
+				}
+				if role.handler == "engine.validation.observation.v2" {
+					input.Validation.Observation = &protocol.ObservationInput{Findings: []protocol.ObservationFinding{{Finding: protocol.ValidationFinding{ID: "normal-behavior"}}}}
+				}
+				if role.handler == "engine.repair.verify.v2" {
+					input.Validation.Repair = &protocol.RepairInput{}
+					input.Validation.Contract = &coverage.CoverageContract{}
+				}
+			}
+			material, err := worker.Render(input, catalog)
+			if err != nil {
+				t.Fatalf("%s: %v", role.handler, err)
+			}
+			want := 0
+			if role.independent {
+				want = 1
+			}
+			if strings.Count(material.Prompt, contract) != want || (material.Prompts.Base == contract) != role.independent {
+				t.Fatalf("%s shared MD occurrence/binding does not match independent duty %t", role.duty, role.independent)
+			}
+			action, ok := catalog.Action(role.duty)
+			if !ok || strings.Count(material.Prompt, action.Content) != 1 {
+				t.Fatalf("%s does not receive its complete action MD exactly once", role.duty)
+			}
+			if role.handler == "engine.gate.v3" {
+				gate, ok := catalog.Gate("quality")
+				if !ok || strings.Count(material.Prompt, gate.Content) != 1 {
+					t.Fatal("gate material does not carry the complete selected gate MD exactly once")
+				}
+			}
 		}
 	}
 }

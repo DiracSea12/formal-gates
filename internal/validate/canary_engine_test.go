@@ -153,8 +153,32 @@ func TestPortableEngineWorkflowUsesInstalledFullRoute(t *testing.T) {
 		if err = json.Unmarshal(body, &material); err != nil {
 			t.Fatal(err)
 		}
-		if material.Input.RunID != "canary" || material.Input.Provider != "codex" || material.Input.Pending.ActionID == "" || !strings.Contains(material.Input.RequirementDocument.Content, "The installed workflow must complete its verified route.") || material.Input.RequirementDocument.ContentDigest == "" || !strings.Contains(material.Prompt, "workspace requirement operation reads the complete original confirmed document") || len(material.ResultSchema) == 0 {
+		if material.Input.RunID != "canary" || material.Input.Provider != "codex" || material.Input.Pending.ActionID == "" || !strings.Contains(material.Input.RequirementDocument.Content, "The installed workflow must complete its verified route.") || material.Input.RequirementDocument.ContentDigest == "" || len(material.ResultSchema) == 0 {
 			t.Fatalf("worker material lost complete production context: %s", path)
+		}
+		if len(material.Prompts.Actions) != 1 {
+			t.Fatalf("worker material does not bind one complete action MD: %s", path)
+		}
+		action, found := catalog.Action(material.Prompts.Actions[0].ID)
+		if !found || action.Content != material.Prompts.Actions[0].Content || strings.Count(material.Prompt, action.Content) != 1 {
+			t.Fatalf("worker material does not contain its installed action MD exactly once: %s", path)
+		}
+		business, err := protocol.RequirementBusinessContent(material.Input.RequirementDocument.Content)
+		if err != nil || business == "" || strings.Count(material.Prompt, business) != 1 {
+			t.Fatalf("worker material lost or duplicated the complete confirmed business text: %s (%v)", path, err)
+		}
+		sections, err := worker.ContextSections(material.Input)
+		if err != nil {
+			t.Fatalf("worker context cannot project its issued business facts: %s (%v)", path, err)
+		}
+		for name, entries := range sections {
+			available := false
+			for _, entry := range entries {
+				available = available || entry != nil
+			}
+			if available && !strings.Contains(material.Prompt, "- "+name+"：") {
+				t.Fatalf("worker material omits available business context section %s: %s", name, path)
+			}
 		}
 		if material.Input.Handler == "engine.qa.execution.v4" {
 			in := material.Input.Validation

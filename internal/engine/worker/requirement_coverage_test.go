@@ -57,7 +57,7 @@ func TestRequirementCompletionBindsOriginalPointsAcrossRecovery(t *testing.T) {
 	}
 	completion := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["completion"].(map[string]any)
 	rows := completion["properties"].(map[string]any)["requirements"].(map[string]any)
-	if rows["minItems"] != 2 || rows["maxItems"] != 2 || !strings.Contains(rows["prefixItems"].([]any)[0].(map[string]any)["description"].(string), input.RequirementPoints[0].Requirement) {
+	if rows["minItems"] != 2 || rows["maxItems"] != 2 {
 		t.Fatal("completion schema lost exact scope or parent requirement semantics")
 	}
 }
@@ -122,13 +122,11 @@ func TestPlanRequirementAssignmentsUsePublishedPointOrder(t *testing.T) {
 	}
 	completion := material.ResultSchema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["completion"].(map[string]any)
 	rows := completion["properties"].(map[string]any)["requirements"].(map[string]any)["prefixItems"].([]any)
+	_, sections := contextBytes(t, input)
 	for i, point := range input.RequirementPoints {
-		if !strings.Contains(rows[i].(map[string]any)["description"].(string), point.Text) {
-			t.Fatal("published schema changed point order")
+		if !reflect.DeepEqual(sections["points"][i], point) || !strings.Contains(rows[i].(map[string]any)["description"].(string), "context points") {
+			t.Fatal("published point order or required evidence was lost")
 		}
-	}
-	if strings.Index(material.Prompt, input.RequirementPoints[0].Text) > strings.Index(material.Prompt, input.RequirementPoints[1].Text) {
-		t.Fatal("material changed point order")
 	}
 	completed, err := DecodeResultWithPaths(input, "result", []byte(`{"summary":"Implemented both input paths","completion":{"dod":[],"handoff":"Ready","requirements":["Actual valid result","Actual invalid error"]}}`), "actual-output", []string{"input.go"})
 	if err != nil {
@@ -151,11 +149,21 @@ func TestRequirementMaterialsKeepQualityAndHonestExecutionDuties(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"requirementPoints", input.RequirementPoints[0].Requirement, input.RequirementPoints[1].Text, "readability", "maintainability", "It does not establish QA execution", "completion.requirements"} {
-		if !strings.Contains(material.Prompt, required) {
-			t.Fatalf("material omitted current point or independent duty: %s", required)
+	context, sections := contextBytes(t, input)
+	if len(sections["points"]) != len(input.RequirementPoints) {
+		t.Fatal("assigned point inventory missing")
+	}
+	for _, required := range []string{input.RequirementPoints[0].Requirement, input.RequirementPoints[1].Text} {
+		if !strings.Contains(string(context), required) {
+			t.Fatal("on-demand original point omitted", required)
 		}
 	}
+	for _, required := range []string{"正确性", "可读性", "可维护性", "不能声称 QA 实测通过"} {
+		if !strings.Contains(material.Prompt, required) {
+			t.Fatal("independent engineering duty missing", required)
+		}
+	}
+
 }
 
 func TestRepairCompletionCoversOnlyConfirmedAffectedContribution(t *testing.T) {
@@ -211,8 +219,12 @@ func TestStandaloneRepairRequiresActualAffectedPointEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["requirements"].(map[string]any)
-	if rows["minItems"] != 1 || rows["maxItems"] != 1 || !strings.Contains(rows["prefixItems"].([]any)[0].(map[string]any)["description"].(string), input.RequirementPoints[1].Text) {
+	if rows["minItems"] != 1 || rows["maxItems"] != 1 {
 		t.Fatal("standalone schema used the complete planning inventory instead of actual duties")
+	}
+	_, repairContext := contextBytes(t, input)
+	if !reflect.DeepEqual(repairContext["repairPoints"], []any{input.RequirementPoints[1]}) {
+		t.Fatal("standalone original repair point was not readable")
 	}
 	for _, values := range []string{`[]`, `[""]`, `["actual error","unrelated value"]`, `[2]`} {
 		bad := strings.Replace(string(raw), `["Actual invalid input error restored"]`, values, 1)

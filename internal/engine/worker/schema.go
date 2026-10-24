@@ -238,6 +238,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 		if cases := repairCaseIDs(input.Validation); len(cases) > 0 {
 			fields["affectedCases"].(map[string]any)["items"] = indexSchema(cases)
+			fields["affectedCases"].(map[string]any)["description"] = "Select affected cases from context caseChoices; the program preserves the original deduplicated contract order."
 		} else {
 			delete(fields, "affectedCases")
 		}
@@ -337,8 +338,8 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 	if input.Handler == "engine.development.batch.v6" {
 		pending, positions, commands := pendingDevelopmentCommands(input)
 		duties := []any{}
-		for _, check := range pending {
-			item := map[string]any{"type": "string", "minLength": 1, "description": check.Goal}
+		for index := range pending {
+			item := map[string]any{"type": "string", "minLength": 1, "description": fmt.Sprintf("Prepare missing call %d in context calls order.", index+1)}
 			duties = append(duties, item)
 		}
 		if len(duties) > 0 {
@@ -353,13 +354,13 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 	}
 	if input.Handler == "engine.gate.v3" {
 		items := []any{}
-		for _, point := range input.RequirementPoints {
+		for index := range input.RequirementPoints {
 			item := fixedObject(map[string]any{
 				"status":   map[string]any{"type": "string", "enum": []string{protocol.OutcomePass, protocol.OutcomeFail}},
 				"evidence": map[string]any{"type": "string", "minLength": 1},
 				"findings": map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "uniqueItems": true},
 			}, []string{"status", "evidence"})
-			item["description"] = requirementDescription(point)
+			item["description"] = fmt.Sprintf("Judge issued requirement point %d from context points.", index+1)
 			items = append(items, item)
 		}
 		fields["requirements"] = orderedSchema(items)
@@ -396,19 +397,12 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 		findings, scopes, impacts, suggestions := []any{}, []any{}, []any{}, []any{}
 		observation := input.Validation.Observation
-		candidateDescriptions := []string{}
-		for index, source := range observation.Problems {
-			candidateDescriptions = append(candidateDescriptions, fmt.Sprintf("%d = existing problem input.validation.observation.problems[%d] (%s); judge its findings, including their original root-cause history, target, evidence and failedCases", index+1, index, source.ID))
-		}
-		for index, source := range observation.Findings {
-			candidateDescriptions = append(candidateDescriptions, fmt.Sprintf("%d = issued finding input.validation.observation.findings[%d] (%s); judge its finding, target, evidence and failedCases", len(observation.Problems)+index+1, index, source.Finding.ID))
-		}
 		for index, source := range observation.Findings {
 			item, err := resultTypeSchema(reflect.TypeOf(FindingJudgment{}))
 			if err != nil {
 				return nil, err
 			}
-			item["description"] = "Judge only this issued finding: " + source.Finding.ID
+			item["description"] = fmt.Sprintf("Judge current finding %d from context findings.", index+1)
 			properties := item["properties"].(map[string]any)
 			properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "SAME_AS", "DISMISSED"}}
 			candidates := []int{}
@@ -421,7 +415,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 				delete(properties, "sameAs")
 				properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "DISMISSED"}}
 			} else {
-				properties["sameAs"] = map[string]any{"type": "integer", "enum": candidates, "description": "Select only a candidate number; the program supplies its actual problem ID. A selected issued finding must be judged NEW in this result. Omit unless decision is SAME_AS.\n" + strings.Join(candidateDescriptions, "\n")}
+				properties["sameAs"] = map[string]any{"type": "integer", "enum": candidates, "description": "Select a related candidate by context related order: existing problems first, then current findings. A selected current finding must be judged NEW in this result. Omit unless decision is SAME_AS."}
 			}
 			if source.Finding.ExecutionFailure != nil {
 				delete(properties, "severity")
@@ -442,16 +436,16 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			if err != nil {
 				return nil, err
 			}
-			item["description"] = "Judge only this issued QA scope: " + string(source.Mode)
+			item["description"] = "Judge this issued QA scope in context scopes order."
 			item["properties"].(map[string]any)["cases"].(map[string]any)["items"] = indexSchema(source.ApprovedCases)
 			scopes = append(scopes, item)
 		}
-		for _, source := range input.Validation.Observation.GateImpacts {
+		for range input.Validation.Observation.GateImpacts {
 			item, err := resultTypeSchema(reflect.TypeOf(ImpactJudgment{}))
 			if err != nil {
 				return nil, err
 			}
-			item["description"] = "Judge only this issued gate impact: " + source.Gate
+			item["description"] = "Judge this issued gate impact in context gateImpacts order."
 			item["properties"].(map[string]any)["decision"] = map[string]any{"type": "string", "enum": []string{"INHERIT", "RERUN"}}
 			impacts = append(impacts, item)
 		}
@@ -460,7 +454,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			if err != nil {
 				return nil, err
 			}
-			item["description"] = "Judge only this issued optional QA suggestion: " + source.Suggestion.ID
+			item["description"] = "Judge this issued optional suggestion in context suggestions order."
 			properties := item["properties"].(map[string]any)
 			properties["decision"] = map[string]any{"type": "string", "enum": []string{"ACCEPT", "DEFER", "DECLINE"}}
 			cases := []string{}
@@ -491,8 +485,8 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 		completion := fields["completion"].(map[string]any)["properties"].(map[string]any)
 		items := []any{}
-		for _, criterion := range batch.DoD {
-			items = append(items, map[string]any{"type": "string", "minLength": 1, "description": criterion.Description})
+		for index := range batch.DoD {
+			items = append(items, map[string]any{"type": "string", "minLength": 1, "description": fmt.Sprintf("Actual evidence for criterion %d in the issued development context.", index+1)})
 		}
 		completion["dod"] = orderedSchema(items)
 		completion["requirements"] = requirementEvidenceSchema(input.RequirementPoints)
@@ -519,7 +513,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 				if err != nil {
 					return nil, err
 				}
-				item["description"] = "Change only this issued case: " + id
+				item["description"] = "Change only this affected case in context revision order; omitted fields retain original semantics."
 				for _, original := range input.Validation.Manifest.Cases {
 					if original.CaseID == id {
 						item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(original.Operations)
@@ -544,7 +538,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 				if err != nil {
 					return nil, err
 				}
-				item["description"] = "Change only this issued shared instruction: " + step.ID
+				item["description"] = "Change only this referenced shared instruction in original order; omitted fields retain original semantics."
 				item["properties"].(map[string]any)["artifacts"] = stringRevisionSchema(step.Artifacts)
 				item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(step.Operations)
 				if err != nil {
@@ -625,8 +619,8 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 
 		items := []any{}
-		for _, point := range input.Validation.Manifest.Points {
-			items = append(items, map[string]any{"anyOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": "Choose cases covering: " + point.ObservableBehavior}}})
+		for range input.Validation.Manifest.Points {
+			items = append(items, map[string]any{"anyOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": "Choose cases for this point in context coverage order. Null retains its relation; [] clears it."}}})
 		}
 		fields["coverage"] = orderedSchema(items)
 	}
@@ -657,11 +651,11 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 		item := map[string]any{"type": "array", "items": operation}
 		items := []any{}
-		for index, id := range input.Validation.CommandCases {
+		for index := range input.Validation.CommandCases {
 			entry := maps.Clone(item)
-			entry["description"] = "Supply only the invocation for approved case " + id
+			entry["description"] = "Supply only the missing invocation in context calls order."
 			if len(input.Validation.CommandSources) > 0 && strings.HasPrefix(input.Validation.CommandSources[index], "shared:") {
-				entry["description"] = "Supply only the invocation for approved shared preparation " + strings.TrimPrefix(input.Validation.CommandSources[index], "shared:") + " referenced by case " + id
+				entry["description"] = "Supply only this missing approved shared preparation invocation in context calls order."
 			}
 			entry["minItems"] = 1
 			items = append(items, entry)
@@ -857,13 +851,10 @@ func orderedSchema(items []any) map[string]any {
 	}
 	return schema
 }
-func requirementDescription(point requirement.Point) string {
-	return "Confirmed requirement: " + point.Requirement + "\nPoint: " + point.Text + "\nOracle: " + point.Oracle + "\nSource: " + point.Source
-}
 func requirementEvidenceSchema(points []requirement.Point) map[string]any {
 	items := []any{}
-	for _, point := range points {
-		items = append(items, map[string]any{"type": "string", "minLength": 1, "description": requirementDescription(point)})
+	for index := range points {
+		items = append(items, map[string]any{"type": "string", "minLength": 1, "description": fmt.Sprintf("Actual completion evidence for issued point %d from context points.", index+1)})
 	}
 	return orderedSchema(items)
 }
@@ -875,9 +866,9 @@ func standaloneRepairPoints(input protocol.WorkerInput) []requirement.Point {
 }
 func comparisonSchema(ids []string, item map[string]any, partial bool) map[string]any {
 	items := []any{}
-	for _, id := range ids {
+	for index := range ids {
 		value := maps.Clone(item)
-		value["description"] = "Compare the issued case: " + id
+		value["description"] = fmt.Sprintf("Compare issued case %d in context facts order with its approved oracle.", index+1)
 		if partial {
 			value = map[string]any{"anyOf": []any{value, map[string]any{"type": "null"}}}
 		}

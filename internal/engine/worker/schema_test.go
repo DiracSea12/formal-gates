@@ -251,33 +251,25 @@ func TestAuthorMaterialRequiresCleanArtifactDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			contracts := []string{"Deliver only actual authorized artifacts", "Temporary build and test outputs are not delivery artifacts", "remove your own temporary validation outputs", "produce them outside the workspace"}
-			if role.handler == "engine.qa.design.v6" && role.author {
-				contracts = []string{"Associate only actual test material files", "Remove temporary build and test outputs", "produce them outside the workspace", "Do not return a separate development path declaration"}
+			if material.ReadOnly == role.author {
+				t.Fatal("authoring qualification differs from current issued role")
+			}
+			if role.author && !strings.Contains(material.Prompt, "临时") {
+				t.Fatal("editable duty lacks temporary artifact handling")
+			}
+			if role.handler == "engine.qa.design.v6" {
+				fields := material.ResultSchema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)
+				if fields["paths"] != nil {
+					t.Fatal("QA schema asks the model to duplicate native file authority")
+				}
 			}
 			if role.handler == "engine.merge.resolve.v3" {
-				contracts = []string{"Report only the semantic resolution summary", "program supplies the exact original conflict paths", "Remove your temporary build and test outputs", "produce them outside the workspace"}
-			}
-			for _, contract := range contracts {
-				if strings.Contains(material.Prompt, contract) != role.author {
-					t.Fatalf("role %s delivery contract mismatch: %s", role.handler, contract)
-				}
-			}
-			if role.handler == "engine.qa.design.v6" && role.author {
 				fields := material.ResultSchema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)
-				if fields["paths"] != nil || strings.Contains(material.Prompt, "Deliver only actual authorized artifacts") {
-					t.Fatal("QA author material retained a duplicate path-reporting contract")
+				if fields["paths"] != nil || fields["summary"] == nil {
+					t.Fatal("merge result lost its exact semantic-only duty")
 				}
-			} else if role.handler == "engine.merge.resolve.v3" {
-				if strings.Contains(material.Prompt, "Deliver only actual authorized artifacts") || strings.Contains(material.Prompt, "exact changed paths") {
-					t.Fatal("conflict resolution requests issued paths")
-				}
-			} else if role.author && !strings.Contains(material.Prompt, "Deliver only actual authorized artifacts") {
-				t.Fatal("development author lost its artifact declaration")
 			}
-			if role.handler == "engine.qa.execution.v4" && !strings.Contains(material.Prompt, "Compare the issued complete native execution facts") {
-				t.Fatal("execution runtime contract lost")
-			}
+
 		})
 	}
 }
@@ -328,7 +320,7 @@ func TestQASchemaExcludesIssuedFacts(t *testing.T) {
 
 func TestCompletionSchemaUsesIssuedBatchKeys(t *testing.T) {
 	batch := protocol.DevelopmentBatch{ID: "owned", DoD: []protocol.DevelopmentCriterion{{ID: "behavior", Description: "declared behavior"}, {ID: "interface", Description: "declared interface"}}, Checks: []protocol.DevelopmentCheck{{ID: "build", Command: "go build ./..."}, {ID: "behavior-test", Command: "go test ./..."}}}
-	catalog := prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "development-worker", Content: "Develop the issued duty"}}}
+	catalog := prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "development-worker", Content: "Develop the issued duty"}, {ID: "repair-worker", Content: "Repair the issued duty"}}}
 	for _, role := range []string{"engine.development.batch.v6", "engine.repair.v7"} {
 		t.Run(role, func(t *testing.T) {
 			input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Handler: role, Provider: "host", Pending: protocol.PendingAction{ActionID: "issued", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed requirement"}, Validation: &protocol.ValidationInput{Development: &protocol.DevelopmentInput{Batch: batch}}}
@@ -348,8 +340,12 @@ func TestCompletionSchemaUsesIssuedBatchKeys(t *testing.T) {
 					t.Fatal("semantic evidence lost")
 				}
 			}
-			if !strings.Contains(material.Prompt, "do not copy IDs") || !strings.Contains(material.Prompt, "Approved command execution") {
-				t.Fatal("completion owner missing")
+			result, err := DecodeResultWithPaths(input, "actual", []byte(`{"summary":"Actual implementation","completion":{"dod":["behavior evidence","interface evidence"],"handoff":"Ready for program checks"}}`), "native-source", []string{})
+			if err != nil || result.Result.Validation.Development.Completion.DoD["behavior"] != "behavior evidence" || result.Result.Validation.Development.Completion.DoD["interface"] != "interface evidence" {
+				t.Fatal("completion evidence lost its original criteria", err)
+			}
+			if _, err := DecodeResultWithPaths(input, "invalid", []byte(`{"summary":"Actual implementation","completion":{"dod":["only one"],"handoff":"Ready"}}`), "native-source", []string{}); err == nil {
+				t.Fatal("missing criterion evidence admitted")
 			}
 
 			after, _ := json.Marshal(input)
@@ -391,10 +387,8 @@ func TestCompletionSchemaUsesIssuedBatchKeys(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, rule := range []string{"issued development batch or a proposed single batch", "Without either, omit completion", "report summary"} {
-					if !strings.Contains(material.Prompt, rule) {
-						t.Fatalf("repair output instruction missing %q", rule)
-					}
+				if len(material.Prompts.Actions) != 1 || material.Prompts.Actions[0].ID != "repair-worker" {
+					t.Fatal("repair lacks its own editable duty")
 				}
 				if development["completion"] != nil {
 					t.Fatal("unplanned repair exposed completion without a batch")
@@ -541,7 +535,7 @@ func TestPlanRouteSchemaUsesIssuedGateSelections(t *testing.T) {
 				}
 			}
 			input.AvailableRouteCandidates = nil
-			material, err := Render(input, prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "start-readiness"}, {ID: "development-plan"}, {ID: "development-worker"}}})
+			material, err := Render(input, prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "start-readiness"}, {ID: "development-plan"}, {ID: "development-worker"}, {ID: "repair-worker"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -638,7 +632,7 @@ func TestValidationRoleStatusUsesOnlyOwnedFiniteValues(t *testing.T) {
 			if strings.Contains(string(encoded), "resultTemplate") {
 				t.Fatal("mechanical template retained")
 			}
-			if !material.ReadOnly && !strings.Contains(material.Prompt, "Do not execute any VCS write operation; all VCS writes belong to engine adapters.") {
+			if !material.ReadOnly && !strings.Contains(material.Prompt, "不执行 VCS 写操作") {
 				t.Fatal("writable role lost adapter ownership or read-only inspection")
 			}
 			if strings.Contains(material.Prompt, "Do not stage, commit, submit or push") {
@@ -652,7 +646,7 @@ func TestValidationRoleStatusUsesOnlyOwnedFiniteValues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if material.ReadOnly || !strings.Contains(material.Prompt, "all VCS writes belong to engine adapters") {
+		if material.ReadOnly || !strings.Contains(material.Prompt, "不执行 VCS 写操作") {
 			t.Fatal("test authoring acquired VCS write ownership")
 		}
 	})
@@ -682,10 +676,9 @@ func TestExecutionMaterialExplainsFinalCompletedReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, instruction := range []string{"program derives checkpoint and overall status", "Completed FAIL judgments are complete", "return records []", "Missing native facts never establish PASS"} {
-		if !strings.Contains(material.Prompt, instruction) {
-			t.Fatalf("final report instruction missing: %s", instruction)
-		}
+	_, sections := contextBytes(t, input)
+	if !material.ReadOnly || len(sections["facts"]) != 0 {
+		t.Fatal("completed comparison was asked to edit or recompare original completed facts")
 	}
 	fields := material.ResultSchema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)
 	if fields["status"] != nil || fields["checkpoint"] != nil {

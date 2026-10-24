@@ -143,3 +143,42 @@ func TestConfirmedMaterialReadsKeepSemanticAndPhysicalAuthoritySeparate(t *testi
 		t.Fatal("semantic projection mutated original fact authority")
 	}
 }
+
+func TestBusinessRequirementSelectionsKeepSourceLocationsAndOriginalValues(t *testing.T) {
+	plan, err := json.Marshal(nativePlanForInheritance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "# Frozen requirement\r\n"
+	suffix := "```json\r\n{\"manifest\":{\"runId\":\"业务🙂\"}}\r\n```\r\n"
+	raw := prefix + "~~~formal-gates-plan\r\n" + string(plan) + "\r\n~~~\r\n" + suffix
+	business := prefix + suffix
+	input := roleMaterialInput("engine.review.worker.v3", coverage.ReviewBlackbox)
+	input.RequirementDocument.Path, input.RequirementDocument.Content = "requirements.md", raw
+	input.Materials = []protocol.IntakeMaterial{{Path: "design.md", Content: raw, Revision: "complete-source"}}
+	facts := []LocationFact{{Kind: "requirement", Content: []byte(business)}, {Kind: "material", Paths: []string{"design.md"}, Content: []byte(business)}}
+	value := Review{Findings: []Finding{{Severity: "P3", Message: "Original business value needs clarification", Locations: []Location{{Read: 1, Line: 3}, {Read: 2, Line: 3}, {RequirementLine: 3}}}}}
+	encoded, _ := json.Marshal(value)
+	event, err := DecodeResultWithFacts(input, "result", encoded, "original-result", nil, facts)
+	if err != nil || strings.Join(event.Result.Review.Findings[0].Locations, "|") != "requirements.md:6|design.md:6|requirements.md:6" {
+		t.Fatal("business-view finding did not map to original physical source lines", err)
+	}
+	qa := retainedDesignInput()
+	qa.RequirementDocument = input.RequirementDocument
+	qa.Validation.AffectedCases = []string{"keep"}
+	original := qa.Validation.Manifest.Cases[0].Operations
+	if len(original) == 0 {
+		t.Fatal("fixture has no original operation to preserve")
+	}
+	payload := []byte(`{"cases":[{"operations":[{"reuse":1,"stdin":{"read":1,"from":3,"to":3}}]}]}`)
+	result, err := DecodeResultWithFacts(qa, "result", payload, "original-source", nil, facts)
+	if err != nil || result.Result.Validation.Manifest.Cases[0].Operations[0].Stdin != "{\"manifest\":{\"runId\":\"业务🙂\"}}\r\n" {
+		t.Fatal("published business-view value moved or changed bytes", err)
+	}
+	if !bytes.Equal(facts[0].Content, []byte(business)) || string(facts[1].Content) != business {
+		t.Fatal("value/finding decode mutated original published evidence")
+	}
+	if _, err := LocationPaths([]Location{{Read: 1}}, facts, input.RequirementDocument); err == nil {
+		t.Fatal("semantic view granted physical delivery permission")
+	}
+}

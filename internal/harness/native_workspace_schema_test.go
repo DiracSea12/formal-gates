@@ -12,7 +12,7 @@ import (
 )
 
 func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
-	for _, action := range []string{"list", "read", "search", "requirement", "replace", "copy-range", "create", "mkdir", "remove", "copy", "move", "executable"} {
+	for _, action := range []string{"list", "read", "search", "requirement", "context", "replace", "copy-range", "create", "mkdir", "remove", "copy", "move", "executable"} {
 		t.Run(action, func(t *testing.T) {
 			directory, workspace := nativeToolFixture(t)
 			for name, body := range map[string]string{"source.txt": "alpha\nbeta\n", "target.txt": "zero\n"} {
@@ -86,6 +86,10 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 			case "requirement":
 				args["material"] = 2
 				invalid["material"] = 999
+			case "context":
+				args["section"] = "materials"
+				args["entry"] = 2
+				invalid["section"] = "input"
 			case "replace":
 				args["read"] = read("target.txt")
 				args["content"] = "changed\n"

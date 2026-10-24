@@ -14,8 +14,10 @@ import (
 	"strings"
 
 	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
@@ -959,22 +961,27 @@ func (f *Facade) workerMaterials(s *protocol.State, write bool) (map[string]Work
 	if len(inputs) == 0 {
 		return refs, nil
 	}
-	if !write {
-		materials, err := f.originalWorkerMaterials()
-		if err != nil {
-			return nil, err
+	materials, err := f.originalWorkerMaterials()
+	if err != nil {
+		return nil, err
+	}
+	for ref, value := range materials {
+		input, current := inputs[ref.ActionID]
+		if !current {
+			continue
 		}
-		for ref, value := range materials {
-			input, current := inputs[ref.ActionID]
-			if !current {
-				continue
+		input.Materials = value.Input.Materials
+		input.ImplementationChanges = value.Input.ImplementationChanges
+		input.WorkspaceFiles = value.Input.WorkspaceFiles
+		input.AvailableRouteCandidates = value.Input.AvailableRouteCandidates
+		if jsonValuesEqual(input, value.Input) {
+			if prior, exists := refs[ref.ActionID]; exists && prior != ref {
+				return nil, fmt.Errorf("issued action has multiple different materials for identical input")
 			}
-			input.Materials = value.Input.Materials
-			input.AvailableRouteCandidates = value.Input.AvailableRouteCandidates
-			if jsonValuesEqual(input, value.Input) {
-				refs[ref.ActionID] = ref
-			}
+			refs[ref.ActionID] = ref
 		}
+	}
+	if !write || len(refs) == len(inputs) {
 		return refs, nil
 	}
 	catalog, err := prompts.LoadPromptCatalog(f.admission.Target)
@@ -982,6 +989,9 @@ func (f *Facade) workerMaterials(s *protocol.State, write bool) (map[string]Work
 		return nil, err
 	}
 	for id, input := range inputs {
+		if _, exists := refs[id]; exists {
+			continue
+		}
 		ref, err := f.workerMaterial(input, catalog, write)
 		if err != nil {
 			return nil, err
@@ -992,6 +1002,36 @@ func (f *Facade) workerMaterials(s *protocol.State, write bool) (map[string]Work
 }
 
 func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.PromptCatalog, write bool) (WorkerMaterial, error) {
+	// Every existing artifact for this action must carry the same selected MD
+	// sources. Equality establishes one origin without mtime or map-order choices.
+	originals, err := f.originalWorkerMaterials()
+	if err != nil {
+		return WorkerMaterial{}, err
+	}
+	var frozen *prompts.PromptCatalog
+	var routes []string
+	for ref, original := range originals {
+		if ref.ActionID != input.Pending.ActionID || ref.AttemptID != input.Pending.AttemptID {
+			continue
+		}
+		if len(original.Prompts.Actions) == 0 {
+			return WorkerMaterial{}, fmt.Errorf("issued worker material lacks its selected prompt sources")
+		}
+		if frozen != nil && !jsonValuesEqual(*frozen, original.Prompts) {
+			return WorkerMaterial{}, fmt.Errorf("issued worker materials disagree on selected prompt sources")
+		}
+		value := original.Prompts
+		frozen = &value
+		if routes != nil && !slices.Equal(routes, original.Input.AvailableRouteCandidates) {
+			return WorkerMaterial{}, fmt.Errorf("issued worker materials disagree on available route choices")
+		}
+		routes = original.Input.AvailableRouteCandidates
+	}
+	if frozen != nil {
+		catalog = *frozen
+		input.AvailableRouteCandidates = slices.Clone(routes)
+	}
+
 	if input.Intake != nil {
 		for _, artifact := range input.Intake.Artifacts {
 			var data []byte
@@ -1009,6 +1049,10 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 			}
 			input.Materials = append(input.Materials, protocol.IntakeMaterial{Path: artifact.Path, Content: strings.ReplaceAll(string(data), "\r\n", "\n"), Revision: artifact.Revision})
 		}
+	}
+	input, err = PopulateWorkerFiles(input, f.vcs)
+	if err != nil {
+		return WorkerMaterial{}, err
 	}
 	material, err := worker.Render(input, catalog)
 	if err != nil {
@@ -1166,4 +1210,45 @@ func (f *Facade) originalWorkerMaterials() (map[WorkerMaterial]worker.Material, 
 		materials[ref] = value
 	}
 	return materials, nil
+}
+
+// PopulateWorkerFiles reads native immutable file facts at the material I/O
+// boundary. Render consumes the same payload during normal work and replay.
+func PopulateWorkerFiles(input protocol.WorkerInput, native *vcs.Provider) (protocol.WorkerInput, error) {
+	if input.Validation == nil || input.ImplementationBase == "" {
+		return input, nil
+	}
+	v := input.Validation
+	allowed := input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7" || input.Handler == "engine.merge.resolve.v3" || input.Handler == "engine.gate.v3" || (input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.review.rationale.v2") && v.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
+	if !allowed {
+		return input, nil
+	}
+	base, head := input.ImplementationBase, v.Binding.Candidate
+	if v.Workspace != nil && v.Workspace.Source != "" {
+		head = v.Workspace.Source
+	}
+	if input.Handler == "engine.qa.review.rationale.v2" && v.ReviewArtifact != nil {
+		head = v.ReviewArtifact.Identity
+	}
+	if input.Handler == "engine.gate.v3" && v.Gate != nil {
+		base, head = v.Gate.BaseSnapshot, v.Gate.Candidate.Identity
+	}
+	if head == "" {
+		return input, nil
+	}
+	changes, err := native.Changes(base, head)
+	if err != nil {
+		return input, err
+	}
+	entries, err := native.TreeEntries(head)
+	if err != nil {
+		return input, err
+	}
+	input.ImplementationChanges = changes
+	input.WorkspaceFiles = nil
+	for path := range entries {
+		input.WorkspaceFiles = append(input.WorkspaceFiles, path)
+	}
+	slices.Sort(input.WorkspaceFiles)
+	return input, nil
 }

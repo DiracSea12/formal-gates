@@ -1285,7 +1285,7 @@ func TestPackageInventoryAndCurrentHelp(t *testing.T) {
 	for _, entry := range receipt.Entries {
 		entrySet[entry.Path] = true
 	}
-	for _, required := range []string{"SKILL.md", "README.md", "README_EN.md", "formal-gates.manifest.json", "definitions/workflow.json", "references/requirements-precedence.md", "prompts/actions/qa-design.md", "gates/implementation-quality-gate.md", "internal/validate/workflow.go"} {
+	for _, required := range []string{"SKILL.md", "README.md", "README_EN.md", "formal-gates.manifest.json", "definitions/workflow.json", "references/requirements-precedence.md", "prompts/actions/qa-design-blackbox.md", "gates/implementation-quality-gate.md", "internal/validate/workflow.go"} {
 		if !entrySet[required] {
 			t.Fatalf("installed package inventory omits %s", required)
 		}

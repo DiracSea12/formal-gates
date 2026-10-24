@@ -2,6 +2,7 @@ package facade
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,9 +42,6 @@ func nativeQACheckDriverAt(t *testing.T, root string, configure func(*coverage.A
 	d.business(design, protocol.ValidationResult{Binding: qi.Binding, Status: "PASS", Manifest: &manifest})
 	review, ri := d.action("engine.qa.review.rationale.v2")
 	approved := approvedReview(manifest)
-	for _, step := range manifest.SharedSteps {
-		approved.SharedStepDecisions = append(approved.SharedStepDecisions, coverage.ReviewDecision{ID: step.ID, Status: coverage.StatusPass, Reason: "The public preparation, declared products and independence match the approved case prerequisites"})
-	}
 	d.business(review, protocol.ValidationResult{Binding: ri.Binding, Status: "PASS", Review: &approved})
 	if err := os.WriteFile(filepath.Join(di.Workspace.Path, "app.go"), []byte("package main // candidate input\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -65,6 +63,33 @@ func awaitQAInput(t *testing.T, d *validationDriver, ready func(protocol.Validat
 			t.Fatalf("native QA blocked: %+v", d.run.Next.Operator)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestNativeQASharedPreparationReviewHasOneDecisionPerStep(t *testing.T) {
+	t.Parallel()
+	d, manifest := nativeQACheckDriver(t, func(m *coverage.AcceptanceManifest) {
+		m.SharedSteps = []coverage.SharedStep{{ID: "prepare-input", Procedure: "Prepare the documented public input"}}
+		for i := range m.Cases {
+			m.Cases[i].SharedSteps = []string{"prepare-input"}
+		}
+	})
+	set := d.run.Validation.Sets[coverage.ReviewBlackbox]
+	if set == nil || set.Review == nil || len(set.Review.SharedStepDecisions) != len(manifest.SharedSteps) {
+		state := driverState(t, d)
+		var rejected []string
+		for _, result := range state.RejectedResults {
+			if result.Payload.Validation != nil && result.Payload.Validation.Review != nil {
+				rejected = append(rejected, fmt.Sprintf("%s; shared decisions=%d", result.Reason, len(result.Payload.Validation.Review.SharedStepDecisions)))
+			}
+		}
+		t.Fatalf("native shared preparation review was not accepted exactly once: %v", rejected)
+	}
+	for i, step := range manifest.SharedSteps {
+		decision := set.Review.SharedStepDecisions[i]
+		if decision.ID != step.ID || decision.Status != coverage.StatusPass || decision.Reason == "" {
+			t.Fatalf("accepted review lost its original shared preparation decision: %+v", decision)
+		}
 	}
 }
 

@@ -47,7 +47,7 @@ func TestSemanticRejectionFeedbackFollowsOriginalRetry(t *testing.T) {
 		if err := json.Unmarshal(body, &material); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(material.Input.Validation.Interruption, input.Interruption) || !strings.Contains(material.Prompt, rejected.Reason) {
+		if !reflect.DeepEqual(material.Input.Validation.Interruption, input.Interruption) || !strings.Contains(string(materialContextBytes(t, material)), rejected.Reason) {
 			t.Fatal("material lost original retry feedback")
 		}
 		d.reopen()

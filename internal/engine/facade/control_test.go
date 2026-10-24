@@ -307,7 +307,9 @@ func TestConfirmedRequirementContentRejectsChangedSourceAndRecoversAtomically(t 
 	t.Parallel()
 	for _, scenario := range []string{"source-changed", string(persistence.FaultIntentBefore), string(persistence.FaultCommitResponseLost)} {
 		t.Run(scenario, func(t *testing.T) {
-			d := plannedValidationDriver(t, nil, commandPlan(), "quality")
+			root := t.TempDir()
+			base := snapshotRepoCommits(t, root)[0]
+			d := plannedValidationDriverAtVCS(t, root, DefaultProvider, nil, base, nil, commandPlan(), "quality")
 			freeze, err := d.f.PrepareControl(ControlInput{Request: protocol.ControlRequestRequirementChange})
 			if err != nil {
 				t.Fatal(err)

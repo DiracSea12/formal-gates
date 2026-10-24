@@ -367,8 +367,8 @@ func TestSettledFindingReachesReadinessMaterial(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("public intake/REQUIREMENT→product P2→typed DISMISS→readiness; stableID=%s decision=%s revision=%s; inputHasID=%t promptHasID=%t promptHasReason=%t; reopenSameMaterial=true originalProductUnchanged=true", stableID, series.Adjudications[0].Decision, preview.Revision, bytes.Contains(inputBytes, []byte(stableID)), strings.Contains(readiness.Prompt, stableID), strings.Contains(readiness.Prompt, series.Adjudications[0].Reason))
-	for _, required := range []string{stableID, finding.Message, finding.Locations[0], series.Adjudications[0].Decision, series.Adjudications[0].Reason} {
-		if !bytes.Contains(inputBytes, []byte(required)) || !strings.Contains(readiness.Prompt, required) {
+	for _, required := range []string{finding.Message, finding.Locations[0], series.Adjudications[0].Decision, series.Adjudications[0].Reason} {
+		if !bytes.Contains(inputBytes, []byte(required)) || !bytes.Contains(materialContextBytes(t, readiness), []byte(required)) {
 			t.Errorf("original settled fact absent from typed input or readiness prompt: %q", required)
 		}
 	}

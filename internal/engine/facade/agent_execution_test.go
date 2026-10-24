@@ -112,7 +112,9 @@ func TestAgentExecutionExcludesUnclaimedCarriedMaterial(t *testing.T) {
 // when the host resumes the original native identity.
 func TestAgentExecutionRetainsOriginalAndResumedOwners(t *testing.T) {
 	t.Parallel()
-	d := newValidationDriver(t, "blackbox")
+	root := t.TempDir()
+	base := snapshotRepoCommits(t, root)[0]
+	d := plannedValidationDriverAtVCS(t, root, DefaultProvider, nil, base, nil, commandPlan(), "blackbox")
 	action, _ := d.action("engine.development.batch.v6")
 	claim := func(ref WorkerMaterial, resume string) string {
 		t.Helper()

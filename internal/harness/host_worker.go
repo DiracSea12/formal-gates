@@ -32,12 +32,17 @@ func hostWorkerInvocation(directory string) (host.CodexInvocation, host.CodexTur
 	return ref, turn, err
 }
 
-func HostWorkerToolSchemas(directory string) ([]any, error) {
+// HostWorkerPromptAndToolSchemas publishes the issued prompt and managed tools
+// after the caller has claimed its original host invocation.
+func HostWorkerPromptAndToolSchemas(directory string) (string, []any, error) {
 	tools, err := newNativeWorkspaceTools(directory)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return tools.schemas(), nil
+	if tools.material == nil {
+		return "", nil, fmt.Errorf("host worker requires its original issued material")
+	}
+	return tools.material.Prompt, tools.schemas(), nil
 }
 
 // InvokeHostWorkerTool shares the original managed workspace and semantic

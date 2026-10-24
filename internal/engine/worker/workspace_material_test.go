@@ -62,23 +62,24 @@ func TestRoleMaterialsKeepObservationsWithoutPhysicalWorkspaceBindings(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
+			context, _ := contextBytes(t, input)
 			for _, physical := range []string{workspace, receipts, "workspaceRoot", "workingDirectory", "parametersDigest", "requestDigest"} {
-				if strings.Contains(material.Prompt, physical) {
+				if strings.Contains(string(context), physical) {
 					t.Fatalf("%s actively sent a mechanical binding %q", handler, physical)
 				}
 			}
 			if handler == "engine.development.batch.v6" || handler == "engine.qa.execution.v4" || handler == "engine.repair.v7" || handler == "engine.repair.verify.v2" || handler == "engine.validation.observation.v2" {
 				for _, needed := range []string{"actual execution error", "actual stderr", "stdout proof", "actual executable sha256:tool", "actual environment", "original invocation", "actual output mentions /semantic/path"} {
-					if !strings.Contains(material.Prompt, needed) {
+					if !strings.Contains(string(context), needed) {
 						t.Fatalf("%s lost actual failure evidence %q", handler, needed)
 					}
 				}
 			}
 			if handler == "engine.qa.execution.v4" || handler == "engine.repair.v7" || handler == "engine.repair.verify.v2" || handler == "engine.validation.observation.v2" {
-				if !strings.Contains(material.Prompt, command) {
+				if !strings.Contains(string(context), command) {
 					// JSON escaping does not alter the approved value.
 					encoded, _ := json.Marshal(command)
-					if !strings.Contains(material.Prompt, string(encoded)) {
+					if !strings.Contains(string(context), string(encoded)) {
 						t.Fatal("approved shell text changed")
 					}
 				}

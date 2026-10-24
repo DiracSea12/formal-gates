@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/prompts"
+	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
 )
 
@@ -132,9 +134,6 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool) (*facade.Facade, s
 	for _, p := range catalog.Actions {
 		mustWriteCLI(t, filepath.Join(target, "prompts", "actions", p.ID+".md"), p.Content)
 	}
-	for _, p := range catalog.RoleRules {
-		mustWriteCLI(t, filepath.Join(target, "prompts", "roles", p.ID+".md"), p.Content)
-	}
 	for _, p := range catalog.Gates {
 		mustWriteCLI(t, filepath.Join(target, "gates", p.ID+".md"), p.Content)
 	}
@@ -189,6 +188,155 @@ func TestWorkflowHostBoundaryPreservesParallelNativeJob(t *testing.T) {
 	}
 	for _, rootHost := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rootHost=%t", rootHost), func(t *testing.T) { assertWorkflowHostBoundary(t, rootHost) })
+	}
+}
+
+func TestWorkflowWorkerClaimReturnsOriginalPromptAndTools(t *testing.T) {
+	f, _, _ := workflowHostBoundaryFixture(t, true)
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref facade.WorkerMaterial
+	var request map[string]any
+	for _, material := range run.WorkerMaterials {
+		candidate, _, _, _, err := f.WorkerExecutionRequest(material, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidate["provider"] == "codex" {
+			var issued struct {
+				Input protocol.WorkerInput `json:"input"`
+			}
+			body, err := os.ReadFile(material.Path)
+			if err != nil || json.Unmarshal(body, &issued) != nil {
+				t.Fatal("issued host material is unreadable", err)
+			}
+			if len(issued.Input.RequirementPoints) == 0 {
+				continue
+			}
+			ref, request = material, candidate
+			break
+		}
+	}
+	if ref.Path == "" {
+		t.Fatal("fixture did not issue a host worker")
+	}
+	parent, nativeHome := os.Getenv("CODEX_THREAD_ID"), run.Settings.Values.Native["codexConfigRoot"]
+	if err := f.PrepareHostWorker(ref, "", parent, nativeHome); err != nil {
+		t.Fatal(err)
+	}
+	const child = "33333333-3333-4333-8333-333333333333"
+	const turn = "44444444-4444-4444-8444-444444444444"
+	model, _ := request["model"].(string)
+	if model == "" {
+		model = "worker-model"
+	}
+	effort, _ := request["reasoning_effort"].(string)
+	if effort == "" {
+		effort = "high"
+	}
+	var records bytes.Buffer
+	for _, record := range []map[string]any{
+		{"type": "session_meta", "payload": map[string]any{"id": child, "source": map[string]any{"subagent": map[string]any{"thread_spawn": map[string]any{"parent_thread_id": parent}}}}},
+		{"type": "event_msg", "payload": map[string]any{"type": "task_started", "turn_id": turn}},
+		{"type": "turn_context", "payload": map[string]any{"turn_id": turn, "model": model, "effort": effort}},
+	} {
+		body, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records.Write(body)
+		records.WriteByte('\n')
+	}
+	mustWriteCLI(t, filepath.Join(nativeHome, "sessions", "2026", "10", "23", "rollout-local-"+child+".jsonl"), records.String())
+	t.Setenv("CODEX_THREAD_ID", child)
+	directory := facade.WorkerExecutionDirectory(ref, "")
+	materialBody, err := os.ReadFile(ref.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed struct {
+		Input protocol.WorkerInput `json:"input"`
+	}
+	if err := json.Unmarshal(materialBody, &signed); err != nil || len(signed.Input.RequirementPoints) == 0 {
+		t.Fatal("fixture did not issue original requirement points", err)
+	}
+	var originalRequest []byte
+	for range 2 {
+		var stdout, stderr bytes.Buffer
+		if code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "claim"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			t.Fatal("original child could not claim its prompt", stderr.String())
+		}
+		var result map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		prompt, tools, err := harness.HostWorkerPromptAndToolSchemas(directory)
+		if err != nil || prompt != request["prompt"] || result["prompt"] != prompt || result["claimed"] != true || len(result) != 5 {
+			t.Fatal("claim did not return only the issued prompt, reference, tools and claim guidance", result, err)
+		}
+		var returnedRef facade.WorkerMaterial
+		body, err := json.Marshal(result["material"])
+		if err != nil || json.Unmarshal(body, &returnedRef) != nil || returnedRef != ref {
+			t.Fatal("claim replaced the original material reference", result["material"], err)
+		}
+		wantTools, err := json.Marshal(tools)
+		gotTools, encodeErr := json.Marshal(result["tools"])
+		if err != nil || encodeErr != nil || !bytes.Equal(wantTools, gotTools) {
+			t.Fatal("claim changed the original managed tools", err, encodeErr)
+		}
+		if _, exposed := result["input"]; exposed {
+			t.Fatal("claim exposed internal input")
+		}
+		stdout.Reset()
+		if code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "workspace", "--arguments", `{"action":"context","section":"points","entry":1}`}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			t.Fatal("claimed original child could not read its business context", stderr.String())
+		}
+		var context struct {
+			Read  int      `json:"read"`
+			Lines []string `json:"lines"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &context); err != nil || context.Read == 0 {
+			t.Fatal("claimed context did not publish its original read", err)
+		}
+		var point requirement.Point
+		if err := json.Unmarshal([]byte(strings.Join(context.Lines, "")), &point); err != nil || !reflect.DeepEqual(point, signed.Input.RequirementPoints[0]) {
+			t.Fatal("claimed context differs from the original signed requirement point", err)
+		}
+		current, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if originalRequest != nil && !bytes.Equal(current, originalRequest) {
+			t.Fatal("repeated claim changed the original native request")
+		}
+		originalRequest = current
+	}
+	var changedRequest map[string]any
+	if err := json.Unmarshal(originalRequest, &changedRequest); err != nil {
+		t.Fatal(err)
+	}
+	changedRequest["prompt"] = "unissued prompt"
+	changedBody, err := json.Marshal(changedRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []struct {
+		path           string
+		body, original []byte
+		reason         string
+	}{
+		{filepath.Join(directory, "native-request.json"), changedBody, originalRequest, "native worker invocation differs from its original run/material/request"},
+		{ref.Path, append(append([]byte(nil), materialBody...), '\n'), materialBody, "worker material proof differs"},
+	} {
+		mustWriteCLI(t, changed.path, string(changed.body))
+		var stdout, stderr bytes.Buffer
+		code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "claim"}, IO{Stdout: &stdout, Stderr: &stderr})
+		mustWriteCLI(t, changed.path, string(changed.original))
+		if code == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), changed.reason) {
+			t.Fatal("claim returned a prompt after its original request or material digest changed", changed.path, stdout.String(), stderr.String())
+		}
 	}
 }
 

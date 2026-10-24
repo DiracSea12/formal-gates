@@ -75,3 +75,21 @@ func TestPlanStructureTracksDependenciesOwnershipAndCheckpoints(t *testing.T) {
 		}
 	}
 }
+func TestRequirementBusinessProjectionPreservesBytesAndSourceLines(t *testing.T) {
+	body, err := json.Marshal(ownedDevelopmentPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "# 原始业务\r\n```json\r\n{\"formal-gates-plan\":\"业务字段\",\"runId\":\"重复\"}\r\n```\r\n重复\r\n"
+	block := "~~~formal-gates-plan\r\n" + string(body) + "\r\n~~~\r\n"
+	suffix := "重复\r\n末行🙂"
+	content, lines, err := RequirementBusinessProjection(prefix + block + suffix)
+	if err != nil || content != prefix+suffix || !reflect.DeepEqual(lines, []int{1, 2, 3, 4, 5, 9, 10}) {
+		t.Fatal("retained bytes or source line mapping changed", lines, err)
+	}
+	plain := "````markdown\r\n~~~formal-gates-plan\r\nnot a program block\r\n~~~\r\n````\r\n"
+	content, lines, err = RequirementBusinessProjection(plain)
+	if err != nil || content != plain || !reflect.DeepEqual(lines, []int{1, 2, 3, 4, 5}) {
+		t.Fatal("ordinary example fence was consumed", lines, err)
+	}
+}

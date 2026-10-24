@@ -65,7 +65,8 @@ func TestApprovedPlanRetainsOmittedTopLevelContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(material.Prompt, "original first delivery") || !strings.Contains(material.Prompt, "original checkpoint reason") || !strings.Contains(material.Prompt, `"approvedPlan"`) {
+	context, _ := contextBytes(t, input)
+	if !strings.Contains(string(context), "original first delivery") || !strings.Contains(string(context), "original checkpoint reason") || strings.Contains(material.Prompt, "original first delivery") {
 		t.Fatal("plan role lacks original contract and positional source")
 	}
 	decode := func(raw string) *protocol.GranularityReview {

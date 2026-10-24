@@ -78,7 +78,8 @@ func TestRunInstallProjectCopiesInstallablePackage(t *testing.T) {
 	}
 	assertFileContains(t, filepath.Join(target, "prompts", "reviewer-base.md"), "reviewer base")
 	assertFileContains(t, filepath.Join(target, "prompts", "actions", "sample-action.md"), "sample action")
-	assertFileContains(t, filepath.Join(target, "prompts", "roles", "qa-design-blackbox.md"), "黑盒在从基线")
+	assertFileContains(t, filepath.Join(target, "prompts", "actions", "qa-design-blackbox.md"), "黑盒在从基线")
+	assertInstalledActionPayloads(t, source, target)
 	assertFileContains(t, filepath.Join(target, "gates", "sample-gate.md"), "sample gate")
 	for _, installedPackageEntry := range []string{"go.mod", "cmd", "internal", ".github"} {
 		if _, err := os.Stat(filepath.Join(target, installedPackageEntry)); err != nil {
@@ -116,7 +117,8 @@ func TestRunInstallCopiesPromptCatalogForEveryHost(t *testing.T) {
 			target := filepath.Join(project, filepath.FromSlash(tc.targetRel))
 			assertFileContains(t, filepath.Join(target, "prompts", "reviewer-base.md"), "reviewer base")
 			assertFileContains(t, filepath.Join(target, "prompts", "actions", "sample-action.md"), "sample action")
-			assertFileContains(t, filepath.Join(target, "prompts", "roles", "qa-design-blackbox.md"), "黑盒在从基线")
+			assertFileContains(t, filepath.Join(target, "prompts", "actions", "qa-design-blackbox.md"), "黑盒在从基线")
+			assertInstalledActionPayloads(t, source, target)
 			assertFileContains(t, filepath.Join(target, "gates", "sample-gate.md"), "sample gate")
 			assertInstalledScriptInventory(t, source, target)
 		})
@@ -1004,12 +1006,12 @@ func writeInstallSource(t *testing.T, skillText string) string {
 		t.Fatal("cannot locate CLI test source")
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
-	roleFiles, err := os.ReadDir(filepath.Join(repoRoot, "prompts", "roles"))
+	actionFiles, err := os.ReadDir(filepath.Join(repoRoot, "prompts", "actions"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range roleFiles {
-		rel := filepath.Join("prompts", "roles", file.Name())
+	for _, file := range actionFiles {
+		rel := filepath.Join("prompts", "actions", file.Name())
 		mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
 	}
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
@@ -1211,6 +1213,20 @@ func assertFileContains(t *testing.T, path, expected string) {
 	t.Helper()
 	if text := readFile(t, path); !strings.Contains(text, expected) {
 		t.Fatalf("expected %s to contain %q, got %q", path, expected, text)
+	}
+}
+
+func assertInstalledActionPayloads(t *testing.T, source, target string) {
+	t.Helper()
+	actions, err := os.ReadDir(filepath.Join(source, "prompts", "actions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range actions {
+		rel := filepath.Join("prompts", "actions", action.Name())
+		if got, want := readFile(t, filepath.Join(target, rel)), readFile(t, filepath.Join(source, rel)); got != want {
+			t.Fatalf("installed action %s differs from its package source", action.Name())
+		}
 	}
 }
 

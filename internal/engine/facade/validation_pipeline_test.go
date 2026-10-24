@@ -503,6 +503,9 @@ func approvedReview(m coverage.AcceptanceManifest) coverage.ReviewResult {
 	for _, p := range m.Points {
 		r.PointDecisions = append(r.PointDecisions, coverage.ReviewDecision{ID: p.PointID, Status: coverage.StatusPass})
 	}
+	for _, step := range m.SharedSteps {
+		r.SharedStepDecisions = append(r.SharedStepDecisions, coverage.ReviewDecision{ID: step.ID, Status: coverage.StatusPass, Reason: "The original shared preparation is reachable and its operations support the declared preconditions: " + step.Procedure})
+	}
 	for _, c := range m.Cases {
 		r.CaseDecisions = append(r.CaseDecisions, coverage.ReviewDecision{ID: c.CaseID, Status: coverage.StatusPass, Reason: fmt.Sprintf("Public entry and parameters, setup order and environment support %s; procedure %v records its evidence; oracle %v directly verifies the declared case scope.", c.CaseID, c.Steps, c.Oracle)})
 	}

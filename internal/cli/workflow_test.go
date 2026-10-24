@@ -125,15 +125,12 @@ func cliWorkflowFixture(t *testing.T) (string, string) {
 	cliGit(t, root, "commit", "--allow-empty", "-m", "base")
 	pkg := t.TempDir()
 	mustWriteCLI(t, filepath.Join(pkg, "prompts", "reviewer-base.md"), "shared contract\n")
-	for _, id := range prompts.RequiredActionIDs {
-		mustWriteCLI(t, filepath.Join(pkg, "prompts", "actions", id+".md"), id+" instructions\n")
-	}
 	catalog, err := prompts.LoadPromptCatalog(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rules := range catalog.RoleRules {
-		mustWriteCLI(t, filepath.Join(pkg, "prompts", "roles", rules.ID+".md"), rules.Content)
+	for _, action := range catalog.Actions {
+		mustWriteCLI(t, filepath.Join(pkg, "prompts", "actions", action.ID+".md"), action.Content)
 	}
 	mustWriteCLI(t, filepath.Join(pkg, "gates", "quality.md"), "quality checks\n")
 	return root, pkg

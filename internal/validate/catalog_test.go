@@ -122,7 +122,7 @@ func TestGateDiscoveryRejectsInvalidDirectEntries(t *testing.T) {
 func TestActionCatalogIsFixedWhileGatesRemainFileDriven(t *testing.T) {
 	for _, mutate := range []func(string){
 		func(root string) {
-			if err := os.Remove(filepath.Join(root, "prompts", "actions", "qa-review.md")); err != nil {
+			if err := os.Remove(filepath.Join(root, "prompts", "actions", "qa-review-blackbox.md")); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -145,15 +145,12 @@ func promptPackage(t *testing.T, gates map[string]string) string {
 	if err := os.MkdirAll(filepath.Join(root, "gates"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range prompts.RequiredActionIDs {
-		writeTestFile(t, filepath.Join(root, "prompts", "actions", id+".md"), id+" instructions\n")
-	}
 	catalog, err := prompts.LoadPromptCatalog(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rules := range catalog.RoleRules {
-		writeTestFile(t, filepath.Join(root, "prompts", "roles", rules.ID+".md"), rules.Content)
+	for _, action := range catalog.Actions {
+		writeTestFile(t, filepath.Join(root, "prompts", "actions", action.ID+".md"), action.Content)
 	}
 	for id, text := range gates {
 		writeTestFile(t, filepath.Join(root, "gates", id+".md"), text+"\n")
@@ -170,7 +167,7 @@ func writeTestFile(t *testing.T, path, text string) {
 	}
 }
 
-func TestRoleRulesStayPrivateAndBindCatalogAndPackageContent(t *testing.T) {
+func TestActionsBindCatalogAndPackageContent(t *testing.T) {
 	t.Parallel()
 	root := promptPackage(t, map[string]string{"quality": "checks"})
 	before, err := prompts.LoadPromptCatalog(root)
@@ -181,25 +178,22 @@ func TestRoleRulesStayPrivateAndBindCatalogAndPackageContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index, rules := range before.RoleRules {
-		t.Run(rules.ID, func(t *testing.T) {
-			if _, public := before.Action(rules.ID); public {
-				t.Fatal("role payload became a public action")
+	for index, action := range before.Actions {
+		t.Run(action.ID, func(t *testing.T) {
+			if _, gate := before.Gate(action.ID); gate {
+				t.Fatal("action payload became a gate")
 			}
-			if _, gate := before.Gate(rules.ID); gate {
-				t.Fatal("role payload became a gate")
-			}
-			path := filepath.Join(root, "prompts", "roles", rules.ID+".md")
+			path := filepath.Join(root, "prompts", "actions", action.ID+".md")
 			found := false
 			for _, entry := range inventory.Entries {
-				if entry.Path == filepath.ToSlash(filepath.Join("prompts", "roles", rules.ID+".md")) {
+				if entry.Path == filepath.ToSlash(filepath.Join("prompts", "actions", action.ID+".md")) {
 					found = true
 				}
 			}
 			if !found {
-				t.Fatal("role payload missing from original package inventory")
+				t.Fatal("action payload missing from original package inventory")
 			}
-			writeTestFile(t, path, rules.Content+"\nAdditional role duty.\n")
+			writeTestFile(t, path, action.Content+"\nAdditional action duty.\n")
 			after, err := prompts.LoadPromptCatalog(root)
 			if err != nil {
 				t.Fatal(err)
@@ -209,34 +203,34 @@ func TestRoleRulesStayPrivateAndBindCatalogAndPackageContent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if inventory.Digest == receipt.Digest {
-				t.Fatal("role body change escaped package binding")
+				t.Fatal("action body change escaped package binding")
 			}
-			wantRules := append([]prompts.PromptDefinition(nil), before.RoleRules...)
-			wantRules[index].Content = rules.Content + "\nAdditional role duty."
-			if !reflect.DeepEqual(after.RoleRules, wantRules) {
-				t.Fatal("catalog did not load the exact changed role payload and unchanged other roles")
+			wantActions := append([]prompts.PromptDefinition(nil), before.Actions...)
+			wantActions[index].Content = action.Content + "\nAdditional action duty."
+			if !reflect.DeepEqual(after.Actions, wantActions) {
+				t.Fatal("catalog did not load the exact changed action payload and unchanged other actions")
 			}
-			if got, ok := after.RoleRule(rules.ID); !ok || got != wantRules[index] {
-				t.Fatal("role lookup did not return the exact changed payload")
+			if got, ok := after.Action(action.ID); !ok || got != wantActions[index] {
+				t.Fatal("action lookup did not return the exact changed payload")
 			}
-			if before.Base != after.Base || !reflect.DeepEqual(before.Gates, after.Gates) || !reflect.DeepEqual(before.Actions, after.Actions) || !reflect.DeepEqual(before.RouteCandidates(), after.RouteCandidates()) {
-				t.Fatal("private role payload changed shared/gate/action/route content")
+			if before.Base != after.Base || !reflect.DeepEqual(before.Gates, after.Gates) || !reflect.DeepEqual(before.RouteCandidates(), after.RouteCandidates()) {
+				t.Fatal("action payload changed shared/gate/route content")
 			}
-			writeTestFile(t, path, rules.Content)
+			writeTestFile(t, path, action.Content)
 		})
 	}
 }
 
-func TestRoleRuleCatalogRejectsIncompletePayloads(t *testing.T) {
+func TestActionCatalogRejectsIncompletePayloads(t *testing.T) {
 	t.Parallel()
-	for _, missing := range []string{"gate", "qa", "qa-design-blackbox", "qa-design-whitebox", "qa-execution-blackbox", "qa-execution-whitebox", "qa-review-blackbox", "qa-review-whitebox"} {
+	for _, missing := range prompts.RequiredActionIDs {
 		t.Run(missing, func(t *testing.T) {
 			root := promptPackage(t, nil)
-			if err := os.Remove(filepath.Join(root, "prompts", "roles", missing+".md")); err != nil {
+			if err := os.Remove(filepath.Join(root, "prompts", "actions", missing+".md")); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := prompts.LoadPromptCatalog(root); err == nil {
-				t.Fatal("catalog accepted a missing required role payload")
+				t.Fatal("catalog accepted a missing required action payload")
 			}
 		})
 	}

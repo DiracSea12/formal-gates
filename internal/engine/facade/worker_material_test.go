@@ -632,7 +632,7 @@ func TestWorkerMaterialDriveAndReadOnlyRecovery(t *testing.T) {
 	if err := json.Unmarshal(body, &material); err != nil {
 		t.Fatal(err)
 	}
-	if material.Input.Pending.ActionID != ref.ActionID || material.Input.Pending.AttemptID != ref.AttemptID || material.Input.Review.Action != review.ProductReview || material.Input.Review.RequirementRevision != first.Review.RequirementRevision || !strings.Contains(material.Prompt, "[Shared reviewer contract]") || !strings.Contains(material.Prompt, "独立审查者契约") {
+	if material.Input.Pending.ActionID != ref.ActionID || material.Input.Pending.AttemptID != ref.AttemptID || material.Input.Review.Action != review.ProductReview || material.Input.Review.RequirementRevision != first.Review.RequirementRevision || !strings.Contains(material.Prompt, "[公共审查契约]") || !strings.Contains(material.Prompt, "独立审查者契约") {
 		t.Fatal("material lost actual binding or shared source contract")
 	}
 	state := readWorkerFile(t, filepath.Join(f.stateDir, "state.json"))

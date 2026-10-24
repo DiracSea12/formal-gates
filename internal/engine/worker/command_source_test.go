@@ -259,7 +259,7 @@ func TestSharedInvocationInputRetainsProceduresAndOriginalValueSelections(t *tes
 	}
 	fields := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)
 	entries := fields["commands"].(map[string]any)["prefixItems"].([]any)
-	if len(entries) != 3 || !strings.Contains(entries[0].(map[string]any)["description"].(string), "shared preparation first") || !strings.Contains(entries[2].(map[string]any)["description"].(string), "approved case approved") {
+	if len(entries) != 3 || !strings.Contains(entries[0].(map[string]any)["description"].(string), "shared preparation") || !strings.Contains(entries[2].(map[string]any)["description"].(string), "context calls order") {
 		t.Fatal("schema duties do not follow actual missing plans")
 	}
 	for _, forbidden := range []string{"caseId", "source", "stepId", "revision"} {
@@ -271,11 +271,16 @@ func TestSharedInvocationInputRetainsProceduresAndOriginalValueSelections(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	material, projection := comparisonMaterial(t, input, catalog)
-	if !reflect.DeepEqual(projection.Validation.CommandCases, v.CommandCases) || !reflect.DeepEqual(projection.Validation.CommandSources, v.CommandSources) || !reflect.DeepEqual(projection.Validation.Manifest.SharedSteps, v.Manifest.SharedSteps) {
-		t.Fatal("material lost original missing responsibilities/procedures")
+	material, err := Render(input, catalog)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(material.Prompt, "first original procedure") || !strings.Contains(material.Prompt, "second original procedure") || !strings.Contains(material.Prompt, "Supply only these missing invocation values") {
-		t.Fatal("missing invocation author cannot read original shared procedures")
+	_, sections := contextBytes(t, input)
+	if len(sections["calls"]) != 3 || sections["calls"][0].(map[string]any)["sharedStep"] != 1 || sections["calls"][1].(map[string]any)["sharedStep"] != 2 || sections["calls"][2].(map[string]any)["sharedStep"] != 0 {
+		t.Fatal("missing calls lost original source order")
 	}
+	if !reflect.DeepEqual(material.Input.Validation.CommandCases, v.CommandCases) || !reflect.DeepEqual(material.Input.Validation.CommandSources, v.CommandSources) || sections["sharedSteps"][0].(map[string]any)["procedure"] != "first original procedure" || sections["sharedSteps"][1].(map[string]any)["procedure"] != "second original procedure" {
+		t.Fatal("author cannot read the original approved preparation")
+	}
+
 }

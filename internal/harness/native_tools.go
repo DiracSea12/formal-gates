@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"formal-gates/internal/engine/coverage"
+	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 )
@@ -312,7 +314,11 @@ func (t *nativeWorkspaceTools) testOwned(relative string) bool {
 	if t.material == nil || t.material.Input.Handler != "engine.gate.v3" || t.material.Input.Validation == nil || t.material.Input.Validation.Gate == nil {
 		return false
 	}
-	for _, owned := range t.material.Input.Validation.Gate.TestOwnedPaths {
+	return testOwnedPath(relative, t.material.Input.Validation.Gate.TestOwnedPaths)
+}
+
+func testOwnedPath(relative string, paths []string) bool {
+	for _, owned := range paths {
 		if filepath.Clean(relative) == filepath.Clean(filepath.FromSlash(owned)) {
 			return true
 		}
@@ -364,6 +370,7 @@ func (t *nativeWorkspaceTools) path(relative string, followLeaf bool) (string, e
 
 type nativeWorkspaceArguments struct {
 	Material      int    `json:"material,omitempty"`
+	Section       string `json:"section,omitempty"`
 	Action        string `json:"action"`
 	Query         string `json:"query,omitempty"`
 	Listing       int    `json:"listing,omitempty"`
@@ -463,6 +470,8 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 		relative = fact.Paths[a.Entry-1]
 	}
 	switch a.Action {
+	case "context":
+		return t.readContext(a)
 	case "requirement":
 		if t.material == nil {
 			return nil, fmt.Errorf("action has no confirmed requirement material")
@@ -480,7 +489,11 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 				kind, paths = "material", []string{document.Path}
 			}
 		}
-		lines := strings.SplitAfter(document.Content, "\n")
+		content, sourceLines, err := protocol.RequirementBusinessProjection(document.Content)
+		if err != nil {
+			return nil, err
+		}
+		lines := strings.SplitAfter(content, "\n")
 		if len(lines) > 0 && lines[len(lines)-1] == "" {
 			lines = lines[:len(lines)-1]
 		}
@@ -494,23 +507,53 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 		if from < 1 || to < from || to > len(lines) {
 			return nil, fmt.Errorf("requirement line range is outside the bound original document")
 		}
-		number, err := t.publish(nativeToolFact{Kind: kind, Paths: paths, Content: []byte(document.Content)})
-		return map[string]any{"read": number, "path": document.Path, "contentDigest": document.ContentDigest, "from": from, "to": to, "lines": lines[from-1 : to]}, err
+		number, err := t.publish(nativeToolFact{Kind: kind, Paths: paths, Content: []byte(content)})
+		return map[string]any{"read": number, "path": document.Path, "contentDigest": document.ContentDigest, "from": from, "to": to, "lines": lines[from-1 : to], "sourceLines": sourceLines[from-1 : to]}, err
 	case "comparison":
 		if t.material == nil || t.material.Input.Validation == nil || t.material.Input.Validation.Workspace == nil {
 			return nil, fmt.Errorf("action has no issued native comparison")
 		}
 		input := t.material.Input
 		validation := input.Validation
-		base, head := "", ""
-		if validation.Gate != nil {
-			base, head = validation.Gate.BaseSnapshot, validation.Gate.Candidate.Identity
-		} else if validation.ReviewArtifact != nil {
+		gate := validation.Gate
+		previous, base, head := "", "", ""
+		if input.Handler == "engine.validation.observation.v2" && validation.Observation != nil {
+			observation := validation.Observation
+			switch a.Section {
+			case "scopes":
+				if a.Entry < 1 || a.Entry > len(observation.Scopes) {
+					return nil, fmt.Errorf("select an original observation scope with an issued native comparison")
+				}
+				scope := observation.Scopes[a.Entry-1]
+				if scope.BaselineCandidate == nil {
+					return nil, fmt.Errorf("selected observation scope has no original approved candidate")
+				}
+				base, head = scope.BaselineCandidate.Identity, observation.Candidate.Identity
+				gate = nil
+			case "", "gateImpacts":
+				impacts := observation.GateImpacts
+				if a.Entry < 1 || a.Entry > len(impacts) || impacts[a.Entry-1].Range == nil {
+					return nil, fmt.Errorf("select an original gate impact with an issued native comparison")
+				}
+				gate, previous = impacts[a.Entry-1].Range, impacts[a.Entry-1].Previous.Identity
+				if previous == "" {
+					return nil, fmt.Errorf("selected gate impact has no original approved candidate")
+				}
+			default:
+				return nil, fmt.Errorf("comparison section selects original scopes or gateImpacts")
+			}
+		} else if a.Entry != 0 || a.Section != "" {
+			return nil, fmt.Errorf("comparison entry and section select an original observation duty")
+		}
+		if gate != nil {
+			base, head = gate.BaseSnapshot, gate.Candidate.Identity
+		} else if input.Handler != "engine.validation.observation.v2" && validation.ReviewArtifact != nil {
 			base, head = validation.ReviewBase, validation.ReviewArtifact.Identity
 		}
 		if base == "" || head == "" {
 			return nil, fmt.Errorf("action has no issued native comparison")
 		}
+
 		resource := validation.Workspace
 		native := vcs.NewNative(resource.Path, input.VCS, nil).At(resource.Path, resource.Handle)
 		compare := func(base, head string) ([]any, error) {
@@ -520,7 +563,7 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 			}
 			readable := make([]any, 0, len(rows))
 			for _, row := range rows {
-				if t.testOwned(row.Path) {
+				if gate != nil && testOwnedPath(row.Path, gate.TestOwnedPaths) {
 					readable = append(readable, map[string]any{"path": row.Path, "kind": row.Kind, "testOwned": true})
 					continue
 				}
@@ -566,9 +609,16 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 			return nil, err
 		}
 		result := map[string]any{"changes": changes}
-		if validation.Gate != nil && len(validation.Gate.Slices) > 0 {
-			children := make([]any, 0, len(validation.Gate.Slices))
-			for _, span := range validation.Gate.Slices {
+		if previous != "" {
+			changes, err := compare(previous, head)
+			if err != nil {
+				return nil, err
+			}
+			result["changesSincePrevious"] = changes
+		}
+		if gate != nil && len(gate.Slices) > 0 {
+			children := make([]any, 0, len(gate.Slices))
+			for _, span := range gate.Slices {
 				rows, err := compare(span.BaseSnapshot, span.Snapshot)
 				if err != nil {
 					return nil, err
@@ -924,6 +974,65 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 	}
 }
 
+func (t *nativeWorkspaceTools) readContext(a nativeWorkspaceArguments) (any, error) {
+	if t.material == nil {
+		return nil, fmt.Errorf("action has no issued business context")
+	}
+	sections, err := worker.ContextSections(t.material.Input)
+	if err != nil {
+		return nil, err
+	}
+	if a.Section == "" {
+		if a.Entry != 0 || a.From != 0 || a.To != 0 {
+			return nil, fmt.Errorf("select a context section before an entry or line range")
+		}
+		names := make([]string, 0, len(sections))
+		for name := range sections {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		index := make([]any, 0, len(names))
+		for _, name := range names {
+			entries := []int{}
+			for i, value := range sections[name] {
+				if value != nil {
+					entries = append(entries, i+1)
+				}
+			}
+			index = append(index, map[string]any{"section": name, "count": len(entries), "entries": entries})
+		}
+		return map[string]any{"sections": index}, nil
+	}
+	entries, ok := sections[a.Section]
+	if !ok {
+		return nil, fmt.Errorf("select a context section available to this issued role")
+	}
+	entry := a.Entry
+	if entry == 0 {
+		entry = 1
+	}
+	if entry < 1 || entry > len(entries) || entries[entry-1] == nil {
+		return nil, fmt.Errorf("select an original available context entry")
+	}
+	body, err := json.MarshalIndent(entries[entry-1], "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.SplitAfter(string(body), "\n")
+	from, to := a.From, a.To
+	if from == 0 {
+		from = 1
+	}
+	if to == 0 {
+		to = min(len(lines), from+119)
+	}
+	if from < 1 || to < from || to > len(lines) {
+		return nil, fmt.Errorf("context line range is outside the original entry")
+	}
+	number, err := t.publish(nativeToolFact{Kind: "context", Content: body})
+	return map[string]any{"read": number, "section": a.Section, "entry": entry, "total": len(entries), "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to]}, err
+}
+
 // Semantic submissions are original tool evidence, scoped to this invocation.
 func (t *nativeWorkspaceTools) submitSemantics(raw json.RawMessage) (any, error) {
 	value, err := decodeUniqueKeys(raw)
@@ -997,11 +1106,42 @@ func nativeWorkspaceToolSchema(readOnly bool, materials ...*worker.Material) map
 	description := "Choose one action and only its declared fields. Search uses literal query text. Existing files select original listing/entry numbers. Published reads and numbers keep their original bytes and identities across continuation and resume."
 	if material != nil && material.Input.RequirementDocument.Content != "" {
 		add("requirement", []string{"material", "from", "to"}, nil)
-		description += " Requirement reads the frozen confirmed text: omit material for the formal requirement or select its issued material number, optionally from/to lines. It publishes semantic source evidence, without physical file authority."
+		description += " Requirement reads the frozen business text, excluding validated program plan blocks: omit material for the formal requirement or select its issued material number. Optional from/to selects published business-view lines; sourceLines maps each returned line to its original frozen source line. contentDigest identifies the complete frozen source, not the business view. It publishes semantic source evidence, without physical file authority."
+	}
+	if material != nil {
+		if sections, err := worker.ContextSections(material.Input); err == nil && len(sections) > 0 {
+			names := make([]string, 0, len(sections))
+			for name := range sections {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			fields["section"] = map[string]any{"type": "string", "enum": names}
+			add("context", nil, nil)
+			add("context", []string{"section", "entry", "from", "to"}, []string{"section"})
+			description += " Context lists this role's business sections when section is omitted. Select the original section/entry and optional from/to lines to read frozen business text; the default page is at most 120 lines. Entries retain their original numbers across continuation and resume. Context reads are semantic evidence and cannot select physical files for edits."
+		}
 	}
 	if material != nil && material.Input.Validation != nil && (material.Input.Validation.Gate != nil || material.Input.Validation.ReviewArtifact != nil) {
 		add("comparison", nil, nil)
 		description += " Comparison reads issued native versions."
+	}
+	if material != nil && material.Input.Handler == "engine.validation.observation.v2" && material.Input.Validation != nil && material.Input.Validation.Observation != nil {
+		observation := material.Input.Validation.Observation
+		if len(observation.GateImpacts) > 0 {
+			add("comparison", []string{"entry"}, []string{"entry"})
+		}
+		sections := []string{}
+		if len(observation.Scopes) > 0 {
+			sections = append(sections, "scopes")
+		}
+		if len(observation.GateImpacts) > 0 {
+			sections = append(sections, "gateImpacts")
+		}
+		if len(sections) > 0 {
+			fields["section"] = map[string]any{"type": "string", "enum": sections}
+			add("comparison", []string{"section", "entry"}, []string{"section", "entry"})
+			description += " For observation comparison select section and its original entry. Scopes compare their original approved candidate to the current candidate. GateImpacts read the full issued gate range, slice ranges and changes since the approved candidate, excluding QA-owned contents; omitting section selects gateImpacts. Native versions come only from the issued duty."
+		}
 	}
 	if !readOnly {
 		add("replace", []string{"read", "from", "to", "content"}, []string{"read", "from", "to", "content"})

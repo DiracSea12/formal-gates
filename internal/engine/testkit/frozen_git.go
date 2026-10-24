@@ -111,6 +111,19 @@ func (r *FrozenGitRepo) Run(dir, command string, args ...string) (string, error)
 			return "## HEAD (no branch)\nM  app.go", nil
 		}
 		return "## HEAD (no branch)", nil
+	case len(args) == 4 && args[0] == "ls-tree" && args[1] == "-r" && args[2] == "-z":
+		identity := strings.ToLower(args[3])
+		if identity == "head" {
+			identity = head
+		}
+		if tree, ok := r.trees[identity]; ok {
+			identity = tree
+		}
+		object, ok := r.objects[identity]
+		if !ok {
+			return "", fmt.Errorf("frozen git fixture: unknown tree identity %s", args[3])
+		}
+		return "100644 blob " + object + "\tapp.go\x00", nil
 	case len(args) == 8 && strings.Join(args[:5], " ") == "diff --raw --no-abbrev --no-renames -z" && args[7] == "--":
 		object := func(identity string) (string, bool) {
 			if tree, ok := r.trees[identity]; ok {
