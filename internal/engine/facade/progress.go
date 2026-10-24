@@ -16,26 +16,31 @@ import (
 // Progress is a read-only view of authoritative state and original job evidence.
 // Durations include waits and remain individual intervals, never parallel sums.
 type Progress struct {
-	Root                string              `json:"root"`
-	Failed              int                 `json:"failed"`
-	Retired             int                 `json:"retired"`
-	CountScope          string              `json:"countScope"`
-	RunID               string              `json:"runId"`
-	Revision            uint64              `json:"revision"`
-	AfterRevision       uint64              `json:"afterRevision"`
-	ElapsedMillis       *int64              `json:"elapsedMillis"`
-	TimeSource          string              `json:"timeSource"`
-	Completed           int                 `json:"completed"`
-	Running             int                 `json:"running"`
-	NotStarted          int                 `json:"notStarted"`
-	Blocked             map[string]string   `json:"blocked"`
-	Current             []OperationProgress `json:"current"`
-	NewResults          []ResultProgress    `json:"newResults"`
-	PreparationReused   int                 `json:"preparationReused"`
-	PreparationExecuted int                 `json:"preparationExecuted"`
-	NativeCalls         int                 `json:"observedNativeCalls"`
-	NativeCallSource    string              `json:"nativeCallSource"`
-	RepeatedExecutions  []RepeatProgress    `json:"repeatedExecutions"`
+	Root                 string               `json:"root"`
+	Failed               int                  `json:"failed"`
+	Retired              int                  `json:"retired"`
+	CountScope           string               `json:"countScope"`
+	RunID                string               `json:"runId"`
+	Revision             uint64               `json:"revision"`
+	AfterRevision        uint64               `json:"afterRevision"`
+	ElapsedMillis        *int64               `json:"elapsedMillis"`
+	TimeSource           string               `json:"timeSource"`
+	Completed            int                  `json:"completed"`
+	Running              int                  `json:"running"`
+	NotStarted           int                  `json:"notStarted"`
+	Blocked              map[string]string    `json:"blocked"`
+	Current              []OperationProgress  `json:"current"`
+	NewResults           []ResultProgress     `json:"newResults"`
+	PreparationReused    int                  `json:"preparationReused"`
+	PreparationExecuted  int                  `json:"preparationExecuted"`
+	NativeCalls          int                  `json:"observedNativeCalls"`
+	NativeCallSource     string               `json:"nativeCallSource"`
+	RepeatedExecutions   []RepeatProgress     `json:"repeatedExecutions"`
+	Materials            []MaterialProgress   `json:"materials"`
+	Invocations          []InvocationProgress `json:"invocations"`
+	TimingAvailability   string               `json:"timingAvailability"`
+	RecordedNativeMillis *int64               `json:"recordedNativeMillis"`
+	RecordedCheckMillis  *int64               `json:"recordedCheckMillis"`
 }
 type OperationProgress struct {
 	ActionID       string `json:"actionId"`
@@ -81,12 +86,18 @@ func (f *Facade) ProgressSince(after uint64, observe func(string) bool) (Progres
 	if state == nil {
 		return p, nil
 	}
+	p.Materials, p.Invocations, err = f.progressMaterials(state)
+	if err != nil {
+		return Progress{}, err
+	}
+	p.TimingAvailability = "recordedNativeMillis and recordedCheckMillis are separate unions of available process intervals, not additive user waiting time; issue and acceptance revisions are recorded but their wall times, confirmation waits and host handoff waits are unavailable; process intervals include waits and do not isolate model response time"
 	if start, e := time.Parse(time.RFC3339Nano, state.StartedAt); e == nil && !end.IsZero() && !end.Before(start) {
 		duration := end.Sub(start).Milliseconds()
 		p.ElapsedMillis = &duration
 		p.TimeSource = "state.startedAt to observation/terminal-summary.completedAt; includes waits"
 	}
 	ids := []string{}
+	nativeIntervals := []progressInterval{}
 	for id := range state.DispatchIssueRevisions {
 		ids = append(ids, id)
 	}
@@ -134,6 +145,9 @@ func (f *Facade) ProgressSince(after uint64, observe func(string) bool) (Progres
 				}
 			}
 			view.DurationMillis, view.TimeSource = progressDuration(process, stopped, end)
+			if interval, ok := progressRecordedInterval(process, stopped, end); ok {
+				nativeIntervals = append(nativeIntervals, interval)
+			}
 			if current == nil || view.Status == "RUNNING" || progressEpoch(process["started_at"]) > progressDirectoryStart(current.Evidence) {
 				copy := view
 				current = &copy
@@ -245,6 +259,12 @@ func (f *Facade) ProgressSince(after uint64, observe func(string) bool) (Progres
 		p.Current = append(p.Current, view)
 	}
 	sort.Slice(p.Current, func(i, j int) bool { return p.Current[i].ActionID < p.Current[j].ActionID })
+	p.RecordedNativeMillis = progressIntervalUnion(nativeIntervals)
+	checkIntervals, err := f.progressCheckIntervals(state, end)
+	if err != nil {
+		return Progress{}, err
+	}
+	p.RecordedCheckMillis = progressIntervalUnion(checkIntervals)
 	return p, nil
 }
 func firstProgressReason(first, fallback string) string {
@@ -282,14 +302,10 @@ func progressDirectoryStart(directory string) float64 {
 	return progressEpoch(value["started_at"])
 }
 func progressDuration(process, exit map[string]any, now time.Time) (*int64, string) {
-	start := progressEpoch(process["started_at"])
-	end := progressEpoch(exit["finished_at"])
-	if end == 0 {
-		end = float64(now.UnixNano()) / 1e9
-	}
-	if start <= 0 || end < start {
+	interval, ok := progressRecordedInterval(process, exit, now)
+	if !ok {
 		return nil, "unavailable: timestamps missing"
 	}
-	duration := int64((end - start) * 1000)
+	duration := int64((interval.end - interval.start) * 1000)
 	return &duration, "original process.started_at to exit.finished_at or observation; includes waits"
 }

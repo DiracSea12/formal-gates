@@ -108,7 +108,10 @@ func TestHostWorkerQAMaterialPreservesIssuedProtocolValues(t *testing.T) {
 	if complete == material {
 		t.Fatal("completed native facts did not produce their current material")
 	}
-
+	progress, err := d.f.ProgressSince(0, nil)
+	if err != nil || progress.RecordedCheckMillis == nil || *progress.RecordedCheckMillis <= 0 {
+		t.Fatal("completed real checks lack their recorded timing intervals", progress.RecordedCheckMillis, err)
+	}
 	for _, name := range []string{"complete facts", "persisted complete facts"} {
 		if name == "persisted complete facts" {
 			d.reopen()
