@@ -99,7 +99,7 @@ func TestChildCreationInheritsConfirmedRequirementAndCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	child.confirmSliceRoute(protocol.RouteDecision{Gates: []string{"quality", "security"}, Selected: []string{"quality", "security"}}, sliceLanePlan())
 
 	child.drive()
@@ -151,7 +151,7 @@ func TestChildCreationInheritsConfirmedRequirementAndCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sibling := &validationDriver{t: t, f: other, run: otherRun, revision: master.revision, git: other.vcs}
+	sibling := &validationDriver{t: t, f: other, run: otherRun, revision: master.revision, git: other.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	if err := os.WriteFile(filepath.Join(other.vcs.Root(), "requirements.md"), []byte(document+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,8 @@ func nativeMasterAt(t *testing.T, root, base string, inventory *protocol.Coverag
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &validationDriver{t: t, f: f, run: run, revision: revision, provider: f.admission.Provider, git: f.vcs}
+	// The isolated native-project user approves each complete check only when its original concrete call is displayed.
+	d := &validationDriver{t: t, f: f, run: run, revision: revision, provider: f.admission.Provider, git: f.vcs, fullTestConfirmation: confirmTinyProjectFullTests}
 	retainNativeEvidence(t, f)
 	d.drive()
 	return d
@@ -583,7 +584,7 @@ func TestControllerCreatesIndependentChildrenFromAcceptedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: d.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: d.revision, git: f.vcs, fullTestConfirmation: d.fullTestConfirmation}
 	child.confirmSliceRoute(protocol.RouteDecision{Gates: []string{"quality"}, Selected: []string{"quality"}}, sliceLanePlan())
 
 	child.drive()
@@ -995,7 +996,7 @@ func TestMasterAbortWaitsForReleasedChildEffectsBeforeTargetCleanup(t *testing.T
 				if err != nil {
 					t.Fatal(err)
 				}
-				child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+				child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 				children[i] = child
 				paths = append(paths, parent.NativeResources[plan.ResourceID].Path)
 				if !inFlight {
@@ -1243,7 +1244,7 @@ func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				child := &validationDriver{t: t, f: childFacade, run: childRun, revision: master.revision, git: childFacade.vcs}
+				child := &validationDriver{t: t, f: childFacade, run: childRun, revision: master.revision, git: childFacade.vcs, fullTestConfirmation: master.fullTestConfirmation}
 				children = append(children, child)
 				state := driverState(t, child)
 				metadata, err := childFacade.request()

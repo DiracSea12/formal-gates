@@ -1,6 +1,7 @@
 package facade
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -245,6 +246,45 @@ func TestDevelopmentCheckExactCommandAndObservedReceipt(t *testing.T) {
 	}
 	s = snap.State
 	dependent := developmentCheckIntent(t, f, s, base, "dependent", nativeFixtureCommand("test \"$(cat generated)\" = 'a b'; printf 'dependent'", "if ([IO.File]::ReadAllText('generated') -cne 'a b') { exit 1 }; [Console]::Write('dependent')"))
+	candidate, err := f.PrepareControl(ControlInput{Request: protocol.ControlValidation, Validation: &ValidationControlInput{Kind: protocol.CheckFullTests, Target: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := func(value any) error {
+		choice, ok := value.(ControlCandidate)
+		if !ok || choice.FullTestInvocation == nil || choice.FullTestInvocation.Command != nativeFixtureCommand("test \"$(cat generated)\" = 'a b'; printf 'dependent'", "if ([IO.File]::ReadAllText('generated') -cne 'a b') { exit 1 }; [Console]::Write('dependent')") || choice.FullTestInvocation.WorkingDirectory != first.WorkingDirectory || choice.FullTestInvocation.SourceIdentity == "" || choice.FullTestInvocation.SourceDigest == "" {
+			return fmt.Errorf("user confirmation differs from the original dependent invocation")
+		}
+		return nil
+	}
+	if _, _, err := f.SubmitUserControl(candidate, confirm); err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := 0
+	for index, item := range run.PendingAsks {
+		if item.Validation != nil && item.Validation.Kind == protocol.CheckFullTests {
+			ask = index + 1
+		}
+	}
+	if ask == 0 {
+		t.Fatal("dependent check has no original full-test approval request")
+	}
+	approval, err := f.PrepareControl(ControlInput{Ask: ask, Choice: "approve", Reason: "Explicit user confirmation of the isolated dependent check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.SubmitUserControl(approval, confirm); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = f.engine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = snap.State
 	if result := observeDevelopmentCheck(t, f, s, dependent, true); result.ExitCode != 0 {
 		t.Fatalf("same batch generator dependency lost %#v", result)
 	}
@@ -641,4 +681,198 @@ func TestDevelopmentPreparesCallsInCleanWorkspace(t *testing.T) {
 		t.Fatalf("clean source did not pass every actual check: %d", checked)
 	}
 	retainNativeEvidence(t, d.f)
+}
+
+func TestDevelopmentFullTestRequiresSeparateUserControl(t *testing.T) {
+	build := protocol.DevelopmentCheck{ID: "source-build", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("printf build", "[Console]::Write('build')")}
+	suite := protocol.DevelopmentCheck{ID: "suite", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("printf full >> suite-executions; printf full", "[IO.File]::AppendAllText('suite-executions','full'); [Console]::Write('full')")}
+	f, state, base := developmentCheckFixture(t, build, suite)
+	first := developmentCheckIntent(t, f, state, base, build.ID, build.Command)
+	if result := observeDevelopmentCheck(t, f, state, first, true); result.ExitCode != 0 {
+		t.Fatal(result)
+	}
+	waiting, err := f.Drive()
+	if err != nil || len(waiting.FullTestApprovalRequired) != 1 || waiting.RunID != f.runID {
+		t.Fatal("full tests did not remain a visible local approval wait", waiting.FullTestApprovalRequired, err)
+	}
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := FullTestChecks(run)
+	if len(checks) != 1 {
+		t.Fatal("original full test choice missing", checks)
+	}
+	directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(checks[0].ActionID, ":", "-"))
+	for _, name := range []string{"owner", "process.json", "exit.json"} {
+		if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Fatal("unauthorized full tests acquired execution", name, err)
+		}
+	}
+	candidate, err := f.PrepareControl(ControlInput{Request: protocol.ControlValidation, Validation: &ValidationControlInput{Kind: protocol.CheckFullTests, Target: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := candidate.FullTestInvocation; p == nil || p.Command != suite.Command || p.Tool == "" || len(p.Arguments) == 0 || p.WorkingDirectory == "" || p.Environment["FORMAL_GATES_WORKSPACE"] != p.WorkingDirectory || p.SourceIdentity == "" || p.SourceDigest == "" {
+		t.Fatal("user cannot inspect the complete original invocation", p)
+	}
+	changed := candidate
+	altered := *candidate.FullTestInvocation
+	altered.Command = "different displayed command"
+	changed.FullTestInvocation = &altered
+	prompted := false
+	if _, _, err := f.SubmitUserControl(changed, func(any) error { prompted = true; return nil }); err == nil || prompted {
+		t.Fatal("changed invocation reached user confirmation", err)
+	}
+	if _, _, err := f.SubmitControl(candidate, func(any) error { return nil }); err == nil || !strings.Contains(err.Error(), "USER_CONTROL_REQUIRED") {
+		t.Fatal("model could request full test approval", err)
+	}
+	if _, _, err := f.SubmitUserControl(candidate, func(any) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	run, err = f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := 0
+	for index, item := range run.PendingAsks {
+		if item.Validation != nil && item.Validation.Kind == protocol.CheckFullTests {
+			ask = index + 1
+		}
+	}
+	if ask == 0 {
+		t.Fatal("full test approval missing")
+	}
+	approve, err := f.PrepareControl(ControlInput{Ask: ask, Choice: "approve", Reason: "Explicit user confirmation of this exact fixture suite"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.SubmitControl(approve, func(any) error { return nil }); err == nil {
+		t.Fatal("model approval bypassed user interaction")
+	}
+	if _, _, err := f.SubmitUserControl(approve, func(any) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Drive(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state = snapshot.State
+	intent := checks[0]
+	result := observeDevelopmentCheck(t, f, state, intent, true)
+	if result.ExitCode != 0 || result.StdoutText != "full" {
+		t.Fatal("approved suite did not execute original command", result)
+	}
+	reopened, err := Open(f.root, f.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay := observeDevelopmentCheck(t, reopened, state, intent, true); !reflect.DeepEqual(result, replay) {
+		t.Fatal("reopen changed original suite receipt")
+	}
+	body, err := os.ReadFile(filepath.Join(result.WorkingDirectory, "suite-executions"))
+	if err != nil || string(body) != "full" {
+		t.Fatal("approved suite did not execute exactly once", string(body), err)
+	}
+}
+
+func TestFullTestApprovalWaitPreservesParallelWorkAndRecovery(t *testing.T) {
+	d := nativeMasterDriver(t)
+	plan := commandPlan()
+	build := protocol.DevelopmentCheck{ID: "build", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("printf build", "[Console]::Write('build')")}
+	suite := protocol.DevelopmentCheck{ID: "suite", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("printf x >> suite-executions; printf suite; printf detail >&2", "[IO.File]::AppendAllText('suite-executions','x'); [Console]::Write('suite'); [Console]::Error.Write('detail')")}
+	plan.Batches[0].Checks = []protocol.DevelopmentCheck{build, suite}
+	passPreDevelopmentReviews(t, d, plan)
+	d.control(protocol.ControlConfirmTopology, "no-split", protocol.ReviewDecisionPayload{Topology: &protocol.TopologyDecision{Decision: "no-split", Note: "One tiny command and independent QA design"}})
+	d.confirmRoute(routeDecisionForGates([]string{"quality", "blackbox"}))
+	d.drive()
+	development, input := planBatchAction(d, "command")
+	design, qa := d.action("engine.qa.design.v6")
+	material := d.run.WorkerMaterials[design]
+	original, err := os.ReadFile(material.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(input.Workspace.Path, "app.go"), []byte("package main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d.business(development, protocol.ValidationResult{Binding: input.Binding, Status: "PASS", Development: batchEvidence(input)})
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		d.run, err = d.f.Drive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(d.run.FullTestApprovalRequired) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("original suite never reached its local approval wait")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	checks := FullTestChecks(d.run)
+	if len(checks) != 1 || checks[0].ActionID != d.run.FullTestApprovalRequired[0] {
+		t.Fatal("approval wait lost its original suite", checks)
+	}
+	intent := checks[0]
+	directory := filepath.Join(d.f.stateDir, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
+	for attempt := range 2 {
+		if attempt != 0 {
+			d.f, err = Open(d.f.root, d.f.runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		d.run, err = d.f.Drive()
+		if err != nil || d.run.RunID != d.f.runID || len(d.run.FullTestApprovalRequired) != 1 || d.run.FullTestApprovalRequired[0] != intent.ActionID {
+			t.Fatal("local approval wait became a global failure", d.run.RunID, err)
+		}
+		if _, pending := d.run.PendingActions[design]; !pending || d.run.WorkerMaterials[design] != material {
+			t.Fatal("independent signed QA work was lost during the suite wait")
+		}
+		body, err := os.ReadFile(material.Path)
+		if err != nil || !bytes.Equal(body, original) {
+			t.Fatal("waiting changed original QA material", err)
+		}
+		for _, name := range []string{"request.json", "owner", "process.json", "exit.json"} {
+			if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+				t.Fatal("unapproved suite acquired an execution effect", name, err)
+			}
+		}
+	}
+	manifest := simpleManifest(qa)
+	d.business(design, protocol.ValidationResult{Binding: qa.Binding, Status: "PASS", Manifest: &manifest})
+	d.run, err = d.f.Drive()
+	if err != nil || len(d.run.FullTestApprovalRequired) != 1 {
+		t.Fatal("accepting parallel QA lost the independent full-suite wait", err)
+	}
+	state := driverState(t, d)
+	if state.Results[design].Validation == nil || !reflect.DeepEqual(state.Results[design].Validation.Manifest, &manifest) {
+		t.Fatal("parallel QA result was not accepted through its original business path")
+	}
+	if _, pending := d.run.PendingActions[design]; pending {
+		t.Fatal("accepted parallel QA work remains pending")
+	}
+	d.fullTestConfirmation = confirmTinyProjectFullTests
+	d.confirmFullTest(intent.ActionID)
+	state = driverState(t, d)
+	result := observeDevelopmentCheck(t, d.f, state, intent, true)
+	if result.ExitCode != 0 || result.StdoutText != "suite" || result.StderrText != "detail" {
+		t.Fatal("authorized original full check lost its real dual-stream receipt", result)
+	}
+	reopened, err := Open(d.f.root, d.f.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay := observeDevelopmentCheck(t, reopened, state, intent, true); !reflect.DeepEqual(replay, result) {
+		t.Fatal("reopened suite did not retain the original result")
+	}
+	body, err := os.ReadFile(filepath.Join(result.WorkingDirectory, "suite-executions"))
+	if err != nil || string(body) != "x" {
+		t.Fatal("authorized original check executed more than once", string(body), err)
+	}
 }

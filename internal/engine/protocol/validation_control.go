@@ -75,6 +75,14 @@ type repairAskHistory struct {
 }
 
 func (s *State) validationRequestBasis(r ValidationRequest) json.RawMessage {
+	if r.Kind == CheckFullTests {
+		intent := s.PendingHostActions[r.Target]
+		body, _ := json.Marshal(struct {
+			Kind   string
+			Intent HostActionIntent
+		}{r.Kind, intent})
+		return body
+	}
 	var detail any
 	switch r.Kind {
 	case "RETRY":
@@ -447,10 +455,17 @@ func (e *Engine) acceptValidationRequest(s *State, r *ValidationRequest, nextRev
 	if r == nil || s.Validation == nil {
 		return nil, validationError("validation request needs an active pipeline and typed payload")
 	}
-	if r.Kind != "THAW" && r.Kind != "QA_ARTIFACT_REPAIR" && r.Kind != "DISPOSE" && r.Kind != "QA_RETRY" && r.Kind != "VALIDATION_DETAIL_DISPOSITION" {
+	if r.Kind != CheckFullTests && r.Kind != "THAW" && r.Kind != "QA_ARTIFACT_REPAIR" && r.Kind != "DISPOSE" && r.Kind != "QA_RETRY" && r.Kind != "VALIDATION_DETAIL_DISPOSITION" {
 		return nil, validationError("retry and extra-round offers are generated from engine obligations")
 	}
 	copy := *r
+	if copy.Kind == CheckFullTests {
+		_, parameters, current := s.fullTestIntent(copy.Target, e.cfg.Definition)
+		if !current {
+			return nil, validationError("full-suite approval requires one current pending FULL_TESTS invocation")
+		}
+		copy.Binding = parameters.Binding
+	}
 	if copy.Kind == "QA_RETRY" {
 		w := s.currentValidationWave()
 		if w == nil || w.Status == "INVALIDATED" || w.Status == "REPAIRED" {
@@ -521,6 +536,12 @@ func (e *Engine) acceptValidationDecision(s *State, ask PendingAsk, p *DecidePay
 	d := p.Validation
 	if d == nil || strings.TrimSpace(d.Reason) == "" || d.StateRevision != revision || r.StateRevision != revision || d.Digest != r.Digest || digestOfCanonical(s.validationRequestBasis(*r)) != r.Digest {
 		return validationError("authorization needs the current state revision, exact summary digest and non-empty reason")
+	}
+	if r.Kind == CheckFullTests {
+		if _, _, current := s.fullTestIntent(r.Target, e.cfg.Definition); !current || p.Choice != "approve" {
+			return validationError("full-suite approval no longer names its original pending invocation")
+		}
+		return nil
 	}
 	wave := s.currentValidationWave()
 	var work *repairWork

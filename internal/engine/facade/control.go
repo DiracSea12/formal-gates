@@ -84,15 +84,16 @@ type ValidationControlInput struct {
 // neither records a decision nor authorizes a request. Submit retains the core's
 // exact replay, freshness and typed authorization checks.
 type ControlCandidate struct {
-	ReviewDelta     []MaterialDelta                   `json:"reviewDelta,omitempty"`
-	Continuation    *protocol.NodeContinuationPreview `json:"continuation,omitempty"`
-	Root            string                            `json:"root"`
-	Input           ControlInput                      `json:"input"`
-	Event           protocol.Event                    `json:"event"`
-	Run             Run                               `json:"run"`
-	DevelopmentPlan *protocol.DevelopmentPlanPreview  `json:"developmentPlan,omitempty"`
-	Intake          *IntakePreview                    `json:"intake,omitempty"`
-	Reset           *protocol.ResetPreview            `json:"reset,omitempty"`
+	FullTestInvocation *CheckInvocationFace              `json:"fullTestInvocation,omitempty"`
+	ReviewDelta        []MaterialDelta                   `json:"reviewDelta,omitempty"`
+	Continuation       *protocol.NodeContinuationPreview `json:"continuation,omitempty"`
+	Root               string                            `json:"root"`
+	Input              ControlInput                      `json:"input"`
+	Event              protocol.Event                    `json:"event"`
+	Run                Run                               `json:"run"`
+	DevelopmentPlan    *protocol.DevelopmentPlanPreview  `json:"developmentPlan,omitempty"`
+	Intake             *IntakePreview                    `json:"intake,omitempty"`
+	Reset              *protocol.ResetPreview            `json:"reset,omitempty"`
 	// Confirmation is the channel that confirmed this candidate; the caller
 	// stamps it after loading, so a saved candidate file cannot claim it.
 	Confirmation string `json:"confirmation,omitempty"`
@@ -469,6 +470,11 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 		return candidate, err
 	}
 	candidate.Event = event
+	var previewErr error
+	candidate.FullTestInvocation, previewErr = f.fullTestInvocation(candidate)
+	if previewErr != nil {
+		return candidate, previewErr
+	}
 	return candidate, nil
 }
 
@@ -517,6 +523,15 @@ func (f *Facade) submitControl(candidate ControlCandidate, userControl bool, con
 	protected := snapshot.State.UserControlRequired(candidate.Event)
 	if !recorded && protected && !userControl {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: initiate and confirm this operation in the panel or interactive terminal; an agent cannot request its confirmation")
+	}
+	if !recorded {
+		preview, err := f.fullTestInvocation(candidate)
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		if controlDigest(preview) != controlDigest(candidate.FullTestInvocation) {
+			return protocol.Acceptance{}, Run{}, fmt.Errorf("full test confirmation differs from its original executable request")
+		}
 	}
 	if request := candidate.Event.Request; request != nil && request.Package != nil && request.Package.Intake != nil {
 		digest, err := IntakeDigest(*request.Package.Intake)
@@ -726,6 +741,14 @@ func validationRequestFromRun(run Run, input *ValidationControlInput) (*protocol
 		return nil, fmt.Errorf("validation request needs its semantic choice and an active pipeline")
 	}
 	out := &protocol.ValidationRequest{Kind: input.Kind, Mode: input.Mode, Category: input.Category, Remedies: input.Remedies}
+	if input.Kind == protocol.CheckFullTests {
+		check, err := position(FullTestChecks(run), input.Target, "完整测试调用")
+		if err != nil {
+			return nil, err
+		}
+		out.Target = check.ActionID
+		return out, nil
+	}
 	if len(run.Validation.Waves) > 0 {
 		wave := run.Validation.Waves[len(run.Validation.Waves)-1]
 		out.Target = wave.ID

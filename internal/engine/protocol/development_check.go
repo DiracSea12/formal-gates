@@ -613,3 +613,35 @@ func (s *State) validateNativeCheckReceipt(intent HostActionIntent, p CheckParam
 	}
 	return evidence, nil
 }
+
+// fullTestIntent resolves the original invocation without granting execution.
+func (s *State) fullTestIntent(action string, definitions ...*compiler.CompiledDefinition) (HostActionIntent, CheckParameters, bool) {
+	intent, found := s.PendingHostActions[action]
+	if !found || intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+		return HostActionIntent{}, CheckParameters{}, false
+	}
+	parameters, err := checkParameters(intent)
+	if err != nil || parameters.Check.Purpose != CheckFullTests || !s.checkInputsCurrent(intent, definitions...) {
+		return HostActionIntent{}, CheckParameters{}, false
+	}
+	return intent, parameters, true
+}
+
+// FullTestsApproved derives authorization from the exact user-controlled decision.
+// Plan approval and unrelated execution receipts grant no full-suite permission.
+func (s *State) FullTestsApproved(intent HostActionIntent, definitions ...*compiler.CompiledDefinition) bool {
+	original, _, current := s.fullTestIntent(intent.ActionID, definitions...)
+	if !current || digestOfCanonical(original) != digestOfCanonical(intent) {
+		return false
+	}
+	var latest RecordedDecision
+	var request *ValidationRequest
+	for id, decision := range s.Decisions {
+		ask := s.PendingAsks[id]
+		if decision.Control != ControlValidation || ask.Validation == nil || ask.Validation.Kind != CheckFullTests || ask.Validation.Target != intent.ActionID || decision.Revision <= latest.Revision {
+			continue
+		}
+		latest, request = decision, ask.Validation
+	}
+	return request != nil && latest.Choice == "approve" && latest.Validation != nil && latest.Validation.Digest == request.Digest && request.Digest == digestOfCanonical(s.validationRequestBasis(*request))
+}

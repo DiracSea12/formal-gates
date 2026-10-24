@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"formal-gates/internal/engine/facade"
@@ -116,6 +117,17 @@ func writeUserControlPreview(out io.Writer, candidate facade.ControlCandidate) e
 		fmt.Fprintln(&text, "保留："+strings.Join(p.Preserve, "；"))
 		fmt.Fprintln(&text, "清除："+strings.Join(p.Clear, "；"))
 		fmt.Fprintln(&text, "涉及子流程："+strings.Join(p.Children, "、"))
+	}
+	if p := candidate.FullTestInvocation; p != nil {
+		fmt.Fprintf(&text, "完整测试调用：%s\n工具：%s\n参数：%q\n工作目录：%s\n源码版本：%s\n源码摘要：%s\n", p.Command, p.Tool, p.Arguments, p.WorkingDirectory, p.SourceIdentity, p.SourceDigest)
+		keys := make([]string, 0, len(p.Environment))
+		for key := range p.Environment {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Fprintf(&text, "调用环境 %s=%q\n", key, p.Environment[key])
+		}
 	}
 	if candidate.Event.Decide != nil && candidate.Event.Decide.Review != nil && candidate.Event.Decide.Review.Correction != nil || candidate.Event.Observation != nil && candidate.Event.Observation.Review != nil {
 		if err := writeWorkflowReviewFeedback(&text, candidate.Run.Review); err != nil {

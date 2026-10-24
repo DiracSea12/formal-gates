@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
@@ -28,6 +30,9 @@ import (
 // The peer verifies the original supervisor protocol and holds its native job
 // until the test releases it. No model or installed runtime is involved.
 func workflowHostBoundaryPeer() int {
+	if len(os.Args) == 3 && os.Args[1] == "harness" && os.Args[2] == "bridge" {
+		return harness.Bridge(os.Stdin, os.Stdout)
+	}
 	if len(os.Args) != 4 || os.Args[1] != "harness" {
 		return 91
 	}
@@ -680,3 +685,139 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 	}
 }
 
+func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	f, root, streams := workflowHostBoundaryFixture(t, true)
+	for _, pair := range [][]string{{"user.name", "Command Fixture"}, {"user.email", "command@example.invalid"}} {
+		if _, err := (vcs.ExecRunner{}).Run(root, "git", append([]string{"config"}, pair...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := settings.EditConfiguration(root, os.Getenv("HOME"), "project", "parallel", nil, func(c *settings.Configuration) error {
+		c.Execution["development"] = settings.ExecutionChoice{Provider: "devin"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.Drive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sequence := 0
+	for id, input := range run.ValidationInputs {
+		if input.Handler != "engine.development.batch.v6" {
+			continue
+		}
+		batch := input.Development.Batch
+		for _, path := range batch.Artifacts {
+			mustWriteCLI(t, filepath.Join(input.Workspace.Path, filepath.FromSlash(path)), "package main\n")
+		}
+		completion := &protocol.DevelopmentCompletion{DoD: map[string]string{}, Handoff: "Isolated command fixture is ready for verification"}
+		for _, dod := range batch.DoD {
+			completion.DoD[dod.ID] = dod.Description + " verified"
+		}
+		for _, point := range batch.RequirementPoints {
+			completion.RequirementResults = append(completion.RequirementResults, requirement.PointResult{PointID: point, Status: "PASS", Evidence: "The isolated command implements " + point})
+		}
+		material := run.WorkerMaterials[id]
+		request, _, directory, _, err := f.WorkerExecutionRequest(material, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := "local-development:" + id
+		transcript := filepath.Join(t.TempDir(), "usage.jsonl")
+		usage := []byte(`{"type":"assistant","uuid":"zero-usage","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0}}}` + "\n")
+		mustWriteCLI(t, transcript, string(usage))
+		for name, value := range map[string]any{"native-request.json": request, "source.json": map[string]any{"provider": "devin", "identity": identity, "transcript": transcript, "sha256": fmt.Sprintf("%x", sha256.Sum256(usage))}} {
+			body, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWriteCLI(t, filepath.Join(directory, name), string(body))
+		}
+		sequence++
+		event, err := protocol.NewSpawnReceiptEvent(protocol.EventID(fmt.Sprintf("pending-suite-spawn-%d", sequence)), id, "devin", identity, protocol.SpawnStatusSpawned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if accepted, _, err := f.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
+			t.Fatal("original development receipt rejected", accepted, err)
+		}
+		if err := lifecycle.ObserveNativeCompletion(root, run.RunID, id, "devin", identity); err != nil {
+			t.Fatal(err)
+		}
+		evidence := &protocol.DevelopmentEvidence{Completion: completion, Paths: batch.Artifacts, Summary: "Implemented isolated command component", Commands: []string{"echo built", "echo suite"}}
+		if accepted, _, err := f.Submit(protocol.Event{ID: protocol.EventID(fmt.Sprintf("pending-suite-result-%d", sequence)), Kind: protocol.KindWorkerResult, Result: &protocol.WorkerResultPayload{ActionID: id, Provider: "devin", Outcome: protocol.OutcomePass, PayloadDigest: fmt.Sprintf("original-command-%d", sequence), Validation: &protocol.ValidationResult{Binding: input.Binding, Status: "PASS", Development: evidence}}}); err != nil || accepted.Status != "ACCEPTED" {
+			t.Fatal("original development result rejected", accepted, err)
+		}
+	}
+	if sequence == 0 {
+		t.Fatal("fixture issued no original development work")
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		run, err = f.Drive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(run.FullTestApprovalRequired) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("original suite did not reach approval wait")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var qaDirectories []string
+	for _, material := range run.WorkerMaterials {
+		request, _, directory, _, err := f.WorkerExecutionRequest(material, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if request["provider"] == "devin" {
+			qaDirectories = append(qaDirectories, directory)
+			mustWriteCLI(t, filepath.Join(directory, "release"), "release the isolated native peer\n")
+			t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
+		}
+	}
+	if len(qaDirectories) == 0 {
+		t.Fatal("full approval fixture lost independent native QA work")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	streams.Context = ctx
+	consumed, err := consumeWorkflow(streams, f, root, run.RunID)
+	if err != nil || ctx.Err() != nil || consumed.Run.RunID != run.RunID || len(consumed.Run.FullTestApprovalRequired) == 0 {
+		t.Fatal("local full approval wait prevented real consumer dispatch", consumed.Boundary, err, ctx.Err())
+	}
+	calls, err := os.ReadFile(os.Getenv("WORKFLOW_HOST_BOUNDARY_CALLS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range qaDirectories {
+		if bytes.Count(calls, []byte(directory)) != 1 {
+			t.Fatal("consumer did not launch the independent original native call exactly once", directory, string(calls))
+		}
+	}
+	for _, intent := range facade.FullTestChecks(consumed.Run) {
+		directory := filepath.Join(root, facade.EngineNamespace, run.RunID, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
+		for _, name := range []string{"request.json", "owner", "process.json", "exit.json"} {
+			if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+				t.Fatal("consumer launched unapproved suite", name, err)
+			}
+		}
+	}
+	owner, err := facade.Open(root, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := consumeWorkflow(streams, owner, root, run.RunID); err != nil || replay.Run.RunID != run.RunID {
+		t.Fatal("reopened consumer lost original waiting run", err)
+	}
+	replayed, err := os.ReadFile(os.Getenv("WORKFLOW_HOST_BOUNDARY_CALLS"))
+	if err != nil || !bytes.Equal(calls, replayed) {
+		t.Fatal("reopened consumer repeated an original native execution", err)
+	}
+}

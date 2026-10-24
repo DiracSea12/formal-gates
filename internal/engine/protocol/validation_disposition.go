@@ -9,6 +9,9 @@ import (
 
 // Offers describe current obligations; decisions own the selected remedy and reason.
 func (s *State) validationOffer(r ValidationRequest) (ValidationRequest, []AskOption) {
+	if r.Kind == CheckFullTests {
+		return r, []AskOption{{ID: "approve", Label: "执行本次完整测试调用"}, {ID: "decline", Label: "不执行，保留当前流程"}}
+	}
 	options := []AskOption{{ID: "approve", Label: "Approve one bound action"}}
 	if s.Validation != nil {
 		r.Binding.RequirementRevision = s.Validation.RequirementRevision

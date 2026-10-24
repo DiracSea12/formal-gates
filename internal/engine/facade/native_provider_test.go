@@ -257,7 +257,7 @@ func startNativeProviderDriver(t *testing.T, name string) (*validationDriver, *n
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &validationDriver{t: t, f: f, run: run, revision: revision, git: f.vcs}
+	d := &validationDriver{t: t, f: f, run: run, revision: revision, git: f.vcs, fullTestConfirmation: confirmTinyProjectFullTests}
 	d.drive()
 	return d, runner
 }
@@ -720,7 +720,7 @@ func TestP4PublicDeletionPreservesCandidateAndDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := &validationDriver{t: t, f: f, run: run, revision: revision, git: f.vcs}
+			d := &validationDriver{t: t, f: f, run: run, revision: revision, git: f.vcs, fullTestConfirmation: confirmTinyProjectFullTests}
 			d.drive()
 			plan := commandPlan()
 			plan.Batches[0].Artifacts = []string{"unused.txt"}
@@ -908,7 +908,7 @@ func TestNativeProviderSplitDeliveryPreservesWorkspaceProofs(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+					child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 					reopenNativeProviderDriver(t, child, name, runner)
 					route := protocol.RouteDecision{Gates: []string{"quality", "security"}, Selected: []string{"quality", "security"}}
 					development := sliceLanePlan()

@@ -44,7 +44,7 @@ func reviewReadySlice(t *testing.T, mode string, owner OwnerBinding) *validation
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	route := protocol.RouteDecision{Selected: gates}
 	child.confirmSliceRoute(route, sliceLanePlan())
 
@@ -82,7 +82,7 @@ func TestSliceDisabledQualityRoleKeepsRealRouteAndEmptyGateEvidence(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	child.confirmSliceRoute(protocol.RouteDecision{Gates: []string{"quality", "security"}, Selected: []string{"quality", "security"}}, sliceLanePlan())
 	child.drive()
 	id, input := planBatchAction(child, "command")

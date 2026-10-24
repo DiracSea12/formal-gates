@@ -205,6 +205,9 @@ func (f *Facade) checkEvidence(s *protocol.State, intent protocol.HostActionInte
 	if !mayWrite {
 		return nativeResult{}, false, nil
 	}
+	if p.Check.Purpose == protocol.CheckFullTests && !s.FullTestsApproved(intent, f.definition) {
+		return nativeResult{}, false, nil
+	}
 	if p.QA != nil && p.QA.Preparation != nil && !p.QA.Preparation.Independent {
 		input, _ := request["qaPreparationInput"].(string)
 		unlock, err := coordination.AcquirePath(filepath.Join(f.stateDir, "checks", "preparation-"+strings.TrimPrefix(input, "sha256:")+".lock"), "QA preparation")
@@ -339,4 +342,73 @@ func (f *Facade) checkRequestDigest(request map[string]any) (string, error) {
 	}
 	err := f.checkBridge("digest", map[string]any{"value": request}, &value)
 	return value.Digest, err
+}
+
+// FullTestChecks publishes original pending full-suite invocations for user choice.
+func FullTestChecks(run Run) []protocol.HostActionIntent {
+	var checks []protocol.HostActionIntent
+	for _, intent := range run.AdapterIntents {
+		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+			continue
+		}
+		var parameters protocol.CheckParameters
+		if decodeNativeParams(intent, &parameters) == nil && parameters.Check.Purpose == protocol.CheckFullTests {
+			checks = append(checks, intent)
+		}
+	}
+	slices.SortFunc(checks, func(a, b protocol.HostActionIntent) int { return strings.Compare(a.ActionID, b.ActionID) })
+	return checks
+}
+
+// CheckInvocationFace describes the original executable request for a user.
+type CheckInvocationFace struct {
+	Command          string         `json:"command"`
+	Tool             string         `json:"tool"`
+	Arguments        []string       `json:"arguments"`
+	WorkingDirectory string         `json:"workingDirectory"`
+	Environment      map[string]any `json:"environment"`
+	SourceIdentity   string         `json:"sourceIdentity"`
+	SourceDigest     string         `json:"sourceDigest"`
+}
+
+func (f *Facade) fullTestInvocation(candidate ControlCandidate) (*CheckInvocationFace, error) {
+	var target string
+	if request := candidate.Event.Request; request != nil && request.Validation != nil && request.Validation.Kind == protocol.CheckFullTests {
+		target = request.Validation.Target
+	}
+	if decision := candidate.Event.Decide; decision != nil {
+		for _, ask := range candidate.Run.PendingAsks {
+			if ask.RequestID == string(decision.Request) && ask.Validation != nil && ask.Validation.Kind == protocol.CheckFullTests {
+				target = ask.Validation.Target
+				break
+			}
+		}
+	}
+	if target == "" {
+		return nil, nil
+	}
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return nil, err
+	}
+	intent, found := snapshot.State.PendingHostActions[target]
+	if !found || intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+		return nil, fmt.Errorf("original full test invocation is no longer pending")
+	}
+	var parameters protocol.CheckParameters
+	if err := decodeNativeParams(intent, &parameters); err != nil {
+		return nil, err
+	}
+	if parameters.Check.Purpose != protocol.CheckFullTests {
+		return nil, fmt.Errorf("selected invocation is not a complete test suite")
+	}
+	request, err := f.checkRequest(snapshot.State, intent, parameters)
+	if err != nil {
+		return nil, err
+	}
+	argv := request["argv"].([]string)
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("full test invocation lacks its original executable")
+	}
+	return &CheckInvocationFace{Command: parameters.Check.Command, Tool: argv[0], Arguments: argv[1:], WorkingDirectory: request["cwd"].(string), Environment: request["environment"].(map[string]any), SourceIdentity: parameters.SourceIdentity, SourceDigest: parameters.SourceDigest}, nil
 }

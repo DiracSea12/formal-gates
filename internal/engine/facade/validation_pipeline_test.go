@@ -45,6 +45,7 @@ func init() {
 const validationDocument = "# Delivery\n\n## 需求点\n\n### REQ-001：命令\n\n#### 要求\n命令验证输入。\n\n#### 验收条件\n- AC-001：正常输入成功，错误输入拒绝。\n\n#### 来源\n用户要求。\n"
 
 type validationDriver struct {
+	fullTestConfirmation     func(any) error
 	mockNative               bool
 	fixtureTool              string
 	fixtureEnvironment       string
@@ -141,6 +142,13 @@ func (d *validationDriver) drive() {
 			}
 			return
 		}
+		if len(r.FullTestApprovalRequired) > 0 {
+			if d.fullTestConfirmation == nil {
+				return
+			}
+			d.confirmFullTest(r.FullTestApprovalRequired[0])
+			continue
+		}
 		waiting := false
 		if r.Next.Kind == decision.KindHostAction && r.Next.HostAction != nil {
 			for _, intent := range r.AdapterIntents {
@@ -155,6 +163,49 @@ func (d *validationDriver) drive() {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// confirmFullTest submits the fixture user's explicit choice through the same
+// original request and decision owner as the real user interface.
+func (d *validationDriver) confirmFullTest(action string) {
+	d.t.Helper()
+	target := 0
+	for index, check := range FullTestChecks(d.run) {
+		if check.ActionID == action {
+			target = index + 1
+		}
+	}
+	if target == 0 || d.fullTestConfirmation == nil {
+		d.t.Fatal("fixture has no user choice for the original complete check")
+	}
+	request, err := d.f.PrepareControl(ControlInput{Request: protocol.ControlValidation, Validation: &ValidationControlInput{Kind: protocol.CheckFullTests, Target: target}})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	_, d.run, err = d.f.SubmitUserControl(request, d.fullTestConfirmation)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	approve, err := d.f.PrepareControl(ControlInput{Ask: askPosition(d.t, d.run, protocol.ControlValidation), Choice: "approve", Reason: "Fixture user approved this exact isolated project's complete check"})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	_, d.run, err = d.f.SubmitUserControl(approve, d.fullTestConfirmation)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func confirmTinyProjectFullTests(value any) error {
+	candidate, ok := value.(ControlCandidate)
+	if !ok || candidate.FullTestInvocation == nil {
+		return fmt.Errorf("fixture user received no complete check invocation")
+	}
+	call := candidate.FullTestInvocation
+	if call.Command == "" || call.Tool == "" || len(call.Arguments) == 0 || call.WorkingDirectory == "" || call.SourceIdentity == "" || call.SourceDigest == "" {
+		return fmt.Errorf("fixture user received an incomplete check invocation")
+	}
+	return nil
 }
 
 func (d *validationDriver) receipt(id string) {
@@ -340,7 +391,7 @@ func startValidationDriverAtVCS(t *testing.T, root, provider string, runner vcs.
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &validationDriver{t: t, f: f, run: r, revision: revision, provider: provider, git: vcs.New(root, runner), mockNative: mocked}
+	d := &validationDriver{t: t, f: f, run: r, revision: revision, provider: provider, git: vcs.New(root, runner), mockNative: mocked, fullTestConfirmation: confirmTinyProjectFullTests}
 	d.drive()
 	if d.mockNative {
 		d.submit(protocol.Event{Kind: protocol.KindOperatorObservation, Observation: &protocol.OperatorObservationPayload{Subject: revision, Validation: &protocol.ValidationObservation{Kind: "REQUIREMENT", RequirementRevision: revision, Document: validationDocument}}})

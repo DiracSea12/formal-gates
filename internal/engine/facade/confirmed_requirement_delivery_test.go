@@ -136,7 +136,7 @@ func deliveredChildCheckpointAt(t *testing.T, root, currentDocument string) (*va
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: d.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: d.revision, git: f.vcs, fullTestConfirmation: d.fullTestConfirmation}
 	child.confirmSliceRoute(protocol.RouteDecision{Gates: []string{"quality"}, Selected: []string{"quality"}}, sliceLanePlan())
 
 	child.drive()

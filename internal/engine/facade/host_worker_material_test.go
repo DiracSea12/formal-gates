@@ -108,6 +108,7 @@ func TestHostWorkerQAMaterialPreservesIssuedProtocolValues(t *testing.T) {
 	if complete == material {
 		t.Fatal("completed native facts did not produce their current material")
 	}
+
 	for _, name := range []string{"complete facts", "persisted complete facts"} {
 		if name == "persisted complete facts" {
 			d.reopen()

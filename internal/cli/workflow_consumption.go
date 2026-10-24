@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -172,7 +173,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 					result.Children = map[string]workflowConsumption{}
 				}
 				observed := result.Children[id]
-				if observed.Run.Revision != current.Revision && (observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "BLOCKED") {
+				if observed.Run.Revision != current.Revision && (observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "BLOCKED" || observed.Boundary == "USER_CONTROL_REQUIRED") {
 					observed.Boundary = ""
 					observed.HostWorkers = nil
 					observed.HostActions = nil
@@ -195,7 +196,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				key := "child:" + id
 				observed := result.Children[id]
 				current := observed.Run
-				if active[key] || current.Status == "COMPLETE" || current.Status == "ABORTED" || current.Status == "SLICE_READY" || len(current.PendingAsks) != 0 && len(current.WorkerMaterials) == 0 || observed.Boundary == "BLOCKED" || observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" {
+				if active[key] || current.Status == "COMPLETE" || current.Status == "ABORTED" || current.Status == "SLICE_READY" || len(current.PendingAsks) != 0 && len(current.WorkerMaterials) == 0 || observed.Boundary == "BLOCKED" || observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "USER_CONTROL_REQUIRED" {
 					continue
 				}
 				active[key] = true
@@ -215,7 +216,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 			resumes := map[string]protocol.HostActionIntent{}
 			checksPending := false
 			for _, intent := range run.AdapterIntents {
-				checksPending = checksPending || intent.Adapter != nil && intent.Adapter.Operation == "op.check"
+				checksPending = checksPending || intent.Adapter != nil && intent.Adapter.Operation == "op.check" && !slices.Contains(run.FullTestApprovalRequired, intent.ActionID)
 				if intent.Resume != nil {
 					resumes[intent.Resume.WorkerActionID] = intent
 				}
@@ -334,6 +335,16 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				for _, child := range result.Children {
 					if child.Boundary == "BLOCKED" {
 						result.Boundary = "BLOCKED"
+						return result, nil
+					}
+				}
+				if !checksPending && len(run.FullTestApprovalRequired) > 0 {
+					result.Boundary = "USER_CONTROL_REQUIRED"
+					return result, nil
+				}
+				for _, child := range result.Children {
+					if child.Boundary == "USER_CONTROL_REQUIRED" {
+						result.Boundary = "USER_CONTROL_REQUIRED"
 						return result, nil
 					}
 				}

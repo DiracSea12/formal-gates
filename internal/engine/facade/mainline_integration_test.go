@@ -86,7 +86,7 @@ func mainlineReady(t *testing.T, conflict string, identical bool, supplied ...*p
 		if err != nil {
 			t.Fatal(err)
 		}
-		child := &validationDriver{t: t, f: childFacade, run: run, revision: master.revision, git: childFacade.vcs}
+		child := &validationDriver{t: t, f: childFacade, run: run, revision: master.revision, git: childFacade.vcs, fullTestConfirmation: master.fullTestConfirmation}
 		route := protocol.RouteDecision{Gates: []string{"quality", "security"}, Selected: []string{"quality", "security"}}
 		if index == 1 {
 			route.Selected = []string{"security"}

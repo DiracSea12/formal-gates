@@ -91,7 +91,7 @@ func receiptChild(t *testing.T, master *validationDriver, childID, sliceID strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+	d := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	meterReceiptDispatches(d, 1, 4, 2)
 	catalog, err := d.f.routeRequestPayload(true)
 	if err != nil {

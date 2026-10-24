@@ -55,8 +55,10 @@ func TestSplitPlansRejectMissingOrCrossOwnerContracts(t *testing.T) {
 	}{
 		{"missing-owner", func(p *GranularityReview) { p.Batches[0].Owner = "" }},
 		{"unknown-owner", func(p *GranularityReview) { p.Batches[0].Owner = "other" }},
-		{"missing-slice-tests", func(p *GranularityReview) { p.Batches[0].Checks[1].Purpose = "" }},
-		{"missing-master-tests", func(p *GranularityReview) { p.Batches[2].Checks[1].Purpose = "" }},
+		{"missing-slice-regression-invocation", func(p *GranularityReview) { p.Batches[0].Checks[1].Purpose, p.Batches[0].Checks[1].Command = "", "" }},
+		{"missing-slice-build", func(p *GranularityReview) { p.Batches[0].Checks[0].Purpose = "" }},
+		{"missing-master-regression-invocation", func(p *GranularityReview) { p.Batches[2].Checks[1].Purpose, p.Batches[2].Checks[1].Command = "", "" }},
+		{"missing-master-build", func(p *GranularityReview) { p.Batches[2].Checks[0].Purpose = "" }},
 		{"cross-owner-dependency", func(p *GranularityReview) { p.Batches[1].DependsOn = []string{p.Batches[0].ID} }},
 		{"insufficient-checkpoint-groups", func(p *GranularityReview) {
 			p.VerificationTier, p.CheckpointReason = "CHECKPOINT", "independent deliveries"
@@ -80,6 +82,28 @@ func TestSplitPlansRejectMissingOrCrossOwnerContracts(t *testing.T) {
 			}
 		})
 	}
+	plan := ownedDevelopmentPlan()
+	for i := range plan.Batches {
+		plan.Batches[i].Checks[1].Purpose = ""
+	}
+	state := State{Topology: &TopologyBinding{Decision: topologySplit, Slices: []string{"core", "tooling"}}}
+	if err := state.validateSplitPlan(plan); err != nil {
+		t.Fatal("targeted regression required unrelated full-suite authorization", err)
+	}
+	for _, owner := range []string{"core", "tooling"} {
+		projected, err := state.sliceDevelopmentPlan(plan, owner)
+		if err != nil || len(projected.Batches) != 1 {
+			t.Fatal("targeted split contract lost original owner", owner, err)
+		}
+		if got := projected.Batches[0].Checks; len(got) != 2 || got[0].Purpose != CheckFullBuild || got[0].Command != "build "+owner || got[1].Purpose != "" || got[1].Command != "test "+owner {
+			t.Fatal("split projection altered original build/regression calls", got)
+		}
+	}
+	master := masterDevelopmentPlan(plan)
+	if len(master.Batches) != 1 || !reflect.DeepEqual(master.Batches[0].Checks, plan.Batches[2].Checks) {
+		t.Fatal("master lost its own complete build and targeted regression contract", master)
+	}
+
 }
 
 func TestProjectVerificationPurposesRequireApprovedMeaning(t *testing.T) {
@@ -92,7 +116,7 @@ func TestProjectVerificationPurposesRequireApprovedMeaning(t *testing.T) {
 	}{
 		{"explicit", []string{CheckFullBuild, CheckFullTests}, ""},
 		{"unmarked-command-text", []string{"", ""}, CheckFullBuild},
-		{"build-only", []string{CheckFullBuild, ""}, CheckFullTests},
+		{"build-with-targeted-regression", []string{CheckFullBuild, ""}, ""},
 		{"tests-only", []string{"", CheckFullTests}, CheckFullBuild},
 	} {
 		t.Run(item.name, func(t *testing.T) {

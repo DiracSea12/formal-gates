@@ -1102,14 +1102,8 @@ func ValidateProjectChecks(p *GranularityReview) error {
 		return validationError("project verification contract is missing " + CheckFullBuild)
 	}
 	for _, batch := range p.Batches {
-		purposes := map[string]bool{}
-		for _, check := range batch.Checks {
-			purposes[check.Purpose] = true
-		}
-		for _, purpose := range []string{CheckFullBuild, CheckFullTests} {
-			if !purposes[purpose] {
-				return validationError("batch " + batch.ID + " verification contract is missing " + purpose)
-			}
+		if !slices.ContainsFunc(batch.Checks, func(check DevelopmentCheck) bool { return check.Purpose == CheckFullBuild }) {
+			return validationError("batch " + batch.ID + " verification contract is missing " + CheckFullBuild)
 		}
 	}
 	return nil

@@ -197,7 +197,7 @@ func TestSliceDevelopmentGatePrecedesItsDependentBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	plan, err := parent.SliceDevelopmentPlan("lane-core")
 	if err != nil {
 		t.Fatal(err)

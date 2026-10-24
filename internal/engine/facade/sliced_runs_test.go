@@ -349,7 +349,7 @@ func TestSliceChildInheritsAndSelectsRoute(t *testing.T) {
 	if state := driverState(t, master); state.SliceChildren["lane-core"] != f.runID {
 		t.Fatalf("master claim map = %v", state.SliceChildren)
 	}
-	child := &validationDriver{t: t, f: f, run: run, provider: master.host(), git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, provider: master.host(), git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	child.drive()
 	state := driverState(t, child)
 	if state.SliceChild == nil || state.SliceChild.MasterRunID != master.f.runID || state.SliceChild.SliceID != "lane-core" {
@@ -446,7 +446,7 @@ func TestSliceChildConfirmsInheritedPlanIntoDevelopmentDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("slice child start: %v", err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, provider: master.host(), git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, provider: master.host(), git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	child.drive()
 	route := protocol.RouteDecision{Selected: []string{"quality"}}
 	plan := sliceLanePlan()
@@ -479,7 +479,7 @@ func TestSliceChildRouteWithoutPlanIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("slice child start: %v", err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, provider: master.host(), git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, provider: master.host(), git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	child.drive()
 	route := protocol.RouteDecision{Selected: []string{"quality"}}
 	child.configureRoute(&route)
@@ -666,7 +666,7 @@ func TestSliceChildSelectedGatesExecuteToCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("slice child start: %v", err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, provider: master.host(), git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, provider: master.host(), git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	route := protocol.RouteDecision{Gates: []string{"quality"}, Selected: []string{"quality"}}
 	child.confirmSliceRoute(route, sliceLanePlan())
 

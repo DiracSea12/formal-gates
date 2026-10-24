@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
@@ -28,6 +29,13 @@ func workflowRunView(run facade.Run) map[string]any {
 	view := map[string]any{"runId": run.RunID, "status": run.Status, "revision": run.Revision, "next": next}
 	if feedback := workflowReviewFeedback(run.Review); feedback != "" {
 		view["reviewFeedback"] = feedback
+	}
+	if checks := facade.FullTestChecks(run); len(checks) > 0 {
+		choices := []map[string]any{}
+		for index, intent := range checks {
+			choices = append(choices, map[string]any{"target": index + 1, "invocation": intent.Adapter.Params, "approvalRequired": slices.Contains(run.FullTestApprovalRequired, intent.ActionID)})
+		}
+		view["fullTestChecks"] = choices
 	}
 	view["nodeStates"] = run.NodeStates
 	view["flow"] = run.FlowProgress

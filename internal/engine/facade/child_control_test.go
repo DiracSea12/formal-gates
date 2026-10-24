@@ -37,7 +37,7 @@ func controlChildren(t *testing.T) (*validationDriver, *validationDriver) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+	child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	child.drive()
 	return master, child
 }
@@ -1022,7 +1022,7 @@ func TestParentAbortAfterUnconfirmedResetCleansBothChildren(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs}
+		child := &validationDriver{t: t, f: f, run: run, revision: master.revision, git: f.vcs, fullTestConfirmation: master.fullTestConfirmation}
 		development := sliceLanePlan()
 		development.Batches[0].Artifacts = []string{plan.SliceID + ".go"}
 		child.confirmSliceRoute(protocol.RouteDecision{Gates: []string{"quality"}, Selected: []string{"quality"}}, development)

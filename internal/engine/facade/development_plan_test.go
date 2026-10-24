@@ -780,7 +780,7 @@ func TestReleasedSlicePlanPreviewUsesConfirmedOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver := &validationDriver{t: t, f: child, run: run, revision: master.revision, provider: master.host(), git: child.vcs}
+	driver := &validationDriver{t: t, f: child, run: run, revision: master.revision, provider: master.host(), git: child.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	driver.drive()
 	route := protocol.RouteDecision{Selected: []string{"quality"}}
 	driver.configureRoute(&route)
@@ -846,7 +846,7 @@ func TestCheckpointMasterConfirmsFinalSliceAndReopensItsOriginalPlan(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver := &validationDriver{t: t, f: child, run: run, revision: master.revision, provider: master.host(), git: child.vcs}
+	driver := &validationDriver{t: t, f: child, run: run, revision: master.revision, provider: master.host(), git: child.vcs, fullTestConfirmation: master.fullTestConfirmation}
 	driver.drive()
 	route := protocol.RouteDecision{Selected: []string{"quality"}}
 	driver.configureRoute(&route)

@@ -137,7 +137,7 @@ func TestChildCreationPreservesIdentityAcrossConfigurationEdits(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				driver := &validationDriver{t: t, f: child, run: run, revision: d.revision, git: child.vcs}
+				driver := &validationDriver{t: t, f: child, run: run, revision: d.revision, git: child.vcs, fullTestConfirmation: d.fullTestConfirmation}
 				driver.confirmSliceRoute(protocol.RouteDecision{Gates: []string{"quality"}, Selected: []string{"quality"}}, sliceLanePlan())
 				driver.drive()
 				action, input := planBatchAction(driver, "command")

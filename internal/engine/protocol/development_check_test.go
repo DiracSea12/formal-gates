@@ -478,3 +478,64 @@ func TestIssuedProjectCheckWaitsForOwnReceiptAcrossRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestFullTestApprovalBindsOriginalInvocationAcrossRecovery(t *testing.T) {
+	s, batch, _ := developmentCheckState(t)
+	plan := s.Results["readiness"].Review.GranularityReview
+	plan.Batches[0].Checks[0].Purpose = CheckFullTests
+	batch.Checks[0].Purpose = CheckFullTests
+	addDevelopmentSource(t, s)
+	parameters, ready := s.nextCheckParameters("edit-action")
+	if !ready {
+		t.Fatal("full test obligation not prepared")
+	}
+	intent := addCheckReceipt(t, s, parameters, 0)
+	delete(s.HostActionReceipts, intent.ActionID)
+	engine := &Engine{cfg: Config{Definition: compiledCanonicalWorkflow(t)}}
+	if s.FullTestsApproved(intent) {
+		t.Fatal("plan approval authorized a complete test suite")
+	}
+	request, err := engine.acceptValidationRequest(s, &ValidationRequest{Kind: CheckFullTests, Target: intent.ActionID}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := PendingAsk{RequestID: "full-test", Control: ControlValidation, Validation: request}
+	s.PendingAsks = map[string]PendingAsk{ask.RequestID: ask}
+	event := Event{Kind: KindRequestControl, Request: &RequestPayload{Control: ControlValidation, Validation: request}}
+	if !s.UserControlRequired(event) {
+		t.Fatal("model can request full test authorization")
+	}
+	decision := &DecidePayload{Request: "full-test", Choice: "approve", Validation: &ValidationDecision{Digest: request.Digest, StateRevision: 8, Reason: "User requested the exact displayed suite"}}
+	if err := engine.acceptValidationDecision(s, ask, decision, 8, 9); err != nil {
+		t.Fatal(err)
+	}
+	s.Decisions[ask.RequestID] = RecordedDecision{RequestID: ask.RequestID, Control: ControlValidation, Choice: decision.Choice, Validation: decision.Validation, Revision: 9}
+	if !s.UserControlRequired(Event{Kind: KindDecide, Decide: decision}) {
+		t.Fatal("full test confirmation accepted host auto approval")
+	}
+	for range 2 {
+		if !s.FullTestsApproved(intent) {
+			t.Fatal("exact authorized invocation lost approval")
+		}
+		changed := intent
+		changed.PayloadDigest = "other-invocation"
+		if s.FullTestsApproved(changed) {
+			t.Fatal("approval transferred to another invocation")
+		}
+		body, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recovered State
+		if err := json.Unmarshal(body, &recovered); err != nil {
+			t.Fatal(err)
+		}
+		s = &recovered
+	}
+	declined := *request
+	s.PendingAsks["declined"] = PendingAsk{Control: ControlValidation, Validation: &declined}
+	s.Decisions["declined"] = RecordedDecision{Control: ControlValidation, Choice: "decline", Revision: 10}
+	if s.FullTestsApproved(intent) {
+		t.Fatal("newer explicit refusal reused an older grant")
+	}
+}

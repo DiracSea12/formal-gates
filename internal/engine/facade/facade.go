@@ -96,39 +96,40 @@ type Envelope = persistence.Envelope
 
 // Run is the read-only façade projection returned by show/status/next.
 type Run struct {
-	NodeStates           []protocol.ExecutionNodeState        `json:"nodeStates,omitempty"`
-	FlowProgress         protocol.FlowProgress                `json:"flowProgress,omitempty"`
-	Configuration        protocol.ConfigurationSelection      `json:"configuration"`
-	FlowSelection        *protocol.FlowSelection              `json:"flowSelection,omitempty"`
-	FlowNodes            []FlowNodeFace                       `json:"flowNodes,omitempty"`
-	ExecutionNodes       []ExecutionNodeFace                  `json:"executionNodes,omitempty"`
-	TaskMessages         map[string]protocol.TaskMessage      `json:"taskMessages,omitempty"`
-	Settings             *settings.Effective                  `json:"settings,omitempty"`
-	MasterRunID          string                               `json:"masterRunId,omitempty"`
-	ParentRequirement    *protocol.ParentRequirementAuthority `json:"parentRequirement,omitempty"`
-	RequirementGuarantee *protocol.GuaranteeActivation        `json:"requirementGuarantee,omitempty"`
-	RequirementChildren  []protocol.ChildRequirementDecision  `json:"requirementChildren,omitempty"`
-	RecoveryRecords      []protocol.RecoveryRecord            `json:"recoveryRecords,omitempty"`
-	lastEvent            *protocol.EventRecord
-	Termination          *protocol.State                      `json:"termination,omitempty"`
-	ValidationDecisions  map[string]protocol.RecordedDecision `json:"validationDecisions,omitempty"`
-	ValidationRequests   map[string]protocol.PendingAsk       `json:"validationRequests,omitempty"`
-	NotGuaranteed        bool                                 `json:"notGuaranteed,omitempty"`
-	ValidationInputs     map[string]protocol.ValidationInput  `json:"validationInputs,omitempty"`
-	WorkerMaterials      map[string]WorkerMaterial            `json:"workerMaterials,omitempty"`
-	Attempts             map[runtime.TaskKey]protocol.Attempt `json:"attempts,omitempty"`
-	PendingActions       map[string]protocol.PendingAction    `json:"pendingActions,omitempty"`
-	RejectedResults      map[string]protocol.RejectedResult   `json:"rejectedResults,omitempty"`
-	Validation           *protocol.Validation                 `json:"validation,omitempty"`
-	DispatchBindings     map[string]protocol.WorkBinding      `json:"dispatchBindings,omitempty"`
-	AdapterIntents       map[string]protocol.HostActionIntent `json:"adapterIntents,omitempty"`
-	EndedAttempts        map[runtime.TaskKey]protocol.Attempt `json:"endedAttempts,omitempty"`
-	RunID                string                               `json:"runId"`
-	Runtime              string                               `json:"runtime"`
-	Status               string                               `json:"status"`
-	StartedAt            string                               `json:"startedAt,omitempty"`
-	Revision             uint64                               `json:"revision"`
-	Envelope             Envelope                             `json:"envelope"`
+	NodeStates               []protocol.ExecutionNodeState        `json:"nodeStates,omitempty"`
+	FlowProgress             protocol.FlowProgress                `json:"flowProgress,omitempty"`
+	Configuration            protocol.ConfigurationSelection      `json:"configuration"`
+	FlowSelection            *protocol.FlowSelection              `json:"flowSelection,omitempty"`
+	FlowNodes                []FlowNodeFace                       `json:"flowNodes,omitempty"`
+	ExecutionNodes           []ExecutionNodeFace                  `json:"executionNodes,omitempty"`
+	TaskMessages             map[string]protocol.TaskMessage      `json:"taskMessages,omitempty"`
+	Settings                 *settings.Effective                  `json:"settings,omitempty"`
+	MasterRunID              string                               `json:"masterRunId,omitempty"`
+	ParentRequirement        *protocol.ParentRequirementAuthority `json:"parentRequirement,omitempty"`
+	RequirementGuarantee     *protocol.GuaranteeActivation        `json:"requirementGuarantee,omitempty"`
+	RequirementChildren      []protocol.ChildRequirementDecision  `json:"requirementChildren,omitempty"`
+	RecoveryRecords          []protocol.RecoveryRecord            `json:"recoveryRecords,omitempty"`
+	lastEvent                *protocol.EventRecord
+	Termination              *protocol.State                      `json:"termination,omitempty"`
+	ValidationDecisions      map[string]protocol.RecordedDecision `json:"validationDecisions,omitempty"`
+	ValidationRequests       map[string]protocol.PendingAsk       `json:"validationRequests,omitempty"`
+	NotGuaranteed            bool                                 `json:"notGuaranteed,omitempty"`
+	ValidationInputs         map[string]protocol.ValidationInput  `json:"validationInputs,omitempty"`
+	WorkerMaterials          map[string]WorkerMaterial            `json:"workerMaterials,omitempty"`
+	Attempts                 map[runtime.TaskKey]protocol.Attempt `json:"attempts,omitempty"`
+	PendingActions           map[string]protocol.PendingAction    `json:"pendingActions,omitempty"`
+	RejectedResults          map[string]protocol.RejectedResult   `json:"rejectedResults,omitempty"`
+	Validation               *protocol.Validation                 `json:"validation,omitempty"`
+	DispatchBindings         map[string]protocol.WorkBinding      `json:"dispatchBindings,omitempty"`
+	AdapterIntents           map[string]protocol.HostActionIntent `json:"adapterIntents,omitempty"`
+	FullTestApprovalRequired []string                             `json:"fullTestApprovalRequired,omitempty"`
+	EndedAttempts            map[runtime.TaskKey]protocol.Attempt `json:"endedAttempts,omitempty"`
+	RunID                    string                               `json:"runId"`
+	Runtime                  string                               `json:"runtime"`
+	Status                   string                               `json:"status"`
+	StartedAt                string                               `json:"startedAt,omitempty"`
+	Revision                 uint64                               `json:"revision"`
+	Envelope                 Envelope                             `json:"envelope"`
 	// BaseSnapshot 是经 Git provider 校验过的不可变基线。
 	BaseSnapshot string `json:"baseSnapshot,omitempty"`
 	// PromotedSnapshot 是 validation 完成后由候选晋升收据绑定的交付快照。
@@ -1800,6 +1801,23 @@ func (f *Facade) project(snapshot *protocol.Snapshot) (Run, error) {
 		SliceReceipts:              snap.State.SliceReceipts,
 		GuardBudget:                snap.State.Guard,
 		SummaryPath:                filepath.Join(f.stateDir, "terminal-summary.json"),
+	}
+	for _, intent := range FullTestChecks(run) {
+		if snap.State.FullTestsApproved(intent, f.definition) {
+			continue
+		}
+		directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
+		owned := false
+		for _, name := range []string{"owner", "exit.json"} {
+			if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
+				owned = true
+			} else if !os.IsNotExist(err) {
+				return Run{}, err
+			}
+		}
+		if !owned {
+			run.FullTestApprovalRequired = append(run.FullTestApprovalRequired, intent.ActionID)
+		}
 	}
 	if status == "SLICE_READY" {
 		run.SummaryPath = ""
