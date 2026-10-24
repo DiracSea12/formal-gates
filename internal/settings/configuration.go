@@ -380,7 +380,7 @@ func configurationMap(raw map[string]json.RawMessage) (map[string]json.RawMessag
 
 // SaveConfiguration returns the created name without changing the active pointer.
 // An omitted name ("") requests a unique copy name from the locked merged view.
-func SaveConfiguration(root, home, scope, name, from string, expected map[string]string) (string, error) {
+func SaveConfiguration(root, home, scope, name, from string, expected map[string]string, guards ...ConfigurationWriteGuard) (string, error) {
 	if name != "" && strings.TrimSpace(name) == "" {
 		return "", fmt.Errorf("configuration name must be nonempty")
 	}
@@ -402,7 +402,7 @@ func SaveConfiguration(root, home, scope, name, from string, expected map[string
 			return fmt.Errorf("configuration %q already exists; use settings set to modify it", name)
 		}
 		return storeConfiguration(raw, name, selected.Configuration)
-	})
+	}, guards...)
 	if err != nil {
 		return "", err
 	}
@@ -458,7 +458,7 @@ func CanonicalConfiguration(configuration Configuration) (Configuration, error) 
 // create requires a free name in the merged view. Overwrite requires the target
 // to live in this scope, except built-in names may be overridden in either
 // layer. The active pointer is unchanged.
-func WriteConfiguration(root, home, scope, name string, configuration Configuration, overwrite bool, expected map[string]string) (Effective, error) {
+func WriteConfiguration(root, home, scope, name string, configuration Configuration, overwrite bool, expected map[string]string, guards ...ConfigurationWriteGuard) (Effective, error) {
 	if strings.TrimSpace(name) == "" {
 		return Effective{}, fmt.Errorf("configuration name must be nonempty")
 	}
@@ -482,28 +482,42 @@ func WriteConfiguration(root, home, scope, name string, configuration Configurat
 			if scope == "user" {
 				path = effective.Files[0]
 			}
-			if existing.Source != path && !isBuiltinConfiguration(name) {
+			named, err := configurationMap(raw)
+			if err != nil {
+				return err
+			}
+			_, owned := named[name]
+			if existing.Source != path && !isBuiltinConfiguration(name) && !owned {
 				return fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", name, existing.Source, scope)
 			}
 		}
 		return storeConfiguration(raw, name, configuration)
-	})
+	}, guards...)
 }
 
 // EditConfiguration reads and changes its selected value while holding the
 // same overlay lock as field edits, preserving concurrent edits to other values.
-func EditConfiguration(root, home, scope, selection string, expected map[string]string, change func(*Configuration) error) (Effective, error) {
+func EditConfiguration(root, home, scope, selection string, expected map[string]string, change func(*Configuration) error, guards ...ConfigurationWriteGuard) (Effective, error) {
 	return editOverlay(root, home, scope, expected, func(raw map[string]json.RawMessage, effective Effective, options []ConfigurationOption) error {
 		selected, err := SelectConfiguration(options, selection)
 		if err != nil {
 			return err
+		}
+		if scope == "user" {
+			source := newConfigurationSet()
+			if err := source.apply(effective.Files[0], raw); err != nil {
+				return err
+			}
+			if source.sources[selected.Name] == effective.Files[0] {
+				selected.Configuration = source.values[selected.Name]
+			}
 		}
 		configuration := CloneConfiguration(selected.Configuration)
 		if err := change(&configuration); err != nil {
 			return err
 		}
 		return storeConfiguration(raw, selected.Name, configuration)
-	})
+	}, guards...)
 }
 
 // UseConfiguration also repairs a dangling active pointer: its target may be
@@ -522,7 +536,7 @@ func UseConfiguration(root, home, scope, selection string, expected map[string]s
 // DeleteConfiguration and RenameConfiguration require the selected source scope
 // and change only that file. resolveBindings reads unfinished run bindings inside
 // the locked edit window; it must not acquire business or writer locks.
-func DeleteConfiguration(root, home, scope, selection string, resolveBindings func() (map[string][]string, error), expected map[string]string) (Effective, error) {
+func DeleteConfiguration(root, home, scope, selection string, resolveBindings func() (map[string][]string, error), expected map[string]string, guards ...ConfigurationWriteGuard) (Effective, error) {
 	return editOverlay(root, home, scope, expected, func(raw map[string]json.RawMessage, effective Effective, options []ConfigurationOption) error {
 		name, named, err := unboundSavedConfiguration(raw, effective, options, scope, selection, resolveBindings)
 		if err != nil {
@@ -533,10 +547,10 @@ func DeleteConfiguration(root, home, scope, selection string, resolveBindings fu
 			return err
 		}
 		return retargetActive(raw, name, DefaultConfigurationName)
-	})
+	}, guards...)
 }
 
-func RenameConfiguration(root, home, scope, selection, newName string, resolveBindings func() (map[string][]string, error), expected map[string]string) (Effective, error) {
+func RenameConfiguration(root, home, scope, selection, newName string, resolveBindings func() (map[string][]string, error), expected map[string]string, guards ...ConfigurationWriteGuard) (Effective, error) {
 	if strings.TrimSpace(newName) == "" {
 		return Effective{}, fmt.Errorf("new configuration name must be supplied by the user")
 	}
@@ -559,7 +573,7 @@ func RenameConfiguration(root, home, scope, selection, newName string, resolveBi
 			return err
 		}
 		return retargetActive(raw, name, newName)
-	})
+	}, guards...)
 }
 
 func unboundSavedConfiguration(raw map[string]json.RawMessage, effective Effective, options []ConfigurationOption, scope, selection string, resolveBindings func() (map[string][]string, error)) (string, map[string]json.RawMessage, error) {
@@ -574,7 +588,12 @@ func unboundSavedConfiguration(raw map[string]json.RawMessage, effective Effecti
 	if scope == "user" {
 		path = effective.Files[0]
 	}
-	if selected.Source != path {
+	named, err := configurationMap(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	_, owned := named[selected.Name]
+	if selected.Source != path && !owned {
 		return "", nil, fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", selected.Name, selected.Source, scope)
 	}
 	bound, err := resolveBindings()
@@ -583,10 +602,6 @@ func unboundSavedConfiguration(raw map[string]json.RawMessage, effective Effecti
 	}
 	if runs := bound[selected.Name]; len(runs) != 0 {
 		return "", nil, fmt.Errorf("configuration %q is bound to unfinished runs %s; edit it instead", selected.Name, strings.Join(runs, ", "))
-	}
-	named, err := configurationMap(raw)
-	if err != nil {
-		return "", nil, err
 	}
 	return selected.Name, named, nil
 }

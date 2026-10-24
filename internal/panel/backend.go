@@ -276,7 +276,7 @@ func (b Backend) Save(scope, name string, candidate settings.Configuration, over
 			}
 		}
 	}
-	return settings.WriteConfiguration(b.Root, b.Home, scope, name, candidate, overwrite, expected)
+	return settings.WriteConfiguration(b.Root, b.Home, scope, name, candidate, overwrite, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
 }
 
 // configurationValue loads the bound name's current merged library value; the
@@ -386,21 +386,21 @@ func flowDisabled(configuration settings.Configuration, node string) bool {
 
 // Copy delegates to the locked automatic naming in settings.SaveConfiguration.
 func (b Backend) Copy(scope, source string, expected map[string]string) (string, error) {
-	return settings.SaveConfiguration(b.Root, b.Home, scope, "", source, expected)
+	return settings.SaveConfiguration(b.Root, b.Home, scope, "", source, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
 }
 
 // Rename delegates to the settings owner with live run bindings.
 func (b Backend) Rename(scope, name, newName string, expected map[string]string) (settings.Effective, error) {
 	return settings.RenameConfiguration(b.Root, b.Home, scope, name, newName, func() (map[string][]string, error) {
 		return facade.BoundConfigurations(b.Root)
-	}, expected)
+	}, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
 }
 
 // Delete delegates to the settings owner with live run bindings.
 func (b Backend) Delete(scope, name string, expected map[string]string) (settings.Effective, error) {
 	return settings.DeleteConfiguration(b.Root, b.Home, scope, name, func() (map[string][]string, error) {
 		return facade.BoundConfigurations(b.Root)
-	}, expected)
+	}, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
 }
 
 // Use delegates to the settings owner; the active pointer writes through the

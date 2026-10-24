@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +18,23 @@ import (
 )
 
 func runSettings(args []string, streams IO) (int, error) {
+	code, err := runSettingsCommand(args, streams, nil)
+	var required *facade.ConfigurationUserControlRequired
+	if !errors.As(err, &required) {
+		return code, err
+	}
+	if confirmErr := confirmTerminalChoice(streams, required.Change.Preview()); confirmErr != nil {
+		return 1, confirmErr
+	}
+	return runSettingsCommand(args, streams, func(change facade.ConfigurationChange) error {
+		if change.Digest != required.Change.Digest {
+			return fmt.Errorf("configuration effects changed after user confirmation; reload and retry")
+		}
+		return nil
+	})
+}
+
+func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error) (int, error) {
 	command := "show"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
@@ -146,7 +164,7 @@ func runSettings(args []string, streams IO) (int, error) {
 			if supplied["name"] && strings.TrimSpace(*name) == "" {
 				return 1, fmt.Errorf("configuration name must be nonempty")
 			}
-			created, err := settings.SaveConfiguration(*root, *userHome, *scope, *name, *configuration, expected)
+			created, err := settings.SaveConfiguration(*root, *userHome, *scope, *name, *configuration, expected, facade.ConfigurationWriteGuard(*root, approve))
 			if err != nil {
 				return 1, err
 			}
@@ -159,10 +177,10 @@ func runSettings(args []string, streams IO) (int, error) {
 			resolveBindings := func() (map[string][]string, error) { return facade.BoundConfigurations(*root) }
 			var err error
 			if command == "delete" {
-				_, err = settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected)
+				_, err = settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected, facade.ConfigurationWriteGuard(*root, approve))
 				*configuration = ""
 			} else {
-				_, err = settings.RenameConfiguration(*root, *userHome, *scope, *configuration, *name, resolveBindings, expected)
+				_, err = settings.RenameConfiguration(*root, *userHome, *scope, *configuration, *name, resolveBindings, expected, facade.ConfigurationWriteGuard(*root, approve))
 				*configuration = *name
 			}
 			if err != nil {
@@ -272,7 +290,7 @@ func runSettings(args []string, streams IO) (int, error) {
 				}
 				selected.Gates = &chosen
 				return nil
-			})
+			}, facade.ConfigurationWriteGuard(*root, approve))
 			if err != nil {
 				return 1, err
 			}

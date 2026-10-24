@@ -7,10 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/panel"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
@@ -92,8 +95,12 @@ func workflowHostBoundaryPeer() int {
 	return 1
 }
 
-func workflowHostBoundaryFixture(t *testing.T, rootHost bool) (*facade.Facade, string, IO) {
+func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScopes ...string) (*facade.Facade, string, IO) {
 	t.Helper()
+	scope := "project"
+	if len(configurationScopes) > 0 {
+		scope = configurationScopes[0]
+	}
 	root, home, nativeHome := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -128,17 +135,17 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool) (*facade.Facade, s
 		t.Fatal(err)
 	}
 	testkit.ConfigureNativePaths(t, root, "codex", "devin")
-	if _, err := settings.SaveConfiguration(root, home, "project", "parallel", "", nil); err != nil {
+	if _, err := settings.SaveConfiguration(root, home, scope, "parallel", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := settings.EditConfiguration(root, home, "project", "parallel", nil, func(c *settings.Configuration) error {
+	if _, err := settings.EditConfiguration(root, home, scope, "parallel", nil, func(c *settings.Configuration) error {
 		c.Execution = map[string]settings.ExecutionChoice{"development": {Provider: "codex"}, "qa-blackbox": {Provider: "devin"}, "product-review": {Provider: "devin"}, "start-readiness": {Provider: "devin"}}
 		c.QAModes = []string{"blackbox"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := settings.UseConfiguration(root, home, "project", "parallel", nil); err != nil {
+	if _, err := settings.UseConfiguration(root, home, scope, "parallel", nil); err != nil {
 		t.Fatal(err)
 	}
 	receipt := writerIntakeReceipt(t, root)
@@ -685,6 +692,91 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 	}
 }
 
+func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
+	f, root, _ := workflowHostBoundaryFixture(t, true)
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, ".gates", "config.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, selection := range [][]string{
+		{"--flow-node", "gate", "--enabled", "false"},
+		{"--flow-node", "qa", "--enabled", "false"},
+		{"--qa-mode", "blackbox", "--enabled", "false"},
+		{"--no-gates"},
+	} {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"settings", "set", "--root", root, "--configuration", run.Configuration.Name}, selection...)
+		code := Run("formal-gates", args, IO{Stdout: &stdout, Stderr: &stderr})
+		if code == 0 {
+			t.Fatal("ordinary model settings write disabled a live bound route without user interaction", selection)
+		}
+		if !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+			t.Fatal("configuration refusal does not explain user control", stderr.String())
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatal("refused edit changed the bound configuration", err)
+		}
+	}
+	home := os.Getenv("HOME")
+	if _, err := settings.SaveConfiguration(root, home, "project", "template", run.Configuration.Name, nil); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run("formal-gates", []string{"settings", "set", "--root", root, "--configuration", "template", "--flow-node", "gate", "--enabled", "false"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+		t.Fatal("nonbound template was blocked", stderr.String())
+	}
+	if _, err := settings.EditConfiguration(root, home, "project", run.Configuration.Name, nil, func(value *settings.Configuration) error {
+		choice := value.Execution["development"]
+		choice.Model, choice.ReasoningEffort = "chosen-model", "high"
+		value.Execution["development"] = choice
+		return nil
+	}, facade.ConfigurationWriteGuard(root, nil)); err != nil {
+		t.Fatal("model and effort change was blocked", err)
+	}
+	_, options, err := settings.LoadConfigurations(root, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := settings.SelectConfiguration(options, run.Configuration.Name)
+	if err != nil || selected.Source != path || selected.Configuration.Execution["development"].Model != "chosen-model" {
+		t.Fatal("model edit lost exact bound source", selected, err)
+	}
+	var preview facade.ConfigurationChange
+	_, err = settings.EditConfiguration(root, home, "project", run.Configuration.Name, nil, func(value *settings.Configuration) error {
+		value.SetFlowNodeEnabled("gate", false)
+		return nil
+	}, facade.ConfigurationWriteGuard(root, func(change facade.ConfigurationChange) error { preview = change; return nil }))
+	if err != nil || preview.Name != run.Configuration.Name || len(preview.Effects) != 1 || preview.Effects[0].RunID != run.RunID || len(preview.Effects[0].Nodes) != 1 || preview.Effects[0].Nodes[0] != "gate" || preview.Digest == "" {
+		t.Fatal("user route change lost exact original binding/effects", preview, err)
+	}
+	reopened, err := facade.Open(root, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := reopened.Drive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, node := range applied.NodeStates {
+		if node.Node == "gate" {
+			found = true
+			if node.Enabled {
+				t.Fatal("user close did not apply to the future node")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("gate projection is missing after the user route change")
+	}
+}
+
 func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
@@ -819,5 +911,215 @@ func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T)
 	replayed, err := os.ReadFile(os.Getenv("WORKFLOW_HOST_BOUNDARY_CALLS"))
 	if err != nil || !bytes.Equal(calls, replayed) {
 		t.Fatal("reopened consumer repeated an original native execution", err)
+	}
+}
+
+func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *testing.T) {
+	for _, shadow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("projectOverride=%t", shadow), func(t *testing.T) {
+			f, rootA, _ := workflowHostBoundaryFixture(t, true, "user")
+			rootB := t.TempDir()
+			run, err := f.Show()
+			if err != nil {
+				t.Fatal(err)
+			}
+			effective, options, err := settings.LoadConfigurations(rootA, os.Getenv("HOME"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := settings.SelectConfiguration(options, run.Configuration.Name)
+			if err != nil || selected.Source != effective.Files[0] {
+				t.Fatal("project A is not bound to the shared user configuration", selected, err)
+			}
+			if shadow {
+				if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "project", run.Configuration.Name, nil, func(c *settings.Configuration) error { c.SetFlowNodeEnabled("repair", false); return nil }); err != nil {
+					t.Fatal(err)
+				}
+				_, local, err := settings.LoadConfigurations(rootB, os.Getenv("HOME"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				chosen, err := settings.SelectConfiguration(local, run.Configuration.Name)
+				if err != nil || chosen.Source != filepath.Join(rootB, ".gates", "config.json") {
+					t.Fatal("project override did not shadow the shared source", chosen, err)
+				}
+			}
+			before, err := os.ReadFile(effective.Files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := Run("formal-gates", []string{"settings", "set", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}, IO{Stdout: &stdout, Stderr: &stderr})
+			if code == 0 {
+				changed, err := f.Drive()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, node := range changed.NodeStates {
+					if node.Node == "gate" {
+						t.Logf("project B public user-scope edit changed active project A gate: enabled=%t owed=%t editable=%t", node.Enabled, node.Owed, node.Editable)
+					}
+				}
+				t.Fatal("public settings write from another project disabled shared live workflow responsibilities without user interaction")
+			}
+			if !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+				t.Fatal("shared configuration refusal did not describe the user boundary", stderr.String())
+			}
+			after, err := os.ReadFile(effective.Files[0])
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("rejected cross-project edit changed the shared user source", err)
+			}
+			for _, command := range [][]string{{"delete"}, {"rename", "--name", "shared-renamed"}} {
+				operation := append([]string{command[0], "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name}, command[1:]...)
+				var out, errout bytes.Buffer
+				if code := Run("formal-gates", append([]string{"settings"}, operation...), IO{Stdout: &out, Stderr: &errout}); code == 0 || !strings.Contains(errout.String(), "USER_CONTROL_REQUIRED") {
+					t.Fatal("shared removal escaped the user-only source write boundary", operation, errout.String())
+				}
+				if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(before, current) {
+					t.Fatal("rejected shared removal changed source bytes", err)
+				}
+			}
+			projectPath := filepath.Join(rootA, ".gates", "config.json")
+			projectBefore, readErr := os.ReadFile(projectPath)
+			if readErr != nil && !os.IsNotExist(readErr) {
+				t.Fatal(readErr)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if code := Run("formal-gates", []string{"settings", "set", "--root", rootA, "--scope", "project", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}, IO{Stdout: &stdout, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+				t.Fatal("same-name project override bypassed the original user-bound run", stderr.String())
+			}
+			projectAfter, readErr := os.ReadFile(projectPath)
+			if readErr != nil && !os.IsNotExist(readErr) || !bytes.Equal(projectBefore, projectAfter) {
+				t.Fatal("rejected project shadow edit changed its source", readErr)
+			}
+			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+				choice := c.Execution["development"]
+				choice.Model, choice.ReasoningEffort = "selected-model", "high"
+				c.Execution["development"] = choice
+				return nil
+			}, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
+				t.Fatal("shared model and effort edit was blocked", err)
+			}
+			_, userOptions, err := settings.LoadConfigurations(rootA, os.Getenv("HOME"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			userSelection, err := settings.SelectConfiguration(userOptions, run.Configuration.Name)
+			if err != nil || userSelection.Source != effective.Files[0] || userSelection.Configuration.Execution["development"].Model != "selected-model" || userSelection.Configuration.Execution["development"].ReasoningEffort != "high" || !reflect.DeepEqual(userSelection.Configuration.FlowSelection, selected.Configuration.FlowSelection) || !reflect.DeepEqual(userSelection.Configuration.QAModes, selected.Configuration.QAModes) {
+				t.Fatal("scope edit copied project responsibilities into the shared source", userSelection, err)
+			}
+			args := []string{"set", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}
+			beforeCancel, err := os.ReadFile(effective.Files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			cancelled := errors.New("fixture user cancelled")
+			if _, err := runSettingsCommand(args, IO{}, func(facade.ConfigurationChange) error { return cancelled }); !errors.Is(err, cancelled) {
+				t.Fatal("shared configuration cancellation was not preserved", err)
+			}
+			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeCancel) {
+				t.Fatal("cancelled shared change wrote bytes", err)
+			}
+			_, err = runSettingsCommand(args, IO{}, nil)
+			var required *facade.ConfigurationUserControlRequired
+			if !errors.As(err, &required) {
+				t.Fatal("shared source did not produce its exact original preview", err)
+			}
+			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+				choice := c.Execution["development"]
+				choice.ReasoningEffort = "medium"
+				c.Execution["development"] = choice
+				return nil
+			}, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
+				t.Fatal(err)
+			}
+			beforeRetry, err := os.ReadFile(effective.Files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := errors.New("configuration effects changed after user confirmation; reload and retry")
+			if _, err := runSettingsCommand(args, IO{}, func(actual facade.ConfigurationChange) error {
+				if actual.Digest != required.Change.Digest {
+					return changed
+				}
+				return nil
+			}); !errors.Is(err, changed) {
+				t.Fatal("shared scope retry accepted a changed original source", err)
+			}
+			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeRetry) {
+				t.Fatal("stale shared confirmation changed bytes", err)
+			}
+			confirmations := 0
+			if _, err := runSettingsCommand(args, IO{Stdout: &stdout, Stderr: &stderr}, func(actual facade.ConfigurationChange) error {
+				confirmations++
+				if actual.Scope != "user" || actual.Source != effective.Files[0] || actual.Name != run.Configuration.Name || len(actual.Effects) != 1 || actual.Effects[0].RunID != "" || !strings.Contains(actual.Preview(), "任何读取此用户配置库的项目") {
+					return fmt.Errorf("shared preview falsely narrowed the global write scope")
+				}
+				return nil
+			}); err != nil || confirmations != 1 {
+				t.Fatal("actual user could not save the shared route once", err, confirmations)
+			}
+			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error { c.SetFlowNodeEnabled("gate", true); return nil }, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
+				t.Fatal(err)
+			}
+			_, sharedOptions, err := settings.LoadConfigurations(rootA, os.Getenv("HOME"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared, err := settings.SelectConfiguration(sharedOptions, run.Configuration.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared.Configuration.SetFlowNodeEnabled("gate", false)
+			backend := panel.Backend{Root: rootB, Home: os.Getenv("HOME")}
+			if _, err := backend.Save("user", run.Configuration.Name, shared.Configuration, true, nil, ""); err != nil {
+				t.Fatal("actual panel could not save the shared user source behind a project override", err)
+			}
+			owner, err := facade.Open(rootA, run.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated, err := owner.Drive()
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, node := range updated.NodeStates {
+				if node.Node == "gate" {
+					found = true
+					if node.Enabled {
+						t.Fatal("project A did not read the user-approved shared close after reopen")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("project A lost its gate projection")
+			}
+			if shadow {
+				_, local, err := settings.LoadConfigurations(rootB, os.Getenv("HOME"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				chosen, err := settings.SelectConfiguration(local, run.Configuration.Name)
+				if err != nil || chosen.Source != filepath.Join(rootB, ".gates", "config.json") || chosen.Configuration.FlowSelection != nil && slices.Contains(chosen.Configuration.FlowSelection.Disabled, "gate") {
+					t.Fatal("shared save changed the unrelated project override", chosen, err)
+				}
+			}
+			var renameDigest string
+			if _, err := runSettingsCommand([]string{"rename", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--name", "shared-renamed"}, IO{Stdout: &stdout, Stderr: &stderr}, func(change facade.ConfigurationChange) error {
+				if !slices.Equal(change.Configurations, []string{run.Configuration.Name, "shared-renamed"}) {
+					return fmt.Errorf("rename preview lost its complete source transition")
+				}
+				if renameDigest != "" && renameDigest != change.Digest {
+					return fmt.Errorf("one user-approved rename acquired another scope digest")
+				}
+				renameDigest = change.Digest
+				return nil
+			}); err != nil || renameDigest == "" {
+				t.Fatal("user-approved shared rename could not complete as one source write", err)
+			}
+
+		})
 	}
 }

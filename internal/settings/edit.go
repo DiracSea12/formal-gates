@@ -132,13 +132,17 @@ func LockConfigurations(root, home string) (func(), error) {
 	}, nil
 }
 
+// ConfigurationWriteGuard checks the scope-aware before/after effect inside the
+// existing overlay transaction. It must not wait for user input or take run locks.
+type ConfigurationWriteGuard func(scope string, before, after []ConfigurationOption) error
+
 // editOverlay is the one locked candidate-validation and atomic-write path for
 // scalar fields and named workflow configurations. Each expected revision the
 // caller read must still match while both overlays are locked in user/project
 // order through commit; nil skips only the comparison, not the locks. Readers
 // take no locks, including loads inside change callbacks. A dangling active
 // pointer does not block the change, but the candidate must pass the loader.
-func editOverlay(root, home, scope string, expected map[string]string, change func(map[string]json.RawMessage, Effective, []ConfigurationOption) error) (Effective, error) {
+func editOverlay(root, home, scope string, expected map[string]string, change func(map[string]json.RawMessage, Effective, []ConfigurationOption) error, guards ...ConfigurationWriteGuard) (Effective, error) {
 	files := overlayPaths(root, home)
 	var path string
 	switch scope {
@@ -175,6 +179,20 @@ func editOverlay(root, home, scope string, expected map[string]string, change fu
 			return Effective{}, err
 		}
 	}
+	guardOptions := func(merged []ConfigurationOption) ([]ConfigurationOption, error) {
+		if scope != "user" {
+			return merged, nil
+		}
+		source := newConfigurationSet()
+		if err := source.apply(path, raw); err != nil {
+			return nil, err
+		}
+		return source.options(), nil
+	}
+	before, err := guardOptions(options)
+	if err != nil {
+		return Effective{}, err
+	}
 	if err := change(raw, effective, options); err != nil {
 		return Effective{}, err
 	}
@@ -183,9 +201,20 @@ func editOverlay(root, home, scope string, expected map[string]string, change fu
 		return Effective{}, err
 	}
 	candidate = append(candidate, '\n')
-	validated, _, err := load(root, home, path, candidate)
+	validated, proposed, err := load(root, home, path, candidate)
 	if err != nil {
 		return Effective{}, err
+	}
+	after, err := guardOptions(proposed)
+	if err != nil {
+		return Effective{}, err
+	}
+	for _, guard := range guards {
+		if guard != nil {
+			if err := guard(scope, before, after); err != nil {
+				return Effective{}, err
+			}
+		}
 	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".config-*.json")
 	if err != nil {
