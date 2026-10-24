@@ -151,8 +151,7 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 		t.Fatalf("usage_evidence[0].event = %v", event)
 	}
 
-	// identity.json: written before set_config_option, so the model option is
-	// still the null the host reported at session/new.
+	// The persisted selection is acknowledged; the create acknowledgement is original.
 	identityRecord, err := readJSONFile(filepath.Join(scenario.directory, "identity.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +159,7 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 	if !valuesEqual(identityRecord, map[string]any{
 		"identity":  "s-1",
 		"workspace": scenario.workspace,
-		"selection": map[string]any{"model": nil, "reasoning_effort": "high"},
+		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
 		"acknowledgement": map[string]any{"sessionId": "s-1", "configOptions": []any{
 			map[string]any{"id": "model"}, map[string]any{"id": "reasoning_effort", "currentValue": "high"},
 		}},

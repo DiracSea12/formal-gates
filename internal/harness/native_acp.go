@@ -156,24 +156,24 @@ func (s *acpSession) open() error {
 	// identity stays bound to it even when the answer names none.
 	s.created = objectOrEmpty(created)
 	s.created["sessionId"] = observed
-	return nil
-}
-
-// configure binds the negotiated selection: identity.json records the
-// session's acknowledgement and the selection it already holds, then each
-// requested option the session lacks is applied through set_config_option and
-// read back.
-func (s *acpSession) configure() error {
-	configured, err := acpSelection(s.created)
+	s.configured, err = acpSelection(s.created)
 	if err != nil {
 		return err
 	}
-	s.configured = configured
-	if err := writeAtomicJSON(filepath.Join(s.dispatch.directory, "identity.json"), map[string]any{
+	return s.persistIdentity()
+}
+
+func (s *acpSession) persistIdentity() error {
+	return writeAtomicJSON(filepath.Join(s.dispatch.directory, "identity.json"), map[string]any{
 		"identity": s.identity, "workspace": s.dispatch.workspace,
-		"selection": configured, "acknowledgement": s.created}); err != nil {
-		return err
-	}
+		"selection": s.configured, "acknowledgement": s.created})
+}
+
+// configure applies requested options through native readback. Each accepted
+// choice updates the original identity record; interrupted negotiation keeps
+// the last acknowledged choice and the original create/resume acknowledgement.
+func (s *acpSession) configure() error {
+	configured := s.configured
 	for _, name := range []string{"model", "reasoning_effort"} {
 		requested, _ := getOrOf(s.dispatch.request, name, "").(string)
 		if requested == "" || acpConfiguredIs(configured, name, requested) {
@@ -188,11 +188,14 @@ func (s *acpSession) configure() error {
 		if err != nil {
 			return err
 		}
+		if !acpConfiguredIs(updated, name, requested) {
+			return &blockedError{message: s.spec.prefix + "_CONFIG: " + name + " selection was not applied"}
+		}
 		for key, value := range updated {
 			configured[key] = value
 		}
-		if !acpConfiguredIs(configured, name, requested) {
-			return &blockedError{message: s.spec.prefix + "_CONFIG: " + name + " selection was not applied"}
+		if err := s.persistIdentity(); err != nil {
+			return err
 		}
 	}
 	return nil
