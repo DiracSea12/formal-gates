@@ -305,7 +305,7 @@ func correctFinding(series *Series, runID, requirementRevision string, candidate
 		return fmt.Errorf("review: correction finding %q is not part of the bound result", input.FindingID)
 	}
 	if !validFindingDecision(input.Decision) {
-		return fmt.Errorf("review: correction decision must be CONFIRM, DISMISS, RESEVERITIZE, INVALIDATE_FINDING, or INVALIDATE_RESULT")
+		return fmt.Errorf("review: correction decision must be CONFIRM, DISMISS, DEFER, RESEVERITIZE, INVALIDATE_FINDING, or INVALIDATE_RESULT")
 	}
 	if input.Invalidity != "" {
 		return fmt.Errorf("review: finding correction does not take whole-result invalidity")

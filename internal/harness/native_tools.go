@@ -1484,14 +1484,19 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			}
 			text = string(body)
 		}
-		result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": outcome.err != nil || responseErr != nil}
+		response := map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": outcome.err != nil || responseErr != nil}
+		if presentation, ok := outcome.value.(fmt.Stringer); ok && outcome.err == nil && responseErr == nil {
+			response["structuredContent"] = json.RawMessage(text)
+			response["content"] = []any{map[string]any{"type": "text", "text": presentation.String()}}
+		}
+		result = response
 		if record != nil {
 			if err := record(outcome.request, result); err != nil {
 				fmt.Fprintln(errout, err)
 				return 1
 			}
 		}
-		response := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage("null"), "result": result}
+		response = map[string]any{"jsonrpc": "2.0", "id": json.RawMessage("null"), "result": result}
 		var request struct {
 			ID json.RawMessage `json:"id"`
 		}

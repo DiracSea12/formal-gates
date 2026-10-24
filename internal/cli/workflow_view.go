@@ -26,6 +26,9 @@ func workflowRunView(run facade.Run) map[string]any {
 		}
 	}
 	view := map[string]any{"runId": run.RunID, "status": run.Status, "revision": run.Revision, "next": next}
+	if feedback := workflowReviewFeedback(run.Review); feedback != "" {
+		view["reviewFeedback"] = feedback
+	}
 	view["nodeStates"] = run.NodeStates
 	view["flow"] = run.FlowProgress
 	if run.SummaryPath != "" {
@@ -238,6 +241,9 @@ func printCurrentWorkflowRun(streams IO, f *facade.Facade, executionErr error) (
 		return 1, err
 	}
 	view["progress"] = workflowProgressView(progress, runs[0])
+	if err := writeTerminalReviewFeedback(streams, runs); err != nil {
+		return 1, err
+	}
 	return printJSON(streams.Stdout, view)
 }
 
@@ -297,6 +303,9 @@ func workflowConfirmationView(candidate facade.ControlCandidate) map[string]any 
 	}
 	run["questions"] = questions
 	view := map[string]any{"root": candidate.Root, "input": candidate.Input, "run": run}
+	if feedback, ok := current["reviewFeedback"].(string); ok {
+		view["reviewFeedback"] = feedback
+	}
 	if candidate.Event.Request != nil && len(candidate.Event.Request.RouteGates) != 0 {
 		view["gates"] = numberedChoices(candidate.Event.Request.RouteGates)
 	}
@@ -388,6 +397,9 @@ func printCurrentWorkflowConsumption(streams IO, f *facade.Facade, value workflo
 	}
 	value.Run, value.Children = runs[0], children
 	views := workflowControlRunViews(runs)
+	if err := writeTerminalReviewFeedback(streams, runs); err != nil {
+		return 1, errors.Join(executionErr, err)
+	}
 	return printWorkflowConsumption(streams, workflowConsumptionView(value, views), executionErr)
 }
 

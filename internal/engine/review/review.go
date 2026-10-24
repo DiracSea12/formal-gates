@@ -56,6 +56,7 @@ const (
 
 	decisionConfirm           = "CONFIRM"
 	decisionDismiss           = "DISMISS"
+	decisionDefer             = "DEFER"
 	decisionReseveritize      = "RESEVERITIZE"
 	decisionInvalidateFinding = "INVALIDATE_FINDING"
 	decisionInvalidateResult  = "INVALIDATE_RESULT"

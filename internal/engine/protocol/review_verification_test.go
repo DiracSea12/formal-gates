@@ -124,7 +124,9 @@ func TestIndependentReviewFindingsRequireIndividualDisposition(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				submitIndependentObservation(t, engine, event)
+				if _, err := engine.Submit(event, Observation{UserControl: func(Event) error { return nil }}); err != nil {
+					t.Fatal(err)
+				}
 				if index == 0 && engine.LoadMustSucceed(t).State.PendingAsks[ids[1]].Resolved {
 					t.Fatal("disposing one finding retired another finding's stable Ask")
 				}
@@ -137,7 +139,7 @@ func TestIndependentReviewFindingsRequireIndividualDisposition(t *testing.T) {
 	}
 }
 
-func TestIndependentDiscardPreservesOriginalAndCreatesNoUserObligation(t *testing.T) {
+func TestIndependentDisagreementPreservesOriginalForUserDisposition(t *testing.T) {
 	t.Parallel()
 	cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 	engine, _ := reviewEngine(t, cd, reg)
@@ -147,8 +149,9 @@ func TestIndependentDiscardPreservesOriginalAndCreatesNoUserObligation(t *testin
 	original := engine.LoadMustSucceed(t).State.Results[action]
 	submitIndependentObservation(t, engine, independentReviewObservation(t, engine, action, []ReviewFindingVerification{{Valid: false, Reason: "This candidate only describes malicious manual state rewriting, which reviewer-base excludes from the documented-use scope"}}))
 	state := engine.LoadMustSucceed(t).State
-	if state.ReviewSeries.ProductReview.Completed != 1 || !state.effectivePass(state.ReviewSeries.ProductReview) || len(state.PendingAsks) != 0 || !reflect.DeepEqual(state.Results[action], original) || !strings.Contains(state.ReviewSeries.ProductReview.RawCandidates[0].OperatorVerification.Evidence, "valid=false") {
-		t.Fatal("discard created a user obligation or lost original/independent evidence")
+	candidate := state.ReviewSeries.ProductReview.RawCandidates[0]
+	if state.ReviewSeries.ProductReview.Completed != 1 || state.effectivePass(state.ReviewSeries.ProductReview) || len(state.PendingAsks) != 1 || !reflect.DeepEqual(state.Results[action], original) || !strings.Contains(candidate.OperatorVerification.Evidence, "valid=false") || len(candidate.Findings) != 1 || candidate.Findings[0].Message != original.Review.Findings[0].Message || candidate.Findings[0].Severity != original.Review.Findings[0].Severity {
+		t.Fatal("independent disagreement hid the original feedback or made its user decision optional")
 	}
 }
 
@@ -163,7 +166,9 @@ func TestIndependentInvalidResultUsesItsOriginalFiniteRetry(t *testing.T) {
 	original := engine.LoadMustSucceed(t).State.Results[action]
 	event := independentReviewObservation(t, engine, action, nil)
 	event.Observation.Review.InvalidReason = "The original review explicitly did not read its complete confirmed requirement; this result is incomplete"
-	submitIndependentObservation(t, engine, event)
+	if _, err := engine.Submit(event, Observation{UserControl: func(Event) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
 	state := engine.LoadMustSucceed(t).State
 	if state.ReviewSeries.ProductReview.Completed != 0 || state.RejectedResults[action].Status != "REJECTED_INVALID_RESULT" || !reflect.DeepEqual(state.Results[action], original) {
 		t.Fatal("invalid independent review was counted or changed its original source")

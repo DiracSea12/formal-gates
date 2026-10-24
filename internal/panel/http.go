@@ -64,6 +64,11 @@ func NewHandler(backend Backend, host, token string) http.Handler {
 func (h *handler) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/state", h.state)
 	mux.HandleFunc("GET /api/gates", h.gates)
+	mux.HandleFunc("GET /api/reviews", h.reviews)
+	mux.HandleFunc("POST /api/reviews/disposition", h.reviewDisposition)
+	mux.HandleFunc("POST /api/continuation/preview", h.continuationPreview)
+	mux.HandleFunc("POST /api/continuation/confirm", h.continuationConfirm)
+	mux.HandleFunc("POST /api/requirement-change/keep", h.keepRequirement)
 	mux.HandleFunc("GET /api/execution-options", h.executionOptions)
 	mux.HandleFunc("POST /api/configurations", h.configurations)
 	mux.HandleFunc("POST /api/settings", h.settingsEdit)
@@ -602,4 +607,69 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(bytes.Replace(page, []byte("__PANEL_BOOTSTRAP__"), bootJSON, 1))
+}
+
+func (h *handler) reviews(w http.ResponseWriter, r *http.Request) {
+	if !h.guardRead(w, r) {
+		return
+	}
+	if r.URL.Query().Get("runId") == "" {
+		writeError(w, http.StatusBadRequest, "runId is required")
+		return
+	}
+	value, err := h.backend.Reviews(r.URL.Query().Get("runId"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, value)
+}
+func (h *handler) reviewDisposition(w http.ResponseWriter, r *http.Request) {
+	if !h.guardWrite(w, r) {
+		return
+	}
+	var input reviewDispositionRequest
+	if !decode(w, r, &input) {
+		return
+	}
+	if err := h.backend.disposeReview(input); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+func (h *handler) continuationPreview(w http.ResponseWriter, r *http.Request) {
+	h.continuationControl(w, r, false)
+}
+func (h *handler) keepRequirement(w http.ResponseWriter, r *http.Request) {
+	if !h.guardWrite(w, r) {
+		return
+	}
+	var input keepRequirementRequest
+	if !decode(w, r, &input) {
+		return
+	}
+	if err := h.backend.keepRequirement(input); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+func (h *handler) continuationConfirm(w http.ResponseWriter, r *http.Request) {
+	h.continuationControl(w, r, true)
+}
+func (h *handler) continuationControl(w http.ResponseWriter, r *http.Request, apply bool) {
+	if !h.guardWrite(w, r) {
+		return
+	}
+	var input continuationRequest
+	if !decode(w, r, &input) {
+		return
+	}
+	preview, err := h.backend.continuation(input, apply)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, preview)
 }

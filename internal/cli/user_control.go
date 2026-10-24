@@ -117,6 +117,11 @@ func writeUserControlPreview(out io.Writer, candidate facade.ControlCandidate) e
 		fmt.Fprintln(&text, "清除："+strings.Join(p.Clear, "；"))
 		fmt.Fprintln(&text, "涉及子流程："+strings.Join(p.Children, "、"))
 	}
+	if candidate.Event.Decide != nil && candidate.Event.Decide.Review != nil && candidate.Event.Decide.Review.Correction != nil || candidate.Event.Observation != nil && candidate.Event.Observation.Review != nil {
+		if err := writeWorkflowReviewFeedback(&text, candidate.Run.Review); err != nil {
+			return err
+		}
+	}
 	_, err := io.WriteString(out, text.String())
 	return err
 }

@@ -85,7 +85,8 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 		current.owner = context.Owner
 		current.Context = callCtx
 		current.panelCtl = controller
-		return callConfirmationTool(name, raw, current, confirm, *root, *packageRoot)
+		value, err := callConfirmationTool(name, raw, current, confirm, *root, *packageRoot)
+		return workflowToolPresentation(value), err
 	}, nil, pinger), nil
 }
 

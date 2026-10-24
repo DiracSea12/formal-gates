@@ -148,7 +148,15 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 		if err := acceptWorkflowHostWorker(f, ref, directory); err != nil {
 			return nil, err
 		}
-		return map[string]any{"state": "completed", "accepted": true}, nil
+		current, err := f.Show()
+		if err != nil {
+			return nil, err
+		}
+		response := map[string]any{"state": "completed", "accepted": true}
+		if feedback := workflowReviewFeedback(current.Review); feedback != "" {
+			response["reviewFeedback"] = feedback
+		}
+		return response, nil
 	}
 	if input.Operation != "workspace" && input.Operation != "submit" {
 		return nil, fmt.Errorf("unknown worker operation %s", input.Operation)

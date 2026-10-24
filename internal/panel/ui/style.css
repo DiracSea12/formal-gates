@@ -369,3 +369,28 @@ input:focus{border-color:var(--accent)}
   .zoombar{right:10px;bottom:8px}
   .dlg{min-width:0;width:92vw;max-width:440px}
 }
+
+#reviewBtn[aria-expanded="true"]{background:#203051;border-color:#5877b4;color:#c9daff}
+#reviewCount:not(:empty){border-radius:20px;background:#665126;color:#ffe0a0;padding:0 6px;font-size:11px}
+.review-panel{width:min(620px,100%);z-index:22}
+.review-content{flex:1;min-height:0;overflow:auto;padding:18px 22px;user-select:text;-webkit-user-select:text}
+.review-report{margin-bottom:18px;border:1px solid var(--line);border-radius:12px;background:#141b27;overflow:hidden}
+.review-report>summary{cursor:pointer;padding:14px 16px;font-weight:600;overflow-wrap:anywhere}
+.review-report-body{padding:0 16px 16px}
+.review-original,.review-field{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;font-size:13px;line-height:1.75}
+.review-original{color:var(--text)}
+.review-meta{font-size:11px;color:var(--mute);overflow-wrap:anywhere;margin:8px 0}
+.review-finding{border-top:1px solid var(--line);padding:14px 0 4px}
+.review-finding h3{font-size:14px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px}
+.review-field b,.review-original b{display:block;font-size:11px;color:var(--mute);font-weight:500}
+.review-decision{padding:9px 12px;margin-top:10px;background:#213227;border-radius:8px;color:#b5edca;white-space:pre-wrap;overflow-wrap:anywhere}
+.review-details>summary{cursor:pointer;color:var(--accent);padding:8px 0;font-size:12px}
+.review-submit{flex-shrink:0;padding:12px 22px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px;background:var(--panel)}
+.review-submit[hidden]{display:none}
+.review-submit textarea{width:100%;max-height:110px;min-height:56px;resize:vertical;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:8px;font:inherit}
+#reviewError{margin:0;color:var(--danger);font-size:12px}
+.control-dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 48px);display:flex;flex-direction:column}
+.control-dialog .m{overflow:auto;min-height:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.control-dialog select,.control-dialog textarea{width:100%;margin:8px 0}
+.control-preview{max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.7;padding:12px;background:var(--bg);border-radius:8px}
+@media(max-width:600px){.review-panel{width:100%}.review-content{padding:14px 16px}.review-submit{padding:12px 16px}}

@@ -627,12 +627,13 @@ canvas.addEventListener("dblclick", e => { if (overChrome(e.target)) return; vie
 canvas.addEventListener("wheel", e => { if (overChrome(e.target)) return; e.preventDefault(); const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; const nz = Math.min(ZMAX, Math.max(ZMIN, view.z * (e.deltaY < 0 ? 1.12 : 1 / 1.12))); view.x = mx - (mx - view.x) * nz / view.z; view.y = my - (my - view.y) * nz / view.z; view.z = nz; viewAdjusted = true; applyView(); }, { passive: false });
 document.addEventListener("keydown", e => {
 	if (e.key === "Escape") {
+		if (!$("#reviewPanel").hidden) { closeReview(); return; }
 		if (!$("#requirementPanel").hidden) { closeRequirement(); return; }
 		if ($("#drawer").classList.contains("open")) { closeDrawer(); return; }
 		if ($("#banner").classList.contains("show")) { $("#banner").classList.remove("show"); return; }
 		if (sel) { sel = null; selKey = null; render(); } return;
 	}
-	if (e.target.closest("input,select,textarea,#requirementPanel")) return;
+	if (e.target.closest("input,select,textarea,#requirementPanel,#reviewPanel")) return;
 	// Arrow keys pan by 40px steps. The delta is expressed as content movement,
 	// so left and up (which reveal content from those sides) carry positive
 	// deltas.
@@ -1729,6 +1730,7 @@ function closeRequirement() {
 if (DOM) {
 	$("#requirementBtn").onclick = () => {
 		if (!$("#requirementPanel").hidden) { closeRequirement(); return; }
+		if (!$("#reviewPanel").hidden) closeReview();
 		$("#requirementPanel").hidden = false;
 		$("#requirementBtn").setAttribute("aria-expanded", "true");
 		syncRequirementContext();
@@ -1736,6 +1738,189 @@ if (DOM) {
 		$("#requirementClose").focus();
 	};
 	$("#requirementClose").onclick = closeRequirement;
+}
+
+// ---------- original pre-development review reports ----------
+let reviewDocument = null, reviewContext = "", reviewSignature = "", reviewRequest = 0;
+const reviewSeen = new Set(), reviewChoices = new Map();
+const dispositionLabel = choice => ({ CONFIRM:"已采纳 · 等待需求或方案修订", DISMISS:"已驳回", DEFER:"已搁置 · 未声称修复", RESEVERITIZE:"用户调整等级", INVALIDATE_FINDING:"用户判定无效" }[choice] || choice);
+function closeReview() {
+ $("#reviewPanel").hidden = true;
+ $("#reviewBtn").setAttribute("aria-expanded", "false");
+ $("#reviewBtn").focus();
+}
+function openReview() {
+ $("#requirementPanel").hidden = true;
+ $("#requirementBtn").setAttribute("aria-expanded", "false");
+ $("#reviewPanel").hidden = false;
+ $("#reviewBtn").setAttribute("aria-expanded", "true");
+ $("#reviewClose").focus();
+}
+function reviewText(parent, label, text, className = "review-field") {
+ if (!text) return;
+ const value = el("div", className);
+ if (label) value.appendChild(el("b", "", label));
+ value.appendChild(document.createTextNode(text)); parent.appendChild(value);
+}
+function appendOriginalFinding(parent, finding) {
+ const labels = {severityRationale:"原定级理由", category:"原分类", requirement:"需求依据", normalPath:"正常复现路径", actualError:"实际问题", deferralImpact:"延期影响"};
+ for (const [key, label] of Object.entries(labels)) reviewText(parent, label, finding[key]);
+ if ((finding.locations || []).length) reviewText(parent, "证据位置", finding.locations.join("\n"));
+ const verification = finding.verification || {};
+ if (Object.values(verification).some(Boolean)) {
+  const details = el("details", "review-details"); details.appendChild(el("summary", "", "查看审查者逐项核验"));
+  for (const [key, label] of Object.entries({scope:"范围",severity:"严重度",causality:"因果",reproduction:"复现",classification:"分类"})) reviewText(details,label,verification[key]);
+  parent.appendChild(details);
+ }
+}
+function renderReviews() {
+ const content = $("#reviewContent"), form = $("#reviewForm"); content.textContent = "";
+ const requirementAsk = reviewDocument?.pendingRequirementAsk;
+ if (requirementAsk) {
+  const notice = el("section", "review-finding"); notice.id = "pendingRequirement";
+  notice.appendChild(el("h3", "", "请求已接纳 · 需完整需求和方案确认"));
+  reviewText(notice,"","需求变更确认尚未完成，相关流程和意见处置正在等待。请回到对话中完善同一正式需求文件，按既有入口预检、展示完整需求和方案后再确认。关闭此侧栏会保留当前等待。");
+  const request = {runId:reviewDocument.runId,requestId:requirementAsk.requestId,revision:reviewDocument.revision};
+  const keep = el("button", "b", "保留原确认，继续原流程"); keep.id = "keepRequirement";
+  const error = el("p", "e"); error.setAttribute("role", "alert");
+  keep.onclick = async () => {
+   keep.disabled = true; error.textContent = "";
+   try {
+    await api.post("/api/requirement-change/keep",request);
+    toast("已保留原确认，解除本次需求变更等待"); await poll(); await loadReviews();
+   } catch (failure) { error.textContent = failure.message; keep.disabled = false; }
+  };
+  notice.append(keep,error); content.appendChild(notice);
+ }
+ let pending = 0;
+ for (const action of reviewDocument?.review?.actions || []) {
+  const title = LABEL[action.action] || action.action;
+  (action.candidates || []).forEach((candidate, index) => {
+   const report = el("details", "review-report"); report.open = index === action.candidates.length - 1;
+   report.appendChild(el("summary", "", `${title} · 第 ${index+1} 份报告 · 原结论 ${candidate.rawStatus}${candidate.excluded ? " · 已排除，原文保留" : ""}`));
+   const body = el("div", "review-report-body");
+   reviewText(body, "", `需求版本 ${candidate.requirementRevision}\n报告 ${candidate.resultDigest}`, "review-meta");
+   reviewText(body, "原审查结论", candidate.message || "（审查者未附结论正文）", "review-original");
+   if (!(candidate.findings || []).length) reviewText(body,"","本报告无审查意见。原结论已展示，程序按配置继续。","review-meta");
+   for (const finding of candidate.findings || []) {
+    const item = el("section", "review-finding"), original = finding.evidence || {};
+    item.appendChild(el("h3", "", `${original.severity || finding.severity} · ${original.message || finding.message}`));
+    appendOriginalFinding(item, original);
+    if (finding.effectiveDecision) {
+     reviewText(item, "", `${dispositionLabel(finding.effectiveDecision)}${finding.revised ? " · 已确认修订" : ""}\n${finding.decisionReason || ""}`, "review-decision");
+     if (finding.severity !== original.severity) reviewText(item,"用户决定后的有效等级",finding.severity);
+    } else if (!candidate.excluded && candidate.requirementRevision === action.candidates[action.candidates.length-1]?.requirementRevision) {
+     pending++;
+     const key = candidate.resultDigest+":"+finding.digest, select = el("select");
+     select.disabled = !!requirementAsk;
+     select.setAttribute("aria-label", "处置：" + (original.message || finding.message));
+     for (const [value,label] of [["","选择处置…"],["CONFIRM","采纳：等待确认修订"],["DISMISS","驳回"],["DEFER","搁置：保留意见及影响"]]) { const option = el("option","",label); option.value = value; select.appendChild(option); }
+     select.value = reviewChoices.get(key)?.decision || "";
+     select.onchange = () => { if (select.value) reviewChoices.set(key,{action:action.action,resultDigest:candidate.resultDigest,findingDigest:finding.digest,decision:select.value}); else reviewChoices.delete(key); };
+     item.appendChild(select);
+    }
+    body.appendChild(item);
+   }
+   if (candidate.operatorVerification?.evidence) {
+    const details = el("details", "review-details"); details.appendChild(el("summary", "", "独立核验说明（不替代原反馈）"));
+    reviewText(details,"",candidate.operatorVerification.evidence); body.appendChild(details);
+   }
+   report.appendChild(body); content.appendChild(report);
+  });
+  for (const original of action.unadmitted || []) {
+   const report = el("details","review-report"); report.open = true;
+   report.appendChild(el("summary","",`${title} · 原结论 ${original.status} · ${original.admission === "PENDING" ? "等待接纳" : "未接纳，原文保留"}`));
+   const body = el("div","review-report-body"); reviewText(body,"需求版本",original.requirementRevision,"review-meta"); reviewText(body,"原结论",original.message);
+   for (const finding of original.findings || []) { const item = el("section","review-finding"); item.appendChild(el("h3","",`${finding.severity} · ${finding.message}`)); appendOriginalFinding(item,finding); body.appendChild(item); }
+   reviewText(body,"接纳说明",original.reason); report.appendChild(body); content.appendChild(report);
+  }
+ }
+ $("#reviewCount").textContent = pending ? String(pending) : "";
+ $("#reviewStatus").textContent = requirementAsk ? "需求变更等待确认。可在下方保留原确认，或回到对话继续准备完整材料。" : reviewDocument ? pending ? `有 ${pending} 条意见等待你决定。相关后续工作暂停，其他已授权工作继续。` : "以下为程序保存的原始审查反馈及用户处置。" : "选择一个流程后，即可查看产品审和技术审的完整反馈。";
+ if (reviewDocument && !content.children.length) content.appendChild(el("p","review-meta","尚无产品审或技术审报告。关闭的审查节点不会自动开启。"));
+ form.hidden = pending === 0 || !!requirementAsk;
+}
+async function loadReviews() {
+ const run = selectedRun(), context = run?.runId || "", seq = ++reviewRequest;
+ if (reviewContext !== context) { reviewContext = context; reviewDocument = null; reviewSignature = ""; reviewChoices.clear(); if (DOM) renderReviews(); }
+ $("#controlBtn").disabled = !context;
+ if (!context || gone) return;
+ try {
+  const value = await api.get("/api/reviews?runId="+encodeURIComponent(context));
+  if (gone || seq !== reviewRequest || context !== selectedRun()?.runId) return;
+  reviewDocument = value;
+  $("#controlBtn").disabled = !value.pendingRequirementAsk && !(value.nodes || []).some(node => !node.unavailable);
+  const signature = JSON.stringify([value.review,value.pendingRequirementAsk]);
+  if (signature !== reviewSignature) { reviewSignature = signature; renderReviews(); }
+  let fresh = false;
+  if (value.pendingRequirementAsk) {
+   const key = context+":"+value.pendingRequirementAsk.requestId;
+   if (!reviewSeen.has(key)) { reviewSeen.add(key); fresh = true; }
+  }
+  for (const action of value.review?.actions || []) {
+   for (const report of [...action.candidates || [], ...action.unadmitted || []]) {
+    const key = context+":"+(report.resultDigest || report.dispatchId);
+    if (!reviewSeen.has(key)) { reviewSeen.add(key); fresh = true; }
+   }
+  }
+  if (fresh) openReview();
+ } catch(error) { if (seq === reviewRequest) $("#reviewStatus").textContent = "读取失败，将自动重试："+error.message; }
+}
+async function submitReviewChoices(event) {
+ event.preventDefault();
+ const reason = $("#reviewReason").value.trim();
+ if (!reason || !reviewChoices.size) { $("#reviewError").textContent = "请选择至少一条意见，并填写处置理由。"; return; }
+ const button = $("#reviewForm button"); button.disabled = true;
+ let completed = 0;
+ try {
+  for (const [key, choice] of [...reviewChoices]) {
+   const action = reviewDocument.review.actions.find(item => item.action === choice.action);
+   await api.post("/api/reviews/disposition",{...choice,runId:reviewDocument.runId,effectiveRevision:action.effectiveRevision,reason});
+   reviewChoices.delete(key); completed++; await loadReviews();
+  }
+  $("#reviewReason").value = ""; $("#reviewError").textContent = ""; toast(`已提交 ${completed} 条用户处置`);
+ } catch(error) { $("#reviewError").textContent = `${completed ? `已提交 ${completed} 条；` : ""}${error.message}`; }
+ finally { button.disabled = false; }
+}
+async function openWorkflowControl() {
+ const run = selectedRun(); if (!run) return;
+ try { await loadReviews(); } catch(error) { toast(error.message); return; }
+ if (!reviewDocument || reviewDocument.runId !== run.runId) return;
+ if (reviewDocument.pendingRequirementAsk) { openReview(); return; }
+ const ov = el("div","dlgwrap"), box = el("div","dlg control-dialog");
+ box.appendChild(el("div","t","主动回退／跳过节点"));
+ box.appendChild(el("p","m","选择从哪个节点继续，查看影响后再确认。取消不会改变当前流程。仅关闭后续节点可直接在路线面板保存配置。"));
+ const select = el("select"); select.setAttribute("aria-label","从哪个节点继续");
+ reviewDocument.nodes.forEach((node,index) => { const option = el("option","",node.label || node.id); option.value = String(index+1); option.disabled = !!node.unavailable; select.appendChild(option); });
+ const reason = el("textarea"); reason.rows = 2; reason.placeholder = "本次回退或跳过的原因"; reason.setAttribute("aria-label",reason.placeholder);
+ const preview = el("div","control-preview"); preview.hidden = true;
+ const error = el("div","e"), buttons = el("div","bs"), cancel = el("button","b","取消"), next = el("button","b pri","查看影响");
+ let current = null;
+ const clear = () => { current = null; preview.hidden = true; next.textContent = "查看影响"; }; select.onchange = clear;
+ cancel.onclick = () => ov.remove();
+ next.onclick = async () => {
+  error.textContent = ""; next.disabled = true;
+  try {
+   if (!reason.value.trim()) throw new Error("请先填写原因");
+   if (!current) {
+    current = await api.post("/api/continuation/preview",{runId:run.runId,node:Number(select.value),reason:reason.value.trim()});
+    preview.textContent = `当前：${(current.from || []).join("、")}\n目标：${current.to.label || current.to.id}\n需求版本：${current.requirementRevision}\n\n${(current.effects || []).join("\n")}\n\n工作处置：\n${(current.work || []).map(item => `${item.work?.task?.node || ""}/${item.work?.task?.step || ""}：${item.disposition} · ${item.reason || ""}`).join("\n")}`;
+    preview.hidden = false; next.textContent = "确认执行本次操作";
+   } else {
+    await api.post("/api/continuation/confirm",{runId:run.runId,node:Number(select.value),digest:current.digest,reason:reason.value.trim()});
+    ov.remove(); toast(current.to.kind === "intake" ? "请求已接纳，需完整需求和方案确认" : "已接纳你确认的操作"); await poll();
+   }
+  } catch(err) { error.textContent = err.message; clear(); }
+  finally { next.disabled = false; }
+ };
+ buttons.append(cancel,next); box.append(select,reason,preview,error,buttons); ov.appendChild(box); document.body.appendChild(ov); select.focus();
+ ov.addEventListener("keydown",event => { if (event.key === "Escape") { event.stopPropagation(); ov.remove(); } });
+}
+if (DOM) {
+ $("#reviewBtn").onclick = () => { if (!$("#reviewPanel").hidden) closeReview(); else { openReview(); void loadReviews(); } };
+ $("#reviewClose").onclick = closeReview;
+ $("#reviewForm").onsubmit = submitReviewChoices;
+ $("#controlBtn").onclick = openWorkflowControl;
 }
 
 // ---------- dialog ----------
@@ -1804,7 +1989,7 @@ async function poll() {
 			else settleTerminal();
 		}
 		await pollWindow();
-		if (!gone) { render(); await loadRequirement(); }
+		if (!gone) { render(); await loadRequirement(); await loadReviews(); }
 	} catch (e) {
 		if (!downSince) downSince = Date.now();
 		if (Date.now() - downSince >= POLL_DEAD_MS) {
@@ -1949,6 +2134,7 @@ async function init() {
 	}
 	ensureDraft();
 	baselineRev = state.revisions;
+	void loadReviews();
 	openDrawer();
 	render();
 	fitContent(0);

@@ -174,7 +174,7 @@ func Effective(s Series, revision int) EffectiveStatus {
 			if decisionSource != "" {
 				source = decisionSource
 			}
-			if decision == decisionDismiss || decision == decisionInvalidateFinding {
+			if decision == decisionDismiss || decision == decisionDefer || decision == decisionInvalidateFinding {
 				continue
 			}
 			if severity == "P0" || severity == "P1" {
@@ -406,10 +406,10 @@ func blockingSeverity(severity string) bool {
 	return severity == "P0" || severity == "P1"
 }
 
-// validFindingDecision 校验可用于首裁与 finding 纠正的四个决定。
+// validFindingDecision 校验可用于首裁与 finding 纠正的决定。
 func validFindingDecision(decision string) bool {
 	switch decision {
-	case decisionConfirm, decisionDismiss, decisionReseveritize, decisionInvalidateFinding:
+	case decisionConfirm, decisionDismiss, decisionDefer, decisionReseveritize, decisionInvalidateFinding:
 		return true
 	}
 	return false

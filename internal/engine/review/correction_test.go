@@ -715,3 +715,31 @@ func TestCorrectionsLeaveTheRedoObligationUntouched(t *testing.T) {
 		t.Fatalf("whole-result invalidation must not touch the redo obligation: owed=%v floor=%d", series.FreshOwed, series.FreshFloor)
 	}
 }
+
+func TestDeferredFindingRetainsOriginalSeverityAndReasonAcrossReopen(t *testing.T) {
+	set := NewSet()
+	set, _, err := RecordCandidate(set, "run-user", ProductReview, Dispatch{ID: "dispatch-user", RequirementRevision: "rev-user"}, Result{Status: "FAIL", Message: "Original conclusion", Findings: []Finding{{Severity: "P1", Message: "Original concern"}}}, OperatorVerification{Checks: RequiredVerificationChecks(), Evidence: "Original exact binding verified"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := set.ProductReview.RawCandidates[0]
+	deferred, err := ApplyCorrection(set, "run-user", "rev-user", CorrectionInput{Action: ProductReview, DispatchID: candidate.DispatchID, ResultDigest: candidate.ResultDigest, RequirementRevision: candidate.RequirementRevision, FindingID: candidate.Findings[0].ID, Decision: "DEFER", Reason: "User accepts the recorded consequence and postpones this concern", Source: "direct-user", UserAuthorized: true, ExpectedEffectiveRevision: set.ProductReview.Effective.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(deferred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reopened Set
+	if err := json.Unmarshal(data, &reopened); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate("run-user", reopened); err != nil {
+		t.Fatal(err)
+	}
+	facts := SettledFindings(reopened)
+	if reopened.ProductReview.Effective.Status != "PASS" || len(facts) != 1 || facts[0].Decision != "DEFER" || facts[0].EffectiveSeverity != "P1" || facts[0].Finding.Message != candidate.Findings[0].Message || facts[0].Reason == "" || !reflect.DeepEqual(reopened.ProductReview.RawCandidates[0], candidate) {
+		t.Fatal("deferral concealed the original concern, lost its consequence, or claimed a correction", facts)
+	}
+}

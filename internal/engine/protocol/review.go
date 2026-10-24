@@ -596,7 +596,7 @@ func parseDecisionChoice(choice AskOptionID) (decision, findingID string, ok boo
 	head, tail, _ := strings.Cut(strings.TrimSpace(string(choice)), ":")
 	head = strings.ToUpper(head)
 	switch head {
-	case "CONFIRM", "DISMISS", "RESEVERITIZE", "INVALIDATE_FINDING", "INVALIDATE_RESULT":
+	case "CONFIRM", "DISMISS", "DEFER", "RESEVERITIZE", "INVALIDATE_FINDING", "INVALIDATE_RESULT":
 	default:
 		return "", "", false
 	}
@@ -897,24 +897,18 @@ func (e *Engine) acceptReviewVerification(s *State, observation *OperatorObserva
 		return "", &RejectedError{Code: CodeReviewEvidenceRejected, Detail: "independently verify each original finding in order"}
 	}
 	evidence := *result.Review
-	evidence.Findings = []review.Finding{}
 	verification := judgment.Verification
 	for i, verified := range judgment.Findings {
 		if strings.TrimSpace(verified.Reason) == "" {
 			return "", &RejectedError{Code: CodeReviewEvidenceRejected, Detail: "each finding requires independent verification evidence"}
 		}
 		verification.Evidence += fmt.Sprintf("\nfinding %d valid=%t: %s", i+1, verified.Valid, verified.Reason)
-		if !verified.Valid {
-			continue
-		}
-		finding := result.Review.Findings[i]
 		if verified.Severity != "" {
 			if strings.TrimSpace(verified.SeverityRationale) == "" {
 				return "", &RejectedError{Code: CodeReviewEvidenceRejected, Detail: "an independently revised severity requires its rationale"}
 			}
-			finding.Severity, finding.SeverityRationale = verified.Severity, verified.SeverityRationale
+			verification.Evidence += fmt.Sprintf("\nindependent severity suggestion %s: %s", verified.Severity, verified.SeverityRationale)
 		}
-		evidence.Findings = append(evidence.Findings, finding)
 	}
 	updated, err := s.admitReviewEvidence(&evidence, verification, result.ActionID, s.issuedRevisionOf(result.ActionID))
 	if err != nil {
@@ -995,7 +989,7 @@ func (e *Engine) reconcileReviewAsks(s *State) bool {
 					continue
 				}
 				id := reviewFindingAskID(candidate, finding)
-				offers[id] = []AskOption{{ID: AskOptionID("confirm:" + finding.ID), Label: "Confirm the problem; its correction requires the complete review delta"}, {ID: AskOptionID("dismiss:" + finding.ID), Label: "Dismiss this finding"}}
+				offers[id] = []AskOption{{ID: AskOptionID("confirm:" + finding.ID), Label: "Confirm the problem; its correction requires the complete review delta"}, {ID: AskOptionID("dismiss:" + finding.ID), Label: "Dismiss this finding"}, {ID: AskOptionID("defer:" + finding.ID), Label: "Defer this finding without claiming a correction"}}
 			}
 		}
 	}
