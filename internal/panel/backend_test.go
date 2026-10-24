@@ -19,6 +19,7 @@ import (
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/testkit"
 	_ "formal-gates/internal/harness" // native platform capabilities, as the CLI binary registers them
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 	"formal-gates/internal/validate"
 )
@@ -880,4 +881,36 @@ func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, f
 		t.Fatal(err)
 	}
 	return facade.Start(options)
+}
+
+func TestPanelSaveCanonicalizesAliasesBeforeBoundRunGuard(t *testing.T) {
+	home := panelHome(t)
+	root, _, run := panelRun(t, home)
+	b := Backend{Root: root, Home: home}
+	current := settings.CloneConfiguration(run.Configuration.Configuration)
+	current.Execution = map[string]settings.ExecutionChoice{"repair": {Provider: host.DeepSeek}}
+	if _, err := settings.WriteConfiguration(root, home, "project", "工作", current, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	current.Execution["repair"] = settings.ExecutionChoice{Provider: "dsh"}
+	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err != nil {
+		t.Fatalf("unchanged execution identity rejected by guard: %v", err)
+	}
+	if current.Execution["repair"].Provider != "dsh" {
+		t.Fatal("save changed caller's draft")
+	}
+	_, options, err := settings.LoadConfigurations(root, home)
+	selected, selectErr := settings.SelectConfiguration(options, "工作")
+	if err != nil || selectErr != nil || selected.Configuration.Execution["repair"].Provider != host.DeepSeek {
+		t.Fatalf("reopened guarded value = %+v %v %v", selected, err, selectErr)
+	}
+	beforeUser, beforeProject := overlayBytes(t, root, home)
+	current.Execution["repair"] = settings.ExecutionChoice{Provider: "claude"}
+	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err == nil {
+		t.Fatal("different canonical platform changed a locked responsibility")
+	}
+	afterUser, afterProject := overlayBytes(t, root, home)
+	if !slices.Equal(beforeUser, afterUser) || !slices.Equal(beforeProject, afterProject) {
+		t.Fatal("rejected platform change wrote an overlay")
+	}
 }

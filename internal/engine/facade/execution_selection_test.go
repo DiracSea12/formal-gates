@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +16,33 @@ import (
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
+
+func TestExecutionPlatformEnumerationUsesCanonicalIdentity(t *testing.T) {
+	id := strings.ToLower(t.Name())
+	alias := "display-" + id
+	platform := &executionSelectionPlatform{descriptor: host.Descriptor{ID: id, InstallName: alias, Aliases: []string{alias}, Installable: true}}
+	platform.options = func(_, _ string, _ map[string]string, _ string) (host.SelectionCatalogue, error) {
+		return host.SelectionCatalogue{Models: []host.ModelOption{{Value: "native-model"}}}, nil
+	}
+	if err := host.Register(platform); err != nil {
+		t.Fatal(err)
+	}
+	root, home := t.TempDir(), t.TempDir()
+	queried, err := QueryExecutionOptions(root, "", nil, protocol.ExecutionChoice{Provider: host.Codex}, ExecutionSelectionInput{Node: "product-review", Platform: alias})
+	if err != nil || queried.Platform != id || !slices.Contains(queried.Platforms, id) || slices.Contains(queried.Platforms, alias) {
+		t.Fatalf("enumerated execution identity = %+v %v", queried, err)
+	}
+	position := strconv.Itoa(slices.Index(queried.Platforms, id) + 1)
+	for _, input := range []string{id, alias, position} {
+		selection, err := PrepareExecutionSelection(root, "", nil, protocol.ExecutionChoice{Provider: host.Codex}, ExecutionSelectionInput{Node: "product-review", Platform: input, Model: "native-model"})
+		if err != nil || selection.Choice.Provider != id {
+			t.Fatalf("resolved %q = %+v %v", input, selection, err)
+		}
+		if _, err := settings.WriteConfiguration(root, home, "project", input, settings.Configuration{Execution: map[string]settings.ExecutionChoice{selection.Node: selection.Choice}}, false, nil); err != nil {
+			t.Fatalf("save enumerated platform %q: %v", input, err)
+		}
+	}
+}
 
 type executionSelectionPlatform struct {
 	descriptor host.Descriptor

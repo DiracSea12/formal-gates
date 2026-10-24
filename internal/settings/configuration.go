@@ -283,6 +283,10 @@ func (set *configurationSet) apply(path string, raw map[string]json.RawMessage) 
 			if err := decoder.Decode(&configuration); err != nil {
 				return fmt.Errorf("%s: configuration %q: %w", path, name, err)
 			}
+			configuration, err := CanonicalConfiguration(configuration)
+			if err != nil {
+				return fmt.Errorf("%s: configuration %q: %w", path, name, err)
+			}
 			if err := ValidateConfiguration(configuration); err != nil {
 				return fmt.Errorf("%s: configuration %q: %w", path, name, err)
 			}
@@ -403,7 +407,7 @@ func SaveConfiguration(root, home, scope, name, from string, expected map[string
 		} else if slices.ContainsFunc(options, func(option ConfigurationOption) bool { return option.Name == name }) {
 			return fmt.Errorf("configuration %q already exists; use settings set to modify it", name)
 		}
-		return storeConfiguration(raw, name, CloneConfiguration(selected.Configuration))
+		return storeConfiguration(raw, name, selected.Configuration)
 	})
 	if err != nil {
 		return "", err
@@ -412,6 +416,10 @@ func SaveConfiguration(root, home, scope, name, from string, expected map[string
 }
 
 func storeConfiguration(raw map[string]json.RawMessage, name string, configuration Configuration) error {
+	configuration, err := CanonicalConfiguration(configuration)
+	if err != nil {
+		return err
+	}
 	named, err := configurationMap(raw)
 	if err != nil {
 		return err
@@ -432,6 +440,24 @@ func storeConfiguration(raw map[string]json.RawMessage, name string, configurati
 	}
 	raw["configurations"], err = json.Marshal(named)
 	return err
+}
+
+// CanonicalConfiguration accepts host aliases and returns a copy using only
+// descriptor IDs so execution inheritance and edit guards compare one identity.
+func CanonicalConfiguration(configuration Configuration) (Configuration, error) {
+	configuration = CloneConfiguration(configuration)
+	for node, choice := range configuration.Execution {
+		if choice.Provider == "" {
+			continue
+		}
+		platform, err := host.Lookup(choice.Provider)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("execution node %s: unsupported platform %q", node, choice.Provider)
+		}
+		choice.Provider = platform.ID
+		configuration.Execution[node] = choice
+	}
+	return configuration, nil
 }
 
 // WriteConfiguration stores a complete named value in one locked transaction:
@@ -468,7 +494,7 @@ func WriteConfiguration(root, home, scope, name string, configuration Configurat
 				return fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", name, existing.Source, scope)
 			}
 		}
-		return storeConfiguration(raw, name, CloneConfiguration(configuration))
+		return storeConfiguration(raw, name, configuration)
 	})
 }
 

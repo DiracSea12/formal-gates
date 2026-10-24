@@ -253,6 +253,10 @@ func unfinished(run facade.Run) bool {
 // name, the candidate must preserve the responsibilities of completed,
 // claimed, and bypassed nodes and keep the run dispatchable.
 func (b Backend) Save(scope, name string, candidate settings.Configuration, overwrite bool, expected map[string]string, runID string) (settings.Effective, error) {
+	candidate, err := settings.CanonicalConfiguration(candidate)
+	if err != nil {
+		return settings.Effective{}, err
+	}
 	if runID != "" {
 		f, err := facade.Open(b.Root, runID)
 		if err != nil {

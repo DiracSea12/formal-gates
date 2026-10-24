@@ -11,9 +11,7 @@ func executionPlatformNames() []string {
 	platforms := []string{}
 	for _, adapter := range host.RegisteredAdapters() {
 		if _, ok := adapter.(host.SelectionAdapter); ok {
-			if name := adapter.HostDescriptor().InstallName; name != "" {
-				platforms = append(platforms, name)
-			}
+			platforms = append(platforms, adapter.HostDescriptor().ID)
 		}
 	}
 	return platforms

@@ -73,12 +73,7 @@ func executionPlatforms() []string {
 	var names []string
 	for _, adapter := range host.RegisteredAdapters() {
 		if _, ok := adapter.(host.SelectionAdapter); ok {
-			descriptor := adapter.HostDescriptor()
-			name := descriptor.InstallName
-			if name == "" {
-				name = descriptor.ID
-			}
-			names = append(names, name)
+			names = append(names, adapter.HostDescriptor().ID)
 		}
 	}
 	return names
