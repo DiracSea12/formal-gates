@@ -56,8 +56,10 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 // --- builtin presentation follows the configuration library source ---
 {
 	check("default-source configurations are builtin regardless of name", A.isBuiltin({ name: "全量路线", source: "default" }));
-	check("saved configurations are writable regardless of display name", !A.isBuiltin({ name: "默认", source: "/project/config.json", scope: "project" }));
+	check("ordinary saved configurations are not builtin", !A.isBuiltin({ name: "工作", source: "/project/config.json", scope: "project" }));
+	check("overridden builtin retains its reserved identity", A.isBuiltin({ name: "默认", builtin: true, source: "/project/config.json", scope: "project" }));
 	eq("builtin scope label comes from source", A.scopeLabel({ name: "全量路线", source: "default" }), "内置");
+	eq("overridden builtin displays its actual storage scope", A.scopeLabel({ name: "默认", builtin: true, source: "/project/config.json", scope: "project" }), "项目层");
 }
 
 // --- external revision change detection per layer ---

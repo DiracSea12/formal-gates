@@ -1356,8 +1356,8 @@ $("#scrim").onclick = () => closeDrawer();
 $("#libBtn").onclick = () => { $("#drawer").classList.contains("open") ? closeDrawer() : openDrawer(); };
 }
 
-function isBuiltin(o) { return !!o && o.source === "default"; }
-function scopeLabel(o) { return isBuiltin(o) ? "内置" : o.scope === "user" ? "用户层" : o.scope === "project" ? "项目层" : "未知层"; }
+function isBuiltin(o) { return !!o && (!!o.builtin || o.source === "default"); }
+function scopeLabel(o) { return o.source === "default" ? "内置" : o.scope === "user" ? "用户层" : o.scope === "project" ? "项目层" : "未知层"; }
 
 // In save mode a list click is a save target per §3.4.2; otherwise it picks
 // the configuration to edit (through the dirty guard).
@@ -1366,15 +1366,15 @@ async function listClick(o) {
 	await guardDirtyThen(() => pickConfiguration(o.name));
 }
 async function saveTarget(o) {
-	if (isBuiltin(o)) { toast("内置配置不能作为覆盖目标"); return; }
-	if (o.name === editing && option(editing)) { await doSave(o.scope || "project", o.name, true); return; }
+	const scope = o.source === "default" ? $("#saveBar").querySelector('[aria-label="新配置保存位置"]')?.value || "project" : o.scope || "project";
+	if (o.name === editing && option(editing)) { await doSave(scope, o.name, true); return; }
 	const ok = await dlg({ title: "覆盖确认", msg: `用当前草稿覆盖「${o.name}」（${scopeLabel(o)}）？`, ok: "覆盖", danger: true });
-	if (ok) await doSave(o.scope || "project", o.name, true);
+	if (ok) await doSave(scope, o.name, true);
 }
 function renderDrawer() {
 	const list = $("#cfgList"); list.textContent = "";
 	for (const o of state.configurations || []) {
-		const item = el("div", "cfg" + (o.name === editing ? " on" : "") + (saveMode && isBuiltin(o) ? " skip" : ""));
+		const item = el("div", "cfg" + (o.name === editing ? " on" : ""));
 		const n = el("div", "n");
 		n.appendChild(el("span", "", o.name));
 		if (o.name === currentName()) n.appendChild(el("span", "curmark", "（当前）"));
@@ -1388,7 +1388,6 @@ function renderDrawer() {
 			badge.title = bound.join("、");
 			n.appendChild(badge);
 		}
-		if ((o.shadowed || []).length) n.appendChild(el("span", "badge shadow", "有同名遮蔽项被忽略"));
 		item.appendChild(n);
 		const m = el("div", "m");
 		const qs = (o.configuration.qaModes || []).join("+") || "无 QA";
@@ -1545,7 +1544,7 @@ function renderSaveBar() {
 	targetSel.setAttribute("aria-label", "保存到已有配置");
 	targetSel.appendChild(new Option("选择已有配置…", ""));
 	for (const o of state.configurations || []) {
-		if (!isBuiltin(o)) targetSel.appendChild(new Option(`${o.name}（${scopeLabel(o)}）`, JSON.stringify([o.scope || "project", o.name])));
+		targetSel.appendChild(new Option(`${o.name}（${scopeLabel(o)}）`, JSON.stringify([o.scope || "project", o.name])));
 	}
 	if (targetDraft) {
 		if (![...targetSel.options].some(o => o.value === targetDraft)) {
@@ -1560,12 +1559,13 @@ function renderSaveBar() {
 	targetSel.onchange = updateTarget;
 	updateTarget();
 	overwrite.onclick = () => {
-		const target = (state.configurations || []).find(o => !isBuiltin(o) && JSON.stringify([o.scope || "project", o.name]) === targetSel.value);
+		const target = (state.configurations || []).find(o => JSON.stringify([o.scope || "project", o.name]) === targetSel.value);
 		if (target) saveTarget(target);
 		else { toast("目标已不可用，请重新选择"); renderSaveBar(); }
 	};
 	row2.appendChild(targetSel); row2.appendChild(overwrite);
 	box.appendChild(row2);
+	box.appendChild(el("div", "hint", "尚未覆盖的内置配置使用上方保存位置；已有配置保持原位置。"));
 	const hint = el("div", "hint");
 	const boundNote = bound.length <= 2 ? `（${bound.map(runRef).join("、")}）` : "";
 	hint.textContent = bound.length ? `「${editing}」被 ${bound.length} 个未结束 run 绑定${boundNote}；保存它影响其后续派发。` : "保存到其他配置不影响任何已绑定 run。";

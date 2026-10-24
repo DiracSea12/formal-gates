@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -445,8 +446,13 @@ func TestPanelSaveWritesCompleteDraftAndRespectsOwners(t *testing.T) {
 	if _, err := b.Save("user", "完整", draft, true, panelRevisions(t, b), ""); err == nil {
 		t.Fatal("wrong-scope overwrite wrote through")
 	}
-	if _, err := b.Save("project", "默认", draft, true, panelRevisions(t, b), ""); err == nil || !strings.Contains(err.Error(), "built-in") {
+	if _, err := b.Save("project", "默认", draft, true, panelRevisions(t, b), ""); err != nil {
 		t.Fatalf("default overwrite = %v", err)
+	}
+	effective, options, err = settings.LoadConfigurations(root, home)
+	builtin, selectErr := settings.SelectConfiguration(options, settings.DefaultConfigurationName)
+	if err != nil || selectErr != nil || effective.ConfigurationName != "用户层" || !builtin.Builtin || builtin.Source != projectConfigPath(root) || !reflect.DeepEqual(builtin.Configuration, draft) {
+		t.Fatalf("saved builtin value/owner/active = %+v %+v %v %v", builtin, effective, err, selectErr)
 	}
 	if _, err := b.Save("project", "   ", draft, false, panelRevisions(t, b), ""); err == nil {
 		t.Fatal("whitespace name wrote")
@@ -616,6 +622,83 @@ func TestPanelSaveGuardsBoundRunResponsibilities(t *testing.T) {
 		if option.Name == "工作" && option.Configuration.Execution["product-review"].Model != "fresh" {
 			t.Fatal("claimed write leaked")
 		}
+	}
+}
+
+func TestPanelSaveCanonicalizesAliasesBeforeBoundRunGuard(t *testing.T) {
+	home := panelHome(t)
+	root, _, run := panelRun(t, home)
+	b := Backend{Root: root, Home: home}
+	current := settings.CloneConfiguration(run.Configuration.Configuration)
+	current.Execution = map[string]settings.ExecutionChoice{"repair": {Provider: host.DeepSeek}}
+	if _, err := settings.WriteConfiguration(root, home, "project", "工作", current, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	current.Execution["repair"] = settings.ExecutionChoice{Provider: "dsh"}
+	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err != nil {
+		t.Fatalf("unchanged execution identity rejected by guard: %v", err)
+	}
+	if current.Execution["repair"].Provider != "dsh" {
+		t.Fatal("save changed caller's draft")
+	}
+	_, options, err := settings.LoadConfigurations(root, home)
+	selected, selectErr := settings.SelectConfiguration(options, "工作")
+	if err != nil || selectErr != nil || selected.Configuration.Execution["repair"].Provider != host.DeepSeek {
+		t.Fatalf("reopened guarded value = %+v %v %v", selected, err, selectErr)
+	}
+	beforeUser, beforeProject := overlayBytes(t, root, home)
+	current.Execution["repair"] = settings.ExecutionChoice{Provider: "claude"}
+	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err == nil {
+		t.Fatal("different canonical platform changed a locked responsibility")
+	}
+	afterUser, afterProject := overlayBytes(t, root, home)
+	if !slices.Equal(beforeUser, afterUser) || !slices.Equal(beforeProject, afterProject) {
+		t.Fatal("rejected platform change wrote an overlay")
+	}
+}
+
+func TestPanelBuiltinOverwriteRemainsBoundAcrossReopen(t *testing.T) {
+	home := panelHome(t)
+	root, _, _ := panelRun(t, home)
+	base := panelGit(t, root, "rev-parse", "HEAD")
+	admission, _ := panelAdmission(t, root, "builtin-target", "zcode")
+	_, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: settings.DefaultConfigurationName,
+		Request: facade.StartRequest{RunID: "builtin-run", Provider: "zcode", VCS: "git",
+			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
+			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
+		Admission: admission, Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Backend{Root: root, Home: home}
+	candidate := settings.CloneConfiguration(run.Configuration.Configuration)
+	candidate.Execution = map[string]settings.ExecutionChoice{"product-review": {Provider: "z-code", Model: "selected-native-model"}}
+	if _, err := b.Save("project", settings.DefaultConfigurationName, candidate, true, panelRevisions(t, b), run.RunID); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := facade.Open(root, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := reopened.Drive()
+	if err != nil || applied.Configuration.Name != settings.DefaultConfigurationName || applied.Configuration.Configuration.Execution["product-review"].Provider != host.ZCode || applied.Configuration.Configuration.Execution["product-review"].Model != "selected-native-model" {
+		t.Fatalf("bound builtin run did not read overwritten choice: %+v %v", applied.Configuration, err)
+	}
+	effective, options, err := settings.LoadConfigurations(root, home)
+	selected, selectErr := settings.SelectConfiguration(options, settings.DefaultConfigurationName)
+	if err != nil || selectErr != nil || effective.ConfigurationName != "工作" || !selected.Builtin || selected.Source != projectConfigPath(root) {
+		t.Fatalf("overwrite changed active name or builtin identity: %+v %+v %v %v", effective, selected, err, selectErr)
+	}
+	beforeUser, beforeProject := overlayBytes(t, root, home)
+	if _, err := b.Delete("project", settings.DefaultConfigurationName, panelRevisions(t, b)); err == nil {
+		t.Fatal("overwritten builtin was deleted")
+	}
+	if _, err := b.Rename("project", settings.DefaultConfigurationName, "renamed", panelRevisions(t, b)); err == nil {
+		t.Fatal("overwritten builtin was renamed")
+	}
+	afterUser, afterProject := overlayBytes(t, root, home)
+	if !slices.Equal(beforeUser, afterUser) || !slices.Equal(beforeProject, afterProject) {
+		t.Fatal("rejected builtin identity edit changed overlays")
 	}
 }
 
@@ -881,36 +964,4 @@ func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, f
 		t.Fatal(err)
 	}
 	return facade.Start(options)
-}
-
-func TestPanelSaveCanonicalizesAliasesBeforeBoundRunGuard(t *testing.T) {
-	home := panelHome(t)
-	root, _, run := panelRun(t, home)
-	b := Backend{Root: root, Home: home}
-	current := settings.CloneConfiguration(run.Configuration.Configuration)
-	current.Execution = map[string]settings.ExecutionChoice{"repair": {Provider: host.DeepSeek}}
-	if _, err := settings.WriteConfiguration(root, home, "project", "工作", current, true, nil); err != nil {
-		t.Fatal(err)
-	}
-	current.Execution["repair"] = settings.ExecutionChoice{Provider: "dsh"}
-	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err != nil {
-		t.Fatalf("unchanged execution identity rejected by guard: %v", err)
-	}
-	if current.Execution["repair"].Provider != "dsh" {
-		t.Fatal("save changed caller's draft")
-	}
-	_, options, err := settings.LoadConfigurations(root, home)
-	selected, selectErr := settings.SelectConfiguration(options, "工作")
-	if err != nil || selectErr != nil || selected.Configuration.Execution["repair"].Provider != host.DeepSeek {
-		t.Fatalf("reopened guarded value = %+v %v %v", selected, err, selectErr)
-	}
-	beforeUser, beforeProject := overlayBytes(t, root, home)
-	current.Execution["repair"] = settings.ExecutionChoice{Provider: "claude"}
-	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err == nil {
-		t.Fatal("different canonical platform changed a locked responsibility")
-	}
-	afterUser, afterProject := overlayBytes(t, root, home)
-	if !slices.Equal(beforeUser, afterUser) || !slices.Equal(beforeProject, afterProject) {
-		t.Fatal("rejected platform change wrote an overlay")
-	}
 }

@@ -1,11 +1,79 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
-	"formal-gates/internal/host"
 	"os"
+	"reflect"
 	"testing"
+
+	"formal-gates/internal/host"
 )
+
+func TestBuiltinConfigurationEditAndRejectedOverwritePreserveOverlays(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	if _, err := EditConfiguration(root, home, "user", FullConfigurationName, nil, func(value *Configuration) error {
+		value.SetQAMode("blackbox", false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UseConfiguration(root, home, "project", FullConfigurationName, nil); err != nil {
+		t.Fatal(err)
+	}
+	effective, err := Load(root, home)
+	if err != nil || effective.ConfigurationSource != overlayPaths(root, home)[0] || effective.Configuration.QAModeEnabled("blackbox") || !effective.Configuration.QAModeEnabled("whitebox") {
+		t.Fatalf("edited builtin = %+v %v", effective, err)
+	}
+	beforeUser, _ := os.ReadFile(overlayPaths(root, home)[0])
+	beforeProject, _ := os.ReadFile(overlayPaths(root, home)[1])
+	for reason, reject := range map[string]func() error{
+		"unknown platform": func() error {
+			_, err := WriteConfiguration(root, home, "project", FullConfigurationName, Configuration{Execution: map[string]ExecutionChoice{"development": {Provider: "unknown-platform"}}}, true, nil)
+			return err
+		},
+		"invalid candidate": func() error {
+			_, err := WriteConfiguration(root, home, "project", FullConfigurationName, Configuration{RoundLimits: map[string]int{"repair": 0}}, true, nil)
+			return err
+		},
+		"stale revision": func() error {
+			_, err := WriteConfiguration(root, home, "project", FullConfigurationName, DefaultConfiguration(), true, map[string]string{"user": "stale"})
+			return err
+		},
+		"delete builtin override": func() error {
+			_, err := DeleteConfiguration(root, home, "user", FullConfigurationName, configurationBindings(nil), nil)
+			return err
+		},
+		"rename builtin override": func() error {
+			_, err := RenameConfiguration(root, home, "user", FullConfigurationName, "renamed", configurationBindings(nil), nil)
+			return err
+		},
+	} {
+		if err := reject(); err == nil {
+			t.Fatalf("%s accepted", reason)
+		}
+		afterUser, _ := os.ReadFile(overlayPaths(root, home)[0])
+		afterProject, _ := os.ReadFile(overlayPaths(root, home)[1])
+		if !bytes.Equal(beforeUser, afterUser) || !bytes.Equal(beforeProject, afterProject) {
+			t.Fatalf("%s changed overlay bytes", reason)
+		}
+	}
+	if _, err := WriteConfiguration(root, home, "project", FullConfigurationName, DefaultConfiguration(), true, effective.Revisions); err != nil {
+		t.Fatal(err)
+	}
+	afterUser, _ := os.ReadFile(overlayPaths(root, home)[0])
+	afterProject, _ := os.ReadFile(overlayPaths(root, home)[1])
+	if bytes.Equal(beforeProject, afterProject) || !bytes.Equal(beforeUser, afterUser) {
+		t.Fatal("project override did not change exactly its selected overlay")
+	}
+	if _, err := WriteConfiguration(root, home, "project", FullConfigurationName, Configuration{QAModes: []string{"blackbox"}}, true, effective.Revisions); err == nil {
+		t.Fatal("reused stale revisions overwrote the project value")
+	}
+	current, err := Load(root, home)
+	if err != nil || len(current.Configuration.QAModes) != 0 || current.ConfigurationName != FullConfigurationName {
+		t.Fatalf("rejected replay changed selected value = %+v %v", current, err)
+	}
+}
 
 func TestConfigurationPlatformAliasesStoreCanonicalIdentity(t *testing.T) {
 	for _, platform := range host.All() {
@@ -52,5 +120,51 @@ func TestConfigurationFilePlatformAliasesResolveAtLoad(t *testing.T) {
 	effective, err := Load(root, home)
 	if err != nil || effective.Configuration.Execution["product-review"].Provider != host.DeepSeek || effective.Configuration.Execution["start-readiness"].Provider != host.Claude {
 		t.Fatalf("loaded choices = %+v %v", effective.Configuration.Execution, err)
+	}
+}
+
+func TestBuiltinConfigurationOverwriteUsesOverlayPrecedence(t *testing.T) {
+	for _, name := range []string{DefaultConfigurationName, FullConfigurationName} {
+		t.Run(name, func(t *testing.T) {
+			root, home := t.TempDir(), t.TempDir()
+			user := Configuration{QAModes: []string{"blackbox"}}
+			project := Configuration{QAModes: []string{"whitebox"}, RoundLimits: map[string]int{"repair": 5}}
+			if _, err := WriteConfiguration(root, home, "user", name, user, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := UseConfiguration(root, home, "project", name, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := WriteConfiguration(root, home, "project", name, project, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			effective, err := Load(root, home)
+			if err != nil || effective.ConfigurationName != name || effective.ConfigurationSource != overlayPaths(root, home)[1] || !effective.Configuration.QAModeEnabled("whitebox") || effective.Configuration.QAModeEnabled("blackbox") || effective.Configuration.RoundLimit("repair") != 5 {
+				t.Fatalf("project override = %+v %v", effective, err)
+			}
+			if _, err := EditConfiguration(root, home, "project", name, nil, func(value *Configuration) error { value.RoundLimits["repair"] = 6; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			effective, err = Load(root, home)
+			if err != nil || effective.ConfigurationName != name || effective.Configuration.RoundLimit("repair") != 6 {
+				t.Fatalf("bound-name reload = %+v %v", effective, err)
+			}
+			if err := os.Remove(overlayPaths(root, home)[1]); err != nil {
+				t.Fatal(err)
+			}
+			_, options, err := LoadConfigurations(root, home)
+			selected, selectErr := SelectConfiguration(options, name)
+			if err != nil || selectErr != nil || selected.Source != overlayPaths(root, home)[0] || !selected.Configuration.QAModeEnabled("blackbox") {
+				t.Fatalf("user fallback = %+v %v %v", selected, err, selectErr)
+			}
+			if err := os.Remove(overlayPaths(root, home)[0]); err != nil {
+				t.Fatal(err)
+			}
+			_, options, err = LoadConfigurations(root, home)
+			selected, selectErr = SelectConfiguration(options, name)
+			if err != nil || selectErr != nil || selected.Source != "default" || !reflect.DeepEqual(selected.Configuration, builtinConfigurations[name]) {
+				t.Fatalf("builtin fallback = %+v %v %v", selected, err, selectErr)
+			}
+		})
 	}
 }

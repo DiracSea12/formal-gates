@@ -103,7 +103,7 @@ func TestNamedConfigurationsPreserveWorkflowChoicesAndScope(t *testing.T) {
 	}
 }
 
-func TestBuiltinConfigurationCannotBeSavedOverEditedRenamedOrDeleted(t *testing.T) {
+func TestBuiltinConfigurationNamesCannotBeCreatedRenamedOrDeleted(t *testing.T) {
 	for _, name := range []string{DefaultConfigurationName, FullConfigurationName} {
 		t.Run(name, func(t *testing.T) {
 			root, home := t.TempDir(), t.TempDir()
@@ -121,14 +121,6 @@ func TestBuiltinConfigurationCannotBeSavedOverEditedRenamedOrDeleted(t *testing.
 			for operation, run := range map[string]func() error{
 				"save": func() error {
 					_, err := SaveConfiguration(root, home, "project", name, "甲", nil)
-					return err
-				},
-				"set": func() error {
-					_, err := EditConfiguration(root, home, "project", name, nil, func(*Configuration) error { return nil })
-					return err
-				},
-				"set active": func() error {
-					_, err := EditConfiguration(root, home, "project", "", nil, func(*Configuration) error { return nil })
 					return err
 				},
 				"delete": func() error {
@@ -167,21 +159,21 @@ func TestBuiltinConfigurationCannotBeSavedOverEditedRenamedOrDeleted(t *testing.
 	}
 }
 
-func TestSavedEntriesNamedLikeTheBuiltinAreIgnoredAndReported(t *testing.T) {
+func TestSavedEntriesNamedLikeTheBuiltinUseOverlayValues(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	user, project := overlayPaths(root, home)[0], overlayPaths(root, home)[1]
 	putConfig(t, user, `{"configurations":{"默认":{"qaModes":["blackbox"]}}}`)
-	putConfig(t, project, `{"configuration":"默认","configurations":{"默认":{"qaModes":["unknown"]},"甲":{"qaModes":["whitebox"]}}}`)
+	putConfig(t, project, `{"configuration":"默认","configurations":{"默认":{"qaModes":["whitebox"]},"甲":{"qaModes":["whitebox"]}}}`)
 	effective, options, err := LoadConfigurations(root, home)
-	if err != nil || effective.ConfigurationName != DefaultConfigurationName || effective.ConfigurationSource != "default" || len(effective.Configuration.QAModes) != 0 {
-		t.Fatalf("shadowing entry replaced the built-in configuration: %+v %v", effective, err)
+	if err != nil || effective.ConfigurationName != DefaultConfigurationName || effective.ConfigurationSource != project || !reflect.DeepEqual(effective.Configuration.QAModes, []string{"whitebox"}) {
+		t.Fatalf("project override = %+v %v", effective, err)
 	}
-	if len(options) != 3 || options[0].Source != "default" || !reflect.DeepEqual(options[0].Shadowed, []string{user, project}) || options[2].Name != "甲" || options[2].Shadowed != nil {
-		t.Fatalf("shadowing sources were not reported on the built-in option: %+v", options)
+	if len(options) != 3 || options[0].Source != project || options[2].Name != "甲" {
+		t.Fatalf("layered options = %+v", options)
 	}
 }
 
-func TestFullRouteBuiltinSelectionCopyAndShadowing(t *testing.T) {
+func TestFullRouteBuiltinSelectionCopyAndOverlay(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	effective, options, err := LoadConfigurations(root, home)
 	if err != nil {
@@ -200,15 +192,15 @@ func TestFullRouteBuiltinSelectionCopyAndShadowing(t *testing.T) {
 	}
 	full.Configuration.QAModes[0] = "changed"
 	user, project := overlayPaths(root, home)[0], overlayPaths(root, home)[1]
-	putConfig(t, user, `{"configurations":{"全量路线":{"qaModes":["unknown"]}}}`)
-	putConfig(t, project, `{"configurations":{"全量路线":{"gates":[]}}}`)
+	putConfig(t, user, `{"configurations":{"全量路线":{"qaModes":["blackbox"]}}}`)
+	putConfig(t, project, `{"configurations":{"全量路线":{"qaModes":["blackbox","whitebox"],"gates":[]}}}`)
 	_, options, err = LoadConfigurations(root, home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	full, err = SelectConfiguration(options, FullConfigurationName)
-	if err != nil || !reflect.DeepEqual(full.Configuration.QAModes, []string{"blackbox", "whitebox"}) || full.Configuration.Gates != nil || !reflect.DeepEqual(full.Shadowed, []string{user, project}) || len(options[0].Shadowed) != 0 {
-		t.Fatalf("builtin authority or shadow ownership = %+v %v", options, err)
+	if err != nil || !reflect.DeepEqual(full.Configuration.QAModes, []string{"blackbox", "whitebox"}) || full.Configuration.Gates == nil || len(*full.Configuration.Gates) != 0 || full.Source != project {
+		t.Fatalf("layered full route = %+v %v", options, err)
 	}
 	if _, err := SaveConfiguration(root, home, "project", "全量副本", FullConfigurationName, nil); err != nil {
 		t.Fatal(err)
@@ -218,7 +210,7 @@ func TestFullRouteBuiltinSelectionCopyAndShadowing(t *testing.T) {
 	}
 	effective, options, err = LoadConfigurations(root, home)
 	copy, selectErr := SelectConfiguration(options, "全量副本")
-	if err != nil || selectErr != nil || effective.ConfigurationName != FullConfigurationName || effective.ConfigurationSource != "default" || !reflect.DeepEqual(copy.Configuration, full.Configuration) {
+	if err != nil || selectErr != nil || effective.ConfigurationName != FullConfigurationName || effective.ConfigurationSource != project || !reflect.DeepEqual(copy.Configuration, full.Configuration) {
 		t.Fatalf("copied/active full route = %+v %+v %v %v", effective, copy, err, selectErr)
 	}
 }
@@ -232,6 +224,8 @@ func TestNamedConfigurationInputUsesLoaderValidationBeforeWriting(t *testing.T) 
 		`{"configurations":{"name":{"qaModes":null}}}`,
 		`{"configurations":{"name":{"qaModes":["blackbox","blackbox"]}}}`,
 		`{"configurations":{"name":{"qaModes":["other"]}}}`,
+		`{"configurations":{"默认":{"qaModes":["unknown"]}}}`,
+		`{"configurations":{"全量路线":{"execution":{"development":{"provider":"unknown"}}}}}`,
 		`{"configurations":{"name":{"flowSelection":{"disabled":["unknown"]}}}}`,
 		`{"configurations":{"name":{"execution":{"qa":{"model":"chosen"}}}}}`,
 		`{"configurations":{"name":{"execution":{"development":{"model":null}}}}}`,
@@ -843,16 +837,8 @@ func TestWriteConfigurationRejectionsLeaveBothOverlaysUntouched(t *testing.T) {
 			_, err := WriteConfiguration(root, home, "project", DefaultConfigurationName, draft, false, nil)
 			return err
 		},
-		"built-in name on overwrite": func() error {
-			_, err := WriteConfiguration(root, home, "project", DefaultConfigurationName, draft, true, nil)
-			return err
-		},
 		"full route on create": func() error {
 			_, err := WriteConfiguration(root, home, "project", FullConfigurationName, draft, false, nil)
-			return err
-		},
-		"full route on overwrite": func() error {
-			_, err := WriteConfiguration(root, home, "project", FullConfigurationName, draft, true, nil)
 			return err
 		},
 		"invalid round limit": func() error {

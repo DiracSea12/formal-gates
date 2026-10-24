@@ -54,7 +54,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 .curmark{color:var(--accent);font-size:12px}
 .badge.dirty{color:var(--warn);border-color:rgba(246,196,83,.4);background:rgba(246,196,83,.08)}
 .badge.run{color:var(--ok);border-color:rgba(61,219,164,.4);background:rgba(61,219,164,.08)}
-.badge.shadow{color:var(--warn);border-color:rgba(246,196,83,.4)}
 .badge.end{color:var(--dim);border-color:var(--line)}
 .runinfo{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--mute);font-size:13px;font-variant-numeric:tabular-nums}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(61,219,164,.6);animation:ping 1.8s infinite}
@@ -180,9 +179,6 @@ button{font:inherit;color:inherit;cursor:pointer}
    overflows instead of growing the strip down into the cards. */
 .group{position:absolute;padding:4px 10px;border:1px solid rgba(130,167,255,.16);border-radius:12px;background:rgba(130,167,255,.045);
   color:var(--mute);font-size:11px;line-height:16px;white-space:nowrap}
-/* Built-in entries can never be save targets, so save mode fades them and
-   marks it with a not-allowed cursor. */
-.cfg.skip{opacity:.45;cursor:not-allowed}
 /* Panel selection preference at the drawer bottom. */
 .setrow{padding:10px 12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--mute)}
 .setrow label{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}

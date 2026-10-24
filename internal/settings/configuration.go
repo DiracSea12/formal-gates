@@ -50,8 +50,8 @@ type Configuration struct {
 	RoundLimits   map[string]int             `json:"roundLimits,omitempty"`
 }
 
-// Built-in configurations cannot be saved over, edited, renamed or deleted;
-// file entries with their names are ignored.
+// Built-in configurations supply defaults until a user or project entry with
+// the same name overrides them. Their names cannot be renamed or deleted.
 const (
 	DefaultConfigurationName = "默认"
 	FullConfigurationName    = "全量路线"
@@ -78,7 +78,7 @@ func isBuiltinConfiguration(name string) bool {
 }
 
 func builtinConfigurationError(name string) error {
-	return fmt.Errorf("built-in configuration %q cannot be saved over, edited, renamed or deleted; save a named copy with settings save --name", name)
+	return fmt.Errorf("built-in configuration %q cannot be created, renamed or deleted; edit it or overwrite its saved value", name)
 }
 
 func DefaultConfiguration() Configuration {
@@ -228,9 +228,8 @@ type ConfigurationOption struct {
 	Name          string        `json:"name"`
 	Source        string        `json:"source"`
 	Active        bool          `json:"active"`
+	Builtin       bool          `json:"builtin,omitempty"`
 	Configuration Configuration `json:"configuration"`
-	// Shadowed lists the files whose ignored entries reuse this built-in name.
-	Shadowed []string `json:"shadowed,omitempty"`
 }
 
 // LoadConfigurations uses the same loader as run creation and field editing.
@@ -242,14 +241,13 @@ func LoadConfigurations(root, home string) (Effective, []ConfigurationOption, er
 }
 
 type configurationSet struct {
-	values   map[string]Configuration
-	sources  map[string]string
-	active   string
-	shadowed map[string][]string
+	values  map[string]Configuration
+	sources map[string]string
+	active  string
 }
 
 func newConfigurationSet() *configurationSet {
-	set := &configurationSet{values: map[string]Configuration{}, sources: map[string]string{}, active: DefaultConfigurationName, shadowed: map[string][]string{}}
+	set := &configurationSet{values: map[string]Configuration{}, sources: map[string]string{}, active: DefaultConfigurationName}
 	for name, configuration := range builtinConfigurations {
 		set.values[name], set.sources[name] = CloneConfiguration(configuration), "default"
 	}
@@ -263,10 +261,6 @@ func (set *configurationSet) apply(path string, raw map[string]json.RawMessage) 
 			return fmt.Errorf("%s: configurations: %w", path, err)
 		}
 		for name, data := range named {
-			if isBuiltinConfiguration(name) {
-				set.shadowed[name] = append(set.shadowed[name], path)
-				continue
-			}
 			if strings.TrimSpace(name) == "" {
 				return fmt.Errorf("%s: configuration name must be nonempty", path)
 			}
@@ -332,7 +326,7 @@ func (set *configurationSet) options() []ConfigurationOption {
 	names = append([]string{DefaultConfigurationName}, names...)
 	options := make([]ConfigurationOption, 0, len(names))
 	for i, name := range names {
-		options = append(options, ConfigurationOption{Position: i + 1, Name: name, Source: set.sources[name], Active: name == set.active, Configuration: set.values[name], Shadowed: set.shadowed[name]})
+		options = append(options, ConfigurationOption{Position: i + 1, Name: name, Source: set.sources[name], Active: name == set.active, Builtin: isBuiltinConfiguration(name), Configuration: set.values[name]})
 	}
 	return options
 }
@@ -461,14 +455,12 @@ func CanonicalConfiguration(configuration Configuration) (Configuration, error) 
 }
 
 // WriteConfiguration stores a complete named value in one locked transaction:
-// create requires a free name in the merged view, overwrite requires the target
-// to live in this scope's layer. The active pointer is unchanged.
+// create requires a free name in the merged view. Overwrite requires the target
+// to live in this scope, except built-in names may be overridden in either
+// layer. The active pointer is unchanged.
 func WriteConfiguration(root, home, scope, name string, configuration Configuration, overwrite bool, expected map[string]string) (Effective, error) {
 	if strings.TrimSpace(name) == "" {
 		return Effective{}, fmt.Errorf("configuration name must be nonempty")
-	}
-	if isBuiltinConfiguration(name) {
-		return Effective{}, builtinConfigurationError(name)
 	}
 	return editOverlay(root, home, scope, expected, func(raw map[string]json.RawMessage, effective Effective, options []ConfigurationOption) error {
 		var existing *ConfigurationOption
@@ -490,7 +482,7 @@ func WriteConfiguration(root, home, scope, name string, configuration Configurat
 			if scope == "user" {
 				path = effective.Files[0]
 			}
-			if existing.Source != path {
+			if existing.Source != path && !isBuiltinConfiguration(name) {
 				return fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", name, existing.Source, scope)
 			}
 		}
@@ -505,9 +497,6 @@ func EditConfiguration(root, home, scope, selection string, expected map[string]
 		selected, err := SelectConfiguration(options, selection)
 		if err != nil {
 			return err
-		}
-		if selected.Source == "default" {
-			return builtinConfigurationError(selected.Name)
 		}
 		configuration := CloneConfiguration(selected.Configuration)
 		if err := change(&configuration); err != nil {
@@ -578,7 +567,7 @@ func unboundSavedConfiguration(raw map[string]json.RawMessage, effective Effecti
 	if err != nil {
 		return "", nil, err
 	}
-	if selected.Source == "default" {
+	if isBuiltinConfiguration(selected.Name) {
 		return "", nil, builtinConfigurationError(selected.Name)
 	}
 	path := effective.Files[1]

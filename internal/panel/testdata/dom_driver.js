@@ -54,7 +54,7 @@ if (params.get("probe") === "savetarget") {
 		if (url === "/api/configurations" && init?.method === "POST") requests.push(JSON.parse(init.body));
 		return realFetch(url, init);
 	};
-	ok("target list contains writable configuration names and scopes only", target.options.length === 3 && [...target.options].slice(1).every(o => /工作（项目层）|用户配置（用户层）/.test(o.textContent)));
+	ok("target list includes both builtins and writable configuration scopes", target.options.length === 5 && [...target.options].slice(1).every(o => /默认（内置）|全量路线（内置）|工作（项目层）|用户配置（用户层）/.test(o.textContent)));
 	ok("unselected target cannot save", saveExisting().disabled);
 	const userTarget = JSON.stringify(["user", "用户配置"]);
 	setVal(target, userTarget); fire(target, "change");
@@ -85,8 +85,9 @@ if (params.get("probe") === "savetarget") {
 	ok("actual save request carries selected scope identity revision and full draft", !!savedRequest && savedRequest.scope === "user" && savedRequest.name === "用户配置" && savedRequest.overwrite === true && savedRequest.runId === "" && JSON.stringify(savedRequest.expected) === JSON.stringify(initialState.revisions) && JSON.stringify(savedRequest.candidate) === draft);
 	const savedState = await state();
 	ok("selected user configuration holds draft and original source is unchanged", savedState.configurations.find(o => o.name === "用户配置").configuration.flowSelection.disabled.includes("repair") && JSON.stringify(savedState.configurations.find(o => o.name === "工作").configuration) === JSON.stringify(source));
-	click(nodeByResp("repair"));
-	click(await until(() => q('.inspector button.tg[data-f="enabled"]')));
+	click(nodeByResp("product-review"));
+	const changedLimit = await until(() => q('.inspector input[type="number"]'));
+	setVal(changedLimit, "4"); fire(changedLimit, "change");
 	click(q("#save"));
 	await until(() => targetSelect());
 	setVal(targetSelect(), JSON.stringify(["project", "工作"])); fire(targetSelect(), "change");
@@ -264,11 +265,8 @@ if (params.get("probe") === "runs") {
 	esc();
 	await until(() => !q(".inspector.open"), 60);
 	step = "dirty run switch guarded";
-	if (await until(() => q(".inspector .tg"), 30) === null) {
-		click(nodeByResp("qa-blackbox"));
-		await until(() => q(".inspector .tg"), 60);
-	}
-	click(q(".inspector .tg"));
+	click(nodeByResp("qa-blackbox"));
+	click(await until(() => q(".inspector.open .tg"), 60));
 	ok("edit marks dirty", (await until(() => dirtyShown())) !== null);
 	const sel1 = q("#runSel");
 	sel1.value = bound.runId; fire(sel1, "change");
@@ -291,7 +289,10 @@ if (params.get("probe") === "savecancel") {
 	await until(() => document.querySelectorAll(".node").length >= 1);
 	for (const variant of ["esc", "scrim"]) {
 		step = variant + " cancels pending continuation";
-		if (!dirtyShown()) { click(nodeByResp("repair")); click(await until(() => q(".inspector .tg"))); await until(() => dirtyShown()); }
+		click(nodeByResp("product-review"));
+		const rounds = await until(() => q('.inspector.open input[type="number"]'));
+		setVal(rounds, String(Number(rounds.value) + 1)); fire(rounds, "change");
+		await must(() => dirtyShown(), variant + ": real unsaved draft prepared");
 		const home = q("#cfgTitle").textContent;
 		const away = home === "默认" ? "工作" : "默认";
 		if (!q(".drawer.open")) click(q("#libBtn"));
@@ -308,9 +309,6 @@ if (params.get("probe") === "savecancel") {
 		click(row(home));
 		await until(() => !dirtyShown(), 180);
 		ok(variant + ": cancelled continuation did not fire", q("#cfgTitle").textContent === home);
-		if (variant === "esc") { // dirty again for the scrim pass
-			click(nodeByResp("repair")); click(await until(() => q(".inspector .tg"))); await until(() => dirtyShown());
-		}
 	}
 	fin();
 	return;
@@ -390,6 +388,7 @@ if (params.get("probe") === "gates") {
 	ok("individual edits preserve unreported saved gates", work.gates.includes("unreported-gate") && work.gates.includes(gates[1]) && !work.gates.includes(gates[0]) && all().indeterminate);
 	const saveGates = async () => {
 		click(q("#save")); await until(() => q("#saveBar .savebar")); click(row("门配置"));
+		if (q(".dlg")) click(btn(q(".dlg"), "覆盖"));
 		await must(() => !dirtyShown() && all() && !all().disabled && items().length === gates.length, "save restores gate selection controls", 180);
 		return (await state()).configurations.find(c => c.name === "门配置").configuration;
 	};
@@ -441,7 +440,7 @@ if (params.get("probe") === "gates") {
 	ok("builtin full route can be activated through the standard list action", (await state()).active === "全量路线");
 	click(row("全量路线")); await until(() => q("#cfgTitle").textContent === "全量路线");
 	click(q("#save")); await until(() => q("#saveBar .savebar"));
-	ok("all builtin entries are excluded from overwrite targets", row("默认").classList.contains("skip") && row("全量路线").classList.contains("skip"));
+	ok("all builtin entries remain selectable overwrite targets", !row("默认").classList.contains("skip") && !row("全量路线").classList.contains("skip") && [...q('#saveBar select[aria-label="保存到已有配置"]').options].some(o => o.textContent === "默认（内置）"));
 	esc();
 	fin(); return;
 }
@@ -473,7 +472,8 @@ if (params.get("probe") === "qa") {
 	click(q("#save"));
 	await until(() => !!q("#saveBar .savebar"), 60);
 	click(row("qa测试"));
-	await until(() => !dirtyShown(), 180);
+	if (q(".dlg")) click(btn(q(".dlg"), "覆盖"));
+	await until(() => editing === "qa测试" && !dirtyShown(), 180);
 	const s2 = await state();
 	const c2 = (s2.configurations || []).find(c => c.name === "qa测试");
 	ok("stored qaModes has both", !!(c2 && (c2.configuration.qaModes || []).includes("blackbox") && (c2.configuration.qaModes || []).includes("whitebox")));
@@ -483,7 +483,8 @@ if (params.get("probe") === "qa") {
 	click(q("#save"));
 	await until(() => !!q("#saveBar .savebar"), 60);
 	click(row("qa测试"));
-	await until(() => !dirtyShown(), 180);
+	if (q(".dlg")) click(btn(q(".dlg"), "覆盖"));
+	await until(() => editing === "qa测试" && !dirtyShown(), 180);
 	const s3 = await state();
 	const c3 = (s3.configurations || []).find(c => c.name === "qa测试");
 	ok("stored qaModes empty, qa disabled", !!(c3 && !(c3.configuration.qaModes || []).length && c3.configuration.flowSelection && (c3.configuration.flowSelection.disabled || []).includes("qa")));
@@ -889,12 +890,12 @@ click(row("默认 副本"));
 step="save-mode current target writes without extra confirm";ok("save-mode current target writes without extra confirm", (await until(() => q("#dirtyBadge").style.display === "none")) !== null && !q(".dlg"));
 
 // dirty again; save-mode other target asks once then overwrites
-click(nodeByResp("gate"));
+click(nodeByResp("repair"));
 const enabled3 = await until(() => q('.inspector button.tg[data-f="enabled"]'));
 click(enabled3);
 click(q("#save"));
 await until(() => !!q("#saveBar .savebar"), 30);
-step="builtin not a save target";ok("builtin not a save target", row("默认") && row("默认").classList.contains("skip"));
+step="builtin remains a save target";ok("builtin remains a save target", row("默认") && !row("默认").classList.contains("skip"));
 click(row("工作"));
 const dlg4 = await until(() => q(".dlg"));
 step="other target requires overwrite confirm";ok("other target requires overwrite confirm", !!(dlg4 && btn(dlg4, "覆盖")));
