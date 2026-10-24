@@ -211,12 +211,14 @@ type ReviewGrantFace struct {
 // Excluded 标记）：仅凭本面即可构造精确绑定的 CorrectionInput——派发、
 // 候选摘要、需求 revision、finding 与下游 CAS 代数全部在审查面内。
 type ReviewCandidateFace struct {
-	ResultDigest        string              `json:"resultDigest"`
-	DispatchID          string              `json:"dispatchId"`
-	RequirementRevision string              `json:"requirementRevision"`
-	RawStatus           string              `json:"rawStatus"`
-	Excluded            bool                `json:"excluded"`
-	Findings            []ReviewFindingFace `json:"findings"`
+	Message              string                      `json:"message"`
+	OperatorVerification review.OperatorVerification `json:"operatorVerification"`
+	ResultDigest         string                      `json:"resultDigest"`
+	DispatchID           string                      `json:"dispatchId"`
+	RequirementRevision  string                      `json:"requirementRevision"`
+	RawStatus            string                      `json:"rawStatus"`
+	Excluded             bool                        `json:"excluded"`
+	Findings             []ReviewFindingFace         `json:"findings"`
 }
 
 // ReviewFindingFace 是候选内一条 finding 的公开面：ID 与 digest 是绑定
@@ -231,13 +233,25 @@ type ReviewFindingFace struct {
 	Message             string         `json:"message"`
 	EffectiveDecision   string         `json:"effectiveDecision,omitempty"`
 	EffectiveDecisionID string         `json:"effectiveDecisionId,omitempty"`
+	DecisionReason      string         `json:"decisionReason,omitempty"`
 }
 
 // ReviewActionFace 是单个审查动作的账本公开面：completed/base/extra(授
 // 权数)/effective(有效上限)/remaining、逐条授权来源（id/reason/占用态）、
 // raw/adjudication/correction 计数与 effective 状态及来源、下一轮准入形
 // 态、逐条候选的裁决身份面与投影代数。
+type ReviewSourceFace struct {
+	DispatchID          string           `json:"dispatchId"`
+	RequirementRevision string           `json:"requirementRevision"`
+	Status              string           `json:"status"`
+	Message             string           `json:"message"`
+	Findings            []review.Finding `json:"findings"`
+	Admission           string           `json:"admission"`
+	Reason              string           `json:"reason,omitempty"`
+}
+
 type ReviewActionFace struct {
+	Unadmitted           []ReviewSourceFace    `json:"unadmitted,omitempty"`
 	Action               string                `json:"action"`
 	Completed            int                   `json:"completed"`
 	BaseLimit            int                   `json:"baseLimit"`
@@ -331,7 +345,19 @@ func reviewActionFace(state *protocol.State, series review.Series) ReviewActionF
 		findings := make([]ReviewFindingFace, 0, len(candidate.Findings))
 		for _, finding := range candidate.Findings {
 			decision, severity, decisionID := review.EffectiveFindingDecision(series, candidate.ResultDigest, finding)
+			reason := ""
+			for _, item := range series.Adjudications {
+				if item.ID == decisionID {
+					reason = item.Reason
+				}
+			}
+			for _, item := range series.Corrections {
+				if item.ID == decisionID {
+					reason = item.Reason
+				}
+			}
 			findings = append(findings, ReviewFindingFace{
+				DecisionReason:      reason,
 				Evidence:            finding,
 				Revised:             state.ReviewFindingRevised(finding),
 				ID:                  finding.ID,
@@ -343,15 +369,36 @@ func reviewActionFace(state *protocol.State, series review.Series) ReviewActionF
 			})
 		}
 		candidates = append(candidates, ReviewCandidateFace{
-			ResultDigest:        candidate.ResultDigest,
-			DispatchID:          candidate.DispatchID,
-			RequirementRevision: candidate.RequirementRevision,
-			RawStatus:           candidate.RawStatus,
-			Excluded:            review.ResultExcluded(series, candidate.ResultDigest),
-			Findings:            findings,
+			Message:              candidate.Message,
+			OperatorVerification: candidate.OperatorVerification,
+			ResultDigest:         candidate.ResultDigest,
+			DispatchID:           candidate.DispatchID,
+			RequirementRevision:  candidate.RequirementRevision,
+			RawStatus:            candidate.RawStatus,
+			Excluded:             review.ResultExcluded(series, candidate.ResultDigest),
+			Findings:             findings,
 		})
 	}
+	unadmitted := []ReviewSourceFace{}
+	for id, result := range state.Results {
+		if result.Review == nil || result.Review.Action != series.Action || slices.ContainsFunc(series.RawCandidates, func(candidate review.RawCandidate) bool { return candidate.DispatchID == id }) {
+			continue
+		}
+		item := ReviewSourceFace{DispatchID: id, RequirementRevision: result.Review.RequirementRevision, Status: result.Review.Status, Message: result.Review.Message, Findings: result.Review.Findings, Admission: "PENDING"}
+		if rejected, exists := state.RejectedResults[id]; exists {
+			item.Admission, item.Reason = rejected.Status, rejected.Reason
+		}
+		unadmitted = append(unadmitted, item)
+	}
+	for id, result := range state.StagedResults {
+		if result.Review == nil || result.Review.Action != series.Action || slices.ContainsFunc(unadmitted, func(item ReviewSourceFace) bool { return item.DispatchID == id }) {
+			continue
+		}
+		unadmitted = append(unadmitted, ReviewSourceFace{DispatchID: id, RequirementRevision: result.Review.RequirementRevision, Status: result.Review.Status, Message: result.Review.Message, Findings: result.Review.Findings, Admission: "PENDING"})
+	}
+	slices.SortFunc(unadmitted, func(a, b ReviewSourceFace) int { return strings.Compare(a.DispatchID, b.DispatchID) })
 	return ReviewActionFace{
+		Unadmitted:           unadmitted,
 		Action:               string(series.Action),
 		Completed:            series.Completed,
 		BaseLimit:            series.AutomaticLimit,
@@ -1454,7 +1501,7 @@ func (f *Facade) Submit(event protocol.Event) (protocol.Acceptance, Run, error) 
 
 // submit 落账展示事件；confirmationSource 是本次决定事件经宿主确认的通道
 // （空值=交互表单或未确认），只随确认链进入 DECIDE 的接纳回执。
-func (f *Facade) submit(event protocol.Event, confirmationSource string) (protocol.Acceptance, Run, error) {
+func (f *Facade) submit(event protocol.Event, confirmationSource string, userControl ...func(protocol.Event) error) (protocol.Acceptance, Run, error) {
 	if f == nil || f.engine == nil {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("engine submit: nil façade")
 	}
@@ -1465,6 +1512,13 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string) (protoc
 	if recorded {
 		run, err := f.projectOrSummary(nil)
 		return accepted, run, err
+	}
+	controlState, err := f.engine.Load()
+	if err != nil {
+		return protocol.Acceptance{}, Run{}, err
+	}
+	if controlState.State.UserControlRequired(event) && (len(userControl) != 1 || userControl[0] == nil) {
+		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: use the panel or interactive terminal")
 	}
 	unlock, err := f.acquireWriteWindow()
 	if err != nil {
@@ -1561,6 +1615,9 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string) (protoc
 		}
 	}
 	observation.Confirmation = confirmationSource
+	if len(userControl) == 1 {
+		observation.UserControl = userControl[0]
+	}
 	acceptance, err := f.engine.Submit(event, observation)
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err

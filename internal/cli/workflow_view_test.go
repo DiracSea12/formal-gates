@@ -144,7 +144,7 @@ func TestWorkflowAbortConfirmationIncludesOnlyItsCurrentOperation(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err = f.SubmitControl(request)
+	_, run, err = submitCLIControlWithHost(t, f, request)
 	if err != nil || len(run.PendingAsks) != 1 {
 		t.Fatal("the original abort request did not create its Ask", err, run.PendingAsks)
 	}

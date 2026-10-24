@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 用户专属流程控制与真实终端确认（2026-10-24）
+
+- 改动：回退、跳过及指定用户决定由程序核直接用户交互，YOLO/bypass 与普通宿主批准不能替代。真实终端展示原候选并读取键盘选择；管道和模型回填在弹窗/写入前拒绝，普通确认仍继承宿主权限。
+- 边界：请求、决定、取消和精确重放沿原 Ask 与事件接纳路径，取消保留当前流程，不新增控制账本或序列化批准字段。
+- 验证：本功能中间树 `go build ./...` 与本提交改动测试源码的相关包 `go test -c` 编译成功，原日志 `.gates/tmp/workflow-efficiency-history/20261024T043032Z-6c3c8af3/logs/user-control.txt`。仅编译，未运行全量测试、正式 run、真实业务模型或重新安装；不据此声称双门或正式实跑完成。
+
+
 ### DSH 目录、默认值与实际原生来源对齐（2026-10-24）
 
 - 修复：从实际桌面安装及已登录原生 home/profile 获取 ACP 模型目录，保留真实 provider/model ID 与标签，沿同一绑定用于查询、执行和恢复。Windows 读取原生安装元数据，执行桌面 archive 内官方 CLI，绑定程序与 archive 内容；不再依赖 ACP 旧预设或输出启动诊断的包装入口，没有硬编码模型版本、安装路径或 GUID。

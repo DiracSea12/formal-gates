@@ -475,6 +475,31 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 // SubmitControl binds the saved original event to its project and run, then
 // delegates replay, freshness and authorization to the original Submit owner.
 func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
+	return f.submitControl(candidate, false, confirmation...)
+}
+
+// SubmitUserControl is used by the panel and interactive terminal after a user
+// explicitly initiates the displayed operation. The callback presents its exact
+// candidate and reads the user's response independently of host permission mode.
+func (f *Facade) SubmitUserControl(candidate ControlCandidate, confirm func(any) error) (protocol.Acceptance, Run, error) {
+	if confirm == nil {
+		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: direct user interaction is unavailable")
+	}
+	return f.submitControl(candidate, true, confirm)
+}
+
+func (f *Facade) UserControlRequired(candidate ControlCandidate) (bool, error) {
+	if _, recorded, err := f.recordedEvent(candidate.Event); err != nil || recorded {
+		return false, err
+	}
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return false, err
+	}
+	return snapshot.State.UserControlRequired(candidate.Event), nil
+}
+
+func (f *Facade) submitControl(candidate ControlCandidate, userControl bool, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
 	if candidate.Run.RunID != f.runID || !vcs.SamePath(candidate.Root, f.root) {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("confirmation belongs to a different project or run")
 	}
@@ -484,6 +509,14 @@ func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation ...func(
 	_, recorded, err := f.recordedEvent(candidate.Event)
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
+	}
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return protocol.Acceptance{}, Run{}, err
+	}
+	protected := snapshot.State.UserControlRequired(candidate.Event)
+	if !recorded && protected && !userControl {
+		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: initiate and confirm this operation in the panel or interactive terminal; an agent cannot request its confirmation")
 	}
 	if request := candidate.Event.Request; request != nil && request.Package != nil && request.Package.Intake != nil {
 		digest, err := IntakeDigest(*request.Package.Intake)
@@ -547,7 +580,7 @@ func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation ...func(
 		}
 	}
 	confirmed := ""
-	if !recorded && candidate.Event.Decide != nil {
+	if !recorded && (candidate.Event.Decide != nil || protected) {
 		if len(confirmation) != 1 || confirmation[0] == nil {
 			return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: a user decision requires confirmation from the current host")
 		}
@@ -555,6 +588,19 @@ func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation ...func(
 			return protocol.Acceptance{}, Run{}, err
 		}
 		confirmed = candidate.Confirmation
+	}
+	if protected && userControl {
+		expected, err := candidate.Event.Digest()
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		return f.submit(candidate.Event, "USER_INTERACTION", func(event protocol.Event) error {
+			actual, err := event.Digest()
+			if err != nil || actual != expected {
+				return fmt.Errorf("user confirmation differs from its original control event")
+			}
+			return nil
+		})
 	}
 	return f.submit(candidate.Event, confirmed)
 }

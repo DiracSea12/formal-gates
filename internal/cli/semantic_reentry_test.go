@@ -41,8 +41,11 @@ func TestSemanticControlPublicConfirmationBindsOriginalAskAndReplays(t *testing.
 		t.Fatal("semantic display requires the caller to reconstruct event identity", out.String())
 	}
 	out.Reset()
-	if code := runWithHostConfirmation(t, []string{"workflow", "submit", "--confirmation", saved, "--single-step"}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
-		t.Fatal(stderr.String())
+	if code := runWithHostConfirmation(t, []string{"workflow", "submit", "--confirmation", saved, "--single-step"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, "writer-exclusive")) {
+		t.Fatal("agent host confirmation created a protected request", code, stderr.String())
+	}
+	if _, _, err := submitCLIControlWithHost(t, f, request); err != nil {
+		t.Fatal(err)
 	}
 	run, err := f.Show()
 	if err != nil || len(run.PendingAsks) != 1 {
@@ -72,8 +75,12 @@ func TestSemanticControlPublicConfirmationBindsOriginalAskAndReplays(t *testing.
 	}
 	args := []string{"workflow", "submit", "--confirmation", saved, "--single-step"}
 	out.Reset()
-	if code := runWithHostConfirmation(t, args, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
-		t.Fatal(stderr.String())
+	stderr.Reset()
+	if code := runWithHostConfirmation(t, args, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, run.RunID)) {
+		t.Fatal("agent host confirmation approved a protected decision", code, stderr.String())
+	}
+	if _, _, err := submitCLIControlWithHost(t, f, decision); err != nil {
+		t.Fatal(err)
 	}
 	run, err = f.Show()
 	if err != nil || len(run.PendingAsks) != 0 || run.Status != "ACTIVE" {

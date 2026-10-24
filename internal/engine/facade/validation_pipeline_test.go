@@ -86,7 +86,25 @@ func (d *validationDriver) submit(e protocol.Event) protocol.Acceptance {
 	if e.ID == "" {
 		e.ID = d.eventID()
 	}
-	a, r, err := d.f.Submit(e)
+	var a protocol.Acceptance
+	var r Run
+	var err error
+	current, err := d.f.engine.Load()
+	if err == nil && current.State.UserControlRequired(e) {
+		expected, digestErr := e.Digest()
+		if digestErr != nil {
+			d.t.Fatal(digestErr)
+		}
+		a, r, err = d.f.submit(e, "USER_INTERACTION", func(actual protocol.Event) error {
+			digest, err := actual.Digest()
+			if err != nil || digest != expected {
+				return fmt.Errorf("fixture user operation changed its original event")
+			}
+			return nil
+		})
+	} else if err == nil {
+		a, r, err = d.f.Submit(e)
+	}
 	if err != nil {
 		d.t.Fatalf("submit %s: %v", e.Kind, err)
 	}

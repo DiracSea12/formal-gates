@@ -25,7 +25,7 @@ func TestReviewFaceProjectsLedgerAndBindings(t *testing.T) {
 	set := review.NewSet()
 	set, _, err := review.RecordCandidate(set, "run-face", review.ProductReview,
 		review.Dispatch{ID: "dispatch-1", RequirementRevision: "rev-1"},
-		review.Result{Status: "FAIL", Findings: []review.Finding{{Severity: "P1", Message: "blocker"}}},
+		review.Result{Status: "FAIL", Message: "Complete original review conclusion", Findings: []review.Finding{{Severity: "P1", Message: "blocker"}}},
 		review.OperatorVerification{
 			Checks:   []string{"binding", "completeness", "evidence", "locations", "normal-entry", "requirement-match", "scope", "severity"},
 			Evidence: "operator verified the dispatch",
@@ -76,9 +76,12 @@ func TestReviewFaceProjectsLedgerAndBindings(t *testing.T) {
 		product.Candidates[0].RawStatus != "FAIL" || product.Candidates[0].Excluded {
 		t.Fatalf("candidate face = %+v", product.Candidates)
 	}
+	if product.Candidates[0].Message != "Complete original review conclusion" || product.Candidates[0].OperatorVerification.Evidence != "operator verified the dispatch" {
+		t.Fatal("original conclusion was replaced by independent verification", product.Candidates[0])
+	}
 	finding := product.Candidates[0].Findings[0]
 	if finding.ID != candidate.Findings[0].ID || finding.Digest != candidate.Findings[0].Digest ||
-		finding.Severity != "P1" || finding.Message != "blocker" || finding.EffectiveDecision != "DISMISS" {
+		finding.Severity != "P1" || finding.Message != "blocker" || finding.EffectiveDecision != "DISMISS" || finding.DecisionReason != "not a real blocker" {
 		t.Fatalf("finding face = %+v", finding)
 	}
 	series, _ = set.Series(review.ProductReview)
@@ -459,5 +462,20 @@ func TestMinimalSelectionRunCarriesReviewFace(t *testing.T) {
 	}
 	if len(completed.Review.Actions) != 2 || completed.Review.RouteConfirmed {
 		t.Fatalf("terminal review face = %+v", completed.Review)
+	}
+}
+
+func TestReviewProjectionKeepsOriginalReportsBeforeAdmission(t *testing.T) {
+	view, err := decision.NewState(definition.Version, runtime.PhaseProductReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := protocol.NewState(*view)
+	state.Results["source-report"] = protocol.WorkerResult{ActionID: "source-report", Review: &protocol.ReviewResultEvidence{Action: review.ProductReview, RequirementRevision: "reviewed-revision", Status: "PASS", Message: "Complete original conclusion without findings"}}
+	state.StagedResults["metered-report"] = protocol.WorkerResult{ActionID: "metered-report", Review: &protocol.ReviewResultEvidence{Action: review.StartReadiness, RequirementRevision: "other-revision", Status: "FAIL", Message: "Original report while source accounting settles", Findings: []review.Finding{{Severity: "P1", Message: "Original concern"}}}}
+	face := reviewFace(state)
+	product, technical := face.Actions[0].Unadmitted, face.Actions[1].Unadmitted
+	if len(product) != 1 || product[0].Message != "Complete original conclusion without findings" || product[0].Status != "PASS" || product[0].Admission != "PENDING" || len(product[0].Findings) != 0 || len(technical) != 1 || technical[0].Message != "Original report while source accounting settles" || technical[0].Findings[0].Message != "Original concern" || technical[0].RequirementRevision != "other-revision" {
+		t.Fatal("original reports became invisible before admission", face)
 	}
 }

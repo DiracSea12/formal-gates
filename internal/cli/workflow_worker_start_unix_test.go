@@ -432,7 +432,7 @@ func TestWorkflowSelectedPlatformFreezesNewBindingAndRetainsClaimedBinding(t *te
 						t.Fatal(err)
 					}
 				}
-				request, observed, original, _, err := startWorkflowWorker(context.Background(), f, ready, protocol.HostActionIntent{})
+				request, observed, original, _, err := startWorkflowWorker(context.Background(), context.Background(), f, ready, protocol.HostActionIntent{})
 				if missing {
 					if err == nil || !strings.Contains(err.Error(), "UNAVAILABLE") || strings.Contains(err.Error(), "frozen native paths required") {
 						t.Fatalf("missing selected executable did not fail at its native resolver: %v", err)
@@ -474,7 +474,7 @@ func TestWorkflowSelectedPlatformFreezesNewBindingAndRetainsClaimedBinding(t *te
 				if err := os.Remove(executable); err != nil {
 					t.Fatal(err)
 				}
-				reused, _, _, _, err := startWorkflowWorker(context.Background(), f, ready, protocol.HostActionIntent{})
+				reused, _, _, _, err := startWorkflowWorker(context.Background(), context.Background(), f, ready, protocol.HostActionIntent{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -813,7 +813,7 @@ func TestWorkflowPendingAskStartsSignedChildrenAfterReopen(t *testing.T) {
 func workflowResumeFixture(t *testing.T) (*facade.Facade, string, facade.WorkerMaterial, protocol.HostActionIntent, string) {
 	t.Helper()
 	f, root, ref, originalDirectory := workflowStartFixture(t)
-	_, _, original, finished, err := startWorkflowWorker(context.Background(), f, ref, protocol.HostActionIntent{})
+	_, _, original, finished, err := startWorkflowWorker(context.Background(), context.Background(), f, ref, protocol.HostActionIntent{})
 	if err != nil || original != ref || finished == nil {
 		t.Fatal("original native execution was not launched", original, err)
 	}
@@ -972,7 +972,7 @@ func TestWorkflowAbortSettlesOriginalResume(t *testing.T) {
 			cleanupWorkflowSupervisor(t, directory)
 			var finished <-chan error
 			if execution != "unclaimed" {
-				request, observedDirectory, original, completed, err := startWorkflowWorker(context.Background(), f, ref, resume)
+				request, observedDirectory, original, completed, err := startWorkflowWorker(context.Background(), context.Background(), f, ref, resume)
 				if err != nil || observedDirectory != directory || original != ref || request["identity"] != resume.Resume.Identity {
 					t.Fatal("original resume execution changed its signed invocation", original, request, err)
 				}
@@ -1073,7 +1073,7 @@ func TestWorkflowWorkerWaitsForOriginalExitAfterResult(t *testing.T) {
 	facade.NativeSourceVerifier = harness.NativeResultEvidence
 	t.Cleanup(func() { facade.NativeSourceVerifier = previous })
 	f, root, ref, directory := workflowStartFixture(t)
-	_, _, _, finished, err := startWorkflowWorker(context.Background(), f, ref, protocol.HostActionIntent{})
+	_, _, _, finished, err := startWorkflowWorker(context.Background(), context.Background(), f, ref, protocol.HostActionIntent{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1104,7 +1104,7 @@ func TestWorkflowWorkerRecoversOriginalCostPendingResult(t *testing.T) {
 			facade.NativeStartVerifier, facade.NativeSourceVerifier = harness.NativeStartEvidence, harness.NativeResultEvidence
 			t.Cleanup(func() { facade.NativeStartVerifier, facade.NativeSourceVerifier = previousStart, previousSource })
 			f, root, ref, directory := workflowStartFixture(t)
-			_, _, _, finished, err := startWorkflowWorker(context.Background(), f, ref, protocol.HostActionIntent{})
+			_, _, _, finished, err := startWorkflowWorker(context.Background(), context.Background(), f, ref, protocol.HostActionIntent{})
 			if err != nil {
 				t.Fatal(err)
 			}

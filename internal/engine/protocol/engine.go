@@ -1226,6 +1226,14 @@ func (e *Engine) Submit(ev Event, input Observation) (Acceptance, error) {
 	if record, seen := state.Events[string(ev.ID)]; seen {
 		return record.Replay(ev)
 	}
+	if state.UserControlRequired(ev) {
+		if input.UserControl == nil {
+			return Acceptance{}, &RejectedError{Code: CodeEventSchemaInvalid, Detail: "USER_CONTROL_REQUIRED: this operation requires a direct user request and confirmation in the panel or interactive terminal; host permission approval is insufficient"}
+		}
+		if err := input.UserControl(ev); err != nil {
+			return Acceptance{}, err
+		}
+	}
 	if state.Phase == runtime.PhaseTerminal {
 		return Acceptance{}, &RejectedError{Code: CodeEventNotCurrent, Detail: "terminal run accepts only recorded event replay"}
 	}

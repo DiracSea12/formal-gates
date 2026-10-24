@@ -20,10 +20,30 @@ import (
 	"formal-gates/internal/prompts"
 )
 
-// Control fixtures exercise the production MCP confirmation callback with an
-// explicit simulated host response. They do not count as native UI validation.
+// Control fixtures use direct user interaction for protected decisions and the
+// host's MCP confirmation channel for ordinary controls. Neither is UI evidence.
 func submitControlWithHost(t *testing.T, f *Facade, candidate ControlCandidate) (protocol.Acceptance, Run, error) {
 	t.Helper()
+	protected, err := f.UserControlRequired(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protected {
+		return f.SubmitUserControl(candidate, func(value any) error {
+			expected, err := json.Marshal(candidate)
+			if err != nil {
+				return err
+			}
+			actual, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(actual, expected) {
+				return fmt.Errorf("user confirmation lost the original candidate")
+			}
+			return nil
+		})
+	}
 	input, inputWriter := io.Pipe()
 	output, outputWriter := io.Pipe()
 	t.Cleanup(func() { input.Close(); inputWriter.Close(); output.Close(); outputWriter.Close() })

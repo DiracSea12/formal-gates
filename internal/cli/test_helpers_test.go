@@ -33,12 +33,32 @@ func runWithHostConfirmation(t *testing.T, args []string, streams IO) int {
 
 func submitCLIControlWithHost(t *testing.T, f *facade.Facade, candidate facade.ControlCandidate) (protocol.Acceptance, facade.Run, error) {
 	t.Helper()
+	protected, err := f.UserControlRequired(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protected {
+		return f.SubmitUserControl(candidate, func(value any) error {
+			original, err := json.Marshal(candidate)
+			if err != nil {
+				return err
+			}
+			actual, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(original, actual) {
+				return fmt.Errorf("fixture user confirmation changed its exact original candidate")
+			}
+			return nil
+		})
+	}
 	if candidate.Event.Decide == nil {
 		return f.SubmitControl(candidate)
 	}
 	var accepted protocol.Acceptance
 	var run facade.Run
-	var err error
+	err = nil
 	withHostConfirmation(t, candidate, func(confirm func(any) error) {
 		accepted, run, err = f.SubmitControl(candidate, confirm)
 	})

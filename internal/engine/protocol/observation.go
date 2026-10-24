@@ -10,6 +10,9 @@ type Observation struct {
 	// Confirmation is the channel that confirmed this write; empty means the
 	// host-policy form response (or no confirmation happened for this event).
 	Confirmation string
+	// UserControl is supplied only by a direct user interaction handler. It
+	// verifies the exact original event; serialized fields cannot supply it.
+	UserControl func(Event) error
 }
 
 // Fingerprint re-reads the exact source set for the Store transaction.

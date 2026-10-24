@@ -801,7 +801,26 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	acceptance, run, err = f.SubmitControl(*saved, confirmation)
+	userControl, err := f.UserControlRequired(*saved)
+	if err != nil {
+		return 1, err
+	}
+	if userControl {
+		confirmUser, interactionErr := terminalControlConfirmation(streams)
+		if interactionErr != nil {
+			return 1, interactionErr
+		}
+		confirmUser, err = confirmSavedFile(*confirmationPath, confirmUser)
+		if err != nil {
+			return 1, err
+		}
+		acceptance, run, err = f.SubmitUserControl(*saved, confirmUser)
+		if errors.Is(err, errUserControlCancelled) {
+			acceptance, run, err = cancelUserControl(f, *saved)
+		}
+	} else {
+		acceptance, run, err = f.SubmitControl(*saved, confirmation)
+	}
 	if err != nil {
 		return 1, err
 	}
