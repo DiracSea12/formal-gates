@@ -34,6 +34,54 @@ const insideViewport = (elm, name) => {
 
 const params = new URLSearchParams(location.search);
 
+if (params.get("probe") === "configidentity") {
+	await must(() => q("#cfgTitle").textContent === "默认", "builtin default loaded");
+	const requests = [], realFetch = window.fetch.bind(window);
+	window.fetch = (url, init) => { if (url === "/api/configurations" && init?.method === "POST") requests.push(JSON.parse(init.body)); return realFetch(url, init); };
+	const toggle = async resp => { click(nodeByResp(resp)); click(await until(() => q('.inspector button.tg[data-f="enabled"]'))); };
+	await toggle("qa-blackbox");
+	ok("partial route remains unsaved", dirtyShown());
+	await toggle("qa-whitebox");
+	ok("matching every node identifies full route without a write", editing === "全量路线" && !dirtyShown() && requests.length === 0);
+	ok("recognition keeps activation and run selection unchanged", (await state()).active === "默认" && (await state()).runs.length === 0);
+	await toggle("repair");
+	ok("one node difference restores unsaved status", dirtyShown());
+	click(q("#save")); await until(() => q("#saveBar .savebar"));
+	const targets = q('#saveBar select[aria-label="保存到已有配置"]');
+	ok("both builtins remain available as overwrite targets", [...targets.options].some(o => /默认（内置）/.test(o.textContent)) && [...targets.options].some(o => /全量路线（内置）/.test(o.textContent)) && !row("默认").classList.contains("skip"));
+	if (![...targets.options].some(o => /默认（内置）/.test(o.textContent))) { fin(); return; }
+	setVal(targets, JSON.stringify(["project", "默认"])); fire(targets, "change");
+	click(btn(q("#saveBar .save-existing"), "保存"));
+	const cancelled = await until(() => q(".dlg"));
+	ok("builtin overwrite preserves named confirmation", cancelled && cancelled.textContent.includes("默认"));
+	click(btn(cancelled, "取消"));
+	ok("cancelled overwrite preserves draft without HTTP mutation", editing === "全量路线" && dirtyShown() && requests.length === 0);
+	click(btn(q("#saveBar .save-existing"), "保存")); click(btn(await until(() => q(".dlg")), "覆盖"));
+	await must(() => editing === "默认" && !dirtyShown(), "builtin overwrite completes through actual HTTP API");
+	const saved = requests.find(r => r.operation === "save");
+	ok("builtin save carries project override and full node selection", saved && saved.scope === "project" && saved.name === "默认" && saved.overwrite && saved.candidate.qaModes.includes("blackbox") && saved.candidate.qaModes.includes("whitebox") && saved.candidate.flowSelection.disabled.includes("repair"));
+	ok("overridden builtin shows its real scope and keeps reserved-name actions unavailable", /项目层/.test(row("默认").textContent) && !btn(row("默认"), "重命名") && !btn(row("默认"), "删除"));
+	await toggle("repair");
+	ok("returning to complete route identifies existing builtin again", editing === "全量路线" && !dirtyShown());
+	await toggle("repair");
+	ok("returning to overridden builtin identifies stored values", editing === "默认" && !dirtyShown());
+	click(nodeByResp("product-review"));
+	const rounds = await until(() => q('.inspector input[type="number"]'));
+	setVal(rounds, "5"); fire(rounds, "change");
+	ok("round change identifies matching saved configuration", editing === "审查五轮" && !dirtyShown());
+	ok("recognition and edits make only the explicit save request", requests.length === 1 && (await state()).active === "默认" && (await state()).runs.length === 0);
+	const differentRounds = await until(() => q('.inspector input[type="number"]'));
+	setVal(differentRounds, "4"); fire(differentRounds, "change");
+	click(q("#save")); await until(() => q("#saveBar .savebar"));
+	setVal(q('#saveBar select[aria-label="新配置保存位置"]'), "user");
+	const projectTarget = q('#saveBar select[aria-label="保存到已有配置"]');
+	setVal(projectTarget, JSON.stringify(["project", "默认"])); fire(projectTarget, "change");
+	click(btn(q("#saveBar .save-existing"), "保存")); click(btn(await until(() => q(".dlg")), "覆盖"));
+	await must(() => editing === "默认" && !dirtyShown(), "overridden builtin can be saved repeatedly");
+	ok("existing builtin override retains its actual scope despite new-save scope choice", requests.length === 2 && requests[1].scope === "project" && requests[1].candidate.roundLimits["product-review"] === 4 && (await state()).configurations.find(o => o.name === "默认").scope === "project");
+	fin(); return;
+}
+
 if (params.get("probe") === "savetarget") {
 	await must(() => q("#cfgTitle").textContent === "工作", "source configuration loaded");
 	click(nodeByResp("repair"));

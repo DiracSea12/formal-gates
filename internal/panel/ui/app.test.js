@@ -9,6 +9,50 @@ function check(name, cond) {
 }
 function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringify(want)); }
 
+// Complete draft identity uses configurable values, including inherited choices.
+{
+	const configuration = {
+		qaModes: ["whitebox", "blackbox"], gates: ["quality", "complexity"],
+		flowSelection: { disabled: ["repair"] },
+		execution: { development: { provider: "codex", options: { speed: "fast", context: "1000" } } },
+	};
+	const reordered = structuredClone(configuration);
+	reordered.qaModes.reverse(); reordered.gates.reverse();
+	reordered.roundLimits = Object.fromEntries(A.RESP.filter(n => n.round).map(n => [n.round, 3]));
+	reordered.execution.development = { provider: "codex", model: "", reasoningEffort: "", options: { context: "1000", speed: "fast" } };
+	reordered.execution.gate = { options: {} };
+	check("configuration identity ignores set order empty maps and explicit default limits", A.configurationSignature(configuration) === A.configurationSignature(reordered));
+	for (const node of A.RESP) {
+		for (const field of ["provider", "model", "reasoningEffort", "options"]) {
+			const changed = structuredClone(configuration);
+			A.setExec(changed, node.id, { [field]: field === "options" ? { context: "2000" } : "different" });
+			check(`${node.id} ${field} difference prevents recognition`, A.configurationSignature(configuration) !== A.configurationSignature(changed));
+		}
+		const changed = structuredClone(configuration);
+		A.setNodeEnabled(changed, node.id, !A.nodeEnabled(changed, node.id));
+		check(`${node.id} selection difference prevents recognition`, A.configurationSignature(configuration) !== A.configurationSignature(changed));
+		if (node.round) {
+			const changed = structuredClone(configuration); A.setRound(changed, node.id, 4);
+			check(`${node.id} round difference prevents recognition`, A.configurationSignature(configuration) !== A.configurationSignature(changed));
+		}
+	}
+	check("inherited provider differs from explicitly fixed provider", A.configurationSignature({}) !== A.configurationSignature({ execution: { development: { provider: "codex" } } }));
+	check("dynamic all gates differs from an explicit discovered set", A.configurationSignature({}) !== A.configurationSignature({ gates: ["complexity", "quality"] }));
+	check("explicit empty gates differs from dynamic all gates", A.configurationSignature({ gates: [] }) !== A.configurationSignature({}));
+	const rows = ["first", "active", "editing"].map(name => ({ name, configuration: {} }));
+	A.env.state = { active: "active", configurations: rows, runs: [] }; A.env.runID = ""; A.env.work = {};
+	A.env.editing = "editing";
+	eq("duplicate matches preserve the editing identity", A.matchingConfiguration().name, "editing");
+	A.env.editing = "unsaved";
+	eq("duplicate matches prefer active configuration", A.matchingConfiguration().name, "active");
+	A.env.state.runs = [{ runId: "bound", status: "RUNNING", configuration: "first" }]; A.env.runID = "bound";
+	eq("duplicate matches prefer selected run binding over active", A.matchingConfiguration().name, "first");
+	A.env.runID = ""; A.env.state.active = "missing";
+	eq("duplicate matches fall back to stable library order", A.matchingConfiguration().name, "first");
+	A.env.work = { gates: [] };
+	check("unmatched configuration remains a draft", !A.matchingConfiguration());
+}
+
 // --- QA normalization mirrors settings.SetQAMode/flow qa precedence ---
 {
 	const w = {};

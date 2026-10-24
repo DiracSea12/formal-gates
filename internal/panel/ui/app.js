@@ -98,6 +98,20 @@ function setExec(work, id, patch) {
 }
 // Gates: undefined/null = all discovered ordinary gates; array = explicit list.
 function gatesAll(work) { return work.gates === undefined || work.gates === null; }
+function configurationSignature(configuration) {
+	const nodes = RESP.map(({ id, round }) => {
+		const choice = execOf(configuration, id);
+		return [nodeEnabled(configuration, id), round ? roundOf(configuration, id) : null,
+			choice.provider || "", choice.model || "", choice.reasoningEffort || "",
+			Object.entries(choice.options || {}).sort(([a], [b]) => a.localeCompare(b))];
+	});
+	return JSON.stringify([nodes, gatesAll(configuration) ? null : [...new Set(configuration.gates)].sort()]);
+}
+function matchingConfiguration() {
+	const signature = configurationSignature(work);
+	const matches = (state.configurations || []).filter(o => configurationSignature(o.configuration) === signature);
+	return matches.find(o => o.name === editing) || matches.find(o => o.name === currentName()) || matches[0];
+}
 // ---------- server state ----------
 async function loadState() {
 	state = await api.get("/api/state");
@@ -1335,7 +1349,13 @@ function syncInspectorSignature(keys = ["dirty", "exec", "optKey"]) {
 	for (const key of keys) previous[key] = current[key];
 	inspSig = JSON.stringify(previous);
 }
-function change(_, signatureKeys) { dirty = true; if (signatureKeys) syncInspectorSignature(signatureKeys); render(); }
+function change(_, signatureKeys) {
+	const match = matchingConfiguration();
+	dirty = !match;
+	if (match) { editing = match.name; editingScope = match.scope || "project"; }
+	if (signatureKeys) syncInspectorSignature(signatureKeys);
+	render();
+}
 
 // ---------- drawer ----------
 // The library overlays the canvas from the left, so opening it fits the graph
@@ -1936,7 +1956,7 @@ async function init() {
 if (DOM) init();
 
 if (typeof module !== "undefined") {
-	module.exports = { RESP, dis, setSel, nodeEnabled, setNodeEnabled, roundKey, roundOf, setRound, execOf, setExec, gatesAll, isBuiltin, layersChanged, selectedRun, selectedRunTerminal, settleTerminal, buildGraph, scopeLabel, optionsFor, optCache, sigOptKey, effectiveChoice, fillEfforts, nodeStatusText, optionsErrorText, optionsErrorEl, shortRunId, runLabel, runRef, currentName, poll, POLL_DEAD_MS, NODE_W,
+	module.exports = { RESP, dis, setSel, nodeEnabled, setNodeEnabled, roundKey, roundOf, setRound, execOf, setExec, gatesAll, configurationSignature, matchingConfiguration, isBuiltin, layersChanged, selectedRun, selectedRunTerminal, settleTerminal, buildGraph, scopeLabel, optionsFor, optCache, sigOptKey, effectiveChoice, fillEfforts, nodeStatusText, optionsErrorText, optionsErrorEl, shortRunId, runLabel, runRef, currentName, poll, POLL_DEAD_MS, NODE_W,
 		env: {
 			get state() { return state; }, set state(v) { state = v; },
 			get winInfo() { return winInfo; }, set winInfo(v) { winInfo = v; },
