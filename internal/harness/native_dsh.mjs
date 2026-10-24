@@ -3,9 +3,11 @@ import { appendFileSync, writeFileSync, renameSync, readFileSync, existsSync } f
 import { join, isAbsolute } from 'node:path'
 import { spawn } from 'node:child_process'
 export const name = 'formal-gates-harness-native'
-export const inject = ['tools']
+export const inject = ['tools', 'agentDefaultModel']
 export function apply(ctx, config) {
   if (!isAbsolute(config.directory) || typeof config.read_only !== 'boolean') throw new Error('Invalid harness native configuration')
+  const { provider, model, reasoningEffort } = ctx.agentDefaultModel.currentSelection()
+  writeFileSync(join(config.directory, 'native-default-selection.json'), JSON.stringify({ provider, model, reasoningEffort }), { mode: 0o600 })
   if (config.managed_tools) {
     if (!isAbsolute(config.executable) || !Array.isArray(config.tools)) throw new Error('Native workspace tool requires its executable and schema')
     let previous = Promise.resolve()

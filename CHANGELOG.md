@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### DSH 目录、默认值与实际原生来源对齐（2026-10-24）
+
+- 修复：从实际桌面安装及已登录原生 home/profile 获取 ACP 模型目录，保留真实 provider/model ID 与标签，沿同一绑定用于查询、执行和恢复。Windows 读取原生安装元数据，执行桌面 archive 内官方 CLI，绑定程序与 archive 内容；不再依赖 ACP 旧预设或输出启动诊断的包装入口，没有硬编码模型版本、安装路径或 GUID。
+- 默认与来源：复用原生 agentDefaultModel，桌面和 CLI 都应用保存的默认推理强度，经原生接口读回确认；显式模型／强度／home／执行文件保留，恢复不重置选择。移除 web patch 存在与默认强度的耦合及多余开关；桌面安装不可用时，残留 profile 不覆盖 CLI 自身配置。
+- 验证：真实桌面目录读取 DeepSeek-V4.1-Flash 的原生 ID、Pro 及各自推理选项；原 CLI Pro/max 返回 high 的场景独立复现后以同一配置返回 max，执行 probe 的选择与磁盘记录相同。全部原生验证无 prompt、模型调用为 0，不把元数据查询冒充项目模型实跑。工作区低完整性标签导致的 EPERM 与正常 TEMP 构建对照证据保留，没有改 ACL、登录或账户。
+- 质量：原始协议参数、完整身份与确认、缺事实／错误读回拒绝、显式覆盖、来源绑定变更、卸载残留、部分中断及恢复均有窄验证。各次审查发现及原失败日志保留，最终零上下文复杂度／实现质量双门无范围内 P0/P1/P2。原创建／续会话／恢复用例在 Windows 临时 overlay 实跑；Linux/Darwin 仅交叉编译，未声称 Unix 或全包全绿。共享 ACP 身份持久化独立提交；未启动新的正式 run，未推送。
+
 ### ACP 原生确认选择的持久化（2026-10-24）
 
 - 修复：DSH／Devin 共用的 ACP 会话建立时即写入既有 identity.json，每次合法配置确认都更新同一记录；保留原始 create/resume 确认，协商拒绝或中断保留最后合法选择，正常执行与恢复共用处理路径。

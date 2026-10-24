@@ -103,7 +103,7 @@ func TestMakeDSHPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected, err := json.Marshal([]any{map[string]any{"insert": []any{map[string]any{"config": map[string]any{"directory": directory, "read_only": true, "executable": executable, "tools": []any{nativeWorkspaceToolSchema(true), map[string]any{"name": nativeSemanticTool, "description": "Submit this invocation's semantic result once. The program binds the role, identities and receipt; final messages only finish or explain.", "inputSchema": map[string]any{"type": "object"}}}, "managed_tools": true}, "id": "harness-native", "inject": []any{"tools", "sandboxPolicy"}, "name": plugin}}}, map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady"}}})
+	expected, err := json.Marshal([]any{map[string]any{"insert": []any{map[string]any{"config": map[string]any{"directory": directory, "read_only": true, "executable": executable, "tools": []any{nativeWorkspaceToolSchema(true), map[string]any{"name": nativeSemanticTool, "description": "Submit this invocation's semantic result once. The program binds the role, identities and receipt; final messages only finish or explain.", "inputSchema": map[string]any{"type": "object"}}}, "managed_tools": true}, "id": "harness-native", "inject": []any{"tools", "agentDefaultModel", "sandboxPolicy"}, "name": plugin}}}, map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"}, "model": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestMakeDSHPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := readTestFileBytes(t, path)
-	if !strings.Contains(string(body), `"inject":["tools"]`) {
+	if !strings.Contains(string(body), `"inject":["tools","agentDefaultModel"]`) {
 		t.Fatalf("read_only=false must drop sandboxPolicy: %s", body)
 	}
 	if !strings.HasSuffix(string(body), `,{"disabled":true,"id":"session-title-llm"}]`) {
@@ -370,6 +370,10 @@ func TestDSHReconcile(t *testing.T) {
 // resolved executable with its file proof, and the refusal when dsh is absent.
 func TestDSHCaptureBinding(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("DSH_HOME", filepath.Join(root, ".dsh"))
+	original := dshDesktopInstall
+	dshDesktopInstall = func() (string, string) { return "", "" }
+	t.Cleanup(func() { dshDesktopInstall = original })
 	bindir := filepath.Join(root, "bin")
 	if err := os.Mkdir(bindir, 0o755); err != nil {
 		t.Fatal(err)
@@ -657,16 +661,14 @@ func TestDSHObservesDelivered(t *testing.T) {
 	}
 }
 
-// The desktop shell is another dsh install form: its Electron binary runs as
-// node (ELECTRON_RUN_AS_NODE) over the bundled harness entry, and the
-// session argv slots the ACP app between the entry and the acp flags.
+// The desktop shell runs the CLI inside its bound archive in Node mode.
 func TestDSHResolvePathsBindsDesktopInstall(t *testing.T) {
 	install := resolveNativePath(t.TempDir())
 	exe := filepath.Join(install, "DSH Desktop.exe")
 	resources := filepath.Join(install, "resources")
-	entry := filepath.Join(resources, "harness-node-entry.mjs")
-	binJS := filepath.Join(resources, "app.asar", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
-	for _, file := range []string{exe, entry, binJS} {
+	archive := filepath.Join(resources, "app.asar")
+	binJS := filepath.Join(archive, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
+	for _, file := range []string{exe, archive} {
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -687,10 +689,10 @@ func TestDSHResolvePathsBindsDesktopInstall(t *testing.T) {
 	if err := dshResolvePaths(native, sources); err != nil {
 		t.Fatal(err)
 	}
-	if native["dshExecutable"] != exe || native["dshScript"] != entry {
-		t.Fatalf("resolved = %q + %q, want %q + %q", native["dshExecutable"], native["dshScript"], exe, entry)
+	if native["dshExecutable"] != exe || native["dshArchive"] != archive {
+		t.Fatalf("resolved = %q + %q, want %q + %q", native["dshExecutable"], native["dshArchive"], exe, archive)
 	}
-	if sources["dshExecutable"] != "bundle" || sources["dshScript"] != "bundle" {
+	if sources["dshExecutable"] != "bundle" || sources["dshArchive"] != "bundle" {
 		t.Fatalf("sources = %v, want bundle", sources)
 	}
 	binding, err := dshConfiguredBinding(settings.Values{Native: native})
@@ -698,22 +700,31 @@ func TestDSHResolvePathsBindsDesktopInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	launch := objectOrEmpty(getOf(binding, "launch"))
-	if textOf(getOf(launch, "executable")) != exe || textOf(getOf(launch, "script")) != entry {
-		t.Fatalf("binding launch = %v, want the shell + harness entry", launch)
+	if textOf(getOf(launch, "executable")) != exe || textOf(getOf(launch, "archive")) != archive {
+		t.Fatalf("binding launch = %v, want the shell + native archive", launch)
 	}
 	if textOf(getOf(getOf(binding, "environment"), "ELECTRON_RUN_AS_NODE")) != "1" {
 		t.Fatalf("binding environment = %v, want ELECTRON_RUN_AS_NODE=1", binding["environment"])
 	}
+	proof, err := fileProofOf(archive)
+	if err != nil || !valuesEqual(getOf(binding["files"], archive), proof) {
+		t.Fatalf("native archive content not bound: %v %v", binding["files"], err)
+	}
 	argv := dshArgv(launch, "patch.json")
-	want := []string{exe, entry, binJS, "--profile", "acp", "--patch", "patch.json"}
+	want := []string{exe, binJS, "--profile", "acp", "--patch", "patch.json"}
 	if !slices.Equal(argv, want) {
 		t.Fatalf("session argv = %v, want %v", argv, want)
 	}
+	if err := os.WriteFile(archive, []byte("different native package"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dshValidateBinding(binding); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
+		t.Fatalf("changed native package accepted: %v", err)
+	}
 }
 
-// A desktop shell without its harness entry is not a usable install form;
-// the resolve keeps the honest unavailable refusal.
-func TestDSHResolvePathsDesktopInstallMissesEntry(t *testing.T) {
+// A desktop shell without its native archive cannot serve ACP.
+func TestDSHResolvePathsDesktopInstallMissesArchive(t *testing.T) {
 	install := resolveNativePath(t.TempDir())
 	exe := filepath.Join(install, "DSH Desktop.exe")
 	resources := filepath.Join(install, "resources")

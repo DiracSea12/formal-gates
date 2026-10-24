@@ -268,7 +268,7 @@ func TestDSHSelectionOptionsUseAdmittedRuntimePlugin(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	snapshot := `{"sessionId":"native-session","configOptions":[{"id":"model","currentValue":"native-model","options":[{"value":"native-model","name":"Native model"}]},{"id":"reasoning_effort","currentValue":"native-high","options":[{"value":"native-high","name":"High"}]}]}`
-	executable, echo := startPeer(t, peerScript{Workspace: root, Environment: map[string]string{"HOME": home, "DSH_HOME": nativeHome}, Steps: []peerStep{
+	executable, echo := startPeer(t, peerScript{DSHDefault: map[string]any{"provider": "fixture-provider", "model": "native-model"}, Workspace: root, Environment: map[string]string{"HOME": home, "DSH_HOME": nativeHome}, Steps: []peerStep{
 		{On: `"method":"initialize"`, Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}`},
 		{On: `"method":"session/new"`, Params: map[string]any{"cwd": root, "mcpServers": []any{}}, Send: `{"id":"@ID@","result":` + snapshot + `}`},
 		{On: `"method":"session/close"`, Params: map[string]any{"sessionId": "native-session"}, Send: `{"id":"@ID@","result":{}}`},
@@ -298,10 +298,10 @@ func TestDSHSelectionOptionsUseAdmittedRuntimePlugin(t *testing.T) {
 	}
 	profile := []any{
 		map[string]any{"insert": []any{map[string]any{
-			"id": "harness-native", "name": filepath.Join(runtimeTarget, "internal", "harness", "native_dsh.mjs"), "inject": []any{"tools", "sandboxPolicy"},
+			"id": "harness-native", "name": filepath.Join(runtimeTarget, "internal", "harness", "native_dsh.mjs"), "inject": []any{"tools", "agentDefaultModel", "sandboxPolicy"},
 			"config": map[string]any{"directory": resolveNativePath(textOf(args[2])), "read_only": true, "executable": filepath.Join(runtimeTarget, "bin", "native.test"), "tools": nil, "managed_tools": false},
 		}}},
-		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady"}},
+		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"}, "model": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"}}},
 		map[string]any{"id": "session-title-llm", "disabled": true},
 	}
 	if !valuesEqual(getOf(command, "profile"), profile) {

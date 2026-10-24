@@ -446,6 +446,11 @@ assert os.environ["DSH_HOME"] == expected_root
 assert os.getcwd() == expected_workspace
 assert sys.argv[1:4] == ["--profile","acp","--patch"] and len(sys.argv) == 5
 assert os.path.isfile(sys.argv[4])
+with open(sys.argv[4]) as source:
+    profile = json.load(source)
+directory = profile[0]["insert"][0]["config"]["directory"]
+with open(os.path.join(directory,"native-default-selection.json"),"w") as target:
+    json.dump({"provider":"fixture-provider","model":"selected-native-model"},target)
 identity = expected_root + "/session"
 for line in sys.stdin:
     req = json.loads(line)

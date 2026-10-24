@@ -46,6 +46,8 @@ type peerFile struct {
 }
 
 type peerScript struct {
+	// DSHDefault models the native profile service observed by the DSH plugin.
+	DSHDefault  map[string]any    `json:"dshDefault,omitempty"`
 	Args        []string          `json:"args,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	Workspace   string            `json:"workspace,omitempty"`
@@ -107,6 +109,30 @@ func runScriptedPeer(scriptPath string) int {
 		cwd, err := os.Getwd()
 		if err != nil || resolveNativePath(cwd) != resolveNativePath(script.Workspace) {
 			fmt.Fprintf(os.Stderr, "native cwd differs: %s != %s\n", cwd, script.Workspace)
+			return 91
+		}
+	}
+	if script.DSHDefault != nil {
+		// DSH passes the issued profile patch as its final native operand.
+		profile, err := readJSONFile(os.Args[len(os.Args)-1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 91
+		}
+		directory := ""
+		for _, patch := range listOf(profile) {
+			for _, entry := range listOf(getOf(patch, "insert")) {
+				if getOf(entry, "id") == "harness-native" {
+					directory = textOf(getOf(getOf(entry, "config"), "directory"))
+				}
+			}
+		}
+		if directory == "" {
+			fmt.Fprintln(os.Stderr, "DSH native plugin directory is missing")
+			return 91
+		}
+		if err := writeAtomicJSON(filepath.Join(directory, "native-default-selection.json"), script.DSHDefault); err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			return 91
 		}
 	}

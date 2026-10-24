@@ -230,7 +230,7 @@ func makeDSHPatch(directory string, readOnly bool, probe bool, services ...Execu
 	if err != nil {
 		return "", err
 	}
-	inject := []any{"tools"}
+	inject := []any{"tools", "agentDefaultModel"}
 	if readOnly {
 		inject = append(inject, "sandboxPolicy")
 	}
@@ -241,7 +241,10 @@ func makeDSHPatch(directory string, readOnly bool, probe bool, services ...Execu
 			"inject": inject,
 			"config": map[string]any{"directory": directory, "read_only": readOnly, "executable": executable, "tools": schemas, "managed_tools": !probe},
 		}}},
-		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady"}},
+		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{
+			"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"},
+			"model":    map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"},
+		}},
 	}
 	if probe {
 		patch = append(patch, map[string]any{"id": "session-title-llm", "disabled": true})
@@ -409,13 +412,14 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 	if err != nil {
 		return nil, err
 	}
+	profilePatch := nativeSelectionString(getOf(dispatch.binding, "profilePatch"))
 	patch, err := makeDSHPatch(directory, dispatch.readOnly, probe, services...)
 	if err != nil {
 		return nil, err
 	}
 	session, err := dispatch.connect(acpSessionSpec{
 		prefix: "DSH",
-		argv:   dshArgv(objectOrEmpty(getOf(dispatch.binding, "launch")), patch),
+		argv:   dshArgv(objectOrEmpty(getOf(dispatch.binding, "launch")), patch, profilePatch),
 		hooks:  dshHooks(),
 		resume: "session/resume",
 		// The tool surface mounts in the agent scope through the profile
@@ -431,8 +435,15 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 	if err := session.open(); err != nil {
 		return nil, err
 	}
+	options := session.created
+	if dispatch.identity == "" {
+		options, err = dshApplyDefault(session, directory)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if getOf(request, "selection_options") == true {
-		catalogue := dshSelectionOptions(session.created)
+		catalogue := dshSelectionOptions(options)
 		target := nativeSelectionString(getOf(request, "selection_model"))
 		for _, option := range catalogue.Models {
 			if option.Value != target || target == catalogue.Current.Model {
@@ -445,6 +456,13 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 			updated := dshSelectionOptions(changed)
 			if updated.Current.Model != target {
 				return nil, fmt.Errorf("DSH_CONFIG: queried model selection was not applied")
+			}
+			session.configured, err = acpSelection(changed)
+			if err != nil {
+				return nil, err
+			}
+			if err := session.persistIdentity(); err != nil {
+				return nil, err
 			}
 			catalogue.Models = updated.Models
 			break
@@ -492,14 +510,49 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 	return source, nil
 }
 
+// The ACP deployment accepts provider/model only. The native profile service
+// supplies its optional saved effort for a fresh session of that same model.
+func dshApplyDefault(session *acpSession, directory string) (map[string]any, error) {
+	selection, err := readJSONFile(filepath.Join(directory, "native-default-selection.json"))
+	if err != nil {
+		return nil, err
+	}
+	current := session.configured
+	effort := nativeSelectionString(getOf(selection, "reasoningEffort"))
+	requestedModel := nativeSelectionString(getOf(session.dispatch.request, "model"))
+	if effort == "" || current["reasoning_effort"] == effort ||
+		nativeSelectionString(getOf(session.dispatch.request, "reasoning_effort")) != "" ||
+		requestedModel != "" && requestedModel != current["model"] {
+		return session.created, nil
+	}
+	changed, err := session.client.request("session/set_config_option", map[string]any{"sessionId": session.identity, "configId": "reasoning_effort", "value": effort})
+	if err != nil {
+		return nil, err
+	}
+	updated, err := acpSelection(changed)
+	if err != nil {
+		return nil, err
+	}
+	if updated["reasoning_effort"] != effort || updated["model"] != current["model"] {
+		return nil, fmt.Errorf("DSH_CONFIG: native default effort was not applied")
+	}
+	session.configured = updated
+	if err := session.persistIdentity(); err != nil {
+		return nil, err
+	}
+	return objectOrEmpty(changed), nil
+}
+
 var dshCaptureBinding = nativeCapture(dshResolvePaths, dshConfiguredBinding)
 
-// dshDesktopInstall names the installed desktop shell's executable and the
-// resources directory its harness entry ships under; a variable so tests can
-// point it at a fixture install. Linux has no desktop install.
+// dshDesktopInstall names the installed desktop shell and its resources.
+// Linux has no desktop install.
 var dshDesktopInstall = func() (exe, resources string) {
 	switch runtime.GOOS {
 	case "windows":
+		if exe := nativeInstalledExecutable("DSH Desktop", "DSH Desktop.exe"); exe != "" {
+			return exe, filepath.Join(filepath.Dir(exe), "resources")
+		}
 		if local := os.Getenv("LOCALAPPDATA"); local != "" {
 			exe = filepath.Join(local, "Programs", "DSH Desktop", "DSH Desktop.exe")
 			return exe, filepath.Join(filepath.Dir(exe), "resources")
@@ -511,28 +564,50 @@ var dshDesktopInstall = func() (exe, resources string) {
 	return "", ""
 }
 
-// dshArgv is the session spawn argv: the bound launch, then — for the
-// desktop-shell form — the bundled ACP app next to the harness entry in the
-// resources tree, then the acp profile flags.
-func dshArgv(launch map[string]any, patch string) []string {
+// DSH's Electron shell runs the bound archive's native CLI in Node mode.
+// Harness-entry script bindings retain their original script operand.
+func dshArgv(launch map[string]any, patch string, profilePatches ...string) []string {
 	argv := nativeArgv(launch)
-	if script, _ := getOf(launch, "script").(string); script != "" {
+	if archive := nativeSelectionString(launch["archive"]); archive != "" {
+		argv = append(argv, filepath.Join(archive, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"))
+	} else if script, _ := getOf(launch, "script").(string); script != "" {
 		argv = append(argv, filepath.Join(filepath.Dir(script), "app.asar", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"))
 	}
-	return append(argv, "--profile", "acp", "--patch", patch)
+	argv = append(argv, "--profile", "acp")
+	for _, path := range profilePatches {
+		if path != "" {
+			argv = append(argv, "--patch", path)
+		}
+	}
+	return append(argv, "--patch", patch)
 }
 
 func dshResolvePaths(native, sources map[string]string) error {
 	executable := settings.Values{Native: native}.NativeString("dshExecutable")
 	path, executableSource, err := nativeExecutablePath(executable)
-	script := ""
-	if err != nil && executable == "dsh" {
-		// The desktop shell is another install form: it runs as node over its
-		// bundled harness entry (ELECTRON_RUN_AS_NODE).
+	archive := ""
+	nativeHome := native["dshConfigRoot"]
+	rootSource := "DSH_HOME"
+	if nativeHome == "" {
+		nativeHome = strings.TrimSpace(os.Getenv("DSH_HOME"))
+	}
+	desktopHome := ""
+	if nativeHome == "" && executable == "dsh" {
+		if config, configErr := os.UserConfigDir(); configErr == nil && runtime.GOOS != "linux" {
+			candidate := filepath.Join(config, "dsh-desktop", "harness")
+			if nativeRegularFile(filepath.Join(candidate, "profiles", "web", "package.json")) {
+				desktopHome = candidate
+			}
+		}
+	}
+	if executable == "dsh" && (err != nil || desktopHome != "") {
 		if exe, resources := dshDesktopInstall(); exe != "" {
-			entry := filepath.Join(resources, "harness-node-entry.mjs")
-			if resolved, source, ok := nativeFixedLaunch(exe); ok && nativeRegularFile(entry) {
-				path, script, executableSource, err = resolved, resolveNativePath(entry), source, nil
+			bundle := filepath.Join(resources, "app.asar")
+			if resolved, source, ok := nativeFixedLaunch(exe); ok && nativeRegularFile(bundle) {
+				path, archive, executableSource, err = resolved, resolveNativePath(bundle), source, nil
+				if nativeHome == "" && desktopHome != "" {
+					nativeHome, rootSource = desktopHome, "desktop profile"
+				}
 			}
 		}
 	}
@@ -544,24 +619,22 @@ func dshResolvePaths(native, sources map[string]string) error {
 		return err
 	}
 	home = resolveNativePath(home)
-	nativeHome := native["dshConfigRoot"]
-	rootSource := "DSH_HOME"
 	if nativeHome == "" {
-		nativeHome = os.Getenv("DSH_HOME")
-		if strings.TrimSpace(nativeHome) == "" {
-			nativeHome = filepath.Join(home, ".dsh")
-			rootSource = "dshHome"
-		}
-		if nativeHome == "~" {
-			nativeHome = home
-		} else if strings.HasPrefix(nativeHome, "~/") || strings.HasPrefix(nativeHome, `~\`) {
-			nativeHome = filepath.Join(home, nativeHome[2:])
-		}
+		nativeHome = filepath.Join(home, ".dsh")
+		rootSource = "dshHome"
+	}
+	if nativeHome == "~" {
+		nativeHome = home
+	} else if strings.HasPrefix(nativeHome, "~/") || strings.HasPrefix(nativeHome, `~\`) {
+		nativeHome = filepath.Join(home, nativeHome[2:])
 	}
 	paths := map[string]string{"dshExecutable": resolveNativePath(path), "dshHome": home, "dshConfigRoot": resolveNativePath(nativeHome)}
 	origins := map[string]string{"dshExecutable": executableSource, "dshHome": homeSource, "dshConfigRoot": rootSource}
-	if script != "" {
-		paths["dshScript"], origins["dshScript"] = script, "bundle"
+	if archive != "" {
+		paths["dshArchive"], origins["dshArchive"] = archive, "bundle"
+	}
+	if patch := filepath.Join(nativeHome, "profiles", "web", "cordis.patch.yml"); nativeRegularFile(patch) {
+		paths["dshProfilePatch"], origins["dshProfilePatch"] = resolveNativePath(patch), rootSource
 	}
 	recordNativePaths(native, sources, paths, origins)
 	return nil
@@ -572,12 +645,12 @@ func dshConfiguredBinding(config settings.Values) (map[string]any, error) {
 	if executable == "" || home == "" || nativeHome == "" {
 		return nil, &blockedError{message: "DSH_CONFIG: frozen native paths required"}
 	}
-	// A desktop-shell launch runs the Electron binary as node over the
-	// bundled harness entry, so the binding names the script operand and the
-	// official run-as-node switch.
 	launch := map[string]any{"executable": executable}
 	environment := map[string]any{"HOME": home, "DSH_HOME": nativeHome}
-	if script := config.Native["dshScript"]; script != "" {
+	if archive := config.Native["dshArchive"]; archive != "" {
+		launch["archive"] = archive
+		environment["ELECTRON_RUN_AS_NODE"] = "1"
+	} else if script := config.Native["dshScript"]; script != "" {
 		launch["script"] = script
 		environment["ELECTRON_RUN_AS_NODE"] = "1"
 	}
@@ -586,6 +659,9 @@ func dshConfiguredBinding(config settings.Values) (map[string]any, error) {
 		return nil, err
 	}
 	binding["environment"] = environment
+	if patch := config.Native["dshProfilePatch"]; patch != "" {
+		binding["profilePatch"] = patch
+	}
 	if runtime.GOOS == "windows" {
 		binding["environment"].(map[string]any)["USERPROFILE"] = home
 	}

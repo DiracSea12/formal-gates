@@ -49,7 +49,7 @@ func newDSHScenario(t *testing.T, steps []peerStep, customize func(request map[s
 			steps[i].Files[j].Path = filepath.Join(directory, steps[i].Files[j].Path)
 		}
 	}
-	executable, echoPath := startPeer(t, peerScript{Steps: steps})
+	executable, echoPath := startPeer(t, peerScript{DSHDefault: map[string]any{"provider": "fixture-provider", "model": "fixture-model"}, Steps: steps})
 	proof, err := fileProofOf(executable)
 	if err != nil {
 		t.Fatal(err)
