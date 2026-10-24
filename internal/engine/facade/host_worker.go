@@ -104,8 +104,20 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 	return ref, turn, nil
 }
 
-// ClaimHostWorker binds the current issued material to the actual calling
-// child. The original native rollout supplies parent, turn and model facts.
+// requireHostWorkerExecution preserves original bound child observations while
+// child creation and continuation require a program-callable host transport.
+func requireHostWorkerExecution(request map[string]any) error {
+	if len(nativeRequestOptions(request)) != 0 {
+		return fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: current Codex host child API cannot transmit native model options; select native defaults")
+	}
+	if request["host"] == nil {
+		return fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: no program-callable native child dispatch API is available; original bound child execution remains recoverable")
+	}
+	return nil
+}
+
+// ClaimHostWorker observes an original binding from its actual calling child.
+// The native rollout supplies parent, turn and model facts.
 func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, session, nativeHome string) (string, error) {
 	release, err := f.acquireWriteWindow()
 	if err != nil {
@@ -119,26 +131,8 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if original != material {
 		return "", fmt.Errorf("host worker material changed; read the current issued material")
 	}
-	if body, readErr := os.ReadFile(filepath.Join(directory, "native-request.json")); readErr == nil {
-		var prepared map[string]any
-		if err := json.Unmarshal(body, &prepared); err != nil {
-			return "", err
-		}
-		if prepared["controller"] != nil {
-			invocation, err := readNativeWorkerInvocation(f.root, f.runID, directory)
-			if err != nil {
-				return "", err
-			}
-			if *invocation.binding.WorkerMaterial != material {
-				return "", fmt.Errorf("prepared host worker material changed")
-			}
-			request["controller"] = prepared["controller"]
-		}
-	} else if !os.IsNotExist(readErr) {
-		return "", readErr
-	}
-	if request["provider"] != "codex" {
-		return "", fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: native host worker facts are unavailable for %v", request["provider"])
+	if err := requireHostWorkerExecution(request); err != nil {
+		return "", err
 	}
 	claimed, err := f.HasNativeWorkerExecution(material)
 	if err != nil {
@@ -154,43 +148,13 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if !thread.SourceSubagent || len(thread.Turns) == 0 {
 		return "", fmt.Errorf("host worker requires a real native child with a local turn")
 	}
-	continuation := ""
-	if request["host"] == nil && resumeActionID == "" {
-		snap, loadErr := f.engine.Load()
-		if loadErr != nil {
-			return "", loadErr
-		}
-		previous, previousErr := f.hostWorkerContinuation(snap.State, material)
-		err = previousErr
-		if err == nil && previous != nil {
-			prior, decodeErr := hostInvocation(previous.request)
-			err, continuation = decodeErr, prior.Session
-		}
-		if err != nil {
-			return "", err
-		}
+	bound, err := hostInvocation(request)
+	if err != nil {
+		return "", err
 	}
-	if continuation != "" && continuation != session {
-		return "", fmt.Errorf("host continuation belongs to its original child")
+	if bound.Session != thread.ID || bound.Turn != thread.Turns[len(thread.Turns)-1].ID {
+		return "", fmt.Errorf("worker is already bound to another native child")
 	}
-	if request["host"] == nil && resumeActionID == "" && continuation == "" && (len(thread.Turns) != 1 || thread.InheritedHistory) {
-		return "", fmt.Errorf("host worker requires a fresh native child with fork_turns=none; an existing conversation cannot claim another action")
-	}
-
-	latest := thread.Turns[len(thread.Turns)-1]
-	ref := host.CodexInvocation{Transcript: thread.Path, Session: thread.ID, Parent: thread.ParentThreadID, Turn: latest.ID}
-	if previous, exists := request["host"]; exists {
-		encoded, _ := json.Marshal(previous)
-		var bound host.CodexInvocation
-		if err := json.Unmarshal(encoded, &bound); err != nil {
-			return "", err
-		}
-		if bound.Session != ref.Session || bound.Turn != ref.Turn {
-			return "", fmt.Errorf("worker is already bound to another native child")
-		}
-		ref = bound
-	}
-	request["host"] = ref
 	value, err := readWorkerMaterial(material)
 	if err != nil {
 		return "", err
@@ -198,82 +162,21 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if _, _, err := f.verifyHostWorker(request, value); err != nil {
 		return "", err
 	}
-	alreadyClaimed := false
 	snap, err := f.engine.Load()
-	if err == nil {
-		if receipt, found := snap.State.SpawnReceipts[material.ActionID]; found && receipt.Correlation != ref.Session {
-			err = fmt.Errorf("worker already belongs to another original execution")
-		}
-		if err == nil && continuation != "" {
-			previous, checkErr := f.hostWorkerContinuation(snap.State, material)
-			err = checkErr
-			if err == nil {
-				if previous == nil {
-					err = fmt.Errorf("host continuation changed before claim")
-				} else {
-					prior, _ := hostInvocation(previous.request)
-					if prior.Session != ref.Session || prior.Turn == ref.Turn {
-						err = fmt.Errorf("host continuation requires a new original local turn")
-					}
-				}
-			}
-		}
-		if err == nil {
-			var existing map[string]any
-			if body, readErr := os.ReadFile(filepath.Join(directory, "native-request.json")); readErr == nil {
-				err = json.Unmarshal(body, &existing)
-				if err == nil && existing["host"] != nil {
-					bound, decodeErr := hostInvocation(existing)
-					if decodeErr != nil {
-						err = decodeErr
-					} else if bound.Session != ref.Session || bound.Turn != ref.Turn {
-						err = fmt.Errorf("worker is already bound to another native child")
-					} else {
-						request, ref = existing, bound
-						alreadyClaimed = true
-					}
-				} else if err == nil {
-					if existing["controller"] != nil {
-						request["controller"] = existing["controller"]
-					}
-					if _, ownerErr := os.Stat(filepath.Join(directory, "owner")); ownerErr == nil {
-						err = fmt.Errorf("worker already has an independent native owner")
-					} else if !os.IsNotExist(ownerErr) {
-						err = ownerErr
-					}
-				}
-			} else if !os.IsNotExist(readErr) {
-				err = readErr
-			}
-		}
-		if err == nil {
-			_, _, err = f.verifyHostWorker(request, value)
-		}
-		var input protocol.WorkerInput
-		if err == nil {
-			input, _, err = snap.State.WorkerExecutionIdentity(material.ActionID, material.AttemptID, resumeActionID, f.definition)
-		}
-		if err == nil && !reflect.DeepEqual(input.Pending, value.Input.Pending) {
-			err = fmt.Errorf("host worker action/attempt changed before receipt")
-		}
-	}
-	// Published tool facts bind the first claimed request bytes.
-	if err == nil && !alreadyClaimed {
-		err = f.admission.write(func() error {
-			if err := os.MkdirAll(directory, 0700); err != nil {
-				return err
-			}
-			body, err := json.Marshal(request)
-			if err != nil {
-				return err
-			}
-			return writeFileAtomic(filepath.Join(directory, "native-request.json"), body, 0600)
-		})
-	}
-	if err == nil {
-		err = f.observeWorkerExecution(material, directory, f.HostWorkerStartEvidence)
-	}
 	if err != nil {
+		return "", err
+	}
+	if receipt, found := snap.State.SpawnReceipts[material.ActionID]; found && receipt.Correlation != bound.Session {
+		return "", fmt.Errorf("worker already belongs to another original execution")
+	}
+	input, _, err := snap.State.WorkerExecutionIdentity(material.ActionID, material.AttemptID, resumeActionID, f.definition)
+	if err != nil {
+		return "", err
+	}
+	if !reflect.DeepEqual(input.Pending, value.Input.Pending) {
+		return "", fmt.Errorf("host worker action/attempt changed before receipt")
+	}
+	if err := f.observeWorkerExecution(material, directory, f.HostWorkerStartEvidence); err != nil {
 		return "", err
 	}
 	return directory, nil

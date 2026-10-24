@@ -43,7 +43,7 @@ type workflowConsumption struct {
 }
 
 // workflowHostWorker projects original issued work for the controlling host.
-// The host creates its real subagent; this value does not claim execution.
+// Missing native child creation is a capability boundary, never a model handoff.
 type workflowHostWorker struct {
 	directory       string
 	Material        facade.WorkerMaterial `json:"material"`
@@ -172,7 +172,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 					result.Children = map[string]workflowConsumption{}
 				}
 				observed := result.Children[id]
-				if observed.Run.Revision != current.Revision && (observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION") {
+				if observed.Run.Revision != current.Revision && (observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "BLOCKED") {
 					observed.Boundary = ""
 					observed.HostWorkers = nil
 					observed.HostActions = nil
@@ -223,13 +223,14 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 					if err := terminateWorkflowWorker(ctx, f, intent); err != nil {
 						var duty *hostWorkerInterrupt
 						if errors.As(err, &duty) {
-							result.HostActions = append(result.HostActions, duty.intent)
+							result.Blocked[intent.ActionID] = duty.Error()
 						} else {
 							result.Blocked[intent.ActionID] = err.Error()
 						}
 					}
 				}
 			}
+			hostUnavailable, hostRunning := false, false
 			ids := make([]string, 0, len(run.WorkerMaterials))
 			for id := range run.WorkerMaterials {
 				ids = append(ids, id)
@@ -254,9 +255,10 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				if active[key] || result.Blocked[id] != "" {
 					continue
 				}
-				hostWorker, err := workflowWorkerForHost(f, streams, ref, resume)
+				hostWorker, err := workflowWorkerForHost(f, ref, resume)
 				if err != nil {
 					result.Blocked[id] = err.Error()
+					hostUnavailable = true
 					continue
 				}
 				if hostWorker != nil {
@@ -270,10 +272,15 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 						}
 						continue
 					}
+					if hostWorker.State == "running" {
+						hostRunning = true
+						continue
+					}
 					if result.HostWorkers == nil {
 						result.HostWorkers = map[string]workflowHostWorker{}
 					}
 					result.HostWorkers[id] = *hostWorker
+					result.Blocked[id] = "HOST_SUBAGENT_UNAVAILABLE: the controlling host exposes no program-callable native child creation or continuation API; original execution remains recoverable"
 					continue
 				}
 				active[key] = true
@@ -283,6 +290,10 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 					executionErr := executeWorkflowWorker(ctx, executionContext, f, ref, resume)
 					done <- completion{key: key, action: id, err: executionErr}
 				}()
+			}
+			if hostUnavailable {
+				result.Boundary = "BLOCKED"
+				return result, nil
 			}
 			if advance {
 				continue
@@ -302,16 +313,20 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				return result, nil
 			}
 			if len(result.HostWorkers) != 0 {
-				result.Boundary = "HOST_WORKER"
+				result.Boundary = "BLOCKED"
+				stop()
 				return result, nil
 			}
 			for _, child := range result.Children {
-				if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" {
+				if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" || child.Boundary == "BLOCKED" {
 					result.Boundary = child.Boundary
 					return result, nil
 				}
 			}
-			if len(active) == 0 {
+			if hostRunning {
+				advance = true
+			}
+			if len(active) == 0 && !hostRunning {
 				if len(result.Blocked) > 0 {
 					result.Boundary = "BLOCKED"
 					return result, nil
@@ -389,7 +404,7 @@ func refreshWorkflowChildren(root string, result *workflowConsumption) error {
 }
 
 func executeWorkflowWorker(ctx, executionContext context.Context, f *facade.Facade, ref facade.WorkerMaterial, resume protocol.HostActionIntent) error {
-	request, directory, ref, finished, err := startWorkflowWorker(executionContext, f, ref, resume)
+	request, directory, ref, finished, err := startWorkflowWorker(executionContext, ctx, f, ref, resume)
 	if err != nil {
 		return err
 	}
@@ -443,7 +458,7 @@ func executeWorkflowWorker(ctx, executionContext context.Context, f *facade.Faca
 	}
 }
 
-func workflowWorkerForHost(f *facade.Facade, streams IO, ref facade.WorkerMaterial, resume protocol.HostActionIntent) (*workflowHostWorker, error) {
+func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume protocol.HostActionIntent) (*workflowHostWorker, error) {
 	// Claimed independent invocations retain their original executor on reentry.
 	claimed, err := f.HasNativeWorkerExecution(ref)
 	if err != nil {
@@ -474,23 +489,8 @@ func workflowWorkerForHost(f *facade.Facade, streams IO, ref facade.WorkerMateri
 	if provider.ID != host.Codex {
 		return nil, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: verified native host worker integration is unavailable for %s", provider.InstallName)
 	}
-	if body, err := json.Marshal(request["options"]); err != nil {
-		return nil, err
-	} else {
-		var options map[string]string
-		if err := json.Unmarshal(body, &options); err != nil {
-			return nil, err
-		}
-		if len(options) > 0 {
-			return nil, fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: current Codex host child API cannot transmit native model options; select native defaults")
-		}
-	}
-	run, err := f.Show()
-	if err != nil {
-		return nil, err
-	}
-	session, nativeHome, callerErr := workflowWorkerCaller(streams, run)
-	projection, err := f.ProjectHostWorker(original, resume.ActionID, session, nativeHome, callerErr)
+
+	projection, err := f.ProjectHostWorker(original, resume.ActionID)
 	if err != nil {
 		return nil, err
 	}
@@ -505,7 +505,7 @@ func workflowWorkerForHost(f *facade.Facade, streams IO, ref facade.WorkerMateri
 	return projected, nil
 }
 
-func startWorkflowWorker(ctx context.Context, f *facade.Facade, ref facade.WorkerMaterial, resume protocol.HostActionIntent) (map[string]any, string, facade.WorkerMaterial, <-chan error, error) {
+func startWorkflowWorker(executionContext, waitContext context.Context, f *facade.Facade, ref facade.WorkerMaterial, resume protocol.HostActionIntent) (map[string]any, string, facade.WorkerMaterial, <-chan error, error) {
 	request, supervised, directory, original, err := f.WorkerExecutionRequest(ref, resume.ActionID)
 	if err != nil {
 		return nil, "", facade.WorkerMaterial{}, nil, err
@@ -514,7 +514,7 @@ func startWorkflowWorker(ctx context.Context, f *facade.Facade, ref facade.Worke
 	provider := request["provider"].(string)
 	var finished <-chan error
 	if _, err := os.Stat(filepath.Join(directory, "owner")); os.IsNotExist(err) {
-		if err := ctx.Err(); err != nil {
+		if err := executionContext.Err(); err != nil {
 			return nil, "", facade.WorkerMaterial{}, nil, err
 		}
 		if _, bound := request["binding"]; !bound {
@@ -565,7 +565,7 @@ func startWorkflowWorker(ctx context.Context, f *facade.Facade, ref facade.Worke
 			return nil, "", facade.WorkerMaterial{}, nil, err
 		}
 		cmd.Stderr = journal
-		if err := ctx.Err(); err != nil {
+		if err := executionContext.Err(); err != nil {
 			journal.Close()
 			return nil, "", facade.WorkerMaterial{}, nil, err
 		}
@@ -579,6 +579,7 @@ func startWorkflowWorker(ctx context.Context, f *facade.Facade, ref facade.Worke
 	} else if err != nil {
 		return nil, "", facade.WorkerMaterial{}, nil, err
 	}
+	// A host handoff ends this receipt wait while the original supervisor starts.
 	if finished != nil {
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
@@ -595,8 +596,8 @@ func startWorkflowWorker(ctx context.Context, f *facade.Facade, ref facade.Worke
 				return nil, "", facade.WorkerMaterial{}, nil, processErr
 			}
 			select {
-			case <-ctx.Done():
-				return nil, "", facade.WorkerMaterial{}, nil, ctx.Err()
+			case <-waitContext.Done():
+				return nil, "", facade.WorkerMaterial{}, nil, waitContext.Err()
 			case executionErr := <-finished:
 				if _, err := os.Stat(filepath.Join(directory, "process.json")); err != nil {
 					journal, _ := os.ReadFile(filepath.Join(directory, "supervisor.log"))
@@ -672,7 +673,7 @@ func acceptWorkflowFailure(f *facade.Facade, ref facade.WorkerMaterial, resume p
 type hostWorkerInterrupt struct{ intent protocol.HostActionIntent }
 
 func (e *hostWorkerInterrupt) Error() string {
-	return "HOST_INTERRUPT_REQUIRED: interrupt the original native child " + e.intent.Terminate.Identity + " using the host subagent tool, then drive to observe its actual terminal turn"
+	return "HOST_SUBAGENT_UNAVAILABLE: no program-callable interruption API is available for original child " + e.intent.Terminate.Identity + "; retain its original execution and observe its actual terminal turn"
 }
 
 func terminateWorkflowWorker(ctx context.Context, f *facade.Facade, intent protocol.HostActionIntent) error {

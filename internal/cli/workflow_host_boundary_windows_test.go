@@ -19,6 +19,7 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
@@ -43,6 +44,17 @@ func workflowHostBoundaryPeer() int {
 		log.Close()
 		if err != nil {
 			return 93
+		}
+		if barrier := os.Getenv("WORKFLOW_HOST_BOUNDARY_START"); barrier != "" {
+			if err := os.WriteFile(filepath.Join(barrier, "ready"), []byte(directory), 0600); err != nil {
+				return 98
+			}
+			for {
+				if _, err := os.Stat(filepath.Join(barrier, "release")); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 		return harness.Supervise(directory, harness.ExecutionServices{Admit: facade.AdmitExecution})
 	}
@@ -191,7 +203,81 @@ func TestWorkflowHostBoundaryPreservesParallelNativeJob(t *testing.T) {
 	}
 }
 
-func TestWorkflowWorkerClaimReturnsOriginalPromptAndTools(t *testing.T) {
+func TestWorkflowHostBoundaryDoesNotWaitForNativeStartup(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	f, root, streams := workflowHostBoundaryFixture(t, true)
+	barrier := t.TempDir()
+	t.Setenv("WORKFLOW_HOST_BOUNDARY_START", barrier)
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range run.WorkerMaterials {
+		directory := facade.WorkerExecutionDirectory(ref, "")
+		t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
+	}
+	t.Cleanup(func() { mustWriteCLI(t, filepath.Join(barrier, "release"), "release native startup\n") })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	streams.Context = ctx
+	consumed, err := consumeWorkflow(streams, f, root, run.RunID)
+	if err != nil || ctx.Err() != nil || consumed.Boundary != "BLOCKED" || len(consumed.HostWorkers) != 0 || len(consumed.Blocked) == 0 {
+		t.Fatal("host handoff waited for unrelated native startup", consumed.Boundary, consumed.Blocked, ctx.Err(), err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var directory string
+	for {
+		body, err := os.ReadFile(filepath.Join(barrier, "ready"))
+		if err == nil {
+			directory = string(body)
+			break
+		}
+		if !os.IsNotExist(err) || time.Now().After(deadline) {
+			t.Fatal("original native supervisor did not reach its startup barrier", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "owner")); !os.IsNotExist(err) {
+		t.Fatal("native startup crossed the unreleased barrier", err)
+	}
+	mustWriteCLI(t, filepath.Join(barrier, "release"), "release native startup\n")
+	for {
+		if harness.NativeJobAlive(directory) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("host handoff canceled the original native startup")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	process, err := os.ReadFile(filepath.Join(directory, "process.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := facade.Open(root, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeContext, resumeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer resumeCancel()
+	streams.Context = resumeContext
+	resumed, err := consumeWorkflow(streams, owner, root, run.RunID)
+	if err != nil || resumed.Boundary != "BLOCKED" || len(resumed.Blocked) == 0 {
+		t.Fatal("reentry did not retain the original host boundary", resumed.Boundary, resumed.Blocked, err)
+	}
+	current, err := os.ReadFile(filepath.Join(directory, "process.json"))
+	if err != nil || !bytes.Equal(current, process) || !harness.NativeJobAlive(directory) {
+		t.Fatal("reentry replaced the original native startup", err)
+	}
+	calls, err := os.ReadFile(filepath.Join(root, "supervisor-calls"))
+	if err != nil || strings.Count(string(calls), "harness|supervise|"+directory+"\n") != 1 {
+		t.Fatal("reentry repeated the original native launch", string(calls), err)
+	}
+}
+
+func TestWorkflowWorkerRecordedClaimReturnsOriginalPromptAndTools(t *testing.T) {
 	f, _, _ := workflowHostBoundaryFixture(t, true)
 	run, err := f.Show()
 	if err != nil {
@@ -223,9 +309,6 @@ func TestWorkflowWorkerClaimReturnsOriginalPromptAndTools(t *testing.T) {
 		t.Fatal("fixture did not issue a host worker")
 	}
 	parent, nativeHome := os.Getenv("CODEX_THREAD_ID"), run.Settings.Values.Native["codexConfigRoot"]
-	if err := f.PrepareHostWorker(ref, "", parent, nativeHome); err != nil {
-		t.Fatal(err)
-	}
 	const child = "33333333-3333-4333-8333-333333333333"
 	const turn = "44444444-4444-4444-8444-444444444444"
 	model, _ := request["model"].(string)
@@ -262,6 +345,23 @@ func TestWorkflowWorkerClaimReturnsOriginalPromptAndTools(t *testing.T) {
 	if err := json.Unmarshal(materialBody, &signed); err != nil || len(signed.Input.RequirementPoints) == 0 {
 		t.Fatal("fixture did not issue original requirement points", err)
 	}
+	// An unissued child cannot turn a transcript into a program dispatch.
+	var deniedOut, deniedErr bytes.Buffer
+	if code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "claim"}, IO{Stdout: &deniedOut, Stderr: &deniedErr}); code == 0 || !strings.Contains(deniedErr.String(), "HOST_SUBAGENT_UNAVAILABLE") || deniedOut.Len() != 0 {
+		t.Fatal("unissued child claimed a program responsibility", deniedOut.String(), deniedErr.String())
+	}
+	controller, err := host.FindCodexThread(nativeHome, parent)
+	if err != nil || len(controller.Turns) == 0 {
+		t.Fatal("original controller is unavailable", err)
+	}
+	recorded := request
+	recorded["controller"] = host.CodexInvocation{Transcript: controller.Path, Session: controller.ID, Parent: controller.ParentThreadID, Turn: controller.Turns[len(controller.Turns)-1].ID}
+	recorded["host"] = host.CodexInvocation{Transcript: filepath.Join(nativeHome, "sessions", "2026", "10", "23", "rollout-local-"+child+".jsonl"), Session: child, Parent: parent, Turn: turn}
+	recordedBody, err := json.Marshal(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWriteCLI(t, filepath.Join(directory, "native-request.json"), string(recordedBody))
 	var originalRequest []byte
 	for range 2 {
 		var stdout, stderr bytes.Buffer
@@ -388,7 +488,7 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 		directory := facade.WorkerExecutionDirectory(ref, "")
 		t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _, _, _, err = startWorkflowWorker(ctx, f, ref, protocol.HostActionIntent{})
+		_, _, _, _, err = startWorkflowWorker(ctx, ctx, f, ref, protocol.HostActionIntent{})
 		cancel()
 		if err != nil {
 			t.Fatal("original native job did not start", err)
@@ -420,7 +520,7 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 				streams.Context = ctx
 				consumed, err := consumeWorkflow(streams, owner, root, runID)
 				cancel()
-				if err != nil || consumed.Boundary != "HOST_WORKER" || len(consumed.Blocked) != 0 {
+				if err != nil || consumed.Boundary != "BLOCKED" {
 					for _, ref := range consumed.Run.WorkerMaterials {
 						journal, _ := os.ReadFile(filepath.Join(facade.WorkerExecutionDirectory(ref, ""), "supervisor.log"))
 						t.Logf("supervisor %s: %s", ref.ActionID, journal)
@@ -431,22 +531,46 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 				if runID == run.RunID && !rootHost {
 					projection = consumed.Children[selected]
 				}
-				if len(projection.HostWorkers) == 0 {
-					t.Fatal("original child host material omitted", projection)
+				if len(projection.HostWorkers) != 0 || len(projection.Blocked) == 0 {
+					t.Fatal("missing host API did not block original work", projection)
 				}
-				for id, worker := range projection.HostWorkers {
-					if worker.Material != issued[id] || worker.Provider != "codex" || worker.Workspace == "" {
-						t.Fatal("host projection changed issued identity", worker)
+				for id, ref := range projection.Run.WorkerMaterials {
+					if _, original := issued[id]; !original {
+						continue
 					}
-					directory := facade.WorkerExecutionDirectory(worker.Material, "")
-					body, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
+					workerOwner, err := facade.Open(root, projection.Run.RunID)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if original, exists := hostRequests[id]; exists && string(body) != original {
-						t.Fatal("reopen replaced original host request", id)
+					request, _, _, original, err := workerOwner.WorkerExecutionRequest(ref, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if request["provider"] != "codex" {
+						continue
+					}
+					if original != issued[id] {
+						t.Fatal("capability boundary changed original identity", original, err)
+					}
+					if !strings.Contains(projection.Blocked[id], "HOST_SUBAGENT_UNAVAILABLE") {
+						t.Fatal("missing capability refusal", projection.Blocked)
+					}
+					body, err := json.Marshal(request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if previous, exists := hostRequests[id]; exists && previous != string(body) {
+						t.Fatal("reopen changed original execution request", id)
 					}
 					hostRequests[id] = string(body)
+					if _, err := os.Stat(filepath.Join(facade.WorkerExecutionDirectory(ref, ""), "native-request.json")); !os.IsNotExist(err) {
+						t.Fatal("missing API prepared a manual host handoff", err)
+					}
+				}
+
+				view := workflowConsumptionView(projection, map[string]map[string]any{projection.Run.RunID: {}})
+				if _, exists := view["hostInstruction"]; exists {
+					t.Fatal("consumer exposed a model dispatch instruction")
 				}
 				t.Logf("iteration=%d boundary=%s original_host_workers=%d", iteration, consumed.Boundary, len(projection.HostWorkers))
 			}
@@ -520,7 +644,7 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			consumed, err := consumeWorkflow(IO{Context: ctx}, owner, root, run.RunID)
 			cancel()
-			if err != nil || consumed.Boundary != "ASK" || len(consumed.Blocked) != 0 {
+			if err != nil || consumed.Boundary != "ASK" && consumed.Boundary != "BLOCKED" {
 				t.Fatal("original completion was not accepted through the consumer", consumed.Boundary, consumed.Blocked, err)
 			}
 			var snapshot struct {
@@ -555,3 +679,4 @@ func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 		}
 	}
 }
+

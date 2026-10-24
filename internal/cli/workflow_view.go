@@ -347,14 +347,14 @@ func workflowConsumptionView(value workflowConsumption, runs map[string]map[stri
 			workers = append(workers, value.HostWorkers[key])
 		}
 		view["hostWorkers"] = workers
-		view["hostInstruction"] = "For unclaimed materials use the host's actual native subagent tool with fork_turns=none and issued model/effort. Pass the original material reference; the child calls worker operation=claim, reads the returned prompt completely and uses workspace action=context for its original business context. The issued prompt and managed reads supply the responsibility; do not compose another business payload. Use the exact material path for all calls. A claimed identity must be observed or resumed through its original intent, never spawned again. If unavailable, report HOST_SUBAGENT_UNAVAILABLE; do not start an independent same-platform session."
+		view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child creation or continuation API is available; original material and execution identities remain recoverable"
 	}
 	if value.Acceptance != nil {
 		view["acceptance"] = map[string]any{"status": value.Acceptance.Status, "revision": value.Acceptance.Revision}
 	}
 	if len(value.HostActions) != 0 {
 		view["hostActions"] = value.HostActions
-		view["hostActionInstruction"] = "Use the host's actual subagent interrupt tool for each original terminate.identity, then drive again. Only the original native terminal turn admits the signed stop receipt."
+		view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child interruption API is available; original execution and terminal receipt identities remain recoverable"
 	}
 	keys := []string{}
 	for key := range value.Blocked {

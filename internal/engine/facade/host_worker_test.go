@@ -3,7 +3,6 @@ package facade
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +16,7 @@ import (
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
@@ -45,6 +45,42 @@ func writeHostWorkerRollout(t *testing.T, home, session, parent, turn, model, ef
 		t.Fatal(err)
 	}
 	return path
+}
+
+// recordedHostWorker writes a verified persisted native source for recovery tests.
+// It does not represent a callable child-creation API.
+func recordedHostWorker(t *testing.T, f *Facade, material WorkerMaterial, resume, session, home string) {
+	t.Helper()
+	request, _, directory, original, err := f.WorkerExecutionRequest(material, resume)
+	if err != nil || original != material {
+		t.Fatal("recorded execution material changed", err)
+	}
+	var prepared map[string]any
+	if err := readCheckDocument(filepath.Join(directory, "native-request.json"), &prepared); err == nil && prepared["controller"] != nil {
+		request["controller"] = prepared["controller"]
+	}
+	thread, err := host.FindCodexThread(home, session)
+	if err != nil || !thread.SourceSubagent || len(thread.Turns) == 0 {
+		t.Fatal("recorded source is not an original native child", err)
+	}
+	request["host"] = host.CodexInvocation{Transcript: thread.Path, Session: thread.ID, Parent: thread.ParentThreadID, Turn: thread.Turns[len(thread.Turns)-1].ID}
+	issued, err := readWorkerMaterial(material)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.verifyHostWorker(request, issued); err != nil {
+		t.Fatal("recorded child violates actual parent/model/turn binding", err)
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "native-request.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestHostWorkerClaimCompetitionRetainsWinningOriginalSource(t *testing.T) {
@@ -134,6 +170,15 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	for i := range children {
 		paths[i] = writeHostWorkerRollout(t, nativeHome, children[i], parent, turns[i], "worker-model", "high")
 	}
+	for _, session := range children {
+		if _, err := f.ClaimHostWorker(material, "", session, nativeHome); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
+			t.Fatal("unissued child claim bypassed missing program capability", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(WorkerExecutionDirectory(material, ""), "native-request.json")); !os.IsNotExist(err) {
+		t.Fatal("refused claims wrote execution ownership", err)
+	}
+	recordedHostWorker(t, f, material, "", children[0], nativeHome)
 	start := make(chan struct{})
 	type claim struct {
 		session, directory string
@@ -289,7 +334,7 @@ func appendHostWorkerRecord(t *testing.T, path, kind string, payload any) {
 	}
 }
 
-func TestHostWorkerPreparePreservesEmptyOwnerAndCLIInlineArguments(t *testing.T) {
+func TestHostWorkerRecordedControllerPreservesEmptyOwnerAndCLIInlineArguments(t *testing.T) {
 	f, _, material := hostWorkerFacade(t, "")
 	run, err := f.Show()
 	if err != nil {
@@ -310,7 +355,23 @@ func TestHostWorkerPreparePreservesEmptyOwnerAndCLIInlineArguments(t *testing.T)
 	if err := os.WriteFile(controllerPath, append(append(rootMeta, '\n'), body[end+1:]...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.PrepareHostWorker(material, "", parent, nativeHome); err != nil {
+	request, _, directory, _, err := f.WorkerExecutionRequest(material, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := host.CodexInvocation{Transcript: controllerPath, Session: parent, Turn: controllerTurn}
+	if _, _, err := controller.Observe(); err != nil {
+		t.Fatal(err)
+	}
+	request["controller"] = controller
+	prepared, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "native-request.json"), prepared, 0600); err != nil {
 		t.Fatal(err)
 	}
 	childPath := writeHostWorkerRollout(t, nativeHome, child, parent, childTurn, "worker-model", "high")
@@ -318,7 +379,8 @@ func TestHostWorkerPreparePreservesEmptyOwnerAndCLIInlineArguments(t *testing.T)
 	if err != nil || stable != material || opened.runID != f.runID {
 		t.Fatal("stable original material lost scope", stable, err)
 	}
-	directory, err := opened.ClaimHostWorker(stable, "", child, nativeHome)
+	recordedHostWorker(t, opened, stable, "", child, nativeHome)
+	directory, err = opened.ClaimHostWorker(stable, "", child, nativeHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +434,7 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 	f, root, material := hostWorkerFacade(t, parent)
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, child, parent, firstTurn, "worker-model", "high")
+	recordedHostWorker(t, f, material, "", child, home)
 	if _, err := f.ClaimHostWorker(material, "", child, home); err != nil {
 		t.Fatal(err)
 	}
@@ -404,6 +467,7 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordedHostWorker(t, f, ref, resume, child, home)
 	claimed, err := f.ClaimHostWorker(ref, resume, child, home)
 	if err != nil || claimed != directory {
 		t.Fatal("same-child resume changed source", claimed, err)
@@ -442,6 +506,7 @@ func TestHostWorkerTerminationRequiresNativeTerminalFact(t *testing.T) {
 	f, _, material := hostWorkerFacade(t, parent)
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, child, parent, turn, "worker-model", "high")
+	recordedHostWorker(t, f, material, "", child, home)
 	if _, err := f.ClaimHostWorker(material, "", child, home); err != nil {
 		t.Fatal(err)
 	}
@@ -583,13 +648,13 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 		effort = "high"
 	}
 	path := writeHostWorkerRollout(t, home, child, parent, first, model, effort)
-	callerErr := fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: native calling conversation is unavailable")
-	if _, err := f.ProjectHostWorker(material, "", "", "", callerErr); !errors.Is(err, callerErr) {
-		t.Fatal("fresh host preparation did not require the current native caller", err)
+	if _, err := f.ProjectHostWorker(material, ""); !strings.Contains(fmt.Sprint(err), "HOST_SUBAGENT_UNAVAILABLE") {
+		t.Fatal("unbound work was not blocked by missing native dispatch capability", err)
 	}
 	if _, err := os.Stat(filepath.Join(WorkerExecutionDirectory(material, ""), "native-request.json")); !os.IsNotExist(err) {
-		t.Fatal("missing caller prepared a new native request", err)
+		t.Fatal("capability failure prepared a new native request", err)
 	}
+	recordedHostWorker(t, f, material, "", child, home)
 	directory, err := f.ClaimHostWorker(material, "", child, home)
 	if err != nil {
 		t.Fatal(err)
@@ -638,12 +703,12 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	if err != nil || staleRequest["host"] != nil || staleMaterial != current {
 		t.Fatal("projection fixture must begin before the current claim", staleRequest, staleMaterial, err)
 	}
-	prepared, err := f.ProjectHostWorker(current, "", parent, home, nil)
-	if err != nil || prepared.Material != current || prepared.Identity != child || prepared.State != "" {
-		t.Fatal("unclaimed continuation projection lost its original identity", prepared, err)
+	if _, err := f.ProjectHostWorker(current, ""); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
+		t.Fatal("new continuation was delegated without a native program API", err)
 	}
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_started", "turn_id": next})
 	appendHostWorkerRecord(t, path, "turn_context", map[string]any{"turn_id": next, "model": model, "effort": effort})
+	recordedHostWorker(t, f, current, "", child, home)
 	var waits sync.WaitGroup
 	startProjection := make(chan struct{})
 	failures := make(chan error, 5)
@@ -652,7 +717,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 		go func() {
 			defer waits.Done()
 			<-startProjection
-			projection, err := f.ProjectHostWorker(staleMaterial, "", parent, home, nil)
+			projection, err := f.ProjectHostWorker(staleMaterial, "")
 			if err == nil && (projection.Material != current || projection.Identity != child || projection.State != "" && projection.State != "running") {
 				err = fmt.Errorf("concurrent host projection changed original invocation: %+v", projection)
 			}
@@ -686,7 +751,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		projection, err := reader.ProjectHostWorker(staleMaterial, "", "", "", callerErr)
+		projection, err := reader.ProjectHostWorker(staleMaterial, "")
 		if err != nil || projection.Material != current || projection.Identity != child || projection.State != "running" {
 			t.Fatalf("%s projection after concurrent claim lost its original invocation: %+v err=%v", observer, projection, err)
 		}
@@ -707,7 +772,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	}
 	appendHostWorkerRecord(t, path, "token_usage_record", map[string]any{"thread_id": child, "turn_id": next, "response_id": "response-continued", "usage": map[string]any{"input_tokens": 13, "cached_input_tokens": 5, "output_tokens": 3}})
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_complete", "turn_id": next})
-	completed, err := f.ProjectHostWorker(current, "", "", "", callerErr)
+	completed, err := f.ProjectHostWorker(current, "")
 	if err != nil || completed.Material != current || completed.Directory != claimed || completed.Identity != child || completed.State != "completed" {
 		t.Fatal("completed original host observation required a new caller", completed.Identity, completed.State, err)
 	}
@@ -726,15 +791,14 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ProjectHostWorker(current, "", "", "", callerErr); !errors.Is(err, callerErr) {
+	if _, err := f.ProjectHostWorker(current, ""); !strings.Contains(fmt.Sprint(err), "HOST_SUBAGENT_UNAVAILABLE") {
 		t.Fatal("accepted source advanced to new preparation without the current native caller", err)
 	}
 	if _, err := os.Stat(filepath.Join(lastDirectory, "native-request.json")); !os.IsNotExist(err) {
 		t.Fatal("missing caller wrote a request after result acceptance", err)
 	}
-	projection, err := f.ProjectHostWorker(current, "", parent, home, nil)
-	if err != nil || projection.Material != last || projection.Identity != child || projection.State != "" || projection.Request["host"] != nil {
-		t.Fatal("accepted result must project current issuance in the original child", projection, err)
+	if _, err := f.ProjectHostWorker(current, ""); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
+		t.Fatal("fresh continuation bypassed program capability refusal", err)
 	}
 	invocations, err := claimedWorkerInvocations(root, f.runID, current.ActionID, current.AttemptID)
 	if err != nil || len(invocations) != 2 {
@@ -743,6 +807,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	const lastTurn = "77777777-7777-4777-8777-777777777777"
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_started", "turn_id": lastTurn})
 	appendHostWorkerRecord(t, path, "turn_context", map[string]any{"turn_id": lastTurn, "model": model, "effort": effort})
+	recordedHostWorker(t, f, last, "", child, home)
 	if repeated, err := f.ClaimHostWorker(last, "", child, home); err != nil || repeated != lastDirectory {
 		t.Fatal("second normal continuation", repeated, err)
 	}
@@ -777,7 +842,7 @@ func TestHostWorkerRejectsUnsupportedOptionsBeforeNativeClaim(t *testing.T) {
 	if len(nativeRequestOptions(request)) != 1 {
 		t.Fatal("fixture did not issue configured native options")
 	}
-	if err = f.PrepareHostWorker(material, "", "controller-session", home); err == nil || !strings.Contains(err.Error(), "HOST_OPTIONS_UNAVAILABLE") {
+	if _, err = f.ProjectHostWorker(material, ""); err == nil || !strings.Contains(err.Error(), "HOST_OPTIONS_UNAVAILABLE") {
 		t.Fatal("same-host route discarded unsupported model options", err)
 	}
 	if _, err = os.Stat(filepath.Join(directory, "native-request.json")); !os.IsNotExist(err) {
