@@ -289,3 +289,192 @@ func TestMissingVerificationCallsRequireBoundActualReceipts(t *testing.T) {
 		t.Fatal("recovery changed failed command qualification")
 	}
 }
+
+func sharedProjectCheckState(t *testing.T) (*State, string, CandidateEvidence) {
+	t.Helper()
+	s, first, _ := developmentCheckState(t)
+	first.Checks[0].Purpose, first.Checks[1].Purpose = CheckFullBuild, CheckFullTests
+	other := first
+	other.ID = "independent"
+	other.Checks = slices.Clone(first.Checks)
+	other.Checks[0].ID, other.Checks[1].ID = "other-build", "other-tests"
+	plan := s.Results["readiness"].Review.GranularityReview
+	plan.Batches = []DevelopmentBatch{first, other}
+	cd := compiledCanonicalWorkflow(t)
+	original := s.Results["edit-action"]
+	original.Validation.Binding.Task = planTask(cd, plan, first.ID)
+	s.Results[original.ActionID] = original
+	s.DispatchBindings[original.ActionID] = original.Validation.Binding
+	second := original
+	second.ActionID = "other-edit"
+	validation := *original.Validation
+	validation.Binding.Task, validation.Binding.BatchID = planTask(cd, plan, other.ID), other.ID
+	development := *original.Validation.Development
+	development.Paths = []string{"other.txt"}
+	validation.Development = &development
+	second.Validation = &validation
+	s.Results[second.ActionID] = second
+	s.DispatchBindings[second.ActionID] = validation.Binding
+	s.Tasks = map[runtime.TaskKey]runtime.TaskStatus{original.Validation.Binding.Task: runtime.TaskTerminal, validation.Binding.Task: runtime.TaskTerminal}
+	proof := addDevelopmentSource(t, s)
+	resource := s.checkResource(second.ActionID, proof)
+	resource.Status, resource.Identity = "READY", proof.Identity
+	s.NativeResources[resource.ID] = resource
+	for range first.Checks {
+		p, ready := s.nextCheckParameters(original.ActionID)
+		if !ready {
+			t.Fatal("first complete project check was not issued")
+		}
+		addCheckReceipt(t, s, p, 0)
+	}
+	return s, second.ActionID, proof
+}
+
+func TestCompleteProjectChecksReuseOriginalSourceReceipts(t *testing.T) {
+	t.Parallel()
+	s, action, proof := sharedProjectCheckState(t)
+	for range 2 {
+		before, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, ready := s.nextCheckParameters(action); ready {
+			t.Fatalf("identical complete project check was issued again: %+v", p)
+		}
+		if !s.developmentChecksPassed(s.Results[action]) {
+			t.Fatal("shared original receipts did not complete the sibling responsibility")
+		}
+		for _, check := range s.editChecks(s.Results[action]) {
+			evidence, done := s.checkReceipt(action, check.ID, &proof)
+			if !done || evidence.SourceActionID != "edit-action" || evidence.WorkspaceID != s.checkResource("edit-action", proof).ID {
+				t.Fatal("shared execution rewrote the original source or workspace evidence")
+			}
+		}
+		after, err := json.Marshal(s)
+		if err != nil || string(after) != string(before) {
+			t.Fatal("receipt reuse created a second state projection", err)
+		}
+		var recovered State
+		if err := json.Unmarshal(after, &recovered); err != nil {
+			t.Fatal(err)
+		}
+		s = &recovered
+	}
+}
+
+func TestCompleteProjectCheckReuseRequiresValidOriginalAuthority(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"missing-receipt", "failed-execution", "execution-error", "obsolete-check", "withdrawn-check", "obsolete-editor", "changed-result", "changed-source", "changed-command", "changed-purpose", "local-check", "removed-original-command", "invalid-receipt"} {
+		t.Run(name, func(t *testing.T) {
+			s, action, proof := sharedProjectCheckState(t)
+			plan := s.Results["readiness"].Review.GranularityReview
+			check := plan.Batches[0].Checks[0]
+			switch name {
+			case "missing-receipt":
+				delete(s.HostActionReceipts, check.ID)
+			case "failed-execution", "execution-error", "invalid-receipt":
+				receipt := s.HostActionReceipts[check.ID]
+				values := receipt.AdapterEvidence.Values
+				if name == "failed-execution" {
+					values["exitCode"] = 1
+				} else if name == "execution-error" {
+					values["error"] = "execution unavailable"
+				} else {
+					values["sourceDigest"] = "unrelated-tree"
+				}
+			case "obsolete-check", "obsolete-editor":
+				id := check.ID
+				if name == "obsolete-editor" {
+					id = "edit-action"
+				}
+				s.ObsoleteActions = map[string]ObsoleteAction{id: {ActionID: id}}
+			case "withdrawn-check":
+				s.ReconciledEffects = map[string]ReconciledEffect{check.ID: {Status: "WITHDRAWN"}}
+			case "changed-result":
+				original := s.Results["edit-action"]
+				original.Digest = "different-result"
+				s.Results[original.ActionID] = original
+			case "changed-source":
+				proof.Digest = "new-tree"
+			case "changed-command":
+				plan.Batches[1].Checks[0].Command += " changed"
+			case "changed-purpose":
+				plan.Batches[1].Checks[0].Purpose = CheckFullTests
+			case "local-check":
+				plan.Batches[0].Checks[0].Purpose, plan.Batches[1].Checks[0].Purpose = CheckEdit, CheckEdit
+			case "removed-original-command":
+				plan.Batches[0].Checks[0].Command = "different-approved-command"
+			}
+			approved := s.editChecks(s.Results[action])
+			if _, found := s.checkReceipt(action, approved[0].ID, &proof, approved...); found {
+				t.Fatal("invalid original authority was reused")
+			}
+			if s.developmentChecksPassed(s.Results[action]) && name != "changed-source" {
+				t.Fatal("missing or invalid evidence completed development")
+			}
+		})
+	}
+}
+
+func TestOwnProjectCheckFailureTakesPrecedenceOverSharedPass(t *testing.T) {
+	t.Parallel()
+	s, action, proof := sharedProjectCheckState(t)
+	result := s.Results[action]
+	check := s.editChecks(result)[0]
+	p := CheckParameters{SourceActionID: action, Binding: result.Validation.Binding, Check: check, SourceIdentity: proof.Identity, SourceDigest: proof.Digest, WorkspaceID: s.checkResource(action, proof).ID}
+	addCheckReceipt(t, s, p, 1)
+	if s.developmentChecksPassed(result) || !s.developmentChecksFailed(result) {
+		t.Fatal("a sibling PASS hid this responsibility's actual failed execution")
+	}
+	if _, ready := s.nextCheckParameters(action); ready {
+		t.Fatal("failed own execution was automatically retried")
+	}
+}
+
+func TestIssuedProjectCheckWaitsForOwnReceiptAcrossRecovery(t *testing.T) {
+	t.Parallel()
+	for _, exit := range []int{0, 1} {
+		t.Run(map[int]string{0: "pass", 1: "fail"}[exit], func(t *testing.T) {
+			s, action, proof := sharedProjectCheckState(t)
+			result := s.Results[action]
+			task := result.Validation.Binding.Task
+			check := s.editChecks(result)[0]
+			p := CheckParameters{SourceActionID: action, Binding: result.Validation.Binding, Check: check, SourceIdentity: proof.Identity, SourceDigest: proof.Digest, WorkspaceID: s.checkResource(action, proof).ID}
+			intent := addCheckReceipt(t, s, p, exit)
+			intent.Correlation, intent.Revision = "check:"+digestOfCanonical(p), 1
+			s.PendingHostActions[intent.ActionID] = intent
+			delete(s.HostActionReceipts, intent.ActionID)
+			s.PendingActions = map[string]PendingAction{action: {ActionID: action, Task: task}}
+			s.Tasks[task] = runtime.TaskRunning
+			engine := &Engine{cfg: Config{Definition: compiledCanonicalWorkflow(t)}}
+			for range 2 {
+				if s.developmentChecksPassed(result) || s.developmentResult(task) != nil {
+					t.Fatal("shared PASS bypassed an issued check awaiting its own receipt")
+				}
+				if changed, err := engine.advanceDevelopmentChecks(s, 2); changed || err != nil {
+					t.Fatal("pending own execution terminalized development or issued another check", changed, err)
+				}
+				if s.TaskStatusOf(task) != runtime.TaskRunning || len(s.PendingActions) != 1 {
+					t.Fatal("pending own execution released the original task")
+				}
+				body, err := json.Marshal(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var recovered State
+				if err := json.Unmarshal(body, &recovered); err != nil {
+					t.Fatal(err)
+				}
+				s = &recovered
+			}
+			s.HostActionReceipts[intent.ActionID] = HostActionReceipt{ActionID: intent.ActionID, AdapterOperation: "op.check", Status: HostActionStatusUnknown}
+			if s.developmentChecksPassed(result) {
+				t.Fatal("an unknown own execution borrowed a sibling PASS")
+			}
+			addCheckReceipt(t, s, p, exit)
+			if s.developmentChecksPassed(result) != (exit == 0) || s.developmentChecksFailed(result) != (exit != 0) {
+				t.Fatal("own observed execution did not decide completion")
+			}
+		})
+	}
+}

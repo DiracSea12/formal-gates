@@ -277,25 +277,73 @@ func (s *State) checkReceipt(action, check string, source *CandidateEvidence, ap
 			source = &proof
 		}
 	}
+	if approvedChecks == nil {
+		approvedChecks = s.editChecks(s.Results[action])
+	}
+	index := slices.IndexFunc(approvedChecks, func(current DevelopmentCheck) bool { return current.ID == check })
+	if index < 0 {
+		return nil, false
+	}
+	approved := approvedChecks[index]
+	// An issued execution owns its verdict even when another responsibility
+	// already passed the same command against this source.
+	for _, intent := range s.PendingHostActions {
+		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+			continue
+		}
+		p, err := checkParameters(intent)
+		if err != nil || p.QA != nil || p.Repair != nil || p.SourceActionID != action || p.Check != approved || !s.checkInputsCurrent(intent) {
+			continue
+		}
+		if _, obsolete := s.ObsoleteActions[intent.ActionID]; obsolete {
+			continue
+		}
+		if effect := s.ReconciledEffects[intent.ActionID]; effect.Status == "SUPERSEDED" || effect.Status == "WITHDRAWN" {
+			continue
+		}
+		receipt, observed := s.HostActionReceipts[intent.ActionID]
+		if !observed || receipt.Status != HostActionStatusExecuted {
+			return nil, false
+		}
+		if _, err := s.validateNativeCheckReceipt(intent, p, receipt); err != nil {
+			return nil, false
+		}
+	}
+	var shared *CheckEvidence
+	sharedAction := ""
 	for _, receipt := range s.HostActionReceipts {
 		if receipt.AdapterOperation != "op.check" || receipt.Status != HostActionStatusExecuted {
 			continue
 		}
+		if _, obsolete := s.ObsoleteActions[receipt.ActionID]; obsolete {
+			continue
+		}
+		if effect := s.ReconciledEffects[receipt.ActionID]; effect.Status == "SUPERSEDED" || effect.Status == "WITHDRAWN" {
+			continue
+		}
 		intent, ok := s.hostIntent(receipt.ActionID)
-		if !ok {
+		if !ok || intent.Adapter == nil {
 			continue
-		}
-		if sourceAction, known := intent.Adapter.Params["sourceActionId"].(string); known && sourceAction != action {
-			continue
-		}
-		if rawCheck, known := intent.Adapter.Params["check"].(map[string]any); known {
-			if id, known := rawCheck["id"].(string); known && id != check {
-				continue
-			}
 		}
 		p, err := checkParameters(intent)
-		if err != nil || p.SourceActionID != action || p.Check.ID != check {
+		if err != nil || p.QA != nil || p.Repair != nil {
 			continue
+		}
+		exact := p.SourceActionID == action && p.Check == approved
+		if !exact {
+			// Complete project commands can share one immutable source. Local
+			// checks retain their own responsibility and execution.
+			if source == nil || approved.Purpose != CheckFullBuild && approved.Purpose != CheckFullTests || p.Check.Purpose != approved.Purpose || p.Check.Command != approved.Command {
+				continue
+			}
+			original, exists := s.Results[p.SourceActionID]
+			if !exists || !s.editResultCurrent(original) || original.Validation.Binding != p.Binding || !slices.Contains(s.editChecks(original), p.Check) {
+				continue
+			}
+			proof, frozen := s.editSourceProof(p.SourceActionID)
+			if !frozen || proof.Identity != source.Identity || proof.Digest != source.Digest {
+				continue
+			}
 		}
 		if source != nil && (p.SourceIdentity != source.Identity || p.SourceDigest != source.Digest) {
 			continue
@@ -304,15 +352,14 @@ func (s *State) checkReceipt(action, check string, source *CandidateEvidence, ap
 		if err != nil {
 			continue
 		}
-		if approvedChecks == nil {
-			approvedChecks = s.editChecks(s.Results[action])
+		if exact {
+			return &evidence, true
 		}
-		if !slices.ContainsFunc(approvedChecks, func(current DevelopmentCheck) bool { return current == p.Check }) {
-			continue
+		if evidence.ExitCode == 0 && evidence.Error == "" && (shared == nil || receipt.ActionID < sharedAction) {
+			shared, sharedAction = &evidence, receipt.ActionID
 		}
-		return &evidence, true
 	}
-	return nil, false
+	return shared, shared != nil
 }
 
 func (s *State) developmentChecksPassed(r WorkerResult) bool {

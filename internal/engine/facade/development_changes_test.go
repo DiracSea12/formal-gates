@@ -232,7 +232,7 @@ func TestReplanRequiresUnchangedSourceAndExactCarryRedoThenUsesOriginalConfirmat
 		t.Fatal(err)
 	}
 	pkg := candidate.Event.Request.Package
-	if strings.TrimPrefix(pkg.CandidateRevision, "sha256:") != strings.TrimPrefix(before.Review.RequirementRevision, "sha256:") || pkg.RedoProductReview || pkg.RedoTopology || !pkg.RedoStartReadiness || !pkg.RedoRoute {
+	if strings.TrimPrefix(pkg.CandidateRevision, "sha256:") != strings.TrimPrefix(before.Review.RequirementRevision, "sha256:") || pkg.RedoProductReview || pkg.RedoTopology || pkg.RedoStartReadiness || !pkg.RedoRoute {
 		t.Fatalf("replan scope=%+v", pkg)
 	}
 	if _, _, err := submitControlWithHost(t, d.f, candidate); err != nil {
@@ -247,8 +247,8 @@ func TestReplanRequiresUnchangedSourceAndExactCarryRedoThenUsesOriginalConfirmat
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.run.Review.RequirementRevision != before.Review.RequirementRevision || !reflect.DeepEqual(d.run.Review.Topology, before.Review.Topology) || d.run.Review.Actions[0].EffectiveStatus != before.Review.Actions[0].EffectiveStatus {
-		t.Fatal("replan changed product/source/topology")
+	if d.run.Review.RequirementRevision != before.Review.RequirementRevision || !reflect.DeepEqual(d.run.Review.Topology, before.Review.Topology) || !reflect.DeepEqual(d.run.Review.Actions, before.Review.Actions) {
+		t.Fatal("replan changed product, technical review, source or topology")
 	}
 }
 
