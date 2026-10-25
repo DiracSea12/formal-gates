@@ -1006,13 +1006,16 @@ func writeInstallSource(t *testing.T, skillText string) string {
 		t.Fatal("cannot locate CLI test source")
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
-	actionFiles, err := os.ReadDir(filepath.Join(repoRoot, "prompts", "actions"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range actionFiles {
-		rel := filepath.Join("prompts", "actions", file.Name())
-		mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
+	// Action prompts name shared blocks, so both directories travel together.
+	for _, dir := range []string{"actions", "shared"} {
+		files, err := os.ReadDir(filepath.Join(repoRoot, "prompts", dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			rel := filepath.Join("prompts", dir, file.Name())
+			mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
+		}
 	}
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
 		rel := filepath.Join("internal", "harness", name)

@@ -2,7 +2,14 @@
 
 `internal/host.Descriptor` 是配置、安装、生命周期和用量的同一描述对象。底层内建描述可供独立的配置/生命周期/计量调用读取。`internal/harness/native_provider.go` 的组合登记把该对象与原生执行能力绑定，所有执行和恢复都从 `host.LookupAdapter` 取得同一对象。
 
-新增平台在 harness 中实现一个薄 `nativeImplementation`：捕获有效配置、验证绑定、核实原始来源和启动身份、执行、从原始完成事实恢复；沿原 `ExecutionServices` 接纳权限和消息。提供一个完整 `*host.Descriptor`，含该平台的配置默认值/校验、支持的安装路径和 hooks、`Lifecycle` 的原生事件/身份解释，以及可用时的 `ReadUsage`。只在组合登记位置调用一次 `registerNativePlatform(descriptor, implementation)`；不要向配置、生命周期或计量包增添名单。没有安装或用量能力的平台不声明相应能力。
+新增平台按以下步骤接入：
+
+1. 在 harness 中实现一个薄 `nativeImplementation`：捕获有效配置、验证绑定、核实原始来源和启动身份、执行、从原始完成事实恢复；沿原 `ExecutionServices` 接纳权限和消息。
+2. 在 `internal/host/host.go` 的内建描述表中提供一个完整 `*host.Descriptor`：该平台的配置默认值/校验、支持的安装路径和 hooks、普通确认通道 `Confirmation`，以及可用时的 `ReadUsage`。
+3. 在 `native_provider.go` 组合登记表中加入一项 `{provider, nativeImplementation}`；初始化按该 provider 取原描述并调用一次 `registerNativePlatform`。
+4. 可安装平台另在 `internal/validate/platform_adapter.go` 登记安装适配：自定义路径、hook 写入器、控制 MCP 配置。
+
+同宿主子代理派发是独立能力，只对已核实的宿主开放（当前为 Claude Code、Codex、DSH）。不要向配置、生命周期或计量包增添名单。没有安装或用量能力的平台不声明相应能力。
 
 已有平台协议更新只修改该平台的 native 文件、host 中的平台解析文件和对应测试/说明。用量解析读原始记录，保留准确计数、重复记录去重和结构性错误；恢复核实原执行身份及来源，不能制造新结果或计量。若公共能力合同确实改变，先明确影响。
 

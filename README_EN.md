@@ -1,130 +1,220 @@
 # formal-gates
 
-**An AI-assisted development workflow, from confirmed requirements to Seal.**
+[![Release](https://img.shields.io/github/v/release/DiracSea12/formal-gates)](https://github.com/DiracSea12/formal-gates/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.24.2%2B-00ADD8.svg)](go.mod)
+
+**Make your AI coding assistant work like a reliable team: agree on the requirements first, then build, then have someone else review and test it. Nothing counts as done until it passes.**
+
+Works with Claude Code, Codex, Cursor, DeepSeek Harness, ZCode, WorkBuddy, and Devin.
 
 [English](README_EN.md) | [中文](README.md)
 
-formal-gates separates development, review, and testing into independent sessions. The engine
-owns deterministic advancement and records raw evidence and acceptance. The main agent clarifies
-requirements, verifies facts, and carries user decisions; workflow state does not depend on chat memory.
+[Quick start](#quick-start) · [How it works](#what-does-using-it-look-like) · [Everyday actions](#everyday-actions) · [Troubleshooting](#troubleshooting) · [FAQ](#faq) · [Docs](#learn-more)
 
-Ordinary project changes receive one non-blocking reminder that the user may request formal-gates.
-Complex work receives a further recommendation after requirements and the plan are settled. Formal
-intake begins only when the user explicitly requests it.
+---
 
-## The formal flow
+## Why use it?
 
-1. **Clarify and confirm.** Read repository facts and resolve major choices. Write the complete
-   requirement and solution into one formal document. Run the deterministic structural precheck,
-   show its full content and exact revision.
-2. **Start and register.** Pick the saved configuration that selects the enabled workflow nodes
-   and explicitly confirm the complete displayed startup operation in conversation. The model calls
-   `confirm_start` or the existing CLI `workflow start`; the program validates the typed intake and starts the run directly. The first drive registers that confirmation automatically. Product review,
-   technical review, development, and QA consume the same confirmed revision.
-3. **Independent reviews.** Product review precedes technical review. The Operator verifies each
-   raw finding and the user decides valid findings. Technical review produces Batch→Subtask,
-   dependencies, DoD, verification, and recovery contracts.
-4. **Plan and route.** Bind exact split topology or the no-split reason after technical review,
-   then confirm the selected gates and exact development plan. Named configurations save workflow
-   nodes and execution-group platform, model and reasoning effort choices; blackbox and whitebox
-   are separate groups. Built-in “默认” omits ordinary QA; “全量路线” selects every node, both QA
-   modes, and all ordinary gates. A run binds a configuration name; children inherit its shared
-   ordinary gate selection, run no ordinary QA, and independently confirm their exact development plans. The master
-   runs its selected merge QA and gates. See the [configuration contract](references/user-configuration.md).
-5. **Concurrent development.** When blackbox is selected, development runs alongside its design/review in a baseline
-   workspace. Developers and reviewers remain isolated. Each Batch starts a new development
-   session; retries and recovery within the Batch retain the original identity.
-6. **Freeze the candidate.** The adapter validates the manifest, tracks paths, commits, and fixes
-   a snapshot. When selected, whitebox QA independently assesses coverage and tests. All selected QA modes' FROZEN case sets and
-   deliverables belong to the final candidate; Git squash precedes the last required validation.
-7. **Parallel validation.** Freeze one complete expected set and run QA and gates up to capacity,
-   refilling slots promptly. Gates read the full baseline-to-candidate diff; independent QA case
-   text and execution evidence are excluded from gate input.
-8. **One repair.** Collect the wave, handle errors, and adjudicate problems before creating one
-   repair. Ordinary repair verifies the fixed affected QA subset and all current obligations; it does not
-   add a final FULL run before Seal. Gate P2 fixes carry PASS without another gate review;
-   gate P3 remains Seal advisory.
-9. **Promotion and Seal.** Verify the same candidate and its equivalence receipt, clean registered
-   resources, and prove no leftovers before Complete. Seal, integration, actual canaries, and
-   global cutover have distinct evidence.
+AI coding assistants handle small edits well. Larger changes tend to go wrong in predictable ways, and formal-gates targets each of them:
 
-Execution behavior is decided solely by the saved configuration's enabled nodes.
-A configuration with no enabled nodes is rejected before startup.
+| Common problem | What formal-gates does |
+| --- | --- |
+| Coding starts before the requirements are clear, and the misunderstanding shows up halfway through | Requirements, plan, and acceptance criteria go into one formal document, and work starts only after you confirm it |
+| The same agent writes, reviews, and approves its own work | Writing, reviewing, and testing run in **isolated** AI sessions. Reviewers never see the developer's reasoning |
+| Long conversations forget things, and earlier decisions get overturned | The **program** records every step and its result in your project, so nothing depends on the AI's memory |
+| A broken session leaves you not knowing where things stopped | Say "continue" and it picks up where it stopped |
+| The AI makes decisions that should be yours | Starting, deciding on review findings, going back, and running the full test suite are **yours alone to approve** |
 
-The [public workflow contract](references/formal-flow.md) owns receipt fields and invocation forms.
-See the [example](references/example-run.md), [slicing](references/sliced-runs.md), and
-[VCS boundaries](references/vcs-snapshots.md) for the corresponding mechanisms.
+> [!NOTE]
+> formal-gates stays out of your way by default. For ordinary edits it mentions itself once at most. **The formal workflow only starts when you explicitly ask for it.**
 
-## Usage
+## Quick start
 
-After installation, tell your AI: “Use formal-gates for this change.” Respond to actual unresolved
-choices and confirm at the required human nodes. The exhaustive public workflow surface is:
+### Option 1: let your AI install it
 
-`start` / `drive` / `submit` / `show` / `status` / `next` / `progress` / `message` /
-`replan` / `handoff` / `diagnose` / `guard-preview` / `serve`.
+Paste this into the AI assistant you're using:
 
-The main host uses `confirm_start`, `confirm_control`, and `confirm_native` from `workflow serve`.
-After the complete requirements, solution, exact revisions and configuration are displayed, the user explicitly confirms startup in conversation. The model calls `confirm_start` or the existing CLI `workflow start`; the program revalidates materials, configuration and admission without a startup form.
-Within the run, `confirm_control` and `confirm_native` retain native forms. Models cannot supply their approval values or replace a human response with a receipt or ordinary CLI flag. Installation registers the control MCP
-for Codex and ZCode; DSH global uses its root agent's native question service. See
-[installation boundaries](references/install-and-hooks.md) for the other hosts.
-
-Start bootstraps, drive advances and recovers, and submit accepts business results and confirmed
-user decisions. Message adds temporary text to an existing action; handoff requests the original
-recovery Ask; replan prepares and saves the plan-review confirmation payload. Show/status/diagnose/guard-preview are read-only; semantic next choices prepare a confirmation payload, and progress can explicitly save its payload. Preparation or saving does not confirm a user decision. Requirement changes, route changes, reset, abort,
-waiver/skip, and HUMAN legal-node jumps use availableActions and typed Ask decisions. Reconcile
-UNKNOWN before another spawn or VCS side effect.
-
-Named workflow configurations save nodes and execution-group choices. `confirm_start.configuration`
-selects one for this run. Node switches, QA groups, gate sets, and execution choices are only changed
-through saved configurations; a configuration needs at least one enabled node to start. Saved changes
-take effect for unfinished nodes at the next dispatch evaluation while claimed calls keep their original
-bindings. Enabled past or skipped nodes can be continued through the original node control. Saved defaults do not
-automatically change existing runs; recovery preserves sources, claimed calls and budgets. See
-[configuration](references/user-configuration.md).
-
-Version, definition/package digest, or installation identity mismatch rejects ordinary reads and
-writes. Diagnose can inspect raw state; unsupported runs are neither migrated nor continued. Create
-a current run with a new ID. Terminal summaries remain available for read-only inspection.
-
-`workflow guard-preview --input <basis.json>` is a non-authoritative read-only calculation using the
-production guard. It creates no run and authenticates neither user confirmation nor task legitimacy.
-See the [input and algorithm contract](references/guard-preview.md).
-
-## Nodes, hosts, and evidence
-
-An ordinary internal node requires an implementation, typed registration, and inclusion in the
-compiled definition. Execution and recovery share submission and acceptance. This is not an
-arbitrary dynamic plugin SDK; a new control semantic still needs an explicit design boundary.
-
-Host adapters own native launch, execution, observation, recovery, and evidence transport. The
-engine and user typed Ask own business decisions. Installation and execution capabilities are
-separate. Doctor, fixtures, or configuration presence do not prove a real canary. Release and
-global cutover each require their own acceptance evidence. Six-host and Git/SVN/P4
-unsliced/sliced acceptance must bind the same candidate and actual installed copy;
-unexecuted cells are reported as unverified or skipped.
-
-
-## Installation And Uninstall
-
-### Install from a release (recommended)
-
-No Go toolchain needed. Download the target release source archive, extract it, and run the install script inside it (`install.command` on macOS/Linux, `install.bat` on Windows). Select the version with `--version <target tag>` on macOS/Linux or `-Version <target tag>` on Windows. If omitted, the scripts read `FORMAL_GATES_VERSION`, then fall back to `v0.1.0`. Running a script from an archive does not automatically select that archive's version. The script downloads the selected tag's source, matching native binary, canary, and SHA256 checksums, verifies them, assembles a local package, and calls the same native installer:
-
-```bash
-./install.command --host claude --scope global
-# Windows: install.bat
+```text
+Please install formal-gates: download the latest source archive from
+https://github.com/DiracSea12/formal-gates/releases, extract it, and run the install script
+inside it (install.command on macOS/Linux, install.bat on Windows). Set --host to the value
+for the tool you are running in, use --scope global, and pass the downloaded version with --version
+(-Version on Windows); the script does not detect the archive's own version. Tell me the result when done.
 ```
 
-### Build from source (read-only validation)
+### Option 2: install it yourself
 
-A source-built binary is a candidate for package validation and the isolated canary; it rejects
-ordinary installation, bootstrap, uninstall, and workflow writes. The release script stages a verified
-binary only when the fixed stable launcher is absent, then uses that launcher for the single native
-transaction. Only when the existing launcher rejects new release-install flags and `--force`
-(`-Force` on Windows) is explicit does the script use the verified release source package's binary
-for the same transaction, updating the default fixed launcher. The original journal owns its backup
-before replacement. See [installation and hooks](references/install-and-hooks.md#原生安装). Source validation:
+You don't need Go. Download the source archive from [Releases](https://github.com/DiracSea12/formal-gates/releases), extract it, and run this inside the extracted folder:
+
+```bash
+# macOS / Linux
+./install.command --host claude --scope global
+
+# Windows
+install.bat -Host claude -Scope global
+```
+
+Set `--host` to the tool you use:
+
+| Your tool | `--host` value |
+| --- | --- |
+| Claude Code | `claude` |
+| Codex | `codex` |
+| Cursor | `cursor` |
+| DeepSeek Harness | `dsh` |
+| ZCode | `zcode` |
+| WorkBuddy | `workbuddy` |
+| Devin | `devin` |
+
+> [!TIP]
+> Each stage can be run by a different tool, not necessarily the one you're chatting in. If you start the workflow from Cursor, ZCode, WorkBuddy, or Devin, pick a **different** tool for the execution stages. Claude Code, Codex, and DeepSeek Harness can run stages themselves.
+
+- The install scripts support macOS (Apple silicon and Intel), Linux x86_64, and Windows x86_64.
+- `--scope global` installs for all of your projects. `--scope project --project <path>` installs into a single project.
+- To pick a version, add `--version v0.1.0` (Windows: `-Version v0.1.0`). Without it, the script reads `FORMAL_GATES_VERSION`, then falls back to `v0.1.0`; it does not use the version of the archive it runs from.
+- When upgrading from an older version, add `--force` (Windows: `-Force`).
+
+The installer verifies the downloads' SHA256 checksums, then merges its rules and hooks into your tool's configuration. Your existing settings and hooks are left untouched.
+
+### Start using it
+
+Open your AI tool and say:
+
+> Use formal-gates for this change.
+
+## What does using it look like?
+
+```mermaid
+flowchart LR
+    A[Clarify] --> B[Pick a route] --> C[Confirm start] --> D[Product review<br/>Technical review]
+    D --> E[Build in batches] --> F[QA and gates]
+    F -->|problems found| G[Repair] --> F
+    F -->|all passed| H[Seal]
+    classDef you fill:#fff3cd,stroke:#d4a106,color:#000
+    class B,C,D you
+```
+
+<sub>Yellow steps need you. The program drives everything else.</sub>
+
+| Step | What happens | What you do |
+| --- | --- | --- |
+| 1. Clarify | The AI reads your repo and writes the requirements, plan, and acceptance criteria into one formal document | Answer the questions it genuinely can't resolve |
+| 2. Pick a route | A configuration panel opens so you can choose which stages run (reviews, QA, quality gates, …) | Click in the panel, or just say it in chat |
+| 3. Confirm start | The AI shows you the full requirements document | Say "confirm start" |
+| 4. Product and technical review | Two independent reviewers look for problems in the plan. The technical review also splits the work into batches | Accept, reject, or defer each finding, then confirm the development plan |
+| 5. Build in batches | Each batch is written by a fresh AI session, so context doesn't leak between batches | Wait |
+| 6. QA and gates | Independent QA and several quality gates (implementation quality, complexity, …) check the result. Problems are fixed in one combined repair round | Wait |
+| 7. Seal | Once everything passes, the result is sealed and temporary resources are cleaned up | Take delivery |
+
+A conversation looks roughly like this (illustrative; real wording varies):
+
+```text
+You: Use formal-gates to add an archive command to the todo tool. Completed tasks
+     should move into an archive, and I want to list the archive.
+
+AI:  I've read the repo. One thing for you to decide: can archived tasks be restored?
+You: Yes.
+
+AI:  The requirements document is ready (full text below…). The configuration panel is open.
+     Pick there, or just tell me.
+You: Use the default configuration.
+
+AI:  "默认" (Default) selected. Confirm start?
+You: Confirm start.
+
+AI:  Product review raised 2 findings (original text below…). Please decide them in the form.
+     …
+AI:  All gates passed and the run is sealed. Summary of changes…
+```
+
+## Everyday actions
+
+| You want to… | Do this |
+| --- | --- |
+| Open the configuration panel | Tell the AI "open the panel", or run `formal-gates config` in your project directory |
+| Choose a route | Click in the panel or tell the AI in chat. Either works |
+| Resume after an interruption | Tell the AI "continue" |
+| Go back to an earlier step | Ask in chat; the program shows a confirmation for you to approve |
+| Run the full test suite | The program asks for your approval for that run specifically. No other confirmation counts as approval |
+
+### Two built-in configurations
+
+| Configuration | What it includes | Good for |
+| --- | --- | --- |
+| **默认 (Default)** | Reviews, development, and quality gates on; ordinary QA **off** | Most changes. Faster and uses fewer tokens |
+| **全量路线 (Full route)** | Everything on, including black-box and white-box QA | Important changes. The most thorough, but slower and more token-hungry |
+
+You can copy, edit, and save your own configurations in the panel. You can also set the platform, model, and reasoning effort separately for each stage.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| In a new conversation, the AI reports leftover workflow state | An earlier run didn't finish. Tell the AI whether to continue it or end it through the workflow. The AI won't decide on its own |
+| A version or installation identity mismatch blocks reads and writes | The run was created by an older version and can't be continued by this one. Start a new run with the current version. The AI can inspect the old one read-only with `workflow diagnose` |
+| Reinstalling stops and lists conflicting files | Prompts you edited conflict with the new release. Back them up, decide what to keep or merge them by hand, then reinstall. `--force` won't overwrite them either |
+| You get `HOST_SUBAGENT_UNAVAILABLE` | This stage's execution platform is the tool you're using, but that tool has no subagent interface the program can call (only Claude Code, Codex, and DeepSeek Harness do today). The task stays where it was. Open the panel, switch this stage to another platform, then say "continue" |
+| The Devin install says it can't write the config file | The config file contains comments (JSONC), which isn't supported yet. Remove the comments and reinstall |
+
+## Customize the review criteria
+
+Review and gate instructions are plain Markdown. Edit them directly; nothing needs to be recompiled:
+
+- `gates/*.md`: what each quality gate checks
+- `prompts/actions/*.md`, `prompts/reviewer-base.md`: instructions for each role
+- `prompts/shared/*.md`: rules shared by several roles; edit once and every role that uses them picks it up
+
+Edit the **installed** copy (for example `~/.claude/skills/formal-gates/`). Changes to the source checkout have no effect. Reinstalling keeps your edits.
+
+## Uninstall
+
+Use the same options you installed with:
+
+```bash
+# macOS / Linux
+~/.local/bin/formal-gates uninstall --host claude --scope global
+
+# Windows
+%LOCALAPPDATA%\formal-gates\bin\formal-gates.exe uninstall --host claude --scope global
+```
+
+Uninstalling removes only what formal-gates added. Your own settings and hooks stay.
+
+## FAQ
+
+**Where is progress stored?**
+Under `.gates/` in your project. That's what makes resuming possible.
+
+**Can the AI click "approve" for me?**
+No. Starting a run needs your explicit confirmation in chat. Going back, skipping a step, and approving a full test run need your confirmation in the configuration panel or an interactive terminal; review findings are decided by you in a form your tool shows. If you've turned on auto-approve (YOLO/bypass) in your tool, ordinary confirmations follow that setting. The decisions listed above still need you.
+
+**Why separate the writer and the reviewer?**
+An agent that reviews its own work tends to find nothing wrong. A separate reviewer sees only the requirements and the code change, not the developer's reasoning, so its review is more objective.
+
+**Does it use a lot of tokens?**
+More than letting the AI edit directly, because of the extra reviews and checks. "默认" (Default) skips ordinary QA and is the cheaper option; "全量路线" (Full route) costs the most. Small changes don't need the formal workflow.
+
+**Does it support version control other than Git?**
+Yes: Git, SVN, and Perforce (P4).
+
+## Learn more
+
+This README only covers usage. For how things work inside (the reference docs are in Chinese):
+
+| Document | Covers |
+| --- | --- |
+| [A complete example run](references/example-run.md) | One run from requirements to seal |
+| [Formal workflow rules](references/formal-flow.md) | Confirmation points, receipts, and invocation forms |
+| [Configuration](references/user-configuration.md) | The panel, configuration library, round limits, and execution groups |
+| [Installation and hooks](references/install-and-hooks.md) | Exactly which files each tool gets |
+| [Splitting large tasks](references/sliced-runs.md) | Building in parallel slices and merging them |
+| [VCS snapshots](references/vcs-snapshots.md) | How freezing and committing work under Git, SVN, and P4 |
+| [QA rules](references/qa-operations.md) | How black-box and white-box QA design and run test cases |
+
+## Contributing
+
+Building from source requires Go 1.24.2 or later. A source build is for validation only and can't be used for a real install:
 
 ```bash
 go build -o bin/formal-gates ./cmd/formal-gates
@@ -132,77 +222,8 @@ bin/formal-gates package validate --root .
 bin/formal-gates canary portable --root . --format json
 ```
 
-On Windows use `bin\formal-gates.exe`. `bin\formal-gates.exe` is a Windows-only asset: do not try to run it on macOS/Linux (it fails with `exec format error`); use that platform's `bin/formal-gates` instead.
+On Windows, use `bin\formal-gates.exe`. See [local validation](references/local-validation.md) for more checks. Update the [CHANGELOG](CHANGELOG.md) when you change behavior, and open an [issue](https://github.com/DiracSea12/formal-gates/issues) for bugs or ideas.
 
-### Where things get installed
+## License
 
-| Host | Global | Project |
-| --- | --- | --- |
-| Claude Code | `~/.claude/skills/formal-gates` | corresponding directory under the selected project |
-| Codex | `~/.codex/skills/formal-gates` | corresponding directory under the selected project |
-| Cursor | `~/.cursor/formal-gates` | corresponding directory under the selected project |
-| DeepSeek Harness | `~/.dsh/skills/formal-gates` (under `$DSH_HOME`) | `.dsh/skills/formal-gates` under the selected project |
-| ZCode | `~/.zcode/skills/formal-gates` | `.zcode/skills/formal-gates` under the selected project |
-| WorkBuddy | `~/.codebuddy/skills/formal-gates` | `.codebuddy/skills/formal-gates` under the selected project |
-| Devin (host integration) | `skills/formal-gates` under its native config directory | `.devin/skills/formal-gates` under the selected project |
-
-Devin currently integrates host installation, rules, hooks, and control MCP only;
-native execution, model discovery, and usage parsing are not implemented.
-During a run, `confirm_control` and `confirm_native` are admitted through Devin's
-own permission prompt and the receipt records `"confirmation": "host-permission"`;
-the approval round trip has been verified end to end. Under `devin -p`
-(print/headless) or permission modes where Devin's policy auto-approves (such as
-smart/bypass), the host may admit the call without a human prompt; that is Devin's
-platform behavior, still recorded honestly as `host-permission`, and the adapter
-adds no approval UI of its own. Commented JSONC is rejected without modification.
-See [installation and hooks](references/install-and-hooks.md).
-
-Installation merges formal-gates' own host hooks into the host config: Claude Code's `~/.claude/settings.json`, Codex's `~/.codex/hooks.json`, and Cursor's `~/.cursor/hooks.json` (project-level installs write the corresponding files under the selected project); a DeepSeek Harness global install writes `$DSH_HOME/cordis.patch.yml` and mounts the bundled minimal Cordis plugin, while a project install writes only the skill and `AGENTS.md` instructions (DSH auto-loads only the home-level patch); a ZCode global install writes `~/.zcode/cli/config.json`, while a project install writes the skill, `AGENTS.md` instructions, and MCP configuration in `.zcode/config.json` (current ZCode ignores project-level hook configuration). WorkBuddy installs its skill and CODEBUDDY.md instructions without global hooks; native actions use the engine tool and lifecycle boundary. Existing non-formal-gates hooks and plugin rows are preserved; when multiple hosts share a project `AGENTS.md`, the managed marker is cleaned only after the last active owner is uninstalled.
-
-Installation also manages the intake rule: Claude Code uses global `~/.claude/CLAUDE.md` or project
-`CLAUDE.md`, Codex uses global `~/.codex/AGENTS.md` or project `AGENTS.md`, project Cursor
-uses `.cursor/rules/formal-gates.mdc`, DeepSeek Harness uses `$DSH_HOME/AGENTS.md` or project
-`AGENTS.md`, and ZCode uses `~/.zcode/AGENTS.md` or project `AGENTS.md`. Cursor global installs do not create a rules file; they
-retain the existing runtime and hook integration. The current rule is enclosed by the host
-instructions block `<formal-gates:host-instructions:start>` and
-`<formal-gates:host-instructions:end>`; repeated installs replace the block content and collapse
-duplicate blocks to one.
-When upgrading from an older release, including an old target/bin hook or marker, run the release
-bootstrap with `--force`. The single transaction migrates installer-owned hooks to the fixed
-launcher and converges the managed instruction block.
-
-### Native uninstall
-
-Uninstall uses the same host, scope, and project resolution and removes the formal-gates
-runtime, installer-owned hook entries, and the complete marker-delimited rule block while
-preserving content outside the block and other hooks:
-
-```bash
-$HOME/.local/bin/formal-gates uninstall --host claude --scope global
-$HOME/.local/bin/formal-gates uninstall --host cursor --scope project --project <project>
-$HOME/.local/bin/formal-gates uninstall --host dsh --scope global
-$HOME/.local/bin/formal-gates uninstall --host dsh --scope project --project <project>
-$HOME/.local/bin/formal-gates uninstall --host zcode --scope global
-$HOME/.local/bin/formal-gates uninstall --host zcode --scope project --project <project>
-# Windows: %LOCALAPPDATA%\formal-gates\bin\formal-gates.exe uninstall ...
-```
-
-Marker-based rule cleanup does not need the runtime or a rule source directory.
-
-### Flag semantics
-
-- `--force` — replace an existing target.
-- `--skip-hooks` — install the package without touching host hook configuration or intake rules (only when these must stay byte-for-byte unchanged).
-
----
-
-## Local validation and contributions
-
-See [local validation](references/local-validation.md) for package, prompt, and deterministic checks.
-Real canaries need per-host execution, recovery, receipt, and cleanup evidence; an unexecuted check
-cannot be reported as PASS.
-
-Gate review prose lives in `gates/*.md`; executable tasks still require registration and inclusion
-in the current definition. Update CHANGELOG for behavior changes and use GitHub issues for reports.
-
-[MIT](LICENSE) · [GitHub Releases](https://github.com/DiracSea12/formal-gates/releases)
+[MIT](LICENSE)

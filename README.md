@@ -1,106 +1,218 @@
 # formal-gates
 
-**从需求确认到 Seal 的 AI 辅助开发工作流。**
+[![Release](https://img.shields.io/github/v/release/DiracSea12/formal-gates)](https://github.com/DiracSea12/formal-gates/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.24.2%2B-00ADD8.svg)](go.mod)
+
+**让 AI 写代码时，像一个靠谱的团队那样走流程：先把需求说清楚，再写，再由别人审、别人测，全部过关才算完成。**
+
+支持 Claude Code、Codex、Cursor、DeepSeek Harness、ZCode、WorkBuddy、Devin。
 
 [English](README_EN.md) | [中文](README.md)
 
-formal-gates 把写、审、测放在互相隔离的会话中，由 engine 执行确定性推进、保存原始
-结果与接纳记录。主代理澄清需求、核实证据并转达用户决定；不会替用户选择主要方案，
-也不会靠对话记忆决定下一步。
+[快速开始](#快速开始) · [怎么用](#用起来是什么样的) · [常用操作](#常用操作) · [遇到问题](#遇到问题) · [常见问题](#常见问题) · [文档](#深入了解)
 
-普通项目修改先非阻塞提醒一次：“若需走 formal-gates 流程，可直接提出。”复杂需求在
-需求与方案确认完毕、准备开做时再建议一次。只有用户明确要求时才启动正式受理。
+---
 
-## 正式流程
+## 为什么用它？
 
-1. **澄清与确认。** 主代理读取仓库事实，解决重大未决选择，把完整需求与方案写入唯一
-   正式文件。先确定性结构预检，再展示全文和精确 revision。
-2. **启动与登记。** 选定启用节点的保存配置，用户在对话明确确认完整启动操作，程序直接接纳 typed intake 并启动 run。
-   首次 drive 自动登记确认；后续产品审、技术审、开发与 QA 消费同一确认 revision。
-3. **独立双审。** 先产品审、再技术审。Operator 逐项核实 finding，用户处置有效问题。
-   技术审形成 Batch→Subtask、依赖、DoD 与恢复计划。
-4. **计划与路线。** 技术审后绑定 split 精确拓扑或 no-split 理由，再确认所选门与开发计划。
-   命名流程配置同时保存流程节点开关和各执行组的平台、模型、推理强度，黑盒与白盒各为一组；
-   内置“默认”和“全量路线”：默认不选普通 QA，全量路线选择全部节点、两类 QA 和全部普通门。
-   run 绑定配置名，child 继承同名配置的统一普通门选择、不执行普通 QA，仍独立确认各自精确开发计划；
-   master 按所选职责执行合并 QA 与合并门。配置合同见[用户与项目设置](references/user-configuration.md)。
-5. **并发开发。** 选择黑盒时，开发与其设计/审查并发。黑盒只读基线，开发者与审查者隔离。
-   每个 Batch 新建开发会话，批内重试与恢复沿用原身份。
-6. **冻结候选。** adapter 校验 manifest 后跟踪、提交和快照；选择白盒时独立核对覆盖与测试。
-   全部已选 QA 的 FROZEN 用例与交付文件纳入最终候选，Git 压缩在最后必需验证前完成。
-7. **并行验证。** engine 冻结完整 expected-set，按容量并行执行 QA 与各门，及时补位。
-   门看基线到最终候选完整 diff，独立 QA 的用例与执行证据不作为门审输入。
-8. **统一返修。** wave 收齐、错误处置与问题裁决完成后，只建一份 repair。普通返修
-   固定只跑受影响 QA；按[公共合同](references/formal-flow.md#继承判定修复授权与-seal)核齐本轮义务后完成，不追加最终 FULL。门审 P2
-   修复后 carry、不复审；门审 P3 只作 Seal advisory。
-9. **Promotion 与 Seal。** 核对同一候选的等价 receipt，清理全部登记资源并证明无残留
-   后才 Complete。Seal、主线集成、真实 canary 和全局切换分别留证。
+AI 编程助手改小东西很顺手，改动一大，问题就来了。formal-gates 针对的就是这些：
 
-执行行为只由保存配置的启用节点决定；配置须至少启用一个节点才能启动，
-全部节点关闭的选择被拒绝。
+| 常见问题 | formal-gates 的做法 |
+| --- | --- |
+| 需求没对齐就开写，写到一半发现理解错了 | 先把需求、方案、验收标准写成一份正式文档，你确认后才动手 |
+| 自己写、自己审、自己说“好了” | 写、审、测分别交给**互相隔离**的 AI 会话，审查者看不到开发者的思路 |
+| 对话一长就忘事，定好的决定被推翻 | 每一步的进度和结果由**程序**记录在项目里，不靠 AI 的记忆 |
+| 中途断了不知道做到哪 | 说一句“继续”，从断开的地方接着跑 |
+| AI 自作主张替你拍板 | 启动、处置审查意见、回退、跑全量测试等关键决定，**只能由你来做** |
 
-[正式流程公共合同](references/formal-flow.md) 唯一持有收据字段与调用形式；
-[完整示例](references/example-run.md)、[拆分与主线](references/sliced-runs.md) 和
-[VCS 边界](references/vcs-snapshots.md) 展开对应机制。
+> [!NOTE]
+> formal-gates 默认不打扰你。普通改动只会顺带提醒一次，**只有你明确说要走，才会启动正式流程**。
 
-## 使用方式
+## 快速开始
 
-装好后，对 AI 说：“帮我用 formal-gates 处理这次改动。”用户只需回答实际未决选择，
-并在规定节点确认。公开 workflow 入口穷举为：
+### 方式一：让 AI 帮你装
 
-`start` / `drive` / `submit` / `show` / `status` / `next` / `progress` / `message` /
-`replan` / `handoff` / `diagnose` / `guard-preview` / `serve`。
+把下面这段话发给你正在用的 AI 助手：
 
-主宿主的 `confirm_start`、`confirm_control`、`confirm_native` 由 `workflow serve` 提供。
-完整展示需求、方案、精确 revisions 和配置后，用户在对话明确确认开始，模型调用 `confirm_start` 或既有 CLI `workflow start`，程序重核材料、配置与准入后启动，不弹启动确认。
-流程内 `confirm_control` 和 `confirm_native` 保留原生表单；模型不能替用户回答或制作确认收据。
-Codex、ZCode 安装控制 MCP；DSH global 复用根代理原生问题服务，其他宿主的接入边界见[安装与 Hook](references/install-and-hooks.md)。
-
-start 是 bootstrap，drive 执行确定性推进与恢复，submit 接纳业务结果与已确认决定；
-message 追加同 action 临时消息，handoff 请求原恢复 Ask，replan 准备并保存计划重审确认载荷。
-`settings` 可保存、修改和启用用户命名配置；`confirm_start.configuration` 仅选择本次配置。
-节点开关、QA 组、门集合与执行选择只通过保存配置修改，至少启用一个节点才能启动；
-配置改动保存后对未完成节点在下一次派发评估生效，已领取调用按原配置跑完。
-启用过去或跳过的节点后可从原节点继续；修改保存默认不会自动影响已有 run。
-
-show/status/diagnose/guard-preview 只读；next 的语义选择准备确认载荷，progress 可显式保存进度载荷。准备或保存不代表用户确认。设置见[用户与项目设置](references/user-configuration.md)。需求变化、路线调整、reset、abort、waiver/skip 和 HUMAN 合法节点跳转通过当前
-availableActions 的 typed Ask 提交。UNKNOWN 先对账，不能盲目重派或重做 VCS 副作用。
-
-版本、定义/包摘要或安装身份不匹配时拒绝正常读取与写入；diagnose 可原始只读检查。
-不迁移或续写不受支持的 run，使用新 ID 创建当前版本 run。终态摘要可只读查看。
-
-`workflow guard-preview --input <basis.json>` 是生产 guard 的非权威只读计算，不创建
-run、不认证用户确认或任务合法性。[输入与算法](references/guard-preview.md)说明完整合同。
-
-## 节点、宿主与证据
-
-普通内部节点要实现 handler、注册 typed 能力并接入编译定义，执行与恢复共用提交和
-接纳路径。它不是任意动态插件 SDK；新的控制语义仍须按实际边界设计。
-
-宿主适配器只持有原生启动、执行、观测、恢复与证据传输，业务决策由 engine 与用户
-typed Ask 管理。安装支持和执行支持分别核对；doctor、模拟与配置存在不能替代真实
-canary。发布与全局切换分别保留独立验收证据；六宿主与 Git/SVN/P4 非分片/分片
-的完整验收须绑定同一候选和实际安装副本，未运行项如实标记未验证或 skip。
-
-
-## 安装与卸载
-
-### 从 release 安装（推荐）
-
-不需要 Go 工具链。下载目标 release 的源码包，解压后在包内运行安装脚本（macOS/Linux 用 `install.command`，Windows 用 `install.bat`）。macOS/Linux 用 `--version <目标 tag>`，Windows 用 `-Version <目标 tag>` 指定要安装的版本；未指定时读取 `FORMAL_GATES_VERSION`，再缺省为 `v0.1.0`。运行某个源码包内的脚本不会自动选择该包版本。脚本下载所选 tag 的源码及匹配当前平台的正式二进制、canary 与 SHA256 校验和，校验后组装本地包并调用同一个原生安装器：
-
-```bash
-./install.command --host claude --scope global
-# Windows: install.bat
+```text
+请帮我安装 formal-gates：到 https://github.com/DiracSea12/formal-gates/releases
+下载最新版本的源码包并解压，在解压目录里运行安装脚本（macOS/Linux 用 install.command，
+Windows 用 install.bat），--host 填你自己这个工具对应的值，--scope 用 global，
+并用 --version（Windows 为 -Version）指定刚才下载的版本号；脚本不会自动识别所在源码包的版本。
+装完把安装结果告诉我。
 ```
 
-### 从源码构建（只读验证）
+### 方式二：自己装
 
-源码构建产物是候选 binary，用于包验证和隔离 canary，不接受普通安装、bootstrap、
-卸载或 workflow 写入。release 引导脚本在固定 stable launcher 不存在时放入校验后的 binary，
-由该 launcher 执行唯一原生事务。只有既有 launcher 拒绝 release 安装的新参数且显式传
-`--force`（Windows 为 `-Force`）时，脚本才由已校验 release 源码包内的 binary 执行同一事务，
-更新默认固定 launcher；替换前备份由原 journal 持有。详见[安装与 Hook](references/install-and-hooks.md#原生安装)。源码验证：
+不需要装 Go。到 [Releases](https://github.com/DiracSea12/formal-gates/releases) 下载源码包，解压后在包里运行：
+
+```bash
+# macOS / Linux
+./install.command --host claude --scope global
+
+# Windows
+install.bat -Host claude -Scope global
+```
+
+`--host` 换成你用的工具：
+
+| 你用的工具 | `--host` 填 |
+| --- | --- |
+| Claude Code | `claude` |
+| Codex | `codex` |
+| Cursor | `cursor` |
+| DeepSeek Harness | `dsh` |
+| ZCode | `zcode` |
+| WorkBuddy | `workbuddy` |
+| Devin | `devin` |
+
+> [!TIP]
+> 每个环节都可以指定由哪个工具来执行，不一定是你正在对话的那个。在 Cursor、ZCode、WorkBuddy、Devin 里发起流程时，执行环节要选**别的**工具；Claude Code、Codex、DeepSeek Harness 可以让自己执行。
+
+- 安装脚本支持 macOS（Apple 芯片和 Intel）、Linux x86_64、Windows x86_64。
+- `--scope global` 装给当前用户的所有项目；`--scope project --project <项目路径>` 只装到某个项目。
+- 想装指定版本，macOS/Linux 加 `--version v0.1.0`，Windows 加 `-Version v0.1.0`。不写时先读环境变量 `FORMAL_GATES_VERSION`，再默认装 `v0.1.0`；脚本不会自动使用所在源码包的版本。
+- 从旧版本升级，加上 `--force`（Windows 为 `-Force`）。
+
+安装器会校验下载文件的 SHA256，并把规则和 hook 合并进你工具的配置里。你已有的配置和 hook 不会被覆盖。
+
+### 开始用
+
+打开你的 AI 工具，说：
+
+> 帮我用 formal-gates 处理这次改动。
+
+## 用起来是什么样的？
+
+```mermaid
+flowchart LR
+    A[说清需求] --> B[选流程] --> C[确认开始] --> D[产品审<br/>技术审]
+    D --> E[分批开发] --> F[QA 与质量门]
+    F -->|有问题| G[返修] --> F
+    F -->|全部通过| H[封存完成]
+    classDef you fill:#fff3cd,stroke:#d4a106,color:#000
+    class B,C,D you
+```
+
+<sub>黄色的步骤需要你参与，其余由程序自动推进。</sub>
+
+| 步骤 | 发生什么 | 你要做什么 |
+| --- | --- | --- |
+| 1. 说清需求 | AI 读你的仓库，把需求、方案、验收标准写进一份正式需求文档 | 回答它真正拿不准的问题 |
+| 2. 选流程 | 自动弹出配置面板，可以选跑哪些环节（审查、QA、质量门等） | 在面板里点选，或直接在对话里说 |
+| 3. 确认开始 | AI 展示完整需求文档 | 说“确认开始” |
+| 4. 产品审、技术审 | 两个独立的审查者挑方案的毛病，技术审还会把活拆成若干批次 | 对每条审查意见选择接受、驳回或搁置，并确认开发计划 |
+| 5. 分批开发 | 每个批次由一个全新的 AI 会话来写，互不串味 | 等着 |
+| 6. QA 与质量门 | 独立的 QA 和多道质量门（实现质量、复杂度等）检查成果，有问题统一返修 | 等着 |
+| 7. 封存完成 | 全部通过后封存（Seal），清理临时资源 | 收货 |
+
+一次对话大概是这样的（示意，实际措辞会不同）：
+
+```text
+你：帮我用 formal-gates 给 todo 工具加一个归档命令，完成的任务能移进归档，还能查看归档列表。
+
+AI：我读了仓库。有一点需要你定：归档后的任务是否还能恢复？
+你：可以恢复。
+
+AI：需求文档已写好（全文如下……）。配置面板已经打开，你可以在面板里选，也可以直接告诉我。
+你：用默认配置。
+
+AI：已选“默认”。确认开始吗？
+你：确认开始。
+
+AI：产品审提出 2 条意见（原文如下……），请在弹出的表单里处置。
+    ……
+AI：全部门审通过，已封存。改动摘要如下……
+```
+
+## 常用操作
+
+| 想做什么 | 怎么做 |
+| --- | --- |
+| 打开配置面板 | 对 AI 说“打开面板”，或在项目目录的终端运行 `formal-gates config` |
+| 选流程配置 | 面板里点，或直接在对话里告诉 AI，两种方式都行 |
+| 中断后继续 | 对 AI 说“继续” |
+| 想回退到某一步 | 在对话里提出，程序会弹出确认让你批准 |
+| 跑全量测试 | 程序会单独征求你的批准，别的确认不能代替这一次 |
+
+### 内置的两套配置
+
+| 配置 | 包含什么 | 适合 |
+| --- | --- | --- |
+| **默认** | 审查、开发、质量门都开，**不跑**普通 QA | 大多数改动，省时省 token |
+| **全量路线** | 全部环节都开，包括黑盒 QA 和白盒 QA | 重要改动，最稳，但更慢、更费 token |
+
+可以在面板里复制、修改、另存成你自己的配置，也可以给每个环节分别指定平台、模型和推理强度。
+
+## 遇到问题
+
+| 现象 | 原因和办法 |
+| --- | --- |
+| 新开对话时，AI 说发现了残留的流程状态 | 之前有一次流程没走完。告诉 AI 是继续推进，还是通过流程结束它。AI 不会自己处理 |
+| 提示版本或安装身份不匹配，拒绝读写 | 这次流程是旧版本创建的，不能用新版本续跑。用当前版本重新开一次；旧的可以让 AI 用 `workflow diagnose` 只读查看 |
+| 重新安装时停下来，列出了一些冲突文件 | 你改过的提示词和新版本冲突了。先备份，决定保留哪个或手动合并，再重装。`--force` 也不会强行覆盖 |
+| 返回 `HOST_SUBAGENT_UNAVAILABLE` | 这个环节的执行平台就是你正在用的工具，但它没有能让程序直接调用的子代理接口（目前只有 Claude Code、Codex、DeepSeek Harness 有）。任务会原样保留，不会丢。打开面板把这个环节换成别的平台，再说“继续” |
+| Devin 安装提示配置文件不能写 | 配置文件里带了注释（JSONC），暂不支持。去掉注释后重装 |
+
+## 自定义审查标准
+
+审查和质量门的要求都是普通 Markdown，直接改就行，改完不用重新编译：
+
+- `gates/*.md`：各道质量门的检查标准
+- `prompts/actions/*.md`、`prompts/reviewer-base.md`：各角色的工作说明
+- `prompts/shared/*.md`：多个角色共用的规则，改一处所有引用它的角色都生效
+
+注意要改**已安装**的那份（例如 `~/.claude/skills/formal-gates/`），改源码目录里的不会生效。重新安装时，你改过的文件会被保留。
+
+## 卸载
+
+参数和安装时保持一致：
+
+```bash
+# macOS / Linux
+~/.local/bin/formal-gates uninstall --host claude --scope global
+
+# Windows
+%LOCALAPPDATA%\formal-gates\bin\formal-gates.exe uninstall --host claude --scope global
+```
+
+卸载只会删除 formal-gates 自己加的东西，你自己的配置和 hook 会保留。
+
+## 常见问题
+
+**进度存在哪？**
+在项目目录的 `.gates/` 下。这也是“断了能接着跑”的原因。
+
+**AI 会不会替我点“同意”？**
+不会。启动需要你在对话里明确确认；回退、跳过、批准全量测试要你在配置面板或终端里亲自确认；处置审查意见则在工具弹出的表单里由你来选。如果你给 AI 工具开了自动批准（YOLO/bypass）模式，普通确认会跟随这个设置，但上面这几项仍然要你亲自决定。
+
+**为什么写和审要分成不同会话？**
+同一个会话既写又审，很容易“自己觉得没问题”。分开以后，审查的 AI 只看到需求和代码改动，不知道开发时是怎么想的，挑毛病更客观。
+
+**会很费 token 吗？**
+会比直接让 AI 改更费，因为多了审查和检查。“默认”配置不跑普通 QA，比较省；“全量路线”最费。小改动不需要走正式流程。
+
+**支持 Git 以外的版本控制吗？**
+支持 Git、SVN 和 Perforce（P4）。
+
+## 深入了解
+
+这份 README 只讲怎么用。想了解内部机制：
+
+| 文档 | 讲什么 |
+| --- | --- |
+| [一次完整运行的例子](references/example-run.md) | 从需求到封存，一次运行的全过程 |
+| [正式流程规则](references/formal-flow.md) | 每一步的确认点、收据和调用方式 |
+| [配置说明](references/user-configuration.md) | 面板、配置库、轮数上限、执行组 |
+| [安装与 Hook](references/install-and-hooks.md) | 每个工具具体写了哪些文件 |
+| [大任务拆分](references/sliced-runs.md) | 拆成多个分片并行开发、最后合并 |
+| [版本控制快照](references/vcs-snapshots.md) | Git / SVN / P4 下怎么冻结和提交 |
+| [QA 规则](references/qa-operations.md) | 黑盒、白盒 QA 怎么设计和执行用例 |
+
+## 参与开发
+
+从源码构建需要 Go 1.24.2 或更高版本。源码构建出的程序只用于验证，不能用来正式安装：
 
 ```bash
 go build -o bin/formal-gates ./cmd/formal-gates
@@ -108,71 +220,8 @@ bin/formal-gates package validate --root .
 bin/formal-gates canary portable --root . --format json
 ```
 
-Windows 使用 `bin\formal-gates.exe`。`bin\formal-gates.exe` 是 Windows 资产：在
-macOS/Linux 上不要试图运行它（会报 `exec format error`），请使用各自平台的
-`bin/formal-gates`。
+Windows 下用 `bin\formal-gates.exe`。更多检查见[本地验证](references/local-validation.md)。改了行为请同步更新 [CHANGELOG](CHANGELOG.md)，问题和建议欢迎提 [Issue](https://github.com/DiracSea12/formal-gates/issues)。
 
-### 安装位置
+## 许可证
 
-| 宿主 | 全局（global） | 项目（project） |
-| --- | --- | --- |
-| Claude Code | `~/.claude/skills/formal-gates` | 所选项目下的对应目录 |
-| Codex | `~/.codex/skills/formal-gates` | 所选项目下的对应目录 |
-| Cursor | `~/.cursor/formal-gates` | 所选项目下的对应目录 |
-| DeepSeek Harness | `~/.dsh/skills/formal-gates`（`$DSH_HOME` 下） | 所选项目 `.dsh/skills/formal-gates` |
-| ZCode | `~/.zcode/skills/formal-gates` | 所选项目 `.zcode/skills/formal-gates` |
-| WorkBuddy | `~/.codebuddy/skills/formal-gates` | 所选项目 `.codebuddy/skills/formal-gates` |
-| Devin（宿主接入） | 原生配置目录下的 `skills/formal-gates` | 所选项目 `.devin/skills/formal-gates` |
-
-Devin 当前仅接入宿主安装、规则、hook 与控制 MCP，不包含原生执行、模型目录和用量解析。
-流程内 `confirm_control`/`confirm_native` 经 Devin 自身权限提示放行，收据记
-`"confirmation": "host-permission"`，审批往返已实测。`devin -p`（print/headless）或
-策略自动放行的权限模式（如 smart/bypass）下，宿主可能不经真人提示直接放行；这属
-Devin 平台行为，收据仍如实记 `host-permission`，适配器不另加审批界面。带注释的
-JSONC 配置暂时拒写；具体路径和能力边界见
-[安装与 Hook](references/install-and-hooks.md)。
-
-安装会把本包自带的宿主 hook 合并进对应配置：Claude Code 写 `~/.claude/settings.json`，Codex 写 `~/.codex/hooks.json`，Cursor 写 `~/.cursor/hooks.json`（项目级安装写所选项目下的对应文件）；DeepSeek Harness 全局安装写 `$DSH_HOME/cordis.patch.yml` 并挂载包内最小 Cordis 插件，项目级安装只装 skill 与 `AGENTS.md` 指令（DSH 只自动加载 home 级补丁）；ZCode 全局安装写 `~/.zcode/cli/config.json`，项目级安装写入 skill、`AGENTS.md` 指令与 `.zcode/config.json` 中的 MCP 配置（当前 ZCode 忽略项目级 hook 配置）。WorkBuddy 只安装 skill 与 CODEBUDDY.md，原生工具/生命周期由 engine 接入，不写 global hook。已有的非 formal-gates hook/插件行不会被覆盖；多个宿主共享项目 `AGENTS.md` 时，只有最后一个仍在使用该文件的宿主卸载才会清理 managed marker。
-
-安装还会维护受理规则：Claude Code 使用全局 `~/.claude/CLAUDE.md` 或项目
-`CLAUDE.md`，Codex 使用全局 `~/.codex/AGENTS.md` 或项目 `AGENTS.md`，Cursor 项目
-使用 `.cursor/rules/formal-gates.mdc`，DeepSeek Harness 使用 `$DSH_HOME/AGENTS.md`
-或项目 `AGENTS.md`，ZCode 使用全局 `~/.zcode/AGENTS.md` 或项目 `AGENTS.md`。Cursor 全局不创建规则文件，只保留现有运行时和
-hook 集成。当前规则写在宿主指令区块 `<formal-gates:host-instructions:start>` 与
-`<formal-gates:host-instructions:end>` 之间；重复安装会替换区块内容并把重复区块收敛为一个。
-从旧版（包括旧 target/bin hook 或旧 marker）升级时，直接用 release 引导脚本加
-`--force` 安装；唯一事务会把安装器拥有的旧 hook 迁移到固定 launcher，并收敛规则区块。
-
-### 原生卸载
-
-卸载使用相同的 host、scope 和 project 参数，并清理 formal-gates 运行时、安装器拥有
-的 hook 条目和完整 marker 规则区块，同时保留区块外文档内容与其他 hook：
-
-```bash
-$HOME/.local/bin/formal-gates uninstall --host claude --scope global
-$HOME/.local/bin/formal-gates uninstall --host cursor --scope project --project <project>
-$HOME/.local/bin/formal-gates uninstall --host dsh --scope global
-$HOME/.local/bin/formal-gates uninstall --host dsh --scope project --project <project>
-$HOME/.local/bin/formal-gates uninstall --host zcode --scope global
-$HOME/.local/bin/formal-gates uninstall --host zcode --scope project --project <project>
-# Windows: %LOCALAPPDATA%\formal-gates\bin\formal-gates.exe uninstall ...
-```
-
-规则区块按 marker 删除，即使运行时目录已经不存在也不需要规则源码。
-
-### 参数语义
-
-- `--force`：目标已存在时替换它。
-- `--skip-hooks`：只安装包，不改宿主 hook 配置和受理规则（只有当这些内容必须逐字节不变时才用）。
-
----
-
-## 本地验证与贡献
-
-包结构、提示词与确定性检查见 [本地验证](references/local-validation.md)。原生 canary
-必须逐宿主取得真实执行、恢复、receipt 和清理证据；未执行项不能标 PASS。
-
-新增门的审查正文在 `gates/*.md`，可执行任务仍须注册并接入当前定义。行为变更更新
-CHANGELOG；问题或建议使用 GitHub issues。
-
-[MIT](LICENSE) · [GitHub Releases](https://github.com/DiracSea12/formal-gates/releases)
+[MIT](LICENSE)

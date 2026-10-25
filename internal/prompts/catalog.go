@@ -64,6 +64,9 @@ func LoadPromptCatalog(root string) (PromptCatalog, error) {
 	if err := validatePromptIDs("actions", actions, RequiredActionIDs); err != nil {
 		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
 	}
+	if err := expandSharedBlocks(filepath.Join(root, "prompts", "shared"), actions); err != nil {
+		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
+	}
 
 	return PromptCatalog{
 		Base:    base,
@@ -163,10 +166,69 @@ func discoverPromptDirectory(dir string) ([]PromptDefinition, error) {
 	return definitions, nil
 }
 
+// Each worker receives only its own action prompt, so rules shared by several
+// roles live once under prompts/shared and are named in the action's
+// frontmatter `shared` list. They are appended in list order at load time, and
+// the issued material freezes the expanded text like any other prompt content.
+func expandSharedBlocks(dir string, actions []PromptDefinition) error {
+	for index, action := range actions {
+		metadata, body, err := promptFrontmatter(action.Content)
+		if err != nil {
+			return fmt.Errorf("%s.md: %w", action.ID, err)
+		}
+		if metadata == nil {
+			continue
+		}
+		blocks := []string{body}
+		if node, found := metadata["shared"]; found {
+			var names []string
+			if err := node.Decode(&names); err != nil {
+				return fmt.Errorf("%s.md: frontmatter shared: %w", action.ID, err)
+			}
+			for _, name := range names {
+				if !IDPattern.MatchString(name) {
+					return fmt.Errorf("%s.md: invalid shared block name %q", action.ID, name)
+				}
+				path := filepath.Join(dir, name+".md")
+				if info, err := os.Lstat(path); err != nil {
+					return fmt.Errorf("%s.md: shared block %s: %w", action.ID, name, err)
+				} else if !info.Mode().IsRegular() {
+					return fmt.Errorf("%s.md: shared block %s is not a direct regular file", action.ID, name)
+				}
+				block, err := readPromptFile(path)
+				if err != nil {
+					return fmt.Errorf("%s.md: shared block %s: %w", action.ID, name, err)
+				}
+				blocks = append(blocks, block)
+			}
+		}
+		actions[index].Content = strings.Join(blocks, "\n\n")
+	}
+	return nil
+}
+
 func promptDescription(content string) (string, error) {
+	metadata, _, err := promptFrontmatter(content)
+	if err != nil || metadata == nil {
+		return "", err
+	}
+	node, found := metadata["简介"]
+	if !found {
+		node = metadata["description"]
+	}
+	var description string
+	if err := node.Decode(&description); err != nil {
+		return "", fmt.Errorf("frontmatter description: %w", err)
+	}
+	return strings.TrimSpace(description), nil
+}
+
+// promptFrontmatter returns nil metadata when the content has no closed YAML
+// mapping frontmatter; the body is then the original content.
+func promptFrontmatter(content string) (map[string]yaml.Node, string, error) {
 	frontmatter, present := strings.CutPrefix(strings.ReplaceAll(content, "\r\n", "\n"), "---\n")
 	if !present {
-		return "", nil
+		return nil, content, nil
 	}
 	lines := strings.Split(frontmatter, "\n")
 	for index, line := range lines {
@@ -175,26 +237,18 @@ func promptDescription(content string) (string, error) {
 		}
 		var document yaml.Node
 		if err := yaml.Unmarshal([]byte(strings.Join(lines[:index], "\n")), &document); err != nil {
-			return "", fmt.Errorf("frontmatter: %w", err)
+			return nil, "", fmt.Errorf("frontmatter: %w", err)
 		}
 		if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
-			return "", nil
+			return nil, content, nil
 		}
 		var metadata map[string]yaml.Node
 		if err := document.Decode(&metadata); err != nil {
-			return "", fmt.Errorf("frontmatter: %w", err)
+			return nil, "", fmt.Errorf("frontmatter: %w", err)
 		}
-		node, found := metadata["简介"]
-		if !found {
-			node = metadata["description"]
-		}
-		var description string
-		if err := node.Decode(&description); err != nil {
-			return "", fmt.Errorf("frontmatter description: %w", err)
-		}
-		return strings.TrimSpace(description), nil
+		return metadata, strings.TrimSpace(strings.Join(lines[index+1:], "\n")), nil
 	}
-	return "", nil
+	return nil, content, nil
 }
 
 func readPromptFile(path string) (string, error) {

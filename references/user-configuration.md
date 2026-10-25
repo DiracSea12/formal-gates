@@ -1,5 +1,17 @@
 # 用户与项目设置
 
+## 目录
+
+- [编辑职责提示词](#编辑职责提示词)
+- [图形面板](#图形面板)
+- [配置库与编辑](#配置库与编辑)：写入修订校验
+- [自动轮数上限](#自动轮数上限)
+- [全局标量设置](#全局标量设置)
+- [执行组](#执行组)
+- [绑定与运行中生效](#绑定与运行中生效)
+
+## 概览
+
 一套命名配置同时保存六项主流程开关、黑盒/白盒 QA 的整组选择、普通门子集，以及
 七个执行组各自的平台、模型和推理强度、五项自动轮数上限。程序提供内建“默认”和“全量路线”：
 两者主流程全部可用、普通门全部选取；“默认”不选普通黑盒/白盒 QA，“全量路线”选择两类 QA。
@@ -18,8 +30,9 @@
 
 ## 编辑职责提示词
 
-编辑当前安装包内的 `prompts/actions/*.md`、`prompts/reviewer-base.md` 和 `gates/*.md`，
-正文保存后无需重新编译。当前包根由安装报告中的 `targetPath` 确认；
+编辑当前安装包内的 `prompts/actions/*.md`、`prompts/shared/*.md`、`prompts/reviewer-base.md` 和 `gates/*.md`，
+正文保存后无需重新编译。动作提示词可在 frontmatter 的 `shared` 列表中引用 `prompts/shared/` 下的公共块，
+程序加载时按列表顺序把它们接在该动作正文之后；同一条公共规则只需改一处。当前包根由安装报告中的 `targetPath` 确认；
 例如 Codex 全局安装通常为 `~/.codex/skills/formal-gates`，项目安装为项目内的
 `.codex/skills/formal-gates`。修改源码副本不会改变已安装包。
 
@@ -222,6 +235,7 @@ formal-gates settings remove panelSelection --root <repo> --scope project
 | DSH | `dshExecutable`: dsh。 |
 | ZCode | `zcodeExecutable`: node；`zcodeScript`: 原环境指定或标准 app-server；`zcodeHome`: 原宿主数据 HOME。 |
 | WorkBuddy | `workbuddyExecutable`: codebuddy（PATH 不存在时核 PATH 上的 WorkBuddy 桌面安装锚点，再核标准 macOS app bundle；包内 CLI 由桌面自身运行时承接）；`workbuddyHome`: 原用户 HOME；`workbuddyProductConfig`: 原桌面 product config。 |
+| Devin | `devinExecutable`: devin（PATH 上没有时，以 PATH 上的 `devin-desktop` 为安装锚点，使用桌面包内随附的独立 CLI）。 |
 
 原生 home 留空继承当前宿主环境；显式字段须非空。路径配置只传入对应子进程，不改
 进程全局环境，不复制认证文件。WorkBuddy 默认配置根是原 `.workbuddy`；product config

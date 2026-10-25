@@ -5,6 +5,20 @@
 受理收据字段和步骤级执行边界。使用已登记安装的固定 launcher；候选隔离验证必须绑定
 实际候选副本，不能借用全局 binary 或可变源码目录。
 
+## 目录
+
+- [公共入口](#公共入口)
+- [启动前受理](#启动前受理)：待审路线材料、面板与对话选择流程、Typed intake receipt
+- [启动与 run 控制](#启动与-run-控制)：用户专属控制
+- [原生运行时派发](#原生运行时派发)
+- [开发之前](#开发之前)、[开发与快照](#开发与快照)、[开发后审查](#开发后审查)
+- [继承判定、修复授权与 Seal](#继承判定修复授权与-seal)
+- [成本计量](#成本计量)
+- [执行中的反馈与进度](#执行中的反馈与进度)
+- [原需求内调整计划与转交](#原需求内调整计划与转交)
+- [当前角色材料与 WorkBuddy](#当前角色材料与-workbuddy)
+- [语义结果与原生问答](#语义结果与原生问答)
+
 ## 公共入口
 
 workflow 的当前入口以 `workflow --help` 和各子命令帮助为准：
@@ -24,6 +38,12 @@ workflow 的当前入口以 `workflow --help` 和各子命令帮助为准：
 | `handoff` | 为原开发职责准备受限转交 Ask。 |
 | `replan` | 为原需求内计划调整准备确认候选。 |
 | `serve` | 为当前主宿主提供 stdio MCP 原生确认；宿主权限策略下的响应直接进入同一引擎接纳路径。 |
+| `select` | 独立记录本次原 intake 的配置选择，与 MCP `select_intake` 同一路径；不构成启动确认。 |
+| `worker` | 只供已签发的宿主 worker 认领原材料、读取工作区、提交或观察结果，与 MCP `worker` 同一路径。 |
+| `execution-options` | 只读查询执行组在目标平台的原生模型、推理强度与附加选项。 |
+
+`serve` 发布的 MCP 工具为 `program_source`（Codex Code Mode driver 源码）、`drive`、`worker`、
+`select_intake`、`confirm_start`、`confirm_control`、`confirm_native` 和 `configure`。
 
 安装、卸载、hook、lifecycle、canary 和脱离 run 的 gate 检查属于维护/诊断面，
 不能推进业务或改写 workflow 状态。正常 loader 要求版本、definition/package 摘要和
@@ -65,7 +85,7 @@ Markdown fenced JSON 块写入同一正式需求文件的方案节。JSON 直接
 [`GranularityReview`](../internal/engine/protocol/development_plan.go) 结构：`reason`、
 `batches`、`verificationTier`，以及适用的 checkpoint 字段；批次通过 `owner` 表达分片或主线职责、
 `dependsOn` 表达依赖，无依赖的批次可并行。批次完整性、DoD、验证与交接要求仍采用
-[开发计划合同](../prompts/actions/development-plan.md)，不得只填展示用的节点名称。
+[开发计划合同](../prompts/shared/development-plan-contract.md)，不得只填展示用的节点名称。
 沿既有 `requirement append` 或 `requirement edit --solution <完整方案正文>` 写入，
 不新增路线文件、CLI 参数或面板专用计划。省略的字段按 requirement 原语义保留，
 更新方案时保留其中仍适用的正文与唯一草案块。
@@ -91,53 +111,64 @@ Markdown fenced JSON 块写入同一正式需求文件的方案节。JSON 直接
 formal-gates workflow start --precheck --clarification-complete --document <原需求文档序号>
 ```
 
-输出 `content` 全文、`revision` 精确内容摘要、`requirementDocument` 结构投影，以及
-程序准备的 `intakeCandidate`。在项目目录执行时 root 缺省为当前目录，不做项目发现。
-`--document` 可复用 requirement show 发布的原需求文档序号，或
-`--precheck --materials` 发布的普通材料序号。唯一候选可自动选取。
-`start --precheck --materials` 只读发布项目普通文件的材料序号，`--solution-document <序号>`
-选择独立方案，缺省使用正式文件；可重复 `--artifact-document <序号>` 添加确认材料。
-`materials` 含全部选定材料的规范化全文和各自 revision。路径、内容摘要、方案绑定与
-固定 transport 均由程序组装，无需手抄。预检默认把完整 candidate 存入项目所属的
-`.gates/tmp/intake` 载荷目录，返回 `intake` 序号；保存候选不代表确认，不创建 run，
-不读取或写入 admission/registry。材料选择 flags 仅供 precheck；正常 start 只接收
-在完整展示后取得用户对话启动确认的原载荷。精确 `--requirement/--solution/--artifact` 与
-`--save-candidate` 文件接口仅供人工或程序集成。预检总是尝试解析 REQ/AC 结构；
-普通材料也可形成候选，不能把候选已保存当作材料合格。启动确认前严格校验需求结构。
-材料或配置校验失败先修正，不请求确认；材料修改后重新预检、展示和确认。确认前可以拟定待审路线，但不启动开发 run、不批准或执行拆分拓扑、不派发后续代理。预检的通过
-不是产品审、技术审或 QA 的 PASS。
+**输出。** `content` 全文、`revision` 精确内容摘要、`requirementDocument` 结构投影，以及
+程序准备的 `intakeCandidate`。`materials` 含全部选定材料的规范化全文和各自 revision。
+路径、内容摘要、方案绑定与固定 transport 均由程序组装，无需手抄。
 
-`--clarification-complete` 是调用方对需求澄清实际完成的显式声明，只能与选定材料的
-`--precheck` 使用；普通预览和材料列表不产生标记。程序在原 receipt 的 `clarificationDigest`
-记录既有 canonical `digest`，覆盖需求、方案及全部 artifacts；标记不参与自身摘要。
-Prepare 不产生标记；Check 与当前材料重读只保留原标记，不因材料变化刷新它。公共主 run Start 校验标记缺失、格式无效、
-与当前材料版本不符，返回 `INVALID_INTAKE_CLARIFICATION` 及具体原因，且不创建 run；
-MCP `confirm_start`、CLI 和直接 Start 共用该校验，不自动补标记。材料修改后必须重新澄清核对
-并显式预检。模型负责真实澄清，程序不鉴别聊天来源、不追加弹窗或签名。已有 run 的 Open
-恢复与 child 的父级继承不追加此启动前置。保存或启用配置、历史标记、选路证据和
-`confirmation=conversation` 均不替代当前材料标记。普通设置库面板随时可开；受理面板顺序
-由上述受理规则约束，面板及 SelectIntake 本身不增加澄清硬门。
+**选择材料。**
+
+- 在项目目录执行时 root 缺省为当前目录，不做项目发现。
+- `--document` 可复用 requirement show 发布的原需求文档序号，或 `--precheck --materials` 发布的普通材料序号。唯一候选可自动选取。
+- `start --precheck --materials` 只读发布项目普通文件的材料序号；`--solution-document <序号>` 选择独立方案，缺省使用正式文件；可重复 `--artifact-document <序号>` 添加确认材料。
+- 材料选择 flags 仅供 precheck；正常 start 只接收在完整展示后取得用户对话启动确认的原载荷。精确 `--requirement/--solution/--artifact` 与 `--save-candidate` 文件接口仅供人工或程序集成。
+
+**保存与校验。**
+
+- 预检默认把完整 candidate 存入项目所属的 `.gates/tmp/intake` 载荷目录，返回 `intake` 序号；保存候选不代表确认，不创建 run，不读取或写入 admission/registry。
+- 预检总是尝试解析 REQ/AC 结构；普通材料也可形成候选，不能把候选已保存当作材料合格。启动确认前严格校验需求结构。
+- 材料或配置校验失败先修正，不请求确认；材料修改后重新预检、展示和确认。
+- 确认前可以拟定待审路线，但不启动开发 run、不批准或执行拆分拓扑、不派发后续代理。预检的通过不是产品审、技术审或 QA 的 PASS。
+
+**澄清完成标记。** `--clarification-complete` 是调用方对需求澄清实际完成的显式声明。
+
+- 只能与选定材料的 `--precheck` 使用；普通预览和材料列表不产生标记。Prepare 不产生标记；Check 与当前材料重读只保留原标记，不因材料变化刷新它。
+- 程序在原 receipt 的 `clarificationDigest` 记录既有 canonical `digest`，覆盖需求、方案及全部 artifacts；标记不参与自身摘要。
+- 公共主 run Start 校验标记缺失、格式无效、与当前材料版本不符，返回 `INVALID_INTAKE_CLARIFICATION` 及具体原因，且不创建 run。MCP `confirm_start`、CLI 和直接 Start 共用该校验，不自动补标记。
+- 材料修改后必须重新澄清核对并显式预检。模型负责真实澄清，程序不鉴别聊天来源、不追加弹窗或签名。
+- 已有 run 的 Open 恢复与 child 的父级继承不追加此启动前置。
+- 保存或启用配置、历史标记、选路证据和 `confirmation=conversation` 均不替代当前材料标记。
+- 普通设置库面板随时可开；受理面板顺序由上述受理规则约束，面板及 SelectIntake 本身不增加澄清硬门。
 
 ### 面板与对话选择流程
 
-需要用户选择流程时，先用 `settings show` 读取当前配置、流程节点、QA 模式、执行组、轮数与字段选项，
+**列出选项。** 需要用户选择流程时，先用 `settings show` 读取当前配置、流程节点、QA 模式、执行组、轮数与字段选项，
 用 `settings show --gates` 枚举门，用 `settings execution-options` 查询平台、模型与推理强度。
-先在对话清楚列出当前可选节点及每项选择、配置选项与后果；名单和取值来自程序当前枚举，不硬编码。
+在对话清楚列出当前可选节点及每项选择、配置选项与后果；名单和取值来自程序当前枚举，不硬编码。
 明确告诉用户面板选择和对话选择都可以，且两者不互斥：面板打开后仍可直接回复选择，
 也可让代理调用 `configure`，或在终端运行 `formal-gates config`，之后随时还能打开。
-完成澄清的 `workflow start --precheck --clarification-complete` 保存新候选后，由程序按 `panelSelection` 自动打开初次面板，再输出唯一原预检 JSON，不依赖代理另调 `configure`。裸 CLI 服务持有者等全部原窗口选择或关闭才结束共享服务，委托调用只等待自己的原窗口；已有 MCP 控制器沿原生命周期。未完成澄清的预览、材料枚举及后续流程恢复不自动打开面板；窗口已关闭后，对话选择不自动重开，只有用户主动要求才调用 `configure`。
-`configure` 保持等待结果，但不独占同连接其它控制调用；原生确认操作仍互斥。
-面板打开期间，对话选好后通过既有 `settings` 保存配置，再向 `select_intake` 提供原 `intake`
+
+**面板的打开与等待。**
+
+- 完成澄清的 `workflow start --precheck --clarification-complete` 保存新候选后，由程序按 `panelSelection` 自动打开初次面板，再输出唯一原预检 JSON，不依赖代理另调 `configure`。
+- 裸 CLI 服务持有者等全部原窗口选择或关闭才结束共享服务，委托调用只等待自己的原窗口；已有 MCP 控制器沿原生命周期。
+- 未完成澄清的预览、材料枚举及后续流程恢复不自动打开面板；窗口已关闭后，对话选择不自动重开，只有用户主动要求才调用 `configure`。用户明确要求打开时可传 `force`。终端 `formal-gates config` 不受选择模式开关限制，也不携带受理候选。
+- `configure` 保持等待结果，但不独占同连接其它控制调用；原生确认操作仍互斥。
+- 无已开窗口时，对话选择不启动面板服务或另开窗口。已有 run 不妨碍新受理候选打开面板。
+
+**面板打开期间的对话选择。** 对话选好后通过既有 `settings` 保存配置，再向 `select_intake` 提供原 `intake`
 和 `configuration`。独立选择步骤校验接纳后关闭该受理的对应窗口，结束对应的原面板等待；显式 `configure` 的等待得到 `selected`。
 完整展示并取得明确的对话启动确认后，才向 `confirm_start` 提供同一原 `intake` 与所选配置；不要求先关开关或面板、不要求再点面板。
-无已开窗口时，对话选择不启动面板服务或另开窗口。已有 run 不妨碍新受理候选打开面板。
-面板保存和对话选择都不代表启动批准、不自行触发正式流程；启动需在完整展示后取得用户明确的对话确认；流程内控制操作保留原生确认。
+
+**选择不是启动批准。** 面板保存和对话选择都不代表启动批准、不自行触发正式流程；启动需在完整展示后取得用户明确的对话确认；流程内控制操作保留原生确认。
 面板中的“选好了”只返回已保存配置与关闭的节点，不代表用户批准启动。
-`selected` 表示选择证据已保存。选择完成后仍须取得用户明确的对话启动确认；结果含校验错误时先处理错误。
-`cancelled` 或 `superseded` 本身不触发启动；用户随后明确对话选择时重新校验当前候选，失效先重新预检与展示，再取得用户明确的对话启动确认。
-`disabled` 或 `unavailable` 时说明原因，用 `settings` 保存配置后，以 `select_intake` 记录对话选择；
-用户明确要求打开可传 `force`。终端 `formal-gates config` 不受选择模式开关限制，
-也不携带受理候选。
+
+**选择结果的处理。**
+
+| 结果 | 处理 |
+| --- | --- |
+| `selected` | 选择证据已保存。仍须取得用户明确的对话启动确认；结果含校验错误时先处理错误。 |
+| `cancelled` / `superseded` | 本身不触发启动。用户随后明确对话选择时重新校验当前候选，失效先重新预检与展示，再取得用户明确的对话启动确认。 |
+| `disabled` / `unavailable` | 说明原因，用 `settings` 保存配置后，以 `select_intake` 记录对话选择。 |
 
 独立对话选择使用 `select_intake {intake, configuration}`；无 MCP 时使用
 `workflow select --intake <原序号> --configuration <已保存配置名>`，精确文件集成使用
@@ -188,7 +219,11 @@ formal-gates workflow diagnose --path <state-or-summary.json>
 普通控制的启动使用主宿主 `confirm_start`；当前候选使用 `confirm_control`，参数 `candidate` 复用原载荷序号。用户专属控制使用下述直接用户入口，不受普通宿主自动批准影响。
 三个确认工具由 `formal-gates workflow serve` 提供；`confirm_native` 的 `question/decision` 复用原生问题序号。
 `confirm_start` 根据用户的明确对话启动决定执行；`confirm_control` 与 `confirm_native` 使用绑定原操作的宿主原生确认，不能传入 `approved` 或替宿主回答。
-普通操作确认请求采用无待填写字段的标准 MCP Form；宿主权限策略决定直接接受还是向用户询问，服务只接纳原请求的 `action=accept`。
+普通操作的确认通道由宿主注册表决定：
+
+- Codex 采用无待填写字段的标准 MCP Form；宿主权限策略决定直接接受还是向用户询问，服务只接纳原请求的 `action=accept`。
+- Claude Code、Cursor、DSH、ZCode、WorkBuddy 与 Devin 以宿主对当前这次精确工具调用的权限许可为准：调用到达服务即已经过宿主权限门，收据记 `host-permission`。这份许可只覆盖当前调用，后续操作需要各自的原生执行或请求级回调。
+
 宿主 YOLO/bypass 不额外弹窗，也不透传子执行弹窗；需要询问时使用宿主原生界面。取消、拒绝、缺少有效 action、能力缺失或已取消的调用均不执行；修改后可重新确认当前候选。普通数据收集表单不属于操作确认，不删除其字段，也不自动填写答案。模型、自动应答 hook 和另起的 headless client 不能伪造宿主响应。
 `confirm_control` 接纳当前操作并返回下一边界；完成后沿既有 `workflow drive` 消费已授权工作，
 不在确认工具调用内启动模型，也不为连续机械推进增加逐步确认。
@@ -199,7 +234,20 @@ formal-gates workflow diagnose --path <state-or-summary.json>
 
 回退、跳过必须用户主动提出，程序展示具体目标与失效影响后由用户在面板或真实交互式 CLI 确认。模型不能申请弹窗或提交这些决定；宿主 YOLO/bypass 不替代本项确认。产品审、技术审的完整原反馈主要在对话展示、面板辅助查看，其采纳、驳回及搁置同样由用户决定。全量测试必须单独确认具体原调用，不能继承启动或计划批准。
 
-产品审、技术审的原完整反馈通过工具正文交付，主代理先在对话展示，再提交独立核实事实。接纳核实后存在待处置意见时，公共消费或核验提交入口依据原 Ask 自动通过当前宿主 MCP 连接发起原生表单；CLI 宿主与 Desktop 宿主使用各自原生交互。完整具体意见在对话中展示，原生表单只给简短对应提示。表单必选采纳、驳回或搁置，无默认答案，下方可输入补充文字；采纳不强制填写理由，缺少文字时由程序记录实际所选处置及未附评论的事实，驳回或搁置仍要求理由。实际响应直接进入原 SubmitUserControl；普通权限批准、模型候选及空 accept 不能替代。MCP `drive` 复用原消费者，收到处置后继续到下一真实边界，不要求主代理手工逐节点续接。宿主不支持、拒绝或取消时保留原 Ask，重新消费可重试，绝不启动独立浏览器、完整配置面板或外部终端作为替代。纯 show/status/next 不发起确认。用户本来在终端亲自运行正式 CLI 时保留当前终端键盘交互，不为模型调用另开终端。没有意见的 PASS 不新增已阅确认，继续既有流程并展示原反馈。
+**审查意见处置流程**：
+
+1. 产品审、技术审的原完整反馈通过工具正文交付；主代理先在对话展示，再提交独立核实事实。
+2. 接纳核实后存在待处置意见时，公共消费或核验提交入口依据原 Ask 自动通过当前宿主 MCP 连接发起原生表单；CLI 宿主与 Desktop 宿主使用各自原生交互。完整具体意见在对话中展示，原生表单只给简短对应提示。
+3. 表单必选采纳、驳回或搁置，无默认答案，下方可输入补充文字。采纳不强制填写理由，缺少文字时由程序记录实际所选处置及未附评论的事实；驳回或搁置仍要求理由。
+4. 实际响应直接进入原 SubmitUserControl；普通权限批准、模型候选及空 accept 不能替代。
+5. MCP `drive` 复用原消费者，收到处置后继续到下一真实边界，不要求主代理手工逐节点续接。
+
+边界情况：
+
+- 宿主不支持、拒绝或取消时保留原 Ask，重新消费可重试；不启动独立浏览器、完整配置面板或外部终端作为替代。
+- 纯 show/status/next 不发起确认。
+- 用户本来在终端亲自运行正式 CLI 时保留当前终端键盘交互，不为模型调用另开终端。
+- 没有意见的 PASS 不新增已阅确认，继续既有流程并展示原反馈。
 
 公共用户控制入口检查原候选、当前版本和真实交互来源；拒绝、取消不执行，修改后可重试。路线面板保存后续节点选择直接生效，无须重复弹窗；CLI 修改活跃绑定配置并减少节点、QA 或普通门时要求真实终端交互，模型或管道写入拒绝。非绑定配置以及仅模型、推理强度等执行选择的修改不因此受阻。已经领取的执行保持原配置。
 

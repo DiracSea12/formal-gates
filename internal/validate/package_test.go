@@ -262,13 +262,16 @@ func copyPackageFixture(t *testing.T) string {
 			copyValidateTestFile(t, source, target, filepath.ToSlash(filepath.Join("gates", gate.Name())))
 		}
 	}
-	actions, err := os.ReadDir(filepath.Join(source, "prompts", "actions"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, action := range actions {
-		if action.Type().IsRegular() {
-			copyValidateTestFile(t, source, target, filepath.ToSlash(filepath.Join("prompts", "actions", action.Name())))
+	// Action prompts name shared blocks, so both directories travel together.
+	for _, dir := range []string{"actions", "shared"} {
+		entries, err := os.ReadDir(filepath.Join(source, "prompts", dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Type().IsRegular() {
+				copyValidateTestFile(t, source, target, filepath.ToSlash(filepath.Join("prompts", dir, entry.Name())))
+			}
 		}
 	}
 	for _, rel := range []string{"install.command", "install.ps1", "install.bat"} {

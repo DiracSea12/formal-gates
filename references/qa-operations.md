@@ -1,5 +1,20 @@
 # QA 固定操作契约
 
+## 目录
+
+- [读取材料](#读取材料)
+- [操作载荷](#操作载荷)
+- [原值选择与复用](#原值选择与复用)
+- [ARGV 与 SHELL 规则](#argv-与-shell-规则)
+- [共享步骤与准备复用](#共享步骤与准备复用)
+- [Go 精确测试引用](#go-精确测试引用)
+- [执行与证据](#执行与证据)
+- [测试材料归属](#测试材料归属)
+- [设计续作与修订](#设计续作与修订)
+- [冻结验证职责的语义判断](#冻结验证职责的语义判断)
+
+## 读取材料
+
 领取原材料后，先完整阅读返回的职责 prompt，再通过受管 `workspace action=context` 查看
 当前角色可读分区。既有用例、共享准备、覆盖关系、批准调用和原修订原因从相应分区按需
 读取；`entry` 始终选择原条目序号，可用 `from/to` 分页。初始索引不替代原文，也不授权
@@ -8,6 +23,8 @@
 观察职责的门影响项使用原 `gateImpacts` 序号调用 `workspace action=comparison`，
 分别取得原门完整范围、子分片范围与此前 PASS 候选至当前候选的增量。程序保留原版本
 身份，比较正文和发布读取均按该项原 QA 文件归属排除，不按测试文件名猜测归属。
+
+## 操作载荷
 
 `coverage.AcceptanceCase.operations` 与 `coverage.SharedStep.operations` 是 QA 设计
 创作的有序操作载荷。它们随完整 case/shared-step 内容进入既有审查身份、manifest digest
@@ -24,6 +41,8 @@
 {"kind":"SHELL","command":"printf '%s' \"$value\"\n"}
 ```
 
+## 原值选择与复用
+
 首次设计、设计续作、指定用例修订和缺 invocation 的 `commands` 使用同一原值选择。
 `command`、`stdin`、每个 `argv` 参数和共享 `artifacts` 元素可填写真正新创作的字符串，
 或用 `{"read":1,"from":2,"to":3}` 选择原 workspace read 的一基序号与闭区间行号。
@@ -37,6 +56,8 @@ shell 参数、不去除换行、不猜路径。argv 的每个元素仍是单独
 `{"reuse":1}` 选择该原字段的元素序号。新项没有可复用的原元素；command 与 stdin
 省略时保留原值，填写时仅使用新字符串或 read 来源。切换 kind 清除不适用的原
 command 或 argv，并须提供相应的新调用。最终批准与执行载荷始终只含具体原字符串。
+
+## ARGV 与 SHELL 规则
 
 `ARGV` 必须提供非空数组和非空 executable，不能提供 `command`；后续参数可以是空
 字符串，空格、引号和特殊字符都是该参数的原值。`SHELL` 必须提供非空 `command`，
@@ -55,6 +76,8 @@ Windows 由 `COMSPEC`（未设置时用 `cmd.exe`）以 `/D /S /C` 执行，以
 `FORMAL_GATES_QA_OUTPUT_DIR` 和 `TMPDIR`/`TMP`/`TEMP`。可变输入、工作、输出与临时
 文件使用这些路径；默认 cwd 保留注册候选源目录，源码、依赖和工具不逐例复制。
 
+## 共享步骤与准备复用
+
 共享步骤可声明仓库相对 `artifacts`（文件或目录）与 `independent`。普通准备在共用
 源环境运行：显式路径的单一 ARGV executable、没有 kernel shebang `#!` 且无额外参数或 stdin 时，观察实际源码
 及未提交输入、批准步骤、有效环境和直接工具内容，相同才复用原已完成准备。
@@ -67,9 +90,10 @@ Windows 由 `COMSPEC`（未设置时用 `cmd.exe`）以 `/D /S /C` 执行，以
 无谓重建。`independent: true` 的准备在该例私有环境真实执行，适用于独立安装、构建
 或隔离本身为目标的场景。相同准备在并行等待期间沿原 job/锁协调，不盲重派。
 
+## Go 精确测试引用
+
 设计结果用单一 `test: {read, symbol}` 选择原全文 read 及其发布的 Go 符号序号，程序按声明顺序解析、装配精确引用并将原路径关联到用例文件。已有和新写函数共用该选择；新名称只在写代码时创作，读取后不再抄写。省略选择保留原已签发引用。
 白盒新用例选择 Go 测试或声明非 Go 的 approved operations，并提供 oracle；`publicEntry`、`preconditions`、`steps` 只属于黑盒与 merge 形状。测试选择自动关联原文件，`files` 可补充其它实际测试材料。
-
 
 Go 白盒测试可以只保留精确引用 `<仓库相对路径>_test.go::TestName`。标准库 resolver
 读取指定候选文件，解析 Go 源码，核对该文件中唯一的同名包级测试函数及
@@ -90,6 +114,8 @@ go test -timeout=0 -count=1 -json -run ^<精确测试名>$ .
 oracle。缺文件、缺测试、同名函数歧义、错误签名或不支持的 Go 引用，都会返回明确错误。
 `coverage.GoTestOperation` 派生固定 Go invocation、package 相对目录与精确测试名。
 设计合同允许尚未具备配方的部分设计，批准后由 execution checkpoint 填实际 invocation。
+
+## 执行与证据
 
 执行与接纳方须保留真实 exit、stdout/stderr 原始证据。对 Go invocation，须核到
 `GoTestName` 对应的实际 run 和 pass/fail 事件；无匹配或 skip 不能当作执行 PASS。
@@ -119,6 +145,8 @@ Go 的无匹配/skip、进程中断或
 tool/environment 和执行身份不重绑为本例，executionFacts 也引用该原 action。
 复用不产生第二次进程执行，不自动赋予语义 PASS。
 
+## 测试材料归属
+
 Case 与 shared-step 的可选 `files` 精确列出该测试材料的仓库相对文件路径；它与正文、
 操作及关联一同参与原 manifest 的审查和摘要。只有 case 自身及其实际引用的 shared-step
 材料进入签发范围，交付 `paths` 不是测试归属证明。`<相对文件>::<不透明测试符号>`
@@ -135,6 +163,8 @@ identity 和完整 raw diff 供这次审查，不提前声称 test-only 或生�
 该语义判断与程序核验的源、文件关联、mode/blob 及完整 diff 装配生产等价和 GateView。
 这份证据是绑定的独立判断加机械身份核验，不是完整原生依赖图证明；未审/FAIL 材料不能
 提升、排除质量门或获得这些旗标。删除与 rename 每个实际存在端点仍逐值核验。
+
+## 设计续作与修订
 
 无指定修订集合的设计续作只提交必要增量：省略的 case/shared-step 及原覆盖保留。
 `cases` 条目的 `case`、`sharedSteps` 条目的 `step` 选择原列表的一基序号以修改该项；

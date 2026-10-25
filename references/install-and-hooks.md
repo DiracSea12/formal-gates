@@ -5,6 +5,7 @@
 - [构建与验证](#构建与验证)
 - [原生安装](#原生安装)
 - [安装位置](#安装位置)
+- [原生卸载](#原生卸载)
 - [Hook 边界](#hook-边界)
 - [候选包检查](#候选包检查)
 - [Release 边界](#release-边界)
@@ -26,7 +27,7 @@ Windows 上构建并调用 `bin\formal-gates.exe`。
 或正式 Seal 结果。
 
 职责、公共审查契约和质量门的 MD 属于可编辑运行输入。直接修改当前安装目标内的
-`prompts/actions/*.md`、`prompts/reviewer-base.md` 或 `gates/*.md` 后，新签发职责读取修改；
+`prompts/actions/*.md`、`prompts/shared/*.md`、`prompts/reviewer-base.md` 或 `gates/*.md` 后，新签发职责读取修改；
 原签发任务保留其冻结材料。其他程序载荷仍校验完整性，安装来源仍验证完整发布内容。
 重新安装使用原安装收据中的发布文件摘要辨别本地修改：单方本地修改保留，双方修改、
 本地修改文件被删改名或缺少基线时列出准确冲突并停止，`--force` 不代替用户选择。
@@ -51,15 +52,24 @@ $HOME/.local/bin/formal-gates uninstall \
 关 hook 条目会被保留，并在适用的 host 指导文件中维护最新的受理规则。只有当 host 的 hook 配置和受理规则都必须逐字节保持不变时，才使用
 `--skip-hooks`。
 
-Codex 和 ZCode 同一安装事务还登记 `formal-gates` 控制 MCP，命令是固定 stable launcher
+Codex、ZCode 和 Devin 同一安装事务还登记 `formal-gates` 控制 MCP，命令是固定 stable launcher
 加 `workflow serve --package-root <安装包根>`，不冻结项目 root。Codex 写所选作用域的 `.codex/config.toml` 自有区块；
-ZCode 全局写 `.zcode/cli/config.json`、项目写 `.zcode/config.json` 的 `mcp.servers` 自有项。
+ZCode 全局写 `.zcode/cli/config.json`、项目写 `.zcode/config.json` 的 `mcp.servers` 自有项；
+Devin 写 Devin 配置目录下 `mcp_config.json` 的 `mcpServers` 自有项。
 无关配置与服务器保留；名称已被其他命令占用时安装拒绝覆盖。`--skip-hooks` 同时跳过此注册。
 卸载删除自有项及只由安装器创建的空配置文件，故障恢复沿同一安装 journal，不留下配置备份。
 
+Claude Code 安装目标同时是一个插件目录：安装器写入 `.claude-plugin/plugin.json`、以
+`${CLAUDE_PLUGIN_ROOT}` 为包根调用同一 `workflow serve` 的 `.mcp.json`，以及 `hooks/hooks.json`
+和原生 worker 模块 `hooks/native_worker.js`。Codex 安装目标写入 Code Mode driver
+`native_worker.js`；`program_source` 工具返回同一份随包 driver 源码。DSH global 的 Cordis 插件从同一控制服务发现工具。
+Cursor 与 WorkBuddy 不由安装器登记控制 MCP。
+
 启动由模型依据明确的对话确认调用 `confirm_start` 或既有 `workflow start`，不依赖配置面板或原生启动表单；材料、配置与准入校验使用同一程序路径。流程内的普通控制决定与受管原生回答使用当前宿主的原生权限通道；回退／跳过、产品审与技术审意见处置、全量测试授权使用程序的[用户专属控制](formal-flow.md#用户专属控制)。
 
-Codex 的流程内普通业务确认使用无待填写字段的标准 MCP Form。以下权限规则只适用于普通确认；宿主按当前权限策略决定是否询问；
+普通确认通道由宿主注册表决定：Codex 的流程内普通业务确认使用无待填写字段的标准 MCP Form；
+Claude Code、Cursor、DSH、ZCode、WorkBuddy 和 Devin 以宿主对当前精确工具调用的权限许可为准，
+收据记 `"confirmation": "host-permission"`。以下权限规则只适用于普通确认；宿主按当前权限策略决定是否询问；
 YOLO/bypass 下由宿主直接回应，不增加勾选项迫使宿主弹窗。父代理、子代理与跨平台子执行
 传递当前宿主的权限语义；子执行不能额外要求宿主已经免除的确认，也不能把此类弹窗透传回来。
 服务接纳的是原请求的宿主 `accept` 响应，不把 `decline` 改写为同意，不伪称发生真人点击。
@@ -70,7 +80,7 @@ YOLO/bypass 下由宿主直接回应，不增加勾选项迫使宿主弹窗。�
 安装后须通过宿主实际的工具发现确认它可见；已有连接可能需要重新连接才能刷新工具列表。
 `configure` 只打开配置面板并返回选择，不能代替启动的明确对话确认或流程内 `confirm_control`、`confirm_native` 的宿主权限决定。无配置面板时使用同一配置库的 `settings` 与对话入口；宿主既无原生确认响应、也无工具权限通道时停在原确认边界，不伪造批准或另建无交互流程。
 
-Devin 3000.3 及以上版本的宿主薄适配复用同一安装事务、通用写入拦截 hook 和 `workflow serve`，
+Devin 3000.3 及以上版本复用同一安装事务、通用写入拦截 hook 和 `workflow serve`，
 不新增审批界面。项目 skill 位于 `.devin/skills/formal-gates`，规则位于 `AGENTS.md`；
 全局使用 Devin 原生配置目录（Windows 为 `%APPDATA%/devin`，其他系统为
 `$XDG_CONFIG_HOME/devin` 或 `~/.config/devin`）。hook 合并到 `config.json`，
@@ -83,17 +93,23 @@ Devin 3000.3 及以上版本的宿主薄适配复用同一安装事务、通用�
 Devin 原生配置按 local、project、user 的优先级逐层覆盖；项目
 `.devin/mcp_config.local.json` 的同名服务器会覆盖 project/user 项，安装器不改这些用户自有覆盖项。
 当前只接受严格 JSON；带注释的 JSONC 配置会拒写并保持原字节。
-本轮尚未接入 Devin 原生执行、模型目录和用量解析；
+Devin 已登记为原生执行平台：独立运行器只启动 `<devinExecutable> acp` 子进程，作为 ACP
+客户端建立或恢复会话，沿 CLI 已有账户执行；模型目录按原生家族和规格展示。Devin 未声明
+transcript 用量解析器，只保留原生终态中的 usage 证据。
 安装、工具发现、审批操作及原生执行是不同能力，不得用安装成功代替后面几项。
-在 Devin 中控制流程时，各执行节点须选择已有原生执行适配的平台；Devin 本身尚不进入执行平台列表。
+同宿主子代理只对 Claude Code、Codex 和 DSH 可用；在 Devin 中控制流程时，执行平台同为 Devin 的
+节点返回 `HOST_SUBAGENT_UNAVAILABLE`，须选择其他平台，由独立运行器执行。
 
 DSH global 的既有 Cordis 插件从同一控制服务发现工具合同。DSH 的原生 `tools/pre-execute`
 先按当前代理的权限处理 allow、ask、deny 和取消，只有获准的工具才进入插件执行；插件复用这个
 权限决定，不增加第二个问题，收据记 `host-permission`。启动工具直接使用对话启动决定。
 DSH project 仍不加载 home 插件，需要此集成时使用 global；安装成功只证明配置事务。
 
-Claude Code 原生 MCP elicitation 的显示与响应由其宿主权限策略及 Elicitation/ElicitationResult hooks 管理。
+Claude Code 的普通确认以其对 `confirm_control`/`confirm_native` 这次精确调用的工具权限许可为准，
+是否询问跟随其权限策略。
 WorkBuddy、Cursor 的通用原生确认接入尚未完成真实主宿主验证；不能仅凭安装成功宣称可用。
+在 Cursor、ZCode、WorkBuddy 或 Devin 中控制流程时，同宿主子代理不可用，执行平台与控制宿主相同的
+节点返回 `HOST_SUBAGENT_UNAVAILABLE`，须改选其他平台。
 缺少真实主宿主确认通道时，HUMAN 操作不可执行，不回退到模型回答、CLI 自报确认或 headless `NativeRespond`。
 
 只有带 `--force` 时，安装才会替换一个已存在的 formal-gates 目标。它不得把另一个
@@ -116,6 +132,8 @@ bootstrap、卸载或 workflow 写入；引导脚本不备份或覆盖既有 lau
 - DeepSeek Harness：`$DSH_HOME/skills/formal-gates`（默认 `~/.dsh`）
 - ZCode：`~/.zcode/skills/formal-gates`
 - WorkBuddy：`~/.codebuddy/skills/formal-gates`；项目级同对应目录，仅安装 CODEBUDDY.md 指令，不写 global hook。
+- Devin：Devin 配置目录下的 `skills/formal-gates`（Windows 为 `%APPDATA%/devin`，其他系统为
+  `$XDG_CONFIG_HOME/devin` 或 `~/.config/devin`）；项目级为 `<project>/.devin/skills/formal-gates`。
 
 项目级安装使用所选项目下的对应目录。hook 配置始终写固定 stable launcher 的绝对路径，
 不会指向可替换 target 内的 candidate binary。
@@ -127,6 +145,8 @@ bootstrap、卸载或 workflow 写入；引导脚本不备份或覆盖既有 lau
 - Cursor 项目：`<project>/.cursor/rules/formal-gates.mdc`
 - DeepSeek Harness 全局：`$DSH_HOME/AGENTS.md`；项目：`<project>/AGENTS.md`
 - ZCode 全局：`~/.zcode/AGENTS.md`；项目：`<project>/AGENTS.md`
+- WorkBuddy 全局：`~/.codebuddy/CODEBUDDY.md`；项目：`<project>/CODEBUDDY.md`
+- Devin 全局：Devin 配置目录下的 `AGENTS.md`；项目：`<project>/AGENTS.md`
 
 Cursor 全局只安装 `~/.cursor/formal-gates` 运行时和 `hooks.json` hook，不创建全局
 规则文件。当前规则直接取自 `SKILL.md` 中
@@ -156,6 +176,9 @@ $HOME/.local/bin/formal-gates uninstall --host dsh --scope global
 $HOME/.local/bin/formal-gates uninstall --host dsh --scope project --project <project>
 $HOME/.local/bin/formal-gates uninstall --host zcode --scope global
 $HOME/.local/bin/formal-gates uninstall --host zcode --scope project --project <project>
+$HOME/.local/bin/formal-gates uninstall --host workbuddy --scope global
+$HOME/.local/bin/formal-gates uninstall --host devin --scope global
+$HOME/.local/bin/formal-gates uninstall --host devin --scope project --project <project>
 ```
 
 它会删除所选 host 的 formal-gates 运行时目录、安装器拥有的 hook 条目和完整 marker
@@ -172,10 +195,11 @@ $HOME/.local/bin/formal-gates uninstall --host zcode --scope project --project <
 $HOME/.local/bin/formal-gates hook decide
 ```
 
-Codex 的安装命令会附加 `--provider codex`，Claude Code 附加 `--provider claude-code`；
+除 Cursor 外，安装命令都会附加宿主规范 ID 作为 `--provider`：Claude Code 为 `claude-code`，
+Codex 为 `codex`，DeepSeek Harness 为 `deepseek-harness`，ZCode 为 `zcode`，Devin 为 `devin`；
 该参数用于选择对应的 hook 决策协议。
 Codex 要求阻断结果通过 JSON 的
-`decision: "block"` 返回，同时 hook 进程退出码必须为 0；Claude Code、Cursor 和
+`decision: "block"` 返回，同时 hook 进程退出码必须为 0；Claude Code、Cursor、Devin 和
 DeepSeek Harness 的 Cordis 插件使用原有的拒绝退出码与通用 JSON 决策。ZCode 使用
 嵌套的 `hookSpecificOutput`/`permissionDecision` 决策对象，允许时不输出 JSON，拒绝时
 使用文档化的退出码 2 快速阻断。
@@ -205,8 +229,9 @@ QA 设计角色按已绑定身份工作；主代理编辑已确认需求/方案�
 同样放行。包含仓库内目标或无法可靠归类的复合 Bash 写入继续按角色墙处理，避免一条命令
 同时修改仓库内外时绕过保护。
 
-安装器配置写墙拦截。Claude Code、Codex 和 Cursor 的 hook，以及 DSH 的
-`tools/pre-execute` 插件事件和 ZCode 全局 `PreToolUse`，均使用该决策入口。
+安装器配置写墙拦截。Claude Code、Codex、Cursor 和 Devin（`config.json` 的 `PreToolUse`）的 hook，
+以及 DSH 的 `tools/pre-execute` 插件事件和 ZCode 全局 `PreToolUse`，均使用该决策入口；
+WorkBuddy 不写 hook。
 ZCode 当前运行时不读取项目级 hook 配置，项目安装写入 skill、`AGENTS.md` 指令与
 `.zcode/config.json` 中的 MCP 配置。
 

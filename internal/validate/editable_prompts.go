@@ -18,7 +18,7 @@ func editablePromptPath(path string) bool {
 		return true
 	}
 	dir := filepath.ToSlash(filepath.Dir(path))
-	return (dir == "prompts/actions" || dir == "gates") && filepath.Ext(path) == ".md"
+	return (dir == "prompts/actions" || dir == "prompts/shared" || dir == "gates") && filepath.Ext(path) == ".md"
 }
 
 func packageEntriesDigest(entries []PackageEntry) string {
