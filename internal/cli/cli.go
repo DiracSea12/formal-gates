@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
@@ -874,14 +875,15 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	// A user-exclusive candidate either may be decided in conversation or needs
+	// the user's own window; classify it once for both routes below.
+	conversationEligible := sync.OnceValues(func() (bool, error) { return f.ConversationControlEligible(*saved) })
 	if *conversation && userControl && streams.nativeForm != nil {
-		eligible, classificationErr := f.ConversationControlEligible(*saved)
-		if classificationErr != nil {
-			return 1, classificationErr
+		eligible, err := conversationEligible()
+		if err != nil {
+			return 1, err
 		}
-		if !eligible {
-			*conversation = false
-		}
+		*conversation = eligible
 	}
 	if *conversation {
 		acceptance, run, err = f.SubmitConversationControl(*saved)
@@ -889,10 +891,8 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		material := workflowReviewRequirementPackage(saved.Run, workflowRequirementPackage(*saved))
 		eligible := false
 		if streams.nativeForm != nil && saved.Event.Decide != nil && saved.Event.Decide.Review == nil && !material {
-			var classificationErr error
-			eligible, classificationErr = f.ConversationControlEligible(*saved)
-			if classificationErr != nil {
-				return 1, classificationErr
+			if eligible, err = conversationEligible(); err != nil {
+				return 1, err
 			}
 		}
 		confirmUser, interactionErr := workflowUserControlConfirmation(streams, f, *saved)
