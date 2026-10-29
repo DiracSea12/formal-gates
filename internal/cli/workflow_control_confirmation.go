@@ -69,13 +69,6 @@ func confirmWorkflowPendingAsk(streams IO, f *facade.Facade, root string, run fa
 		return false, err
 	}
 	defer func() { finish(err) }()
-	configuration, err := facade.StartConfiguration(root, run.Configuration.Name)
-	if err != nil {
-		return false, err
-	}
-	if !reflect.DeepEqual(configuration.Configuration, run.Configuration.Configuration) {
-		return false, fmt.Errorf("保存配置与已展示流程不一致，本次决定未提交；请查看当前流程后再确认")
-	}
 	userRequested, err := f.PendingUserControlRequest(ask.RequestID)
 	if err != nil {
 		return false, err
@@ -106,17 +99,6 @@ func confirmWorkflowPendingAsk(streams IO, f *facade.Facade, root string, run fa
 			return false, err
 		}
 	}
-	current, err := f.Show()
-	if err != nil {
-		return false, err
-	}
-	configuration, err = facade.StartConfiguration(root, run.Configuration.Name)
-	if err != nil {
-		return false, err
-	}
-	if current.Revision != run.Revision || !reflect.DeepEqual(configuration.Configuration, run.Configuration.Configuration) {
-		return false, fmt.Errorf("确认期间流程已变化，本次决定未提交；请查看更新后的内容再重试")
-	}
 	input.UserInput, err = workflowNativeUserInput(streams)
 	if err != nil {
 		return false, err
@@ -125,30 +107,19 @@ func confirmWorkflowPendingAsk(streams IO, f *facade.Facade, root string, run fa
 	if err != nil {
 		return false, err
 	}
+	// The candidate is prepared from the current run, so it also detects any
+	// change while the user was answering.
 	if candidate.Run.Revision != run.Revision || !reflect.DeepEqual(candidate.Run.Configuration, run.Configuration) || candidate.Event.Decide == nil || string(candidate.Event.Decide.Request) != ask.RequestID {
 		return false, fmt.Errorf("待办已变化，本次决定未提交；请重新查看当前待办")
+	}
+	if err := workflowUserConfigurationCurrent(candidate); err != nil {
+		return false, err
 	}
 	protected, err := f.UserControlRequired(candidate)
 	if err != nil {
 		return false, err
 	}
-	confirm := func(any) error {
-		if err := workflowInteractionContextError(streams); err != nil {
-			return err
-		}
-		current, err := f.Show()
-		if err != nil {
-			return err
-		}
-		configuration, err := facade.StartConfiguration(root, candidate.Run.Configuration.Name)
-		if err != nil {
-			return err
-		}
-		if current.Revision != candidate.Run.Revision || !reflect.DeepEqual(configuration.Configuration, candidate.Run.Configuration.Configuration) {
-			return fmt.Errorf("确认期间流程或保存配置已变化，本次决定未提交；请查看更新后的内容再重试")
-		}
-		return workflowInteractionContextError(streams)
-	}
+	confirm := func(any) error { return workflowInteractionContextError(streams) }
 	if protected {
 		_, _, err = f.SubmitUserControl(candidate, confirm)
 	} else {
