@@ -15,6 +15,7 @@ import (
 )
 
 func TestHostWorkerQAMaterialPreservesIssuedProtocolValues(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, _ := nativeQACheckDriverAt(t, testkit.ShortRoot(t), func(m *coverage.AcceptanceManifest) {
 		m.SharedSteps = []coverage.SharedStep{{ID: "prepare-input", Procedure: "Print prepared and capture the command exit and streams"}}

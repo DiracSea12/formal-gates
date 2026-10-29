@@ -3,7 +3,7 @@ package harness
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
+	"formal-gates/internal/atomicfile"
 )
 
 // ContentProof is the fixed shape of an evidence proof. It is a struct rather
@@ -27,7 +27,7 @@ type ContentProof struct {
 // caller supplies the path exactly as it wants it reported, so path formatting
 // stays with the caller and this function only reports failures.
 func FileProof(path string) (ContentProof, string) {
-	body, err := os.ReadFile(path)
+	body, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return ContentProof{}, "EVIDENCE_MISSING: " + path
 	}

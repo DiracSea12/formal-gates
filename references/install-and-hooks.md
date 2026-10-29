@@ -63,13 +63,22 @@ Claude Code 安装目标同时是一个插件目录：安装器写入 `.claude-p
 `${CLAUDE_PLUGIN_ROOT}` 为包根调用同一 `workflow serve` 的 `.mcp.json`，以及 `hooks/hooks.json`
 和原生 worker 模块 `hooks/native_worker.js`。Codex 安装目标写入 Code Mode driver
 `native_worker.js`；`program_source` 工具返回同一份随包 driver 源码。DSH global 的 Cordis 插件从同一控制服务发现工具。
+三个宿主驱动（Claude `internal/validate/claude_worker.js`、Codex `internal/validate/codex_worker.js`、
+DSH `internal/validate/dsh_plugin.mjs`）都在 `package_parts` 中声明，安装器从已通过不可变包回执的候选包读取其字节并原样写入宿主加载路径；
+字节与回执不符或候选包缺少驱动时，在写入任何安装位置前拒绝。Codex driver 另由程序内嵌供 `program_source` 返回，包校验要求内嵌副本与包内源码一致。
 Cursor 与 WorkBuddy 不由安装器登记控制 MCP。
 
-启动由模型依据明确的对话确认调用 `confirm_start` 或既有 `workflow start`，不依赖配置面板或原生启动表单；材料、配置与准入校验使用同一程序路径。流程内的普通控制决定与受管原生回答使用当前宿主的原生权限通道；回退／跳过、产品审与技术审意见处置、全量测试授权使用程序的[用户专属控制](formal-flow.md#用户专属控制)。
+启动由模型依据明确的对话确认调用 `confirm_start` 或既有 `workflow start`，不依赖配置面板或原生启动表单；材料、配置与准入校验使用同一程序路径。对于跳过后续已选节点，只有用户在对话中明确提出时才使用[用户专属控制](formal-flow.md#用户专属控制)的专用确认窗口；用户本人直接在配置面板选择并保存时，按真实面板选择生效，不重复弹窗。回到已完成节点，以及用户处置需求、产品审和技术审意见，仍必须使用专用确认窗口，普通宿主权限和面板保存不能代替。专用确认窗口不是设置面板。
 
-普通确认通道由宿主注册表决定：Codex 的流程内普通业务确认使用无待填写字段的标准 MCP Form；
+其他真实用户决定，包括普通需求修改、精确拓扑、开发计划、QA 与质量门问题的豁免或驳回和取消整个 run，可在对话明确表达，由主代理据实际决定提交程序原候选，不强制业务确认窗口。全量测试仍须单独获得真实用户对具体原调用的明确授权；授权可在对话中表达，不能由流程启动、计划批准或宿主权限放行代替。程序仍核对原调用、材料与源码。
+
+项目源码的 `confirm_conversation` 接纳用户已在聊天明确决定的程序原候选，核原 run、请求、配置、材料版本和具体调用；受保护原候选转真实确认窗口，不把聊天提交当作窗口响应。普通需求修改先冻结受影响工作，再绑定同一原 Ask 的完整修订材料；全测须先说明原命令、参数、目录、环境和源码并单独取得该调用授权。`configure_conversation` 复用既有 `settings` 原变化与作用域、版本校验，聊天跳过由真实用户在确认窗口决定，面板本人直接保存后续节点保持直接生效。说明和展示字段只给人理解，宿主身份、权限和授权来自真实调用、原候选及实际响应，不能由模型自述或普通权限放行替代。
+
+上述源码合同不证明当前安装或宿主连接已发布这些工具。本轮源码修改、历史安装证据、实际安装版本和未实测能力分别记录；须在实际安装后核对工具发现和相应原执行，不能把源码存在或离线验证写成最新安装成功。
+
+工具权限通道由宿主注册表决定：Codex 需要询问工具权限时使用无待填写字段的标准 MCP Form；
 Claude Code、Cursor、DSH、ZCode、WorkBuddy 和 Devin 以宿主对当前精确工具调用的权限许可为准，
-收据记 `"confirmation": "host-permission"`。以下权限规则只适用于普通确认；宿主按当前权限策略决定是否询问；
+收据记 `"confirmation": "host-permission"`。以下权限规则只适用于工具许可，不代替用户决定；宿主按当前权限策略决定是否询问；
 YOLO/bypass 下由宿主直接回应，不增加勾选项迫使宿主弹窗。父代理、子代理与跨平台子执行
 传递当前宿主的权限语义；子执行不能额外要求宿主已经免除的确认，也不能把此类弹窗透传回来。
 服务接纳的是原请求的宿主 `accept` 响应，不把 `decline` 改写为同意，不伪称发生真人点击。
@@ -78,7 +87,7 @@ YOLO/bypass 下由宿主直接回应，不增加勾选项迫使宿主弹窗。�
 
 同一 `workflow serve` 服务还发布 `configure` 工具，不新增独立 MCP 配置。
 安装后须通过宿主实际的工具发现确认它可见；已有连接可能需要重新连接才能刷新工具列表。
-`configure` 只打开配置面板并返回选择，不能代替启动的明确对话确认或流程内 `confirm_control`、`confirm_native` 的宿主权限决定。无配置面板时使用同一配置库的 `settings` 与对话入口；宿主既无原生确认响应、也无工具权限通道时停在原确认边界，不伪造批准或另建无交互流程。
+`configure` 只打开配置面板并返回选择；用户亲自在面板保存后续节点配置时，真实选择直接生效，不追加确认。面板保存不能代替启动的明确对话确认、回到已完成节点或意见处置的专用确认，也不能代替 `confirm_control`、`confirm_native` 的宿主权限决定。无配置面板时使用同一配置库的 `settings` 与对话入口；需要专用确认窗口而宿主不支持时保留原 Ask 并报告阻塞，不伪造窗口响应或另建无交互流程。
 
 Devin 3000.3 及以上版本复用同一安装事务、通用写入拦截 hook 和 `workflow serve`，
 不新增审批界面。项目 skill 位于 `.devin/skills/formal-gates`，规则位于 `AGENTS.md`；
@@ -86,10 +95,10 @@ Devin 3000.3 及以上版本复用同一安装事务、通用写入拦截 hook �
 `$XDG_CONFIG_HOME/devin` 或 `~/.config/devin`）。hook 合并到 `config.json`，
 控制 MCP 写入独立 `mcp_config.json` 的 `mcpServers`，由 Devin 展示原生审批：
 `confirm_control`/`confirm_native` 经 Devin 自身工具调用权限提示放行，
-到达服务的调用即视为已确认，收据记 `"confirmation": "host-permission"`；审批往返
+到达服务的调用表明该次工具许可已通过，收据记 `"confirmation": "host-permission"`；权限往返
 已实测（权限决定 → 工具调用 → 控制接纳）。`devin -p`（print/headless）或 Devin
 策略自动放行的权限模式（如 smart/bypass）下，宿主可能不经真人提示直接放行调用；
-这属 Devin 平台行为，收据仍如实记 `host-permission`。
+这属 Devin 平台行为，收据仍如实记 `host-permission`。工具许可不能代替专用确认窗口中的用户决定，或其他事项所需的真实用户决定。
 Devin 原生配置按 local、project、user 的优先级逐层覆盖；项目
 `.devin/mcp_config.local.json` 的同名服务器会覆盖 project/user 项，安装器不改这些用户自有覆盖项。
 当前只接受严格 JSON；带注释的 JSONC 配置会拒写并保持原字节。
@@ -105,22 +114,24 @@ DSH global 的既有 Cordis 插件从同一控制服务发现工具合同。DSH 
 权限决定，不增加第二个问题，收据记 `host-permission`。启动工具直接使用对话启动决定。
 DSH project 仍不加载 home 插件，需要此集成时使用 global；安装成功只证明配置事务。
 
-Claude Code 的普通确认以其对 `confirm_control`/`confirm_native` 这次精确调用的工具权限许可为准，
+Claude Code 的普通工具许可以其对 `confirm_control`/`confirm_native` 这次精确调用的权限许可为准，
 是否询问跟随其权限策略。
 WorkBuddy、Cursor 的通用原生确认接入尚未完成真实主宿主验证；不能仅凭安装成功宣称可用。
 在 Cursor、ZCode、WorkBuddy 或 Devin 中控制流程时，同宿主子代理不可用，执行平台与控制宿主相同的
 节点返回 `HOST_SUBAGENT_UNAVAILABLE`，须改选其他平台。
-缺少真实主宿主确认通道时，HUMAN 操作不可执行，不回退到模型回答、CLI 自报确认或 headless `NativeRespond`。
+缺少真实主宿主专用确认窗口时，要求该窗口的操作不可执行，不回退到模型回答、CLI 自报确认或 headless `NativeRespond`。
 
 只有带 `--force` 时，安装才会替换一个已存在的 formal-gates 目标。它不得把另一个
 host 的全局安装当作回退。
 
 引导文件 `install.command` 和 `install.bat` 会下载匹配的 release 源码与二进制、
 校验已发布的 checksum、组装本地包，把 binary 首次放到固定 stable launcher，再由该
-launcher 调用唯一原生安装事务。既有 launcher 拒绝 release 安装参数时，`--force`
-引导安装由已校验源码包内的实际 `bin/formal-gates` 执行同一原生事务，只允许更新默认
+launcher 调用唯一原生安装事务。已有 launcher 的 `--force` 引导安装由已校验发布包内的
+实际 `bin/formal-gates` 执行同一原生事务，由候选发布持有其内嵌宿主载荷，只允许更新默认
 固定 launcher，原 journal 在替换前保存原 launcher。源码 binary 不接受普通安装、
 bootstrap、卸载或 workflow 写入；引导脚本不备份或覆盖既有 launcher。
+既有 launcher 与已校验发布字节不同时，未指定 `--force` 的引导安装在原生事务前拒绝升级；
+字节相同的 launcher 仍由原生事务检查 release 与 host 目标是否允许写入，目标已存在时需指定 `--force`。
 
 ## 安装位置
 
@@ -136,7 +147,10 @@ bootstrap、卸载或 workflow 写入；引导脚本不备份或覆盖既有 lau
   `$XDG_CONFIG_HOME/devin` 或 `~/.config/devin`）；项目级为 `<project>/.devin/skills/formal-gates`。
 
 项目级安装使用所选项目下的对应目录。hook 配置始终写固定 stable launcher 的绝对路径，
-不会指向可替换 target 内的 candidate binary。
+不会指向可替换 target 内的 candidate binary。已登记目标的维护安装沿用 registry 记录的 `launcherPath`；
+经已登记 launcher 新装的目标共用该 launcher；只有没有登记 launcher 的首次安装才使用默认位置
+（Windows 未设 `HOME` 时为 `%LOCALAPPDATA%\formal-gates\bin`，否则为 `$HOME/.local/bin`）。
+因此 Git Bash 自动设置 `HOME` 不会改变已登记目标的维护入口。
 
 安装器维护的规则文件是：
 

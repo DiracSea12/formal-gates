@@ -16,7 +16,7 @@ func TestInstallerRemovesOwnedLifecycleHooksAndPreservesUserEntries(t *testing.T
 		for _, upgrade := range []bool{false, true} {
 			t.Run(provider+map[bool]string{true: "/upgrade", false: "/uninstall"}[upgrade], func(t *testing.T) {
 				root := t.TempDir()
-				target := installTarget{host: provider, targetPath: filepath.Join(root, "skill"), launcherPath: filepath.Join(root, "launcher"), hookConfig: filepath.Join(root, "hooks.json")}
+				target := withCandidateDriver(t, installTarget{host: provider, targetPath: filepath.Join(root, "skill"), launcherPath: filepath.Join(root, "launcher"), hookConfig: filepath.Join(root, "hooks.json")})
 				descriptor, _ := host.Lookup(provider)
 				events := map[string]any{}
 				for _, event := range retiredLifecycleHookEvents(descriptor.ID) {

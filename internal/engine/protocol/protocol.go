@@ -29,6 +29,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -245,6 +246,7 @@ type PendingAsk struct {
 
 // RecordedDecision preserves the user decision and its typed action.
 type RecordedDecision struct {
+	UserInput    *ControlUserInput         `json:"userInput,omitempty"`
 	Continuation *NodeContinuationDecision `json:"continuation,omitempty"`
 	Reset        *ResetDecision            `json:"reset,omitempty"`
 	Review       *ReviewDecisionPayload    `json:"review,omitempty"`
@@ -754,7 +756,9 @@ func NewState(view decision.State) *State {
 func (s *State) UnmarshalJSON(data []byte) error {
 	type stateJSON State
 	var decoded stateJSON
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	reader := json.NewDecoder(bytes.NewReader(data))
+	reader.DisallowUnknownFields()
+	if err := reader.Decode(&decoded); err != nil {
 		return fmt.Errorf("protocol: decode state: %w", err)
 	}
 	*s = State(decoded)

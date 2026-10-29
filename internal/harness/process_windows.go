@@ -47,7 +47,7 @@ func startChild(cmd *exec.Cmd, owned bool) (settle func() error, err error) {
 	var process windows.Handle
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, windows.TerminateJobObject(job, 1))
+			err = errors.Join(err, stopOwnedJob(job))
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
@@ -75,11 +75,70 @@ func startChild(cmd *exec.Cmd, owned bool) (settle func() error, err error) {
 	finished := make(chan error, 1)
 	go func() {
 		_, waitErr := windows.WaitForSingleObject(process, windows.INFINITE)
-		finished <- errors.Join(waitErr, windows.TerminateJobObject(job, 1))
+		finished <- errors.Join(waitErr, stopOwnedJob(job))
 	}()
 	return func() error {
 		return errors.Join(<-finished, windows.CloseHandle(process), windows.CloseHandle(job))
 	}, nil
+}
+
+var isProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+
+// Each job member is joined through its process handle before the next query.
+// Repeated queries include descendants created while earlier members stopped.
+func stopOwnedJob(job windows.Handle) error {
+	deadline := time.Now().Add(5 * time.Second)
+	wordSize := int(unsafe.Sizeof(uintptr(0)))
+	headerWords := 8 / wordSize // Two DWORD counts precede the native ULONG_PTR list.
+	list := make([]uintptr, headerWords+1)
+	for time.Now().Before(deadline) {
+		err := windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&list[0])), uint32(len(list)*wordSize), nil)
+		counts := (*[2]uint32)(unsafe.Pointer(&list[0]))
+		if errors.Is(err, windows.ERROR_MORE_DATA) || err == nil && counts[1] < counts[0] {
+			list = make([]uintptr, headerWords+int(counts[0]))
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("query owned job members: %w", err)
+		}
+		if counts[1] == 0 {
+			return nil
+		}
+		for _, pid := range list[headerWords : headerWords+int(counts[1])] {
+			if err := stopJobProcess(job, uint32(pid), deadline); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("owned job members did not finish terminating")
+}
+
+func stopJobProcess(job windows.Handle, pid uint32, deadline time.Time) (err error) {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open owned job member %d: %w", pid, err)
+	}
+	defer func() { err = errors.Join(err, windows.CloseHandle(process)) }()
+	var member int32
+	if ok, _, callErr := isProcessInJob.Call(uintptr(process), uintptr(job), uintptr(unsafe.Pointer(&member))); ok == 0 {
+		return fmt.Errorf("verify owned job member %d: %w", pid, callErr)
+	}
+	if member == 0 {
+		return nil
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return fmt.Errorf("owned job member %d did not finish terminating", pid)
+	}
+	terminateErr := windows.TerminateProcess(process, 1)
+	status, waitErr := windows.WaitForSingleObject(process, uint32((remaining+time.Millisecond-1)/time.Millisecond))
+	if status == windows.WAIT_OBJECT_0 && waitErr == nil {
+		return nil
+	}
+	return errors.Join(terminateErr, waitErr, fmt.Errorf("wait for owned job member %d: status %d", pid, status))
 }
 
 func resumeChild(pid uint32) error {

@@ -2,7 +2,7 @@ package harness
 
 // Devin's ACP execute sequence over the scripted fake peer: the new-session
 // turn through RunNative (the narrow command itself), the probe path, the
-// inline host-permission answer, the catalogue subprocess, the resume
+// held host-permission answer, the catalogue subprocess, the resume
 // unavailability classification and supervised cancellation. The peer
 // machinery is platform-neutral; the peerExecutable launcher differs per
 // platform only.
@@ -650,14 +650,14 @@ func TestDevinRunNativePreservesAuthenticationError(t *testing.T) {
 	}
 }
 
-// The host-permission request is answered inline with the host's own allow
-// option and recorded in interaction-status.json; the turn completes. A
-// request offering only reject options is cancelled the same way.
-func TestDevinPermissionAnsweredInline(t *testing.T) {
-	build := func(options string, wantOutcome, wantStatus string) func(*testing.T) {
+// The ordinary ACP turn cannot answer a permission until the original host
+// decision arrives. Rejection and cancellation never run the guarded effect.
+func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
+	build := func(selection nativeSelection, wantOutcome, wantOption string) func(*testing.T) {
 		return func(t *testing.T) {
+			options := `[{"optionId":"reject-1","name":"Reject","kind":"reject_once"},{"optionId":"allow-1","name":"Allow once","kind":"allow_once"}]`
 			stepsFor := func(workspace, directory string) []peerStep {
-				return []peerStep{
+				steps := []peerStep{
 					{On: `"method":"initialize"`,
 						Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
 					{On: `"method":"session/new"`,
@@ -670,41 +670,80 @@ func TestDevinPermissionAnsweredInline(t *testing.T) {
 						Semantics: devinTestAnswer,
 						Send:      `{"id":3,"result":{"stopReason":"end_turn","usage":{"totalTokens":5}}}`},
 				}
+				if wantOption == "allow-1" {
+					steps[3].Files = []peerFile{{Path: "guarded-effect", Body: "original operation"}}
+				}
+				return steps
 			}
 			scenario := newDevinScenario(t, stepsFor, nil)
-			var errout bytes.Buffer
-			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-			if code != 0 {
-				t.Fatalf("code = %d, stderr = %q", code, errout.String())
+			done := make(chan error, 1)
+			go func() { _, err := devinExecute(scenario.request, scenario.directory, false); done <- err }()
+			finished := false
+			cleanupNativePermissionPeer(t, scenario.directory, done, &finished)
+			var pending map[string]any
+			deadline := time.After(10 * time.Second)
+			for pending == nil {
+				select {
+				case err := <-done:
+					finished = true
+					t.Fatalf("permission turn completed before its host decision: %v; wire=%s", err, readTestFile(t, scenario.echoPath))
+				case <-deadline:
+					t.Fatal("original permission never became pending")
+				case <-time.After(10 * time.Millisecond):
+					records, _ := readNativePendings(scenario.directory)
+					for _, record := range records {
+						if getOf(record, "request_id") == "41" && getOf(record, "status") == "pending" {
+							pending = objectOrEmpty(record)
+						}
+					}
+				}
 			}
-			value := decodeTestJSON(t, stdout)
-			if textOf(getOf(value, "identity")) != "d-1" {
-				t.Fatalf("receipt = %v", value)
+			if !valuesEqual(pending["options"], decodeTestJSON(t, options)) || getOf(pending["toolCall"], "toolCallId") != "call-9" {
+				t.Fatalf("original permission identity or options changed: %v", pending)
+			}
+			if _, err := os.Stat(filepath.Join(scenario.directory, "guarded-effect")); !os.IsNotExist(err) {
+				t.Fatal("guarded effect ran before the host answered", err)
+			}
+			candidate, err := prepareNativeAnswer(nativeHeldQuestion{Directory: scenario.directory, Record: pending}, selection)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := submitNativeAnswer(candidate, "original-host-test-response"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				finished = true
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("original turn did not consume its host response")
 			}
 			reply := devinFrameByID(t, readTestFile(t, scenario.echoPath), 41)
 			outcome := objectOrEmpty(getOf(getOf(reply, "result"), "outcome"))
 			if !valuesEqual(outcome["outcome"], wantOutcome) {
 				t.Fatalf("reply outcome = %v, want %s", outcome, wantOutcome)
 			}
-			if wantOutcome == "selected" && !valuesEqual(outcome["optionId"], "allow-1") {
+			if wantOutcome == "selected" && !valuesEqual(outcome["optionId"], wantOption) {
 				t.Fatalf("reply optionId = %v", outcome)
 			}
 			status, err := readJSONFile(filepath.Join(scenario.directory, "interaction-status.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !valuesEqual(status, []any{map[string]any{"method": "session/request_permission", "status": wantStatus}}) {
+			if !valuesEqual(status, []any{map[string]any{"request_id": "41", "method": "session/request_permission", "status": "observed"}}) {
 				t.Fatalf("interaction-status = %v", status)
+			}
+			_, effectErr := os.Stat(filepath.Join(scenario.directory, "guarded-effect"))
+			if wantOption == "allow-1" && effectErr != nil || wantOption != "allow-1" && !os.IsNotExist(effectErr) {
+				t.Fatalf("guarded effect differs from the original host decision: %v", effectErr)
 			}
 		}
 	}
-	t.Run("allow selected", build(
-		`[{"optionId":"reject-1","name":"Reject","kind":"reject_once"},{"optionId":"allow-1","name":"Allow once","kind":"allow_once"}]`,
-		"selected", "permission-selected"))
-	t.Run("no allow option cancels", build(
-		`[{"optionId":"reject-1","name":"Reject","kind":"reject_once"}]`,
-		"cancelled", "permission-cancelled"))
+	t.Run("accepted", build(nativeSelection{Choice: 2}, "selected", "allow-1"))
+	t.Run("rejected", build(nativeSelection{Choice: 1}, "selected", "reject-1"))
+	t.Run("cancelled", build(nativeSelection{Cancel: true}, "cancelled", ""))
 }
 
 // A carried identity is attempted through session/load; the host's own

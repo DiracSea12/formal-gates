@@ -61,20 +61,23 @@ async function devtoolsPort() {
 		ws.send(JSON.stringify({ id, method, params: params || {} }));
 	});
 	await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-	await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true });
+	const footer = new URL(url).searchParams.get("probe") === "footer";
+	await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: footer ? Number(new URL(url).searchParams.get("scale") || 1) : 1, mobile: !footer });
 	await send("Page.enable");
 	await send("Page.navigate", { url });
-	// Screenshot-only runs have no driver block; give them a short settle.
-	const deadline = Date.now() + (shotPath ? 20000 : 110000);
+	if (footer) {
+		console.log(await require("./footer_hit_targets.js")(send, url));
+		ws.close();
+		proc.kill();
+		return;
+	}
+	// Wait until #domresult reports END or a driver crash.
+	const deadline = Date.now() + 110000;
 	for (;;) {
 		await sleep(500);
 		const r = await send("Runtime.evaluate", { expression: "(document.querySelector('#domresult')||{}).textContent || ''", returnByValue: true });
 		const text = (r && r.result && r.result.value) || "";
 		if (/END|driver-crashed/.test(text)) { console.log(text); break; }
-		if (shotPath) {
-			const nodes = await send("Runtime.evaluate", { expression: "document.querySelectorAll('.node').length", returnByValue: true });
-			if ((nodes && nodes.result && nodes.result.value) > 0) break;
-		}
 		if (Date.now() > deadline) { console.log("RESULT\nFAIL cdp-probe-timeout\n" + text); break; }
 	}
 	if (shotPath) await sleep(1500);

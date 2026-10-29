@@ -25,6 +25,7 @@ func TestStartRejectsPerRunFlowOverridesBeforeWriting(t *testing.T) {
 }
 
 func TestResetKeepsTheAppliedNodeSelection(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	home, err := os.UserHomeDir()
 	if err != nil {

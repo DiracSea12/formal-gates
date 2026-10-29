@@ -179,7 +179,7 @@ func ValidateConfiguration(configuration Configuration) error {
 	}
 	if configuration.Gates != nil {
 		for i, gate := range *configuration.Gates {
-			if strings.TrimSpace(gate) == "" || slices.Contains([]string{"blackbox", "whitebox", "merge", "merge-qa", "merge-gate"}, gate) {
+			if !IsOrdinaryGateID(gate) {
 				return fmt.Errorf("%q is not an ordinary gate", gate)
 			}
 			if slices.Contains((*configuration.Gates)[:i], gate) {
@@ -482,12 +482,7 @@ func WriteConfiguration(root, home, scope, name string, configuration Configurat
 			if scope == "user" {
 				path = effective.Files[0]
 			}
-			named, err := configurationMap(raw)
-			if err != nil {
-				return err
-			}
-			_, owned := named[name]
-			if existing.Source != path && !isBuiltinConfiguration(name) && !owned {
+			if existing.Source != path && !isBuiltinConfiguration(name) {
 				return fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", name, existing.Source, scope)
 			}
 		}
@@ -592,8 +587,7 @@ func unboundSavedConfiguration(raw map[string]json.RawMessage, effective Effecti
 	if err != nil {
 		return "", nil, err
 	}
-	_, owned := named[selected.Name]
-	if selected.Source != path && !owned {
+	if selected.Source != path {
 		return "", nil, fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", selected.Name, selected.Source, scope)
 	}
 	bound, err := resolveBindings()

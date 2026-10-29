@@ -43,6 +43,9 @@ var requiredFiles = []string{
 	"internal/harness/native_dsh.mjs",
 	"internal/harness/zcode_credential.mjs",
 	"internal/harness/native_workbuddy.mjs",
+	claudeWorkerDriver.source,
+	codexWorkerDriver.source,
+	dshPluginDriver.source,
 }
 
 var requiredDirs = []string{
@@ -75,6 +78,9 @@ var knownManifestParts = []string{
 	"internal/harness/native_dsh.mjs",
 	"internal/harness/zcode_credential.mjs",
 	"internal/harness/native_workbuddy.mjs",
+	claudeWorkerDriver.source,
+	codexWorkerDriver.source,
+	dshPluginDriver.source,
 }
 
 type manifest struct {
@@ -115,6 +121,9 @@ func Package(root string) Result {
 		if !isFile(path) {
 			result.add(file, "required package file is missing")
 		}
+	}
+	if body, err := readText(filepath.Join(root, filepath.FromSlash(codexWorkerDriver.source))); err == nil && body != codexWorkerSource {
+		result.add(codexWorkerDriver.source, "Codex worker source differs from embedded native program; rebuild the candidate binary")
 	}
 
 	validateSkillFrontmatter(root, &result)

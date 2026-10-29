@@ -40,6 +40,7 @@ func nativeMasterDriver(t *testing.T) *validationDriver {
 // Child creation consumes the confirmed baseline while preserving the original
 // intake and each run's own confirmation history through delivery and cleanup.
 func TestChildCreationInheritsConfirmedRequirementAndCoverage(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	inventory := func(source, point string) *protocol.CoverageInventory {
 		return &protocol.CoverageInventory{
@@ -159,7 +160,7 @@ func TestChildCreationInheritsConfirmedRequirementAndCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = other.Submit(request); err == nil {
+	if _, _, err = submitDirectUser(t, other, request); err == nil {
 		t.Fatal("child independently accepted a requirement change")
 	}
 	state := driverState(t, sibling)
@@ -203,6 +204,7 @@ func TestChildCreationInheritsConfirmedRequirementAndCoverage(t *testing.T) {
 }
 
 func TestChildCancellationUsesFrozenMembersAcrossRequirementControls(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, released := range []bool{false, true} {
 		for _, withdrawn := range []bool{false, true} {
@@ -287,6 +289,7 @@ func TestChildCancellationUsesFrozenMembersAcrossRequirementControls(t *testing.
 }
 
 func TestChildWaitingBoundariesPreserveUserDecisions(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, target := range []string{"master-creation", "preparing-child", "slice-checkpoint"} {
 		t.Run(target, func(t *testing.T) {
@@ -314,7 +317,7 @@ func TestChildWaitingBoundariesPreserveUserDecisions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			accepted, _, err := f.Submit(event)
+			accepted, _, err := submitDirectUser(t, f, event)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -345,7 +348,7 @@ func TestChildWaitingBoundariesPreserveUserDecisions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := f.Submit(decide); err != nil {
+			if _, _, err := submitDirectUser(t, f, decide); err != nil {
 				t.Fatal("visible decision could not be accepted", err)
 			}
 		})
@@ -442,7 +445,7 @@ func prepareChildFrontier(t *testing.T, master *validationDriver) *protocol.Stat
 		t.Fatal(err)
 	}
 	defer unlock()
-	if err := master.f.driveChildren(); err != nil {
+	if err := master.f.driveChildren(nil); err != nil {
 		t.Fatal(err)
 	}
 	s := driverState(t, master)
@@ -487,6 +490,7 @@ func prepareChildFrontier(t *testing.T, master *validationDriver) *protocol.Stat
 }
 
 func TestControllerCreatesIndependentChildrenFromAcceptedContent(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -643,6 +647,7 @@ func TestControllerCreatesIndependentChildrenFromAcceptedContent(t *testing.T) {
 }
 
 func TestPublicStartRejectsChildBeforeRunLockOrWrites(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := splitMaster(t)
 	opts := sliceChildStart(d, "caller-child", "lane-core", sliceChildReceipt(d.revision))
@@ -673,6 +678,7 @@ func (r *childWorkspaceInterruption) Run(dir, command string, args ...string) (s
 }
 
 func TestChildWorkspaceReopenPreservesExecutedPrefixes(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -732,6 +738,7 @@ func TestChildWorkspaceReopenPreservesExecutedPrefixes(t *testing.T) {
 }
 
 func TestChildWorkspaceReceiptRejectsWrongContentWithoutRelease(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := splitMaster(t)
 	s := prepareChildFrontier(t, d)
@@ -771,6 +778,7 @@ func TestChildWorkspaceReceiptRejectsWrongContentWithoutRelease(t *testing.T) {
 }
 
 func TestChildReleaseReopenUsesCommittedMapAfterLostResponse(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultReplaceAfter, persistence.FaultCommitResponseLost} {
 		t.Run(string(point), func(t *testing.T) {
@@ -781,7 +789,7 @@ func TestChildReleaseReopenUsesCommittedMapAfterLostResponse(t *testing.T) {
 				t.Fatal(err)
 			}
 			for {
-				progress, err := d.f.driveNative()
+				progress, err := d.f.driveNative(nil)
 				if err != nil {
 					unlock()
 					t.Fatal(err)
@@ -865,7 +873,7 @@ func abortCreationChild(t *testing.T, child *Facade) protocol.Event {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err := child.Submit(request)
+	_, run, err := submitDirectUser(t, child, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,7 +887,7 @@ func abortCreationChild(t *testing.T, child *Facade) protocol.Event {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err = child.Submit(decide)
+	_, run, err = submitDirectUser(t, child, decide)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -891,6 +899,7 @@ func abortCreationChild(t *testing.T, child *Facade) protocol.Event {
 }
 
 func TestPreparingChildAbortStopsCreationAndMasterAbortCleansTargets(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := splitMaster(t)
 	s := prepareChildFrontier(t, d)
@@ -948,6 +957,7 @@ func TestPreparingChildAbortStopsCreationAndMasterAbortCleansTargets(t *testing.
 }
 
 func TestPreparingChildDriveUsesParentThenChildWindow(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := splitMaster(t)
 	s := prepareChildFrontier(t, d)
@@ -978,6 +988,7 @@ func TestPreparingChildDriveUsesParentThenChildWindow(t *testing.T) {
 }
 
 func TestMasterAbortWaitsForReleasedChildEffectsBeforeTargetCleanup(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, inFlight := range []bool{false, true} {
 		t.Run(fmt.Sprintf("worker=%t", inFlight), func(t *testing.T) {
@@ -1104,7 +1115,7 @@ func TestMasterAbortWaitsForReleasedChildEffectsBeforeTargetCleanup(t *testing.T
 					t.Fatal("parent acceptance was copied into the child replay ledger")
 				}
 				before := installationFiles(t, c.stateDir)
-				if _, _, err := c.Submit(parentEvent); err == nil {
+				if _, _, err := submitDirectUser(t, c, parentEvent); err == nil {
 					t.Fatal("child replay accepted an event accepted only by its parent")
 				}
 				if _, err := c.Drive(); err != nil {
@@ -1169,6 +1180,7 @@ func retainNativeEvidence(t *testing.T, f *Facade) {
 // The producer's selected requirement, solution and reference stay together
 // through creation, recovery and a subsequent parent confirmation.
 func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, changed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {

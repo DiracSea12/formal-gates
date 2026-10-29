@@ -293,6 +293,19 @@ type Observation struct {
 	Result     coverage.ExecutionStatus `json:"result"`
 }
 
+// FailureResult binds a native failure to the original issued input.
+func FailureResult(input protocol.WorkerInput, eventID protocol.EventID, digest string, class authoring.FailureClass, reason string) (protocol.Event, error) {
+	event, err := protocol.NewWorkerResultEvent(eventID, input.Pending.ActionID, input.Provider, protocol.OutcomeRuntimeError, digest, class)
+	if err != nil {
+		return protocol.Event{}, err
+	}
+	if prior := developmentSource(input); prior != nil {
+		event.Result.SourceResult = prior.Digest
+	}
+	event.Result.InterruptionReason = reason
+	return event, event.Validate()
+}
+
 // InvalidResult binds program rejection to the original issued input and output.
 func InvalidResult(input protocol.WorkerInput, eventID protocol.EventID, digest, reason string) (protocol.Event, error) {
 	event, err := protocol.NewInvalidWorkerResultEvent(eventID, input.Pending.ActionID, input.Provider, digest, reason)
@@ -705,8 +718,12 @@ func ValidateDefinition(cd *compiler.CompiledDefinition) error {
 		return err
 	}
 	for _, step := range cd.Steps {
-		if _, agent := step.Payload.(compiler.CompiledAgentStep); !agent {
+		payload, agent := step.Payload.(compiler.CompiledAgentStep)
+		if !agent {
 			continue
+		}
+		if _, _, _, err := workerAction(string(payload.Handler)); err != nil {
+			return err
 		}
 		if step.IO.InputCodec != protocol.WorkerInputCodec || step.IO.OutputCodec != OutputCodec {
 			return fmt.Errorf("worker step %s has unsupported codecs %s/%s", step.Header.ID, step.IO.InputCodec, step.IO.OutputCodec)

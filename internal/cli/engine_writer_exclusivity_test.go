@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/prompts"
+	"formal-gates/internal/settings"
 	"formal-gates/internal/validate"
 )
 
@@ -117,8 +118,12 @@ func TestLegacyWritersCannotReachEngineRunState(t *testing.T) {
 // 产出稳定注册表与回执，Start 的 Admission 身份取自解析出的注册表记录（公开
 // CLI 打开 engine run 的唯一合法通道）。
 func startAdmittedEngineRun(t *testing.T, root string, nativeBase ...string) *facade.Facade {
+	return startAdmittedEngineRunWithProviders(t, root, nil, nativeBase...)
+}
+
+func startAdmittedEngineRunWithProviders(t *testing.T, root string, providers []string, nativeBase ...string) *facade.Facade {
 	t.Helper()
-	testkit.ConfigureNativePaths(t, root, "zcode")
+	testkit.ConfigureNativePaths(t, root, append([]string{"zcode"}, providers...)...)
 	source := writeInstallSource(t, "source")
 	if err := os.Remove(filepath.Join(source, "prompts", "actions", "sample-action.md")); err != nil {
 		t.Fatal(err)
@@ -160,10 +165,25 @@ func startAdmittedEngineRun(t *testing.T, root string, nativeBase ...string) *fa
 	if len(nativeBase) != 0 {
 		runner, base = vcs.ExecRunner{}, nativeBase[0]
 	}
-	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: runner, Request: facade.StartRequest{
+	receipt := writerIntakeReceipt(t, root)
+	var configured *settings.Effective
+	if len(providers) != 0 {
+		effective, err := facade.StartConfiguration(root, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, provider := range providers {
+			effective, err = settings.Freeze(provider, effective)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		configured = &effective
+	}
+	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: runner, Settings: configured, Request: facade.StartRequest{
 		RunID: "writer-exclusive", BaseSnapshot: base, Provider: admission.Provider,
 		DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest,
-		IntakeConfirmationReceipt: writerIntakeReceipt(t, root),
+		IntakeConfirmationReceipt: receipt,
 	}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 	if err != nil {
 		t.Fatal(err)

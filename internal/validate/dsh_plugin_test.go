@@ -45,9 +45,13 @@ func TestDshBootstrapChecksInstalledHookPayload(t *testing.T) {
 			}
 			target := report.Targets[0].TargetPath
 			plugin := filepath.Join(target, filepath.FromSlash(dshPluginFileRel))
+			candidate, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(dshPluginDriver.source)))
+			if err != nil {
+				t.Fatal(err)
+			}
 			hasPlugin := tc.scope == "global" && !tc.skipHooks
 			if data, err := os.ReadFile(plugin); hasPlugin {
-				if err != nil || string(data) != dshPluginSource {
+				if err != nil || !bytes.Equal(data, candidate) {
 					t.Fatalf("installed plugin bytes differ: %v", err)
 				}
 			} else if !os.IsNotExist(err) {
@@ -100,7 +104,7 @@ func TestDshBootstrapChecksInstalledHookPayload(t *testing.T) {
 			if _, err := Install(selfOptions); err != nil {
 				t.Fatalf("bootstrap rejected its own installed DSH package: %v", err)
 			}
-			if err := os.WriteFile(plugin, []byte(dshPluginSource+"\nchanged\n"), 0o600); err != nil {
+			if err := os.WriteFile(plugin, []byte(string(candidate)+"\nchanged\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "bootstrap target differs from source package") {
@@ -110,7 +114,7 @@ func TestDshBootstrapChecksInstalledHookPayload(t *testing.T) {
 			if _, err := Install(selfOptions); err == nil || !strings.Contains(err.Error(), "bootstrap target differs from source package") {
 				t.Fatalf("self bootstrap admitted altered plugin bytes: %v", err)
 			}
-			if got, err := os.ReadFile(plugin); err != nil || string(got) != dshPluginSource+"\nchanged\n" {
+			if got, err := os.ReadFile(plugin); err != nil || string(got) != string(candidate)+"\nchanged\n" {
 				t.Fatalf("rejected bootstrap changed plugin bytes: %v", err)
 			}
 			for path, want := range map[string][]byte{patch: patchBefore, options.RegistryPath: registryBefore} {
@@ -153,11 +157,12 @@ func TestDshPluginSourceOwnsRequiredInterceptionSurface(t *testing.T) {
 func TestDshPluginResolvesBesideHomePatch(t *testing.T) {
 	t.Parallel()
 	home := filepath.Join(t.TempDir(), "custom dsh home")
-	target := installTarget{
+	target := withCandidateDriver(t, installTarget{
+		host:       "dsh",
 		targetPath: filepath.Join(home, "skills", "formal-gates"),
 		hookConfig: filepath.Join(home, dshPatchFileName),
-	}
-	if _, err := configureDshHook(target); err != nil {
+	})
+	if _, err := configureInstallHook(target); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := readDshPatch(target.hookConfig)
@@ -178,7 +183,7 @@ func TestDshPluginResolvesBesideHomePatch(t *testing.T) {
 func TestDshHookReinstallPreservesUnchangedPatch(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	target := installTarget{host: "dsh", targetPath: filepath.Join(home, "skills", "formal-gates"), hookConfig: filepath.Join(home, dshPatchFileName)}
+	target := withCandidateDriver(t, installTarget{host: "dsh", targetPath: filepath.Join(home, "skills", "formal-gates"), hookConfig: filepath.Join(home, dshPatchFileName)})
 	if changed, err := configureInstallHook(target); err != nil || !changed {
 		t.Fatalf("initial hook installation changed=%t err=%v", changed, err)
 	}

@@ -13,6 +13,7 @@ import (
 )
 
 func TestRevisedQAOperationsUseOriginalNativeReceiptPipeline(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]

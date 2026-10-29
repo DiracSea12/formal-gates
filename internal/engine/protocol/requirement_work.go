@@ -169,6 +169,35 @@ func (state *State) RequirementWork(cd *compiler.CompiledDefinition) []Requireme
 	return work
 }
 
+// RequirementWorkCompleted reports completion of the original business work,
+// including the checks that belong to a development result.
+func (state *State) RequirementWorkCompleted(work RequirementWork, cd *compiler.CompiledDefinition) bool {
+	if state.TaskStatusOf(work.Task) != runtime.TaskTerminal {
+		return false
+	}
+	result, accepted := state.Results[work.ActionID]
+	if !accepted || result.Outcome != OutcomePass {
+		return false
+	}
+	if cd != nil && state.validationRole(work.Task, cd) == "engine.development.batch.v6" {
+		return state.developmentResultRecord(work.Task) != nil
+	}
+	if result.Validation == nil {
+		return true
+	}
+	if result.Validation.Status == "PASS" && !result.Validation.Checkpoint {
+		return true
+	}
+	if result.Validation.Status == "FAIL" && state.Validation != nil {
+		for _, wave := range state.Validation.Waves {
+			if target := wave.Targets[work.Task.String()]; target != nil && target.ResultAction == work.ActionID && target.Status == "FAIL" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func validateWorkDecisionShape(decisions []RequirementWorkDecision) error {
 	seen := map[string]bool{}
 	for _, choice := range decisions {

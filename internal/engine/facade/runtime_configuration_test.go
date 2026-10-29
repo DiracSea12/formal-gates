@@ -15,6 +15,7 @@ import (
 )
 
 func TestRunsBoundToOneConfigurationReadItsSavedValueAtDispatch(t *testing.T) {
+	requireEndToEnd(t)
 	first, root := workerMaterialFacade(t)
 	req, err := first.request()
 	if err != nil {
@@ -113,6 +114,7 @@ func TestRunsBoundToOneConfigurationReadItsSavedValueAtDispatch(t *testing.T) {
 }
 
 func TestBoundLibraryRequiresExactNamesAndReportsParsingFailure(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	if _, err := configurationLibrary(root)("2"); err == nil {
 		t.Fatal("run binding accepted a displayed position")
@@ -131,6 +133,7 @@ func TestBoundLibraryRequiresExactNamesAndReportsParsingFailure(t *testing.T) {
 }
 
 func TestConfigurationNodeStatesPreviewsCandidateWithoutChangingRun(t *testing.T) {
+	requireEndToEnd(t)
 	f, _ := workerMaterialFacade(t)
 	candidate := settings.Configuration{
 		QAModes:       []string{},
@@ -169,6 +172,7 @@ func TestConfigurationNodeStatesPreviewsCandidateWithoutChangingRun(t *testing.T
 }
 
 func TestReopenKeepsFrozenValuesAndAppliedConfiguration(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	before, err := f.engine.Load()
 	if err != nil {
@@ -199,6 +203,7 @@ func TestChildSettingsCarryTheBoundNameWithoutAFrozenSuite(t *testing.T) {
 }
 
 func TestChildReadsMasterBoundConfigurationAfterCreation(t *testing.T) {
+	requireEndToEnd(t)
 	master := nativeMasterDriver(t)
 	platform := selectionPlatformFixture(t, "shared-child", true)
 	first := saveExecution(t, master.f, ExecutionSelectionInput{Node: "development", Platform: platform.descriptor.ID, Model: "Careful"})

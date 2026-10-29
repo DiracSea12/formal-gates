@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,35 +12,48 @@ import (
 	"path/filepath"
 
 	"formal-gates/internal/host"
-	"formal-gates/internal/settings"
 )
 
 func (p *nativePlatform) SelectionOptions(root, runtimeTarget string, native map[string]string, model string) (host.SelectionCatalogue, error) {
+	return p.SelectionOptionsContext(context.Background(), root, runtimeTarget, native, model)
+}
+
+func (p *nativePlatform) SelectionOptionsContext(ctx context.Context, root, runtimeTarget string, native map[string]string, model string) (host.SelectionCatalogue, error) {
+	if err := ctx.Err(); err != nil {
+		return host.SelectionCatalogue{}, err
+	}
 	values := maps.Clone(native)
 	if values == nil {
 		values = map[string]string{}
-	}
-	if err := p.ResolveNativePaths(values, map[string]string{}); err != nil {
-		return host.SelectionCatalogue{}, err
-	}
-	binding, err := NativeBinding(p.InstallName, settings.Values{Native: values})
-	if err != nil {
-		return host.SelectionCatalogue{}, err
 	}
 	directory, err := os.MkdirTemp("", "formal-gates-selection-")
 	if err != nil {
 		return host.SelectionCatalogue{}, err
 	}
 	defer os.RemoveAll(directory)
-	request := map[string]any{"provider": p.InstallName, "binding": binding, "workspace": root, "read_only": true, "probe": true, "selection_options": true, "selection_model": model}
+	request := map[string]any{"provider": p.InstallName, "native": values, "workspace": root, "read_only": true, "probe": true, "selection_options": true, "selection_model": model}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		return host.SelectionCatalogue{}, err
 	}
 	cmd := exec.Command(filepath.Join(runtimeTarget, "bin", "formal-gates"), "harness", "native", directory)
 	cmd.Dir = root
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	var stderr, stdout bytes.Buffer
+	cmd.Stderr, cmd.Stdout = &stderr, &stdout
+	proc, err := StartOwnedProcess(cmd)
+	if err != nil {
+		return host.SelectionCatalogue{}, err
+	}
+	select {
+	case <-ctx.Done():
+		_ = proc.Stop()
+		return host.SelectionCatalogue{}, ctx.Err()
+	case <-proc.Done():
+		err = proc.Join()
+	}
+	if ctx.Err() != nil {
+		return host.SelectionCatalogue{}, ctx.Err()
+	}
+	out := stdout.Bytes()
 	if err != nil {
 		if nativeStderr, openErr := os.Open(filepath.Join(directory, "host.stderr")); openErr == nil {
 			stderr.WriteByte('\n')
@@ -50,9 +64,13 @@ func (p *nativePlatform) SelectionOptions(root, runtimeTarget string, native map
 	}
 	var result struct {
 		Catalogue *host.SelectionCatalogue `json:"selection_options"`
+		Native    map[string]string        `json:"selection_native"`
 	}
 	if err := json.Unmarshal(out, &result); err != nil {
 		return host.SelectionCatalogue{}, err
+	}
+	if !maps.Equal(result.Native, values) || result.Native == nil {
+		return host.SelectionCatalogue{}, fmt.Errorf("native selection runtime did not acknowledge the candidate settings")
 	}
 	if result.Catalogue == nil {
 		return host.SelectionCatalogue{}, fmt.Errorf("%s: native model options are unavailable", p.InstallName)

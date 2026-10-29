@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -166,7 +167,7 @@ func domResults(t *testing.T, dump string) {
 
 func startDomServer(t *testing.T, b Backend, ready chan struct{}, wraps ...func(http.Handler) http.Handler) (*Server, context.CancelFunc) {
 	t.Helper()
-	server, err := NewServer(b)
+	server, err := NewServer(b.Home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +236,7 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 	}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +276,7 @@ func TestPanelDOMSaveTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +308,7 @@ func TestPanelDOMSupersededIntake(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow(candidate)
+	window, err := server.NewWindow(root, candidate, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,13 +381,13 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 	saved := &saveLog{}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready, recordSaves(saved))
-	window, err := server.NewWindow(candidate)
+	window, err := server.NewWindow(root, candidate, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	keepDomWindowAlive(t, server, window.ID)
 	// Once the page has saved and re-dirtied its draft, supersede the
-	// candidate so the window must drop back to the real run context.
+	// candidate so the window returns to the library while keeping the draft.
 	go func() {
 		select {
 		case <-ready:
@@ -435,7 +436,7 @@ func TestPanelDOMMobileBounds(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +450,7 @@ func TestPanelDOMDesktopScreenshot(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +485,7 @@ func TestPanelDOMQAToggles(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +532,7 @@ func TestPanelDOMGateSelection(t *testing.T) {
 				return mux
 			}
 			server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(&tupleLog{}), gateDirectory)
-			window, err := server.NewWindow("")
+			window, err := server.NewWindow(root, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -551,6 +552,104 @@ func TestPanelDOMGateSelection(t *testing.T) {
 	}
 }
 
+func TestPanelDOMGateSources(t *testing.T) {
+	browser := panelBrowser(t)
+	for _, viewport := range []struct {
+		name          string
+		width, height int
+	}{{"desktop", 1440, 900}, {"mobile", 390, 844}} {
+		t.Run(viewport.name, func(t *testing.T) {
+			b, _, dirs := gateFixture(t)
+			putJSON(t, filepath.Join(dirs["user"], "complexity-gate.md"), "# 用户门\n\n用户正文摘要。\n")
+			putJSON(t, filepath.Join(dirs["project"], "quality.md"), "---\n简介: 项目 YAML 简介。\n---\n# 项目门\n\n项目正文摘要 <b>文本</b>。\n")
+			putJSON(t, filepath.Join(dirs["project"], "heading-only.md"), "# 只有标题\n")
+			server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
+			window, err := server.NewWindow(b.Root, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keepDomWindowAlive(t, server, window.ID)
+			domResults(t, cdpDOM(t, browser, window.URL+"&probe=gatesources", viewport.width, viewport.height))
+		})
+	}
+}
+
+func TestPanelDOMGateDeletePreservesConcurrentDraftConflict(t *testing.T) {
+	browser := panelBrowser(t)
+	b, _, _ := gateFixture(t)
+	config := settings.DefaultConfiguration()
+	selected := []string{"custom"}
+	config.Gates = &selected
+	if _, err := settings.WriteConfiguration(b.Root, b.Home, "project", "工作", config, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.UseConfiguration(b.Root, b.Home, "project", "工作", nil); err != nil {
+		t.Fatal(err)
+	}
+	wrap := func(next http.Handler) http.Handler {
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/gates", func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			var request gateRequest
+			if err := json.Unmarshal(body, &request); err != nil {
+				t.Error(err)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			recorder := httptest.NewRecorder()
+			next.ServeHTTP(recorder, r)
+			if request.Operation == "delete" && recorder.Code == http.StatusOK {
+				_, err := settings.EditConfiguration(b.Root, b.Home, "project", "工作", nil, func(c *settings.Configuration) error { c.RoundLimits = map[string]int{"product-review": 5}; return nil })
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			for name, values := range recorder.Header() {
+				w.Header()[name] = values
+			}
+			w.WriteHeader(recorder.Code)
+			_, _ = w.Write(recorder.Body.Bytes())
+		})
+		mux.Handle("/", next)
+		return mux
+	}
+	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}), wrap)
+	window, err := server.NewWindow(b.Root, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	domResults(t, cdpDOM(t, browser, window.URL+"&probe=gatedeleteconflict", 1440, 900))
+}
+
+func TestPanelDOMGateEditor(t *testing.T) {
+	browser := panelBrowser(t)
+	b, _, _ := gateFixture(t)
+	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
+	window, err := server.NewWindow(b.Root, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	domResults(t, cdpDOM(t, browser, window.URL+"&probe=gateeditor", 1440, 900))
+}
+
+func TestPanelDOMGateEditorMobile(t *testing.T) {
+	browser := panelBrowser(t)
+	b, _, _ := gateFixture(t)
+	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
+	window, err := server.NewWindow(b.Root, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	domResults(t, cdpDOM(t, browser, window.URL+"&probe=gateeditor", 390, 844))
+}
+
 // TestPanelDOMTwoRuns switches between two runs bound to different
 // configurations on the same root/admission fixture and checks the bound
 // configuration loads rather than only the selector label changing.
@@ -560,12 +659,45 @@ func TestPanelDOMTwoRuns(t *testing.T) {
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	keepDomWindowAlive(t, server, window.ID)
 	dump := runDOM(t, browser, window.URL+"&probe=runs")
+	domResults(t, dump)
+}
+
+func TestPanelDOMOpensRequestedRun(t *testing.T) {
+	browser := panelBrowser(t)
+	home := panelHome(t)
+	root, _, _ := panelRun(t, home)
+	panelBoundRun(t, root, home, "panel-run-2", "备选")
+	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	window, err := server.NewWindow(root, "", "panel-run-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	dump := runDOM(t, browser, window.URL+"&probe=requestedrun")
+	domResults(t, dump)
+}
+
+func TestPanelDOMRunAlreadyOpenKeepsSelection(t *testing.T) {
+	browser := panelBrowser(t)
+	home := panelHome(t)
+	root, _, _ := panelRun(t, home)
+	panelBoundRun(t, root, home, "panel-run-2", "备选")
+	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	if _, err := server.NewWindow(root, "", "panel-run"); err != nil {
+		t.Fatal(err)
+	}
+	window, err := server.NewWindow(root, "", "panel-run-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	dump := runDOM(t, browser, window.URL+"&probe=runconflict")
 	domResults(t, dump)
 }
 
@@ -584,7 +716,7 @@ func TestPanelDOMRevisionConflict(t *testing.T) {
 	}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +765,7 @@ func TestPanelDOMSaveCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,8 +813,11 @@ func execselMiddleware(log *tupleLog) func(http.Handler) http.Handler {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/execution-options", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
-			visit := log.add(q.Get("configuration") + "|" + q.Get("node") + "|" + q.Get("platform") + "|" + q.Get("model"))
+			visit := log.add(q.Get("configuration") + "|" + q.Get("node") + "|" + q.Get("platform") + "|" + q.Get("model") + "|" + q.Get("runId"))
 			platform := q.Get("platform")
+			if platform == "" {
+				platform = "codex"
+			}
 			platforms := []string{"codex", "zcode", "devin"}
 			installed := map[string]any{"codex": true, "zcode": true, "devin": false}
 			if platform == "default" {
@@ -781,7 +916,7 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A saved provider whose executable is absent from PATH must stay visible
-	// (marked 未安装), and a saved provider that names the orchestrating host
+	// (marked 未识别), and a saved provider that names the orchestrating host
 	// must render as a clean 宿主（主代理） state, not a dumped internal error.
 	adapterless := settings.Configuration{Execution: map[string]settings.ExecutionChoice{"repair": {Provider: "devin"}}}
 	if _, err := settings.WriteConfiguration(root, home, "project", "devin配置", adapterless, false, nil); err != nil {
@@ -793,7 +928,7 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 	}
 	log := &tupleLog{}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(log))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,28 +952,28 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 	domResults(t, dump)
 	for _, entry := range log.all() {
 		parts := strings.Split(entry, "|")
-		if len(parts) != 4 {
+		if len(parts) != 5 {
 			t.Fatalf("recorded tuple malformed: %q", entry)
 		}
-		if parts[0] != "默认" || parts[1] != "development" {
-			t.Fatalf("catalogue query did not use the shared builtin context: %q", entry)
+		if parts[1] != "development" || parts[4] == "" && parts[0] != "默认" || parts[4] != "" && (parts[4] != "options-lock" || parts[0] != "宿主配置") {
+			t.Fatalf("catalogue query did not use its library or bound run context: %q", entry)
 		}
 	}
 	// Nodes and configurations share provider/model answers, including the
 	// same native catalogue reached through different saved overrides.
 	want := []string{
-		"默认|development||",
-		"默认|development|zcode|",
-		"默认|development|zcode|model-B2",
-		"默认|development|zcode|model-B",
-		"默认|development|codex|",
-		"默认|development|devin|",
-		"默认|development|default|",
-		"默认|development|codex|model-A",
-		"默认|development|codex|model-A",
-		"默认|development|codex|model-A",
-		"默认|development|codex|model-A",
-		"默认|development|zcode|",
+		"默认|development|||",
+		"默认|development|zcode||",
+		"默认|development|zcode|model-B2|",
+		"默认|development|zcode|model-B|",
+		"默认|development|devin||",
+		"默认|development|default||",
+		"默认|development|codex|model-A|",
+		"默认|development|codex|model-A|",
+		"默认|development|codex|model-A|",
+		"默认|development|codex|model-A|",
+		"宿主配置|development|zcode||options-lock",
+		"默认|development|zcode||",
 	}
 	if got := log.all(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("option queries = %v, want exactly %v", got, want)
@@ -896,7 +1031,7 @@ func TestPanelDOMZoomFloorKeepsClickedNode(t *testing.T) {
 		},
 	}
 	server, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{injected}, nil))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -918,7 +1053,7 @@ func TestPanelDOMBoundRunsBadge(t *testing.T) {
 	backend := Backend{Root: root, Home: home}
 	bindings := map[string][]string{"别的": {"ghost-1", "ghost-2", "ghost-3"}}
 	server, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, nil, bindings))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -950,7 +1085,7 @@ func TestPanelDOMBadConfigRecovery(t *testing.T) {
 	}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -981,7 +1116,7 @@ let step = "init";
 const fin0 = () => { let p = document.querySelector("#probeResult"); if (!p) { p = document.createElement("pre"); p.id = "probeResult"; document.body.appendChild(p); } p.textContent = "RESULT\n" + R.join("\n"); };
 const ok = (n, c) => { R.push((c ? "PASS" : "FAIL") + " " + n); fin0(); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const pace = () => fetch("/api/state").catch(() => {});
+const pace = () => fetch("/api/state?root=" + encodeURIComponent(BOOT.root)).catch(() => {});
 const until = async (fn, n) => { for (let i = 0; i < (n || 240); i++) { const v = await fn(); if (v) return v; await pace(); await sleep(50); } return null; };
 const q = s => document.querySelector(s);
 const click = e => e && e.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -1038,15 +1173,15 @@ ok("batch and final gates share the selected responsibility", [...document.query
 click(q("#insp .iconbtn"));
 await until(() => !q(".inspector.open"));
 
-// Step "seal node": the seal renders as a non-configurable terminal operation —
-// not focusable, not selectable, and it opens no inspector.
+// The terminal operation opens read-only information without configuration controls.
 step = "seal node";
 const seal = q('.node[data-key="v-seal"]');
 ok("terminal seal node rendered", !!seal);
-ok("seal node is a non-configurable operation", !!seal && seal.classList.contains("op") && seal.classList.contains("terminal") && seal.getAttribute("tabindex") === "-1");
+ok("seal node is a non-configurable operation", !!seal && seal.classList.contains("op") && seal.classList.contains("terminal") && seal.getAttribute("tabindex") === "0");
 click(seal);
 await sleep(120);
-ok("seal node cannot be selected", !q(".node.sel") && !q(".inspector.open"));
+ok("seal node opens read-only information", q('.node.sel[data-key="v-seal"]') && q(".inspector.open h3")?.textContent === "封板 Seal" && !q(".inspector input,.inspector select,.inspector .tg"));
+click(q("#insp .iconbtn"));
 
 // Step "repair return manifold": one return path per verification head, and no
 // sampled point of any path falls inside a node box; the manifold is captioned.
@@ -1303,7 +1438,7 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 	server, _ := startDomServer(t, backend, nil,
 		injectStateMiddleware(backend, []RunSummary{injected}, nil),
 		domProbeMiddleware(t, flowCanvasProbe))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1311,7 +1446,7 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 	dump := runDOM(t, browser, window.URL+"&probe=flowcanvas", "--window-size=1440,900")
 	domResults(t, dump)
 	mobileServer, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{injected}, nil))
-	mobileWindow, err := mobileServer.NewWindow("")
+	mobileWindow, err := mobileServer.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1367,7 +1502,7 @@ func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
 	candidate := filepath.Join(root, "intake.json")
 	putJSON(t, candidate, string(data))
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, intakeDevelopmentPlanProbe))
-	window, err := server.NewWindow(candidate)
+	window, err := server.NewWindow(root, candidate, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,7 @@ func passDevelopmentBatchGates(d *validationDriver) {
 
 // A delivery batch's ordinary gate must pass before its dependent batch starts.
 func TestDevelopmentGatePrecedesDependentBatch(t *testing.T) {
+	requireEndToEnd(t)
 	p := commandPlan()
 	consumer := commandPlan().Batches[0]
 	consumer.ID = "consumer"
@@ -70,6 +71,7 @@ func TestDevelopmentGatePrecedesDependentBatch(t *testing.T) {
 }
 
 func TestDevelopmentGatesKeepIndependentBatchesAndQADesignParallel(t *testing.T) {
+	requireEndToEnd(t)
 	p := commandPlan()
 	independent := commandPlan().Batches[0]
 	independent.ID = "independent"
@@ -140,6 +142,7 @@ func TestDevelopmentGatesKeepIndependentBatchesAndQADesignParallel(t *testing.T)
 }
 
 func TestDevelopmentGateDeselectionReleasesTheDependencyAndReplays(t *testing.T) {
+	requireEndToEnd(t)
 	p := commandPlan()
 	consumer := commandPlan().Batches[0]
 	consumer.ID = "consumer"
@@ -178,6 +181,7 @@ func TestDevelopmentGateDeselectionReleasesTheDependencyAndReplays(t *testing.T)
 }
 
 func TestSliceDevelopmentGatePrecedesItsDependentBatch(t *testing.T) {
+	requireEndToEnd(t)
 	p := splitCommandPlan()
 	consumer := p.Batches[0]
 	consumer.ID, consumer.Artifacts = "consumer", []string{"consumer.go"}
@@ -222,6 +226,7 @@ func TestSliceDevelopmentGatePrecedesItsDependentBatch(t *testing.T) {
 }
 
 func TestDevelopmentGatesPreserveUnequalDiamondSourcesThroughFinalQA(t *testing.T) {
+	requireEndToEnd(t)
 	p := commandPlan()
 	p.Batches = nil
 	for _, id := range []string{"a", "b", "c", "d", "e"} {
@@ -369,6 +374,7 @@ func TestDevelopmentGatesPreserveUnequalDiamondSourcesThroughFinalQA(t *testing.
 // Configuration changes preserve a repaired batch duty independently of the
 // frozen FINAL QA design and the later dependent delivery.
 func TestRepairedDevelopmentGateKeepsItsResponsibilityAcrossConfiguration(t *testing.T) {
+	requireEndToEnd(t)
 	for _, change := range []string{"unchanged", "add", "remove", "empty", "disabled", "restore"} {
 		t.Run(change, func(t *testing.T) {
 			selected := []string{"quality", "blackbox"}

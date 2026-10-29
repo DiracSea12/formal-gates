@@ -30,8 +30,10 @@ import (
 
 // The canonical artifact declares the current engine writer and public surface.
 const (
-	artifactSchema           = "https://formal-gates.dev/schema/workflow-definition-v2.json"
-	ArtifactID               = "formal-gates.workflow"
+	artifactSchema = "https://formal-gates.dev/schema/workflow-definition-v2.json"
+	ArtifactID     = "formal-gates.workflow"
+	// StateSchemaVersion binds persisted data and its event, receipt and recovery
+	// interpretation. Incompatible interpretation requires a different version.
 	StateSchemaVersion       = "3"
 	artifactWriter           = "engine"
 	artifactTransactionOwner = "engine"

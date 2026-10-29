@@ -765,6 +765,9 @@ func guardedFunnelFixture(t *testing.T) (*Engine, *State, runtime.TaskKey) {
 	must(reg.RegisterCodec("codec.any.in"))
 	must(reg.RegisterCodec("codec.any.out"))
 	must(reg.RegisterPredicate(reviewResultPredicate))
+	must(reg.RegisterHandler("engine.check", authoring.RunnerHostAdapter))
+	must(reg.RegisterSchema("schema.check"))
+	must(reg.RegisterOperation("op.check"))
 	header := func(id string, deps ...string) authoring.Header {
 		ds := make([]authoring.StepID, 0, len(deps))
 		for _, d := range deps {
@@ -785,9 +788,11 @@ func guardedFunnelFixture(t *testing.T) (*Engine, *State, runtime.TaskKey) {
 		must(err)
 		return step
 	}
+	check, err := authoring.NewHostActionStep(header("check.execute", "qa.execution"), authoring.IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out"}, authoring.HostActionSpec{Handler: "engine.check", Boundary: authoring.BoundaryExternalCapability, Operation: "op.check", Schema: "schema.check"})
+	must(err)
 	cd, err := compiler.Compile(&compiler.Definition{
 		Version: "1", EntryNode: "funnel",
-		Steps: []authoring.Step{parse, agent("development.worker", "engine.development.batch.v6"), agent("qa.execution", "engine.qa.execution.v4")},
+		Steps: []authoring.Step{parse, agent("development.worker", "engine.development.batch.v6"), agent("qa.execution", "engine.qa.execution.v4"), check},
 	}, reg)
 	must(err)
 	engine, err := New(mustStoreAt(t, t.TempDir()), Config{InternalSteps: fixtureInternalSteps(), Definition: cd, Registry: reg, Capacity: 4})

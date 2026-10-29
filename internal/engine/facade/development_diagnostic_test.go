@@ -17,6 +17,7 @@ import (
 )
 
 func TestFailedDevelopmentBuildCarriesOriginalDiagnosticsToContinuation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	const command = "go build app.go"
 	f, state, base := developmentCheckFixture(t,

@@ -218,6 +218,7 @@ func (r *mergeInterruption) Run(dir, command string, args ...string) (string, er
 }
 
 func TestMainlineReopenAdmitsOriginalNativePrefixes(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []string{"merge", "commit", "cases", "candidate"} {
 		t.Run(point, func(t *testing.T) {
@@ -277,6 +278,7 @@ func submitMainlineTarget(t *testing.T, master *validationDriver) {
 }
 
 func TestMainlineIntegratesFixedOrderWithFrozenCasesAndFullChildGates(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineChildren(t, "")
 	state := driverState(t, master)
@@ -354,6 +356,7 @@ func TestMainlineIntegratesFixedOrderWithFrozenCasesAndFullChildGates(t *testing
 }
 
 func TestMainlineConflictWorkerHasExactContentAuthority(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, _ := mainlineChildren(t, "text")
 	id, input := master.action("engine.merge.resolve.v3")
@@ -411,6 +414,7 @@ func mainlineResult(input protocol.ValidationInput) protocol.ValidationResult {
 }
 
 func TestMainlineCapacityRefillAndRepairUseOneFinalCandidate(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", false)
 	engine, err := protocol.New(master.f.store, protocol.Config{NativeRoot: master.f.root, Definition: master.f.definition, Registry: definition.Registry(), Capacity: 3, CostSource: CostSourceBridge(master.f.root, master.f.runID), ClaimDispatch: dispatchClaimBridge(master.f.root, master.f.runID, master.f.admission), WorkerExecution: workerExecutionBridge(master.f.root, master.f.runID)})
@@ -577,6 +581,7 @@ func TestMainlineCapacityRefillAndRepairUseOneFinalCandidate(t *testing.T) {
 }
 
 func TestMainlineReusesOnlyEqualOriginalFullGateInputs(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", true)
 	master.drive()
@@ -636,6 +641,7 @@ func assertNoMainlineResources(t *testing.T, master *validationDriver) {
 }
 
 func TestMainlineNativeChoicesPreserveNonConflictContent(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, kind := range []string{"binary", "delete"} {
 		t.Run(kind, func(t *testing.T) {
@@ -697,6 +703,7 @@ func TestMainlineNativeChoicesPreserveNonConflictContent(t *testing.T) {
 }
 
 func TestMainlineAbortReconcilesPrefixAndStopsConflictWorker(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []string{"prefix", "later-commit", "worker"} {
 		t.Run(point, func(t *testing.T) {
@@ -762,6 +769,7 @@ func TestMainlineAbortReconcilesPrefixAndStopsConflictWorker(t *testing.T) {
 }
 
 func TestMainlineReopensDeliveryAndPartialCleanup(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []string{"promotion", "cleanup"} {
 		t.Run(point, func(t *testing.T) {
@@ -953,6 +961,7 @@ func TestMainlineReopensDeliveryAndPartialCleanup(t *testing.T) {
 }
 
 func TestMainlineTextSeparatorsResolveAndReopen(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, _ := mainlineChildren(t, "markdown")
 	id, input := master.action("engine.merge.resolve.v3")
@@ -997,6 +1006,7 @@ func TestConflictContextPreservesSeparatorsBetweenNativeHunks(t *testing.T) {
 }
 
 func TestMasterPreparesMissingCallsAfterNativeIntegration(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	plan := splitCommandPlan("parser", "command", "tooling")
 	var master *protocol.DevelopmentBatch

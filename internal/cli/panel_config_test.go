@@ -10,11 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"formal-gates/internal/panel"
 )
 
 // The panel service child is this test binary re-executed; init() catches the
@@ -40,6 +43,8 @@ func TestConfigServeOwnedStopsOnStdinEOF(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 
 	stdin, owner := io.Pipe()
 	var stdout, stderr lockedTestBuffer
@@ -112,7 +117,7 @@ func TestConfigServeOwnedStopsOnStdinEOF(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("owner EOF did not stop the service")
 	}
-	if _, err := os.Stat(root + string(os.PathSeparator) + ".gates" + string(os.PathSeparator) + "panel-instance.json"); !os.IsNotExist(err) {
+	if _, err := os.Stat(panelRecord(t)); !os.IsNotExist(err) {
 		t.Fatalf("instance record survived owner EOF: %v", err)
 	}
 	if response, err := http.Get("http://" + descriptor.Addr + "/api/state"); err == nil {
@@ -129,6 +134,8 @@ func TestControllerReportsDisabledSelection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	if err := os.MkdirAll(filepath.Join(root, ".gates"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +147,7 @@ func TestControllerReportsDisabledSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer controller.Close()
-	result, err := controller.configure(context.Background(), root, 0, false)
+	result, err := controller.configure(context.Background(), root, 0, "", false)
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -158,6 +165,8 @@ func TestConfigCommandIgnoresPanelSelection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	if err := os.MkdirAll(filepath.Join(root, ".gates"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -177,8 +186,42 @@ func TestConfigCommandIgnoresPanelSelection(t *testing.T) {
 	}
 }
 
+func TestConfigCommandReusesRequestedRunWindow(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	owner, err := panel.PrepareService(ctx, home)
+	if err != nil || !owner.Owned() {
+		t.Fatalf("service: %v", err)
+	}
+	window, err := owner.Server.NewWindow(root, "", "requested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- owner.Serve(ctx) }()
+	var stdout, stderr lockedTestBuffer
+	result := make(chan error, 1)
+	go func() {
+		_, err := runConfig([]string{"--root", root, "--run-id", "requested"}, IO{Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr, Context: ctx})
+		result <- err
+	}()
+	waitSelectionOutput(t, &stdout, window.URL)
+	if err := owner.CloseWindow(ctx, window.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	<-served
+}
+
 // The installed MCP seam exposes configure with a closed schema carrying
-// exactly root/intake/force and the program-owned initial opening contract.
+// root/intake/runId/force, the host envelope, and the initial opening contract.
 func TestWorkflowServeListsConfigureTool(t *testing.T) {
 	wire := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}}}}` + "\n" +
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n"
@@ -239,10 +282,23 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 	if configure.InputSchema.AdditionalProperties {
 		t.Fatalf("configure schema is not closed: %+v", configure.InputSchema)
 	}
-	for _, field := range []string{"root", "intake", "force"} {
+	for _, field := range []string{"root", "intake", "runId", "force", "source"} {
 		if _, ok := configure.InputSchema.Properties[field]; !ok {
 			t.Fatalf("configure schema missing %s: %v", field, configure.InputSchema.Properties)
 		}
+	}
+	if len(configure.InputSchema.Properties) != 5 {
+		t.Fatalf("configure schema contains unexpected properties: %v", configure.InputSchema.Properties)
+	}
+	var runID struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(configure.InputSchema.Properties["runId"], &runID); err != nil || runID.Type != "string" {
+		t.Fatalf("configure runId must be a string: %s", configure.InputSchema.Properties["runId"])
+	}
+	var required []string
+	if err := json.Unmarshal(configure.InputSchema.Required, &required); err != nil || slices.Contains(required, "runId") {
+		t.Fatal("configure runId must be optional", required, err)
 	}
 }
 
@@ -281,10 +337,11 @@ func processAlive(pid int) bool {
 // died on its own is evicted and the next configure path spawns a fresh one
 // under the same still-live controller.
 func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
-	root := t.TempDir()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("FORMAL_GATES_CLI_HELPER", "1")
 
 	controller, err := newPanelController()
@@ -294,7 +351,7 @@ func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
 	defer controller.Close()
 	ctx := context.Background()
 
-	first, firstSvc, err := controller.ensureService(ctx, root)
+	first, firstSvc, err := controller.ensureService(ctx)
 	if err != nil {
 		t.Fatalf("first ensureService: %v", err)
 	}
@@ -315,7 +372,7 @@ func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
 		t.Fatal("dead child was never observed")
 	}
 
-	second, secondSvc, err := controller.ensureService(ctx, root)
+	second, secondSvc, err := controller.ensureService(ctx)
 	if err != nil {
 		t.Fatalf("ensureService after child exit: %v", err)
 	}
@@ -354,6 +411,8 @@ func TestWorkflowServeEOFReleasesOwnedPanel(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("FORMAL_GATES_CLI_HELPER", "1")
 
 	input, feed := io.Pipe()
@@ -371,7 +430,7 @@ func TestWorkflowServeEOFReleasesOwnedPanel(t *testing.T) {
 	fmt.Fprintf(feed, `{"id":2,"method":"tools/call","params":{"name":"configure","arguments":{"root":%q,"force":true}}}`+"\n", filepath.ToSlash(root))
 
 	// The spawned service publishes its record; capture the child PID.
-	record := filepath.Join(root, ".gates", "panel-instance.json")
+	record := panelRecord(t)
 	var instance struct {
 		PID   int    `json:"pid"`
 		Addr  string `json:"addr"`

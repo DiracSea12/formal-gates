@@ -12,6 +12,7 @@ import (
 )
 
 func TestConfigurationIOOpenAndShowPreserveFailureAndRecover(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	if _, err := f.Drive(); err != nil {
 		t.Fatal(err)

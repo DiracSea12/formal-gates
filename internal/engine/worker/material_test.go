@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -357,4 +358,61 @@ func TestSchemaContainsSelectionSemanticsWithoutBusinessPayload(t *testing.T) {
 }
 func comparisonMaterialFact(id string) protocol.ExecutionFact {
 	return protocol.ExecutionFact{CaseID: id, Operations: []protocol.ExecutionOperationFact{{Parameters: protocol.CheckParameters{QA: &protocol.QACheckParameters{Source: "case", Operation: coverage.Operation{Kind: coverage.OperationArgv, Argv: []string{"fixture-tool", id}}}}, Evidence: protocol.CheckEvidence{StdoutText: id + " native output", Invocation: "fixture-tool " + id}}}}
+}
+
+func TestRepairCoverageReferencesSourcesWithinEachMode(t *testing.T) {
+	blackbox := coverage.AcceptanceManifest{Binding: coverage.ManifestBinding{ReviewKind: coverage.ReviewBlackbox}, Sources: []string{"REQ-001"}, Points: []coverage.AcceptancePoint{{PointID: "point", Oracle: "blackbox oracle"}}, Cases: []coverage.AcceptanceCase{{CaseID: "case"}}}
+	whitebox := coverage.AcceptanceManifest{Binding: coverage.ManifestBinding{ReviewKind: coverage.ReviewWhitebox}, Sources: []string{"REQ-002", "REQ-001"}, Points: []coverage.AcceptancePoint{{PointID: "point", Oracle: "whitebox oracle"}}, Cases: []coverage.AcceptanceCase{{CaseID: "case"}}}
+	for _, handler := range []string{"engine.repair.v7", "engine.repair.verify.v2"} {
+		for _, manifests := range [][]coverage.AcceptanceManifest{{blackbox}, {whitebox}, {blackbox, whitebox}, {whitebox, blackbox}} {
+			t.Run(handler+fmt.Sprint(manifests[0].Binding.ReviewKind, len(manifests)), func(t *testing.T) {
+				input := roleMaterialInput(handler, coverage.ReviewBlackbox)
+				input.Validation.Contract.Manifests = manifests
+				input.Validation.SourcePoints = []protocol.SourcePoint{{SourceID: "REQ-001", PointID: "point"}, {SourceID: "REQ-002", PointID: "point"}, {SourceID: "REQ-001", PointID: "point"}}
+				input.Validation.Repair.VerificationCases = []string{"case"}
+				before, _ := json.Marshal(input)
+				_, sections := contextBytes(t, input)
+				if len(sections["coverage"]) != len(manifests) {
+					t.Fatal("coverage mode count changed")
+				}
+				expected := map[coverage.ReviewKind][]string{coverage.ReviewBlackbox: {"REQ-001"}, coverage.ReviewWhitebox: {"REQ-001", "REQ-002"}}
+				for _, value := range sections["coverage"] {
+					point := value.(map[string]any)
+					kind := point["mode"].(coverage.ReviewKind)
+					sources := []string{}
+					for _, reference := range point["sources"].([]int) {
+						if reference < 1 || reference > len(sections["sources"]) {
+							t.Fatal("source reference outside readable section", reference)
+						}
+						source := sections["sources"][reference-1].(map[string]any)
+						if source["mode"] != kind {
+							t.Fatal("coverage points at another mode's source", kind, reference, source)
+						}
+						sources = append(sources, source["source"].(string))
+					}
+					if !reflect.DeepEqual(sources, expected[kind]) {
+						t.Fatal("source identity, selection order or duplicate handling changed", kind, sources)
+					}
+				}
+				// Source sections retain the original manifest order and original source order.
+				want := []any{}
+				for _, manifest := range manifests {
+					for _, source := range manifest.Sources {
+						want = append(want, map[string]any{"source": source, "mode": manifest.Binding.ReviewKind})
+					}
+				}
+				if !reflect.DeepEqual(sections["sources"], want) {
+					t.Fatal("source inventory changed")
+				}
+				again, err := ContextSections(input)
+				if err != nil || !reflect.DeepEqual(again, sections) {
+					t.Fatal("repeated context projection changed references", err)
+				}
+				after, _ := json.Marshal(input)
+				if !bytes.Equal(before, after) {
+					t.Fatal("context projection mutated original contract")
+				}
+			})
+		}
+	}
 }

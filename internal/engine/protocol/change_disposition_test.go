@@ -110,7 +110,7 @@ func (c intersectionChange) drive(t *testing.T, engine *Engine, requestID string
 		if err != nil {
 			t.Fatalf("request %s: %v", requestID, err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("submit request %s: %v", requestID, err)
 		}
 		abortExistingAsk(t, engine, requestID)
@@ -282,7 +282,7 @@ func TestStagedDispatchDispositionAcrossChanges(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			engine, _, target := intersectionFixture(t, row.mark)
-			observedInput := Observation{}
+			observedInput := userConfirmation()
 			staged, err := NewReviewWorkerResultEvent("result-ix-staged", target, testProvider, "sha256:payload-ix-staged",
 				reviewEvidence(seriesEvidenceOf(row.mark), target, "", "PASS", "evidence before the receipt", nil))
 			if err != nil {
@@ -356,7 +356,7 @@ func TestQuarantinedDispatchDispositionAcrossChanges(t *testing.T) {
 	t.Parallel()
 	quarantine := func(t *testing.T, engine *Engine, target string) {
 		t.Helper()
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		if _, err := engine.Submit(spawnReceipt(t, "spawn-ix-q", target, "agent-ix-q"), observedInput); err != nil {
 			t.Fatalf("receipt: %v", err)
 		}
@@ -379,7 +379,7 @@ func TestQuarantinedDispatchDispositionAcrossChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("submit request: %v", err)
 		}
 		quarantine(t, engine, target)
@@ -391,7 +391,7 @@ func TestQuarantinedDispatchDispositionAcrossChanges(t *testing.T) {
 			BaseRevision: "rev-1", CandidateRevision: "rev-2", DeltaDigest: "sha256:ix-q-redo",
 			ImpactDigest: "sha256:impact", Source: RequirementSourceUserInitiated,
 			Classification: RequirementClassificationChanged, RedoProductReview: true, Reason: "the product walk is redone",
-		}), Observation{}); err != nil {
+		}), userConfirmation()); err != nil {
 			t.Fatalf("decide: %v", err)
 		}
 		snap := engine.LoadMustSucceed(t)
@@ -417,7 +417,7 @@ func TestQuarantinedDispatchDispositionAcrossChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("submit request: %v", err)
 		}
 		quarantine(t, engine, target)
@@ -452,7 +452,7 @@ func TestQuarantinedDispatchDispositionAcrossChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("submit request: %v", err)
 		}
 		quarantine(t, engine, target)
@@ -470,7 +470,7 @@ func TestQuarantinedDispatchDispositionAcrossChanges(t *testing.T) {
 	})
 	t.Run("dual asks hold the quarantine until the last decision", func(t *testing.T) {
 		engine, _, target := intersectionFixture(t, authoring.ReviewSeriesProductReview)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		for _, requestID := range []string{"req-ix-q-hold", "req-ix-q-last"} {
 			request, err := NewRequirementRequestEvent(EventID(requestID), requirementPackageOf(nil), requirementOptions()...)
 			if err != nil {
@@ -511,7 +511,7 @@ func TestTerminalTaskDispatchDispositionAcrossChanges(t *testing.T) {
 	t.Parallel()
 	driveTerminal := func(t *testing.T, engine *Engine, target string) {
 		t.Helper()
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		snap := engine.LoadMustSucceed(t)
 		pending := snap.State.PendingActions[target]
 		for i, status := range []runtime.TaskStatus{runtime.TaskRunning, runtime.TaskValidating, runtime.TaskTerminal} {
@@ -527,7 +527,7 @@ func TestTerminalTaskDispatchDispositionAcrossChanges(t *testing.T) {
 	t.Run("redo of another series reconciles the terminal task", func(t *testing.T) {
 		engine, _, target := intersectionFixture(t, authoring.ReviewSeriesProductReview)
 		readinessTarget := pendingActionOfStep(t, engine, "start.readiness")
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		request, err := NewRequirementRequestEvent("req-ix-term-other", requirementPackageOf(&RequirementDecisionPayload{
 			BaseRevision: "rev-1", CandidateRevision: "rev-2", DeltaDigest: "sha256:ix-term-other",
 			ImpactDigest: "sha256:impact", Source: RequirementSourceUserInitiated,
@@ -582,7 +582,7 @@ func TestTerminalTaskDispatchDispositionAcrossChanges(t *testing.T) {
 	})
 	t.Run("redo of the own series voids the quarantined evidence by declaration", func(t *testing.T) {
 		engine, _, target := intersectionFixture(t, authoring.ReviewSeriesProductReview)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		request, err := NewRequirementRequestEvent("req-ix-term-own", requirementPackageOf(&RequirementDecisionPayload{
 			BaseRevision: "rev-1", CandidateRevision: "rev-2", DeltaDigest: "sha256:ix-term-own",
 			ImpactDigest: "sha256:impact", Source: RequirementSourceUserInitiated,

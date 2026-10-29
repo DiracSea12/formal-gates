@@ -51,7 +51,7 @@ func TestSkillDescriptionDeclaresTriggerModel(t *testing.T) {
 }
 func TestSkillIntakeBodyDeclaresDefaultRemindOnce(t *testing.T) {
 	skill := readWorktreeFile(t, "SKILL.md")
-	for _, rule := range []string{"默认提醒一次", "检测到复杂需求，建议走 formal-gates 流程", "非修改性的提问、解释、诊断和 review 不触发正式流程", "主代理不得自行触发", "先读取上下文、仓库和既有决定", "只询问影响范围、公开行为、验收或主要架构的实质缺口", "完整明确的需求不反复提问，但须明确说明无待澄清问题", "workflow start --precheck --clarification-complete", "读取结构投影，再展示该文件全文与精确 revision", "REQ/AC 结构须在启动确认前通过校验", "用户在对话明确回复", "模型据此调用 confirm_start 或既有 workflow start", "程序不扫描聊天或鉴别回复来源", "不再请求启动弹窗"} {
+	for _, rule := range []string{"默认提醒一次", "检测到复杂需求，建议走 formal-gates 流程", "非修改性的提问、解释、诊断和 review 不触发正式流程", "主代理不得自行触发", "先读取上下文、仓库和既有决定", "只询问影响范围、公开行为、验收或主要架构的实质缺口", "完整明确的需求不反复提问，但须明确说明无待澄清问题", "workflow start --precheck --clarification-complete", "标记当前完整材料的澄清完成并读取结构投影，完整原材料与精确 revision 由程序留档供查阅，对话只说明当前实际问题和具体方案", "不粘贴全文、哈希、JSON 审查流水或累计用户评论", "REQ/AC 结构须在启动确认前通过校验", "用户在对话明确回复", "模型据此调用 confirm_start 或既有 workflow start", "程序不扫描聊天或鉴别回复来源", "不再请求启动弹窗"} {
 		assertHasText(t, skill, rule)
 	}
 }
@@ -76,16 +76,18 @@ func TestSkillIntakeExplainsOrderedSteps(t *testing.T) {
 
 func TestSkillDelegatesAdvancementToCurrentCLI(t *testing.T) {
 	skill := readWorktreeFile(t, "SKILL.md")
-	assertHasText(t, skill, "主代理只负责需求语义、事实核实、完整材料展示和真实用户决定")
+	assertHasText(t, skill, "主代理只负责需求语义、事实核实、当前问题与改法的说明和真实用户决定")
 	assertHasText(t, skill, "程序独占下一步、派发、顺序、轮次、恢复、机械绑定与结果接纳")
 	assertHasText(t, skill, "workflow next")
 	assertHasText(t, skill, "workflow drive")
 	for _, rule := range []string{
 		"预检自动保存完整 intake 载荷并公布 `intake` 序号",
 		"传入 `intake` 原序号与 `configuration`；无 MCP 工具时可调用既有 `workflow start`",
-		"由宿主按其权限策略确认后直接提交原对象",
-		"权限与交互跟随当前宿主",
-		"宿主 YOLO/bypass 时不额外要求真人操作，也不把子执行弹窗透传回来",
+		"流程内当前 typed Ask 的候选，经程序校验并按当前宿主权限策略接纳",
+		"需要用户决定时，主代理只提交用户在对话中明确表达的决定",
+		"工具权限跟随当前宿主",
+		"宿主 YOLO/bypass 不增加普通许可，也不把子执行弹窗透传回来",
+		"上述须专用确认窗口的用户决定不能由宿主自动放行代替",
 		"不以模型回包、自动批准 hook 或 NativeRespond 伪造宿主批准",
 		"不抄取或重拼已知路径、身份、摘要、全文和收据",
 		"配置须至少启用一个节点才能启动",

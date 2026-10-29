@@ -13,6 +13,7 @@ import (
 
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/settings"
 )
 
 // 审查状态的持久化词汇（与 review 内核的封闭字符串同值）。
@@ -122,10 +123,6 @@ func validateTopologyDecision(topology *TopologyDecision) error {
 	return nil
 }
 
-// reservedRouteGates 是路线候选的保留字全集：合并验证（merge）与其保留总任务
-// 实例（merge-gate/merge-qa）只在拆分运行中自动附加，不进正常选择列表。
-var reservedRouteGates = []string{"merge", "merge-gate", "merge-qa"}
-
 // validateRouteGateCandidates 校验候选门全集的形状：非空、逐项非空、无重
 // 复、不含保留合并验证。SELECT_ROUTE 请求声明的全集与路线决定的候选表共用本
 // 定义点。
@@ -142,10 +139,8 @@ func validateRouteGateCandidates(gates []string) error {
 			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("route candidate gate %q listed twice", gate)}
 		}
 		seen[gate] = true
-	}
-	for _, reserved := range reservedRouteGates {
-		if seen[reserved] {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("%s verification is attached automatically for split runs and is not a route candidate", reserved)}
+		if gate != "blackbox" && gate != "whitebox" && !settings.IsOrdinaryGateID(gate) {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("%s is reserved and is not a route candidate", gate)}
 		}
 	}
 	return nil
@@ -552,6 +547,15 @@ func (e *Engine) admitReviewDecision(state *State, ask PendingAsk, requestID str
 		// 绝、零写，Ask 保持未决，修正后的决定仍可提交。
 		if !sameGateSet(payload.Route.Gates, ask.RouteGates) {
 			return reviewReject(fmt.Errorf("route candidate gates %v do not match the gate list pinned on ask %s (%v); the decide must repeat exactly the list the user approved", payload.Route.Gates, requestID, ask.RouteGates))
+		}
+		if e.cfg.RouteGates != nil {
+			gates, _, err := e.configurationContext(state)
+			if err != nil {
+				return err
+			}
+			if !sameGateSet(gates, ask.RouteGates) {
+				return reviewReject(fmt.Errorf("route candidate gates changed; request a fresh route confirmation"))
+			}
 		}
 		// A child selects only ordinary gates; merge QA belongs to the master.
 		if state.SliceChild != nil {

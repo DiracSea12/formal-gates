@@ -2,6 +2,7 @@ package validate
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -40,6 +41,8 @@ const (
 	canaryBlackboxProcedure = "git show HEAD:delivery.txt"
 	canaryBlackboxOracle    = `stdout equals "delivery"`
 	canaryWhiteboxOracle    = "The exact approved Go test runs and passes"
+	// maxCanaryCheckWait bounds one unchanged native check wait.
+	maxCanaryCheckWait = 5 * time.Minute
 )
 
 type CanaryCheck struct {
@@ -358,7 +361,7 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 	if err != nil {
 		return err
 	}
-	if _, err := facade.SelectIntake(root, paths[position-1], name, home); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), root, paths[position-1], name, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home); err != nil {
 		return err
 	}
 	f, run, err := facade.Start(facade.StartOptions{Configuration: name, Settings: &configuration, RuntimeFiles: admission.RuntimeFiles, Root: root, ArtifactRoot: root, Capacity: 8, Request: facade.StartRequest{RunID: "canary", VCS: "git", BaseSnapshot: strings.TrimSpace(base), Provider: admission.Provider, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
@@ -409,6 +412,7 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 	}
 	topology, routeConfirmed := false, false
 	checked := map[string]bool{}
+	var checkWait canaryCheckWait
 	for turns := 0; turns < 100; turns++ {
 		run, err = f.Drive()
 		if err != nil {
@@ -418,6 +422,9 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 			return err
 		}
 		if run.Status == "COMPLETE" {
+			if !checked["full-test-approval"] {
+				return fmt.Errorf("portable workflow omitted the isolated full test authorization")
+			}
 			for _, role := range []string{"engine.development.batch.v6", "design:BLACKBOX", "design:WHITEBOX", "review:BLACKBOX", "review:WHITEBOX", "execution:BLACKBOX", "execution:WHITEBOX"} {
 				if !checked[role] {
 					return fmt.Errorf("portable workflow omitted %s", role)
@@ -484,6 +491,13 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 			routeConfirmed = true
 			continue
 		}
+		if len(run.FullTestApprovalRequired) > 0 {
+			if err := approveCanaryFullTest(f, run); err != nil {
+				return err
+			}
+			checked["full-test-approval"] = true
+			continue
+		}
 		ids := make([]string, 0, len(run.WorkerMaterials))
 		for id := range run.WorkerMaterials {
 			ids = append(ids, id)
@@ -495,6 +509,9 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 				checking = checking || intent.Adapter != nil && intent.Adapter.Operation == "op.check"
 			}
 			if checking && (run.Next.Kind == decision.KindWait || run.Next.Kind == decision.KindHostAction) {
+				if checkWait.expired(run, time.Now()) {
+					return fmt.Errorf("portable workflow waited for its native check without progress: next=%+v status=%s intents=%+v", run.Next, run.Status, run.AdapterIntents)
+				}
 				time.Sleep(50 * time.Millisecond)
 				turns--
 				continue
@@ -566,6 +583,84 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 	return fmt.Errorf("portable workflow exceeded its bounded drive fixture")
 }
 
+type canaryCheckWait struct {
+	checks   string
+	revision uint64
+	since    time.Time
+}
+
+func (w *canaryCheckWait) expired(run facade.Run, now time.Time) bool {
+	ids := make([]string, 0, len(run.AdapterIntents))
+	for id, intent := range run.AdapterIntents {
+		if intent.Adapter != nil && intent.Adapter.Operation == "op.check" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	checks := strings.Join(ids, "\x00")
+	if w.since.IsZero() || w.checks != checks || w.revision != run.Revision {
+		w.checks, w.revision, w.since = checks, run.Revision, now
+	}
+	return now.Sub(w.since) >= maxCanaryCheckWait
+}
+
+// The portable canary uses an isolated synthetic user and a fixed fixture.
+func approveCanaryFullTest(f *facade.Facade, run facade.Run) error {
+	checks := facade.FullTestChecks(run)
+	for index, intent := range checks {
+		if !slices.Contains(run.FullTestApprovalRequired, intent.ActionID) {
+			continue
+		}
+		candidate, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlValidation, Validation: &facade.ValidationControlInput{Kind: protocol.CheckFullTests, Target: index + 1}})
+		if err != nil {
+			return err
+		}
+		if candidate.Event.Request == nil || candidate.Event.Request.Validation == nil || candidate.Event.Request.Validation.Target != intent.ActionID || candidate.FullTestInvocation == nil || candidate.FullTestInvocation.Command != canaryFullTestCommand() || candidate.FullTestInvocation.SourceIdentity == "" || candidate.FullTestInvocation.SourceDigest == "" {
+			return fmt.Errorf("portable full test differs from its original fixture invocation")
+		}
+		confirm := func(value any) error {
+			shown, ok := value.(facade.ControlCandidate)
+			if !ok || shown.FullTestInvocation == nil || !reflect.DeepEqual(shown.FullTestInvocation, candidate.FullTestInvocation) {
+				return fmt.Errorf("portable full test confirmation differs from the original invocation")
+			}
+			return nil
+		}
+		accepted, next, err := f.SubmitUserControl(candidate, confirm)
+		if err != nil {
+			return err
+		}
+		if accepted.Status != "ACCEPTED" {
+			return fmt.Errorf("portable full test request: %s", accepted.Status)
+		}
+		for askIndex, ask := range next.PendingAsks {
+			if ask.Validation == nil || ask.Validation.Kind != protocol.CheckFullTests || ask.Validation.Target != intent.ActionID {
+				continue
+			}
+			approval, err := f.PrepareControl(facade.ControlInput{Ask: askIndex + 1, Choice: "approve", Reason: "Approve the isolated portable fixture check"})
+			if err != nil {
+				return err
+			}
+			accepted, _, err = f.SubmitUserControl(approval, confirm)
+			if err != nil {
+				return err
+			}
+			if accepted.Status != "ACCEPTED" {
+				return fmt.Errorf("portable full test approval: %s", accepted.Status)
+			}
+			return nil
+		}
+		return fmt.Errorf("portable full test approval request missing")
+	}
+	return fmt.Errorf("portable full test invocation missing")
+}
+
+func canaryFullTestCommand() string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf(`powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ([Convert]::ToBase64String([IO.File]::ReadAllBytes('built-delivery.txt')) -cne '%s') { exit 1 }"`, base64.StdEncoding.EncodeToString([]byte(canaryDeliveryContents)))
+	}
+	return "printf 'delivery\\n' | cmp - built-delivery.txt"
+}
+
 func portableDevelopmentPlan() *worker.Granularity {
 	return &worker.Granularity{Reason: "One data-artifact fixture with exact byte build/test checks and no inferred language.", VerificationTier: "FINAL", Batches: []worker.Batch{{Subtasks: []worker.Subtask{{Description: "Write the delivery marker"}}, Deliverable: "Committed delivery marker", PublicEntry: canaryBlackboxProcedure, NewArtifacts: []string{"delivery.txt"}, Interfaces: "delivery.txt contains delivery", StateBoundary: "Native candidate owns committed files", Risk: "Missing or incorrect marker", DoD: []worker.Criterion{{Description: "Exact delivery marker content"}}, Rollback: "Discard the isolated workspace", Recovery: "Resume from the issued workspace", Handoff: "Recorded marker bytes", ContextCost: "One file and one acceptance condition"}}}
 }
@@ -633,11 +728,7 @@ func portableWorkerResult(input protocol.WorkerInput, checked map[string]bool, f
 				}
 				commands = append(commands, command)
 			case protocol.CheckFullTests:
-				command := "printf 'delivery\\n' | cmp - built-delivery.txt"
-				if runtime.GOOS == "windows" {
-					command = fmt.Sprintf(`powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ([Convert]::ToBase64String([IO.File]::ReadAllBytes('built-delivery.txt')) -cne '%s') { exit 1 }"`, base64.StdEncoding.EncodeToString([]byte(canaryDeliveryContents)))
-				}
-				commands = append(commands, command)
+				commands = append(commands, canaryFullTestCommand())
 			default:
 				return payload, fmt.Errorf("unsupported portable verification purpose: %s", check.Purpose)
 			}
@@ -779,6 +870,32 @@ func initializeCanaryGit(root string, runtimeFiles vcs.RuntimeFiles) error {
 	return p.Commit("base")
 }
 
+// canaryCanaryWait bounds the installed-target canary so a stuck child cannot
+// hang the whole portable canary. The environment override exists for
+// diagnosis on isolated machines.
+var canaryCanaryWait = func() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("FORMAL_GATES_CANARY_INNER_TIMEOUT"))
+	if raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return 10 * time.Minute
+}()
+
+func waitInstalledCanary(command *exec.Cmd, limit time.Duration) error {
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		_ = command.Process.Kill()
+		<-done
+		return fmt.Errorf("installed canary did not finish within %s", limit)
+	}
+}
+
 func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)) []CanaryInstallIdentity {
 	var identities []CanaryInstallIdentity
 	installHost, err := installFixtureHost()
@@ -903,7 +1020,7 @@ func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)
 		}
 		stableEnv := canaryEnvironment(canaryHome, canaryLocalAppData)
 		report := canary.report
-		if canaryErr := canary.command.Wait(); canaryErr != nil {
+		if canaryErr := waitInstalledCanary(canary.command, canaryCanaryWait); canaryErr != nil {
 			addCheck(tc.name+"-installed-binary-canary", false, fmt.Sprintf("%v (%s)", canaryErr, strings.TrimSpace(canary.output.String())))
 			continue
 		}
@@ -1027,6 +1144,30 @@ func installedScriptRuntimeDetail(report InstallReport) string {
 		declared := map[string]bool{}
 		for _, file := range files {
 			declared[file.Path] = true
+		}
+		if target.Host != "" && target.HookConfig != "" {
+			driver, hasDriver, err := hostDriverFor(installTarget{host: target.Host})
+			if err != nil {
+				return err.Error()
+			}
+			if hasDriver {
+				if !declared[driver.source] {
+					return "host driver source is not declared: " + driver.source
+				}
+				payload, err := readHostDriver(PackageReceiptReport{Root: target.TargetPath, Entries: target.Manifest}, driver)
+				if err != nil {
+					return err.Error()
+				}
+				path := filepath.Join(target.TargetPath, filepath.FromSlash(driver.target))
+				installed, err := os.ReadFile(path)
+				if err != nil {
+					return fmt.Sprintf("installed host driver %s: %v", slash(path), err)
+				}
+				if !bytes.Equal(installed, payload) {
+					return "installed host driver differs from candidate source: " + slash(path)
+				}
+				declared[driver.target] = true
+			}
 		}
 		var found []string
 		err = filepath.WalkDir(target.TargetPath, func(path string, entry os.DirEntry, err error) error {

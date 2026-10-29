@@ -5,7 +5,6 @@ package harness
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -304,6 +303,7 @@ func submitNativeAnswer(candidate nativeAnswerCandidate, confirmationSource stri
 	if err != nil {
 		return err
 	}
+	answer["connection"] = original["connection"]
 	if _, err := os.Stat(nativeAnswerPath(candidate.Directory)); err == nil {
 		return fmt.Errorf("the job has not consumed the previous answer yet")
 	} else if !os.IsNotExist(err) {
@@ -541,11 +541,7 @@ func NativeRequestPayloadDirectory(run string, position int) (string, error) {
 		return "", fmt.Errorf("select a current displayed native question")
 	}
 	held := questions[position-1]
-	request, err := json.Marshal([]any{held.Record["connection"], held.Record["request_id"]})
-	if err != nil || held.Record["request_id"] == nil {
-		return "", fmt.Errorf("original native request is unavailable")
-	}
-	return filepath.Join(held.Directory, "input-payloads", base64.RawURLEncoding.EncodeToString(request)), nil
+	return nativeInputPayloadDirectory(held.Directory, held.Record)
 }
 
 func nativeFormValue(property map[string]any, value string) (any, error) {
@@ -605,7 +601,7 @@ func nativeQuestionView(record map[string]any, position int) map[string]any {
 		view["operation"] = operation
 	} else {
 		operation := map[string]any{}
-		for _, key := range []string{"toolName", "input", "command", "cwd", "permissions", "message", "url"} {
+		for _, key := range []string{"toolName", "tool_name", "tool_use_id", "input", "command", "cwd", "permissions", "message", "url"} {
 			if value := record[key]; value != nil {
 				operation[key] = value
 			}

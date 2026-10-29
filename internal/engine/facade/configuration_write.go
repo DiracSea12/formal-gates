@@ -159,7 +159,7 @@ func ConfigurationWriteGuard(root string, approve func(ConfigurationChange) erro
 					if err != nil {
 						return err
 					}
-					gates, err := configurationGates(owner.admission.Target)()
+					gates, err := configurationGates(owner.admission.Target, owner.root)()
 					if err != nil {
 						return err
 					}

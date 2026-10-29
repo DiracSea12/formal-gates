@@ -84,9 +84,7 @@ func selectionPlatformFixture(t *testing.T, suffix string, defaults bool) *execu
 		if defaults {
 			catalogue.Default = host.ModelSelection{Model: "opaque-fast", Effort: "low"}
 			catalogue.Models[0].DefaultEffort = "low"
-			if model == "opaque-careful" {
-				catalogue.Models[1].DefaultEffort = "high"
-			}
+			catalogue.Models[1].DefaultEffort = "high"
 		}
 		return catalogue, nil
 	}
@@ -135,6 +133,7 @@ func saveExecution(t *testing.T, f *Facade, input ExecutionSelectionInput) proto
 }
 
 func TestExecutionOptionsReadRunNativeContextWithoutWriting(t *testing.T) {
+	requireEndToEnd(t)
 	f, _ := workerMaterialFacade(t)
 	platform := selectionPlatformFixture(t, "defaults", true)
 	t.Parallel()
@@ -158,6 +157,7 @@ func TestExecutionOptionsReadRunNativeContextWithoutWriting(t *testing.T) {
 }
 
 func TestSavedPartialExecutionChoicesKeepNativeOmissions(t *testing.T) {
+	requireEndToEnd(t)
 	f, _ := workerMaterialFacade(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -195,6 +195,7 @@ func TestSavedPartialExecutionChoicesKeepNativeOmissions(t *testing.T) {
 }
 
 func TestExecutionSelectionRejectsUnavailableNativeChoices(t *testing.T) {
+	requireEndToEnd(t)
 	f, _ := workerMaterialFacade(t)
 	platform := selectionPlatformFixture(t, "available", true)
 	t.Parallel()
@@ -219,7 +220,7 @@ func TestExecutionSelectionRejectsUnavailableNativeChoices(t *testing.T) {
 			t.Fatalf("unavailable execution choice was not precise: %+v %v", input, err)
 		}
 	}
-	input := ExecutionSelectionInput{Node: "product-review", Platform: platform.descriptor.ID, Model: "Careful", Effort: "high"}
+	input := ExecutionSelectionInput{Node: "product-review", Platform: platform.descriptor.ID, Model: "Careful", Effort: "high", Refresh: true}
 	for _, test := range []struct {
 		efforts []string
 		problem string
@@ -244,6 +245,7 @@ func TestExecutionSelectionRejectsUnavailableNativeChoices(t *testing.T) {
 }
 
 func TestSavedExecutionRefreshesReadyAndPreservesClaim(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	run, err := f.Drive()
 	if err != nil {

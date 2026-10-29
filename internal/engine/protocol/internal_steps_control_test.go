@@ -27,7 +27,7 @@ func TestInternalStepRequirementBarrierStopsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = engine.Submit(request, Observation{}); err != nil {
+	if _, err = engine.Submit(request, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	before, err := engine.Load()
@@ -102,7 +102,7 @@ func TestInternalStepAcceptedAbortStopsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = engine.Submit(request, Observation{}); err != nil {
+	if _, err = engine.Submit(request, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	token, err := engine.Freshness("stop")
@@ -113,7 +113,7 @@ func TestInternalStepAcceptedAbortStopsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = engine.Submit(ev, Observation{}); err != nil {
+	if _, err = engine.Submit(ev, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	after, err := engine.Load()

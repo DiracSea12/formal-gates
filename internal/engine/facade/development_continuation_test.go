@@ -22,6 +22,7 @@ import (
 )
 
 func TestReadOnlyDevelopmentPreparationRetainsNativeContinuation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, receiptFirst := range []bool{true, false} {
 		name := "receipt-before-result"
@@ -185,6 +186,7 @@ func TestReadOnlyDevelopmentPreparationRetainsNativeContinuation(t *testing.T) {
 }
 
 func TestDevelopmentFailedCheckRetainsIssuedObligation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := nativeMasterDriver(t)
 	plan := commandPlan()
@@ -450,6 +452,7 @@ func submitDevelopmentSemanticFixture(t *testing.T, d *validationDriver, ref Wor
 }
 
 func TestRepairFailedProjectCheckRetainsIssuedObligation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, input, id := nativeRepairReady(t, "P1")
 	d.receipt(id)

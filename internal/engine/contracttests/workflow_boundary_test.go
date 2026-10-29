@@ -2,6 +2,7 @@ package contracttests
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -54,7 +55,7 @@ func verifiedStartFixture(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := facade.SelectIntake(root, paths[position-1], "记录"); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), root, paths[position-1], "记录", func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -387,28 +388,19 @@ func TestSubmitFencesUnknownKindAndProviderBeforeWrite(t *testing.T) {
 // abortWorkflowRun 提交并决定 abort 控制，驱动 run 到已发布终态（ABORTED）。
 func abortWorkflowRun(t *testing.T, f *facade.Facade) (facade.Run, error) {
 	t.Helper()
-	ask, err := protocol.NewRequestEvent("abort-request", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "abort"})
+	// 中断是用户专属控制；经与面板/终端相同的直接用户确认入口提交原始候选。
+	request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err := f.Submit(ask)
-	if err != nil {
-		return run, err
+	if _, _, err := f.SubmitUserControl(request, func(any) error { return nil }); err != nil {
+		return facade.Run{}, err
 	}
-	token := ""
-	for _, pending := range run.PendingAsks {
-		if pending.RequestID == "abort-request" {
-			token = pending.Token
-		}
-	}
-	if token == "" {
-		t.Fatal("abort request did not raise a pending ask")
-	}
-	decide, err := protocol.NewDecideEvent("abort-decide", "abort-request", token, "abort")
+	decision, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Submit(decide); err != nil {
+	if _, _, err := f.SubmitUserControl(decision, func(any) error { return nil }); err != nil {
 		return facade.Run{}, err
 	}
 	return f.Drive()

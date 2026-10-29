@@ -67,6 +67,7 @@ func awaitQAInput(t *testing.T, d *validationDriver, ready func(protocol.Validat
 }
 
 func TestNativeQASharedPreparationReviewHasOneDecisionPerStep(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, manifest := nativeQACheckDriver(t, func(m *coverage.AcceptanceManifest) {
 		m.SharedSteps = []coverage.SharedStep{{ID: "prepare-input", Procedure: "Prepare the documented public input"}}
@@ -94,6 +95,7 @@ func TestNativeQASharedPreparationReviewHasOneDecisionPerStep(t *testing.T) {
 }
 
 func TestQAExecutionBindsCommandsThenComparesOriginalFacts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, manifest := nativeQACheckDriver(t, func(m *coverage.AcceptanceManifest) {
 		m.Cases[0].Operations = nil
@@ -196,6 +198,7 @@ func buildPreparationExecutable(t *testing.T, directory, source string) string {
 }
 
 func TestShellPreparationExecutesEachCaseAndIsolatesCaseWork(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, _ := nativeQACheckDriver(t, func(m *coverage.AcceptanceManifest) {
 		m.SharedSteps = []coverage.SharedStep{{ID: "prepare", Procedure: "Prepare a common product once", Artifacts: []string{"prepared"}, Operations: []coverage.Operation{{Kind: coverage.OperationShell, Command: nativeFixtureCommand("mkdir -p prepared; printf x >> prepared/runs; printf common > prepared/product", "[IO.Directory]::CreateDirectory('prepared') > $null; [IO.File]::AppendAllText('prepared/runs','x'); [IO.File]::WriteAllText('prepared/product','common')")}}}}
@@ -228,6 +231,7 @@ func TestShellPreparationExecutesEachCaseAndIsolatesCaseWork(t *testing.T) {
 }
 
 func TestSharedPreparationReusesOriginalARGVJobAndIsolatesCaseWork(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -338,6 +342,7 @@ func assertCaseWorkIsolationAndSharedExecutionRecovery(t *testing.T, d *validati
 }
 
 func TestIndependentPreparationActuallyRunsInEachPrivateEnvironment(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, _ := nativeQACheckDriver(t, func(m *coverage.AcceptanceManifest) {
 		m.SharedSteps = []coverage.SharedStep{{ID: "install", Procedure: "Exercise independent mutable installation", Independent: true, Operations: []coverage.Operation{{Kind: coverage.OperationShell, Command: nativeFixtureCommand(`test ! -e "$FORMAL_GATES_QA_WORK_DIR/install"; printf x > "$FORMAL_GATES_QA_WORK_DIR/install"; printf '%s' "$FORMAL_GATES_QA_WORK_DIR"`, `if ([IO.File]::Exists($env:FORMAL_GATES_QA_WORK_DIR+'/install')) { exit 1 }; [IO.File]::WriteAllText(($env:FORMAL_GATES_QA_WORK_DIR+'/install'),'x'); [Console]::Write($env:FORMAL_GATES_QA_WORK_DIR)`)}}}}
@@ -363,6 +368,7 @@ func TestIndependentPreparationActuallyRunsInEachPrivateEnvironment(t *testing.T
 }
 
 func TestSharedPreparationReusesCompleteRecipeOrRebuildsAllProducts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	first := buildPreparationExecutable(t, t.TempDir(), `package main
 import "os"
@@ -449,6 +455,7 @@ func main() {
 }
 
 func TestPreparationToolFromEnvironmentExecutesAfterToolChanges(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -456,6 +463,7 @@ func TestPreparationToolFromEnvironmentExecutesAfterToolChanges(t *testing.T) {
 }
 
 func TestPreparationInterpreterScriptExecutesAfterScriptChanges(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -463,6 +471,7 @@ func TestPreparationInterpreterScriptExecutesAfterScriptChanges(t *testing.T) {
 }
 
 func TestPreparationScriptExecutableExecutesAfterEnvironmentToolChanges(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -572,6 +581,7 @@ func assertPreparationExecutesChangedExternalInput(t *testing.T, invocation stri
 }
 
 func TestQACommandCheckpointExecutesEveryBoundCase(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, _ := nativeQACheckDriver(t, func(m *coverage.AcceptanceManifest) {
 		for index := range m.Cases {
@@ -668,6 +678,7 @@ func TestQACommandCheckpointExecutesEveryBoundCase(t *testing.T) {
 }
 
 func TestWhiteboxRecipeFreezesTestMaterialAndRetainsNativeExecution(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	python := nativePython(t)
 	root := t.TempDir()
@@ -731,6 +742,7 @@ func TestWhiteboxRecipeFreezesTestMaterialAndRetainsNativeExecution(t *testing.T
 // The shared invocation checkpoint binds only missing invocations before native
 // execution, and same-source commands run there in order without folding.
 func TestSharedInvocationCheckpointExecutesApprovedPrefixAndDeclaredCase(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	readProducts := nativeFixtureCommand("cat prepared-input prepared-marker", "[Console]::Write([IO.File]::ReadAllText('prepared-input')+[IO.File]::ReadAllText('prepared-marker'))")
 	writeMarker := nativeFixtureCommand("printf checked > prepared-marker", "[IO.File]::WriteAllText('prepared-marker','checked')")

@@ -36,15 +36,25 @@ func TestPackageRejectsInvalidGatePrompt(t *testing.T) {
 	}
 }
 
+// nativeHostScriptSources lists the declared script sources a package ships:
+// harness helpers and the host drivers the installer copies into targets.
+var nativeHostScriptSources = []string{
+	"internal/harness/native_dsh.mjs",
+	"internal/harness/zcode_credential.mjs",
+	"internal/harness/native_workbuddy.mjs",
+	claudeWorkerDriver.source,
+	codexWorkerDriver.source,
+	dshPluginDriver.source,
+}
+
 func TestPackageRequiresNativeHostScripts(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
-		t.Run(name, func(t *testing.T) {
+	for _, rel := range nativeHostScriptSources {
+		t.Run(filepath.Base(rel), func(t *testing.T) {
 			root := copyPackageFixture(t)
 			if result := Package(root); !result.OK() {
 				t.Fatalf("complete package is invalid: %+v", result.Failures)
 			}
-			rel := "internal/harness/" + name
 			if err := os.Remove(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
 				t.Fatal(err)
 			}
@@ -58,10 +68,9 @@ func TestPackageRequiresNativeHostScripts(t *testing.T) {
 
 func TestPackageManifestRequiresNativeHostScripts(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
-		t.Run(name, func(t *testing.T) {
+	for _, rel := range nativeHostScriptSources {
+		t.Run(filepath.Base(rel), func(t *testing.T) {
 			root := copyPackageFixture(t)
-			rel := "internal/harness/" + name
 			// Remove only the package_parts member, keeping the actual script.
 			mutateFile(t, root, "formal-gates.manifest.json", ",\n    \""+rel+"\"", "")
 			result := Package(root)

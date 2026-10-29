@@ -10,6 +10,7 @@ import (
 )
 
 func TestChildControlReadWindowUsesActualMasterAndChild(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	master.drive()

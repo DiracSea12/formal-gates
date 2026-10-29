@@ -832,7 +832,7 @@ func TestHostActionRepeatedOperationSettlesBoundStep(t *testing.T) {
 				t.Fatalf("intake: %v", err)
 			}
 
-			observedInput := Observation{}
+			observedInput := userConfirmation()
 			for _, pair := range []struct{ request, decide EventID }{{tc.requestOne, tc.decideOne}, {tc.requestTwo, tc.decideTwo}} {
 				request, err := NewRequestEvent(pair.request, ControlAbort, AskOption{ID: "cancel", Label: "Keep running"})
 				if err != nil {

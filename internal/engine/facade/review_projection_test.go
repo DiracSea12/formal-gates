@@ -443,7 +443,7 @@ func TestMinimalSelectionRunCarriesReviewFace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gates, err := configurationGates(f.admission.Target)()
+	gates, err := configurationGates(f.admission.Target, f.root)()
 	if err != nil {
 		t.Fatal(err)
 	}

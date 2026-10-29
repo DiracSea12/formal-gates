@@ -48,6 +48,7 @@ func fixturePlanRequirements(plan *protocol.GranularityReview, points []requirem
 // Checkpoint review covers completed contributions; final review covers the
 // confirmed project even when no QA gates are selected.
 func TestCheckpointGateUsesCompletedRequirementPoints(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	snapshotRepoCommits(t, root)
@@ -74,7 +75,7 @@ func TestCheckpointGateUsesCompletedRequirementPoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &validationDriver{t: t, f: f, run: run, revision: preview.Revision, provider: f.admission.Provider, git: f.vcs}
+	d := &validationDriver{t: t, f: f, run: run, revision: preview.Revision, provider: f.admission.Provider, git: f.vcs, fullTestConfirmation: confirmTinyProjectFullTests}
 	retainNativeEvidence(t, f)
 	d.drive()
 	plan := commandPlan()
@@ -146,6 +147,7 @@ func TestCheckpointGateUsesCompletedRequirementPoints(t *testing.T) {
 // A verification-only contribution preserves the candidate while requiring a
 // final review of all responsibilities beyond the preceding checkpoint.
 func TestFinalGateReviewsCompleteScopeForUnchangedCandidate(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]

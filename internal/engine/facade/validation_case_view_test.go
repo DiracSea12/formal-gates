@@ -15,6 +15,7 @@ import (
 
 // Review inheritance consumes both original complete dependency views.
 func TestWhiteboxReuseRequiresCompleteCaseViews(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, variant := range []string{"unchanged", "held", "missing-proof", "baseline-missing", "shared-input-changed", "config-changed", "different-test-ref"} {
 		t.Run(variant, func(t *testing.T) {

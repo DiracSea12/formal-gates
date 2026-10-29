@@ -332,7 +332,7 @@ func casePositions(m coverage.AcceptanceManifest, ids []string) []int {
 }
 func addCaseContext(sections map[string][]any, input protocol.WorkerInput, m coverage.AcceptanceManifest) {
 	v := input.Validation
-	caseOffset, sharedOffset := len(sections["cases"]), len(sections["sharedSteps"])
+	caseOffset, sharedOffset, sourceOffset := len(sections["cases"]), len(sections["sharedSteps"]), len(sections["sources"])
 	for _, source := range m.Sources {
 		sections["sources"] = append(sections["sources"], map[string]any{"source": source, "mode": m.Binding.ReviewKind})
 	}
@@ -384,8 +384,8 @@ func addCaseContext(sections map[string][]any, input protocol.WorkerInput, m cov
 		for _, sourcePoint := range v.SourcePoints {
 			if sourcePoint.PointID == point.PointID {
 				for sourceIndex, source := range m.Sources {
-					if source == sourcePoint.SourceID && !slices.Contains(sources, sourceIndex+1) {
-						sources = append(sources, sourceIndex+1)
+					if source == sourcePoint.SourceID && !slices.Contains(sources, sourceOffset+sourceIndex+1) {
+						sources = append(sources, sourceOffset+sourceIndex+1)
 					}
 				}
 			}

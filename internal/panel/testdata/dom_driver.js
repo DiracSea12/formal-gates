@@ -9,7 +9,8 @@ const fin0 = () => { let p = q("#domresult"); if (!p) { p = document.createEleme
 const ok = (n, c) => { R.push((c ? "PASS" : "FAIL") + " " + n); fin0(); };
 const skip = n => { R.push("SKIP " + n); fin0(); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const pace = () => fetch("/api/state").catch(() => {});
+const stateURL = "/api/state?root=" + encodeURIComponent(BOOT.root);
+const pace = () => fetch(stateURL).catch(() => {});
 const until = async (fn, n = 120) => { for (let i = 0; i < n; i++) { const v = await fn(); if (v) return v; await pace(); await sleep(50); } return null; };
 const untilReal = async (fn, n) => { for (let i = 0; i < n; i++) { const v = await fn(); if (v) return v; await pace(); await pace(); await sleep(50); } return null; };
 const must = async (fn, name, n = 120) => { const v = await until(fn, n); ok(name, !!v); return v; };
@@ -21,7 +22,7 @@ const setVal = (e, v) => { const p = Object.getPrototypeOf(e); const d = Object.
 const btn = (root, text) => root && [...root.querySelectorAll("button")].find(b => b.textContent.trim().startsWith(text));
 const esc = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 const fin = () => { R.push("END"); fin0(); };
-const state = async () => (await fetch("/api/state")).json();
+const state = async () => (await fetch(stateURL)).json();
 const ready = () => fetch("/__ready", { method: "POST" }).catch(() => {});
 const nodeByResp = resp => document.querySelector('.node[data-resp="' + resp + '"]');
 const pickShown = () => { const a = q("#apply"); return a && a.style.display !== "none" && a.textContent === "选好了"; };
@@ -33,6 +34,90 @@ const insideViewport = (elm, name) => {
 };
 
 const params = new URLSearchParams(location.search);
+
+try {
+if (params.get("probe") === "gatedeleteconflict") {
+ await must(() => nodeByResp("product-review") && q("#cfgTitle").textContent === "工作", "configuration is ready");
+ setRound(work, "product-review", 4); change();
+ await must(() => dirtyShown(), "unrelated local draft is dirty");
+ ok("local draft changes its own limit", roundOf(work, "product-review") === 4);
+ click(nodeByResp("gate"));
+ const entry = await until(() => [...document.querySelectorAll(".gate-entry")].find(x => x.textContent.includes("custom")));
+ click(btn(entry, "删除")); click(btn(await until(() => q(".dlg")), "删除"));
+ await must(() => conflictActive && q("#banner").textContent.includes("别处被修改"), "post-delete concurrent settings change is reported");
+ ok("dirty draft preserves original limit", roundOf(work, "product-review") === 4 && dirtyShown());
+ const persisted = (await state()).configurations.find(c => c.name === "工作").configuration;
+ ok("external configuration write remains intact", persisted.roundLimits["product-review"] === 5 && !persisted.gates.includes("custom"));
+ fin(); return;
+}
+
+if (params.get("probe") === "gatesources") {
+ await must(() => nodeByResp("gate"), "gate node appears");
+ click(nodeByResp("gate"));
+ const find = id => q('.gate-entry[data-gate="' + id + '"]');
+ await must(() => find("quality") && find("complexity-gate") && find("heading-only"), "gate sources rendered");
+ const user = find("complexity-gate"), project = find("quality"), empty = find("heading-only");
+ if (!user || !project || !empty) { fin(); return; }
+ ok("user override identifies the builtin source", user.querySelector(".lbadge.user")?.textContent === "用户" && user.querySelector(".otag")?.textContent === "覆盖内置");
+ ok("project override identifies the user source", project.querySelector(".lbadge.project")?.textContent === "项目" && project.querySelector(".otag")?.textContent === "覆盖用户层");
+ ok("user gate displays its body summary", user.querySelector(".gc-sum")?.textContent === "用户正文摘要。");
+ ok("project gate displays its body summary separately from YAML description", project.querySelector(".gc-sum")?.textContent === "项目正文摘要 <b>文本</b>。" && project.querySelector(".gate-description")?.textContent === "项目 YAML 简介。" && !project.querySelector(".gc-sum b"));
+ ok("heading-only gate has no summary placeholder", !empty.querySelector(".gc-sum"));
+ for (const [name, entry] of [["user", user], ["project", project], ["heading-only", empty]]) {
+  const box = entry.getBoundingClientRect();
+  ok(name + " entry stays within viewport", box.left >= -1 && box.right <= innerWidth + 1);
+  ok(name + " entry keeps checkbox and both actions", !!entry.querySelector('input[type="checkbox"]') && !!btn(entry, "查看/编辑") && !!btn(entry, "删除"));
+ }
+ fin(); return;
+}
+
+if (params.get("probe") === "gateeditor") {
+ await must(() => nodeByResp("gate"), "gate node appears");
+ click(nodeByResp("gate"));
+ const entry = await until(() => [...document.querySelectorAll(".gate-entry")].find(x => x.textContent.includes("custom")));
+ ok("project gate appears", !!entry);
+ click(btn(entry, "查看/编辑"));
+ const editor = await until(() => q(".ged"));
+ const src = editor && editor.querySelector("textarea");
+ ok("editor shows the opened source", !!src && src.value.includes("只有正文"));
+ if (!src) { fin(); return; }
+ setVal(src, "# 更新门\n\n<strong>literal</strong>\n");
+ click(btn(editor, "预览"));
+ ok("preview escapes user HTML", editor.querySelector(".ged-prev").textContent.includes("<strong>literal</strong>") && !editor.querySelector(".ged-prev strong"));
+ click(btn(editor, "编辑"));
+ click(btn(editor, "保存"));
+ await must(() => !gateEditor?.changed() && editor.querySelector(".savedtick").textContent.includes("已保存"), "editor commits original source");
+ const saved = await (await fetch("/api/gates?root=" + encodeURIComponent(BOOT.root))).json();
+ ok("saved content follows the project root", saved.gates.find(g => g.id === "custom")?.content === "# 更新门\n\n<strong>literal</strong>\n");
+ const other = saved.gates.find(g => g.id === "custom");
+ await api.post("/api/gates", {root: BOOT.root, operation: "save", id: other.id, layer: other.layer, path: other.path, revision: other.revision, content: "# 另一窗口\n"});
+ setVal(src, "unsaved change"); click(btn(editor, "保存"));
+ await must(() => editor.querySelector(".ged-err.show"), "stale source is rejected");
+ ok("conflict preserves the unsaved draft", src.value === "unsaved change");
+ const external = await (await fetch("/api/gates?root=" + encodeURIComponent(BOOT.root))).json();
+ ok("conflict leaves the other write intact", external.gates.find(g => g.id === "custom")?.content === "# 另一窗口\n");
+ click(btn(editor, "取消"));
+ const guard = await until(() => q(".dlg"));
+ ok("unsaved editor has a close guard", !!guard && guard.textContent.includes("未保存"));
+ click(btn(guard, "继续编辑"));
+ ok("cancel preserves unsaved text", src.value === "unsaved change" && !!q(".ged"));
+ click(btn(editor, "取消")); click(btn(await until(() => q(".dlg")), "放弃修改"));
+ await until(() => !q(".ged"));
+ click(await until(() => q(".gnew")));
+ const create = await until(() => q(".ged"));
+ setVal(create.querySelector('input[aria-label="门 ID"]'), "browser-new");
+ setVal(create.querySelector("textarea"), "# 新门\n");
+ click(btn(create, "保存"));
+ await must(() => !gateEditor?.changed() && create.querySelector(".savedtick").textContent.includes("已保存"), "new gate saves to project");
+ click(btn(create, "取消")); await until(() => !q(".ged"));
+ const newEntry = await until(() => [...document.querySelectorAll(".gate-entry")].find(x => x.textContent.includes("browser-new")));
+ ok("new gate is displayed", !!newEntry);
+ click(btn(newEntry, "删除")); const deletion = await until(() => q(".dlg"));
+ ok("delete presents source and consequence", !!deletion && deletion.textContent.includes("项目层"));
+ click(btn(deletion, "删除"));
+ await must(async () => !(await (await fetch("/api/gates?root=" + encodeURIComponent(BOOT.root))).json()).gates.some(g => g.id === "browser-new"), "confirmed delete removes project gate");
+ fin(); return;
+}
 
 if (params.get("probe") === "configidentity") {
 	await must(() => q("#cfgTitle").textContent === "默认", "builtin default loaded");
@@ -141,7 +226,7 @@ if (params.get("probe") === "savetarget") {
 	setVal(targetSelect(), JSON.stringify(["project", "工作"])); fire(targetSelect(), "change");
 	const pendingDraft = JSON.stringify(work);
 	const beforeDelete = await state();
-	await api.post("/api/configurations", { operation: "delete", scope: "project", name: "工作", expected: beforeDelete.revisions });
+	await api.post("/api/configurations", { root: BOOT.root, operation: "delete", scope: "project", name: "工作", expected: beforeDelete.revisions });
 	await poll();
 	ok("removed target remains unavailable without selecting a different configuration", targetSelect().value === JSON.stringify(["project", "工作"]) && targetSelect().selectedOptions[0].disabled && saveExisting().disabled);
 	click(saveExisting());
@@ -273,6 +358,23 @@ if (params.get("probe") === "revisions") {
 	return;
 }
 
+if (params.get("probe") === "runconflict") {
+	await must(() => q("#runSel").value === "panel-run-2" && q("#cfgTitle").textContent === "备选", "requested run initially selected");
+	const selector = q("#runSel");
+	selector.value = "panel-run"; fire(selector, "change");
+	await must(() => /该 run 已在其他面板窗口打开/.test(document.body.textContent), "occupied run is rejected");
+	ok("rejected switch restores selected run and configuration", selector.value === "panel-run-2" && q("#cfgTitle").textContent === "备选");
+	fin();
+	return;
+}
+
+if (params.get("probe") === "requestedrun") {
+	await must(() => q("#runSel").value === "panel-run-2" && q("#cfgTitle").textContent === "备选", "requested run and its configuration are selected");
+	ok("project root is shown", q("#projectRoot").textContent === BOOT.root);
+	fin();
+	return;
+}
+
 if (params.get("probe") === "runs") {
 	await until(() => document.querySelectorAll(".node").length >= 1);
 	const s0 = await state();
@@ -389,13 +491,17 @@ if (params.get("probe") === "gates") {
 	const descRect = description.getBoundingClientRect(), nextRect = nextEntry.getBoundingClientRect(), copyRect = firstEntry.querySelector(".gate-copy").getBoundingClientRect();
 	ok("long multiline description wraps within its own gate entry", getComputedStyle(description).whiteSpace === "pre-wrap" && getComputedStyle(description).overflowWrap === "anywhere" && description.scrollWidth <= description.clientWidth + 1 && descRect.right <= copyRect.right + 1 && descRect.bottom <= nextRect.top + 1);
 	if (params.get("layout") === "1") {
-		closeDrawer(); q(".gate-picker").scrollIntoView({ block: "start" });
+		closeDrawer();
+		await until(() => !q(".drawer.open"), 60);
+		const picker = q(".gate-picker");
+		if (picker) picker.scrollIntoView({ block: "start" });
+		await until(() => picker && picker.getBoundingClientRect().height > 0, 60);
 		fin(); return;
 	}
 	step = "shared quality gate options";
 	const gateKeys = [...document.querySelectorAll('.node[data-resp="gate"]')].map(n => n.dataset.key);
 	const initialExecution = structuredClone(execOf(work, "gate"));
-	const gateProvider = q('.inspector select[data-f="provider"]');
+	const gateProvider = await must(() => q('.inspector select[data-f="provider"]'), "shared gate execution controls loaded", 240);
 	gateProvider.value = "zcode"; fire(gateProvider, "change");
 	const gateModel = await must(() => { const s = q('.inspector select[data-f="model"]'); return s && [...s.options].some(o => o.value === "model-B2") ? s : null; }, "shared gate platform models loaded", 240);
 	gateModel.value = "model-B2"; fire(gateModel, "change");
@@ -414,8 +520,16 @@ if (params.get("probe") === "gates") {
 	click(await must(() => q('.inspector button[data-f="enabled"]'), "shared gate toggle restored"));
 	await must(() => all() && items().length === gates.length, "shared gate choices restored");
 	ok("every quality gate reopens through the same responsibility", [...document.querySelectorAll('.node[data-resp="gate"]')].every(n => !n.classList.contains("disabled")));
+	const enabledControl = q('.inspector button[data-f="enabled"]'), enabledChoices = items();
+	const metadataReads = () => performance.getEntriesByType("resource").filter(r => ["/api/gates", "/api/execution-options"].includes(new URL(r.name).pathname)).length;
+	const readsBeforeEnable = metadataReads();
+	click(enabledControl);
+	ok("disabled gate information describes its current draft", !nodeEnabled(work, "gate") && q("#insp").textContent.includes("质量门节点已关闭：普通门、分片门、合并门均不派发。"));
+	click(enabledControl);
+	ok("reenabling gates removes their disabled information", nodeEnabled(work, "gate") && !q("#insp").textContent.includes("质量门节点已关闭"));
+	ok("enabled information updates retain controls without metadata reads", q('.inspector button[data-f="enabled"]') === enabledControl && items().every((c, index) => c === enabledChoices[index]) && metadataReads() === readsBeforeEnable);
 	click(items()[0]);
-	const previousExecution = snapshot(); setExec(work, "gate", initialExecution); change(previousExecution); await renderInspector(true);
+	setExec(work, "gate", initialExecution); change(); await renderInspector(true);
 	await must(() => all() && items().length === gates.length, "original gate execution restored");
 	const originalAll = all(), originalItems = items(), provider = q('.inspector select[data-f="provider"]');
 	const queries = path => performance.getEntriesByType("resource").filter(r => new URL(r.name).pathname === path).length;
@@ -456,7 +570,9 @@ if (params.get("probe") === "gates") {
 	const projected = await loadState(), previousRuns = projected.runs, previousRunID = runID;
 	projected.runs = [{ runId: "gate-lock", status: "RUNNING", configuration: editing, nodes: [{ node: "gate", enabled: true, editable: false }] }];
 	runID = "gate-lock"; await renderInspector(true);
+	await must(() => all() && items().length === gates.length, "locked gate controls loaded");
 	ok("locked gate selection disables all and individual controls", all().disabled && items().every(c => c.disabled));
+	ok("locked configuration does not lock gate content editing", [...document.querySelectorAll(".gate-entry .gbtn")].length > 0 && [...document.querySelectorAll(".gate-entry .gbtn")].every(c => !c.disabled) && !q(".gnew").disabled);
 	projected.runs = previousRuns; runID = previousRunID; render();
 	step = "complete route uses the same configuration library as other routes";
 	const libraryBefore = await state();
@@ -569,7 +685,7 @@ if (params.get("probe") === "execsel") {
 	ok("unsaved draft renders dynamic provider select", !!selP0);
 	ok("loading placeholder cleared once options land", !q(".inspector .lockmsg.load"));
 	ok("provider select lists fixture platforms", !!selP0 && [...selP0.options].some(o => o.value === "zcode"));
-	ok("uninstalled platform marked and disabled", !!selP0 && [...selP0.options].some(o => o.value === "devin" && o.disabled && /未安装/.test(o.textContent) && o.title === "可执行文件不在 PATH（未安装或未加环境变量）"));
+	ok("unrecognized platform marked and disabled", !!selP0 && [...selP0.options].some(o => o.value === "devin" && o.disabled && /未识别/.test(o.textContent) && o.title === "未识别执行程序；请检查 PATH 或指定程序完整路径"));
 	if (!selP0) {
 		R.push("FAIL diag selP0-absent " + JSON.stringify({editing, sel, selKey, inspGen, inspSig, active: document.activeElement ? document.activeElement.outerHTML.slice(0, 500) : null, inspector: q("#insp") ? q("#insp").outerHTML.slice(0, 3000) : null, cacheKeys: Object.keys(optCache)}));
 		fin0(); fin(); return;
@@ -593,6 +709,12 @@ if (params.get("probe") === "execsel") {
 	ok("all nodes share one default catalogue entry", Object.keys(optCache).length === cacheCount);
 	click(nodeByResp("repair"));
 	await until(() => q('.inspector select[data-f="provider"]'), 60);
+	const inheritedProvider = q('.inspector select[data-f="provider"]');
+	inheritedProvider.value = "codex"; fire(inheritedProvider, "change");
+	ok("explicit inherited platform keeps the cached catalogue visible", !q(".inspector .lockmsg.load") && !!q('.inspector select[data-f="model"]'));
+	await new Promise(r => setTimeout(r, 0));
+	inheritedProvider.value = ""; fire(inheritedProvider, "change");
+	await new Promise(r => setTimeout(r, 0));
 	const defaultEffort = q('.inspector .efforts button[data-e=""]');
 	ok("omitted effort selects follow default", !!defaultEffort && defaultEffort.classList.contains("on") && !execOf(work, "repair").reasoningEffort);
 	ok("follow default shows configured effort ahead of the model recommendation", defaultEffort.textContent === "跟随默认（a-high）");
@@ -663,7 +785,7 @@ if (params.get("probe") === "execsel") {
 	// where it can never reach the rendered zcode form.
 	const staleEntry = await until(() => Object.values(optCache).find(o => o.platform === "codex" && o.catalogue) || null, 240);
 	ok("stale provider response isolated in its own tuple", !!staleEntry && !!staleEntry.catalogue && staleEntry.catalogue.models.some(m => m.value === "model-A"));
-	step = "saved uninstalled provider stays visible marked";
+	step = "saved unrecognized provider stays visible marked";
 	click(row("devin配置"));
 	const discard = await until(() => q(".dlg"), 60);
 	if (discard) { click(btn(discard, "放弃修改")); await until(() => !q(".dlg"), 60); }
@@ -671,10 +793,10 @@ if (params.get("probe") === "execsel") {
 	click(nodeByResp("repair"));
 	const pSel2 = await until(() => q('.inspector select[data-f="provider"]'), 240);
 	const devOpt = pSel2 && [...pSel2.options].find(o => o.value === "devin");
-	ok("saved uninstalled provider marked and disabled", !!devOpt && devOpt.disabled && /未安装/.test(devOpt.textContent));
-	ok("uninstalled platform names the PATH check", !!devOpt && devOpt.title === "可执行文件不在 PATH（未安装或未加环境变量）");
-	ok("saved uninstalled provider stays selected", !!devOpt && devOpt.selected && pSel2.value === "devin");
-	ok("follow-default provider label keeps the run platform", !!pSel2 && /codex/.test(pSel2.options[0].textContent) && !/未安装/.test(pSel2.options[0].textContent));
+	ok("saved unrecognized provider marked and disabled", !!devOpt && devOpt.disabled && /未识别/.test(devOpt.textContent));
+	ok("unrecognized platform names the PATH check", !!devOpt && devOpt.title === "未识别执行程序；请检查 PATH 或指定程序完整路径");
+	ok("saved unrecognized provider stays selected", !!devOpt && devOpt.selected && pSel2.value === "devin");
+	ok("follow-default provider label keeps the run platform", !!pSel2 && /codex/.test(pSel2.options[0].textContent) && !/未识别/.test(pSel2.options[0].textContent));
 	ok("empty catalogue keeps only the default model entry", !!q('.inspector select[data-f="model"]') && q('.inspector select[data-f="model"]').options.length === 1);
 	ok("unreported effort list noted", (await until(() => { const h = q(".inspector .efforts .hint"); return h && /该平台未报告强度档/.test(h.textContent) ? h : null; }, 60)) !== null);
 	if (pSel2) {
@@ -824,8 +946,16 @@ if (params.get("probe") === "intakectx") {
 	const gone = await untilReal(() => !pickShown() && q(".banner.show"), 1200);
 	ok("superseded intake drops the select action", !!gone);
 	ok("superseded restores the run selector", !!(gone && q("#runSel") && q("#runSel").style.display !== "none"));
-	ok("superseded restores the live run context", !!(gone && q("#runinfo") && /requirements\.md ·/.test(q("#runinfo").textContent) && q("#runinfo [title]") && q("#runinfo [title]").title === "panel-run"));
 	ok("superseded keeps the dirty draft", !!(gone && dirtyShown() && q("#cfgTitle").textContent === "工作"));
+	const runSel = gone && q("#runSel") && q("#runSel").style.display !== "none" ? q("#runSel") : null;
+	ok("existing run listed after supersede", !!(runSel && [...runSel.options].some(o => o.value === "panel-run")));
+	if (runSel) {
+		runSel.value = "panel-run";
+		fire(runSel, "change");
+		const dlg = await until(() => q(".dlg"), 90);
+		if (dlg) click(btn(dlg, "放弃修改"));
+	}
+	ok("existing run can be selected manually after supersede", !!(runSel && (await until(() => q("#runSel").value === "panel-run" && q("#runinfo [title]") && q("#runinfo [title]").title === "panel-run", 180)) !== null));
 	fin();
 	return;
 }
@@ -987,9 +1117,9 @@ if (runSel && runSel.style.display !== "none" && runSel.options.length > 1) {
 await ready();
 R.push("END");
 fin0();
-})().catch(e => {
-	const p = document.createElement("pre");
-	p.id = "domresult";
+} catch (e) {
+	let p = document.querySelector("#domresult");
+	if (!p) { p = document.createElement("pre"); p.id = "domresult"; document.body.appendChild(p); }
 	p.textContent = "RESULT\nFAIL driver-crashed step=" + step + " err=" + (e && e.message) + " @" + (e && e.stack && e.stack.split("\n")[1]);
-	document.body.appendChild(p);
-});
+}
+})();

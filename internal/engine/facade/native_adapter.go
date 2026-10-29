@@ -21,13 +21,16 @@ import (
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/host"
 )
 
 // driveNative observes and completes this run's finite native intents inside
 // the native window shared by Drive, promotion and revoking decisions. Submit
 // uses the same typed admission after ordinary execution
 // and observation of an operation whose process response was lost.
-func (f *Facade) driveNative() (bool, error) {
+// window is the caller's write window, or nil when the caller has none.
+// Child workspace preparation releases it before an unestablished start.
+func (f *Facade) driveNative(window *heldWindow) (bool, error) {
 	snap, err := f.engine.Load()
 	if err != nil {
 		return false, err
@@ -67,12 +70,19 @@ func (f *Facade) driveNative() (bool, error) {
 			var progressed bool
 			var err error
 			if intent.Step == "children.workspace" {
-				progressed, err = f.driveChildWorkspace(intent, execute)
+				progressed, err = f.driveChildWorkspace(window, intent, execute)
 			} else {
 				progressed, err = f.completeNativeIntent(snap.State, intent, execute)
 			}
 			if err != nil || progressed {
 				return progressed, err
+			}
+			if intent.Step == "children.workspace" && window.held() {
+				reloaded, loadErr := f.engine.Load()
+				if loadErr != nil {
+					return false, loadErr
+				}
+				snap = reloaded
 			}
 
 		}
@@ -168,13 +178,17 @@ func (f *Facade) observeWorkerExecutions(state *protocol.State) (bool, error) {
 				return false, err
 			}
 			_, turn, err := f.verifyHostWorker(invocation.request, invocation.material)
+			if errors.Is(err, host.ErrInvocationPending) {
+				continue
+			}
 			if err != nil {
 				return false, err
 			}
-			if err := f.observeWorkerExecution(*invocation.binding.WorkerMaterial, directory, f.HostWorkerStartEvidence); err != nil {
-				return false, err
+			observationErr := f.observeWorkerExecution(*invocation.binding.WorkerMaterial, directory, f.HostWorkerStartEvidence)
+			if observationErr != nil && !errors.Is(observationErr, host.ErrInvocationPending) {
+				return false, observationErr
 			}
-			if turn.State == "interrupted" || turn.State == "aborted" {
+			if observationErr == nil && (turn.State == "interrupted" || turn.State == "aborted") {
 				body, err := json.Marshal(turn)
 				if err != nil {
 					return false, err
@@ -347,7 +361,9 @@ func (f *Facade) completeNativeIntent(state *protocol.State, intent protocol.Hos
 		if operation == "op.check" && evidence.observedEffect {
 			return false, nil
 		}
-		if (aborted || state.ResetPending() || state.NodeContinuationWithdraws(intent) || state.WorkspaceMirrorSuperseded(intent, f.definition)) && operation != "op.cleanup" {
+		_, received := state.HostActionReceipts[id]
+		supersededCheck := operation == "op.check" && !received && state.CheckSuperseded(intent)
+		if (aborted || state.ResetPending() || state.NodeContinuationWithdraws(intent) || state.WorkspaceMirrorSuperseded(intent, f.definition) || supersededCheck) && operation != "op.cleanup" {
 			var observed protocol.HostActionObservation
 			if params.Promotion != nil {
 				prefix, err := f.promotionPrefix(*params.Promotion)
@@ -359,6 +375,17 @@ func (f *Facade) completeNativeIntent(state *protocol.State, intent protocol.Hos
 				resource, err := f.observeResource(state, intent)
 				if err != nil {
 					return false, err
+				}
+				if supersededCheck {
+					directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(id, ":", "-"))
+					for _, name := range []string{"request.json", "owner", "process.json", "exit.json"} {
+						if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
+							return false, nil
+						} else if !os.IsNotExist(err) {
+							return false, err
+						}
+					}
+					resource.CheckUnclaimed = true
 				}
 				observed.Resource = &resource
 			}

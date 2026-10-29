@@ -2,15 +2,18 @@ package facade
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
@@ -315,12 +318,32 @@ func (f *Facade) checkBridge(operation string, payload any, result any) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(filepath.Join(f.admission.Target, "bin", "formal-gates"), "harness", "bridge")
-	cmd.Stdin = bytes.NewReader(body)
+	// 桥进程用真实文件读取请求。Go 在 Windows 上以管道传递 stdin 时，
+	// 并发 exec 可能把写端继承给其他子进程，桥进程会永远等不到 EOF。
+	input, err := os.CreateTemp("", "formal-gates-bridge-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(input.Name())
+	defer input.Close()
+	if _, err := input.Write(body); err != nil {
+		return err
+	}
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	// 读取本身失败时不能冻结整个 run：超时把桥进程结束并报告原错误。
+	// WaitDelay 处理另一种卡死：子进程已经退出，但并发 exec 把它继承的
+	// 管道写端留在了别的进程里，Output 永远等不到 EOF。
+	ctx, cancel := context.WithTimeout(context.Background(), checkBridgeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(f.admission.Target, "bin", "formal-gates"), "harness", "bridge")
+	cmd.Stdin = input
+	cmd.WaitDelay = 10 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("check evidence verifier: %w: %s", err, stderr.String())
 	}
 	var response struct {
@@ -336,6 +359,11 @@ func (f *Facade) checkBridge(operation string, payload any, result any) error {
 	}
 	return json.Unmarshal(response.Value, result)
 }
+
+// checkBridgeTimeout bounds one verifier exchange so an unresponsive bridge
+// cannot stall a run indefinitely.
+const checkBridgeTimeout = 2 * time.Minute
+
 func (f *Facade) checkRequestDigest(request map[string]any) (string, error) {
 	var value struct {
 		Digest string `json:"digest"`

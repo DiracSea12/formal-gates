@@ -7,6 +7,7 @@ package harness
 // an actual process. No product model or installed host is invoked.
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 
 type claudePeer struct {
 	Args        []string          `json:"args"`
+	Prompt      string            `json:"prompt"`
 	Environment map[string]string `json:"environment"`
 	Workspace   string            `json:"workspace"`
 	Calls       string            `json:"calls"`
@@ -93,6 +95,26 @@ func TestClaudeCLI(t *testing.T) {
 		os.WriteFile(peer.History, []byte(textOf(getOf(peer.Events[0], "session_id"))), 0o644)
 	}
 	fmt.Fprint(os.Stderr, peer.Stderr)
+	input := bufio.NewScanner(os.Stdin)
+	if !input.Scan() {
+		fmt.Fprintln(os.Stderr, "missing original initialize")
+		os.Exit(91)
+	}
+	var initialization map[string]any
+	if err := json.Unmarshal(input.Bytes(), &initialization); err != nil || getOf(initialization, "type") != "control_request" || getOf(getOf(initialization, "request"), "subtype") != "initialize" {
+		fmt.Fprintln(os.Stderr, "unexpected original initialize", string(input.Bytes()))
+		os.Exit(91)
+	}
+	json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": initialization["request_id"], "response": map[string]any{}}})
+	if !input.Scan() {
+		fmt.Fprintln(os.Stderr, "missing original user message")
+		os.Exit(91)
+	}
+	var user map[string]any
+	if err := json.Unmarshal(input.Bytes(), &user); err != nil || getOf(user, "type") != "user" || getOf(getOf(user, "message"), "role") != "user" || getOf(getOf(user, "message"), "content") != peer.Prompt || getOf(user, "session_id") != "" {
+		fmt.Fprintln(os.Stderr, "unexpected original user message", string(input.Bytes()))
+		os.Exit(91)
+	}
 	for _, event := range peer.Events {
 		if getOf(event, "type") == "result" && getOf(event, "is_error") == false && peer.Semantics != nil {
 			peerSubmitSemantics(textOf(listOf(getOf(getOf(getOf(decodeTestJSON(t, readTestFile(t, argsFlag(peer.Args, "--mcp-config"))), "mcpServers"), "formal-gates"), "args"))[2]), peer.Semantics)
@@ -178,7 +200,8 @@ func newClaudeScenario(t *testing.T, identity string, readOnly bool) *claudeScen
 
 func (s *claudeScenario) save(t *testing.T, toolExecutable ...string) {
 	t.Helper()
-	s.peer.Args = []string{"-p", textOf(s.request["prompt"]), "--output-format", "stream-json", "--verbose", "--include-hook-events"}
+	s.peer.Prompt = textOf(s.request["prompt"])
+	s.peer.Args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--permission-prompt-tool", "stdio"}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +213,7 @@ func (s *claudeScenario) save(t *testing.T, toolExecutable ...string) {
 	if err := writeAtomicJSON(mcpConfig, map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": executable, "args": []any{"harness", "native-tools", s.directory}}}}); err != nil {
 		t.Fatal(err)
 	}
-	s.peer.Args = append(s.peer.Args, "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig, "--allowedTools", "mcp__formal-gates__workspace,mcp__formal-gates__submit_semantics")
+	s.peer.Args = append(s.peer.Args, "--tools", "", "--strict-mcp-config", "--mcp-config", mcpConfig)
 	for _, option := range []struct{ key, flag string }{{"identity", "--resume"}, {"model", "--model"}, {"reasoning_effort", "--effort"}} {
 		if value, _ := s.request[option.key].(string); value != "" {
 			s.peer.Args = append(s.peer.Args, option.flag, value)
@@ -230,7 +253,7 @@ func TestClaudeCaptureAndProbe(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("changed"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := claudeValidateBinding(binding); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
+	if err := registeredNativeImplementation(t, "claude").validateBinding(binding); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
 		t.Fatalf("changed binding = %v", err)
 	}
 }

@@ -5,6 +5,7 @@ package host
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 )
@@ -88,8 +89,11 @@ type Descriptor struct {
 	Hook              HookSpec
 	EnvironmentKeys   []string `json:"-"`
 	LifecycleRequired bool
-	// Confirmation is the host's native confirmation channel; the zero value
-	// means host-policy form confirmation.
+	// Confirmation selects the verified ordinary-operation permission contract.
+	// Business form support alone is not permission-policy support. HostPermission
+	// admits only the current exact tool call; later operations need their own
+	// native execution or request-specific callback. Elicitation is used only
+	// where the host applies its native permission policy to the empty form.
 	Confirmation ConfirmationChannel
 }
 
@@ -107,6 +111,7 @@ var descriptors = []*Descriptor{
 		},
 		Hook:              HookSpec{Kind: HookNested, Protocol: ProtocolGeneric, GateEvent: "PreToolUse", GateMatcher: "*", BindProvider: true},
 		LifecycleRequired: true,
+		Confirmation:      ConfirmationHostPermission,
 	},
 	{
 		ID: Codex, ReadUsage: parseCodexTranscript, EnvironmentKeys: []string{"CODEX_HOME", "CODEX_CLI_PATH"},
@@ -135,6 +140,7 @@ var descriptors = []*Descriptor{
 		},
 		Hook:              HookSpec{Kind: HookFlat, Protocol: ProtocolGeneric, GateEvent: "preToolUse", GateMatcher: "*"},
 		LifecycleRequired: true,
+		Confirmation:      ConfirmationHostPermission,
 	},
 	{
 		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_HOME", "DSH_PROJECT_DIR"},
@@ -161,6 +167,7 @@ var descriptors = []*Descriptor{
 		},
 		Hook:              HookSpec{Kind: HookZCode, Protocol: ProtocolZCode, GateEvent: "PreToolUse", GateMatcher: ".*", BindProvider: true},
 		LifecycleRequired: true,
+		Confirmation:      ConfirmationHostPermission,
 	},
 	{
 		ID: WorkBuddy, ReadUsage: parseWorkBuddyTranscript, EnvironmentKeys: []string{"WORKBUDDY_CONFIG_DIR"}, InstallName: "workbuddy", ManifestName: "WorkBuddy",
@@ -169,6 +176,7 @@ var descriptors = []*Descriptor{
 		LifecycleRequired: true,
 		Configuration:     []ConfigField{StringConfig("workbuddyExecutable", "codebuddy"), StringConfig("workbuddyProductConfig", ""), StringConfig("workbuddyHome", "")},
 		Hook:              HookSpec{BindProvider: true},
+		Confirmation:      ConfirmationHostPermission,
 	},
 	{
 		ID: Devin, InstallName: "devin", ManifestName: "Devin",
@@ -305,6 +313,26 @@ func All() []Descriptor {
 		result[i] = *d
 	}
 	return result
+}
+
+// FromEnvironment names the host whose identity environment variables are set
+// for this process. It reports false when no host or more than one host
+// identifies itself, so callers never guess between hosts.
+func FromEnvironment() (string, bool) {
+	found := ""
+	for _, descriptor := range descriptors {
+		for _, key := range descriptor.EnvironmentKeys {
+			if strings.TrimSpace(os.Getenv(key)) == "" {
+				continue
+			}
+			if found != "" && found != descriptor.ID {
+				return "", false
+			}
+			found = descriptor.ID
+			break
+		}
+	}
+	return found, found != ""
 }
 
 // InstallableNames returns the user-facing install names in registry order.

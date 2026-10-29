@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -27,7 +29,7 @@ func workflowRunView(run facade.Run) map[string]any {
 		}
 	}
 	view := map[string]any{"runId": run.RunID, "status": run.Status, "revision": run.Revision, "next": next}
-	if feedback := workflowReviewFeedback(run.Review); feedback != "" {
+	if feedback := workflowReviewConversationText(run); feedback != "" {
 		view["reviewFeedback"] = feedback
 	}
 	if checks := facade.FullTestChecks(run); len(checks) > 0 {
@@ -88,10 +90,7 @@ func workflowRunView(run facade.Run) map[string]any {
 		sort.Slice(ordered, func(i, j int) bool { return ordered[i].Revision < ordered[j].Revision })
 		messages := []map[string]any{}
 		for index, message := range ordered {
-			item := map[string]any{"message": index + 1, "text": message.Text, "status": message.Status}
-			if message.Reason != "" {
-				item["reason"] = message.Reason
-			}
+			item := map[string]any{"message": index + 1, "status": message.Status}
 			for worker, action := range ids {
 				if action == message.ActionID {
 					item["worker"] = worker + 1
@@ -286,6 +285,11 @@ func workflowReviewChoices(review facade.ReviewFace) []map[string]any {
 	return choices
 }
 
+func workflowReviewConversationText(run facade.Run) string {
+	text, _ := workflowReviewDecisionText(run)
+	return text
+}
+
 func workflowConfirmationView(candidate facade.ControlCandidate) map[string]any {
 	current := workflowRunView(candidate.Run)
 	run := map[string]any{}
@@ -324,6 +328,9 @@ func workflowConfirmationView(candidate facade.ControlCandidate) map[string]any 
 	if candidate.ReviewDelta != nil {
 		view["reviewDelta"] = candidate.ReviewDelta
 	}
+	if pkg := workflowRequirementPackage(candidate); pkg != nil {
+		view["requirementPackage"] = pkg
+	}
 	if candidate.DevelopmentPlan != nil {
 		view["proposal"] = candidate.DevelopmentPlan.Proposal
 		view["planDigest"] = candidate.DevelopmentPlan.Confirmation.Digest
@@ -344,6 +351,18 @@ func workflowConfirmationView(candidate facade.ControlCandidate) map[string]any 
 func workflowConsumptionView(value workflowConsumption, runs map[string]map[string]any) map[string]any {
 	run := runs[value.Run.RunID]
 	view := map[string]any{"run": run, "boundary": value.Boundary, "progress": value.Progress}
+	if value.UserReply != nil {
+		view["userReply"] = value.UserReply
+	}
+	if value.Feedback != "" {
+		view["feedback"] = value.Feedback
+	}
+	if len(value.FeedbackSources) != 0 {
+		view["feedbackSources"] = value.FeedbackSources
+	}
+	if len(value.HostConfirmations) != 0 {
+		view["hostConfirmations"] = value.HostConfirmations
+	}
 	if len(value.HostWorkers) != 0 {
 		keys := make([]string, 0, len(value.HostWorkers))
 		for key := range value.HostWorkers {
@@ -355,14 +374,24 @@ func workflowConsumptionView(value workflowConsumption, runs map[string]map[stri
 			workers = append(workers, value.HostWorkers[key])
 		}
 		view["hostWorkers"] = workers
-		view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child creation or continuation API is available; original material and execution identities remain recoverable"
+		for _, worker := range workers {
+			if worker.Native == nil {
+				view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child creation or continuation API is available; original material and execution identities remain recoverable"
+				break
+			}
+		}
 	}
 	if value.Acceptance != nil {
 		view["acceptance"] = map[string]any{"status": value.Acceptance.Status, "revision": value.Acceptance.Revision}
 	}
 	if len(value.HostActions) != 0 {
 		view["hostActions"] = value.HostActions
-		view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child interruption API is available; original execution and terminal receipt identities remain recoverable"
+		for _, action := range value.HostActions {
+			if action.Native == nil {
+				view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child interruption API is available; original execution and terminal receipt identities remain recoverable"
+				break
+			}
+		}
 	}
 	keys := []string{}
 	for key := range value.Blocked {
@@ -389,6 +418,80 @@ func workflowConsumptionView(value workflowConsumption, runs map[string]map[stri
 	return view
 }
 
+func workflowConsumptionText(view map[string]any) string {
+	var out strings.Builder
+	var run struct {
+		RunID     string `json:"runId"`
+		Questions []struct {
+			Control protocol.ControlKind `json:"control"`
+			Options []struct {
+				Choice string `json:"choice"`
+				Label  string `json:"label"`
+			} `json:"options"`
+			Review *protocol.ReviewGrantRequest `json:"review"`
+		} `json:"questions"`
+	}
+	if body, err := json.Marshal(view["run"]); err == nil {
+		_ = json.Unmarshal(body, &run)
+	}
+	if run.RunID != "" {
+		fmt.Fprintf(&out, "流程：%s\n", run.RunID)
+	}
+	boundary, _ := view["boundary"].(string)
+	text := "已返回当前流程状态。"
+	switch boundary {
+	case "ASK":
+		text = "有待决定事项，请根据已展示的材料选择。"
+	case "HOST_CONFIRMATION":
+		text = "正在等待宿主确认本次操作权限。"
+	case "HOST_WORKER":
+		text = "已到达受管执行入口，将按原路线继续。"
+	case "HOST_ACTION":
+		text = "已到达当前宿主操作入口。"
+	case "USER_REPLY":
+		text = "已返回本次用户回复，请核对其接纳状态。"
+		var reply workflowUserReply
+		if body, err := json.Marshal(view["userReply"]); err == nil && json.Unmarshal(body, &reply) == nil && reply.RunID != "" {
+			if reply.Accepted {
+				text = "已接纳本次用户决定，请根据本次补充继续处理。"
+			} else {
+				text = "已找回本次原生回复，但决定尚未接纳；原待办保留。"
+			}
+			if reply.Delivery == "unknown" {
+				text += " 原会话是否已收到这条回复尚不明确。"
+			}
+		}
+	case "BLOCKED", "WAIT":
+		text = "流程正在等待当前依赖或待办；已接纳的结果保留。"
+	case "COMPLETE", "COMPLETED":
+		text = "流程已完成。"
+	}
+	fmt.Fprintln(&out, text)
+	causes, _ := view["blocked"].([]string)
+	if values, ok := view["blocked"].([]any); ok {
+		for _, value := range values {
+			if cause, ok := value.(string); ok {
+				causes = append(causes, cause)
+			}
+		}
+	}
+	for _, cause := range causes {
+		if cause != "" {
+			fmt.Fprintf(&out, "当前原因：%s\n", cause)
+		}
+	}
+	if capability, _ := view["capability"].(string); capability != "" {
+		fmt.Fprintf(&out, "能力说明：%s\n", capability)
+	}
+	for _, question := range run.Questions {
+		fmt.Fprintln(&out, "待决定："+workflowControlTitle(question.Control))
+		for _, option := range question.Options {
+			fmt.Fprintln(&out, "- "+option.Label)
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
 func printCurrentWorkflowConsumption(streams IO, f *facade.Facade, value workflowConsumption, machine bool, executionErr error) (int, error) {
 	runs, err := f.ControlRuns()
 	if err != nil {
@@ -412,8 +515,23 @@ func printCurrentWorkflowConsumption(streams IO, f *facade.Facade, value workflo
 		}
 	}
 	value.Children = children
+	if reply := acceptedWorkflowUserReply(streams); reply != nil && value.UserReply == nil {
+		value.UserReply = reply
+	}
+	if executionErr == nil && workflowConsumptionUserReply(value) {
+		value.Boundary = "USER_REPLY"
+	}
+	attachWorkflowReplySources(streams, &value)
 	if machine {
 		return printWorkflowConsumption(streams, value, executionErr)
+	}
+	if executionErr == nil && !workflowConsumptionUserReply(value) && value.Feedback == "" && (workflowCodeModeConfirmation(streams) || streams.nativeSource == nil && workflowCodeModeFeedbackCaller(streams)) {
+		var missing *workflowReviewFeedbackRequired
+		if err := requireWorkflowReviewFeedback(streams, value.Run); errors.As(err, &missing) {
+			value.Feedback, value.Boundary = missing.feedback, "REVIEW_FEEDBACK"
+		} else if err != nil {
+			return 1, err
+		}
 	}
 	views := workflowControlRunViews(runs)
 	if err := writeTerminalReviewFeedback(streams, runs); err != nil {

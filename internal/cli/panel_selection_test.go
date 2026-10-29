@@ -64,6 +64,9 @@ func TestPanelClickResolvesConfigureBeforeServiceStops(t *testing.T) {
 
 func exercisePendingPanelSelection(t *testing.T, conversation bool, form string) {
 	t.Helper()
+	cache := t.TempDir()
+	t.Setenv("LOCALAPPDATA", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
 	root := t.TempDir()
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
@@ -121,7 +124,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service, err := panel.PrepareService(ctx, panel.Backend{Root: root, Home: home})
+	service, err := panel.PrepareService(ctx, home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +132,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	var serviceErr error
 	go func() { defer close(serviceStopped); serviceErr = service.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
-	window, err := service.Server.NewWindow(candidate)
+	window, err := service.Server.NewWindow(root, candidate, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,17 +175,26 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	}
 	if conversation {
 		if form == "terminal" {
-			if _, err := runWorkflowSelect([]string{"--root", root, "--intake", strconv.Itoa(position), "--configuration", expectedConfiguration}, IO{Stdout: io.Discard}); err != nil {
+			if _, err := runWorkflowSelect([]string{"--root", root, "--intake", strconv.Itoa(position), "--configuration", expectedConfiguration}, IO{nativeForm: acceptIntakeForm, Stdout: io.Discard}); err != nil {
 				t.Fatal(err)
 			}
 		} else {
 			send(4, "select_intake", map[string]any{"intake": position, "configuration": expectedConfiguration})
+			waitSelectionOutput(t, &out, `"method":"elicitation/create"`)
+			if err := encoder.Encode(map[string]any{"id": "formal-gates-confirmation-1", "result": map[string]any{"action": "accept", "content": map[string]any{"choice": "select"}}}); err != nil {
+				t.Fatal(err)
+			}
 			waitSelectionOutput(t, &out, `"id":4`)
 		}
 		send(3, "confirm_start", map[string]any{"intake": position, "configuration": selection})
 		waitSelectionOutput(t, &out, `"id":3`)
 	} else {
-		body := fmt.Sprintf(`{"window":%q,"configuration":%q}`, window.ID, expectedConfiguration)
+		revisions, err := settings.Revisions(root, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, _ := json.Marshal(revisions)
+		body := fmt.Sprintf(`{"window":%q,"configuration":%q,"expected":%s}`, window.ID, expectedConfiguration, expected)
 		request, err := http.NewRequestWithContext(ctx, "POST", "http://"+service.Instance.Addr+"/api/window/select", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
@@ -258,7 +270,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	var started facade.Run
 	for decoder.More() {
 		var frame struct {
-			ID     int `json:"id"`
+			ID     any `json:"id"`
 			Result struct {
 				Content []struct {
 					Text string `json:"text"`
@@ -269,7 +281,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 		if err := decoder.Decode(&frame); err != nil {
 			t.Fatal(err)
 		}
-		if frame.ID == 3 {
+		if frame.ID == float64(3) {
 			if frame.Result.IsError || len(frame.Result.Content) != 1 {
 				t.Fatal("confirmed startup returned an error", frame)
 			}
@@ -282,7 +294,14 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	if err := readJSONFileInto(filepath.Join(root, facade.EngineNamespace, started.RunID, "request.json"), &request); err != nil {
 		t.Fatal(err)
 	}
-	if started.Status != "ACTIVE" || request.IntakeConfirmationReceipt.Confirmation != "conversation" || request.IntakeConfirmationReceipt.Digest != preview.IntakeCandidate.Digest || strings.Contains(out.String(), `"method":"elicitation/create"`) {
-		t.Fatal("confirmed startup did not preserve its source without a form", started.RunID, started.Status)
+	forms := 0
+	if conversation && form != "terminal" {
+		forms = 1
+	}
+	if got := strings.Count(out.String(), `"method":"elicitation/create"`); got != forms {
+		t.Fatalf("selection/start forms=%d want=%d", got, forms)
+	}
+	if started.Status != "ACTIVE" || request.IntakeConfirmationReceipt.Confirmation != "conversation" || request.IntakeConfirmationReceipt.Digest != preview.IntakeCandidate.Digest {
+		t.Fatal("confirmed startup did not preserve its conversation source", started.RunID, started.Status)
 	}
 }

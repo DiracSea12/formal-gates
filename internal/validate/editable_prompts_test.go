@@ -2,6 +2,7 @@ package validate
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,12 +169,14 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeCollision, _ := PackageReceipt(target)
+	registryBeforeCollision, _ := os.ReadFile(options.RegistryPath)
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), filepath.Join(target, gatePath)) {
-		t.Fatalf("conflicting local and published additions did not identify their path: %v", err)
+		t.Fatalf("different local and published additions did not report the gate conflict: %v", err)
 	}
 	afterCollision, _ := PackageReceipt(target)
-	if beforeCollision.Digest != afterCollision.Digest {
-		t.Fatal("conflicting additions changed the installed files")
+	registryAfterCollision, _ := os.ReadFile(options.RegistryPath)
+	if beforeCollision.Digest != afterCollision.Digest || !bytes.Equal(registryBeforeCollision, registryAfterCollision) {
+		t.Fatal("gate addition conflict changed installed files or registry")
 	}
 	if err := os.Remove(filepath.Join(source, gatePath)); err != nil {
 		t.Fatal(err)
@@ -246,5 +249,291 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 	}
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "baseline is unavailable") {
 		t.Fatalf("unknown prompt baseline did not identify the conflict: %v", err)
+	}
+}
+
+func TestGateUpgradeAppliesPublishedChanges(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	updated := filepath.Join("gates", "complexity-gate.md")
+	added := filepath.Join("gates", "published-check.md")
+	for path, content := range map[string]string{updated: "# Updated published gate\n", added: "# New published gate\n"} {
+		if err := os.WriteFile(filepath.Join(source, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Install(options); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{updated: "# Updated published gate\n", added: "# New published gate\n"} {
+		got, err := os.ReadFile(filepath.Join(target, path))
+		if err != nil || string(got) != want {
+			t.Errorf("installed %s = %q (%v), want %q", path, got, err, want)
+		}
+	}
+}
+
+func TestGateUpgradeRejectsConcurrentChanges(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	for _, deleted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {
+			rel := filepath.Join("gates", "complexity-gate.md")
+			local, published := filepath.Join(target, rel), filepath.Join(source, rel)
+			original, err := os.ReadFile(published)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deleted {
+				err = os.Remove(local)
+			} else {
+				err = os.WriteFile(local, []byte("# Local gate\n"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(published, []byte("# Published gate\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := PackageReceipt(target)
+			registryBefore, _ := os.ReadFile(options.RegistryPath)
+			if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), local) {
+				t.Fatalf("two-sided change did not report %s: %v", local, err)
+			}
+			after, _ := PackageReceipt(target)
+			registryAfter, _ := os.ReadFile(options.RegistryPath)
+			if before.Digest != after.Digest || !bytes.Equal(registryBefore, registryAfter) {
+				t.Fatal("conflict changed installed files or registry")
+			}
+			if err := os.WriteFile(local, original, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(published, original, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLegacyInstallReceivesPublishedGates(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	for _, withManifest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manifest=%t", withManifest), func(t *testing.T) {
+			source := copyPackageFixture(t)
+			options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+			targets, err := resolveInstallTargets(options.Host, options.Scope, options.Project)
+			if err != nil || len(targets) != 1 {
+				t.Fatalf("resolve legacy target: %v", err)
+			}
+			target := targets[0].targetPath
+			mustWriteValidateTest(t, filepath.Join(target, "SKILL.md"), "legacy installation\n")
+			if withManifest {
+				mustWriteValidateTest(t, filepath.Join(target, "formal-gates.manifest.json"), `{"name":"formal-gates","package_parts":["SKILL.md","prompts/"]}`)
+			}
+			if _, err := Install(options); err != nil {
+				t.Fatalf("upgrade legacy installation: %v", err)
+			}
+			relative := filepath.Join("gates", "complexity-gate.md")
+			published, err := os.ReadFile(filepath.Join(source, relative))
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual, err := os.ReadFile(filepath.Join(target, relative))
+			if err != nil || !bytes.Equal(actual, published) {
+				t.Fatalf("legacy upgrade did not publish the gate: %v", err)
+			}
+		})
+	}
+}
+
+func TestGateUpgradePreservesDeletedDirectoryWithBaseline(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	gateDir := filepath.Join(target, "gates")
+	if err := os.RemoveAll(gateDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(options); err != nil {
+		t.Fatalf("unchanged published gates did not preserve their deletion: %v", err)
+	}
+	gate := filepath.Join(gateDir, "complexity-gate.md")
+	if _, err := os.Stat(gate); !os.IsNotExist(err) {
+		t.Fatalf("upgrade restored a locally deleted gate: %v", err)
+	}
+	published := filepath.Join(source, "gates", "complexity-gate.md")
+	publishedBody, err := os.ReadFile(published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(published, append(publishedBody, []byte("\n发布规则更新。\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := PackageReceipt(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryBefore, err := os.ReadFile(options.RegistryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), gate) {
+		t.Fatalf("published change did not conflict with the local deletion: %v", err)
+	}
+	after, err := PackageReceipt(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryAfter, err := os.ReadFile(options.RegistryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Digest != after.Digest || !bytes.Equal(registryBefore, registryAfter) {
+		t.Fatal("deletion conflict changed the installed package or registry")
+	}
+}
+
+func TestGateUpgradeRejectsUnknownDeletionBaseline(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	path := filepath.Join(target, "gates", "complexity-gate.md")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(options.RegistryPath + ".install.json"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := PackageReceipt(target)
+	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "baseline is unavailable") || !strings.Contains(err.Error(), path) {
+		t.Fatalf("unknown deletion baseline did not report the affected gate: %v", err)
+	}
+	after, _ := PackageReceipt(target)
+	if before.Digest != after.Digest {
+		t.Fatal("unknown deletion baseline changed installed files")
+	}
+}
+
+func TestGateUpgradeRejectsUnknownDeletedDirectory(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	if err := os.RemoveAll(filepath.Join(target, "gates")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(options.RegistryPath + ".install.json"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := PackageReceipt(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := filepath.Join(target, "gates", "complexity-gate.md")
+	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "baseline is unavailable") || !strings.Contains(err.Error(), gate) {
+		t.Fatalf("missing directory and baseline did not report the affected gate: %v", err)
+	}
+	after, err := PackageReceipt(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Digest != after.Digest {
+		t.Fatal("unknown directory deletion changed installed files")
+	}
+}
+
+func TestGateLayerPersistsEditsAdditionsAndDeletionsAcrossUpgrade(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	edited := filepath.Join(target, "gates", "merge-gate.md")
+	deleted := filepath.Join(target, "gates", "complexity-gate.md")
+	added := filepath.Join(target, "gates", "custom-gate.md")
+	data := []byte("# Edited gate\n\nRun the local checks.\n")
+	if err := os.WriteFile(edited, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(deleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(added, []byte("# Custom gate\n\nInspect the change.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveEngineAdmission(options.Project, target, options.RegistryPath); err != nil {
+		t.Fatalf("gate changes rejected admission: %v", err)
+	}
+	for range 2 {
+		if _, err := Install(options); err != nil {
+			t.Fatalf("gate changes blocked upgrade: %v", err)
+		}
+		if got, err := os.ReadFile(edited); err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("edited gate changed during upgrade: %q (%v)", got, err)
+		}
+		if _, err := os.Stat(deleted); !os.IsNotExist(err) {
+			t.Fatalf("deleted gate was restored: %v", err)
+		}
+		if got, err := os.ReadFile(added); err != nil || string(got) != "# Custom gate\n\nInspect the change.\n" {
+			t.Fatalf("custom gate was lost: %q (%v)", got, err)
+		}
+		if _, err := ResolveEngineAdmission(options.Project, target, options.RegistryPath); err != nil {
+			t.Fatalf("upgraded gate layer rejected admission: %v", err)
+		}
 	}
 }

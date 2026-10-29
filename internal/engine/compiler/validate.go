@@ -4,6 +4,43 @@ import (
 	"formal-gates/internal/engine/authoring"
 )
 
+// ValidateCompiled reuses the compiler's graph, payload and registry checks
+// without replacing the decoded definition's original graph or version.
+func ValidateCompiled(cd *CompiledDefinition, reg *Registry) error {
+	if cd == nil || reg == nil {
+		return invariantError("definition and registry are required")
+	}
+	index := make(map[authoring.StepID]int, len(cd.Steps))
+	for i, step := range cd.Steps {
+		if _, found := index[step.Header.ID]; found {
+			return invariantError("duplicate step id %q", step.Header.ID)
+		}
+		index[step.Header.ID] = i
+	}
+	if err := checkRefs(cd.Steps, index); err != nil {
+		return err
+	}
+	if _, err := computeOrdinals(cd.Steps); err != nil {
+		return err
+	}
+	if err := checkReachable(cd.EntryNode, cd.Steps); err != nil {
+		return err
+	}
+	if err := checkParallelGroups(cd.Steps, index); err != nil {
+		return err
+	}
+	refs := &resolveCtx{reg: reg}
+	for i := range cd.Steps {
+		if err := validateStepIR(cd.Steps[i]); err != nil {
+			return err
+		}
+		if err := refs.resolveStepRefs(&cd.Steps[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // 本文件承载 compiled IR 二次防线与 registry 完备解析。前者是 enforcement
 // matrix 中 constructor 主拦项的 compiler 层复核（绕过 constructor 的零值/
 // 非法枚举步骤在此拒绝），后者是锁步激活的编译期落实（ADR-001 决策 9）。

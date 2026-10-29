@@ -14,6 +14,7 @@ import (
 )
 
 func TestConfirmedRequirementDocumentAssembly(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	identities := snapshotRepoCommits(t, root, "implementation", "review input")
@@ -93,7 +94,7 @@ func TestConfirmedRequirementDocumentAssembly(t *testing.T) {
 				d.reopen()
 			}
 		}
-		if _, err := d.f.driveNative(); err != nil {
+		if _, err := d.f.driveNative(nil); err != nil {
 			t.Fatal(err)
 		}
 		current, err := d.f.engine.Load()

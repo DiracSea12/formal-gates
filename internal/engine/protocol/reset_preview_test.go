@@ -55,7 +55,7 @@ func TestResetPreviewBindsRequestCommitAndRejectsLaterScopeChange(t *testing.T) 
 				materials.RequirementRevision = "complete-reset-requirement"
 				request = request.WithResetPreview(materials)
 			}
-			accepted, err := e.Submit(request, Observation{})
+			accepted, err := e.Submit(request, userConfirmation())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +77,7 @@ func TestResetPreviewBindsRequestCommitAndRejectsLaterScopeChange(t *testing.T) 
 				t.Fatal(err)
 			}
 			e = reopened
-			if replay, err := e.Submit(request, Observation{}); err != nil || !reflect.DeepEqual(replay, accepted) || !bytes.Equal(persisted, stateBytesOf(t, dir)) {
+			if replay, err := e.Submit(request, userConfirmation()); err != nil || !reflect.DeepEqual(replay, accepted) || !bytes.Equal(persisted, stateBytesOf(t, dir)) {
 				t.Fatal("request replay changed its acceptance or persisted preview", replay, err)
 			}
 			if tc.stale {
@@ -99,7 +99,7 @@ func TestResetPreviewBindsRequestCommitAndRejectsLaterScopeChange(t *testing.T) 
 			}
 			decision.Decide.Reset = &ResetDecision{PreviewDigest: preview.Digest, Reason: "Reset the displayed scope"}
 			persisted = stateBytesOf(t, dir)
-			_, err = e.Submit(decision, Observation{})
+			_, err = e.Submit(decision, userConfirmation())
 			if tc.stale {
 				if err == nil || !strings.Contains(err.Error(), "reset preview is superseded") || !bytes.Equal(persisted, stateBytesOf(t, dir)) {
 					t.Fatal("superseded preview was not rejected without state effects", err)
@@ -108,7 +108,7 @@ func TestResetPreviewBindsRequestCommitAndRejectsLaterScopeChange(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := e.Submit(fresh, Observation{}); err != nil {
+				if _, err := e.Submit(fresh, userConfirmation()); err != nil {
 					t.Fatal(err)
 				}
 				state := e.LoadMustSucceed(t).State

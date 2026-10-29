@@ -75,9 +75,8 @@ func (e *Engine) MarkOwnerOverlapped(input Observation) error {
 	return err
 }
 
-// RecordOwnerCost 把 owner 终态差值记入 cost 投影（幂等：Owner 已在即零变化返
-// 回，AC-052）。差值的量取（transcript I/O）归 facade，本入口只落账；只作终态
-// 报告，不参与 in-flight guard。
+// RecordOwnerCost 把累计 owner 区间或不可量取来源记入同一 cost 投影。
+// 来源观察归 facade，重复事实幂等，不参与 in-flight guard。
 func (e *Engine) RecordOwnerCost(entry cost.OwnerCost, input Observation) error {
 	e = e.observing(input)
 	revision, state, err := e.load()
@@ -87,13 +86,18 @@ func (e *Engine) RecordOwnerCost(entry cost.OwnerCost, input Observation) error 
 	if state == nil {
 		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
 	}
-	if state.OwnerTranscript == "" {
-		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "run has no owner cost binding"}
+	if state.OwnerTranscript == "" && (entry.Source != cost.SourceUnavailable || entry.TotalInputTokens != 0 || entry.InputCacheHitTokens != 0 || entry.InputCacheMissTokens != 0 || entry.OutputTokens != 0 || strings.TrimSpace(entry.Reason) == "") {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "run has no measured owner cost binding"}
 	}
+	var previous *cost.OwnerCost
 	if state.Cost != nil && state.Cost.Owner != nil {
+		copy := *state.Cost.Owner
+		previous = &copy
+	}
+	cost.RecordOwnerCumulative(state.costLedger(), entry)
+	if previous != nil && *previous == *state.Cost.Owner {
 		return nil
 	}
-	cost.RecordOwner(state.costLedger(), entry)
 	_, err = e.commit(state, revision, input)
 	return err
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"formal-gates/internal/engine/encoder"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,7 @@ func testReceipt() IntakeConfirmationReceipt {
 }
 
 func TestTerminalRunRetainsOnlyDurableEvidenceAndReplaysReadOnly(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := concludePromoted(t)
 	f := d.f
@@ -211,6 +213,7 @@ func TestStartRecoversIncompleteStartIntent(t *testing.T) {
 // 当半启动清除——可区分 already-exists 拒绝、终态摘要字节不变、Open 仍可
 // 用、过期 intent 被清。
 func TestCompletedRunEvidenceSurvivesSameIDStartRetry(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := concludePromoted(t)
 	f := d.f
@@ -299,6 +302,7 @@ func TestStartHonorsAdmissionLockAndRechecksGeneration(t *testing.T) {
 }
 
 func TestDriveRecoversTerminalCleanupIntentBeforePublishingSummary(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	// 模拟摘要发布后、intent 清理前崩溃留下的持久面：intent 是恢复的唯
 	// 一权威，summary 与 state.json 已被清理。
@@ -504,9 +508,13 @@ func newEngineRouteFacade(t *testing.T, runID string) *Facade {
 	if _, err := engine.RecordIntakeReceipt(protocol.IntakeReceipt{Confirmation: *confirmation, IntakeDigest: "sha256:intake"}, fp); err != nil {
 		t.Fatalf("intake receipt: %v", err)
 	}
+	payload, err := encoder.Encode(cd)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &Facade{
 		root: root, runID: runID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"),
-		store: store, engine: engine, envelope: Envelope{}, definition: cd, capacity: 4, admission: *admission,
+		store: store, engine: engine, envelope: Envelope{DefinitionDigest: encoder.Digest(payload)}, definition: cd, definitionPayload: payload, capacity: 4, admission: *admission,
 	}
 	// 预建 promotion 锁文件：生产的等待式开锁不自建文件（正常由 Start 建立）。
 	release, err := coordination.AcquirePath(f.promotionLockPath(), promotionLockDescription)
@@ -533,7 +541,7 @@ func TestFacadeProjectsThePendingRequirementAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ask event: %v", err)
 	}
-	if _, _, err := f.Submit(askEvent); err != nil {
+	if _, _, err := submitDirectUser(t, f, askEvent); err != nil {
 		t.Fatalf("submit ask: %v", err)
 	}
 	run, err := f.Show()
@@ -582,7 +590,7 @@ func TestFacadeProjectsThePendingRequirementAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abort event: %v", err)
 	}
-	if _, lifted, err := f.Submit(abort); err != nil || lifted.PendingRequirementAsk != nil {
+	if _, lifted, err := submitDirectUser(t, f, abort); err != nil || lifted.PendingRequirementAsk != nil {
 		t.Fatalf("abort lifted the barrier: %v %+v", err, lifted.PendingRequirementAsk)
 	}
 }
@@ -600,7 +608,7 @@ func TestFacadeProjectsEveryPendingAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abort ask event: %v", err)
 	}
-	if _, _, err := f.Submit(abortAsk); err != nil {
+	if _, _, err := submitDirectUser(t, f, abortAsk); err != nil {
 		t.Fatalf("submit abort ask: %v", err)
 	}
 	grant, err := protocol.NewRequestEvent("req-face-grant", protocol.ControlReviewRoundGrant,
@@ -695,7 +703,7 @@ func testAdmission(t *testing.T, root, recordID, packageDigest, provider string)
 	}
 	admissionRuntime.once.Do(func() {
 		binary := filepath.Join(t.TempDir(), name)
-		command := exec.Command("go", "build", "-o", binary, "./cmd/formal-gates")
+		command := exec.Command("go", "build", "-o", binary, "./internal/engine/facade/testdata/native_runtime.go")
 		command.Dir = source
 		if output, err := command.CombinedOutput(); err != nil {
 			admissionRuntime.err = fmt.Errorf("build fixture runtime: %w: %s", err, output)
@@ -743,13 +751,53 @@ var admissionFixtures = map[string]*Admission{}
 var admissionFixtureMutex sync.Mutex
 
 // decideAbort 提交并决定 abort 控制，返回未驱动的最新投影（ABORTING）。
+// requireEndToEnd skips a test that drives real VCS and native shell processes
+// unless the package is built with the e2e tag.
+func requireEndToEnd(t *testing.T) {
+	t.Helper()
+	if !endToEnd {
+		t.Skip("drives real VCS and native shell processes; run with -tags e2e")
+	}
+}
+
+// submitFixtureEvent submits a fixture event through the path its effect
+// requires: protected controls come from the direct user, other facts from the host.
+func submitFixtureEvent(t *testing.T, f *Facade, event protocol.Event) (protocol.Acceptance, Run, error) {
+	t.Helper()
+	current, err := f.engine.Load()
+	if err != nil {
+		return protocol.Acceptance{}, Run{}, err
+	}
+	if current.State.UserControlRequired(event) {
+		return submitDirectUser(t, f, event)
+	}
+	return f.Submit(event)
+}
+
+// submitDirectUser submits an original event as the direct user interaction
+// that confirmed exactly that event.
+func submitDirectUser(t *testing.T, f *Facade, event protocol.Event) (protocol.Acceptance, Run, error) {
+	t.Helper()
+	expected, err := event.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f.submit(event, "USER_INTERACTION", func(actual protocol.Event) error {
+		digest, err := actual.Digest()
+		if err != nil || digest != expected {
+			return fmt.Errorf("direct user operation changed its original event")
+		}
+		return nil
+	})
+}
+
 func decideAbort(t *testing.T, f *Facade) Run {
 	t.Helper()
 	ask, err := protocol.NewRequestEvent("abort-request", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "abort"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err := f.Submit(ask)
+	_, run, err := submitDirectUser(t, f, ask)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +814,7 @@ func decideAbort(t *testing.T, f *Facade) Run {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err = f.Submit(decide)
+	_, run, err = submitDirectUser(t, f, decide)
 	if err != nil {
 		t.Fatal(err)
 	}

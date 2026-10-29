@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"formal-gates/internal/cost"
@@ -203,8 +204,13 @@ func (e *Engine) CheckpointSlice(snapshot, tree string, owner *cost.OwnerCost, e
 		if _, err := time.Parse(time.RFC3339Nano, endedAt); err != nil || owner == nil {
 			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "slice checkpoint requires its measured owner cost and closed interval"}
 		}
-		cost.RecordOwner(state.costLedger(), *owner)
-	} else if owner != nil || endedAt != "" {
+		cost.RecordOwnerCumulative(state.costLedger(), *owner)
+	} else if owner != nil {
+		if endedAt != "" || owner.Source != cost.SourceUnavailable || owner.TotalInputTokens != 0 || owner.InputCacheHitTokens != 0 || owner.InputCacheMissTokens != 0 || owner.OutputTokens != 0 || strings.TrimSpace(owner.Reason) == "" {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "slice checkpoint has no measured owner binding"}
+		}
+		cost.RecordOwnerCumulative(state.costLedger(), *owner)
+	} else if endedAt != "" {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "slice checkpoint has no owner binding to measure"}
 	}
 	wave := state.currentValidationWave()

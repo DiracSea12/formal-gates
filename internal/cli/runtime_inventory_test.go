@@ -22,6 +22,9 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	cache := t.TempDir()
+	t.Setenv("LOCALAPPDATA", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
 	clearHostEnv(t)
 	source := writeInstallSource(t, "Installed runtime Submit marker")
 	if err := os.RemoveAll(filepath.Join(source, "prompts", "actions")); err != nil {

@@ -76,7 +76,7 @@ func meterReceiptDispatches(d *validationDriver, hit, miss, output int64) {
 		return protocol.ResolvedCostSource{State: protocol.CostSourceReady, Usage: usage}
 	}
 	state := driverState(d.t, d)
-	eng, err := protocol.New(d.f.store, protocol.Config{Settings: state.Settings, VCSName: state.VCSName, NativeHandle: state.NativeHandle, NativeRoot: state.NativeRoot, Definition: d.f.definition, Registry: definition.Registry(), Capacity: 16, CostSource: resolver, ClaimDispatch: dispatchClaimBridge(d.f.root, d.f.runID, d.f.admission), WorkerExecution: workerExecutionBridge(d.f.root, d.f.runID), Configuration: configurationLibrary(d.f.root), RouteGates: configurationGates(d.f.admission.Target), ParentSnapshot: configurationParent(d.f.root)})
+	eng, err := protocol.New(d.f.store, protocol.Config{Settings: state.Settings, VCSName: state.VCSName, NativeHandle: state.NativeHandle, NativeRoot: state.NativeRoot, Definition: d.f.definition, Registry: definition.Registry(), Capacity: 16, CostSource: resolver, ClaimDispatch: dispatchClaimBridge(d.f.root, d.f.runID, d.f.admission), WorkerExecution: workerExecutionBridge(d.f.root, d.f.runID), Configuration: configurationLibrary(d.f.root), RouteGates: configurationGates(d.f.admission.Target, d.f.root), ParentSnapshot: configurationParent(d.f.root)})
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -228,6 +228,7 @@ func assertMasterReceiptProjection(t *testing.T, master *validationDriver, own *
 }
 
 func TestMasterReceiptAcceptancePreservesCostsAcrossConcurrencyAndReplay(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "core-owner.jsonl")
 	writeTranscript(t, path, []string{intervalBaseLine})
@@ -389,6 +390,7 @@ func TestMasterReceiptAcceptancePreservesCostsAcrossConcurrencyAndReplay(t *test
 }
 
 func TestMasterWaitsForExactClaimsAndRejectsReceiptConflicts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := receiptMaster(t)
 	master.drive()
@@ -459,6 +461,7 @@ func TestMasterWaitsForExactClaimsAndRejectsReceiptConflicts(t *testing.T) {
 }
 
 func TestMasterReceiptDiscoveryRecoversPublicationAndAcceptance(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []persistence.FaultPoint{"", persistence.FaultIntentBefore, persistence.FaultReplaceAfter, persistence.FaultCommitResponseLost} {
 		t.Run(string(point), func(t *testing.T) {
@@ -498,7 +501,7 @@ func TestMasterReceiptDiscoveryRecoversPublicationAndAcceptance(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				eng, err := protocol.New(store, protocol.Config{Settings: own.Settings, VCSName: own.VCSName, NativeHandle: own.NativeHandle, NativeRoot: own.NativeRoot, Definition: master.f.definition, Registry: definition.Registry(), Capacity: 16, CostSource: CostSourceBridge(master.f.root, master.f.runID), ClaimDispatch: dispatchClaimBridge(master.f.root, master.f.runID, master.f.admission), WorkerExecution: workerExecutionBridge(master.f.root, master.f.runID), Configuration: configurationLibrary(master.f.root), RouteGates: configurationGates(master.f.admission.Target), ParentSnapshot: configurationParent(master.f.root)})
+				eng, err := protocol.New(store, protocol.Config{Settings: own.Settings, VCSName: own.VCSName, NativeHandle: own.NativeHandle, NativeRoot: own.NativeRoot, Definition: master.f.definition, Registry: definition.Registry(), Capacity: 16, CostSource: CostSourceBridge(master.f.root, master.f.runID), ClaimDispatch: dispatchClaimBridge(master.f.root, master.f.runID, master.f.admission), WorkerExecution: workerExecutionBridge(master.f.root, master.f.runID), Configuration: configurationLibrary(master.f.root), RouteGates: configurationGates(master.f.admission.Target, master.f.root), ParentSnapshot: configurationParent(master.f.root)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -531,6 +534,7 @@ func TestMasterReceiptDiscoveryRecoversPublicationAndAcceptance(t *testing.T) {
 }
 
 func TestMasterReceiptAcceptsRepairCarryWithoutRewritingEvidence(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := receiptMaster(t)
 	own := driverState(t, master)
@@ -577,6 +581,7 @@ func TestMasterReceiptAcceptsRepairCarryWithoutRewritingEvidence(t *testing.T) {
 }
 
 func TestMasterReceiptHistorySurvivesRequirementScopeChanges(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, scope := range []string{"requirement", "topology", "route"} {
 		t.Run(scope, func(t *testing.T) {
@@ -637,6 +642,7 @@ func TestMasterReceiptHistorySurvivesRequirementScopeChanges(t *testing.T) {
 }
 
 func TestMasterDriveAcceptsThePublishedChildReceipt(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	child := promotedSlice(t, "selected", OwnerBinding{})
 	child.drive()

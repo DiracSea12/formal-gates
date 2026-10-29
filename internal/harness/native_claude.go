@@ -111,28 +111,14 @@ func claudeConfiguredBinding(config settings.Values) (map[string]any, error) {
 	return binding, nil
 }
 
-func claudeValidateBinding(binding any) error { return validateNativeBinding(binding, "claude") }
-func claudeVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "claude")
-}
-
 func claudeCheckSelection(request any, selection map[string]any) error {
 	model, _ := selection["model"].(string)
 	if model == "" {
 		return &blockedError{message: "CLAUDE_CONFIG: native selected model is missing"}
 	}
 	requested, _ := getOf(request, "model").(string)
-	if requested != "" && requested != model {
-		// Native --model accepts these family aliases as well as full model
-		// names. The receipt keeps the resolved native name, never the alias.
-		switch requested {
-		case "sonnet", "opus", "haiku", "fable":
-			if !strings.HasPrefix(model, "claude-"+requested+"-") {
-				return &blockedError{message: "CLAUDE_CONFIG: model selection was not applied"}
-			}
-		default:
-			return &blockedError{message: "CLAUDE_CONFIG: model selection was not applied"}
-		}
+	if !host.ClaudeModelMatches(requested, model) {
+		return &blockedError{message: "CLAUDE_CONFIG: model selection was not applied"}
 	}
 	if effort, _ := getOf(request, "reasoning_effort").(string); effort != "" && !valuesEqual(selection["reasoning_effort"], effort) {
 		return &blockedError{message: "CLAUDE_CONFIG: effort selection was not applied"}
@@ -147,7 +133,7 @@ func claudeCheckSelection(request any, selection map[string]any) error {
 	return nil
 }
 
-var claudeStream = streamAdapter{provider: "claude", prefix: "CLAUDE", capture: claudeCaptureBinding, probe: claudeProbe, selectionOptions: claudeSelectionOptions, arguments: claudeArguments, selection: claudeSelection, checkSelection: claudeCheckSelection, sessionUnavailable: streamSessionUnavailable, checkResult: claudeCheckFastMode}
+var claudeStream = streamAdapter{provider: "claude", prefix: "CLAUDE", capture: claudeCaptureBinding, probe: claudeProbe, selectionOptions: claudeSelectionOptions, arguments: claudeArguments, selection: claudeSelection, checkSelection: claudeCheckSelection, sessionUnavailable: streamSessionUnavailable, checkResult: claudeCheckFastMode, prepareInput: claudePrepareInput, hooks: claudeStreamHooks, interaction: claudeHoldPermission}
 
 func claudeSelection(request, event any) map[string]any {
 	if nativeSelectionString(getOf(getOf(request, "options"), "autoCompactWindow")) != "" && getOf(event, "type") == "autocompact_state" {
@@ -187,7 +173,7 @@ func claudeCheckFastMode(request, response any) error {
 	return &blockedError{message: fmt.Sprintf("CLAUDE_CONFIG: fast mode %s was not applied (state=%s, reason=%s)", mode, state, nativeSelectionString(getOf(response, "fast_mode_disabled_reason")))}
 }
 
-func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, target string) (host.SelectionCatalogue, error) {
+func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, _ string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "Claude SDK initialize and get_settings"}
 	client, err := nativeSelectionControl(launch, workspace, directory, environment, "--safe-mode")
 	if err != nil {
@@ -227,9 +213,6 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 		if getOf(entry, "value") == catalogue.Current.Model {
 			catalogue.Current.Model = value
 		}
-		if target == nativeSelectionString(getOf(entry, "value")) {
-			target = value
-		}
 	}
 	seen := map[string]bool{}
 	for _, entry := range entries {
@@ -250,21 +233,19 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 				catalogue.Default.Options = map[string]string{"fast_mode": mode}
 			}
 		}
-		if value == target || target == "" && value == catalogue.Current.Model {
-			option.Efforts = nativeStringValues(getOf(entry, "supportedEffortLevels"), "")
-			if getOf(entry, "supportsEffort") == false {
-				option.Efforts = []string{}
-			}
-			if value == catalogue.Current.Model {
-				option.DefaultEffort = catalogue.Current.Effort
-			}
+
+		option.Efforts = nativeStringValues(getOf(entry, "supportedEffortLevels"), "")
+		if getOf(entry, "supportsEffort") == false {
+			option.Efforts = []string{}
 		}
+		if value == catalogue.Current.Model {
+			option.DefaultEffort = catalogue.Current.Effort
+		}
+
 		catalogue.Models = append(catalogue.Models, option)
 	}
 	catalogue.Default.Model = catalogue.Current.Model
-	if target == "" || target == catalogue.Current.Model {
-		catalogue.Default.Effort = catalogue.Current.Effort
-	}
+	catalogue.Default.Effort = catalogue.Current.Effort
 	catalogue.Options = []host.SelectionOption{{ID: "autoCompactWindow", Label: "自动压缩阈值（auto 或 100000–1000000）", Kind: "text"}}
 	if window := getOf(effective, "autoCompactWindow"); window != nil {
 		value := textOf(window)
@@ -328,11 +309,11 @@ func claudeProbe(launch map[string]any, workspace string, environment map[string
 	}
 	return map[string]any{"provider": "claude", "executable": executable, "version": strings.TrimSpace(string(version)), "capabilities": map[string]any{"source": "cli-version", "selection_observed": false}, "selection": map[string]any{}, "model_calls": 0}, nil
 }
-func claudeArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, prompt string) ([]string, string, error) {
+func claudeArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, _ string) ([]string, string, error) {
 	if err := claudeValidateOptions(request); err != nil {
 		return nil, "", err
 	}
-	argv := nativeArgv(launch, "-p", prompt, "--output-format", "stream-json", "--verbose", "--include-hook-events")
+	argv := nativeArgv(launch, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--permission-prompt-tool", "stdio")
 	server, err := nativeToolServer(directory)
 	if err != nil {
 		return nil, "", err
@@ -341,7 +322,7 @@ func claudeArguments(request any, directory string, launch map[string]any, works
 	if err := writeAtomicJSON(config, map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": server["command"], "args": server["args"]}}}); err != nil {
 		return nil, "", err
 	}
-	argv = append(argv, "--tools", "", "--strict-mcp-config", "--mcp-config", config, "--allowedTools", nativeAllowedMCPTools)
+	argv = append(argv, "--tools", "", "--strict-mcp-config", "--mcp-config", config)
 	for _, option := range []struct{ key, flag string }{{"identity", "--resume"}, {"model", "--model"}, {"reasoning_effort", "--effort"}} {
 		if value, _ := getOf(request, option.key).(string); value != "" {
 			argv = append(argv, option.flag, value)

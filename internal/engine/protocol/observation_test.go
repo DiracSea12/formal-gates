@@ -253,7 +253,7 @@ func TestWorkerExecutionChangeBeforeSaveRejectsResetWithoutStateEffects(t *testi
 		t.Fatal(err)
 	}
 	request = request.WithResetPreview(engine.LoadMustSucceed(t).State.ResetPreview())
-	if _, err = engine.Submit(request, Observation{}); err != nil {
+	if _, err = engine.Submit(request, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	token, err := engine.Freshness(RequestID(request.ID))
@@ -285,7 +285,7 @@ func TestWorkerExecutionChangeBeforeSaveRejectsResetWithoutStateEffects(t *testi
 		t.Fatal(err)
 	}
 	engine.store = store
-	_, err = engine.Submit(event, Observation{})
+	_, err = engine.Submit(event, userConfirmation())
 	var drift *persistence.FingerprintChangedError
 	if !errors.As(err, &drift) || drift.Committed || reads != 2 || !reflect.DeepEqual(before, stateBytesOf(t, dir)) {
 		t.Fatalf("worker changed before control Save: err=%v reads=%d", err, reads)

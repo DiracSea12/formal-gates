@@ -111,7 +111,7 @@ func verifyOriginalFixtureReview(t *testing.T, engine *Engine, event Event) {
 // freshness token 后提交决定（payload 为 nil 时是放弃决定）。
 func askAndDecideRequirement(t *testing.T, engine *Engine, requestID string, choice AskOptionID, payload *RequirementDecisionPayload) Acceptance {
 	t.Helper()
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	request, err := NewRequirementRequestEvent(EventID(requestID), requirementPackageOf(payload), requirementOptions()...)
 	if err != nil {
 		t.Fatalf("request event: %v", err)
@@ -134,7 +134,7 @@ func askAndDecideRequirement(t *testing.T, engine *Engine, requestID string, cho
 // 错误；零状态变化断言只围绕决定提交本身（Ask 落账是合法提交）。
 func askAndDecideRequirementRejecting(t *testing.T, engine *Engine, dir, requestID string, choice AskOptionID, payload *RequirementDecisionPayload) error {
 	t.Helper()
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	request, err := NewRequirementRequestEvent(EventID(requestID), requirementPackageOf(payload), requirementOptions()...)
 	if err != nil {
 		t.Fatalf("request event: %v", err)
@@ -161,7 +161,7 @@ func askAndDecideRequirementRejecting(t *testing.T, engine *Engine, dir, request
 // 原确认包创建，重发请求会撞事件台账）。
 func abortExistingAsk(t *testing.T, engine *Engine, requestID string) {
 	t.Helper()
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	token, err := engine.Freshness(RequestID(requestID))
 	if err != nil {
 		t.Fatalf("freshness %s: %v", requestID, err)
@@ -605,7 +605,7 @@ func TestRequirementChangeBarrierPhaseA(t *testing.T) {
 	t.Run("issuance frozen while the ask is pending", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, _ := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		request, err := NewRequirementRequestEvent("req-barrier", requirementPackageOf(nil), requirementOptions()...)
 		if err != nil {
 			t.Fatalf("request: %v", err)
@@ -647,7 +647,7 @@ func TestRequirementChangeBarrierPhaseA(t *testing.T) {
 	t.Run("results are durably quarantined and reclassified by a preserved decide", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, _ := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		product := issueReady(t, engine)[0]
 		preserved := &RequirementDecisionPayload{
 			BaseRevision: "rev-1", CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-barrier",
@@ -709,7 +709,7 @@ func TestRequirementChangeBarrierPhaseA(t *testing.T) {
 	t.Run("a changed decide voids in-scope quarantined evidence", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, _ := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		product := issueReady(t, engine)[0]
 		request, err := NewRequirementRequestEvent("req-barrier-void", RequirementDecisionPackage{
 			CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-void", Source: RequirementSourceUserInitiated,
@@ -763,7 +763,7 @@ func TestRequirementChangeBarrierPhaseA(t *testing.T) {
 	t.Run("other decides are frozen by the table", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		requirementAsk, err := NewRequirementRequestEvent("req-barrier-topology", requirementPackageOf(nil), requirementOptions()...)
 		if err != nil {
 			t.Fatalf("request: %v", err)
@@ -813,7 +813,7 @@ func TestRequirementChangeBarrierPhaseA(t *testing.T) {
 
 	t.Run("host action intents are frozen", func(t *testing.T) {
 		engine, dir, plan, _ := preparedEngine(t)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		if _, _, err := engine.IssueFromPlan(plan, decision.Admission{Capacity: 4}, observedInput); err != nil {
 			t.Fatalf("issue: %v", err)
 		}
@@ -865,7 +865,7 @@ func TestRequirementChangeBarrierPhaseA(t *testing.T) {
 	t.Run("other pending asks do not freeze issuance", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review")
 		engine, _ := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		request, err := NewRequestEvent("req-abort-idle", ControlAbort, AskOption{ID: "cancel", Label: "取消终止"})
 		if err != nil {
 			t.Fatalf("request: %v", err)
@@ -951,7 +951,7 @@ func TestRequirementDecisionValidationAndCAS(t *testing.T) {
 	}
 
 	// freshness 过期回归：后续提交取代旧 token。
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	request, err := NewRequirementRequestEvent("req-fresh", requirementPackageOf(&requirementPayload), requirementOptions()...)
 	if err != nil {
 		t.Fatalf("request: %v", err)
@@ -988,7 +988,7 @@ func TestRequirementDecisionValidationAndCAS(t *testing.T) {
 // 错误并断言零状态变化。
 func askAndDecideRequirementCrossPayload(t *testing.T, engine *Engine, dir, requestID string, reviewPayload *ReviewDecisionPayload, requirementPayload *RequirementDecisionPayload) error {
 	t.Helper()
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	control := ControlRequestRequirementChange
 	choice := AskOptionID("proceed")
 	options := requirementOptions()
@@ -1387,7 +1387,7 @@ func TestRequirementChangeChoiceAnchoring(t *testing.T) {
 		t.Fatalf("payload-less proceed code = %q", code)
 	}
 	// 选项集由请求方枚举：集合内的外来 choice id（defer）仍被封闭集拒绝。
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	request, err := NewRequirementRequestEvent("req-anchor-defer", valid.packageView(), AskOption{ID: "defer", Label: "推迟"})
 	if err != nil {
 		t.Fatalf("request: %v", err)
@@ -1714,7 +1714,7 @@ func TestRequirementPackageBindsTheAsk(t *testing.T) {
 	t.Parallel()
 	cd, reg := reviewStepsFixture(t, "product.review")
 	engine, dir := reviewEngine(t, cd, reg)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	confirmed := RequirementDecisionPackage{
 		CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-package",
 		ImpactDigest: "sha256:impact",
@@ -1913,7 +1913,7 @@ func TestUnredoneSeriesQuarantinedResultIsCarried(t *testing.T) {
 		submitVerifiedReviewResult(t, engine, "result-carry-product", product, reviewEvidence(review.ProductReview, "dispatch-carry-product", "", "PASS", "clean", nil))
 		return pendingActionID(t, engine)
 	}()
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	preserved := &RequirementDecisionPayload{
 		BaseRevision: "rev-1", CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-carry",
@@ -1970,7 +1970,7 @@ func TestQuarantineHeldUntilTheLastPendingAskResolves(t *testing.T) {
 	cd, reg := reviewStepsFixture(t, "product.review", "start.readiness", "readiness.again")
 	engine, _ := reviewEngine(t, cd, reg)
 	product := issueReady(t, engine)[0]
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	for _, requestID := range []string{"req-held-first", "req-held-second"} {
 		request, err := NewRequirementRequestEvent(EventID(requestID), requirementPackageOf(nil), requirementOptions()...)
@@ -2029,7 +2029,7 @@ func TestDualAskRedoIssuesFreshWorkOnlyAfterTheBarrierLifts(t *testing.T) {
 	engine, _ := reviewEngine(t, cd, reg)
 	product := issueReady(t, engine)[0]
 	original := engine.LoadMustSucceed(t).State.PendingActions[product]
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	redoPayload := &RequirementDecisionPayload{
 		BaseRevision: "rev-1", CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-defer",
@@ -2112,7 +2112,7 @@ func TestRequirementAskExpiresWhenItsBaseRevisionIsSuperseded(t *testing.T) {
 		Source:       RequirementSourceUserInitiated, Classification: RequirementClassificationPreserved,
 		Reason: "authored on the superseded base",
 	})
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	secondRequest, err := NewRequirementRequestEvent("req-expire-second", secondPackage, requirementOptions()...)
 	if err != nil {
 		t.Fatalf("request: %v", err)
@@ -2168,7 +2168,7 @@ func TestTerminalTaskQuarantinedResultReconcilesOnReplay(t *testing.T) {
 	snap := engine.LoadMustSucceed(t)
 	task := snap.State.PendingActions[product].Task
 	attempt := snap.State.PendingActions[product].AttemptID
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	request, err := NewRequirementRequestEvent("req-replay-terminal", requirementPackageOf(nil), requirementOptions()...)
 	if err != nil {
@@ -2231,7 +2231,7 @@ func TestQuarantinedResultIdentityIgnoresTheEventID(t *testing.T) {
 	cd, reg := reviewStepsFixture(t, "product.review", "start.readiness", "readiness.again")
 	engine, _ := reviewEngine(t, cd, reg)
 	product := issueReady(t, engine)[0]
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	request, err := NewRequirementRequestEvent("req-digest-identity", requirementPackageOf(nil), requirementOptions()...)
 	if err != nil {
@@ -2262,7 +2262,7 @@ func TestQuarantinedResultIdentityIgnoresTheEventID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("event: %v", err)
 	}
-	acceptance, err := engine.Submit(replay, Observation{})
+	acceptance, err := engine.Submit(replay, userConfirmation())
 	if err != nil || acceptance.Status != "DUPLICATE" {
 		t.Fatalf("same payload under a new event id = %v %+v (want DUPLICATE)", err, acceptance)
 	}
@@ -2605,7 +2605,7 @@ func TestQuarantinedReadinessUnderProductRedoStaysSuspended(t *testing.T) {
 	t.Parallel()
 	cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 	engine, _ := reviewEngine(t, cd, reg)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	product := issueReady(t, engine)[0]
 	submitVerifiedReviewResult(t, engine, "result-qap-product", product, reviewEvidence(review.ProductReview, "dispatch-qap-product", "", "PASS", "clean", nil))
 	readiness := pendingActionID(t, engine)
@@ -2872,7 +2872,7 @@ func TestBarrierHoldsTheReceiptPairingUntilTheDecision(t *testing.T) {
 	cd, reg := reviewStepsFixture(t, "product.review")
 	engine, _ := reviewEngine(t, cd, reg)
 	product := issueReady(t, engine)[0]
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	staged, err := NewReviewWorkerResultEvent("result-barrier-staged", product, testProvider, "sha256:payload-barrier-staged",
 		reviewEvidence(review.ProductReview, product, "", "PASS", "staged before the barrier", nil))
@@ -3222,7 +3222,7 @@ func TestBarrierLiftBindsTheFreshReviewAuthorizationOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request %s: %v", requestID, err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("submit request %s: %v", requestID, err)
 		}
 	}
@@ -3236,7 +3236,7 @@ func TestBarrierLiftBindsTheFreshReviewAuthorizationOnce(t *testing.T) {
 		Source:       RequirementSourceUserInitiated, Classification: RequirementClassificationChanged,
 		RedoProductReview: true, Reason: "redo the product series",
 	}
-	if _, err := engine.Submit(requirementDecideEvent(t, "req-deferred-pair-ask1", token, "proceed", redoPayload), Observation{}); err != nil {
+	if _, err := engine.Submit(requirementDecideEvent(t, "req-deferred-pair-ask1", token, "proceed", redoPayload), userConfirmation()); err != nil {
 		t.Fatalf("decide the redo: %v", err)
 	}
 	state := engine.LoadMustSucceed(t).State
@@ -3247,7 +3247,7 @@ func TestBarrierLiftBindsTheFreshReviewAuthorizationOnce(t *testing.T) {
 	if _, pending := state.PendingActions[fourth]; !pending {
 		t.Fatal("the original dispatch must remain pending until its exact stop")
 	}
-	if _, err := engine.Submit(spawnReceipt(t, "spawn-granted-original", fourth, "worker:"+fourth), Observation{}); err != nil {
+	if _, err := engine.Submit(spawnReceipt(t, "spawn-granted-original", fourth, "worker:"+fourth), userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	for _, edge := range []string{LifecycleStart, LifecycleStop} {
@@ -3255,7 +3255,7 @@ func TestBarrierLiftBindsTheFreshReviewAuthorizationOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(event, Observation{}); err != nil {
+		if _, err := engine.Submit(event, userConfirmation()); err != nil {
 			t.Fatal(err)
 		}
 	}

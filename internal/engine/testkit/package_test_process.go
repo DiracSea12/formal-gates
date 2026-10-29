@@ -8,6 +8,12 @@ import (
 	"testing"
 )
 
+// nativeChildTimeout bounds a re-executed native test process. A blocked child
+// must fail with its own stack instead of hanging the package until the parent
+// deadline (or forever, since the parent never sets a child timeout). The limit
+// stays generous: a full portable canary legitimately takes several minutes.
+const nativeChildTimeout = "20m"
+
 // RunNativePackageTest runs the parent test in parallel in its own native package.
 // Windows uses independent executable bytes so the parent image cannot pin the
 // child's package.
@@ -43,7 +49,9 @@ func RunNativePackageTest(t *testing.T) bool {
 	} else if err := os.Link(executable, target); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(target, "-test.timeout=0", "-test.v", "-test.run=^"+t.Name()+"$")
+	// 子进程必须有界：无超时的子进程一旦阻塞会让整个测试包挂起，
+	// 也让失败只剩父进程栈而看不到真正阻塞点。
+	cmd := exec.Command(target, "-test.timeout="+nativeChildTimeout, "-test.v", "-test.run=^"+t.Name()+"$")
 	cmd.Env = append(os.Environ(), marker+"="+t.Name())
 	output, err := cmd.CombinedOutput()
 	if err != nil {

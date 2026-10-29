@@ -12,7 +12,6 @@ import (
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
@@ -436,8 +435,11 @@ func readHookEngineState(statePath string) (*protocol.State, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
-	if doc.Writer != "engine" || doc.StateSchemaVersion != encoder.StateSchemaVersion || doc.WorkflowDefinitionVersion != definition.WorkflowDefinitionVersion || doc.DefinitionSource != "definitions/workflow.json" || doc.DefinitionDigest != definition.WorkflowDefinitionDigest {
-		return nil, fmt.Errorf("UNSUPPORTED_RUN_VERSION: hook scope requires current engine state")
+	if doc.Writer != "engine" || doc.StateSchemaVersion != encoder.StateSchemaVersion || doc.DefinitionSource != "definitions/workflow.json" {
+		return nil, fmt.Errorf("UNSUPPORTED_RUN_VERSION: hook scope has no supported state reader")
+	}
+	if _, err := facade.ReadRuleDefinition(filepath.Dir(statePath)); err != nil {
+		return nil, err
 	}
 	return &doc.Content, nil
 }
@@ -451,7 +453,7 @@ func hookDispatchTarget(statePath, dispatchID string) string {
 	if !known {
 		return ""
 	}
-	cd, err := compiler.Compile(definition.Workflow(), definition.Registry())
+	cd, err := facade.ReadRuleDefinition(filepath.Dir(statePath))
 	if err != nil {
 		return ""
 	}
@@ -506,7 +508,7 @@ func decideWriteBlockValue(decoded any, providers ...string) (HookDecision, bool
 		return HookDecision{}, false
 	}
 	if boundHostWorker(decoded, providers...) {
-		if managedHostWorkerTool(decoded) {
+		if managedHostWorkerTool(decoded, providers...) {
 			return allowHook("issued host worker uses its managed tools"), true
 		}
 		return denyWrite("issued host workers must use formal-gates worker tools; native tools bypass the issued workspace and edit checks"), true
@@ -589,7 +591,35 @@ func boundHostWorker(value any, providers ...string) bool {
 		return false
 	}
 	descriptor, err := host.Lookup(providers[0])
-	if err != nil || descriptor.ID != host.Codex {
+	if err != nil || descriptor.ID != host.Codex && descriptor.ID != host.DeepSeek && descriptor.ID != host.Claude {
+		return false
+	}
+	if descriptor.ID == host.DeepSeek || descriptor.ID == host.Claude {
+		session := hookPayloadField(value, "agent_id", "agentId")
+		parent := hookPayloadField(value, "parent_session_id")
+		if descriptor.ID == host.Claude {
+			parent = hookPayloadField(value, "session_id", "sessionId")
+		}
+		if session == "" || parent == "" || descriptor.ID == host.DeepSeek && session != hookPayloadField(value, "session_id", "sessionId") {
+			return false
+		}
+		registry, err := LoadRegistry(installRegistryPath(InstallOptions{}))
+		if err != nil {
+			return false
+		}
+		for _, record := range registry.Records {
+			provider, err := host.Lookup(record.Host)
+			if err != nil || provider.ID != descriptor.ID || record.Status != "active" || record.StateRoot == "" {
+				continue
+			}
+			var pointer struct {
+				Job string `json:"job"`
+			}
+			body, err := os.ReadFile(filepath.Join(record.StateRoot, "host-workers", session+".json"))
+			if err == nil && json.Unmarshal(body, &pointer) == nil && filepath.IsAbs(pointer.Job) && facade.HostWorkerCaller(pointer.Job, session, parent) == nil {
+				return true
+			}
+		}
 		return false
 	}
 	transcript, _ := hookOwnerIdentity(value)
@@ -626,9 +656,9 @@ func boundHostWorker(value any, providers ...string) bool {
 
 func hostWorkerEvidenceMatches(job string, thread host.CodexThread, turnID string) bool {
 	var request struct {
-		Provider   string                `json:"provider"`
-		Host       host.CodexInvocation  `json:"host"`
-		Controller *host.CodexInvocation `json:"controller"`
+		Provider   string           `json:"provider"`
+		Host       host.Invocation  `json:"host"`
+		Controller *host.Invocation `json:"controller"`
 		Engine     struct {
 			Root           string                `json:"root"`
 			RunID          string                `json:"runId"`
@@ -683,12 +713,17 @@ func hostWorkerEvidenceMatches(job string, thread host.CodexThread, turnID strin
 	return json.Unmarshal(body, &material) == nil && material.Input.RunID == state.RunID && material.Input.Pending == pending
 }
 
-func managedHostWorkerTool(value any) bool {
+func managedHostWorkerTool(value any, providers ...string) bool {
 	name := hookToolName(value)
+	if len(providers) != 0 {
+		if provider, err := host.Lookup(providers[0]); err == nil && provider.ID == host.DeepSeek && name == "worker" {
+			return true
+		}
+	}
 	if name == "functions.exec" || name == "functions.wait" {
 		return true
 	}
-	for _, prefix := range []string{"mcp__formal_gates__", "mcp__formal-gates__"} {
+	for _, prefix := range []string{"mcp__formal_gates__", "mcp__formal-gates__", "mcp__plugin_formal-gates_formal-gates__"} {
 		if tool, found := strings.CutPrefix(name, prefix); found {
 			return tool == "worker" || tool == "workspace" || tool == "submit_semantics" || tool == "confirm_control" || tool == "confirm_native"
 		}

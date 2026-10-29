@@ -241,6 +241,7 @@ func abortRun(t *testing.T, d *validationDriver) {
 // 绑定成功且同事务锁定 RouteConfirmed=true，保留普通门并附加合并门；
 // 绑定后 master 不进开发段、不再抬 SELECT_ROUTE。
 func TestSplitTopologyBindsACOwnersAndLocksMergeRoute(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for name, owners := range map[string][]protocol.ACOwner{
 		"missing-owner": nil,
@@ -311,6 +312,7 @@ func TestSplitTopologyBindsACOwnersAndLocksMergeRoute(t *testing.T) {
 // Route confirmation cannot precede topology or leave an unresolvable Ask on
 // a split master.
 func TestRouteConfirmationCannotPrecedeSplitTopology(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := splitMasterDriver(t)
 	request, err := d.f.routeRequestPayload(false)
@@ -340,6 +342,7 @@ func TestRouteConfirmationCannotPrecedeSplitTopology(t *testing.T) {
 // 射、child 状态含继承事实，全程无自身审查轮，携片内计划的 QA-free 路线
 // 确认后推进开发段；继承拓扑不可重切。
 func TestSliceChildInheritsAndSelectsRoute(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	f, run, err := semanticValidationFacade(t, sliceChildStart(master, "child-lane-core", "lane-core", sliceChildReceipt(master.revision)))
@@ -411,6 +414,7 @@ func operatorBoundary(t *testing.T, d *validationDriver) string {
 // 前进——未选路线时提示选择分片路线，选完路线后经 adapter 前置进入开发；
 // 文档继承 master 的确认绑定，计划随路线一次确认。
 func TestSliceChildBoundaryFollowsRouteSelection(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child := controlChildren(t)
 	child.drive()
@@ -440,6 +444,7 @@ func TestSliceChildBoundaryFollowsRouteSelection(t *testing.T) {
 // 发派发任务；断言具体 batch/task 与 DevelopmentInput 内容（片内计划即执
 // 行契约）。
 func TestSliceChildConfirmsInheritedPlanIntoDevelopmentDispatch(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	f, run, err := semanticValidationFacade(t, sliceChildStart(master, "child-dispatch", "lane-core", sliceChildReceipt(master.revision)))
@@ -473,6 +478,7 @@ func TestSliceChildConfirmsInheritedPlanIntoDevelopmentDispatch(t *testing.T) {
 // TestSliceChildRouteWithoutPlanIsRejected：child 路线决定缺片内计划（提案
 // 为空）可区分拒绝、零写；摘要与提案不一致同样拒绝。
 func TestSliceChildRouteWithoutPlanIsRejected(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	f, run, err := semanticValidationFacade(t, sliceChildStart(master, "child-unplanned", "lane-core", sliceChildReceipt(master.revision)))
@@ -506,6 +512,7 @@ func TestSliceChildRouteWithoutPlanIsRejected(t *testing.T) {
 // TestChildCreationIsFrozenByRequirementBarrier：需求变化写屏障（Phase A）在
 // 位时 child 认领可区分拒绝、零写；Ask 了结后照常认领。
 func TestChildCreationIsFrozenByRequirementBarrier(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	ask, err := protocol.NewRequestEvent(master.eventID(), protocol.ControlRequestRequirementChange,
@@ -540,6 +547,7 @@ func TestChildCreationIsFrozenByRequirementBarrier(t *testing.T) {
 // （分片名是 child 认领键），重复声明在绑定校验（slice.go splitACOwners）
 // 可区分拒绝、零写。
 func TestSplitTopologyRequiresDistinctSliceNames(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMasterDriver(t)
 	topology := splitTopologyDecision(protocol.ACOwner{AC: "AC-001", Owner: "lane-core"})
@@ -559,6 +567,7 @@ func TestSplitTopologyRequiresDistinctSliceNames(t *testing.T) {
 // Slice plan replacement cannot use a runtime route Ask. Explicit requirement
 // work decisions authorize the replacement without losing the original batch.
 func TestSliceChildPlanSwapRequiresPerBatchUserDecisions(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child := controlChildren(t)
 	child.drive()
@@ -660,6 +669,7 @@ func TestSliceChildPlanSwapRequiresPerBatchUserDecisions(t *testing.T) {
 
 // 所选普通门真实执行至 wave COMPLETE，全程不产生 QA 派发。
 func TestSliceChildSelectedGatesExecuteToCompletion(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	f, run, err := semanticValidationFacade(t, sliceChildStart(master, "child-gates", "lane-core", sliceChildReceipt(master.revision)))

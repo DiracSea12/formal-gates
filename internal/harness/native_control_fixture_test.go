@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -250,7 +251,7 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	if err != nil {
 		return facade.Run{}, err
 	}
-	if _, err := facade.SelectIntake(root, paths[position-1], configuration.Name, home); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), root, paths[position-1], configuration.Name, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home); err != nil {
 		return facade.Run{}, err
 	}
 	baseCommand := exec.Command("git", "-C", root, "rev-parse", "HEAD")

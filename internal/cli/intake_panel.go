@@ -14,7 +14,7 @@ import (
 // A ready intake opens its initial selection before publishing its receipt.
 // A standalone service owner retains all its original windows until resolved;
 // an existing MCP controller retains its own lifetime independently.
-func printInitialIntakePreview(streams IO, root, candidate string, preview facade.IntakePreview, position int, complete bool) (int, error) {
+func printInitialIntakePreview(streams IO, root, candidate string, preview facade.IntakePreview, position int, complete bool, packageRoot ...string) (int, error) {
 	if !complete {
 		return printPayloadValue(streams.Stdout, preview, "intake", position)
 	}
@@ -42,7 +42,7 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 	var openErr error
 	var serving chan error
 	if streams.panelCtl != nil {
-		instance, window, openErr = streams.panelCtl.openWindow(ctx, root, candidate)
+		instance, window, openErr = streams.panelCtl.openWindow(ctx, root, candidate, "", packageRoot...)
 	} else {
 		var cancel context.CancelFunc
 		ctx, cancel = serveContext(streams, false)
@@ -51,7 +51,7 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 		if err != nil {
 			return 1, err
 		}
-		handle, err := panel.PrepareService(ctx, panel.Backend{Root: canonical, Home: home})
+		handle, err := panel.PrepareService(ctx, home)
 		if err != nil {
 			return 1, err
 		}
@@ -67,7 +67,7 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 				}
 			}()
 		}
-		window, openErr = handle.OpenWindow(ctx, candidate)
+		window, openErr = handle.OpenWindow(ctx, canonical, candidate, "", packageRoot...)
 		if openErr != nil && serving != nil {
 			cancel()
 			<-serving
@@ -75,17 +75,24 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 		}
 	}
 	if openErr != nil && streams.Stderr != nil {
-		fmt.Fprintf(streams.Stderr, "Initial route panel unavailable: %v. Explicit conversation selection remains available; no configuration or startup was approved.\n", openErr)
+		fmt.Fprintf(streams.Stderr, "配置选择面板暂不可用：%v。可回到对话选择本次配置；当前尚未批准配置选择或启动流程。\n", openErr)
 	}
 	code, err := printPayloadValue(streams.Stdout, preview, "intake", position)
 	if err != nil || code != 0 || openErr != nil || streams.panelCtl != nil {
 		return code, err
 	}
+	_, result, err := panel.WaitWindowOn(ctx, instance, window.Window)
+	if err != nil {
+		return 1, err
+	}
+	if result != nil && streams.Stderr != nil {
+		if notice := result.Notice(); notice != "" {
+			fmt.Fprintln(streams.Stderr, notice)
+		}
+	}
 	if serving != nil {
 		err = <-serving
 		serving = nil
-	} else {
-		_, _, err = panel.WaitWindowOn(ctx, instance, window.Window)
 	}
 	if err != nil {
 		return 1, err

@@ -152,7 +152,7 @@ func (s *State) selectConfiguration(configuration settings.Configuration, gates 
 	s.SelectedGates = (ConfigurationSelection{Configuration: configuration}).SelectedGates(gates)
 	if s.mergeMaster() {
 		s.SelectedGates = append(slices.DeleteFunc(s.SelectedGates, func(gate string) bool {
-			return gate == "blackbox" || gate == "whitebox" || slices.Contains(reservedRouteGates, gate)
+			return !settings.IsOrdinaryGateID(gate)
 		}), mergeRouteGates()...)
 		if !configurationNodeEnabled(configuration, "qa-blackbox") && !configurationNodeEnabled(configuration, "qa-whitebox") {
 			s.SelectedGates = slices.DeleteFunc(s.SelectedGates, func(gate string) bool { return gate == mergeQAGateID })
@@ -402,7 +402,7 @@ func (c *ConfigurationSelection) SetSelectedGates(selected []string) {
 	for _, gate := range selected {
 		if gate == "blackbox" || gate == "whitebox" {
 			c.Configuration.QAModes = append(c.Configuration.QAModes, gate)
-		} else if !slices.Contains(reservedRouteGates, gate) {
+		} else if settings.IsOrdinaryGateID(gate) {
 			gates = append(gates, gate)
 		}
 	}

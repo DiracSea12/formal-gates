@@ -71,6 +71,7 @@ func completeSliceGates(t *testing.T, child *validationDriver) {
 }
 
 func TestSliceDisabledQualityRoleKeepsRealRouteAndEmptyGateEvidence(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -208,6 +209,7 @@ func assertSliceRequestEvidence(t *testing.T, child *validationDriver, receipt p
 }
 
 func TestSliceReceiptBindsTheAuthorizedGeneratedRequest(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	child, offer, event := promotedSliceWithAuthorizedRetry(t, "all", OwnerBinding{})
 	child.drive()
@@ -225,6 +227,7 @@ func assertNoSuccessfulSliceReceipt(t *testing.T, child *validationDriver) {
 }
 
 func TestSliceCheckpointRequiresAllDeliveryFacts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	t.Run("selected gate missing", func(t *testing.T) {
 		t.Parallel()
@@ -277,7 +280,7 @@ func TestSliceCheckpointRequiresAllDeliveryFacts(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				if _, _, e := parent.Submit(request); e != nil {
+				if _, _, e := submitDirectUser(t, parent, request); e != nil {
 					t.Fatal(e)
 				}
 				child.drive()
@@ -298,6 +301,7 @@ func TestSliceCheckpointRequiresAllDeliveryFacts(t *testing.T) {
 }
 
 func TestSliceCheckpointPreservesUnavailableOwner(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "missing.jsonl")
 	child := promotedSlice(t, "selected", OwnerBinding{Transcript: path, Provider: meteredProvider})
@@ -309,6 +313,7 @@ func TestSliceCheckpointPreservesUnavailableOwner(t *testing.T) {
 }
 
 func TestConcurrentSliceCheckpointFreezesOwnerOnce(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "owner.jsonl")
 	writeTranscript(t, path, []string{intervalBaseLine})
@@ -353,6 +358,7 @@ func TestConcurrentSliceCheckpointFreezesOwnerOnce(t *testing.T) {
 }
 
 func TestSliceChildPromotionReachesRecoverableCheckpoint(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, mode := range []string{"all", "selected"} {
 		t.Run(mode, func(t *testing.T) {
@@ -407,8 +413,34 @@ func TestSliceChildPromotionReachesRecoverableCheckpoint(t *testing.T) {
 			if r.SelectedQA == nil || len(r.SelectedQA) != 0 || r.ApprovedCases == nil || len(r.ApprovedCases) != 0 || !reflect.DeepEqual(r.Cost, before.Cost) || r.OwnerTranscript != "" || r.OwnerStartedAt != "" || r.OwnerEndedAt != "" {
 				t.Fatalf("QA-free and cost facts = %+v", r)
 			}
-			if r.LastEvent == nil || r.LastEvent.EventID != lastID || r.LastEvent.Digest != before.Events[lastID].Digest || r.LastEvent.Revision != before.Events[lastID].Acceptance.Revision || r.LastRequest == nil || r.LastRequest.RequestID != "event-1" || r.LastRequest.EventID != "event-2" || r.LastRequest.RequestDigest != before.Events["event-1"].Digest || r.LastRequest.DecisionDigest != before.Events["event-2"].Digest || r.LastRequest.Revision != before.Decisions["event-1"].Revision {
-				t.Fatalf("last request/event identity = %+v / %+v", r.LastRequest, r.LastEvent)
+			lastEvent := before.Events[lastID]
+			if lastID == "" || r.LastEvent == nil || r.LastEvent.EventID != lastID || r.LastEvent.RequestID != lastEvent.Acceptance.RequestID || r.LastEvent.Digest != lastEvent.Digest || r.LastEvent.Revision != lastEvent.Acceptance.Revision {
+				t.Fatalf("last event identity = %+v, want %s / %+v", r.LastEvent, lastID, lastEvent)
+			}
+			var approval protocol.RecordedDecision
+			for _, decision := range before.Decisions {
+				ask, exists := before.PendingAsks[decision.RequestID]
+				if !exists || decision.Control != protocol.ControlValidation || ask.Validation == nil || ask.Validation.Kind != protocol.CheckFullTests {
+					continue
+				}
+				if approval.RequestID != "" || !ask.Resolved || decision.Choice != "approve" || decision.Validation == nil || decision.Validation.Digest != ask.Validation.Digest {
+					t.Fatal("fixture did not retain one exact full-test approval", decision, ask)
+				}
+				approval = decision
+			}
+			request, hasRequest := before.Events[approval.RequestID]
+			decision, hasDecision := before.Events[approval.EventID]
+			if approval.RequestID == "" || !hasRequest || !hasDecision || request.Digest == "" || decision.Digest == "" || request.Acceptance.RequestID != approval.RequestID || decision.Acceptance.RequestID != approval.RequestID || request.Acceptance.Revision >= approval.Revision || decision.Acceptance.Revision != approval.Revision {
+				t.Fatal("full-test approval lost its original request or decision evidence", approval, request, decision)
+			}
+			for _, candidate := range before.Decisions {
+				if _, local := before.Events[candidate.EventID]; local && candidate.Revision > approval.Revision {
+					t.Fatal("a later local decision supersedes the full-test approval", candidate)
+				}
+			}
+			wantRequest := &protocol.SliceRequestIdentity{RequestID: approval.RequestID, EventID: approval.EventID, RequestDigest: request.Digest, DecisionDigest: decision.Digest, Revision: approval.Revision}
+			if !reflect.DeepEqual(r.LastRequest, wantRequest) {
+				t.Fatalf("last request identity = %+v, want %+v", r.LastRequest, wantRequest)
 			}
 			if state.IntakeReceipt == nil || state.Validation == nil || len(state.Results) == 0 || len(state.DispatchBindings) == 0 || state.SliceReceipt == nil || !reflect.DeepEqual(child.run.SliceReceipt, state.SliceReceipt) {
 				t.Fatal("checkpoint discarded recovery evidence or query receipt")
@@ -443,6 +475,7 @@ func readSliceReceipt(t *testing.T, child *validationDriver) protocol.SliceRecei
 }
 
 func TestSliceReceiptRemainsFrozenAcrossReplayAndLaterCommits(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "owner.jsonl")
 	writeTranscript(t, path, []string{intervalBaseLine})
@@ -492,7 +525,12 @@ func TestSliceReceiptRemainsFrozenAcrossReplayAndLaterCommits(t *testing.T) {
 	}
 	later := startIntervalRun(t, child.f.root, "later-owner", path)
 	writeTranscript(t, path, []string{intervalBaseLine, intervalDuringLine, intervalLaterLine, `{"type":"assistant","uuid":"last","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":1,"output_tokens":2}}}`})
-	laterRun, err := abortVerifiedRun(t, later)
+	laterRun, err := later.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	abortRun(t, &validationDriver{t: t, f: later, run: laterRun})
+	laterRun, err = later.Drive()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,6 +544,7 @@ func TestSliceReceiptRemainsFrozenAcrossReplayAndLaterCommits(t *testing.T) {
 }
 
 func TestSliceCheckpointRecoveryUsesTheSameFrozenReceipt(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultReplaceAfter, persistence.FaultCommitResponseLost} {
 		t.Run(string(point), func(t *testing.T) {

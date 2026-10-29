@@ -160,6 +160,7 @@ func assertPreservedTool(t *testing.T, native *vcs.Provider) {
 }
 
 func TestResetPreservesNativeAndScopedAuthority(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child, _, ready := deliveredChildCheckpoint(t, validationDocument)
 	before := driverState(t, child)
@@ -315,6 +316,7 @@ func assertResetResourceOwnership(t *testing.T, d *validationDriver, before *pro
 	t.Fatal("reset omitted its durable cleanup receipt")
 }
 func TestMasterResetCascadesOneConfirmation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child := controlChildren(t)
 	for id := range master.run.PendingActions {
@@ -335,6 +337,7 @@ func TestMasterResetCascadesOneConfirmation(t *testing.T) {
 }
 
 func TestMasterResetPreservesPlannedAndPreparingChildren(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, created := range []int{0, 1} {
 		t.Run(fmt.Sprint(created), func(t *testing.T) {
@@ -426,6 +429,7 @@ func TestMasterResetPreservesPlannedAndPreparingChildren(t *testing.T) {
 }
 
 func TestResetRebuildsStandaloneValidationFromRetainedDevelopment(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, gates := range [][]string{{"quality", "security"}, {"blackbox", "security"}} {
 		t.Run(fmt.Sprint(gates), func(t *testing.T) {
@@ -521,6 +525,7 @@ func TestResetRebuildsStandaloneValidationFromRetainedDevelopment(t *testing.T) 
 	}
 }
 func TestMasterRequirementBarrierProtectsChildWrites(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child := controlChildren(t)
 	child.drive()
@@ -548,6 +553,7 @@ func TestMasterRequirementBarrierProtectsChildWrites(t *testing.T) {
 	}
 }
 func TestMasterRequirementConfirmationCarriesChildOrigin(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child := controlChildren(t)
 	origin := driverState(t, child).SliceChild.RequirementRevision
@@ -572,6 +578,7 @@ func TestMasterRequirementConfirmationCarriesChildOrigin(t *testing.T) {
 	}
 }
 func TestAbortedSliceSupersedesReadyReceipt(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	owner := filepath.Join(t.TempDir(), "owner.jsonl")
 	writeTranscript(t, owner, []string{intervalBaseLine})
@@ -644,6 +651,7 @@ func requirementChildChoices(t *testing.T, d *validationDriver) []protocol.Child
 }
 
 func TestResetRetainsResponsibilityUntilWorkerStop(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	_, child := controlChildren(t)
 	plan := sliceLanePlan()
@@ -722,6 +730,7 @@ func TestResetRetainsResponsibilityUntilWorkerStop(t *testing.T) {
 }
 
 func TestTerminalMaterialsFinishBeforeSeal(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, _ := mainlineChildren(t, "")
 	for len(master.run.ValidationInputs) > 0 {
@@ -792,6 +801,7 @@ func TestTerminalMaterialsFinishBeforeSeal(t *testing.T) {
 }
 
 func TestTopologyRebuildPreservesCarriedChildOrigin(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child, _, ready := deliveredChildCheckpoint(t, validationDocument)
 	before := driverState(t, master)
@@ -870,6 +880,7 @@ func TestTopologyRebuildPreservesCarriedChildOrigin(t *testing.T) {
 }
 
 func TestMasterRequirementCarryRetainsOriginalNativePrefix(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", false)
 	runner := &mergeInterruption{Runner: vcs.ExecRunner{}, point: "later-commit"}
@@ -931,6 +942,7 @@ func TestMasterRequirementCarryRetainsOriginalNativePrefix(t *testing.T) {
 }
 
 func TestParentRequirementRedoRequalifiesChildReceipt(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child, _, ready := deliveredChildCheckpoint(t, validationDocument)
 	physical := driverState(t, child)
@@ -1005,6 +1017,7 @@ func TestParentRequirementRedoRequalifiesChildReceipt(t *testing.T) {
 }
 
 func TestParentAbortAfterUnconfirmedResetCleansBothChildren(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, _ := controlChildren(t)
 	parent := driverState(t, master)

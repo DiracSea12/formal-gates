@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"formal-gates/internal/settings"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -79,7 +81,7 @@ func TestCLIAndMCPStartupRejectInvalidClarificationAfterSelection(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := facade.SelectIntake(root, candidate, "仅评审"); err != nil {
+			if _, err := facade.SelectIntake(context.Background(), root, candidate, "仅评审", func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
 				t.Fatalf("selection added clarification gate: %v", err)
 			}
 			before, err := filepath.Glob(filepath.Join(root, facade.EngineNamespace, "*", "state.json"))

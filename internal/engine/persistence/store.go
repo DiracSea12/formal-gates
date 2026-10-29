@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"formal-gates/internal/atomicfile"
 )
@@ -27,6 +28,9 @@ const (
 // 身份摘要：本包只做信封校验，摘要的实际计算与安装绑定由安装事务
 // 交付，这里由调用方注入期望值并参与逐字段精确校验。
 type Config struct {
+	// Envelope binds an original rule payload and source identity. Its reader
+	// and execution support are checked before the caller exposes a writer.
+	Envelope      *Envelope
 	PackageDigest string
 	// DefinitionSource and InstalledTargetIdentity optionally bind a candidate
 	// run to the exact definition file and admitted installed target.
@@ -76,6 +80,36 @@ type SaveResult struct {
 type Store struct {
 	dir string
 	cfg Config
+	// verified 记住最近一次通过信封与摘要校验的文件字节及其解析结果。
+	// 每次读取都从磁盘重读 state.json；只有读到逐字节相同的内容时才复用
+	// 这次纯计算的结果，任何写入（含其他进程）都会改变字节而重新校验。
+	verified verifiedDocument
+}
+
+type verifiedDocument struct {
+	mu   sync.Mutex
+	data []byte
+	doc  document
+}
+
+// lookup 返回与 data 逐字节相同的已校验文档副本。
+func (v *verifiedDocument) lookup(data []byte) (*document, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.data == nil || !bytes.Equal(v.data, data) {
+		return nil, false
+	}
+	doc := v.doc
+	doc.Content = bytes.Clone(v.doc.Content)
+	return &doc, true
+}
+
+func (v *verifiedDocument) remember(data []byte, doc *document) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.data = data
+	v.doc = *doc
+	v.doc.Content = bytes.Clone(doc.Content)
 }
 
 // Envelope returns the store's exact version binding for durable evidence.
@@ -234,7 +268,7 @@ func (s *Store) terminalCleanupComplete() (bool, error) {
 // retainedTerminalEntry is the finite immutable evidence and lock inventory.
 // Cleanup and its recovered completion check use the same inventory.
 func (s *Store) retainedTerminalEntry(name string) bool {
-	return name == "request.json" || name == "materials" || name == "checks" || name == "native" || name == "executor.lock" || name == "slice-guarantee.json" || name == "terminal-summary.json" || name == "terminal-summary.intent.json" || name == filepath.Base(s.cleanupReceiptPath()) || name == lockFileName || name == "promotion.lock"
+	return name == "request.json" || name == "workflow.json" || name == "materials" || name == "checks" || name == "native" || name == "executor.lock" || name == "slice-guarantee.json" || name == "terminal-summary.json" || name == "terminal-summary.intent.json" || name == filepath.Base(s.cleanupReceiptPath()) || name == lockFileName || name == "promotion.lock"
 }
 
 // Load 读取并校验当前 state。文件不存在时返回包装的 fs.ErrNotExist；
@@ -253,7 +287,8 @@ func (s *Store) Load() (*Snapshot, error) {
 }
 
 // readDocument 读取最终状态文件并完成信封与完整性摘要校验；文件不
-// 存在返回 (nil, nil)（全新目录，revision 视为 0）。
+// 存在返回 (nil, nil)（全新目录，revision 视为 0）。校验是文件字节与
+// 本 Store 身份的纯函数，逐字节相同的内容复用上次的校验结果。
 func (s *Store) readDocument() (*document, error) {
 	data, err := atomicfile.ReadFile(s.statePath())
 	if err != nil {
@@ -262,6 +297,19 @@ func (s *Store) readDocument() (*document, error) {
 		}
 		return nil, err
 	}
+	if doc, ok := s.verified.lookup(data); ok {
+		return doc, nil
+	}
+	doc, err := s.verifyDocument(data)
+	if err != nil {
+		return nil, err
+	}
+	s.verified.remember(data, doc)
+	return doc, nil
+}
+
+// verifyDocument 解析文件字节并校验信封与内容摘要，内容归一为紧凑形态。
+func (s *Store) verifyDocument(data []byte) (*document, error) {
 	var doc document
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("persistence: decode %s: %w", s.statePath(), err)

@@ -1,10 +1,12 @@
 package panel
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +34,8 @@ func panelHome(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	return home
 }
 
@@ -818,27 +822,27 @@ func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
 	b := Backend{Root: root, Home: home}
 	putJSON(t, projectConfigPath(root), `{"panelSelection":false}`)
 	revisions := panelRevisions(t, b)
-	if _, err := b.EditPanelSetting("panelSelection", "true", revisions); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "true", revisions); err != nil {
 		t.Fatal(err)
 	}
 	effective, err := settings.Load(root, home)
 	if err != nil || !effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
-	if _, err := b.EditPanelSetting("panelSelection", "false", panelRevisions(t, b)); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "false", panelRevisions(t, b)); err != nil {
 		t.Fatal(err)
 	}
 	effective, err = settings.Load(root, home)
 	if err != nil || effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
-	if _, err := b.EditPanelSetting("panelIdleTimeout", "300", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelIdleTimeout", "300", panelRevisions(t, b)); err == nil {
 		t.Fatal("retired panel setting wrote")
 	}
-	if _, err := b.EditPanelSetting("capacity", "9", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "capacity", "9", panelRevisions(t, b)); err == nil {
 		t.Fatal("non-panel flag wrote")
 	}
-	if _, err := b.EditPanelSetting("panelSelection", "bogus", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "bogus", panelRevisions(t, b)); err == nil {
 		t.Fatal("invalid boolean wrote")
 	}
 }
@@ -850,7 +854,7 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	if _, err := b.Gates(); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("gates without runtime = %v", err)
 	}
-	if _, err := b.ExecutionOptions("默认", facade.ExecutionSelectionInput{Node: "development"}); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
+	if _, err := b.ExecutionOptions("默认", "", facade.ExecutionSelectionInput{Node: "development"}, false); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("options without runtime = %v", err)
 	}
 	state, err := b.State()
@@ -910,31 +914,36 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	original := os.Args[0]
 	os.Args[0] = launcher
 	t.Cleanup(func() { os.Args[0] = original })
+	b.Root, err = CanonicalRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gates, err := b.Gates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(gates, func(gate GateOption) bool {
-		return gate.ID == "blackbox" || gate.ID == "whitebox" || gate.ID == "merge-gate"
-	}) || !slices.Contains(gates, GateOption{ID: "quality", Description: "安装目录的简介\n第二行"}) || !slices.Contains(gates, GateOption{ID: "security"}) || !slices.Contains(gates, GateOption{ID: "performance", Description: "Installed performance description"}) {
-		t.Fatalf("gates = %v", gates)
+
+	if slices.Contains(gates.Candidates, "blackbox") || slices.Contains(gates.Candidates, "whitebox") || slices.Contains(gates.Candidates, "merge-gate") {
+		t.Fatalf("reserved gates are selectable: %v", gates.Candidates)
+	}
+	want := map[string]string{"quality": "安装目录的简介\n第二行", "security": "", "performance": "Installed performance description"}
+	for id, description := range want {
+		index := slices.IndexFunc(gates.Gates, func(gate GateView) bool { return gate.ID == id })
+		if index < 0 || gates.Gates[index].Description != description || gates.Gates[index].Content == "" || gates.Gates[index].Revision == "" {
+			t.Fatalf("gate %s missing content or metadata: %+v", id, gates.Gates)
+		}
 	}
 	recorder := httptest.NewRecorder()
-	NewHandler(b, "127.0.0.1:1234", "token").ServeHTTP(recorder, httptest.NewRequest("GET", "http://127.0.0.1:1234/api/gates", nil))
+	req := httptest.NewRequest("GET", "http://127.0.0.1:1234/api/gates?root="+url.QueryEscape(root), nil)
+	NewHandler(b.Home, "127.0.0.1:1234", "token").ServeHTTP(recorder, req)
 	if recorder.Code != 200 {
 		t.Fatalf("gate API: %d %s", recorder.Code, recorder.Body.String())
 	}
-	var response struct {
-		Gates []GateOption `json:"gates"`
+	var response GateList
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || !reflect.DeepEqual(response, gates) {
+		t.Fatalf("gate API differs from the catalog: %+v %v", response, err)
 	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || !slices.Equal(response.Gates, gates) {
-		t.Fatalf("gate API metadata differs: %+v %v", response, err)
-	}
-	for _, unwanted := range []string{"Content", "content", "QUALITY_PROMPT_BODY", "PERFORMANCE_PROMPT_BODY", `"description":""`} {
-		if strings.Contains(recorder.Body.String(), unwanted) {
-			t.Fatalf("gate API exposed content or empty metadata: %s", recorder.Body.String())
-		}
-	}
+
 }
 
 func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, facade.Run, error) {
@@ -960,8 +969,9 @@ func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, f
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := facade.SelectIntake(options.Root, paths[position-1], configuration.ConfigurationName); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), options.Root, paths[position-1], configuration.ConfigurationName, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
+	options.ArtifactRoot = options.Root
 	return facade.Start(options)
 }

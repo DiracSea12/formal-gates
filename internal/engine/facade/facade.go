@@ -20,6 +20,7 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/cost"
+	"formal-gates/internal/engine/compatibility"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/definition"
@@ -242,6 +243,7 @@ type ReviewFindingFace struct {
 // raw/adjudication/correction 计数与 effective 状态及来源、下一轮准入形
 // 态、逐条候选的裁决身份面与投影代数。
 type ReviewSourceFace struct {
+	ResultDigest        string           `json:"resultDigest"`
 	DispatchID          string           `json:"dispatchId"`
 	RequirementRevision string           `json:"requirementRevision"`
 	Status              string           `json:"status"`
@@ -385,7 +387,7 @@ func reviewActionFace(state *protocol.State, series review.Series) ReviewActionF
 		if result.Review == nil || result.Review.Action != series.Action || slices.ContainsFunc(series.RawCandidates, func(candidate review.RawCandidate) bool { return candidate.DispatchID == id }) {
 			continue
 		}
-		item := ReviewSourceFace{DispatchID: id, RequirementRevision: result.Review.RequirementRevision, Status: result.Review.Status, Message: result.Review.Message, Findings: result.Review.Findings, Admission: "PENDING"}
+		item := ReviewSourceFace{ResultDigest: result.Digest, DispatchID: id, RequirementRevision: result.Review.RequirementRevision, Status: result.Review.Status, Message: result.Review.Message, Findings: result.Review.Findings, Admission: "PENDING"}
 		if rejected, exists := state.RejectedResults[id]; exists {
 			item.Admission, item.Reason = rejected.Status, rejected.Reason
 		}
@@ -395,7 +397,7 @@ func reviewActionFace(state *protocol.State, series review.Series) ReviewActionF
 		if result.Review == nil || result.Review.Action != series.Action || slices.ContainsFunc(unadmitted, func(item ReviewSourceFace) bool { return item.DispatchID == id }) {
 			continue
 		}
-		unadmitted = append(unadmitted, ReviewSourceFace{DispatchID: id, RequirementRevision: result.Review.RequirementRevision, Status: result.Review.Status, Message: result.Review.Message, Findings: result.Review.Findings, Admission: "PENDING"})
+		unadmitted = append(unadmitted, ReviewSourceFace{ResultDigest: result.Digest, DispatchID: id, RequirementRevision: result.Review.RequirementRevision, Status: result.Review.Status, Message: result.Review.Message, Findings: result.Review.Findings, Admission: "PENDING"})
 	}
 	slices.SortFunc(unadmitted, func(a, b ReviewSourceFace) int { return strings.Compare(a.DispatchID, b.DispatchID) })
 	return ReviewActionFace{
@@ -450,10 +452,11 @@ type TerminalSummary struct {
 }
 
 type startIntent struct {
-	RunID            string    `json:"runId"`
-	Admission        Admission `json:"admission"`
-	DefinitionSource string    `json:"definitionSource"`
-	DefinitionDigest string    `json:"definitionDigest"`
+	RunID             string    `json:"runId"`
+	Admission         Admission `json:"admission"`
+	DefinitionSource  string    `json:"definitionSource"`
+	DefinitionDigest  string    `json:"definitionDigest"`
+	DefinitionVersion string    `json:"definitionVersion,omitempty"`
 }
 
 type StartOptions struct {
@@ -505,9 +508,10 @@ type Facade struct {
 	capacity   int
 	// vcsRunner 是注入的 Git 命令 runner（测试替身）；vcs 是绑定 run 根的
 	// provider，启动校验、终态快照边界与登记制共用。
-	vcsRunner    vcs.Runner
-	vcs          *vcs.Provider
-	runtimeFiles vcs.RuntimeFiles
+	vcsRunner         vcs.Runner
+	vcs               *vcs.Provider
+	runtimeFiles      vcs.RuntimeFiles
+	definitionPayload []byte
 }
 
 // Start creates an engine candidate run after validating the complete typed
@@ -604,31 +608,44 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 		return nil, Run{}, err
 	}
 	if sliceStart == nil {
-		selectionPath, err := intakeSelectionPath(root, req.IntakeConfirmationReceipt.IntakeID)
-		if err != nil {
+		check := func() error {
+			path, err := intakeSelectionPath(root, req.IntakeConfirmationReceipt.IntakeID)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(path); err != nil {
+				return fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
+			}
+			unlock, err := coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			current, err := StartConfiguration(root, effective.ConfigurationName)
+			if err != nil {
+				return fmt.Errorf("%s: %w", IntakeSelectionRequired, err)
+			}
+			var selection IntakeSelection
+			return validateIntakeSelection(root, req.IntakeConfirmationReceipt, current, &selection)
+		}
+		if err := check(); err != nil {
 			return nil, Run{}, err
 		}
-		if _, err := os.Stat(selectionPath); err != nil {
-			return nil, Run{}, fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
-		}
-		selectionUnlock, err := coordination.AcquireExistingPathWaiting(selectionPath+".lock", "intake configuration choice")
-		if err != nil {
-			return nil, Run{}, err
-		}
-		defer selectionUnlock()
-		var selection IntakeSelection
-		if err := validateIntakeSelection(root, req.IntakeConfirmationReceipt, *effective, &selection); err != nil {
-			return nil, Run{}, err
-		}
-		req.IntakeSelection = &selection
 	}
+
 	runUnlock, err := coordination.AcquireRun(root, req.RunID)
 	if err != nil {
 		return nil, Run{}, err
 	}
 	defer runUnlock()
-	if err := recoverStartIntent(root, req.RunID); err != nil {
+	recoveredDefinition, err := recoverStartIntent(root, req.RunID, req.IntakeConfirmationReceipt)
+	if err != nil {
 		return nil, Run{}, err
+	}
+	if recoveredDefinition != nil {
+		options.Definition = recoveredDefinition.Definition
+		req.DefinitionDigest = encoder.Digest(recoveredDefinition.Payload)
+		req.DefinitionSource = DefaultDefinitionSource
 	}
 	// Reject IDs occupied by retained run files before creating engine files.
 	legacyDir := filepath.Join(root, ".gates", "tmp", req.RunID)
@@ -744,8 +761,12 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	if err := worker.ValidateDefinition(cd); err != nil {
 		return nil, Run{}, err
 	}
-	if req.DefinitionDigest != definition.WorkflowDefinitionDigest {
-		return nil, Run{}, unsupported("definitionDigest", definition.WorkflowDefinitionDigest, req.DefinitionDigest)
+	definitionPayload, err := encoder.Encode(cd)
+	if err != nil {
+		return nil, Run{}, err
+	}
+	if req.DefinitionDigest != encoder.Digest(definitionPayload) {
+		return nil, Run{}, unsupported("definitionDigest", encoder.Digest(definitionPayload), req.DefinitionDigest)
 	}
 	if req.DefinitionSource != DefaultDefinitionSource {
 		return nil, Run{}, unsupported("definitionSource", DefaultDefinitionSource, req.DefinitionSource)
@@ -792,6 +813,22 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 		return nil, Run{}, fmt.Errorf("engine start: %w", err)
 	}
 	if sliceStart == nil {
+		path, err := intakeSelectionPath(root, req.IntakeConfirmationReceipt.IntakeID)
+		if err != nil {
+			return nil, Run{}, err
+		}
+		unlock, err := coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
+		if err != nil {
+			return nil, Run{}, err
+		}
+		defer unlock()
+		current := frozen
+		current.Configuration = currentConfiguration
+		var selection IntakeSelection
+		if err := validateIntakeSelection(root, req.IntakeConfirmationReceipt, current, &selection); err != nil {
+			return nil, Run{}, err
+		}
+		req.IntakeSelection = &selection
 		// The library value is re-read and re-validated at commit so a stale
 		// confirmation cannot start a run the current selection cannot support.
 		if err := ValidateStartConfiguration(currentConfiguration); err != nil {
@@ -804,7 +841,7 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	// The admitted prefix is one bounded local write window. The intent carries
 	// its own binding so recovery and failed-start cleanup cannot adopt a caller.
 	if err := admission.write(func() error {
-		if err := writeJSONAtomic(intentPath, startIntent{RunID: req.RunID, Admission: admission, DefinitionSource: req.DefinitionSource, DefinitionDigest: req.DefinitionDigest}); err != nil {
+		if err := writeJSONAtomic(intentPath, startIntent{RunID: req.RunID, Admission: admission, DefinitionSource: req.DefinitionSource, DefinitionDigest: req.DefinitionDigest, DefinitionVersion: string(cd.Version)}); err != nil {
 			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(stateDir), 0o700); err != nil {
@@ -823,7 +860,10 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 		if err := lock.Close(); err != nil {
 			return err
 		}
-		return writeJSONAtomic(filepath.Join(stateDir, "request.json"), req)
+		if err := writeJSONAtomic(filepath.Join(stateDir, "request.json"), req); err != nil {
+			return err
+		}
+		return writeFileAtomic(filepath.Join(stateDir, "workflow.json"), definitionPayload, 0600)
 	}); err != nil {
 		return nil, Run{}, err
 	}
@@ -848,18 +888,19 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	}
 	env := Envelope{
 		Writer: persistence.Writer, StateSchemaVersion: encoder.StateSchemaVersion,
-		WorkflowDefinitionVersion: definition.WorkflowDefinitionVersion,
+		WorkflowDefinitionVersion: string(cd.Version),
 		DefinitionSource:          req.DefinitionSource, DefinitionDigest: req.DefinitionDigest,
 		PackageDigest: req.PackageDigest, InstalledTargetIdentity: req.InstalledTargetIdentity,
 	}
 	store, err := persistence.NewStore(stateDir, persistence.Config{
+		Envelope:      &env,
 		PackageDigest: req.PackageDigest, DefinitionSource: req.DefinitionSource,
 		InstalledTargetIdentity: req.InstalledTargetIdentity, AcquireAdmission: admission.acquire,
 	})
 	if err != nil {
 		return nil, Run{}, cleanupFailedStart(err)
 	}
-	eng, err := protocol.New(store, protocol.Config{FlowSelection: req.FlowSelection, Settings: &frozen, VCSName: req.VCS, NativeHandle: req.NativeHandle, RequirementGuarantee: activation, NativeRoot: nativeRoot, Definition: cd, Registry: reg, Capacity: options.Capacity, CostSource: CostSourceBridge(root, req.RunID), ClaimDispatch: dispatchClaimBridge(root, req.RunID, admission), WorkerExecution: workerExecutionBridge(root, req.RunID), WorkerExecutionStopped: workerExecutionStoppedBridge(root, req.RunID), Configuration: configurationLibrary(root), RouteGates: configurationGates(admission.Target), ParentSnapshot: configurationParent(root)})
+	eng, err := protocol.New(store, protocol.Config{FlowSelection: req.FlowSelection, Settings: &frozen, VCSName: req.VCS, NativeHandle: req.NativeHandle, RequirementGuarantee: activation, NativeRoot: nativeRoot, Definition: cd, Registry: reg, Capacity: options.Capacity, CostSource: CostSourceBridge(root, req.RunID), ClaimDispatch: dispatchClaimBridge(root, req.RunID, admission), WorkerExecution: workerExecutionBridge(root, req.RunID), WorkerExecutionStopped: workerExecutionStoppedBridge(root, req.RunID), Configuration: configurationLibrary(root), RouteGates: configurationGates(admission.Target, root), ParentSnapshot: configurationParent(root)})
 	if err != nil {
 		return nil, Run{}, cleanupFailedStart(err)
 	}
@@ -878,7 +919,7 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	} else if err := initializeRun(eng, root, req, initialSnapshot, nil, options.Owner, tokenCap, admission, cd, initialMaterials); err != nil {
 		return nil, Run{}, cleanupFailedStart(err)
 	}
-	f := &Facade{admission: admission, root: root, runID: req.RunID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"), store: store, engine: eng, envelope: env, definition: cd, capacity: options.Capacity, vcsRunner: options.VCSRunner, vcs: vcsProvider, runtimeFiles: options.RuntimeFiles}
+	f := &Facade{admission: admission, root: root, runID: req.RunID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"), store: store, engine: eng, envelope: env, definition: cd, definitionPayload: definitionPayload, capacity: options.Capacity, vcsRunner: options.VCSRunner, vcs: vcsProvider, runtimeFiles: options.RuntimeFiles}
 	run, err := f.project(nil)
 	if err != nil {
 		return nil, Run{}, cleanupFailedStart(err)
@@ -942,93 +983,51 @@ func initializeRun(eng *protocol.Engine, root string, req StartRequest, initialS
 // Open loads an existing engine run and validates its complete identity
 // before exposing a writer.
 func Open(root, runID string, inventories ...vcs.RuntimeFiles) (*Facade, error) {
+	return open(root, runID, ResolveInstallation, inventories...)
+}
+
+// OpenWithInstallation consumes the launcher's already verified installation
+// snapshot through the same loader, without rehashing its installed package.
+func OpenWithInstallation(root, runID string, admission Admission, files vcs.RuntimeFiles) (*Facade, error) {
+	return open(root, runID, func(Admission) (Admission, vcs.RuntimeFiles, error) { return admission, files, nil })
+}
+
+func open(root, runID string, resolve func(Admission) (Admission, vcs.RuntimeFiles, error), inventories ...vcs.RuntimeFiles) (*Facade, error) {
 	runtimeFiles := vcs.RuntimeFiles{}
 	if len(inventories) != 0 {
 		runtimeFiles = inventories[0]
 	}
-	root, err := filepath.Abs(strings.TrimSpace(root))
+	original, err := loadOriginalRun(root, runID)
 	if err != nil {
 		return nil, err
 	}
-	if !validRunID(runID) {
-		return nil, fmt.Errorf("engine open: run id %q is invalid", runID)
-	}
-	stateDir := filepath.Join(root, filepath.FromSlash(EngineNamespace), runID)
-	var req StartRequest
-	data, err := os.ReadFile(filepath.Join(stateDir, "request.json"))
-	if err != nil {
-		return nil, fmt.Errorf("%s: intake receipt is unavailable", InvalidIntakeConfirmation)
-	}
-	if err := json.Unmarshal(data, &req); err != nil {
-		return nil, fmt.Errorf("engine open: request JSON is invalid: %w", err)
-	}
-	if req.RuntimeFiles != nil {
+	root, stateDir, req := original.root, original.dir, original.request
+	env, resolved := original.envelope, original.rules
+	if resolve == nil && req.RuntimeFiles != nil {
 		if len(inventories) != 0 && !reflect.DeepEqual(runtimeFiles, *req.RuntimeFiles) {
 			return nil, fmt.Errorf("UNREGISTERED_INSTALL: runtime inventory differs from the original installation payload")
 		}
 		runtimeFiles = *req.RuntimeFiles
 	}
-	if req.InstalledTargetIdentity == "" || req.PackageDigest == "" {
-		return nil, unsupported("installedTargetIdentity", "non-empty", req.InstalledTargetIdentity)
-	}
-	if req.DefinitionSource != DefaultDefinitionSource {
-		return nil, unsupported("definitionSource", DefaultDefinitionSource, req.DefinitionSource)
-	}
-	if req.DefinitionDigest != definition.WorkflowDefinitionDigest {
-		return nil, unsupported("definitionDigest", definition.WorkflowDefinitionDigest, req.DefinitionDigest)
-	}
-	cd, err := compiler.Compile(definition.Workflow(), definition.Registry())
-	if err != nil {
-		return nil, err
-	}
-	if err := worker.ValidateDefinition(cd); err != nil {
-		return nil, err
-	}
-	admission := admissionFromRequest(req)
-	store, err := persistence.NewStore(stateDir, persistence.Config{PackageDigest: req.PackageDigest, DefinitionSource: req.DefinitionSource, InstalledTargetIdentity: req.InstalledTargetIdentity, AcquireAdmission: admission.acquire})
-	if err != nil {
-		return nil, err
-	}
-	nativeRoot := ""
-	capacity := 16
-	if stored, err := store.Load(); err == nil {
-		var state protocol.State
-		if err := state.UnmarshalJSON(stored.Content); err != nil {
-			return nil, err
+	originalAdmission := admissionFromRequest(req)
+	admission, verifiedFiles, installationErr := resolveCurrentInstallation(originalAdmission, resolve)
+	if installationErr != nil {
+		if _, err := os.Stat(filepath.Join(stateDir, "state.json")); !errors.Is(err, fs.ErrNotExist) {
+			return nil, installationErr
 		}
-		nativeRoot = state.NativeRoot
-		if state.Settings != nil {
-			capacity = state.Settings.Values.Capacity
+		if _, err := os.Stat(filepath.Join(stateDir, terminalIntentName)); !errors.Is(err, fs.ErrNotExist) {
+			return nil, installationErr
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	} else if errors.Is(err, fs.ErrNotExist) {
-		// A completed run may have had its active state cleaned while retaining
-		// the immutable terminal summary. During a crash window the summary is
-		// still represented by a durable terminal intent; Drive will reconcile
-		// cleanup and publish that summary before returning Complete.
-		for _, name := range []string{"terminal-summary.json", terminalIntentName} {
-			data, summaryErr := os.ReadFile(filepath.Join(stateDir, name))
-			if summaryErr != nil {
-				continue
-			}
-			var summary TerminalSummary
-			if summaryErr := json.Unmarshal(data, &summary); summaryErr != nil {
-				return nil, summaryErr
-			}
-			if summaryErr := persistence.ValidateEnvelopeWithIdentity(summary.Envelope, req.PackageDigest, req.DefinitionSource, req.InstalledTargetIdentity); summaryErr != nil {
-				return nil, summaryErr
-			}
-			if summary.Termination != nil {
-				nativeRoot = summary.Termination.NativeRoot
-			}
-			break
+		if _, err := os.Stat(filepath.Join(root, ".gates", "tmp", runID, "lifecycle", "active")); !errors.Is(err, fs.ErrNotExist) {
+			return nil, installationErr
 		}
-		if _, summaryErr := os.Stat(filepath.Join(stateDir, "terminal-summary.json")); summaryErr != nil {
-			if _, intentErr := os.Stat(filepath.Join(stateDir, terminalIntentName)); intentErr != nil {
-				return nil, err
-			}
+		admission = originalAdmission
+	}
+	if resolve != nil && installationErr == nil {
+		if len(inventories) != 0 && !reflect.DeepEqual(runtimeFiles, verifiedFiles) {
+			return nil, fmt.Errorf("UNREGISTERED_INSTALL: runtime inventory differs from the current verified installation")
 		}
+		runtimeFiles = verifiedFiles
 	}
 	if err := admission.validate(); err != nil {
 		return nil, err
@@ -1036,14 +1035,22 @@ func Open(root, runID string, inventories ...vcs.RuntimeFiles) (*Facade, error) 
 	if !admission.matchesRoot(root) {
 		return nil, fmt.Errorf("UNREGISTERED_INSTALL: run root does not match its admitted root")
 	}
-	eng, err := protocol.New(store, protocol.Config{VCSName: req.VCS, NativeHandle: req.NativeHandle, NativeRoot: nativeRoot, Definition: cd, Registry: definition.Registry(), Capacity: capacity, CostSource: CostSourceBridge(root, runID), ClaimDispatch: dispatchClaimBridge(root, runID, admission), WorkerExecution: workerExecutionBridge(root, runID), WorkerExecutionStopped: workerExecutionStoppedBridge(root, runID), Configuration: configurationLibrary(root), RouteGates: configurationGates(admission.Target), ParentSnapshot: configurationParent(root)})
+	loaded, err := original.loadState(protocol.Config{VCSName: req.VCS, NativeHandle: req.NativeHandle, CostSource: CostSourceBridge(root, runID), ClaimDispatch: dispatchClaimBridge(root, runID, admission), WorkerExecution: workerExecutionBridge(root, runID), WorkerExecutionStopped: workerExecutionStoppedBridge(root, runID), Configuration: configurationLibrary(root), RouteGates: configurationGates(admission.Target, root), ParentSnapshot: configurationParent(root)}, admission.acquire)
 	if err != nil {
 		return nil, err
 	}
-	env := Envelope{Writer: persistence.Writer, StateSchemaVersion: encoder.StateSchemaVersion, WorkflowDefinitionVersion: definition.WorkflowDefinitionVersion, DefinitionSource: req.DefinitionSource, DefinitionDigest: req.DefinitionDigest, PackageDigest: req.PackageDigest, InstalledTargetIdentity: req.InstalledTargetIdentity}
-	f := &Facade{admission: admission, root: root, runID: runID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"), store: store, engine: eng, envelope: env, definition: cd, capacity: capacity, vcsRunner: nil, vcs: reopenNativeProvider(root, nativeRoot, req), runtimeFiles: runtimeFiles}
+	f := &Facade{admission: admission, root: root, runID: runID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"), store: loaded.store, engine: loaded.engine, envelope: env, definition: resolved.Definition, definitionPayload: resolved.Payload, capacity: loaded.capacity, vcsRunner: nil, vcs: reopenNativeProvider(root, loaded.nativeRoot, req), runtimeFiles: runtimeFiles}
 	if f.vcs != nil {
 		f.vcs.WithRuntimeFiles(runtimeFiles)
+	}
+	if installationErr != nil {
+		_, retired, err := f.RetiredTerminal()
+		if err != nil {
+			return nil, err
+		}
+		if !retired {
+			return nil, installationErr
+		}
 	}
 	return f, nil
 }
@@ -1088,13 +1095,15 @@ func (f *Facade) Drive() (Run, error) {
 	} else if retired {
 		return run, nil
 	}
+	window := &heldWindow{}
 	unlock, err := f.acquireWriteWindow()
 	if err != nil {
 		return Run{}, err
 	}
+	window.unlock = unlock
 	run, err := func() (Run, error) {
-		defer unlock()
-		return f.driveInWindow()
+		defer window.release()
+		return f.driveInWindow(window)
 	}()
 	if err == nil && run.SliceReceipt != nil {
 		err = f.handoffSliceReceipt(*run.SliceReceipt)
@@ -1120,8 +1129,13 @@ func (f *Facade) recordIntakeReceipt(s *protocol.State) error {
 	return err
 }
 
-// driveInWindow consumes the caller's existing native window without reentry.
-func (f *Facade) driveInWindow() (Run, error) {
+// driveInWindow consumes the caller's existing window without reentry.
+// When window is the parent write window, an unestablished child start
+// releases it before startRun and acquires it again before the parent writes.
+func (f *Facade) driveInWindow(window *heldWindow) (Run, error) {
+	if err := f.ensureDefinitionPayload(); err != nil {
+		return Run{}, err
+	}
 	if err := f.syncResetRequirement(); err != nil {
 		return Run{}, err
 	}
@@ -1181,14 +1195,14 @@ func (f *Facade) driveInWindow() (Run, error) {
 			if err := f.syncReleasedChildren(nil); err != nil {
 				return Run{}, err
 			}
-			if err := f.driveChildren(); err != nil {
+			if err := f.driveChildren(window); err != nil {
 				return Run{}, err
 			}
 			plan, _, err = f.engine.Drive(protocol.Observation{})
 			if err != nil {
 				break
 			}
-			progress, nativeErr := f.driveNative()
+			progress, nativeErr := f.driveNative(window)
 			if nativeErr != nil {
 				return Run{}, nativeErr
 			}
@@ -1485,6 +1499,7 @@ func (f *Facade) publishSliceReceipt(receipt *protocol.SliceReceipt) error {
 	if err != nil {
 		return err
 	}
+	published = protocol.SliceReceipt{}
 	if err := json.Unmarshal(data, &published); err != nil {
 		return err
 	}
@@ -1526,6 +1541,9 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string, userCon
 		return protocol.Acceptance{}, Run{}, err
 	}
 	defer unlock()
+	if err := f.ensureDefinitionPayload(); err != nil {
+		return protocol.Acceptance{}, Run{}, err
+	}
 	accepted, recorded, err = f.recordedEvent(event)
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
@@ -1613,6 +1631,37 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string, userCon
 		observation = intakeObservation(f.root, preview.Materials)
 		if err := f.admission.write(func() error { return saveIntake(f.stateDir, preview) }); err != nil {
 			return protocol.Acceptance{}, Run{}, err
+		}
+	}
+	if event.Decide != nil && event.Decide.Choice == "fresh" {
+		snapshot, err := f.engine.Load()
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		intent, pending, err := snapshot.State.HandoffResume(string(event.Decide.Request))
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		if pending {
+			original, err := f.handoffResumeObservation(intent)
+			if err != nil {
+				return protocol.Acceptance{}, Run{}, err
+			}
+			observation.Facts.Facts = append(observation.Facts.Facts, original.Facts.Facts...)
+			previous := observation.Read
+			observation.Read = func() (decision.Observation, error) {
+				var facts decision.Observation
+				if previous != nil {
+					var err error
+					facts, err = previous()
+					if err != nil {
+						return facts, err
+					}
+				}
+				current, err := original.Read()
+				facts.Facts = append(facts.Facts, current.Facts...)
+				return facts, err
+			}
 		}
 	}
 	observation.Confirmation = confirmationSource
@@ -1861,7 +1910,10 @@ func (f *Facade) project(snapshot *protocol.Snapshot) (Run, error) {
 			return Run{}, err
 		}
 		parentSnapshot = current
-		if !run.FlowProgress.PlanConfirmed && current.State.ChildCreationCurrent() && current.State.SliceChildren[snap.State.SliceChild.SliceID] == f.runID {
+		// A slice replaced by a rebuilt topology has no current plan while its
+		// child is being cancelled.
+		owned := current.State.Topology != nil && slices.Contains(current.State.Topology.Slices, snap.State.SliceChild.SliceID)
+		if !run.FlowProgress.PlanConfirmed && owned && current.State.ChildCreationCurrent() && current.State.SliceChildren[snap.State.SliceChild.SliceID] == f.runID {
 			proposal, err := current.State.SliceDevelopmentPlan(snap.State.SliceChild.SliceID)
 			if err != nil {
 				return Run{}, err
@@ -2025,7 +2077,7 @@ func (f *Facade) readTerminalIntent() (TerminalSummary, error) {
 	if (summary.Status != "COMPLETE" && summary.Status != "ABORTED") || summary.RunID != f.runID {
 		return TerminalSummary{}, fmt.Errorf("engine terminal intent is not a complete summary")
 	}
-	if err := persistence.ValidateEnvelopeWithIdentity(summary.Envelope, f.envelope.PackageDigest, f.envelope.DefinitionSource, f.envelope.InstalledTargetIdentity); err != nil {
+	if err := persistence.ValidateEnvelopeAgainst(summary.Envelope, f.envelope); err != nil {
 		return TerminalSummary{}, err
 	}
 	return summary, nil
@@ -2101,7 +2153,16 @@ func (f *Facade) cleanupCheckpoints(summary TerminalSummary) error {
 	}
 	for _, plan := range s.ChildCreation.Children {
 		child := &Facade{admission: f.admission, root: f.root, runID: plan.RunID, stateDir: filepath.Join(f.root, EngineNamespace, plan.RunID)}
-		store, err := persistence.NewStore(child.stateDir, persistence.Config{PackageDigest: f.envelope.PackageDigest, DefinitionSource: f.envelope.DefinitionSource, InstalledTargetIdentity: f.envelope.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire})
+		child.metadata = filepath.Join(child.stateDir, "request.json")
+		req, err := child.request()
+		if err != nil {
+			return err
+		}
+		childAdmission := admissionFromRequest(req)
+		if !sameInstallationAuthority(childAdmission, f.admission) || req.DefinitionSource != f.envelope.DefinitionSource || req.DefinitionDigest != f.envelope.DefinitionDigest {
+			return fmt.Errorf("child installation and version identity differ from the parent")
+		}
+		child.store, err = persistence.NewStore(child.stateDir, persistence.Config{Envelope: &f.envelope, PackageDigest: req.PackageDigest, DefinitionSource: req.DefinitionSource, InstalledTargetIdentity: req.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire})
 		if err != nil {
 			return err
 		}
@@ -2114,7 +2175,7 @@ func (f *Facade) cleanupCheckpoints(summary TerminalSummary) error {
 			if err := child.endLifecycle(); err != nil {
 				return err
 			}
-			return store.CleanupTerminal()
+			return child.store.CleanupTerminal()
 		}()
 		if err != nil {
 			return err
@@ -2185,7 +2246,7 @@ func (f *Facade) readSummary() (TerminalSummary, error) {
 	if err := json.Unmarshal(data, &summary); err != nil {
 		return TerminalSummary{}, err
 	}
-	if err := persistence.ValidateEnvelopeWithIdentity(summary.Envelope, f.envelope.PackageDigest, f.envelope.DefinitionSource, f.envelope.InstalledTargetIdentity); err != nil {
+	if err := persistence.ValidateEnvelopeAgainst(summary.Envelope, f.envelope); err != nil {
 		return TerminalSummary{}, err
 	}
 	return summary, nil
@@ -2278,9 +2339,28 @@ func Diagnose(path string, packageDigest, targetIdentity string) (DiagnosticRepo
 		observed = decodeEnvelope(raw)
 	}
 	if strings.TrimSpace(packageDigest) != "" && strings.TrimSpace(targetIdentity) != "" {
-		if err := persistence.ValidateEnvelopeWithIdentity(observed, packageDigest, report.Supported.DefinitionSource, targetIdentity); err != nil {
+		// 期望身份是程序自身支持的版本与本次读取的安装绑定；不能以观测值
+		// 为期望，否则旧定义版本会因逐字段相等而被误判为兼容。
+		expected := report.Supported
+		expected.PackageDigest = packageDigest
+		expected.InstalledTargetIdentity = targetIdentity
+		expected.DefinitionSource = DefaultDefinitionSource
+		checkErr := persistence.ValidateEnvelopeAgainst(observed, expected)
+		if checkErr == nil {
+			_, checkErr = resolveDefinitionPayload(filepath.Dir(path), observed)
+		}
+		if checkErr == nil {
+			var content []byte
+			if value, ok := raw["content"]; ok {
+				content, _ = json.Marshal(value)
+			} else if value, ok := raw["termination"]; ok {
+				content, _ = json.Marshal(value)
+			}
+			checkErr = compatibility.CheckState(observed.StateSchemaVersion, content, map[string]func([]byte) error{encoder.StateSchemaVersion: func(data []byte) error { var state protocol.State; return state.UnmarshalJSON(data) }})
+		}
+		if checkErr != nil {
 			report.Integrity = "unsupported"
-			report.Recommendation = err.Error() + "; rebuild it with the owning writer"
+			report.Recommendation = checkErr.Error() + "; rebuild it with the owning writer"
 		}
 	} else {
 		for _, field := range []string{observed.Writer, observed.StateSchemaVersion, observed.WorkflowDefinitionVersion, observed.DefinitionSource, observed.DefinitionDigest, observed.PackageDigest, observed.InstalledTargetIdentity} {
@@ -2489,31 +2569,70 @@ func runDirectoryEstablished(stateDir string) (bool, error) {
 // （request.json 只是 StartRequest 的纯投影——无 state 即无 run，「request
 // 先于 state」的不变量不受影响），stateDir 内容与 intent 一并清除，让同
 // 一 bootstrap 路径重建。
-func recoverStartIntent(root, runID string) error {
+func recoverStartIntent(root, runID string, confirmation IntakeConfirmationReceipt) (*compatibility.Resolved, error) {
 	path := startIntentPath(root, runID)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var intent startIntent
 	if err := json.Unmarshal(data, &intent); err != nil {
-		return fmt.Errorf("engine start intent is invalid: %w", err)
+		return nil, fmt.Errorf("engine start intent is invalid: %w", err)
 	}
 	if intent.RunID != runID {
-		return fmt.Errorf("engine start intent run id mismatch")
+		return nil, fmt.Errorf("engine start intent run id mismatch")
 	}
 	stateDir := filepath.Join(root, filepath.FromSlash(EngineNamespace), runID)
 	established, err := runDirectoryEstablished(stateDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !intent.Admission.matchesRoot(root) {
-		return fmt.Errorf("UNREGISTERED_INSTALL: start intent root does not match its admitted root")
+		return nil, fmt.Errorf("UNREGISTERED_INSTALL: start intent root does not match its admitted root")
 	}
-	return intent.Admission.write(func() error {
+	var recovered *compatibility.Resolved
+	if ResolveInstallation != nil || intent.DefinitionDigest != "" || intent.DefinitionSource != "" {
+		version := intent.DefinitionVersion
+		if version == "" {
+			version = definition.WorkflowDefinitionVersion
+		}
+		if established {
+			env, err := originalEnvelope(stateDir)
+			if err != nil {
+				return nil, err
+			}
+			version = env.WorkflowDefinitionVersion
+		}
+		if intent.DefinitionSource != DefaultDefinitionSource {
+			return nil, unsupported("definitionSource", DefaultDefinitionSource, intent.DefinitionSource)
+		}
+		resolved, err := resolveDefinitionPayload(stateDir, Envelope{Writer: persistence.Writer, WorkflowDefinitionVersion: version, DefinitionDigest: intent.DefinitionDigest})
+		if err != nil {
+			return nil, err
+		}
+		if !established {
+			if data, err := os.ReadFile(filepath.Join(stateDir, "request.json")); err == nil {
+				var original StartRequest
+				if err := json.Unmarshal(data, &original); err != nil {
+					return nil, err
+				}
+				if !reflect.DeepEqual(original.IntakeConfirmationReceipt, confirmation) {
+					return nil, fmt.Errorf("engine start retry differs from the original confirmed intake")
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			recovered = &resolved
+		}
+	}
+	admission, _, err := currentInstallation(intent.Admission)
+	if err != nil {
+		return nil, err
+	}
+	err = admission.write(func() error {
 		if !established {
 			if err := os.RemoveAll(stateDir); err != nil {
 				return err
@@ -2521,6 +2640,7 @@ func recoverStartIntent(root, runID string) error {
 		}
 		return os.Remove(path)
 	})
+	return recovered, err
 }
 
 var errStaleFencingToken = errors.New("STALE_FENCING_TOKEN")
@@ -2548,7 +2668,7 @@ func (admission Admission) matchesRoot(root string) bool {
 // acquire owns each bounded installation write window. Business coordination
 // locks are acquired before it; Store process/state locks are acquired after it.
 // Callers release it before invoking another Store or facade writer, acquiring
-// a business lock, or waiting for host work. The request carries the original
+// a business lock, or waiting for host work. The Open snapshot carries its
 // namespace/token; registry records alone determine whether that token can write.
 func (admission Admission) acquire() (func(), error) {
 	if err := admission.validate(); err != nil {

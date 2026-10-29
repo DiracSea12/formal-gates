@@ -241,3 +241,40 @@ func materialDelta(base, candidate IntakePreview) ([]MaterialDelta, string) {
 	}{base.IntakeCandidate, candidate.IntakeCandidate, changes})
 	return changes, digest
 }
+
+func validateIntakeEvidence(preview IntakePreview, receipt IntakeConfirmationReceipt) error {
+	expected, err := IntakeDigest(receipt)
+	if err != nil {
+		return err
+	}
+	actual, err := IntakeDigest(preview.IntakeCandidate)
+	if err != nil {
+		return err
+	}
+	if expected != receipt.Digest || actual != expected || preview.IntakeCandidate.Digest != actual || len(preview.Materials) != len(receipt.Artifacts) {
+		return fmt.Errorf("original intake evidence differs from its accepted receipt")
+	}
+	requirementFound := false
+	for i, material := range preview.Materials {
+		artifact := receipt.Artifacts[i]
+		if material.Path != artifact.Path || material.Revision != artifact.Revision || requirementContentRevision([]byte(material.Content)) != artifact.Revision {
+			return fmt.Errorf("original material content differs from its accepted revision: %s", artifact.Path)
+		}
+		if material.Path == receipt.RequirementSource {
+			requirementFound = true
+			if preview.Content != material.Content || preview.Revision != material.Revision || preview.Revision != receipt.RequirementRevision {
+				return fmt.Errorf("original requirement evidence differs from its accepted material")
+			}
+		}
+	}
+	if !requirementFound {
+		return fmt.Errorf("original intake evidence lacks its requirement material")
+	}
+	if preview.RequirementDocument != nil {
+		projection, err := requirement.ParseRequirementProjection(receipt.RequirementSource, []byte(preview.Content))
+		if err != nil || controlDigest(projection) != controlDigest(preview.RequirementDocument) {
+			return fmt.Errorf("original requirement projection differs from its accepted material")
+		}
+	}
+	return nil
+}

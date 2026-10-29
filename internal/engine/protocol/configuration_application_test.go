@@ -204,6 +204,46 @@ func TestConfigurationNilGatesTracksCatalogueGrowth(t *testing.T) {
 	}
 }
 
+func TestRouteGateCandidatesAreReadOncePerOperation(t *testing.T) {
+	e, _ := readyReviewEngine(t)
+	catalogue := []string{"quality"}
+	reads := 0
+	e.cfg.RouteGates = func() ([]string, error) {
+		reads++
+		return slices.Clone(catalogue), nil
+	}
+	bindLibrary(t, e, settings.DefaultConfiguration())
+	before := e.LoadMustSucceed(t).Revision
+	reads = 0
+	catalogue = append(catalogue, "security")
+	if _, _, err := e.Drive(Observation{}); err != nil {
+		t.Fatal(err)
+	}
+	after := e.LoadMustSucceed(t)
+	if after.Revision <= before || !slices.Equal(after.State.SelectedGates, catalogue) {
+		t.Fatal("drive did not apply the catalogue it read", after.State.SelectedGates)
+	}
+	if reads != 1 {
+		t.Fatalf("one drive read the route catalogue %d times across its transactions", reads)
+	}
+	reads = 0
+	projection, err := e.Project(Observation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 || len(projection.ExecutionNodes) == 0 {
+		t.Fatalf("one projection read the route catalogue %d times", reads)
+	}
+	catalogue = append(catalogue, "another")
+	reads = 0
+	if _, _, err := e.Drive(Observation{}); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 || !slices.Equal(e.LoadMustSucceed(t).State.SelectedGates, catalogue) {
+		t.Fatal("the next operation did not read the current catalogue", reads)
+	}
+}
+
 func TestConfigurationClosurePreservesClaimedReviewUntilNormalResult(t *testing.T) {
 	for _, nativeClaim := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unclaimed", true: "native-claimed"}[nativeClaim], func(t *testing.T) {

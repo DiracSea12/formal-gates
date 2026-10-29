@@ -14,7 +14,7 @@ func TestOwnerHookInstallationBindsProviderAndReplacesOldHook(t *testing.T) {
 	for _, provider := range []string{host.Claude, host.Codex} {
 		t.Run(provider, func(t *testing.T) {
 			root := t.TempDir()
-			target := installTarget{host: provider, targetPath: filepath.Join(root, "skill"), launcherPath: filepath.Join(root, nativeBinaryName()), hookConfig: filepath.Join(root, "hooks.json")}
+			target := withCandidateDriver(t, installTarget{host: provider, targetPath: filepath.Join(root, "skill"), launcherPath: filepath.Join(root, nativeBinaryName()), hookConfig: filepath.Join(root, "hooks.json")})
 			descriptor, _ := host.Lookup(provider)
 			old := nestedHookEntry(descriptor.Hook.GateMatcher, nativeInstallCommand(target.launcherPath, "hook", "decide"), descriptor.Hook.GateTimeout)
 			if err := writeHookConfig(target.hookConfig, map[string]any{"hooks": map[string]any{"PreToolUse": []any{old}}}); err != nil {

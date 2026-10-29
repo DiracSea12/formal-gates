@@ -3,6 +3,7 @@ package prompts
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -37,7 +38,7 @@ func TestPromptDescriptionUsesOnlyExplicitFrontmatter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(definitions) != 1 || definitions[0] != (PromptDefinition{ID: "example", Content: test.content, Description: test.description}) {
+			if len(definitions) != 1 || !reflect.DeepEqual(definitions[0], PromptDefinition{ID: "example", Content: test.content, Description: test.description}) {
 				t.Fatalf("prompt metadata or content: %+v", definitions)
 			}
 		})

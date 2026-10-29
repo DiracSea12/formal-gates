@@ -1,9 +1,12 @@
 package harness
 
 import (
+	"encoding/json"
 	"fmt"
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/engine/authoring"
+	"formal-gates/internal/settings"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -391,4 +394,184 @@ func inheritNativeIdentity(directory string, request map[string]any, impl native
 		request["identity"] = identity
 	}
 	return nil
+}
+
+// RunNative is `formal-gates harness native <job-directory>`: one native
+// job, one process. It reads
+// native-request.json, dispatches by provider, prints the result JSON to
+// stdout as one canonical line, and on ANY execution error writes
+// native-error.json (canonical), echoes the same text to stderr and returns 1.
+func RunNative(directory string, errout io.Writer, services ...ExecutionServices) int {
+	resolved := resolveNativePath(directory)
+	result, err := runNativeJob(resolved, services...)
+	if err != nil {
+		writeNativeError(resolved, err, errout)
+		return 1
+	}
+	encoded, err := canonicalBody(result)
+	if err != nil {
+		writeNativeError(resolved, err, errout)
+		return 1
+	}
+	fmt.Fprintln(os.Stdout, string(encoded))
+	return 0
+}
+
+func runNativeJob(directory string, services ...ExecutionServices) (map[string]any, error) {
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		return nil, err
+	}
+	object, isObject := request.(map[string]any)
+	if !isObject {
+		return nil, fmt.Errorf("native-request.json must contain a JSON object")
+	}
+	if _, managed := object["engine"]; managed {
+		if source, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
+			provider, ok := getOf(source, "provider").(string)
+			if !ok {
+				return nil, fmt.Errorf("native source provider is missing")
+			}
+			return NativeJobSource(provider, directory, services...)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+		if _, err := os.Stat(filepath.Join(directory, "exit.json")); err == nil {
+			provider, _ := object["provider"].(string)
+			return NativeJobSource(provider, directory, services...)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	release, err := admitExecution(directory, object, services)
+	if err != nil {
+		return nil, err
+	}
+	if release != nil {
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+	}
+	providerValue, present := entryOf(request, "provider")
+	if !present {
+		return nil, fmt.Errorf("missing JSON field %q", "provider")
+	}
+	provider, isString := providerValue.(string)
+	if !isString {
+		return nil, fmt.Errorf("provider must be a string")
+	}
+	impl, err := nativeImplementationFor(provider)
+	if err != nil {
+		return nil, err
+	}
+	// Selection candidates resolve and capture inside the owned runtime, including
+	// platform binding preconditions that invoke the native CLI.
+	if getOf(request, "probe") == true && getOf(request, "selection_options") == true && object["native"] != nil {
+		encoded, err := json.Marshal(object["native"])
+		if err != nil {
+			return nil, err
+		}
+		var values map[string]string
+		if err := json.Unmarshal(encoded, &values); err != nil {
+			return nil, err
+		}
+		if err := impl.resolvePaths(values, map[string]string{}); err != nil {
+			return nil, err
+		}
+		binding, err := NativeBinding(provider, settings.Values{Native: values})
+		if err != nil {
+			return nil, err
+		}
+		object["binding"] = binding
+	}
+	if err := impl.checkOptions(request); err != nil {
+		return nil, err
+	}
+	// The registry's execute wrapper: a captured binding is validated before
+	// the implementation runs (NativeAdapter.execute). An empty binding
+	// object is nothing captured, so there is nothing to validate.
+	if binding := getOf(request, "binding"); binding != nil {
+		object, isObject := binding.(map[string]any)
+		if !isObject {
+			return nil, fmt.Errorf("binding must be a JSON object")
+		}
+		if len(object) > 0 {
+			if err := impl.validateBinding(object); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if release != nil {
+		if err := prepareNativeInvocation(directory, object, impl); err != nil {
+			return nil, err
+		}
+		release()
+		release = nil
+	}
+	if object["engine"] != nil && (len(services) == 0 || services[0].ClaimMessage == nil || services[0].ReceiptMessage == nil) {
+		return nil, fmt.Errorf("UNSUPPORTED_EXECUTION: current engine message services are unavailable")
+	}
+	prepared, err := queueNativeMessages(directory, object, services)
+	if err != nil {
+		return nil, err
+	}
+	source, err := impl.execute(prepared, directory, getOf(request, "probe") == true, services...)
+	if err == nil && object["native"] != nil && getOf(request, "probe") == true && getOf(request, "selection_options") == true {
+		source["selection_native"] = object["native"]
+	}
+
+	if messageErr := settleQueuedMessages(directory, object, err, services); messageErr != nil {
+		return nil, messageErr
+	}
+
+	if _, managed := object["engine"]; managed && getOf(request, "probe") != true && err != nil {
+		return nil, &nativeInvocationError{err}
+	}
+	return source, err
+}
+
+// writeNativeError lands the failure record and echoes it to stderr.
+// SessionUnavailable carries its four extra keys with the host's original
+// code value (null included).
+func writeNativeError(directory string, err error, errout io.Writer) {
+	text := nativeErrorText(err)
+	detail := map[string]any{"error": text}
+	if invocation, ok := err.(*nativeInvocationError); ok {
+		detail["invoked"] = true
+		detail["failure_class"] = invocation.failureClass()
+		err = invocation.err
+	}
+	if unavailable, ok := err.(*sessionUnavailableError); ok {
+		method := unavailable.method
+		if method == "" {
+			method = "session/resume"
+		}
+		detail["error_kind"] = "SESSION_UNAVAILABLE"
+		detail["identity"] = unavailable.identity
+		detail["method"] = method
+		detail["native_code"] = unavailable.code
+	}
+	if writeErr := writeAtomicJSON(filepath.Join(directory, "native-error.json"), detail); writeErr != nil {
+		fmt.Fprintf(errout, "%s\n", text)
+		fmt.Fprintf(errout, "cannot write native-error.json: %v\n", writeErr)
+		return
+	}
+	fmt.Fprintln(errout, text)
+}
+
+type nativeInvocationError struct{ err error }
+
+func (e *nativeInvocationError) Error() string { return nativeErrorText(e.err) }
+func (e *nativeInvocationError) Unwrap() error { return e.err }
+func (e *nativeInvocationError) failureClass() authoring.FailureClass {
+	switch e.err.(type) {
+	case *bindingError:
+		return authoring.FailureInvariantViolation
+	case *blockedError, *sessionUnavailableError:
+		return authoring.FailureUserActionRequired
+	default:
+		return authoring.FailureTransientEngine
+	}
 }

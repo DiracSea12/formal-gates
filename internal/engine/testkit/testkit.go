@@ -522,7 +522,9 @@ func (v *FakeVCS) Observe() (protocol.Observation, error) {
 		return decision.Observation{Facts: []decision.Fact{{Source: decision.SourceVCS, Key: v.Root, Value: "sha256:" + hex.EncodeToString(sum[:])}}}, nil
 	}
 	facts, err := read()
-	return protocol.Observation{Facts: facts, Read: read}, err
+	// 引擎层夹具本身就是脚本化的用户：受保护控制由它显式代替真实用户
+	// 决定。没有这个回调，协议引擎按需求拒绝一切用户专属操作。
+	return protocol.Observation{Facts: facts, Read: read, UserControl: func(protocol.Event) error { return nil }}, err
 }
 
 func (v *FakeVCS) Write(path string, data []byte) error {

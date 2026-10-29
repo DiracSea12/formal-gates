@@ -178,6 +178,7 @@ func observeDevelopmentCheck(t *testing.T, f *Facade, s *protocol.State, intent 
 }
 
 func TestDevelopmentCheckExactCommandAndObservedReceipt(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	command := nativeFixtureCommand("printf '%s' 'a b' | cat > generated; printf x >> executions; printf '%s' 'a b'", "[IO.File]::WriteAllText('generated','a b'); [IO.File]::AppendAllText('executions','x'); [Console]::Write('a b')")
 	f, s, base := developmentCheckFixture(t, protocol.DevelopmentCheck{ID: "quoted", Purpose: protocol.CheckFullBuild, Command: command}, protocol.DevelopmentCheck{ID: "dependent", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("test \"$(cat generated)\" = 'a b'; printf 'dependent'", "if ([IO.File]::ReadAllText('generated') -cne 'a b') { exit 1 }; [Console]::Write('dependent')")})
@@ -316,6 +317,7 @@ func TestDevelopmentCheckExactCommandAndObservedReceipt(t *testing.T) {
 }
 
 func TestDevelopmentCheckActualFailureAndUnknownOwnership(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, s, base := developmentCheckFixture(t, protocol.DevelopmentCheck{ID: "exit-comparison", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("sh -c 'exit 2'; test $? -eq 1", "& $env:COMSPEC /D /C exit 2; if ($LASTEXITCODE -ne 1) { exit 1 }")}, protocol.DevelopmentCheck{ID: "tests", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("true", "exit 0")})
 	intent := developmentCheckIntent(t, f, s, base, "exit-comparison", nativeFixtureCommand("sh -c 'exit 2'; test $? -eq 1", "& $env:COMSPEC /D /C exit 2; if ($LASTEXITCODE -ne 1) { exit 1 }"))
@@ -333,6 +335,7 @@ func TestDevelopmentCheckActualFailureAndUnknownOwnership(t *testing.T) {
 }
 
 func TestDevelopmentCheckAbortSettlesProcess(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, s, base := developmentCheckFixture(t, protocol.DevelopmentCheck{ID: "cancel", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("printf 'started'; sleep 10", "[Console]::Write('started'); Start-Sleep -Seconds 10")}, protocol.DevelopmentCheck{ID: "tests", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("true", "exit 0")})
 	intent := developmentCheckIntent(t, f, s, base, "cancel", nativeFixtureCommand("printf 'started'; sleep 10", "[Console]::Write('started'); Start-Sleep -Seconds 10"))
@@ -365,6 +368,7 @@ func TestDevelopmentCheckAbortSettlesProcess(t *testing.T) {
 }
 
 func TestDevelopmentCheckPublicWorkflowReceiptsOwnCompletion(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, successful := range []bool{true, false} {
 		t.Run(map[bool]string{true: "pass", false: "fail"}[successful], func(t *testing.T) {
@@ -480,6 +484,7 @@ func TestDevelopmentCheckPublicWorkflowReceiptsOwnCompletion(t *testing.T) {
 }
 
 func TestDevelopmentCheckSourceChangeCannotProveInput(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, s, base := developmentCheckFixture(t, protocol.DevelopmentCheck{ID: "source-change", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("printf changed > app.txt; printf 'exit zero'", "[IO.File]::WriteAllText('app.txt','changed'); [Console]::Write('exit zero')")}, protocol.DevelopmentCheck{ID: "tests", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("true", "exit 0")})
 	intent := developmentCheckIntent(t, f, s, base, "source-change", nativeFixtureCommand("printf changed > app.txt; printf 'exit zero'", "[IO.File]::WriteAllText('app.txt','changed'); [Console]::Write('exit zero')"))
@@ -490,6 +495,7 @@ func TestDevelopmentCheckSourceChangeCannotProveInput(t *testing.T) {
 }
 
 func TestDevelopmentPreparesMissingCallsAndRepairsActualFailure(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -520,7 +526,10 @@ func TestDevelopmentPreparesMissingCallsAndRepairsActualFailure(t *testing.T) {
 	}
 	var failed protocol.HostActionReceipt
 	var failure protocol.CheckEvidence
-	for failed.ActionID == "" {
+	for attempt := 0; failed.ActionID == ""; attempt++ {
+		if attempt == 200 {
+			t.Fatalf("the missing project test did not produce its actual failed check: wait=%+v asks=%+v", d.run.Next.Wait, d.run.PendingAsks)
+		}
 		d.drive()
 		state := driverState(t, d)
 		for _, receipt := range state.HostActionReceipts {
@@ -565,8 +574,31 @@ func TestDevelopmentPreparesMissingCallsAndRepairsActualFailure(t *testing.T) {
 	if accepted.Status != "ACCEPTED" {
 		t.Fatalf("corrected call rejected: %+v", accepted)
 	}
+	gateIssued := false
+	for attempt := 0; !gateIssued; attempt++ {
+		if attempt == 200 {
+			t.Fatalf("corrected checks did not issue the batch gate: wait=%+v asks=%+v", d.run.Next.Wait, d.run.PendingAsks)
+		}
+		d.drive()
+		state = driverState(t, d)
+		for _, binding := range state.DispatchBindings {
+			if binding.BatchID == consumer.ID {
+				t.Fatal("dependent batch started before its predecessor gate passed")
+			}
+		}
+		for _, in := range d.run.ValidationInputs {
+			gateIssued = gateIssued || in.Gate != nil && in.Binding.BatchID == batch.ID
+		}
+		if !gateIssued {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	passDevelopmentBatchGates(d)
 	issued := false
-	for !issued {
+	for attempt := 0; !issued; attempt++ {
+		if attempt == 200 {
+			t.Fatalf("the passed batch gate did not release the dependent batch: wait=%+v asks=%+v", d.run.Next.Wait, d.run.PendingAsks)
+		}
 		d.drive()
 		state = driverState(t, d)
 		for _, binding := range state.DispatchBindings {
@@ -599,6 +631,7 @@ func TestDevelopmentPreparesMissingCallsAndRepairsActualFailure(t *testing.T) {
 }
 
 func TestDevelopmentPreparesCallsInCleanWorkspace(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -684,6 +717,7 @@ func TestDevelopmentPreparesCallsInCleanWorkspace(t *testing.T) {
 }
 
 func TestDevelopmentFullTestRequiresSeparateUserControl(t *testing.T) {
+	requireEndToEnd(t)
 	build := protocol.DevelopmentCheck{ID: "source-build", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("printf build", "[Console]::Write('build')")}
 	suite := protocol.DevelopmentCheck{ID: "suite", Purpose: protocol.CheckFullTests, Command: nativeFixtureCommand("printf full >> suite-executions; printf full", "[IO.File]::AppendAllText('suite-executions','full'); [Console]::Write('full')")}
 	f, state, base := developmentCheckFixture(t, build, suite)
@@ -743,7 +777,7 @@ func TestDevelopmentFullTestRequiresSeparateUserControl(t *testing.T) {
 	if ask == 0 {
 		t.Fatal("full test approval missing")
 	}
-	approve, err := f.PrepareControl(ControlInput{Ask: ask, Choice: "approve", Reason: "Explicit user confirmation of this exact fixture suite"})
+	approve, err := f.PrepareControl(ControlInput{Ask: ask, Choice: "approve"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,6 +814,7 @@ func TestDevelopmentFullTestRequiresSeparateUserControl(t *testing.T) {
 }
 
 func TestFullTestApprovalWaitPreservesParallelWorkAndRecovery(t *testing.T) {
+	requireEndToEnd(t)
 	d := nativeMasterDriver(t)
 	plan := commandPlan()
 	build := protocol.DevelopmentCheck{ID: "build", Purpose: protocol.CheckFullBuild, Command: nativeFixtureCommand("printf build", "[Console]::Write('build')")}

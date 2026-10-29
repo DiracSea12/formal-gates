@@ -11,6 +11,7 @@ import (
 // A preparation interrupted before native owner creation can precede an
 // explicitly carried requirement revision and the current owned invocation.
 func TestAgentExecutionExcludesUnclaimedCarriedMaterial(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -111,6 +112,7 @@ func TestAgentExecutionExcludesUnclaimedCarriedMaterial(t *testing.T) {
 // All claimed invocations of the signed action/attempt retain their evidence
 // when the host resumes the original native identity.
 func TestAgentExecutionRetainsOriginalAndResumedOwners(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]

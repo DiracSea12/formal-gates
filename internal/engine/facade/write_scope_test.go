@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
+	"sync"
 	"testing"
 
 	"formal-gates/internal/engine/protocol"
@@ -16,7 +19,53 @@ import (
 	"os/exec"
 )
 
+var publicHookRuntime struct {
+	once   sync.Once
+	binary []byte
+	err    error
+}
+
+// publicHookBinary installs the complete product command, whose public
+// "hook decide" entry is what host write hooks invoke.
+func publicHookBinary(t *testing.T) string {
+	t.Helper()
+	name := "formal-gates"
+	if goruntime.GOOS == "windows" {
+		name += ".exe"
+	}
+	publicHookRuntime.once.Do(func() {
+		source, err := filepath.Abs("../../..")
+		if err != nil {
+			publicHookRuntime.err = err
+			return
+		}
+		directory, err := os.MkdirTemp("", "formal-gates-hook-")
+		if err != nil {
+			publicHookRuntime.err = err
+			return
+		}
+		defer os.RemoveAll(directory)
+		binary := filepath.Join(directory, name)
+		command := exec.Command("go", "build", "-o", binary, "./cmd/formal-gates")
+		command.Dir = source
+		if output, err := command.CombinedOutput(); err != nil {
+			publicHookRuntime.err = fmt.Errorf("build public command: %w: %s", err, output)
+			return
+		}
+		publicHookRuntime.binary, publicHookRuntime.err = os.ReadFile(binary)
+	})
+	if publicHookRuntime.err != nil {
+		t.Fatal(publicHookRuntime.err)
+	}
+	binary := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(binary, publicHookRuntime.binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
 func TestWriteScopeUsesIssuedEngineWorkAndOwnerSession(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -29,7 +78,7 @@ func TestWriteScopeUsesIssuedEngineWorkAndOwnerSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &validationDriver{t: t, f: f, run: run, revision: receipt.RequirementRevision, provider: DefaultProvider, git: vcs.New(root, nil), mockNative: true}
-	binary := filepath.Join(f.admission.Target, "bin", "formal-gates")
+	binary := publicHookBinary(t)
 	decision := func(session, role, path string) struct {
 		Decision   string `json:"decision"`
 		Permission string `json:"permission"`
@@ -132,7 +181,7 @@ func TestWriteScopeUsesIssuedEngineWorkAndOwnerSession(t *testing.T) {
 func TestCarriedDevelopmentKeepsPublicWriteScope(t *testing.T) {
 	t.Parallel()
 	d := newValidationDriver(t, "quality")
-	binary := filepath.Join(d.f.admission.Target, "bin", "formal-gates")
+	binary := publicHookBinary(t)
 	observe := func(role, want string) {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": filepath.Join(d.f.root, "app.go")}, "cwd": d.f.root, "agent_type": role})

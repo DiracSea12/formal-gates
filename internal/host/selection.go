@@ -42,7 +42,11 @@ type SelectionCatalogue struct {
 	Options []SelectionOption `json:"options,omitempty"`
 }
 
-// SelectionAdapter queries native metadata in the admitted runtime that owns its assets.
+// SelectionAdapter queries native metadata in the admitted runtime that owns its
+// assets. Model entries retain all metadata reported by that native answer;
+// model-specific options belong to ModelOption.Options. Current, Default and
+// catalogue-level Options retain the platform defaults independently of the
+// requested model. Unreported fields remain unreported.
 type SelectionAdapter interface {
 	Adapter
 	SelectionOptions(root, runtimeTarget string, native map[string]string, model string) (SelectionCatalogue, error)

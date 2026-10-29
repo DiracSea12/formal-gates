@@ -120,7 +120,6 @@ func cursorConfiguredBinding(config settings.Values) (map[string]any, error) {
 	binding["environment"] = map[string]any{"HOME": home, "CURSOR_CONFIG_DIR": nativeHome, "CURSOR_DATA_DIR": data, "NODE_COMPILE_CACHE": cache, "AGENT_CLI_CREDENTIAL_STORE": store}
 	return binding, nil
 }
-func cursorValidateBinding(binding any) error { return validateNativeBinding(binding, "cursor") }
 func cursorInheritInvocation(directory string, request map[string]any, source any) error {
 	if source == nil {
 		var err error

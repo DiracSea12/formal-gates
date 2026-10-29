@@ -58,9 +58,15 @@ func TestUserControlSubmitRejectsHostPermissionAndRetainsTwoStages(t *testing.T)
 		t.Fatal(err)
 	}
 	before = stateBytesOf(t, dir)
-	reopened := reopenEngineWith(t, dir)
+	reopened := reopenEngine(t, dir)
 	replay, err := reopened.Submit(decision, Observation{})
 	if err != nil || !reflect.DeepEqual(decided, replay) || !reflect.DeepEqual(before, stateBytesOf(t, dir)) {
 		t.Fatal("restored exact decision replay changed original authority", err)
 	}
+}
+
+// userConfirmation is the observation of a direct user interaction that
+// confirmed the protected event submitted with it.
+func userConfirmation() Observation {
+	return Observation{Confirmation: "USER_INTERACTION", UserControl: func(Event) error { return nil }}
 }

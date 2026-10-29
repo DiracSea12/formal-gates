@@ -21,7 +21,7 @@ func TestRequirementBarrierBeforePackagePreparation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = engine.Submit(request, Observation{}); err != nil {
+			if _, err = engine.Submit(request, userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 			plan, _, err := engine.Plan(Observation{})
@@ -55,14 +55,14 @@ func TestRequirementBarrierBeforePackagePreparation(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := stateBytesOf(t, dir)
-				if _, err = engine.Submit(unbound, Observation{}); err == nil || !bytes.Equal(before, stateBytesOf(t, dir)) {
+				if _, err = engine.Submit(unbound, userConfirmation()); err == nil || !bytes.Equal(before, stateBytesOf(t, dir)) {
 					t.Fatal("unbound package was executed or changed state")
 				}
 				update, err := NewRequirementPackageEvent("prepare-package", "begin-change", token, payload.packageView())
 				if err != nil {
 					t.Fatal(err)
 				}
-				accepted, err := engine.Submit(update, Observation{})
+				accepted, err := engine.Submit(update, userConfirmation())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -75,14 +75,14 @@ func TestRequirementBarrierBeforePackagePreparation(t *testing.T) {
 					t.Fatal(err)
 				}
 				before = stateBytesOf(t, dir)
-				if _, err = engine.Submit(oldToken, Observation{}); err == nil || rejectionCode(t, err) != CodeStaleFreshness || !bytes.Equal(before, stateBytesOf(t, dir)) {
+				if _, err = engine.Submit(oldToken, userConfirmation()); err == nil || rejectionCode(t, err) != CodeStaleFreshness || !bytes.Equal(before, stateBytesOf(t, dir)) {
 					t.Fatalf("old confirmation token = %v", err)
 				}
 				engine, err = New(mustStore(t, dir), engine.cfg)
 				if err != nil {
 					t.Fatal(err)
 				}
-				replay, err := engine.Submit(update, Observation{})
+				replay, err := engine.Submit(update, userConfirmation())
 				if err != nil || !reflect.DeepEqual(replay, accepted) || !bytes.Equal(before, stateBytesOf(t, dir)) {
 					t.Fatalf("package replay = %+v, %v", replay, err)
 				}
@@ -101,7 +101,7 @@ func TestRequirementBarrierBeforePackagePreparation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err = engine.Submit(event, Observation{}); err != nil {
+			if _, err = engine.Submit(event, userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 			verifyCompleteFixtureReview(t, engine, action)
@@ -244,7 +244,7 @@ func TestRequirementAskExpiresAcrossReconfirmedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = engine.Submit(request, Observation{}); err != nil {
+	if _, err = engine.Submit(request, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	for i, revision := range []string{"rev-2", "rev-1"} {
@@ -256,7 +256,7 @@ func TestRequirementAskExpiresAcrossReconfirmedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := stateBytesOf(t, dir)
-	if _, err = engine.Submit(requirementDecideEvent(t, "earlier-ask", token, "proceed", pending), Observation{}); err == nil || rejectionCode(t, err) != CodeRequirementAskExpired || !bytes.Equal(before, stateBytesOf(t, dir)) {
+	if _, err = engine.Submit(requirementDecideEvent(t, "earlier-ask", token, "proceed", pending), userConfirmation()); err == nil || rejectionCode(t, err) != CodeRequirementAskExpired || !bytes.Equal(before, stateBytesOf(t, dir)) {
 		t.Fatalf("reused content refreshed a stale Ask: %v", err)
 	}
 }

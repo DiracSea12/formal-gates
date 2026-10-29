@@ -13,12 +13,12 @@ import (
 	"formal-gates/internal/host"
 )
 
-func TestWorkBuddyContextCatalogueUsesSelectedNativeBudget(t *testing.T) {
+func TestWorkBuddyContextCatalogueKeepsEachNativeBudget(t *testing.T) {
 	raw := decodeTestJSON(t, `{"rawModels":[{"id":"current","maxInputTokens":700000,"maxOutputTokens":22000,"contextWindow":{"defaultLength":321000,"supportedLengths":[654000,321000,321000,900000,-1]}},{"id":"selected","maxInputTokens":800000,"contextWindow":{"defaultLength":765000,"supportedLengths":[456000,765000]}}]}`)
 	catalogue := host.SelectionCatalogue{Models: []host.ModelOption{{Value: "current"}, {Value: "selected"}}, Current: host.ModelSelection{Model: "current"}}
-	workbuddyContextOptions(&catalogue, raw, "selected")
-	if catalogue.Models[0].ContextTokens != 700000 || catalogue.Models[0].OutputTokens != 22000 || len(catalogue.Models[0].Options) != 0 {
-		t.Fatalf("capacity is separate from selected options: %+v", catalogue)
+	workbuddyContextOptions(&catalogue, raw)
+	if catalogue.Models[0].ContextTokens != 700000 || catalogue.Models[0].OutputTokens != 22000 || len(catalogue.Models[0].Options) != 1 || catalogue.Models[0].Options[0].Current != "321000" || catalogue.Current.Options["context_window"] != "321000" {
+		t.Fatalf("native current model budget missing: %+v", catalogue)
 	}
 	option := catalogue.Models[1].Options[0]
 	if option.ID != "context_window" || option.Kind != "select" || option.Current != "765000" || !reflect.DeepEqual(option.Choices, []host.SelectionOptionValue{{Value: "456000", Label: "456000"}, {Value: "765000", Label: "765000"}}) {
@@ -187,7 +187,7 @@ func TestWorkBuddyContextDefaultMatchesNativeBudgetResolution(t *testing.T) {
 	for _, defaultValue := range []any{nil, 123000, 654000} {
 		raw := map[string]any{"rawModels": []any{map[string]any{"id": "native-model", "maxInputTokens": 700000, "contextWindow": map[string]any{"defaultLength": defaultValue, "supportedLengths": []any{654000, 321000}}}}}
 		catalogue := host.SelectionCatalogue{Models: []host.ModelOption{{Value: "native-model"}}, Current: host.ModelSelection{Model: "native-model"}}
-		workbuddyContextOptions(&catalogue, raw, "native-model")
+		workbuddyContextOptions(&catalogue, raw)
 		want := "321000"
 		if defaultValue == 654000 {
 			want = "654000"

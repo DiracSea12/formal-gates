@@ -11,6 +11,7 @@ import (
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 )
 
 func candidateAtStage(t *testing.T, stage string) (*validationDriver, protocol.HostActionIntent) {
@@ -104,7 +105,9 @@ func releaseRequirement(t *testing.T, d *validationDriver, request protocol.Even
 }
 
 func TestCandidateFailureRoutesKeepTheirOriginalEffect(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, stage := range []string{"DEVELOPMENT", "AUTHORING", "QA_ARTIFACT", "REVIEW_READY"} {
 		for _, class := range []authoring.FailureClass{authoring.FailureBlockedBug, authoring.FailureInvariantViolation, authoring.FailureBusinessReject, authoring.FailureUserActionRequired, authoring.FailureSideEffectUnknown} {
 			for _, held := range []bool{false, true} {

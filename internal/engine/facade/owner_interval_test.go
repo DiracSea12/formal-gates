@@ -57,6 +57,8 @@ func TestConcurrentOwnerStartsSerializeAndReportTrueIntervals(t *testing.T) {
 	writeTranscript(t, solo, []string{intervalBaseLine})
 	entries = append(entries, entry{id: "solo", transcript: solo})
 
+	options := StartOptions{Root: root, Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)}
+	selectOriginalIntake(t, options)
 	facades := make([]*Facade, len(entries))
 	errs := make([]error, len(entries))
 	var wg sync.WaitGroup
@@ -64,7 +66,11 @@ func TestConcurrentOwnerStartsSerializeAndReportTrueIntervals(t *testing.T) {
 		wg.Add(1)
 		go func(i int, e entry) {
 			defer wg.Done()
-			facades[i], _, errs[i] = startWithSelectedIntake(t, StartOptions{Root: root, Owner: OwnerBinding{Transcript: e.transcript, Provider: meteredProvider}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: e.id, BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
+			start := options
+			start.VCSRunner = testkit.NewFrozenGitRepo()
+			start.Request.RunID = e.id
+			start.Owner = OwnerBinding{Transcript: e.transcript, Provider: meteredProvider}
+			facades[i], _, errs[i] = Start(start)
 		}(i, e)
 	}
 	wg.Wait()
@@ -81,6 +87,9 @@ func TestConcurrentOwnerStartsSerializeAndReportTrueIntervals(t *testing.T) {
 		run, err := f.Drive()
 		if err != nil {
 			t.Fatalf("drive %s: %v", entries[i].id, err)
+		}
+		if run.Status != "ABORTED" {
+			t.Fatalf("run %s status = %s, want ABORTED", entries[i].id, run.Status)
 		}
 		owner := run.Cost.Owner
 		if owner == nil {
@@ -226,7 +235,7 @@ func TestTerminalCheckpointRecoveryDoesNotDoubleAttributeInterval(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err := first.Submit(ask)
+	_, run, err := submitDirectUser(t, first, ask)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +252,7 @@ func TestTerminalCheckpointRecoveryDoesNotDoubleAttributeInterval(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := first.Submit(decide); !errors.Is(err, persistence.ErrInjectedCrash) || !reachedTerminal {
+	if _, _, err := submitDirectUser(t, first, decide); !errors.Is(err, persistence.ErrInjectedCrash) || !reachedTerminal {
 		t.Fatalf("terminal commit interruption: %v, reached terminal=%t", err, reachedTerminal)
 	}
 	if _, err := first.Drive(); !errors.Is(err, persistence.ErrInjectedCrash) {

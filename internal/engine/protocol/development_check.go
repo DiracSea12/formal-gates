@@ -72,6 +72,18 @@ func checkParameters(intent HostActionIntent) (CheckParameters, error) {
 	return p, err
 }
 
+// paramStringDiffers reports a string parameter at path that cannot decode to
+// want. Absent or non-string values are left to the typed decode.
+func paramStringDiffers(intent HostActionIntent, want string, path ...string) bool {
+	value := any(intent.Adapter.Params)
+	for _, key := range path {
+		object, _ := value.(map[string]any)
+		value = object[key]
+	}
+	text, known := value.(string)
+	return known && text != want
+}
+
 func (s *State) editResultCurrent(r WorkerResult) bool {
 	if r.Validation == nil || r.Validation.Development == nil || r.Outcome != OutcomePass || r.Validation.Binding.VerificationSource != "" {
 		return false
@@ -128,8 +140,14 @@ func (s *State) editSourceProof(action string) (CandidateEvidence, bool) {
 		if !ok || intent.Adapter == nil {
 			continue
 		}
-		if stage, known := intent.Adapter.Params["stage"].(string); known && stage != "CHECK_SOURCE" {
+		if paramStringDiffers(intent, "CHECK_SOURCE", "stage") {
 			continue
+		}
+		// A result absent from a frozen source decodes to an empty digest.
+		if results, known := intent.Adapter.Params["sourceResults"].(map[string]any); known {
+			if digest, _ := results[action].(string); digest != r.Digest {
+				continue
+			}
 		}
 		p, err := candidateParameters(intent)
 		if err != nil || p.Stage != "CHECK_SOURCE" || !slices.Contains(p.SourceTasks, r.Validation.Binding.Task) {
@@ -288,7 +306,7 @@ func (s *State) checkReceipt(action, check string, source *CandidateEvidence, ap
 	// An issued execution owns its verdict even when another responsibility
 	// already passed the same command against this source.
 	for _, intent := range s.PendingHostActions {
-		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" || paramStringDiffers(intent, action, "sourceActionId") || paramStringDiffers(intent, approved.ID, "check", "id") {
 			continue
 		}
 		p, err := checkParameters(intent)
@@ -325,8 +343,22 @@ func (s *State) checkReceipt(action, check string, source *CandidateEvidence, ap
 		if !ok || intent.Adapter == nil {
 			continue
 		}
+		// Plain parameter strings exclude other sources, commands and local
+		// responsibilities before the typed contract is decoded.
+		if source != nil && (paramStringDiffers(intent, source.Identity, "sourceIdentity") || paramStringDiffers(intent, source.Digest, "sourceDigest")) {
+			continue
+		}
+		if paramStringDiffers(intent, approved.Purpose, "check", "purpose") || paramStringDiffers(intent, approved.Command, "check", "command") {
+			continue
+		}
+		if (source == nil || approved.Purpose != CheckFullBuild && approved.Purpose != CheckFullTests) && paramStringDiffers(intent, action, "sourceActionId") {
+			continue
+		}
 		p, err := checkParameters(intent)
 		if err != nil || p.QA != nil || p.Repair != nil {
+			continue
+		}
+		if source != nil && (p.SourceIdentity != source.Identity || p.SourceDigest != source.Digest) {
 			continue
 		}
 		exact := p.SourceActionID == action && p.Check == approved
@@ -344,9 +376,6 @@ func (s *State) checkReceipt(action, check string, source *CandidateEvidence, ap
 			if !frozen || proof.Identity != source.Identity || proof.Digest != source.Digest {
 				continue
 			}
-		}
-		if source != nil && (p.SourceIdentity != source.Identity || p.SourceDigest != source.Digest) {
-			continue
 		}
 		evidence, err := s.validateNativeCheckReceipt(intent, p, receipt)
 		if err != nil {
@@ -464,6 +493,23 @@ func (s *State) checkInputsCurrent(intent HostActionIntent, definitions ...*comp
 		}
 	}
 	return false
+}
+
+// CheckSuperseded derives replacement from the original dispatch authority.
+// Missing source evidence alone does not establish that a check was replaced.
+func (s *State) CheckSuperseded(intent HostActionIntent) bool {
+	if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+		return false
+	}
+	p, err := checkParameters(intent)
+	if err != nil || p.QA != nil || p.Repair != nil || p.SourceActionID == "" {
+		return false
+	}
+	if _, obsolete := s.ObsoleteActions[p.SourceActionID]; obsolete {
+		return true
+	}
+	binding, found := s.DispatchBindings[p.SourceActionID]
+	return found && binding != p.Binding
 }
 
 func (e *Engine) advanceDevelopmentChecks(s *State, revision uint64) (bool, error) {

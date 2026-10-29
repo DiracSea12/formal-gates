@@ -25,6 +25,16 @@ type FindingInput struct {
 // 动器身份的绑定关系。不含 registry 加载与安装目标摘要核验：二者由调用方
 // 在上游完成，避免同一验证链内重复读盘与重复全树哈希。
 func verifyRegistryBindingRecord(record RegistryRecord, root, packageRoot string) error {
+	if err := verifyRegistryProjectBindingRecord(record, root, packageRoot); err != nil {
+		return err
+	}
+	if !launcherInvocationMatches(record.LauncherPath) {
+		return fmt.Errorf("UNREGISTERED_INSTALL: workflow must be driven by stable launcher %s", record.LauncherPath)
+	}
+	return nil
+}
+
+func verifyRegistryProjectBindingRecord(record RegistryRecord, root, packageRoot string) error {
 	canonicalRoot, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -44,9 +54,6 @@ func verifyRegistryBindingRecord(record RegistryRecord, root, packageRoot string
 	}
 	if canonicalRegistryPath(record.Target) != canonicalRegistryPath(canonicalPackage) || canonicalRegistryPath(record.CanonicalPaths["target"]) != canonicalRegistryPath(canonicalPackage) {
 		return fmt.Errorf("UNREGISTERED_INSTALL: registry target does not match package root")
-	}
-	if !launcherInvocationMatches(record.LauncherPath) {
-		return fmt.Errorf("UNREGISTERED_INSTALL: workflow must be driven by stable launcher %s", record.LauncherPath)
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/runtime"
 	"formal-gates/internal/requirement"
+	"formal-gates/internal/settings"
 )
 
 // A repair plan belongs to the original worker result. Tasks and dependency
@@ -101,7 +102,7 @@ func (s *State) repairRoute(work repairWork) RouteDecision {
 		return *work.batch.Route
 	}
 	gates := slices.DeleteFunc(slices.Clone(s.SelectedGates), func(g string) bool {
-		return g == "blackbox" || g == "whitebox" || slices.Contains(reservedRouteGates, g)
+		return !settings.IsOrdinaryGateID(g)
 	})
 	return RouteDecision{Gates: gates, Selected: gates}
 }

@@ -2,6 +2,7 @@ package facade
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -47,6 +48,17 @@ func writeHostWorkerRollout(t *testing.T, home, session, parent, turn, model, ef
 	return path
 }
 
+func appendHostWorkerTask(t *testing.T, path, turn, agentPath, prompt string, ids ...string) {
+	t.Helper()
+	parentPath := agentPath[:strings.LastIndex(agentPath, "/")]
+	text := "Message Type: NEW_TASK\nTask name: " + agentPath + "\nSender: " + parentPath + "\nPayload:\n" + prompt
+	id := "native-input-" + turn
+	if len(ids) != 0 {
+		id = ids[0]
+	}
+	appendHostWorkerRecord(t, path, "response_item", map[string]any{"type": "agent_message", "id": id, "author": parentPath, "recipient": agentPath, "content": []any{map[string]any{"type": "input_text", "text": text}}, "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": turn}})
+}
+
 // recordedHostWorker writes a verified persisted native source for recovery tests.
 // It does not represent a callable child-creation API.
 func recordedHostWorker(t *testing.T, f *Facade, material WorkerMaterial, resume, session, home string) {
@@ -63,7 +75,14 @@ func recordedHostWorker(t *testing.T, f *Facade, material WorkerMaterial, resume
 	if err != nil || !thread.SourceSubagent || len(thread.Turns) == 0 {
 		t.Fatal("recorded source is not an original native child", err)
 	}
-	request["host"] = host.CodexInvocation{Transcript: thread.Path, Session: thread.ID, Parent: thread.ParentThreadID, Turn: thread.Turns[len(thread.Turns)-1].ID}
+	turn := thread.Turns[len(thread.Turns)-1].ID
+	prompt := HostWorkerDispatchPrompt(material, resume)
+	appendHostWorkerTask(t, thread.Path, turn, thread.AgentPath, prompt)
+	ref := host.Invocation{Provider: host.Codex, Transcript: thread.Path, Session: thread.ID, Parent: thread.ParentThreadID, Turn: turn, InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(prompt)))}
+	if resume != "" && len(thread.Turns) > 1 {
+		ref.AfterTurn = thread.Turns[len(thread.Turns)-2].ID
+	}
+	request["host"] = ref
 	issued, err := readWorkerMaterial(material)
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +103,7 @@ func recordedHostWorker(t *testing.T, f *Facade, material WorkerMaterial, resume
 }
 
 func TestHostWorkerClaimCompetitionRetainsWinningOriginalSource(t *testing.T) {
+	requireEndToEnd(t)
 	const parent = "11111111-1111-4111-8111-111111111111"
 	f, root, material := hostWorkerFacade(t, parent)
 	nativeHome := t.TempDir()
@@ -335,6 +355,7 @@ func appendHostWorkerRecord(t *testing.T, path, kind string, payload any) {
 }
 
 func TestHostWorkerRecordedControllerPreservesEmptyOwnerAndCLIInlineArguments(t *testing.T) {
+	requireEndToEnd(t)
 	f, _, material := hostWorkerFacade(t, "")
 	run, err := f.Show()
 	if err != nil {
@@ -359,7 +380,7 @@ func TestHostWorkerRecordedControllerPreservesEmptyOwnerAndCLIInlineArguments(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller := host.CodexInvocation{Transcript: controllerPath, Session: parent, Turn: controllerTurn}
+	controller := host.Invocation{Transcript: controllerPath, Session: parent, Turn: controllerTurn}
 	if _, _, err := controller.Observe(); err != nil {
 		t.Fatal(err)
 	}
@@ -390,11 +411,65 @@ func TestHostWorkerRecordedControllerPreservesEmptyOwnerAndCLIInlineArguments(t 
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	command := exec.Command(filepath.Join(f.admission.Target, "bin", name), "workflow", "worker", "--material", material.Path, "--operation", "submit", "--arguments", string(arguments))
+	sourceRoot, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainSource, err := os.ReadFile(filepath.Join(sourceRoot, "cmd", "formal-gates", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture registry is synthetic; retain the real CLI entrypoint and its
+	// native services while using the same fixture admission as this process.
+	importLine := []byte("\t\"formal-gates/internal/validate\"\n")
+	resolverLine := []byte("\tfacade.ResolveInstallation = validate.ResolveRunInstallation\n")
+	if bytes.Count(mainSource, importLine) != 1 || bytes.Count(mainSource, resolverLine) != 1 {
+		t.Fatal("production CLI assembly changed")
+	}
+	mainSource = bytes.Replace(mainSource, importLine, nil, 1)
+	mainSource = bytes.Replace(mainSource, resolverLine, nil, 1)
+	buildRoot := t.TempDir()
+	mainPath := filepath.Join(buildRoot, "main.go")
+	if err := os.WriteFile(mainPath, mainSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	virtual := filepath.Join(sourceRoot, "cmd", "formal-gates", "worker-cli.go")
+	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{virtual: mainPath}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlayPath := filepath.Join(buildRoot, "overlay.json")
+	if err := os.WriteFile(overlayPath, overlay, 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(buildRoot, name)
+	build := exec.Command("go", "build", "-overlay", overlayPath, "-o", binary, virtual)
+	build.Dir = sourceRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("CLI fixture build failed: %v %s", err, output)
+	}
+	command := exec.Command(binary, "workflow", "worker", "--material", material.Path, "--operation", "submit", "--arguments", string(arguments))
 	command.Env = append(os.Environ(), "CODEX_THREAD_ID="+child, "CODEX_HOME="+nativeHome)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("actual CLI inline request failed: %v %s", err, output)
+	}
+	lines := bytes.Split(bytes.TrimSpace(readWorkerFile(t, filepath.Join(directory, "native-tool-calls.jsonl"))), []byte("\n"))
+	if len(lines) != 1 {
+		t.Fatalf("CLI emitted %d native tool calls, want one", len(lines))
+	}
+	var call struct {
+		Request struct {
+			Method string `json:"method"`
+			Params struct {
+				Operation string          `json:"operation"`
+				Session   string          `json:"session"`
+				Arguments json.RawMessage `json:"arguments"`
+			} `json:"params"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal(lines[0], &call); err != nil || call.Request.Method != "workflow/worker" || call.Request.Params.Operation != "submit" || call.Request.Params.Session != child || !bytes.Equal(call.Request.Params.Arguments, arguments) {
+		t.Fatalf("CLI changed the original native operation or arguments: %+v %v", call.Request, err)
 	}
 	appendHostWorkerRecord(t, childPath, "event_msg", map[string]any{"type": "task_complete", "turn_id": childTurn})
 	if err := opened.ObserveWorkerStart(material, directory, opened.HostWorkerStartEvidence); err != nil {
@@ -421,22 +496,36 @@ func TestHostWorkerRecordedControllerPreservesEmptyOwnerAndCLIInlineArguments(t 
 	if state.State.OwnerSession != "" {
 		t.Fatal("current controller rewrote historical owner scope")
 	}
-	if !bytes.Contains(readWorkerFile(t, filepath.Join(directory, "native-request.json")), []byte(`"controller"`)) {
+	originalRequest := readWorkerFile(t, filepath.Join(directory, "native-request.json"))
+	if !bytes.Contains(originalRequest, []byte(`"controller"`)) {
 		t.Fatal("prepared original controller was not retained")
+	}
+	var original struct {
+		Controller host.Invocation `json:"controller"`
+		Host       host.Invocation `json:"host"`
+	}
+	if err := json.Unmarshal(originalRequest, &original); err != nil || original.Controller != controller || original.Host.Session != child || original.Host.Parent != parent || original.Host.Turn != childTurn {
+		t.Fatalf("native controller or child binding changed: %+v %v", original, err)
 	}
 }
 
 func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
+	requireEndToEnd(t)
 	const parent = "11111111-aaaa-4111-8111-111111111111"
 	const child = "22222222-bbbb-4222-8222-222222222222"
 	const firstTurn = "33333333-cccc-4333-8333-333333333333"
 	const resumedTurn = "44444444-dddd-4444-8444-444444444444"
+	const otherParent = "55555555-eeee-4555-8555-555555555555"
 	f, root, material := hostWorkerFacade(t, parent)
+	_, otherMetadata := writeCodexController(t, f, otherParent, "other-parent-turn")
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, child, parent, firstTurn, "worker-model", "high")
 	recordedHostWorker(t, f, material, "", child, home)
 	if _, err := f.ClaimHostWorker(material, "", child, home); err != nil {
 		t.Fatal(err)
+	}
+	if observed, err := f.PrepareHostWorker(material, "", parent); err != nil || observed.Identity != child || observed.Operation != "" {
+		t.Fatal("existing Codex reservation lost its original source on reentry", observed, err)
 	}
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "turn_aborted", "turn_id": firstTurn, "reason": "interrupted"})
 	run, err := f.Drive()
@@ -461,6 +550,38 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 	if resume == "" {
 		t.Fatal("original recovery did not issue same-child resume")
 	}
+	message, err := f.QueueWorkerMessage(1, "Original supplementary text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inFlight, err := f.QueueWorkerMessage(1, "Original in-flight text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimedMessage, err := f.engine.ClaimTaskMessage(material.ActionID, material.AttemptID, child, protocol.Observation{}, false, inFlight.ID)
+	if err != nil || claimedMessage == nil || claimedMessage.Status != "SENDING" {
+		t.Fatal("original native delivery was not claimed", err)
+	}
+	statePath := filepath.Join(root, EngineNamespace, f.runID, "state.json")
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.PrepareHostWorker(material, resume, otherParent, otherMetadata); err == nil || !strings.Contains(err.Error(), "original native child cannot be continued") {
+		t.Fatal("another conversation replaced the original signed resume", err)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("unavailable continuation changed the original decision or pending message", err)
+	}
+	snapshot, err := f.engine.Load()
+	if err != nil || snapshot.State.TaskMessages[message.ID] != message || snapshot.State.TaskMessages[inFlight.ID] != *claimedMessage {
+		t.Fatal("original pending or in-flight message was lost or falsely acknowledged", err)
+	}
+	claimedMessage.Status = "ACCEPTED"
+	if err := f.engine.RecordTaskMessage(*claimedMessage, protocol.Observation{}); err != nil {
+		t.Fatal("original in-flight acknowledgement no longer belongs to its native source", err)
+	}
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_started", "turn_id": resumedTurn})
 	appendHostWorkerRecord(t, path, "turn_context", map[string]any{"turn_id": resumedTurn, "model": "worker-model", "effort": "high"})
 	_, _, directory, ref, err := f.WorkerExecutionRequest(material, resume)
@@ -480,6 +601,12 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_complete", "turn_id": resumedTurn})
+	if observed, err := f.PrepareHostWorker(ref, resume, otherParent, otherMetadata); err != nil || observed.Identity != child || observed.Operation != "" {
+		t.Fatal("another conversation could not observe the completed original resume", err)
+	}
+	if completed, err := f.ProjectHostWorker(ref, resume); err != nil || completed.Identity != child || completed.State != "completed" {
+		t.Fatal("completed original result lost its native observation path", err)
+	}
 	if _, err := f.Drive(); err != nil {
 		t.Fatal("normal reentry could not observe original/resumed sources", err)
 	}
@@ -500,6 +627,7 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 }
 
 func TestHostWorkerTerminationRequiresNativeTerminalFact(t *testing.T) {
+	requireEndToEnd(t)
 	const parent = "11111111-aaaa-4111-8111-111111111111"
 	const child = "22222222-bbbb-4222-8222-222222222222"
 	const turn = "33333333-cccc-4333-8333-333333333333"
@@ -553,6 +681,7 @@ func TestHostWorkerTerminationRequiresNativeTerminalFact(t *testing.T) {
 }
 
 func TestHostWorkerMaterialKeepsParallelTaskAfterPeerCompletion(t *testing.T) {
+	requireEndToEnd(t)
 	isolated := t.TempDir()
 	t.Setenv("HOME", isolated)
 	t.Setenv("USERPROFILE", isolated)
@@ -597,6 +726,7 @@ func TestHostWorkerMaterialKeepsParallelTaskAfterPeerCompletion(t *testing.T) {
 }
 
 func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
+	requireEndToEnd(t)
 	originalVerifier := NativeSourceVerifier
 	NativeSourceVerifier = func(provider, directory string, source map[string]any) ([]byte, string, string, error) {
 		if source["source"] == "host" {
@@ -633,8 +763,9 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	d.drive()
 	action, _ := d.action("engine.development.batch.v6")
 	material := d.run.WorkerMaterials[action]
-	home := t.TempDir()
-	writeHostWorkerRollout(t, home, parent, "88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999", "controller-model", "high")
+	home := d.run.Settings.Values.Native["codexConfigRoot"]
+	parentPath := writeHostWorkerRollout(t, home, parent, "88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999", "controller-model", "high")
+	appendHostWorkerRecord(t, parentPath, "response_item", map[string]any{"type": "custom_tool_call", "id": "ctc-parent", "call_id": "call-parent", "name": "exec", "input": "original driver cell", "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": "99999999-9999-4999-8999-999999999999"}})
 	value, err := readWorkerMaterial(material)
 	if err != nil {
 		t.Fatal(err)
@@ -706,9 +837,42 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	if _, err := f.ProjectHostWorker(current, ""); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
 		t.Fatal("new continuation was delegated without a native program API", err)
 	}
+	reserved, err := f.PrepareHostWorker(current, "", parent)
+	if err != nil || reserved.Identity != child || reserved.Operation != "start" {
+		t.Fatal("continuation did not retain the original child", reserved, err)
+	}
+	continuedRef, err := hostInvocation(reserved.Request)
+	if err != nil || continuedRef.AfterTurn != first || continuedRef.Turn != "" {
+		t.Fatal("continuation lost its original turn boundary", continuedRef, err)
+	}
+	input, _ := json.Marshal(map[string]any{"target": "/root/original-worker", "message": HostWorkerDispatchPrompt(current, "")})
+	report := HostWorkerDispatchError{Material: current, AfterTurn: first, Operation: "followup_task", Input: input, Error: "original followup error"}
+	metadata := json.RawMessage(`{"itemId":"ctc-parent","callId":"exec-native-report","x-codex-turn-metadata":{"thread_id":"` + parent + `","turn_id":"99999999-9999-4999-8999-999999999999"}}`)
+	beforeError, err := os.ReadFile(filepath.Join(root, EngineNamespace, f.runID, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := f.RecordHostWorkerDispatchError(root, report, metadata); err != nil {
+			t.Fatal("actual continuation error was not retained", err)
+		}
+	}
+	if afterError, err := os.ReadFile(filepath.Join(root, EngineNamespace, f.runID, "state.json")); err != nil || !bytes.Equal(beforeError, afterError) {
+		t.Fatal("unknown followup error changed state or business budget", err)
+	}
+	reader, err := Open(root, f.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := reader.ProjectHostWorker(current, ""); err == nil || !strings.Contains(err.Error(), report.Error) || pending.Identity != child || pending.State != "pending" {
+		t.Fatal("followup error obscured its original child/boundary", pending, err)
+	}
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_started", "turn_id": next})
 	appendHostWorkerRecord(t, path, "turn_context", map[string]any{"turn_id": next, "model": model, "effort": effort})
-	recordedHostWorker(t, f, current, "", child, home)
+	appendHostWorkerTask(t, path, next, "/root/original-worker", HostWorkerDispatchPrompt(current, ""))
+	if late, err := reader.ProjectHostWorker(current, ""); err != nil || late.Identity != child || late.State != "running" {
+		t.Fatal("late actual turn did not take precedence over unknown error", late, err)
+	}
 	var waits sync.WaitGroup
 	startProjection := make(chan struct{})
 	failures := make(chan error, 5)
@@ -758,6 +922,16 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 		identity, err := reader.HostWorkerContinuation(current)
 		if err != nil || identity != child {
 			t.Fatalf("%s observation after claim lost its original child: identity=%q err=%v", observer, identity, err)
+		}
+		for range 16 {
+			selected, err := reader.HostWorkerMaterial(child)
+			if err != nil || selected != current {
+				t.Fatalf("%s automatic selection lost the current continuation: material=%+v err=%v", observer, selected, err)
+			}
+			directory, turn, err := reader.HostWorkerExecution(selected, child, false)
+			if err != nil || directory != nextDirectory || turn.ID != next {
+				t.Fatal("automatic selection did not locate the current execution", directory, turn, err)
+			}
 		}
 	}
 	selected, turn, err := f.HostWorkerExecution(current, child, false)
@@ -815,6 +989,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 }
 
 func TestHostWorkerRejectsUnsupportedOptionsBeforeNativeClaim(t *testing.T) {
+	requireEndToEnd(t)
 	f, root, original := hostWorkerFacade(t, "controller-session")
 	run, err := f.Show()
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 )
 
 func TestBoundConfigurationsListUnfinishedRunsUnderTheirMaster(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}

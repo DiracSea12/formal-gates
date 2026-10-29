@@ -113,28 +113,42 @@ func (e *Engine) load() (uint64, *State, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	state, err := e.decodeState(snap.Content)
+	return snap.Revision, state, err
+}
+
+// ValidateStateContent uses the same reader and business invariants as Load.
+func (e *Engine) ValidateStateContent(data []byte) error {
+	_, err := e.decodeState(data)
+	return err
+}
+
+func (e *Engine) decodeState(data []byte) (*State, error) {
 	var state State
-	if err := state.UnmarshalJSON(snap.Content); err != nil {
-		return 0, nil, fmt.Errorf("protocol: decode engine state: %w", err)
+	if err := state.UnmarshalJSON(data); err != nil {
+		return nil, fmt.Errorf("protocol: decode engine state: %w", err)
+	}
+	if err := e.validateDefinitionBindings(&state); err != nil {
+		return nil, err
 	}
 	e.assessConfigurationRead(&state)
 	// 加载边界与提交边界共用同一完整性校验：篡改的审查账本或越门的
 	// phase 在读取侧即可区分拒绝。
 	if err := verifyReviewIntegrity(&state); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if err := state.verifyValidationRoundLimits(e.cfg.Definition); err != nil {
-		return 0, nil, &RejectedError{Code: CodeStateIntegrityInvalid, Detail: err.Error()}
+		return nil, &RejectedError{Code: CodeStateIntegrityInvalid, Detail: err.Error()}
 	}
 	if err := state.verifySliceReceipt(); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	// 额度投影同一加载边界重算比对：持久投影与事实重算不一致（篡改投影或
 	// 改写 basis 事实）＝BLOCKED_BUG，拒绝读取。
 	if err := e.verifyGuardBudget(&state); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	return snap.Revision, &state, nil
+	return &state, nil
 }
 
 // InitWithMetadata 落盘初始权威状态（revision 1），在同一次写入绑定
@@ -1498,10 +1512,16 @@ func (e *Engine) admitEvent(ev Event, digest string, state *State, revision, nex
 			if _, _, current := e.recoveryAttempt(state, record); !known || !current {
 				return Acceptance{}, nil, false, &RejectedError{Code: CodeEventNotCurrent, Detail: "recovery request no longer owns the original attempt"}
 			}
+			if record.Handoff && ev.Decide.Choice == "fresh" {
+				if err := e.acceptHandoffResume(state, requestID, nextRevision); err != nil {
+					return Acceptance{}, nil, false, err
+				}
+			}
 		}
 		ask.Resolved = true
 		state.PendingAsks[requestID] = ask
 		state.Decisions[requestID] = RecordedDecision{
+			UserInput: ev.Decide.UserInput,
 			RequestID: requestID, Control: ask.Control, Step: ask.Step, Choice: ev.Decide.Choice,
 			EventID: string(ev.ID), Revision: nextRevision, Validation: ev.Decide.Validation, Review: ev.Decide.Review, Reset: ev.Decide.Reset, Continuation: ev.Decide.Continuation,
 		}

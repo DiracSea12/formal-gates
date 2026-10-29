@@ -1,9 +1,13 @@
 package facade
 
 import (
+	"errors"
 	"fmt"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/prompts"
+	"formal-gates/internal/settings"
 	"os"
 	"path/filepath"
 )
@@ -20,9 +24,66 @@ func (f *Facade) nodeParentSnapshot() (protocol.Snapshot, error) {
 	return parent.engine.Load()
 }
 
-// acquireWriteWindow linearizes a child's writes with its master's controls.
-// Native adapter effects cannot continue on authority read before this window.
+// heldWindow is one acquired write window. Drive releases it before startRun
+// so the configuration lock is taken first, then acquires it again before
+// the parent records the child.
+type heldWindow struct {
+	unlock func()
+}
+
+func (w *heldWindow) held() bool {
+	return w != nil && w.unlock != nil
+}
+
+func (w *heldWindow) release() {
+	if !w.held() {
+		return
+	}
+	unlock := w.unlock
+	w.unlock = nil
+	unlock()
+}
+
+func (w *heldWindow) acquire(f *Facade) error {
+	if w == nil || w.unlock != nil {
+		return nil
+	}
+	unlock, err := f.acquireWriteWindow()
+	if err != nil {
+		return err
+	}
+	w.unlock = unlock
+	return nil
+}
+
+// acquireWriteWindow serializes shared gate sources before run write windows.
 func (f *Facade) acquireWriteWindow() (unlock func(), err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	unlockGates, err := prompts.LockGateFiles(f.admission.Target, f.root, home)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyAdmissionSnapshot(f.admission); err != nil {
+		unlockGates()
+		return nil, err
+	}
+	userGates, _ := settings.GateDirs(f.root, home)
+	if err := lifecycle.RegisterProjectLocation(lifecycle.ProjectLocations(userGates), f.root); err != nil {
+		unlockGates()
+		return nil, err
+	}
+	unlockNative, err := f.acquireRunWriteWindow()
+	if err != nil {
+		unlockGates()
+		return nil, err
+	}
+	return func() { unlockNative(); unlockGates() }, nil
+}
+
+func (f *Facade) acquireRunWriteWindow() (unlock func(), err error) {
 	snap, err := f.engine.Load()
 	if err != nil {
 		if isMissingEngineState(err) {
@@ -126,6 +187,12 @@ func (f *Facade) requirementChildren(state *protocol.State) ([]protocol.ChildReq
 		}
 		child, err := Open(f.root, plan.RunID, f.runtimeFiles)
 		if err != nil {
+			// The parent's accepted receipt stays readable after the installation
+			// fence moves. A child that can no longer be opened contributes no
+			// requirement material; writes still reject the stale fence.
+			if errors.Is(err, errStaleFencingToken) {
+				continue
+			}
 			return nil, err
 		}
 		actual, err := child.engine.Load()
@@ -238,7 +305,7 @@ func (f *Facade) syncReleasedChildren(state *protocol.State) error {
 						err = f.engine.RecordChildControl(actual.State, protocol.Observation{})
 					}
 					if err == nil && actual.State.ResetPending() {
-						_, err = child.driveInWindow()
+						_, err = child.driveInWindow(nil)
 					}
 				}
 			} else {

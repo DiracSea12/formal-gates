@@ -14,6 +14,7 @@ import (
 // Pending Ask content and token belong to one snapshot across an intervening
 // receipt; accepted native retry authorization extends its allowance once.
 func TestPendingAskProjectionKeepsOneSnapshot(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	identities := snapshotRepoCommits(t, root, "implementation", "validated output")

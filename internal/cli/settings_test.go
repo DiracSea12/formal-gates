@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
@@ -222,7 +224,7 @@ func TestSettingsNamedConfigurationCommandsUsePublishedChoices(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".gates")); !os.IsNotExist(err) {
 		t.Fatal("settings show created state", err)
 	}
-	settingsCommand(t, root, home, "save", "--scope", "user", "--name", "中文 名称", "--configuration", "1")
+	settingsCommandUserConfirmed(t, root, home, "save", "--scope", "user", "--name", "中文 名称", "--configuration", "1")
 	settingsCommand(t, root, home, "set", "--configuration", "2", "--flow-node", strconv.Itoa(view.FlowNodes[0].Node), "--enabled", "false")
 	settingsCommand(t, root, home, "set", "--configuration", "中文 名称", "--qa-mode", "1", "--enabled", "true")
 	settingsCommand(t, root, home, "set", "--configuration", "中文 名称", "--qa-mode", "whitebox", "--enabled", "true")
@@ -238,7 +240,6 @@ func TestSettingsNamedConfigurationCommandsUsePublishedChoices(t *testing.T) {
 		t.Fatalf("delete did not select default: %+v %v", effective, err)
 	}
 	for _, args := range [][]string{
-		{"set", "--configuration", "默认", "--flow-node", "1", "--enabled", "false"},
 		{"delete", "--configuration", "默认"},
 		{"rename", "--configuration", "默认", "--name", "改名"},
 		{"save", "--name", "默认"},
@@ -251,9 +252,40 @@ func TestSettingsNamedConfigurationCommandsUsePublishedChoices(t *testing.T) {
 	if err != nil || effective.Configuration.FlowSelection != nil {
 		t.Fatalf("built-in configuration changed: %+v %v", effective, err)
 	}
+	// A built-in name can be edited in place: the edit is an overlay value.
+	settingsCommand(t, root, home, "set", "--configuration", "默认", "--flow-node", "1", "--enabled", "false")
+	effective, err = settings.Load(root, home)
+	if err != nil || effective.ConfigurationName != "默认" || effective.Configuration.FlowSelection == nil || len(effective.Configuration.FlowSelection.Disabled) != 1 {
+		t.Fatalf("built-in configuration edit: %+v %v", effective, err)
+	}
 	if _, err := os.Stat(filepath.Join(root, ".gates", "engine")); !os.IsNotExist(err) {
 		t.Fatal("default configuration commands created workflow state", err)
 	}
+}
+
+// settingsCommandUserConfirmed runs a command whose shared user-scope change
+// needs a real user decision, answering as the user confirming the exact
+// previewed change. It fails unless the change really was a user-scope request.
+func settingsCommandUserConfirmed(t *testing.T, root, home string, args ...string) []byte {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	command := append([]string{args[0], "--root", root, "--home", home}, args[1:]...)
+	if _, err := runSettingsCommand(command, IO{Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, nil); err != nil {
+		var required *facade.ConfigurationUserControlRequired
+		if !errors.As(err, &required) || required.Change.Scope != "user" {
+			t.Fatalf("settings %v: %v %s", args, err, stderr.String())
+		}
+		out.Reset()
+		if _, err := runSettingsCommand(command, IO{Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, func(change facade.ConfigurationChange) error {
+			if change.Digest != required.Change.Digest {
+				return errors.New("confirmed change differs from the previewed change")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("settings %v after user confirmation: %v %s", args, err, stderr.String())
+		}
+	}
+	return out.Bytes()
 }
 
 func settingsCommandError(root, home string, args ...string) error {
@@ -264,11 +296,13 @@ func settingsCommandError(root, home string, args ...string) error {
 }
 
 func TestSettingsDeleteAndRenameRequireTheSelectedSource(t *testing.T) {
+	// Project "A" shadows user "A"; only its merged source may be removed or renamed.
 	for _, operation := range []string{"delete", "rename"} {
 		for _, selection := range []string{"A", "2"} {
 			t.Run(operation+"/"+selection, func(t *testing.T) {
 				root, home := t.TempDir(), t.TempDir()
-				settingsCommand(t, root, home, "save", "--scope", "user", "--name", "A")
+				settingsCommandUserConfirmed(t, root, home, "save", "--scope", "user", "--name", "A")
+				settingsCommand(t, root, home, "save", "--scope", "project", "--name", "P")
 				settingsCommand(t, root, home, "use", "--scope", "user", "--configuration", "A")
 				settingsCommand(t, root, home, "set", "--configuration", "A", "--round-limit", "repair", "--value", "5")
 				settingsCommand(t, root, home, "use", "--configuration", "A")
@@ -330,7 +364,7 @@ func TestSettingsDeleteAndRenameRequireTheSelectedSource(t *testing.T) {
 
 func TestSettingsCopyUsesUniqueNamesWithoutActivatingThem(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	settingsCommand(t, root, home, "save", "--scope", "user", "--name", "A")
+	settingsCommandUserConfirmed(t, root, home, "save", "--scope", "user", "--name", "A")
 	settingsCommand(t, root, home, "use", "--configuration", "A")
 	type view struct {
 		Effective      settings.Effective             `json:"effective"`
@@ -349,7 +383,11 @@ func TestSettingsCopyUsesUniqueNamesWithoutActivatingThem(t *testing.T) {
 		if copy.from != "" {
 			args = append(args, "--configuration", copy.from)
 		}
-		data := settingsCommand(t, root, home, args...)
+		run := settingsCommand
+		if copy.scope == "user" {
+			run = settingsCommandUserConfirmed
+		}
+		data := run(t, root, home, args...)
 		var shown view
 		if err := json.Unmarshal(data, &shown); err != nil {
 			t.Fatal(err)
@@ -533,7 +571,7 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	settingsCommand(t, root, home, "set", "--configuration", "用户方案", "--execution-node", "qa-whitebox", "--platform", platform.descriptor.ID, "--model", "Fast", "--effort", "low")
 	_, choices, err := settings.LoadConfigurations(root, home)
 	selected, selectErr := settings.SelectConfiguration(choices, "用户方案")
-	if err != nil || selectErr != nil || selected.Configuration.Execution["qa-blackbox"].Model != "careful" || selected.Configuration.Execution["qa-blackbox"].ReasoningEffort != "high" || !reflect.DeepEqual(selected.Configuration.Execution["qa-blackbox"].Options, map[string]string{"speed": "fast", "context": "512"}) || len(selected.Configuration.Execution["qa-whitebox"].Options) != 0 || selected.Configuration.Execution["qa-whitebox"].Model != "fast" || selected.Configuration.Execution["qa-whitebox"].ReasoningEffort != "low" || !reflect.DeepEqual(platform.models, []string{"", "", "careful", "", "fast"}) {
+	if err != nil || selectErr != nil || selected.Configuration.Execution["qa-blackbox"].Model != "careful" || selected.Configuration.Execution["qa-blackbox"].ReasoningEffort != "high" || !reflect.DeepEqual(selected.Configuration.Execution["qa-blackbox"].Options, map[string]string{"speed": "fast", "context": "512"}) || len(selected.Configuration.Execution["qa-whitebox"].Options) != 0 || selected.Configuration.Execution["qa-whitebox"].Model != "fast" || selected.Configuration.Execution["qa-whitebox"].ReasoningEffort != "low" || !reflect.DeepEqual(platform.models, []string{""}) {
 		t.Fatalf("native model identity or independent QA choices lost: %+v calls=%v %v %v", selected, platform.models, err, selectErr)
 	}
 	prior, err := os.ReadFile(path)
@@ -556,5 +594,127 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	selected, selectErr = settings.SelectConfiguration(choices, "用户方案")
 	if err != nil || selectErr != nil || !selected.Configuration.Execution["qa-blackbox"].Equal(settings.ExecutionChoice{}) || selected.Configuration.Execution["qa-whitebox"].Model != "fast" {
 		t.Fatal("execution removal changed another group", selected, err, selectErr)
+	}
+}
+
+// Listing every execution node preserves each effective choice while reusing
+// complete native catalogue metadata.
+func TestSettingsExecutionOptionsListsEachNodesChoice(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	clearHostEnv(t)
+	root := t.TempDir()
+	startAdmittedEngineRun(t, root)
+	admission, err := validate.ResolveEngineAdmission(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	platform := &settingsSelectionPlatform{descriptor: host.Descriptor{ID: "settings-all-nodes"}, root: root, target: admission.Target}
+	if err := host.Register(platform); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteCLI(t, filepath.Join(root, ".gates", "config.json"), `{"codexExecutable":"configured-cli"}`)
+	settingsCommand(t, root, home, "save", "--name", "全部节点")
+	nodes := definition.ExecutionNodes()
+	if _, err := settings.EditConfiguration(root, home, "project", "全部节点", nil, func(configuration *settings.Configuration) error {
+		configuration.Execution = map[string]settings.ExecutionChoice{}
+		for i, node := range nodes {
+			model := "careful"
+			if i%2 == 1 {
+				model = "fast"
+			}
+			configuration.Execution[node.ID] = settings.ExecutionChoice{Provider: platform.descriptor.ID, Model: model}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Configuration string `json:"configuration"`
+		Nodes         []struct {
+			Options facade.ExecutionOptions `json:"options"`
+			Models  []map[string]any        `json:"models"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(settingsCommand(t, root, home, "execution-options", "--configuration", "全部节点"), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed.Configuration != "全部节点" || len(listed.Nodes) != len(nodes) {
+		t.Fatalf("all-node listing = %+v", listed)
+	}
+	for i, node := range listed.Nodes {
+		expectedModel := "careful"
+		if i%2 == 1 {
+			expectedModel = "fast"
+		}
+		if node.Options.Node.ID != nodes[i].ID || node.Options.Platform != platform.descriptor.ID || node.Options.Effective.Model != expectedModel || len(node.Models) == 0 {
+			t.Fatalf("node %d lost its own choice or catalogue: %+v", i, node)
+		}
+	}
+	if !reflect.DeepEqual(platform.models, []string{"careful", "fast"}) {
+		t.Fatalf("native catalogue read per node: %v", platform.models)
+	}
+}
+
+func TestSettingsExecutionOptionsContinuesAfterNodeFailure(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	clearHostEnv(t)
+	root, home := t.TempDir(), t.TempDir()
+	startAdmittedEngineRun(t, root)
+	admission, err := validate.ResolveEngineAdmission(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform := &settingsSelectionPlatform{descriptor: host.Descriptor{ID: "settings-node-failure"}, root: root, target: admission.Target}
+	if err := host.Register(platform); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteCLI(t, filepath.Join(root, ".gates", "config.json"), `{"codexExecutable":"configured-cli"}`)
+	settingsCommand(t, root, home, "save", "--name", "node failure")
+	nodes := definition.ExecutionNodes()
+	if len(nodes) < 2 {
+		t.Fatal("need at least two execution nodes")
+	}
+	if _, err := settings.EditConfiguration(root, home, "project", "node failure", nil, func(configuration *settings.Configuration) error {
+		configuration.Execution = map[string]settings.ExecutionChoice{}
+		for i, node := range nodes {
+			model := "careful"
+			if i == 0 {
+				model = "unavailable"
+			}
+			configuration.Execution[node.ID] = settings.ExecutionChoice{Provider: platform.descriptor.ID, Model: model}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Nodes []struct {
+			Node    definition.FlowNode     `json:"node"`
+			Error   string                  `json:"error"`
+			Options facade.ExecutionOptions `json:"options"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(settingsCommand(t, root, home, "execution-options", "--configuration", "node failure"), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Nodes) != len(nodes) {
+		t.Fatalf("node count: %+v", listed.Nodes)
+	}
+	if listed.Nodes[0].Node.ID != nodes[0].ID || !strings.Contains(listed.Nodes[0].Error, nodes[0].ID) || !strings.Contains(listed.Nodes[0].Error, "unexpected model") {
+		t.Fatalf("failure missing identity: %+v", listed.Nodes[0])
+	}
+	for i := 1; i < len(nodes); i++ {
+		if listed.Nodes[i].Options.Node.ID != nodes[i].ID || listed.Nodes[i].Options.Effective.Model != "careful" || listed.Nodes[i].Error != "" {
+			t.Fatalf("node %d lost: %+v", i, listed.Nodes[i])
+		}
+	}
+	err = settingsCommandError(root, home, "execution-options", "--configuration", "node failure", "--execution-node", nodes[0].ID)
+	if err == nil || !strings.Contains(err.Error(), nodes[0].ID) {
+		t.Fatalf("single-node error missing identity: %v", err)
 	}
 }

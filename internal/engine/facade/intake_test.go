@@ -112,6 +112,7 @@ func TestPreparedIntakeKeepsSingleFileDefaultAndUnstructuredMaterial(t *testing.
 }
 
 func TestStartRejectsUnstructuredConfirmedIntakeBeforeBootstrap(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -147,6 +148,7 @@ func TestStartRejectsUnstructuredConfirmedIntakeBeforeBootstrap(t *testing.T) {
 }
 
 func TestPreparedIntakeStartBindsPrecheckedDocument(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -174,6 +176,7 @@ func TestPreparedIntakeStartBindsPrecheckedDocument(t *testing.T) {
 }
 
 func TestPreparedIntakeStartReusesGeneratedSourceIdentities(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -229,6 +232,7 @@ func (a *intakePathAdapter) ResolveNativePaths(native, sources map[string]string
 }
 
 func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -343,6 +347,7 @@ func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.
 }
 
 func TestStartRejectsInvalidIntakeAndResolverFailureBeforeIntent(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -393,6 +398,7 @@ func TestStartRejectsInvalidIntakeAndResolverFailureBeforeIntent(t *testing.T) {
 }
 
 func TestNativeStartKeepsFrozenPathsForColdWorkerAndResume(t *testing.T) {
+	requireEndToEnd(t)
 	if testkit.RunNativePackageTest(t) {
 		return
 	}

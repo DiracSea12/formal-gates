@@ -210,7 +210,13 @@ func TestUnknownWorkerAbortWaitsForConfirmedOriginalStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.Submit(ev, Observation{}); err != nil {
+	confirmation := Observation{Confirmation: "USER_INTERACTION", UserControl: func(actual Event) error {
+		if !reflect.DeepEqual(actual, ev) {
+			t.Fatal("user confirmation received a different original abort decision", actual)
+		}
+		return nil
+	}}
+	if _, err := engine.Submit(ev, confirmation); err != nil {
 		t.Fatal(err)
 	}
 	state := engine.LoadMustSucceed(t).State
@@ -236,7 +242,7 @@ func TestUnknownWorkerAbortWaitsForConfirmedOriginalStop(t *testing.T) {
 func TestUnknownWorkerResetWaitsForConfirmedOriginalStop(t *testing.T) {
 	engine, _, _, _ := preparedEngine(t)
 	action := issueReady(t, engine)[0]
-	if _, err := engine.Submit(unknownSpawnReceipt(t, "unknown-reset", action, "native-directory"), Observation{}); err != nil {
+	if _, err := engine.Submit(unknownSpawnReceipt(t, "unknown-reset", action, "native-directory"), userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	stopped := false
@@ -248,7 +254,7 @@ func TestUnknownWorkerResetWaitsForConfirmedOriginalStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	request = request.WithResetPreview(engine.LoadMustSucceed(t).State.ResetPreview())
-	if _, err := engine.Submit(request, Observation{}); err != nil {
+	if _, err := engine.Submit(request, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	token, err := engine.Freshness(RequestID(request.ID))
@@ -261,7 +267,7 @@ func TestUnknownWorkerResetWaitsForConfirmedOriginalStop(t *testing.T) {
 	}
 	state := engine.LoadMustSucceed(t).State
 	event.Decide.Reset = &ResetDecision{PreviewDigest: state.PendingAsks[string(request.ID)].Reset.Digest, Reason: "Reset interrupted original execution"}
-	if _, err := engine.Submit(event, Observation{}); err != nil {
+	if _, err := engine.Submit(event, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	state = engine.LoadMustSucceed(t).State

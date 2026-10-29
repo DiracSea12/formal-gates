@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -10,11 +11,19 @@ import (
 
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
 func TestWorkflowViewsExposeTheLoadedPlanWithoutApprovingIt(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("USERPROFILE", cache)
+	t.Setenv("LOCALAPPDATA", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
 	root := t.TempDir()
 	setIntakePanelPreference(t, root, false)
 	plan := protocol.GranularityReview{Reason: "One command boundary", Batches: []protocol.DevelopmentBatch{{ID: "command", Subtasks: []protocol.DevelopmentSubtask{{ID: "input", Description: "Validate command input"}}, Deliverable: "Validated command", PublicEntry: "app run", Artifacts: []string{"app.go"}, Interfaces: "Command arguments", StateBoundary: "No durable state", Risk: "Invalid input", DoD: []protocol.DevelopmentCriterion{{ID: "contract", Description: "Normal and invalid inputs follow the contract"}}, Checks: []protocol.DevelopmentCheck{{ID: "test", Goal: "Verify the public command"}}, Rollback: "Revert command", Recovery: "Retry from original source", Handoff: "Record verified command outcomes", ContextCost: "One command"}}}
@@ -36,6 +45,9 @@ func TestWorkflowViewsExposeTheLoadedPlanWithoutApprovingIt(t *testing.T) {
 	}
 	if code := Run("formal-gates", []string{"workflow", "select", "--root", root, "--intake", strconv.Itoa(intake.Intake), "--configuration", settings.DefaultConfigurationName}, IO{Stderr: &failures}); code != 0 {
 		t.Fatal(code, &failures)
+	}
+	if _, err := os.Stat(panelRecord(t)); !os.IsNotExist(err) {
+		t.Fatalf("conversation selection created a panel record: %v", err)
 	}
 	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, Request: facade.StartRequest{RunID: "planned-view", BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: engineWriterAdmission(t, root)})
 	if err != nil {

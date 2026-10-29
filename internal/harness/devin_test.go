@@ -139,41 +139,28 @@ func TestDevinToolServerBindsOriginalInvocation(t *testing.T) {
 	}
 }
 
-// The host-permission answer is ACP's own selected outcome over the host's
-// offered allow option; a request without one is cancelled.
+// ACP replies preserve the selected original option, including rejection;
+// only an explicit cancellation produces the cancelled outcome.
 func TestDevinPermissionReplyShape(t *testing.T) {
-	reply, err := devinRespondPermission("session/request_permission", map[string]any{
+	params := map[string]any{
 		"sessionId": "d-1", "toolCall": map[string]any{"toolCallId": "call-9"},
 		"options": []any{
 			map[string]any{"optionId": "reject-1", "name": "Reject", "kind": "reject_once"},
 			map[string]any{"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
 		},
-	})
-	if err != nil || reply == nil {
-		t.Fatalf("reply = %v, err = %v", reply, err)
 	}
-	if !valuesEqual(reply.payload, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "allow-1"}}}) {
-		t.Fatalf("payload = %v", reply.payload)
+	for _, id := range []string{"allow-1", "reject-1"} {
+		reply, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{OptionID: id})
+		if err != nil || !valuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}}) {
+			t.Fatalf("original option %s: %v %v", id, reply, err)
+		}
 	}
-	if reply.status != "permission-selected" {
-		t.Fatalf("status = %q", reply.status)
+	reply, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{Cancel: true})
+	if err != nil || !valuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}) {
+		t.Fatalf("explicit cancellation: %v %v", reply, err)
 	}
-	// kind wins over optionId text: allow_always is still an allow.
-	reply, err = devinRespondPermission("session/request_permission", map[string]any{
-		"options": []any{map[string]any{"optionId": "later", "kind": "allow_always"}},
-	})
-	if err != nil || !valuesEqual(getOf(getOf(getOf(reply.payload, "result"), "outcome"), "optionId"), "later") {
-		t.Fatalf("allow_always must be picked: %v %v", reply, err)
-	}
-	reply, err = devinRespondPermission("session/request_permission", map[string]any{
-		"options": []any{map[string]any{"optionId": "reject-1", "kind": "reject_once"}},
-	})
-	if err != nil || !valuesEqual(reply.payload, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}) ||
-		reply.status != "permission-cancelled" {
-		t.Fatalf("cancel payload = %v status = %q", reply.payload, reply.status)
-	}
-	if reply, err = devinRespondPermission("session/other", map[string]any{}); err != nil || reply != nil {
-		t.Fatalf("unrelated methods fall through: %v %v", reply, err)
+	if _, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{OptionID: "unoffered"}); err == nil {
+		t.Fatal("unoffered option was accepted")
 	}
 }
 

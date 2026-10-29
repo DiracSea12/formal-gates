@@ -16,12 +16,14 @@ import (
 const emptyServiceGrace = 30 * time.Second
 
 // runConfig is the public flow-configuration entry: it runs or delegates the
-// per-project panel service, opens a library window in a managed browser, and
+// shared panel service, opens a window in a managed browser, and
 // waits for the window's result. --serve --owned is the internal service-only
 // form that lifecycle hosts spawn; it exits when its stdin pipe closes.
 func runConfig(args []string, streams IO) (int, error) {
 	fs := newFlagSet("config", streams)
 	root := fs.String("root", ".", "project root")
+	packageRoot := fs.String("package-root", "", "installed formal-gates package root")
+	runID := fs.String("run-id", "", "open the panel for this run")
 	serve := fs.Bool("serve", false, "run only the panel service and print its ready descriptor")
 	owned := fs.Bool("owned", false, "exit when the stdin owner pipe closes")
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
@@ -32,9 +34,9 @@ func runConfig(args []string, streams IO) (int, error) {
 		return 1, err
 	}
 	if *serve {
-		return runConfigServe(*root, home, *owned, streams)
+		return runConfigServe(home, *owned, streams)
 	}
-	return runConfigPanel(*root, home, streams)
+	return runConfigPanel(*root, *runID, home, streams, *packageRoot)
 }
 
 // serveContext is the owner's lifetime: Ctrl+C ends a foreground service, and
@@ -58,10 +60,10 @@ func serveContext(streams IO, owned bool) (context.Context, context.CancelFunc) 
 // runConfigServe acquires-or-delegates the singleton. As delegate it prints
 // the live descriptor and exits; as owner it prints its own descriptor and
 // serves until the context ends or the empty-startup grace expires.
-func runConfigServe(root, home string, owned bool, streams IO) (int, error) {
+func runConfigServe(home string, owned bool, streams IO) (int, error) {
 	ctx, cancel := serveContext(streams, owned)
 	defer cancel()
-	handle, err := panel.PrepareService(ctx, panel.Backend{Root: root, Home: home})
+	handle, err := panel.PrepareService(ctx, home)
 	if err != nil {
 		return 1, err
 	}
@@ -89,25 +91,25 @@ func runConfigServe(root, home string, owned bool, streams IO) (int, error) {
 // repeated invocation delegates to the live instance and opens a fresh
 // library/run window on it. The panelSelection switch does not apply here —
 // running `config` is itself the explicit request.
-func runConfigPanel(root, home string, streams IO) (int, error) {
+func runConfigPanel(root, runID, home string, streams IO, packageRoot ...string) (int, error) {
 	ctx, cancel := serveContext(streams, false)
 	defer cancel()
 	canonical, err := panel.CanonicalRoot(root)
 	if err != nil {
 		return 1, err
 	}
-	handle, err := panel.PrepareService(ctx, panel.Backend{Root: canonical, Home: home})
+	handle, err := panel.PrepareService(ctx, home)
 	if err != nil {
 		return 1, err
 	}
 	defer handle.Release()
 	if !handle.Owned() {
-		return delegatePanelWindow(ctx, handle, streams)
+		return delegatePanelWindow(ctx, handle, canonical, runID, streams, packageRoot...)
 	}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- handle.Serve(ctx) }()
 	// The service owns the managed browser launched by the open endpoint.
-	if _, err := handle.OpenWindow(ctx, ""); err != nil {
+	if _, err := handle.OpenWindow(ctx, canonical, "", runID, packageRoot...); err != nil {
 		cancel()
 		<-serveDone
 		return 1, err
@@ -121,27 +123,21 @@ func runConfigPanel(root, home string, streams IO) (int, error) {
 
 // delegatePanelWindow opens a new window on an existing service, waits for
 // its result, and prints it; the delegate never owns or stops the service.
-func delegatePanelWindow(ctx context.Context, handle *panel.ServiceHandle, streams IO) (int, error) {
-	desc, err := handle.OpenWindow(ctx, "")
+func delegatePanelWindow(ctx context.Context, handle *panel.ServiceHandle, root, runID string, streams IO, packageRoot ...string) (int, error) {
+	desc, err := handle.OpenWindow(ctx, root, "", runID, packageRoot...)
 	if err != nil {
 		return 1, err
 	}
-	fmt.Fprintf(streams.Stdout, "panel window %s\n", desc.URL)
-	for {
-		open, result, err := handle.WindowStatus(ctx, desc.Window)
-		if err != nil {
-			return 1, err
-		}
-		if result != nil {
-			return printJSON(streams.Stdout, result)
-		}
-		if !open {
-			return printJSON(streams.Stdout, panel.Result{Status: "closed"})
-		}
-		select {
-		case <-ctx.Done():
-			return 1, ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
+	fmt.Fprintf(streams.Stdout, "已打开配置面板：%s\n请查看本次候选与配置选择；保存选择后仍需在对话确认启动。\n", desc.URL)
+	open, result, err := panel.WaitWindowOn(ctx, handle.Instance, desc.Window)
+	if err != nil {
+		return 1, err
 	}
+	if result != nil {
+		return printJSON(streams.Stdout, result)
+	}
+	if !open {
+		return printJSON(streams.Stdout, panel.Result{Status: "closed", Reason: panel.ReasonWindowClosed})
+	}
+	return 1, fmt.Errorf("panel wait ended without a window result")
 }

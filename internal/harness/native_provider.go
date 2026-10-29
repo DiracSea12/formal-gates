@@ -140,3 +140,42 @@ func nativeInitAcknowledgement(_ any, acknowledgement any, identity string) erro
 	}
 	return nil
 }
+
+// NativeBinding uses the existing host registry's capture and proof validation.
+func NativeBinding(provider string, configs ...settings.Values) (map[string]any, error) {
+	impl, err := nativeImplementationFor(provider)
+	if err != nil {
+		return nil, err
+	}
+	var binding map[string]any
+	if len(configs) != 0 && impl.captureConfigured != nil {
+		binding, err = impl.captureConfigured(configs[0])
+	} else {
+		binding, err = impl.capture()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := impl.validateBinding(binding); err != nil {
+		return nil, err
+	}
+	return binding, nil
+}
+
+// dshVerifySource checks the bound provider, identity and required evidence
+// files against the original directory.
+func dshVerifySource(directory string, source any) error {
+	return verifyNativeSource(directory, source, "dsh")
+}
+
+func devinVerifySource(directory string, source any) error {
+	return verifyNativeSource(directory, source, "devin")
+}
+
+func claudeVerifySource(directory string, source any) error {
+	return verifyNativeSource(directory, source, "claude")
+}
+
+func zcodeVerifySource(directory string, source any) error {
+	return verifyNativeSource(directory, source, "zcode")
+}

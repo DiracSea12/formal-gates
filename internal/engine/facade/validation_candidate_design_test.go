@@ -137,6 +137,7 @@ func freezeCandidateSource(t *testing.T, d *validationDriver, p protocol.Candida
 // Identical manifests can name different test implementations. A completed
 // candidate belongs to the accepted design that supplied its actual test bytes.
 func TestCandidateCompletionRetainsDesignSource(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, stage := range []string{"QA_ARTIFACT", "REVIEW_READY"} {
 		for _, held := range []bool{false, true} {

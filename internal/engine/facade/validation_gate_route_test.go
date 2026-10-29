@@ -12,6 +12,7 @@ import (
 
 // Gate-only routes keep their confirmed identity and execute exactly their ordinary gates.
 func TestOrdinaryGateRoutesCompleteWithoutQA(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, selected := range [][]string{{"quality", "security"}, {"quality"}} {
 		t.Run(strings.Join(selected, ","), func(t *testing.T) {

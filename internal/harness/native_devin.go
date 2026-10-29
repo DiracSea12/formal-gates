@@ -12,9 +12,8 @@ package harness
 //
 // Turn evidence is the original protocol traffic: every inbound frame lands
 // in native-events.jsonl verbatim through the received hook. Client-directed
-// session/request_permission calls are answered inline with the host's own
-// allow option under the host permission policy - they are never held for a
-// user decision - and the answer lands in interaction-status.json.
+// session/request_permission calls stay pending until the controlling host
+// answers the original permission request through the shared interaction relay.
 //
 // This devin build answers session/close and session/resume with "method not
 // found" and session/load answers ACP-created sessions with -32016
@@ -42,58 +41,10 @@ import (
 // finish its own turn. A variable only so tests can shorten it.
 var devinStartupTimeout = 40 * time.Second
 
-// Devin decides when a turn ends; the transport has no total execution budget.
-// A dead reader is a transport error. The one client-directed request the
-// host can send - session/request_permission - is answered inline: the host
-// permission policy allows its own offered allow option, so no frame is ever
-// held for a user decision.
 func devinHooks() nativeHooks {
-	return nativeHooks{
-		transportPrefix: "DEVIN_TRANSPORT",
-		requestPrefix:   "DEVIN_NATIVE",
-		defaultTimeout:  devinStartupTimeout,
-		bounded:         false,
-		closedKey:       "transport_error",
-		closedMessage:   "native ACP process closed its output",
-		invalidMessage:  "non-JSON ACP output",
-		identify:        func(c *nativeClient) any { return c.nextCounter() },
-		envelope:        acpEnvelope,
-		respond:         devinRespondPermission,
-		classify:        devinClassifySessionUnavailable,
-	}
-}
-
-// devinRespondPermission is the host-permission answer: pick the host's own
-// allow_once option first, then any allow_* kind; a request offering no
-// allow option is cancelled. Every answer is recorded with its outcome in
-// interaction-status.json.
-func devinRespondPermission(method string, params any) (*nativeReply, error) {
-	if method != "session/request_permission" {
-		return nil, nil
-	}
-	options := listOf(getOf(params, "options"))
-	selected := func(option any) *nativeReply {
-		return &nativeReply{
-			payload: map[string]any{"result": map[string]any{"outcome": map[string]any{
-				"outcome": "selected", "optionId": getOf(option, "optionId")}}},
-			status: "permission-selected",
-		}
-	}
-	for _, option := range options {
-		if textOf(getOf(option, "kind")) == "allow_once" {
-			return selected(option), nil
-		}
-	}
-	for _, option := range options {
-		if strings.HasPrefix(textOf(getOf(option, "kind")), "allow") {
-			return selected(option), nil
-		}
-	}
-	return &nativeReply{
-		payload: map[string]any{"result": map[string]any{
-			"outcome": map[string]any{"outcome": "cancelled"}}},
-		status: "permission-cancelled",
-	}, nil
+	hooks := acpHooks("DEVIN", devinStartupTimeout)
+	hooks.classify = devinClassifySessionUnavailable
+	return hooks
 }
 
 // devinClassifySessionUnavailable is the narrow Devin error classification:
@@ -341,24 +292,9 @@ func devinObserve(directory string, identity any) (map[string]any, error) {
 // Recovery retains the original session, workspace and host selection.
 func devinReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
 	recover := func() (map[string]any, error) {
-		identity, err := readJSONFile(filepath.Join(directory, "identity.json"))
+		identity, _, err := readACPRecoveryInputs(directory, "DEVIN")
 		if err != nil {
 			return nil, err
-		}
-		request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
-		if err != nil {
-			return nil, err
-		}
-		workspace, err := mustEntry(identity, "workspace")
-		if err != nil {
-			return nil, err
-		}
-		requestWorkspace, err := mustEntry(request, "workspace")
-		if err != nil {
-			return nil, err
-		}
-		if !valuesEqual(workspace, requestWorkspace) {
-			return nil, &blockedError{message: "DEVIN_RECONCILE: workspace changed"}
 		}
 		source, err := devinObserve(directory, getOf(identity, "identity"))
 		if err != nil {
@@ -438,10 +374,6 @@ func devinListedModels(value any) []host.ModelOption {
 	}
 	walk(value, "", "")
 	return out
-}
-
-func devinVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "devin")
 }
 
 var devinCaptureBinding = nativeCapture(devinResolvePaths, devinConfiguredBinding)

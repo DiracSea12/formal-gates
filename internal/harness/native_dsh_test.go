@@ -423,20 +423,20 @@ func TestDSHValidateBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = dshValidateBinding(decodeTestJSON(t, `{"provider": "zcode", "files": {}}`))
+	err = registeredNativeImplementation(t, "dsh").validateBinding(decodeTestJSON(t, `{"provider": "zcode", "files": {}}`))
 	if _, ok := err.(*bindingError); !ok || err.Error() != "HOST_BINDING: provider differs" {
 		t.Fatalf("provider differs: %v (%T)", err, err)
 	}
 
 	changed := map[string]any{"provider": "dsh", "files": map[string]any{
 		bound: map[string]any{"sha256": strings.Repeat("0", 64), "size": 1}}}
-	err = dshValidateBinding(changed)
+	err = registeredNativeImplementation(t, "dsh").validateBinding(changed)
 	if err == nil || err.Error() != "HOST_CHANGED: bound native executable/script changed: "+bound {
 		t.Fatalf("changed proof: %v", err)
 	}
 
 	valid := map[string]any{"provider": "dsh", "files": map[string]any{bound: proof}}
-	if err := dshValidateBinding(valid); err != nil {
+	if err := registeredNativeImplementation(t, "dsh").validateBinding(valid); err != nil {
 		t.Fatalf("valid binding: %v", err)
 	}
 	// An extra key in the proof is a difference (value comparison).
@@ -446,7 +446,7 @@ func TestDSHValidateBinding(t *testing.T) {
 	}
 	extraProof["mtime"] = jsonNumber("1")
 	extra := map[string]any{"provider": "dsh", "files": map[string]any{bound: extraProof}}
-	if err := dshValidateBinding(extra); err == nil || err.Error() != "HOST_CHANGED: bound native executable/script changed: "+bound {
+	if err := registeredNativeImplementation(t, "dsh").validateBinding(extra); err == nil || err.Error() != "HOST_CHANGED: bound native executable/script changed: "+bound {
 		t.Fatalf("extra key: %v", err)
 	}
 }
@@ -655,7 +655,7 @@ func TestDSHObservesDelivered(t *testing.T) {
 		{"plain response answers the prompt", `{"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}`, true},
 	}
 	for _, test := range cases {
-		if got := dshObservesDelivered(hold, decodeTestJSON(t, test.message).(map[string]any)); got != test.want {
+		if got := acpObservesDelivered(hold, decodeTestJSON(t, test.message).(map[string]any)); got != test.want {
 			t.Errorf("%s: got %v", test.name, got)
 		}
 	}
@@ -718,7 +718,7 @@ func TestDSHResolvePathsBindsDesktopInstall(t *testing.T) {
 	if err := os.WriteFile(archive, []byte("different native package"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := dshValidateBinding(binding); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
+	if err := registeredNativeImplementation(t, "dsh").validateBinding(binding); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
 		t.Fatalf("changed native package accepted: %v", err)
 	}
 }

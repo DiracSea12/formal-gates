@@ -11,6 +11,7 @@ import (
 )
 
 func TestSameHostHandoffPreservesWorkAndDoesNotConsumeFailureBudget(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, status := range []string{protocol.SpawnStatusSpawned, protocol.SpawnStatusAttached} {
 		t.Run(status, func(t *testing.T) {
@@ -253,6 +254,7 @@ func TestReplanRequiresUnchangedSourceAndExactCarryRedoThenUsesOriginalConfirmat
 }
 
 func TestReplanWithDisabledReadinessPreservesSelectionAndRenewsPreparation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, development := range []bool{true, false} {
 		name := "development-disabled"

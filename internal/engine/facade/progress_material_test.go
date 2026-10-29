@@ -13,6 +13,7 @@ import (
 )
 
 func TestProgressMeasuresOriginalPayloadAcrossRepeatedReadsAndReopen(t *testing.T) {
+	requireEndToEnd(t)
 	f, root, material := hostWorkerFacade(t, "11111111-1111-4111-8111-111111111111")
 	request, _, directory, _, err := f.WorkerExecutionRequest(material, "")
 	if err != nil {

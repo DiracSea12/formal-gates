@@ -8,8 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/host"
+	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/prompts"
+	"formal-gates/internal/settings"
 )
 
 // EngineAdmission is the immutable runtime identity selected by the stable
@@ -28,7 +32,67 @@ type EngineAdmission struct {
 	RuntimeFiles  vcs.RuntimeFiles
 }
 
+// RegisteredProjectRoots returns roots recorded in the installation registry
+// and its retained receipt. A global installation records its home namespace,
+// not all projects using it.
+func RegisteredProjectRoots(home string) ([]string, error) {
+	registry := filepath.Join(home, ".formal-gates", "registry.json")
+	doc, err := LoadRegistry(registry)
+	if os.IsNotExist(err) {
+		doc = RegistryDocument{}
+	} else if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var roots []string
+	add := func(root string) {
+		if !filepath.IsAbs(root) {
+			return
+		}
+		root = canonicalRegistryPath(root)
+		if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	for _, record := range doc.Records {
+		if !validRegistryRecord(record) || record.ProjectRoot == "" {
+			continue
+		}
+		add(record.ProjectRoot)
+	}
+	data, err := os.ReadFile(registry + ".install.json")
+	if os.IsNotExist(err) {
+		return roots, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var receipt InstallReport
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		return nil, fmt.Errorf("installation receipt is invalid: %w", err)
+	}
+	if canonicalRegistryPath(receipt.Registry) == canonicalRegistryPath(registry) {
+		for _, target := range receipt.Targets {
+			add(target.CanonicalPaths["projectRoot"])
+		}
+	}
+	return roots, nil
+}
+
 var errNoEngineAdmission = errors.New("no active registered runtime")
+
+// ResolveRunInstallation verifies the current package and exact run binding in
+// the original registry namespace before returning its execution snapshot.
+func ResolveRunInstallation(original facade.Admission) (facade.Admission, vcs.RuntimeFiles, error) {
+	current, err := resolveEngineAdmissionBinding(original.Root, "", original.InstalledTargetIdentity, false, original.RegistryPath)
+	if err != nil {
+		return facade.Admission{}, vcs.RuntimeFiles{}, err
+	}
+	return facade.Admission{RegistryPath: current.RegistryPath, Target: current.Target, Root: original.Root,
+		Provider: current.Provider, PackageDigest: current.PackageDigest, InstalledTargetIdentity: current.RecordID,
+		Generation: current.Generation, Lease: current.Lease, Token: current.Token}, current.RuntimeFiles, nil
+}
 
 // ProjectRuntimeFiles uses the same verified installation authority for
 // read-only project discovery. A project without a registration remains usable.
@@ -58,9 +122,13 @@ func ProjectRuntimeFiles(root string) (vcs.RuntimeFiles, error) {
 		if err != nil {
 			return vcs.RuntimeFiles{}, err
 		}
-		runtimeFiles := registeredRuntimeFiles(record, installed)
+		runtimeFiles, err := registeredRuntimeFiles(record, installed)
+		if err != nil {
+			return vcs.RuntimeFiles{}, err
+		}
 		files.Files = append(files.Files, runtimeFiles.Files...)
 		files.EmptyDirectories = append(files.EmptyDirectories, runtimeFiles.EmptyDirectories...)
+		files.ProjectLocations = append(files.ProjectLocations, runtimeFiles.ProjectLocations...)
 	}
 	return files, nil
 }
@@ -85,7 +153,17 @@ func ResolveEngineAdmissionByRecord(recordID string, registryPath ...string) (En
 	return resolveEngineAdmission("", "", strings.TrimSpace(recordID), registryPath...)
 }
 
+// ResolveEngineAdmissionForRun combines launcher and project binding checks
+// with one complete installed-package verification.
+func ResolveEngineAdmissionForRun(root, recordID, registryPath string) (EngineAdmission, error) {
+	return resolveEngineAdmission(root, "", strings.TrimSpace(recordID), registryPath)
+}
+
 func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registryNamespace ...string) (EngineAdmission, error) {
+	return resolveEngineAdmissionBinding(root, packageRoot, requestedRecordID, true, registryNamespace...)
+}
+
+func resolveEngineAdmissionBinding(root, packageRoot, requestedRecordID string, requireLauncher bool, registryNamespace ...string) (EngineAdmission, error) {
 	root = strings.TrimSpace(root)
 	packageRoot = strings.TrimSpace(packageRoot)
 	requestedRecordID = strings.TrimSpace(requestedRecordID)
@@ -115,11 +193,7 @@ func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registr
 	if !autoResolve {
 		want = canonicalRegistryPath(packageAbs)
 	}
-	type candidate struct {
-		record    RegistryRecord
-		exactRoot bool
-	}
-	candidates := []candidate{}
+	candidates := []admissionCandidate{}
 	for _, record := range doc.Records {
 		if record.Scope == "global" && strings.Contains(record.ID, "-project-") {
 			continue
@@ -134,14 +208,14 @@ func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registr
 		if !autoResolve && target != want {
 			continue
 		}
-		if (autoResolve || requestedRecordID != "") && !launcherInvocationMatches(record.LauncherPath) {
+		if requireLauncher && (autoResolve || requestedRecordID != "") && !launcherInvocationMatches(record.LauncherPath) {
 			continue
 		}
 		exactRoot, applicable := admissionRecordRootMatch(record, root, len(registryNamespace) != 0)
 		if !applicable {
 			continue
 		}
-		candidates = append(candidates, candidate{record: record, exactRoot: exactRoot})
+		candidates = append(candidates, admissionCandidate{record: record, exactRoot: exactRoot})
 	}
 	if len(candidates) == 0 {
 		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: no active registry record matches candidate package root %s: %w", packageAbs, errNoEngineAdmission)
@@ -168,14 +242,25 @@ func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registr
 	// Multiple records are only a conflict when they describe different
 	// installed identities.  Distinct project bindings of the same installed
 	// target/package are expected and must not block normal use.
-	identityKeys := map[string]bool{}
-	for _, item := range candidates {
-		record := item.record
-		key := strings.Join([]string{canonicalRegistryPath(record.Target), canonicalRegistryPath(record.LauncherPath), record.VCSIdentity, record.PackageDigest, record.InstalledDigest, record.RuntimeDigest}, "\x00")
-		identityKeys[key] = true
+	identityKeys := installedIdentities(candidates)
+	if autoResolve && requestedRecordID == "" {
+		// The calling host selects its own record from the applicable installations.
+		if current, known := host.FromEnvironment(); known {
+			filtered := candidates[:0:0]
+			for _, item := range candidates {
+				if descriptor, err := host.Lookup(item.record.Host); err == nil && descriptor.ID == current {
+					filtered = append(filtered, item)
+				}
+			}
+			if len(filtered) == 0 {
+				return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: no active registry record matches calling host %s: %w", current, errNoEngineAdmission)
+			}
+			candidates = filtered
+			identityKeys = installedIdentities(candidates)
+		}
 	}
 	if len(identityKeys) > 1 {
-		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: candidate admission has conflicting active registry records")
+		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: candidate admission has conflicting active registry records; run from the host you installed for or pass the installed package root")
 	}
 	// The record order is the registry's canonical order.  When equivalent
 	// duplicate rows exist, select the first one deterministically; their
@@ -189,8 +274,11 @@ func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registr
 		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: candidate target identity cannot be verified: %w", identityErr)
 	}
 	if root != "" {
-		if bindingErr := verifyRegistryBindingRecord(record, root, packageAbs); bindingErr != nil {
+		if bindingErr := verifyRegistryProjectBindingRecord(record, root, packageAbs); bindingErr != nil {
 			return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: candidate admission binding cannot be verified: %w", bindingErr)
+		}
+		if requireLauncher && !launcherInvocationMatches(record.LauncherPath) {
+			return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: workflow must be driven by stable launcher %s", record.LauncherPath)
 		}
 	}
 	packageDigest := strings.TrimSpace(record.PackageDigest)
@@ -201,11 +289,30 @@ func resolveEngineAdmission(root, packageRoot, requestedRecordID string, registr
 	if err != nil {
 		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: registry host cannot be resolved: %w", err)
 	}
-	runtimeFiles := registeredRuntimeFiles(record, installed)
+	runtimeFiles, err := registeredRuntimeFiles(record, installed)
+	if err != nil {
+		return EngineAdmission{}, err
+	}
 	return EngineAdmission{RegistryPath: filepath.Clean(registryPath), RecordID: record.ID, Target: filepath.Clean(record.Target), Provider: descriptor.ID, PackageDigest: packageDigest, Generation: record.Generation, Lease: record.Lease, Token: record.Token, RuntimeFiles: runtimeFiles}, nil
 }
 
-func registeredRuntimeFiles(record RegistryRecord, installed PackageReceiptReport) vcs.RuntimeFiles {
+type admissionCandidate struct {
+	record    RegistryRecord
+	exactRoot bool
+}
+
+// installedIdentities counts distinct installed packages; project bindings of
+// the same installed target are one identity.
+func installedIdentities(candidates []admissionCandidate) map[string]bool {
+	identities := map[string]bool{}
+	for _, item := range candidates {
+		record := item.record
+		identities[strings.Join([]string{canonicalRegistryPath(record.Target), canonicalRegistryPath(record.LauncherPath), record.VCSIdentity, record.PackageDigest, record.InstalledDigest, record.RuntimeDigest}, "\x00")] = true
+	}
+	return identities
+}
+
+func registeredRuntimeFiles(record RegistryRecord, installed PackageReceiptReport) (vcs.RuntimeFiles, error) {
 	runtimeFiles := vcs.RuntimeFiles{}
 	for _, entry := range installed.Entries {
 		runtimeFiles.Files = append(runtimeFiles.Files, entry.RealPath)
@@ -216,7 +323,24 @@ func registeredRuntimeFiles(record RegistryRecord, installed PackageReceiptRepor
 	if record.ResourceRoot != "" {
 		runtimeFiles.EmptyDirectories = []string{canonicalRegistryPath(record.ResourceRoot)}
 	}
-	return runtimeFiles
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return vcs.RuntimeFiles{}, err
+	}
+	locks, err := prompts.GateLockPaths(record.Target, record.ProjectRoot, home)
+	if err != nil {
+		return vcs.RuntimeFiles{}, err
+	}
+	for _, path := range locks {
+		relative, err := filepath.Rel(record.ProjectRoot, path)
+		if err == nil && vcs.RuntimePath(relative) {
+			continue
+		}
+		runtimeFiles.Files = append(runtimeFiles.Files, canonicalRegistryPath(path))
+	}
+	userGates, _ := settings.GateDirs(record.ProjectRoot, home)
+	runtimeFiles.ProjectLocations = []string{canonicalRegistryPath(lifecycle.ProjectLocations(userGates))}
+	return runtimeFiles, nil
 }
 
 // Project installations bind their exact root; canonical global installations

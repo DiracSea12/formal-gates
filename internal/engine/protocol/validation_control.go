@@ -534,8 +534,8 @@ func (e *Engine) acceptValidationDecision(s *State, ask PendingAsk, p *DecidePay
 	}
 	r := ask.Validation
 	d := p.Validation
-	if d == nil || strings.TrimSpace(d.Reason) == "" || d.StateRevision != revision || r.StateRevision != revision || d.Digest != r.Digest || digestOfCanonical(s.validationRequestBasis(*r)) != r.Digest {
-		return validationError("authorization needs the current state revision, exact summary digest and non-empty reason")
+	if d == nil || r.Kind != CheckFullTests && strings.TrimSpace(d.Reason) == "" || d.StateRevision != revision || r.StateRevision != revision || d.Digest != r.Digest || digestOfCanonical(s.validationRequestBasis(*r)) != r.Digest {
+		return validationError("authorization needs the current state revision, exact summary digest and any required explanation")
 	}
 	if r.Kind == CheckFullTests {
 		if _, _, current := s.fullTestIntent(r.Target, e.cfg.Definition); !current || p.Choice != "approve" {

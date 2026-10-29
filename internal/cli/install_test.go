@@ -57,6 +57,10 @@ func TestRunInstallProjectCopiesInstallablePackage(t *testing.T) {
 	for _, ext := range []string{".ps1", ".psm1", ".psd1", ".py", ".pyc", ".pyo", ".sh", ".bash", ".bat", ".cmd", ".js", ".mjs", ".cjs"} {
 		mustWriteCLI(t, filepath.Join(source, "references", "helper"+ext), "script "+ext+"\n")
 	}
+	// The candidate driver differs from the program's own source, so the
+	// installed hook module can only come from the candidate package.
+	candidateDriver := "// candidate Claude worker driver\n" + readFile(t, filepath.Join(source, "internal", "validate", "claude_worker.js"))
+	mustWriteCLI(t, filepath.Join(source, "internal", "validate", "claude_worker.js"), candidateDriver)
 	project := t.TempDir()
 	var stdout, stderr bytes.Buffer
 
@@ -86,7 +90,11 @@ func TestRunInstallProjectCopiesInstallablePackage(t *testing.T) {
 			t.Fatalf("installed package entry %q was not copied: %v", installedPackageEntry, err)
 		}
 	}
-	assertInstalledScriptInventory(t, source, target)
+	// The Claude target is also a plugin directory whose hook module is the
+	// candidate package's Claude worker driver.
+	assertInstalledScriptInventory(t, source, target, map[string]string{
+		filepath.FromSlash("hooks/native_worker.js"): candidateDriver,
+	})
 }
 
 func TestRunInstallCopiesPromptCatalogForEveryHost(t *testing.T) {
@@ -120,7 +128,7 @@ func TestRunInstallCopiesPromptCatalogForEveryHost(t *testing.T) {
 			assertFileContains(t, filepath.Join(target, "prompts", "actions", "qa-design-blackbox.md"), "黑盒在从基线")
 			assertInstalledActionPayloads(t, source, target)
 			assertFileContains(t, filepath.Join(target, "gates", "sample-gate.md"), "sample gate")
-			assertInstalledScriptInventory(t, source, target)
+			assertInstalledScriptInventory(t, source, target, nil)
 		})
 	}
 }
@@ -363,6 +371,9 @@ func TestRunInstallDshGlobalWritesCordisPatchAndUninstallPreservesOtherRows(t *t
 	}
 	target := filepath.Join(home, ".dsh", "skills", "formal-gates")
 	plugin := filepath.Join(target, "plugin", "formal-gates.mjs")
+	if readFile(t, plugin) != readFile(t, filepath.Join(source, "internal", "validate", "dsh_plugin.mjs")) {
+		t.Fatal("installed DSH plugin differs from the candidate package driver")
+	}
 	assertFileContains(t, plugin, "export const name = 'formal-gates-dsh'")
 	assertFileContains(t, plugin, "tools/pre-execute")
 	patchText := readFile(t, patchPath)
@@ -493,6 +504,9 @@ func TestRunCodexForceUpgradeReplacesLegacyGateAndUninstallRemovesBothVariants(t
 	}, IO{Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("upgrade failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if got := readFile(t, filepath.Join(target, "gates", "sample-gate.md")); got != "sample gate\n" {
+		t.Fatalf("upgrade did not install the published gate: %q", got)
 	}
 	if got := countHookCommand(t, config, legacyCommand); got != 0 {
 		t.Fatalf("legacy Codex gate remains after upgrade (%d): %s", got, readFile(t, config))
@@ -979,12 +993,13 @@ func writeInstallSource(t *testing.T, skillText string) string {
 	mustWriteCLI(t, filepath.Join(source, "README_EN.md"), "readme en\n")
 	// install 会拒绝 manifest 未登记为
 	// host-target 的安装目标（unknown target 在写 target/state 前非零拒绝）。
-	mustWriteCLI(t, filepath.Join(source, "formal-gates.manifest.json"), `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","go.mod",".github/workflows/portable-validation.yml","bin/","cmd/","internal/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs"],"hosts":[`+
+	mustWriteCLI(t, filepath.Join(source, "formal-gates.manifest.json"), `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","go.mod",".github/workflows/portable-validation.yml","bin/","cmd/","internal/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs","internal/validate/claude_worker.js","internal/validate/codex_worker.js","internal/validate/dsh_plugin.mjs"],"hosts":[`+
 		`{"name":"Claude Code","support":"host-target"},`+
 		`{"name":"Codex","support":"host-target"},`+
 		`{"name":"Cursor","support":"host-target"},`+
 		`{"name":"DeepSeek Harness","support":"host-target"},`+
 		`{"name":"ZCode","support":"host-target"},`+
+		`{"name":"WorkBuddy","support":"host-target"},`+
 		`{"name":"Devin","support":"host-target"}]}`+"\n")
 	mustWriteCLI(t, filepath.Join(source, "go.mod"), "module formal-gates\n")
 	mustWriteCLI(t, filepath.Join(source, ".github", "workflows", "portable-validation.yml"), "portable validation\n")
@@ -1019,6 +1034,10 @@ func writeInstallSource(t *testing.T, skillText string) string {
 	}
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
 		rel := filepath.Join("internal", "harness", name)
+		mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
+	}
+	for _, name := range []string{"claude_worker.js", "codex_worker.js", "dsh_plugin.mjs"} {
+		rel := filepath.Join("internal", "validate", name)
 		mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
 	}
 	return source
@@ -1233,18 +1252,29 @@ func assertInstalledActionPayloads(t *testing.T, source, target string) {
 	}
 }
 
-func assertInstalledScriptInventory(t *testing.T, source, root string) {
+// assertInstalledScriptInventory requires every installed script to be either a
+// declared package asset with its admitted source bytes or a host hook module
+// written by the selected host target with the expected bytes.
+func assertInstalledScriptInventory(t *testing.T, source, root string, hostModules map[string]string) {
 	t.Helper()
-	// Only these host assets are installed scripts, with the admitted source bytes.
 	nativeScripts := map[string]bool{
 		filepath.FromSlash("internal/harness/native_dsh.mjs"):       true,
 		filepath.FromSlash("internal/harness/zcode_credential.mjs"): true,
 		filepath.FromSlash("internal/harness/native_workbuddy.mjs"): true,
+		filepath.FromSlash("internal/validate/claude_worker.js"):    true,
+		filepath.FromSlash("internal/validate/codex_worker.js"):     true,
+		filepath.FromSlash("internal/validate/dsh_plugin.mjs"):      true,
 	}
 	for rel := range nativeScripts {
 		if readFile(t, filepath.Join(root, rel)) != readFile(t, filepath.Join(source, rel)) {
 			t.Fatalf("installed native script differs from source: %s", rel)
 		}
+	}
+	for rel, want := range hostModules {
+		if readFile(t, filepath.Join(root, rel)) != want {
+			t.Fatalf("installed host hook module differs from the program module: %s", rel)
+		}
+		nativeScripts[rel] = true
 	}
 	var unexpected []string
 	scriptExts := map[string]bool{
@@ -1286,4 +1316,13 @@ func assertInstalledScriptInventory(t *testing.T, source, root string) {
 	if len(unexpected) > 0 {
 		t.Fatalf("native install copied undeclared script files: %v", unexpected)
 	}
+}
+
+func installTestRepoRoot(t *testing.T) string {
+	t.Helper()
+	_, sourceFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate CLI test source")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
 }

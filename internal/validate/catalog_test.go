@@ -210,7 +210,7 @@ func TestActionsBindCatalogAndPackageContent(t *testing.T) {
 			if !reflect.DeepEqual(after.Actions, wantActions) {
 				t.Fatal("catalog did not load the exact changed action payload and unchanged other actions")
 			}
-			if got, ok := after.Action(action.ID); !ok || got != wantActions[index] {
+			if got, ok := after.Action(action.ID); !ok || !reflect.DeepEqual(got, wantActions[index]) {
 				t.Fatal("action lookup did not return the exact changed payload")
 			}
 			if before.Base != after.Base || !reflect.DeepEqual(before.Gates, after.Gates) || !reflect.DeepEqual(before.RouteCandidates(), after.RouteCandidates()) {

@@ -17,6 +17,7 @@ import (
 // An existing external test requires an independent semantic judgment before
 // its isolated artifact can affect the final candidate or production view.
 func TestExistingTestArtifactRequiresBoundIndependentReview(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	python := nativePython(t)
 	for _, judgment := range []string{"test", "production", "unknown"} {

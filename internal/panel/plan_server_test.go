@@ -29,7 +29,7 @@ func TestIntakeWindowProjectsOnlyItsCurrentRequirementPlan(t *testing.T) {
 	candidate := filepath.Join(root, "original-intake.json")
 	save(candidate, preview)
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(candidate)
+	window, err := server.NewWindow(root, candidate, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestIntakeWindowProjectsOnlyItsCurrentRequirementPlan(t *testing.T) {
 	}
 	updated := filepath.Join(root, "updated-intake.json")
 	save(updated, fresh)
-	current, err := server.NewWindow(updated)
+	current, err := server.NewWindow(root, updated, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,7 @@ func TestClaimedWorkerProcess(t *testing.T) {
 }
 
 func TestDriveRecoversUnstartedWorkerClaim(t *testing.T) {
+	requireEndToEnd(t)
 	previousAlive, previousStopped := NativeJobAlive, NativeJobStopped
 	NativeJobAlive, NativeJobStopped = harness.NativeJobAlive, harness.NativeJobStopped
 	t.Cleanup(func() { NativeJobAlive, NativeJobStopped = previousAlive, previousStopped })
@@ -170,6 +171,7 @@ func TestDriveRecoversUnstartedWorkerClaim(t *testing.T) {
 }
 
 func TestDriveObservesLateNativeEvidence(t *testing.T) {
+	requireEndToEnd(t)
 	previousAlive, previousStart, previousStopped := NativeJobAlive, NativeStartVerifier, NativeJobStopped
 	t.Cleanup(func() {
 		NativeJobAlive, NativeStartVerifier, NativeJobStopped = previousAlive, previousStart, previousStopped
@@ -265,6 +267,7 @@ func TestDriveObservesLateNativeEvidence(t *testing.T) {
 }
 
 func TestDriveObservesClaimedWorkerDeath(t *testing.T) {
+	requireEndToEnd(t)
 	previousAlive, previousStart, previousStopped := NativeJobAlive, NativeStartVerifier, NativeJobStopped
 	NativeJobAlive = harness.NativeJobAlive
 	NativeJobStopped = harness.NativeJobStopped
@@ -500,6 +503,7 @@ func TestDriveObservesClaimedWorkerDeath(t *testing.T) {
 }
 
 func TestWorkerExecutionUsesCurrentSingleMaterial(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, root := workerMaterialFacade(t)
 	run, err := f.Drive()
@@ -608,6 +612,7 @@ func workerMaterialHostFacade(t *testing.T, provider string, owner OwnerBinding)
 }
 
 func TestWorkerMaterialDriveAndReadOnlyRecovery(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, root := workerMaterialFacade(t)
 	first, err := f.Drive()
@@ -679,6 +684,7 @@ func TestWorkerMaterialDriveAndReadOnlyRecovery(t *testing.T) {
 }
 
 func TestWorkerMaterialRejectsUnconfirmedFirstDriveContent(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, root := workerMaterialFacade(t)
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(validationDocument+"\nchanged before drive"), 0600); err != nil {
@@ -706,6 +712,7 @@ func readWorkerFile(t *testing.T, path string) []byte {
 }
 
 func TestWorkerNativeResultUsesOriginalDigestAndReplay(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, boundary := range []string{"normal", "terminal", "terminal-reopen", "replaced"} {
 		t.Run(boundary, func(t *testing.T) {
@@ -929,13 +936,14 @@ func TestWorkerNativeResultUsesOriginalDigestAndReplay(t *testing.T) {
 }
 
 func TestWorkerIntakeWaitsForResetConfirmation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, _ := workerMaterialFacade(t)
 	event, err := protocol.NewRequestEvent("request-reset", protocol.ControlReset, protocol.AskOption{ID: "proceed", Label: "Reset with preview"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err := f.Submit(event)
+	_, run, err := submitDirectUser(t, f, event)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -950,7 +958,7 @@ func TestWorkerIntakeWaitsForResetConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	decide := protocol.Event{ID: "decide-reset", Kind: protocol.KindDecide, Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID), Token: token, Choice: "proceed", Reset: &protocol.ResetDecision{PreviewDigest: pending.Reset.Digest, Reason: "reset before first drive"}}}
-	if _, _, err := f.Submit(decide); err != nil {
+	if _, _, err := submitDirectUser(t, f, decide); err != nil {
 		t.Fatal(err)
 	}
 	shown, err := f.Show()
@@ -987,6 +995,7 @@ func TestWorkerIntakeWaitsForResetConfirmation(t *testing.T) {
 }
 
 func TestRequirementChangeBeforeFirstDrivePreservesConfirmationBarrier(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	f, root := workerMaterialFacade(t)
 	document := validationDocument + "\n"
@@ -996,7 +1005,7 @@ func TestRequirementChangeBeforeFirstDrivePreservesConfirmationBarrier(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Submit(event); err != nil {
+	if _, _, err := submitDirectUser(t, f, event); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(document), 0600); err != nil {

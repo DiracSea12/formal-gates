@@ -26,8 +26,12 @@ func (f *Facade) request() (StartRequest, error) {
 	return req, err
 }
 
-// prepareChild is called inside the parent's native window. Public Start
-// cannot create children; its bootstrap writer is reused with exact bindings.
+// prepareChild opens an established child, or starts one that is not.
+// Public Start cannot create children; its bootstrap writer is reused with
+// exact bindings. An unestablished child is started by startRun, which
+// re-reads and commits the configuration binding under LockConfigurations.
+// A held parent write window must be released across that start; that is
+// prepareChildReleased.
 func (f *Facade) prepareChild(parent *protocol.State, plan protocol.ChildPreparation, owner OwnerBinding) (*Facade, error) {
 	dir := filepath.Join(f.root, EngineNamespace, plan.RunID)
 	established, err := runDirectoryEstablished(dir)
@@ -41,6 +45,7 @@ func (f *Facade) prepareChild(parent *protocol.State, plan protocol.ChildPrepara
 			return nil, err
 		}
 		req.NativeHandle = parent.NativeResources[plan.ResourceID].Handle
+		req.PackageDigest = ""
 		req.VCS = parent.NativeVCS()
 		req.RunID, req.MasterRunID, req.SliceID = plan.RunID, parent.RunID, plan.SliceID
 		start := parent.ChildStart(plan)
@@ -49,7 +54,7 @@ func (f *Facade) prepareChild(parent *protocol.State, plan protocol.ChildPrepara
 		// current library value when committing the child.
 		inherited := stateSettings(parent)
 		inherited.Configuration = parent.AppliedConfiguration()
-		options := StartOptions{Root: f.root, Request: req, Admission: &f.admission, Settings: inherited, VCSRunner: f.vcsRunner, Owner: owner, RuntimeFiles: f.runtimeFiles}
+		options := StartOptions{Root: f.root, Request: req, Admission: &f.admission, Settings: inherited, Definition: f.definition, VCSRunner: f.vcsRunner, Owner: owner, RuntimeFiles: f.runtimeFiles}
 		child, _, err = startRun(options, start, parent.NativeResources[plan.ResourceID].Path)
 		if err != nil {
 			return nil, err
@@ -60,12 +65,60 @@ func (f *Facade) prepareChild(parent *protocol.State, plan protocol.ChildPrepara
 			return nil, err
 		}
 	}
-	if child.envelope != f.envelope || child.admission != f.admission {
+	if !compatibleEnvelopes(child.envelope, f.envelope) || child.admission != f.admission {
 		return nil, fmt.Errorf("child installation and version identity differ from the parent")
 	}
 	child.vcsRunner = f.vcsRunner
 	child.vcs = f.vcs.At(parent.NativeResources[plan.ResourceID].Path, parent.NativeResources[plan.ResourceID].Handle)
 	return child, nil
+}
+
+// prepareChildReleased prepares one child without holding the parent write
+// window across startRun. A nil or unheld window prepares in place. When the
+// directory is not established, the window is released, startRun returns, and
+// the window is acquired again. The parent state is reloaded; a changed
+// creation plan or abort fact returns no child so the caller does not write
+// that plan. An established directory is opened while the window stays held.
+func (f *Facade) prepareChildReleased(window *heldWindow, parent *protocol.State, plan protocol.ChildPreparation, owner OwnerBinding) (*Facade, *protocol.State, error) {
+	if !window.held() {
+		child, err := f.prepareChild(parent, plan, owner)
+		return child, parent, err
+	}
+	established, err := runDirectoryEstablished(filepath.Join(f.root, EngineNamespace, plan.RunID))
+	if err != nil {
+		return nil, nil, err
+	}
+	if established {
+		child, err := f.prepareChild(parent, plan, owner)
+		return child, parent, err
+	}
+	bound := parent.ChildCreation
+	abort, aborted := parent.AbortDecision()
+	abortEvent, haveEvent := parent.AbortEvent()
+	window.release()
+	child, err := f.prepareChild(parent, plan, owner)
+	if err != nil {
+		if aerr := window.acquire(f); aerr != nil {
+			return nil, nil, errors.Join(err, aerr)
+		}
+		return nil, nil, err
+	}
+	if err := window.acquire(f); err != nil {
+		return nil, nil, err
+	}
+	snap, err := f.engine.Load()
+	if err != nil {
+		return nil, nil, err
+	}
+	if snap.State == nil {
+		return nil, nil, nil
+	}
+	nextAbort, nextAborted := snap.State.AbortDecision()
+	nextEvent, nextHaveEvent := snap.State.AbortEvent()
+	if !reflect.DeepEqual(bound, snap.State.ChildCreation) || aborted != nextAborted || haveEvent != nextHaveEvent || !reflect.DeepEqual(abort, nextAbort) || !reflect.DeepEqual(abortEvent, nextEvent) {
+		return nil, snap.State, nil
+	}
+	return child, snap.State, nil
 }
 
 func (f *Facade) finishChildBootstrap(child *Facade) error {
@@ -87,8 +140,10 @@ func (f *Facade) finishChildBootstrap(child *Facade) error {
 }
 
 // driveChildren owns preparation, native receipt join, release and cancellation.
-// The caller holds only the parent window before acquiring any child window.
-func (f *Facade) driveChildren() error {
+// The caller holds the parent window except while an unestablished child is
+// started. That start takes the configuration lock; the window is acquired
+// again before the reloaded plan is recorded.
+func (f *Facade) driveChildren(window *heldWindow) error {
 	snap, err := f.engine.Load()
 	if err != nil {
 		return err
@@ -105,7 +160,7 @@ func (f *Facade) driveChildren() error {
 				return err
 			}
 		}
-		return f.cancelChildren(s)
+		return f.cancelChildren(window, s)
 	}
 	if s.ChildCreation != nil && s.Topology != nil && !reflect.DeepEqual(s.ChildCreation.Topology, *s.Topology) && !s.RequirementBarrierActive() {
 		digest, err := f.vcs.TreeDigest(s.AcceptedNativeSnapshot())
@@ -134,7 +189,7 @@ func (f *Facade) driveChildren() error {
 		if err := f.freezeCleanupSummary(s); err != nil {
 			return err
 		}
-		return f.cleanupChildren(s)
+		return f.cleanupChildren(window, s)
 	}
 	if s.ChildCreation == nil {
 		if aborted || s.Topology == nil || s.Topology.Decision != "split" || s.RequirementBarrierActive() || s.Phase == runtime.PhaseTerminal {
@@ -154,18 +209,25 @@ func (f *Facade) driveChildren() error {
 		s = snap.State
 	}
 	if len(s.SliceChildren) != 0 && !s.RebuildingChildren() {
-		return f.activateReleasedChildren(s)
+		return f.activateReleasedChildren(window, s)
 	}
 	if !s.ChildCreationCurrent() {
 		return nil
 	}
+	// Configuration binding stays inside startRun. prepareChildReleased drops
+	// the parent window for an unestablished child and records only a plan
+	// that is still current.
 	children := make([]*Facade, len(s.ChildCreation.Children))
 	states := make([]*protocol.State, len(children))
 	for i, plan := range s.ChildCreation.Children {
-		child, err := f.prepareChild(s, plan, OwnerBinding{})
+		child, next, err := f.prepareChildReleased(window, s, plan, OwnerBinding{})
 		if err != nil {
 			return err
 		}
+		if child == nil || next == nil || !next.ChildCreationCurrent() {
+			return nil
+		}
+		s = next
 		unlock, err := child.acquireNativeWindow()
 		if err != nil {
 			return err
@@ -253,7 +315,7 @@ func (f *Facade) driveChildren() error {
 			return fmt.Errorf("child join has no exact workspace proof")
 		}
 		r := proof.Resource
-		if child.envelope != f.envelope || !reflect.DeepEqual(actual.State.Topology, &snap.State.ChildCreation.Topology) {
+		if !compatibleEnvelopes(child.envelope, f.envelope) || child.admission != f.admission || !reflect.DeepEqual(actual.State.Topology, &snap.State.ChildCreation.Topology) {
 			return fmt.Errorf("child join identity differs from its parent")
 		}
 		exists, err := f.observeWorktree(r.Path, r.Identity, r.Handle)
@@ -303,15 +365,19 @@ func (f *Facade) driveChildren() error {
 	return nil
 }
 
-func (f *Facade) activateReleasedChildren(parent *protocol.State) error {
+func (f *Facade) activateReleasedChildren(window *heldWindow, parent *protocol.State) error {
 	if !parent.ChildCreationCurrent() {
 		return nil
 	}
 	for _, plan := range parent.ChildCreation.Children {
-		child, err := f.prepareChild(parent, plan, OwnerBinding{})
+		child, current, err := f.prepareChildReleased(window, parent, plan, OwnerBinding{})
 		if err != nil {
 			return err
 		}
+		if child == nil || current == nil || !current.ChildCreationCurrent() {
+			return nil
+		}
+		parent = current
 		actual, err := child.engine.Load()
 		if isMissingEngineState(err) {
 			continue
@@ -341,7 +407,7 @@ func (f *Facade) activateReleasedChildren(parent *protocol.State) error {
 	return nil
 }
 
-func (f *Facade) cancelChildren(parent *protocol.State) error {
+func (f *Facade) cancelChildren(window *heldWindow, parent *protocol.State) error {
 	states := make([]*protocol.State, len(parent.ChildCreation.Children))
 	settled := true
 	for i, plan := range parent.ChildCreation.Children {
@@ -350,10 +416,14 @@ func (f *Facade) cancelChildren(parent *protocol.State) error {
 		} else if err != nil {
 			return err
 		}
-		child, err := f.prepareChild(parent, plan, OwnerBinding{})
+		child, current, err := f.prepareChildReleased(window, parent, plan, OwnerBinding{})
 		if err != nil {
 			return err
 		}
+		if child == nil {
+			return nil
+		}
+		parent = current
 		unlock, err := child.acquireNativeWindow()
 		if err != nil {
 			return err
@@ -379,7 +449,7 @@ func (f *Facade) cancelChildren(parent *protocol.State) error {
 			if err := child.engine.CancelChild(current.State, protocol.Observation{}); err != nil {
 				return err
 			}
-			run, err = child.driveInWindow()
+			run, err = child.driveInWindow(nil)
 			return err
 		}()
 		if err != nil {
@@ -414,13 +484,17 @@ func (f *Facade) cancelChildren(parent *protocol.State) error {
 
 // cleanupChildren keeps checkpoints and their states until the master publisher
 // has durable terminal authority. Native effects use each child's own registry.
-func (f *Facade) cleanupChildren(parent *protocol.State) error {
+func (f *Facade) cleanupChildren(window *heldWindow, parent *protocol.State) error {
 	states := make([]*protocol.State, len(parent.ChildCreation.Children))
 	for i, plan := range parent.ChildCreation.Children {
-		child, err := f.prepareChild(parent, plan, OwnerBinding{})
+		child, current, err := f.prepareChildReleased(window, parent, plan, OwnerBinding{})
 		if err != nil {
 			return err
 		}
+		if child == nil {
+			return nil
+		}
+		parent = current
 		unlock, err := child.acquireNativeWindow()
 		if err != nil {
 			return err
@@ -431,7 +505,7 @@ func (f *Facade) cleanupChildren(parent *protocol.State) error {
 				return err
 			}
 			for {
-				progress, err := child.driveNative()
+				progress, err := child.driveNative(nil)
 				if err != nil {
 					return err
 				}
@@ -455,7 +529,7 @@ func (f *Facade) cleanupChildren(parent *protocol.State) error {
 	return f.engine.BeginCleanup(protocol.Observation{}, states...)
 }
 
-func (f *Facade) driveChildWorkspace(intent protocol.HostActionIntent, execute bool) (bool, error) {
+func (f *Facade) driveChildWorkspace(window *heldWindow, intent protocol.HostActionIntent, execute bool) (bool, error) {
 	parent, err := f.engine.Load()
 	if err != nil {
 		return false, err
@@ -468,9 +542,12 @@ func (f *Facade) driveChildWorkspace(intent protocol.HostActionIntent, execute b
 	if !found {
 		return false, fmt.Errorf("child workspace intent has no planned child")
 	}
-	child, err := f.prepareChild(parent.State, plan, OwnerBinding{})
+	child, _, err := f.prepareChildReleased(window, parent.State, plan, OwnerBinding{})
 	if err != nil {
 		return false, err
+	}
+	if child == nil {
+		return false, nil
 	}
 	unlock, err := child.acquireNativeWindow()
 	if err != nil {
@@ -521,7 +598,7 @@ func (f *Facade) cancelReplacedChildren(parent *protocol.State) (bool, error) {
 			if err == nil && actual.State.Phase != runtime.PhaseTerminal {
 				err = child.engine.CancelReplacedChild(parent, protocol.Observation{})
 				if err == nil {
-					run, e := child.driveInWindow()
+					run, e := child.driveInWindow(nil)
 					err = e
 					settled = settled && (run.Status == "ABORTED" || run.Status == "COMPLETE")
 					if err == nil && run.Termination != nil && run.Termination.SliceReceipt != nil {

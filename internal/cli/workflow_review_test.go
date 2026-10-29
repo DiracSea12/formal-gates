@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -16,30 +17,83 @@ func originalReviewFeedbackFixture() facade.Run {
 	return facade.Run{RunID: "feedback-run", Review: facade.ReviewFace{Actions: []facade.ReviewActionFace{{Action: "product-review", Candidates: []facade.ReviewCandidateFace{{RawStatus: "FAIL", Message: "Original product conclusion", RequirementRevision: "reviewed-revision", Excluded: true, Findings: []facade.ReviewFindingFace{{Evidence: original, Severity: "P1", EffectiveDecision: "DEFER", DecisionReason: "User consciously postpones this concern"}}, OperatorVerification: review.OperatorVerification{Evidence: "Independent disagreement remains separate"}}, {RawStatus: "PASS", Message: "Original empty report", RequirementRevision: "current-revision", Findings: []facade.ReviewFindingFace{}}}}, {Action: "start-readiness", Unadmitted: []facade.ReviewSourceFace{{Status: "FAIL", Message: "Original unadmitted technical conclusion", RequirementRevision: "pending-revision", Admission: "PENDING", Findings: []review.Finding{original}}}}}}}
 }
 
-func TestWorkflowReviewFeedbackPreservesAllOriginalBusinessContent(t *testing.T) {
+// The same review after independent verification admitted the pending
+// technical result: its original findings now await the user's disposition.
+func admittedReviewFeedbackFixture() facade.Run {
+	run := originalReviewFeedbackFixture()
+	technical := &run.Review.Actions[1]
+	source := technical.Unadmitted[0]
+	findings := make([]facade.ReviewFindingFace, 0, len(source.Findings))
+	for _, finding := range source.Findings {
+		findings = append(findings, facade.ReviewFindingFace{Evidence: finding, ID: finding.ID, Digest: "admitted-" + finding.Digest, Severity: finding.Severity, Message: finding.Message})
+	}
+	technical.Candidates = []facade.ReviewCandidateFace{{RawStatus: source.Status, Message: source.Message, RequirementRevision: source.RequirementRevision, DispatchID: "technical-dispatch", ResultDigest: "admitted-result", Findings: findings, OperatorVerification: review.OperatorVerification{Evidence: "Independent verification confirmed the original finding"}}}
+	technical.Unadmitted = nil
+	return run
+}
+
+func TestWorkflowReviewPresentsAdmissionOutcomeNotPendingResult(t *testing.T) {
+	pending, admitted := originalReviewFeedbackFixture(), admittedReviewFeedbackFixture()
+	forms := 0
+	native := IO{nativeForm: func(any) error { forms++; return nil }}
+	if err := requireWorkflowReviewFeedback(native, pending); err != nil || forms != 0 {
+		t.Fatal("a result awaiting independent verification requested a chat presentation", err, forms)
+	}
+	var terminal bytes.Buffer
+	if err := requireWorkflowReviewFeedback(workflowReviewOutput(IO{Stderr: &terminal}), pending); err != nil || terminal.Len() != 0 {
+		t.Fatal("a result awaiting independent verification was printed before admission", err, terminal.String())
+	}
+	if text := workflowReviewConversationText(pending); !strings.Contains(text, "Original concern") {
+		t.Fatal("the pending original result left the readable projection", text)
+	}
+	var required *workflowReviewFeedbackRequired
+	if err := requireWorkflowReviewFeedback(native, admitted); !errors.As(err, &required) || forms != 0 || required.feedback != workflowReviewFeedback(admitted.Review) || !strings.Contains(required.feedback, "Original concern") {
+		t.Fatal("admitted findings awaiting disposition were not presented", err, forms)
+	}
+	if len(required.sources) != 1 || required.sources[0]["dispatchId"] != "technical-dispatch" || required.sources[0]["resultDigest"] != "admitted-result" || required.sources[0]["findingDigest"] != "admitted-private-digest" {
+		t.Fatal("presentation did not name the admitted candidate", required.sources)
+	}
+	native.presentation = []workflowPresentation{}
+	for _, source := range workflowReviewFeedbackSources(pending) {
+		native.presentation = append(native.presentation, workflowPresentation{Source: source})
+	}
+	if err := requireWorkflowReviewFeedback(native, admitted); !errors.As(err, &required) {
+		t.Fatal("the pending result's sources stood in for the admitted candidate", err)
+	}
+	rejected := originalReviewFeedbackFixture()
+	rejected.Review.Actions[1].Unadmitted[0].Admission, rejected.Review.Actions[1].Unadmitted[0].Reason = "REJECTED_INVALID_RESULT", "Independent verification rejected the original result"
+	if err := requireWorkflowReviewFeedback(IO{nativeForm: func(any) error { forms++; return nil }}, rejected); !errors.As(err, &required) || forms != 0 {
+		t.Fatal("a rejected original result was not presented", err, forms)
+	}
+}
+
+func TestWorkflowReviewPresentsCurrentProblemsAndRetainsOriginalFacts(t *testing.T) {
 	run := originalReviewFeedbackFixture()
 	before, _ := json.Marshal(run)
 	text, ok := workflowRunView(run)["reviewFeedback"].(string)
 	if !ok {
-		t.Fatal("default workflow response omitted readable review feedback")
+		t.Fatal("default response omitted current review problem")
 	}
-	for _, want := range []string{"Original product conclusion", "Original concern", "Original severity rationale", "Original requirement", "Original normal entry", "Original actual error", "Original deferral consequence", "app.go:9", "Original scope", "Original severity check", "Original cause", "Original reproduction", "Original classification", "User consciously postpones this concern", "Independent disagreement remains separate", "Original empty report", "Original unadmitted technical conclusion", "reviewed-revision", "pending-revision"} {
+	for _, want := range []string{"Original concern", "Original actual error", "Original deferral consequence"} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("original feedback omitted %q: %s", want, text)
+			t.Fatal("current problem or impact missing", want, text)
 		}
 	}
-	for _, internal := range []string{"private-finding", "private-digest", "dispatchId", "effectiveDecisionId", "workerMaterials", `"findings"`} {
+	for _, internal := range []string{"Original product conclusion", "Original severity rationale", "Original normal entry", "Original scope", "User consciously postpones this concern", "Independent disagreement remains separate", "reviewed-revision", "pending-revision", "private-finding", "private-digest"} {
 		if strings.Contains(text, internal) {
-			t.Fatal("business feedback contains internal transport fields", internal)
+			t.Fatal("history, verification or internal identity leaked into current presentation", internal)
+		}
+		if !strings.Contains(string(before), internal) {
+			t.Fatal("fixture lacks original retained fact", internal)
 		}
 	}
 	after, _ := json.Marshal(run)
 	if !bytes.Equal(before, after) {
-		t.Fatal("feedback presentation changed original evidence")
+		t.Fatal("presentation changed original evidence")
 	}
 	var keyboard bytes.Buffer
 	if err := writeWorkflowReviewFeedback(&keyboard, run.Review); err != nil || strings.TrimSpace(keyboard.String()) != text {
-		t.Fatal("CLI keyboard confirmation and workflow response used different feedback", err)
+		t.Fatal("CLI and MCP current problem text differ", err)
 	}
 }
 

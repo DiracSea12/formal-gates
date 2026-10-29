@@ -87,25 +87,7 @@ func (d *validationDriver) submit(e protocol.Event) protocol.Acceptance {
 	if e.ID == "" {
 		e.ID = d.eventID()
 	}
-	var a protocol.Acceptance
-	var r Run
-	var err error
-	current, err := d.f.engine.Load()
-	if err == nil && current.State.UserControlRequired(e) {
-		expected, digestErr := e.Digest()
-		if digestErr != nil {
-			d.t.Fatal(digestErr)
-		}
-		a, r, err = d.f.submit(e, "USER_INTERACTION", func(actual protocol.Event) error {
-			digest, err := actual.Digest()
-			if err != nil || digest != expected {
-				return fmt.Errorf("fixture user operation changed its original event")
-			}
-			return nil
-		})
-	} else if err == nil {
-		a, r, err = d.f.Submit(e)
-	}
+	a, r, err := submitFixtureEvent(d.t, d.f, e)
 	if err != nil {
 		d.t.Fatalf("submit %s: %v", e.Kind, err)
 	}
@@ -798,6 +780,7 @@ func TestConfirmedCarryKeepsIssuedDevelopmentAndDesign(t *testing.T) {
 }
 
 func TestDualQACandidatePreservesReviewedTestBytesAndDeletion(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := candidateSourceDriver(t, "blackbox", "whitebox", "quality")
 	request, err := d.f.request()
@@ -1167,7 +1150,7 @@ func semanticValidationFacade(t *testing.T, options StartOptions) (*Facade, Run,
 	if err != nil {
 		return nil, Run{}, err
 	}
-	engine, err := protocol.New(store, protocol.Config{Settings: &effective, NativeRoot: root, Definition: cd, Registry: definition.Registry(), Capacity: options.Capacity, CostSource: CostSourceBridge(root, req.RunID), ClaimDispatch: dispatchClaimBridge(root, req.RunID, admitted), WorkerExecution: workerExecutionBridge(root, req.RunID), Configuration: configurationLibrary(root), RouteGates: configurationGates(admitted.Target), ParentSnapshot: configurationParent(root)})
+	engine, err := protocol.New(store, protocol.Config{Settings: &effective, NativeRoot: root, Definition: cd, Registry: definition.Registry(), Capacity: options.Capacity, CostSource: CostSourceBridge(root, req.RunID), ClaimDispatch: dispatchClaimBridge(root, req.RunID, admitted), WorkerExecution: workerExecutionBridge(root, req.RunID), Configuration: configurationLibrary(root), RouteGates: configurationGates(admitted.Target, root), ParentSnapshot: configurationParent(root)})
 	if err != nil {
 		return nil, Run{}, err
 	}
@@ -1451,7 +1434,7 @@ func (d *validationDriver) assertRequiredValidationComplete(scope coverage.Scope
 			if _, _, err := d.f.engine.Drive(protocol.Observation{}); err != nil {
 				d.t.Fatal(err)
 			}
-			if _, err := d.f.driveNative(); err != nil {
+			if _, err := d.f.driveNative(nil); err != nil {
 				d.t.Fatal(err)
 			}
 			current, err := d.f.engine.Load()

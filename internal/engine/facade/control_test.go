@@ -324,6 +324,7 @@ func TestControlCandidateRejectsAnotherProjectOrRunWithoutWriting(t *testing.T) 
 }
 
 func TestConfirmedRequirementContentRejectsChangedSourceAndRecoversAtomically(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, scenario := range []string{"source-changed", string(persistence.FaultIntentBefore), string(persistence.FaultCommitResponseLost)} {
 		t.Run(scenario, func(t *testing.T) {
@@ -568,6 +569,7 @@ func TestLibraryGateChangesApplyDuringDevelopmentWithoutAnAsk(t *testing.T) {
 }
 
 func TestRouteRequestUsesChildCatalogAndKeepsTopologyOwnedMergeDuties(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, child := controlChildren(t)
 	before := driverState(t, master)

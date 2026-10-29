@@ -319,6 +319,7 @@ func TestSameCandidateQARetryPreservesUnselectedGateAndEvidence(t *testing.T) {
 }
 
 func TestAbortWaitsForSignedEffectsAndPreservesTerminalEvidence(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, delivery := range []string{"receipt-first", "result-first"} {
 		t.Run(delivery, func(t *testing.T) {
@@ -887,6 +888,7 @@ func TestRuntimeSkipRetainsExactFailedAttemptWithoutGrantingPass(t *testing.T) {
 }
 
 func TestAbortReconcilesUnknownIdentitiesBeforeCleanup(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -946,6 +948,7 @@ func TestAbortReconcilesUnknownIdentitiesBeforeCleanup(t *testing.T) {
 }
 
 func TestAbortSettlesOriginalCandidateReceiptWithoutPromotion(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
@@ -1588,6 +1591,7 @@ func TestRepairIssueRemainsBoundWhileFreshQAResultArrives(t *testing.T) {
 }
 
 func TestPendingRepairControlChoicesKeepTheirOwnEffects(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, choice := range []string{"decline", "requirement", "abort"} {
 		t.Run(choice, func(t *testing.T) {
@@ -1803,6 +1807,7 @@ func TestQARetryKeepsUnselectedQADispatch(t *testing.T) {
 }
 
 func TestAbortCleansRejectedCandidateWithUndeclaredChanges(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]

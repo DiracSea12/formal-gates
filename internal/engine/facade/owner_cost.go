@@ -25,6 +25,8 @@ type OwnerBinding struct {
 	Provider   string
 }
 
+const unmeteredControllerReason = "additional controlling conversation has no bound usage interval"
+
 // lockOwnerCost coordinates transcript intervals for engine runs at this root.
 // Lock order is interval coordination before the run store transaction.
 func lockOwnerCost(root string) (func(), error) {
@@ -189,6 +191,9 @@ func markOverlappingEnginePeers(root, runID, transcript string) error {
 	for _, peer := range peers {
 		peerFacade, err := Open(root, peer)
 		if err != nil {
+			if errors.Is(err, errStaleFencingToken) {
+				continue
+			}
 			return fmt.Errorf("engine start: open overlapping peer run %q: %w", peer, err)
 		}
 		if err := peerFacade.engine.MarkOwnerOverlapped(protocol.Observation{}); err != nil {
@@ -230,14 +235,18 @@ type ownerInterval struct {
 // records overlap through the core, then measures the bound terminal interval.
 // Missing or overlapping metering sources retain UNAVAILABLE without numbers.
 func (f *Facade) finishOwnerCost() (ownerInterval, error) {
-	if _, _, _, _, _, bound := f.engine.OwnerCostFacts(); !bound {
-		return ownerInterval{}, nil
-	}
 	release, err := lockOwnerCost(f.root)
 	if err != nil {
 		return ownerInterval{}, err
 	}
 	defer release()
+	intent, err := f.readTerminalIntent()
+	if err == nil {
+		return ownerInterval{transcript: intent.OwnerTranscript, startedAt: intent.OwnerStartedAt, endedAt: intent.OwnerEndedAt}, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return ownerInterval{}, err
+	}
 	interval, entry, err := f.observeOwnerCost()
 	if err != nil {
 		return ownerInterval{}, err
@@ -255,7 +264,14 @@ func (f *Facade) finishOwnerCost() (ownerInterval, error) {
 // the child checkpoint or the ordinary terminal report.
 func (f *Facade) observeOwnerCost() (ownerInterval, *cost.OwnerCost, error) {
 	transcript, provider, startedAt, baseline, overlapped, bound := f.engine.OwnerCostFacts()
+	additional, err := f.unmeteredController()
+	if err != nil {
+		return ownerInterval{}, nil, err
+	}
 	if !bound {
+		if additional {
+			return ownerInterval{}, &cost.OwnerCost{Source: cost.SourceUnavailable, Reason: unmeteredControllerReason}, nil
+		}
 		return ownerInterval{}, nil, nil
 	}
 	if !overlapped && ownerOverlap(f.root, f.runID, transcript, startedAt) {
@@ -269,11 +285,14 @@ func (f *Facade) observeOwnerCost() (ownerInterval, *cost.OwnerCost, error) {
 	}
 	interval := ownerInterval{transcript: transcript, startedAt: startedAt, endedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	entry := cost.OwnerCost{Source: cost.SourceUnavailable}
-	if overlapped {
+	if additional {
+		entry.Reason = unmeteredControllerReason
+	} else if overlapped {
 		entry.Reason = "owner usage interval overlaps another run"
 	} else {
 		if usage, err := cost.MeasureOwner(provider, transcript, baseline); err != nil {
 			entry.Reason = err.Error()
+			entry.RecheckTranscript = cost.OwnerTranscriptReadFailed(err)
 		} else {
 			entry = cost.OwnerCost{
 				InputCacheHitTokens:  usage.InputCacheHitTokens,
@@ -285,4 +304,71 @@ func (f *Facade) observeOwnerCost() (ownerInterval, *cost.OwnerCost, error) {
 		}
 	}
 	return interval, &entry, nil
+}
+
+// unmeteredController uses original native caller and user-input evidence; it
+// never substitutes another conversation's cumulative usage for the owner.
+func (f *Facade) unmeteredController() (bool, error) {
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return false, err
+	}
+	owner := snapshot.State.OwnerSession
+	if snapshot.State.Cost != nil && snapshot.State.Cost.Owner != nil && snapshot.State.Cost.Owner.UnmeteredSession != "" {
+		return true, nil
+	}
+	for _, recorded := range snapshot.State.Decisions {
+		if recorded.UserInput != nil && recorded.UserInput.Session != "" && recorded.UserInput.Session != owner {
+			return true, nil
+		}
+	}
+	actions, err := os.ReadDir(filepath.Join(f.stateDir, "native"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, action := range actions {
+		if !action.IsDir() {
+			continue
+		}
+		directories, err := os.ReadDir(filepath.Join(f.stateDir, "native", action.Name()))
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range directories {
+			if !entry.IsDir() {
+				continue
+			}
+			directory := filepath.Join(f.stateDir, "native", action.Name(), entry.Name())
+			data, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			var request map[string]any
+			if err := json.Unmarshal(data, &request); err != nil {
+				return true, nil
+			}
+			if request["controller"] == nil {
+				continue
+			}
+			invocation, err := readNativeWorkerInvocation(f.root, f.runID, directory)
+			if err != nil {
+				return true, nil
+			}
+			parent, err := hostWorkerRequestParent(invocation.request, owner)
+			if err != nil {
+				return true, nil
+			}
+			ref, err := hostInvocation(invocation.request)
+			if err != nil || ref.Parent != parent || parent != owner {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

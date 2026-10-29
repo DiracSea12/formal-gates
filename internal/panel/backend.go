@@ -4,6 +4,7 @@
 package panel
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,26 +20,30 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/prompts"
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 	"formal-gates/internal/validate"
 )
 
 // Backend projects one project's configuration library for the panel. Root is
 // the project directory and Home the user configuration home, matching the
-// CLI's overlay inputs.
+// CLI's overlay inputs. PackageRoot is the calling window's explicit installed
+// target; an empty value retains automatic admission resolution.
 type Backend struct {
-	Root string
-	Home string
+	Root        string
+	Home        string
+	PackageRoot string
 }
 
 // RunSummary is the only run projection the panel receives: identity,
 // progress, and the engine's node obligations. It never carries tokens or raw
 // run state.
 type RunSummary struct {
-	RunID     string `json:"runId"`
-	Status    string `json:"status"`
-	StartedAt string `json:"startedAt,omitempty"`
+	Installed map[string]bool `json:"installed,omitempty"`
+	RunID     string          `json:"runId"`
+	Revision  uint64          `json:"revision"`
+	Status    string          `json:"status"`
+	StartedAt string          `json:"startedAt,omitempty"`
 	// Requirement is the run's requirement document display name: the
 	// basename of the confirmed intake source path, e.g. "requirements.md".
 	Requirement   string                        `json:"requirement,omitempty"`
@@ -73,13 +78,17 @@ type ConfigurationView struct {
 
 // State is the merged configuration library view the panel renders.
 type State struct {
-	Configurations []ConfigurationView `json:"configurations"`
-	Active         string              `json:"active"`
-	Effective      settings.Effective  `json:"effective"`
-	Revisions      map[string]string   `json:"revisions"`
-	Bindings       map[string][]string `json:"bindings"`
-	Runs           []RunSummary        `json:"runs"`
-	Error          string              `json:"error,omitempty"`
+	ExecutionDefaults *settings.ExecutionChoice `json:"executionDefaults,omitempty"`
+	Installed         map[string]bool           `json:"installed"`
+	ExecutionPrograms []ExecutionProgram        `json:"executionPrograms"`
+	ExecutionContext  string                    `json:"executionContext"`
+	Configurations    []ConfigurationView       `json:"configurations"`
+	Active            string                    `json:"active"`
+	Effective         settings.Effective        `json:"effective"`
+	Revisions         map[string]string         `json:"revisions"`
+	Bindings          map[string][]string       `json:"bindings"`
+	Runs              []RunSummary              `json:"runs"`
+	Error             string                    `json:"error,omitempty"`
 }
 
 // IntakeSelection is the configuration choice recorded beside a checked
@@ -150,16 +159,32 @@ func (b Backend) State() (State, error) {
 		return State{}, err
 	}
 	state := State{
-		Configurations: configurationViews(options, effective),
-		Active:         effective.ConfigurationName,
-		Effective:      effective,
-		Revisions:      effective.Revisions,
-		Bindings:       map[string][]string{},
-		Runs:           []RunSummary{},
+		Installed:         installedExecutionPrograms(effective.Values.Native),
+		ExecutionPrograms: executionPrograms(),
+		Configurations:    configurationViews(options, effective),
+		Active:            effective.ConfigurationName,
+		Effective:         effective,
+		Revisions:         effective.Revisions,
+		Bindings:          map[string][]string{},
+		Runs:              []RunSummary{},
 	}
 	if err != nil {
 		state.Error = err.Error()
 	}
+	// Only native query inputs identify a reusable library answer; configuration
+	// names, overlay revisions and workflow progress do not shape that answer.
+	context := []any{b.Root, effective.Values.Native, effective.Values.Model, effective.Values.ReasoningEffort}
+	if admission, admissionErr := validate.ResolveEngineAdmission(b.Root, b.PackageRoot); admissionErr == nil {
+		context = append(context, admission.Target, admission.Provider)
+		if descriptor, lookupErr := host.Lookup(admission.Provider); lookupErr == nil {
+			state.ExecutionDefaults = &settings.ExecutionChoice{Provider: descriptor.ID, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort}
+		}
+	}
+	data, contextErr := json.Marshal(context)
+	if contextErr != nil {
+		return State{}, contextErr
+	}
+	state.ExecutionContext = fmt.Sprintf("%x", sha256.Sum256(data))
 	bindings, bindErr := facade.BoundConfigurations(b.Root)
 	if bindErr == nil {
 		state.Bindings = bindings
@@ -210,8 +235,14 @@ func runSummary(run facade.Run) RunSummary {
 	if receipt := run.IntakeConfirmationReceipt; receipt != nil && receipt.RequirementSource != "" {
 		requirement = path.Base(receipt.RequirementSource)
 	}
+	var installed map[string]bool
+	if run.Settings != nil {
+		installed = installedExecutionPrograms(run.Settings.Values.Native)
+	}
 	return RunSummary{
+		Installed:     installed,
 		RunID:         run.RunID,
+		Revision:      run.Revision,
 		Status:        run.Status,
 		StartedAt:     run.StartedAt,
 		Requirement:   requirement,
@@ -409,19 +440,27 @@ func (b Backend) Use(name string, expected map[string]string) (settings.Effectiv
 	return settings.UseConfiguration(b.Root, b.Home, "project", name, expected)
 }
 
-// panelEditableSettings are the only global settings the panel edits.
+// panelEditableSettings names panel preferences; platform program fields come
+// from the registered execution adapters.
 var panelEditableSettings = map[string]bool{
 	"panelSelection": true,
 }
 
-// EditPanelSetting changes one panel-owned global setting in its own overlay
+// EditPanelSetting changes one editable setting in its own overlay
 // layer through the existing field-edit owner.
-func (b Backend) EditPanelSetting(name, value string, expected map[string]string) (settings.Effective, error) {
-	if !panelEditableSettings[name] {
+func (b Backend) EditPanelSetting(ctx context.Context, name, value string, expected map[string]string) (settings.Effective, error) {
+	return b.editPanelSetting(ctx, name, value, "", expected)
+}
+
+func (b Backend) editPanelSetting(ctx context.Context, name, value, model string, expected map[string]string) (settings.Effective, error) {
+	if !panelEditableSettings[name] && !slices.ContainsFunc(executionPrograms(), func(program ExecutionProgram) bool { return program.Field == name }) {
 		return settings.Effective{}, fmt.Errorf("setting %q is not editable from the panel", name)
 	}
 	effective, err := settings.Load(b.Root, b.Home)
 	if err != nil {
+		return settings.Effective{}, err
+	}
+	if err := b.validateExecutionProgram(ctx, effective, name, value, model); err != nil {
 		return settings.Effective{}, err
 	}
 	fields, err := settings.EditableFields(effective)
@@ -441,35 +480,10 @@ func (b Backend) EditPanelSetting(name, value string, expected map[string]string
 	return settings.Effective{}, fmt.Errorf("unknown setting %q", name)
 }
 
-type GateOption struct {
-	ID          string `json:"id"`
-	Description string `json:"description,omitempty"`
-}
-
-// Gates lists the gate candidates for the selected configuration the same way
-// the CLI does: package candidates minus the QA gates.
-func (b Backend) Gates() ([]GateOption, error) {
-	admission, err := validate.ResolveEngineAdmission(b.Root, "")
-	if err != nil {
-		return nil, err
-	}
-	catalog, err := prompts.LoadPromptCatalog(admission.Target)
-	if err != nil {
-		return nil, err
-	}
-	gates := []GateOption{}
-	for _, id := range catalog.RouteCandidates() {
-		if gate, found := catalog.Gate(id); found {
-			gates = append(gates, GateOption{ID: gate.ID, Description: gate.Description})
-		}
-	}
-	return gates, nil
-}
-
 // ExecutionOptions reads the native choices for one node of the selected
 // configuration exactly as the settings CLI does. A missing registered native
 // runtime is an ordinary error for this endpoint, not a library failure.
-func (b Backend) ExecutionOptions(configurationName string, input facade.ExecutionSelectionInput) (facade.ExecutionOptions, error) {
+func (b Backend) ExecutionOptions(configurationName, runID string, input facade.ExecutionSelectionInput, defaultsOnly bool) (facade.ExecutionOptions, error) {
 	effective, options, err := settings.LoadConfigurations(b.Root, b.Home)
 	if err != nil {
 		return facade.ExecutionOptions{}, err
@@ -481,19 +495,50 @@ func (b Backend) ExecutionOptions(configurationName string, input facade.Executi
 			break
 		}
 	}
-	if selected == nil {
+	if selected == nil && !defaultsOnly {
 		return facade.ExecutionOptions{}, fmt.Errorf("unknown configuration %q", configurationName)
 	}
-	admission, err := validate.ResolveEngineAdmission(b.Root, "")
+	if runID != "" {
+		f, err := facade.Open(b.Root, runID)
+		if err != nil {
+			return facade.ExecutionOptions{}, err
+		}
+		run, err := f.Show()
+		if err != nil {
+			return facade.ExecutionOptions{}, err
+		}
+		if run.Configuration.Name != configurationName {
+			return facade.ExecutionOptions{}, fmt.Errorf("run is bound to a different configuration")
+		}
+		var result facade.ExecutionOptions
+		if defaultsOnly {
+			result, err = f.QueryExecutionDefaults(input)
+		} else {
+			result, err = f.QueryExecutionOptions(input)
+		}
+		if err != nil {
+			return result, err
+		}
+		var native map[string]string
+		if run.Settings != nil {
+			native = run.Settings.Values.Native
+		}
+		result.Installed = installedExecutables(native, result.Platforms)
+		return result, nil
+	}
+	admission, err := validate.ResolveEngineAdmission(b.Root, b.PackageRoot)
 	if err != nil {
 		return facade.ExecutionOptions{}, err
 	}
 	node := executionNodeID(input.Node)
-	current := selected.Configuration.EffectiveExecutionChoice(node, settings.ExecutionChoice{
+	current := settings.ExecutionChoice{
 		Provider:        admission.Provider,
 		Model:           effective.Values.Model,
 		ReasoningEffort: effective.Values.ReasoningEffort,
-	})
+	}
+	if !defaultsOnly {
+		current = selected.Configuration.EffectiveExecutionChoice(node, current)
+	}
 	result, err := facade.QueryExecutionOptions(b.Root, admission.Target, effective.Values.Native, current, input)
 	if err != nil {
 		return result, err

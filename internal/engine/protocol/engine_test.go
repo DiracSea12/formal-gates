@@ -474,7 +474,9 @@ func TestSubmitFingerprintIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request event: %v", err)
 	}
-	_, err = engine.Submit(request, Observation{Facts: decision.Observation{Facts: []decision.Fact{{Source: decision.SourceFile, Key: "input", Value: "different-observation"}}}})
+	diverged := userConfirmation()
+	diverged.Facts = decision.Observation{Facts: []decision.Fact{{Source: decision.SourceFile, Key: "input", Value: "different-observation"}}}
+	_, err = engine.Submit(request, diverged)
 	var changed *persistence.FingerprintChangedError
 	if !errors.As(err, &changed) {
 		t.Fatalf("fingerprint mismatch error is %v, want *persistence.FingerprintChangedError", err)

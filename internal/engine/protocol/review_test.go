@@ -294,7 +294,7 @@ func askAndDecide(t *testing.T, engine *Engine, control ControlKind, requestID s
 	if control == ControlSelectRoute && payload != nil && payload.Route != nil {
 		configureRouteChange(t, engine, payload.Route)
 	}
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	request := controlRequestEvent(t, control, requestID, payload, options)
 	if _, err := engine.Submit(request, observedInput); err != nil {
 		t.Fatalf("submit request: %v", err)
@@ -882,7 +882,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("start-readiness evidence before product-review PASS", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		product := issueReady(t, engine)[0]
 		// 产品审先 effective PASS：技术审载体步才可达（拓扑上依赖产品审
 		// 载体）并被补位签发；随后整轮作废把产品审刷回 PENDING——在途技
@@ -930,7 +930,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 		if err != nil {
 			t.Fatalf("request: %v", err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("submit request: %v", err)
 		}
 		if _, err := engine.Freshness("req-topo-early"); err == nil || rejectionCode(t, err) != CodeRequestResolved {
@@ -947,7 +947,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 			t.Fatalf("decide: %v", err)
 		}
 		durable := stateBytesOf(t, dir)
-		if _, err := engine.Submit(decide, Observation{}); err == nil {
+		if _, err := engine.Submit(decide, userConfirmation()); err == nil {
 			t.Fatal("topology decide accepted on the superseded ask")
 		} else if code := rejectionCode(t, err); code != CodeRequestResolved {
 			t.Fatalf("superseded topology decide code = %q", code)
@@ -972,7 +972,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatalf("legal initial route request: %v", err)
 		}
 		series := engine.LoadMustSucceed(t).State.ReviewSeries.ProductReview
@@ -995,7 +995,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := stateBytesOf(t, dir)
-		if _, err := engine.Submit(approve, Observation{}); err == nil {
+		if _, err := engine.Submit(approve, userConfirmation()); err == nil {
 			t.Fatal("route decision accepted after its product prerequisite was invalidated")
 		} else if code := rejectionCode(t, err); code != CodeRequestResolved {
 			t.Fatalf("invalidated-prerequisite decision code = %q (%v)", code, err)
@@ -1080,7 +1080,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 		askAndDecide(t, engine, ControlConfirmTopology, "req-topology", topologyOptions(), "no-split", &ReviewDecisionPayload{Topology: &TopologyDecision{
 			Decision: "no-split", Note: "建议不拆",
 		}})
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		for name, route := range map[string]*RouteDecision{
 			"merge-candidate":             {Gates: []string{"blackbox", "whitebox", "merge", "gate.quality"}},
 			"merge-candidate-with-subset": {Gates: []string{"blackbox", "whitebox", "merge", "gate.quality"}, Selected: []string{"gate.quality"}},
@@ -1127,7 +1127,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("review control decide without payload", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		// 前置审查须先满足，拓扑 Ask 才是可决的当前 Ask。
 		product := issueReady(t, engine)[0]
 		submitVerifiedReviewResult(t, engine, "result-product-1", product, reviewEvidence(review.ProductReview, "dispatch-product-1", "", "PASS", "clean", nil))
@@ -1162,7 +1162,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("grant choice without the roundGrant branch is rejected, not a panic", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		request, err := NewRequestEvent("req-grant-nopayload", ControlReviewRoundGrant, grantOptions()...)
 		if err != nil {
 			t.Fatalf("request: %v", err)
@@ -1236,7 +1236,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("non-review control cannot carry review payload", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		request, err := NewRequestEvent("req-cancel-payload", ControlAbort, AskOption{ID: "cancel", Label: "取消终止"})
 		if err != nil {
 			t.Fatalf("request: %v", err)
@@ -1267,7 +1267,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("stale freshness on a review decide", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		product := issueReady(t, engine)[0]
 		submitVerifiedReviewResult(t, engine, "result-product-1", product, reviewEvidence(review.ProductReview, "dispatch-product-1", "", "PASS", "clean", nil))
 		readiness := pendingActionID(t, engine)
@@ -1310,7 +1310,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("duplicate result digest rejected", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "round.one", "round.two")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		first := issueReady(t, engine)[0]
 		evidence := reviewEvidence(review.ProductReview, first, "", "FAIL", "same bytes", []review.Finding{
 			{Severity: "P1", Message: "same finding"},
@@ -1333,7 +1333,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("review evidence with a stale requirement revision", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		product := issueReady(t, engine)[0]
 		if _, err := engine.Submit(spawnReceipt(t, "spawn-stale-revision", product, "agent-stale-revision"), observedInput); err != nil {
 			t.Fatalf("spawn: %v", err)
@@ -1361,7 +1361,7 @@ func TestReviewGatingNegatives(t *testing.T) {
 	t.Run("review content participates in result identity", func(t *testing.T) {
 		cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
 		engine, dir := reviewEngine(t, cd, reg)
-		observedInput := Observation{}
+		observedInput := userConfirmation()
 		product := issueReady(t, engine)[0]
 		evidence := reviewEvidence(review.ProductReview, "dispatch-identity", "", "PASS", "first verdict", nil)
 		submitVerifiedReviewResult(t, engine, "result-identity", product, evidence)
@@ -1787,7 +1787,7 @@ func rejectRouteRequest(t *testing.T, engine *Engine, dir, requestID string, gat
 // 只围绕决定提交本身（Ask 落账是合法提交，不属于被拒部分）。
 func askAndDecideRejecting(t *testing.T, engine *Engine, dir string, control ControlKind, requestID string, options []AskOption, choice AskOptionID, payload *ReviewDecisionPayload) error {
 	t.Helper()
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	request := controlRequestEvent(t, control, requestID, payload, options)
 	if _, err := engine.Submit(request, observedInput); err != nil {
 		t.Fatalf("submit request: %v", err)
@@ -2361,14 +2361,14 @@ func TestQuarantinedReviewReplaysAfterBarrierLift(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := engine.Submit(request, Observation{}); err != nil {
+			if _, err := engine.Submit(request, userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 			event, err := NewReviewWorkerResultEvent("quarantine-result", action, testProvider, "sha256:quarantine-result", evidence)
 			if err != nil {
 				t.Fatal(err)
 			}
-			acceptance, err := engine.Submit(event, Observation{})
+			acceptance, err := engine.Submit(event, userConfirmation())
 			if err != nil || acceptance.Status != "QUARANTINED" {
 				t.Fatalf("quarantine = %+v, %v", acceptance, err)
 			}

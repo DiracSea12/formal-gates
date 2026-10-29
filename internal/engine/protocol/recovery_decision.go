@@ -60,6 +60,9 @@ func (e *Engine) advanceRecoveries(s *State, revision uint64) error {
 			if !decided {
 				continue
 			}
+			if record.Handoff && d.Choice == "resume" {
+				continue
+			}
 			switch d.Choice {
 			case "resume":
 				action = RecoveryResumeAttempt
@@ -253,5 +256,8 @@ func (e *Engine) applyAttemptRecovery(s *State, pending PendingAction, attempt A
 	obsolete := s.ObsoleteActions[pending.ActionID]
 	obsolete.ReplacedBy = replacement.ActionID
 	s.ObsoleteActions[pending.ActionID] = obsolete
+	if handoff {
+		s.handoffTaskMessages(pending.ActionID, replacement.ActionID, replacement.ID)
+	}
 	return nil
 }

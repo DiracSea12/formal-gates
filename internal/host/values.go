@@ -53,3 +53,31 @@ func ConversationSession(metadata json.RawMessage) (string, error) {
 	}
 	return session, nil
 }
+
+// ConversationTurn reads the actual Codex tools/call turn, including the
+// encoded metadata form supplied by native clients.
+func ConversationTurn(metadata json.RawMessage) (string, error) {
+	var context struct {
+		Codex json.RawMessage `json:"x-codex-turn-metadata"`
+	}
+	if len(metadata) == 0 {
+		return "", nil
+	}
+	if err := json.Unmarshal(metadata, &context); err != nil {
+		return "", err
+	}
+	if len(context.Codex) == 0 {
+		return "", nil
+	}
+	var encoded string
+	if json.Unmarshal(context.Codex, &encoded) == nil {
+		context.Codex = json.RawMessage(encoded)
+	}
+	var turn struct {
+		ID string `json:"turn_id"`
+	}
+	if err := json.Unmarshal(context.Codex, &turn); err != nil {
+		return "", err
+	}
+	return turn.ID, nil
+}

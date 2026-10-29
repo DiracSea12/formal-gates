@@ -45,13 +45,14 @@ func TestWorkflowTerminalCleanupRetiresProgramPayloads(t *testing.T) {
 				return position
 			}
 			{
+				// 中断与处置都是用户专属控制；--conversation 表示用户已在对话中决定。
 				position := candidate(call("next", "--request", "ABORT"), "confirmationCandidate")
-				call("submit", "--confirmation-candidate", strconv.Itoa(position), "--single-step")
+				call("submit", "--confirmation-candidate", strconv.Itoa(position), "--conversation", "--single-step")
 				position = candidate(call("next", "--ask", "1", "--choice", "abort"), "confirmationCandidate")
 				payloadPosition = position
-				call("submit", "--confirmation-candidate", strconv.Itoa(position), "--single-step")
+				call("submit", "--confirmation-candidate", strconv.Itoa(position), "--conversation", "--single-step")
 				before := snapshotEngineRunTree(t, root, runID)
-				call("submit", "--confirmation-candidate", strconv.Itoa(position), "--single-step")
+				call("submit", "--confirmation-candidate", strconv.Itoa(position), "--conversation", "--single-step")
 				if !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, runID)) {
 					t.Fatal("repeated original confirmation changed its accepted projection")
 				}

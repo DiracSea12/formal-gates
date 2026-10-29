@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/settings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -34,7 +36,19 @@ type PromptDefinition struct {
 	ID          string
 	Content     string
 	Description string
+	Layer       string   `json:",omitempty"`
+	Path        string   `json:",omitempty"`
+	Layers      []string `json:",omitempty"`
 }
+
+// Gate keeps the normal prompt definition together with its effective source.
+type Gate = PromptDefinition
+
+const (
+	PackageLayer = "package"
+	UserLayer    = "user"
+	ProjectLayer = "project"
+)
 
 type PromptCatalog struct {
 	Base    string
@@ -43,18 +57,41 @@ type PromptCatalog struct {
 }
 
 func LoadPromptCatalog(root string) (PromptCatalog, error) {
+	return loadPromptCatalog(root, nil, false)
+}
+
+func loadPromptCatalog(root string, observe func(string, string, []byte), withGateSources bool) (PromptCatalog, error) {
 	root = lifecycle.CleanRoot(root)
 	base, err := readPromptFile(filepath.Join(root, "prompts", "reviewer-base.md"))
 	if err != nil {
 		return PromptCatalog{}, fmt.Errorf("reviewer base: %w", err)
 	}
-	gates, err := discoverPromptDirectory(filepath.Join(root, "gates"))
+	gateDir := filepath.Join(root, "gates")
+	gates, err := discoverPromptDirectory(gateDir, func(path string, data []byte) {
+		if observe != nil {
+			observe(PackageLayer, path, data)
+		}
+	})
 	if err != nil {
+		if withGateSources {
+			return PromptCatalog{}, fmt.Errorf("%s gates %s: %w", PackageLayer, gateDir, err)
+		}
 		return PromptCatalog{}, fmt.Errorf("gate catalog: %w", err)
 	}
 	for _, gate := range gates {
-		if gate.ID == "qa" || gate.ID == BlackboxQAID || gate.ID == WhiteboxQAID || gate.ID == MergeQAID {
-			return PromptCatalog{}, fmt.Errorf("gate catalog: gate id %q is reserved for built-in QA", gate.ID)
+		if gate.ID != MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
+			return PromptCatalog{}, fmt.Errorf("%s gates %s: gate id %q is reserved", PackageLayer, gateDir, gate.ID)
+		}
+	}
+	if withGateSources {
+		gateDir, err = filepath.Abs(gateDir)
+		if err != nil {
+			return PromptCatalog{}, err
+		}
+		for index := range gates {
+			gates[index].Layer = PackageLayer
+			gates[index].Path = filepath.Join(gateDir, gates[index].ID+".md")
+			gates[index].Layers = []string{PackageLayer}
 		}
 	}
 	actions, err := discoverPromptDirectory(filepath.Join(root, "prompts", "actions"))
@@ -73,6 +110,60 @@ func LoadPromptCatalog(root string) (PromptCatalog, error) {
 		Gates:   gates,
 		Actions: actions,
 	}, nil
+}
+
+// LoadGateCatalog resolves each gate from project, user, then installed package.
+// observe receives each validated source's exact bytes during the same read.
+func LoadGateCatalog(packageRoot, projectRoot, home string, observe ...func(string, string, []byte)) (PromptCatalog, error) {
+	var visitor func(string, string, []byte)
+	if len(observe) != 0 {
+		visitor = observe[0]
+	}
+	catalog, err := loadPromptCatalog(packageRoot, visitor, true)
+	if err != nil {
+		return PromptCatalog{}, err
+	}
+	user, project := settings.GateDirs(projectRoot, home)
+	for _, layer := range []struct{ name, dir string }{{UserLayer, user}, {ProjectLayer, project}} {
+		if _, err := os.Stat(layer.dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return PromptCatalog{}, err
+		}
+		dir, err := filepath.Abs(layer.dir)
+		if err != nil {
+			return PromptCatalog{}, err
+		}
+		gates, err := discoverPromptDirectory(dir, func(path string, data []byte) {
+			if visitor != nil {
+				visitor(layer.name, path, data)
+			}
+		})
+		if err != nil {
+			return PromptCatalog{}, fmt.Errorf("%s gates %s: %w", layer.name, dir, err)
+		}
+		for _, gate := range gates {
+			if gate.ID != MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
+				return PromptCatalog{}, fmt.Errorf("%s gates %s: gate id %q is reserved", layer.name, dir, gate.ID)
+			}
+			gate.Layer, gate.Path, gate.Layers = layer.name, filepath.Join(dir, gate.ID+".md"), []string{layer.name}
+			index := -1
+			for i := range catalog.Gates {
+				if catalog.Gates[i].ID == gate.ID {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				catalog.Gates = append(catalog.Gates, gate)
+			} else {
+				gate.Layers = append(catalog.Gates[index].Layers, layer.name)
+				catalog.Gates[index] = gate
+			}
+		}
+	}
+	sort.Slice(catalog.Gates, func(i, j int) bool { return catalog.Gates[i].ID < catalog.Gates[j].ID })
+	return catalog, nil
 }
 
 func PackageRouteCandidates(root string) ([]string, error) {
@@ -131,7 +222,7 @@ func (catalog PromptCatalog) RouteCandidates() []string {
 	return ids
 }
 
-func discoverPromptDirectory(dir string) ([]PromptDefinition, error) {
+func discoverPromptDirectory(dir string, observers ...func(string, []byte)) ([]PromptDefinition, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -152,13 +243,26 @@ func discoverPromptDirectory(dir string) ([]PromptDefinition, error) {
 		if !IDPattern.MatchString(id) {
 			return nil, fmt.Errorf("invalid prompt filename %q", name)
 		}
-		content, err := readPromptFile(filepath.Join(dir, name))
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		description, err := promptDescription(content)
+		if !utf8.Valid(data) {
+			return nil, fmt.Errorf("%s: content is not valid UTF-8", name)
+		}
+		content := strings.TrimSpace(string(data))
+		if content == "" {
+			return nil, fmt.Errorf("%s: content is empty", name)
+		}
+		description, err := PromptDescription(content)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, observe := range observers {
+			if observe != nil {
+				observe(path, data)
+			}
 		}
 		definitions = append(definitions, PromptDefinition{ID: id, Content: content, Description: description})
 	}
@@ -207,8 +311,9 @@ func expandSharedBlocks(dir string, actions []PromptDefinition) error {
 	return nil
 }
 
-func promptDescription(content string) (string, error) {
-	metadata, _, err := promptFrontmatter(content)
+// PromptDescription validates and reads metadata from normalized prompt content.
+func PromptDescription(content string) (string, error) {
+	metadata, _, err := promptFrontmatter(strings.TrimSpace(content))
 	if err != nil || metadata == nil {
 		return "", err
 	}

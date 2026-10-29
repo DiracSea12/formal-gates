@@ -1212,19 +1212,19 @@ func TestZcodeValidateBindingAndVerifySource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := zcodeValidateBinding(decodeTestJSON(t, `{"provider": "dsh", "files": {}}`)); err == nil ||
+	if err := registeredNativeImplementation(t, "zcode").validateBinding(decodeTestJSON(t, `{"provider": "dsh", "files": {}}`)); err == nil ||
 		err.Error() != "HOST_BINDING: provider differs" {
 		t.Fatalf("foreign provider: %v", err)
 	}
 	changed := map[string]any{"provider": "zcode", "files": map[string]any{
 		node: map[string]any{"sha256": strings.Repeat("0", 64), "size": 1}}}
-	if err := zcodeValidateBinding(changed); err == nil ||
+	if err := registeredNativeImplementation(t, "zcode").validateBinding(changed); err == nil ||
 		err.Error() != "HOST_CHANGED: bound native executable/script changed: "+node {
 		t.Fatalf("changed proof: %v", err)
 	}
 	valid := map[string]any{"provider": "zcode", "files": map[string]any{
 		node: nodeProof, script: scriptProof}}
-	if err := zcodeValidateBinding(valid); err != nil {
+	if err := registeredNativeImplementation(t, "zcode").validateBinding(valid); err != nil {
 		t.Fatalf("valid binding: %v", err)
 	}
 

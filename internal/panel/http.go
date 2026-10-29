@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ var ui embed.FS
 
 // configurationRequest is the typed body for POST /api/configurations.
 type configurationRequest struct {
+	Root      string                  `json:"root"`
 	Operation string                  `json:"operation"`
 	Scope     string                  `json:"scope"`
 	Name      string                  `json:"name"`
@@ -33,42 +35,103 @@ type configurationRequest struct {
 
 // settingRequest is the typed body for POST /api/settings.
 type settingRequest struct {
+	Model    string            `json:"model,omitempty"`
+	Root     string            `json:"root"`
 	Name     string            `json:"name"`
 	Value    string            `json:"value"`
 	Expected map[string]string `json:"expected"`
 }
 
+// gateRequest carries the opened source and revision for each gate mutation.
+type gateRequest struct {
+	Root      string            `json:"root"`
+	Operation string            `json:"operation"`
+	ID        string            `json:"id"`
+	Layer     string            `json:"layer"`
+	Path      string            `json:"path"`
+	Layers    []string          `json:"layers"`
+	Content   string            `json:"content"`
+	Revision  string            `json:"revision"`
+	Expected  map[string]string `json:"expected"`
+}
+
 // intakeCheckRequest is the typed body for POST /api/intake/check.
 type intakeCheckRequest struct {
+	Root          string `json:"root"`
 	Candidate     string `json:"candidate"`
 	Configuration string `json:"configuration"`
 }
 
 type handler struct {
-	backend Backend
-	host    string
-	token   string
-	server  *Server
+	home   string
+	host   string
+	token  string
+	server *Server
 }
 
 // NewHandler serves the panel API. Every request must carry the loopback Host
 // this listener bound; writes additionally require the page Origin and the
 // per-launch token so another site cannot drive the endpoints.
-func NewHandler(backend Backend, host, token string) http.Handler {
-	h := &handler{backend: backend, host: host, token: token}
+func NewHandler(home, host, token string) http.Handler {
+	h := &handler{home: home, host: host, token: token}
 	mux := http.NewServeMux()
 	h.registerRoutes(mux)
 	return mux
 }
 
+// backendFor resolves one project's backend projection. The panel service is
+// machine-wide. A window request binds its root and installed package to the
+// original session; independent requests retain automatic admission.
+func (h *handler) backendFor(root string, requests ...*http.Request) (Backend, error) {
+	if strings.TrimSpace(root) == "" {
+		return Backend{}, fmt.Errorf("project root is required")
+	}
+	canonical, err := CanonicalRoot(root)
+	if err != nil {
+		return Backend{}, err
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return Backend{}, err
+	}
+	if !info.IsDir() {
+		return Backend{}, fmt.Errorf("project root is not a directory")
+	}
+	backend := Backend{Root: canonical, Home: h.home}
+	if len(requests) != 0 {
+		id := requests[0].Header.Get("X-Formal-Gates-Window")
+		if id != "" {
+			if h.server == nil {
+				return Backend{}, fmt.Errorf("unknown window")
+			}
+			h.server.mu.Lock()
+			window, known := h.server.windows[id]
+			if known && window.open && window.root == canonical {
+				backend.PackageRoot = window.packageRoot
+			} else {
+				known = false
+			}
+			h.server.mu.Unlock()
+			if !known {
+				return Backend{}, fmt.Errorf("unknown window or project root does not match window")
+			}
+		}
+	}
+	return backend, nil
+}
+
+// windowBackend resolves the backend of the project a window belongs to.
+func (h *handler) windowBackend(w *windowSession) (Backend, error) {
+	backend, err := h.backendFor(w.root)
+	backend.PackageRoot = w.packageRoot
+	return backend, err
+}
+
 func (h *handler) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/state", h.state)
 	mux.HandleFunc("GET /api/gates", h.gates)
+	mux.HandleFunc("POST /api/gates", h.gateEdit)
 	mux.HandleFunc("GET /api/reviews", h.reviews)
-	mux.HandleFunc("POST /api/reviews/disposition", h.reviewDisposition)
-	mux.HandleFunc("POST /api/continuation/preview", h.continuationPreview)
-	mux.HandleFunc("POST /api/continuation/confirm", h.continuationConfirm)
-	mux.HandleFunc("POST /api/requirement-change/keep", h.keepRequirement)
 	mux.HandleFunc("GET /api/execution-options", h.executionOptions)
 	mux.HandleFunc("POST /api/configurations", h.configurations)
 	mux.HandleFunc("POST /api/settings", h.settingsEdit)
@@ -124,7 +187,7 @@ func writeError(w http.ResponseWriter, status int, message string) {
 func fail(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	switch {
-	case strings.Contains(err.Error(), "changed since it was read"):
+	case strings.Contains(err.Error(), "changed since it was read"), errors.Is(err, errGateChanged):
 		status = http.StatusConflict
 	case strings.Contains(err.Error(), "UNREGISTERED_INSTALL"):
 		status = http.StatusServiceUnavailable
@@ -142,7 +205,12 @@ func (h *handler) state(w http.ResponseWriter, r *http.Request) {
 	if !h.guardRead(w, r) {
 		return
 	}
-	state, err := h.backend.State()
+	backend, err := h.backendFor(r.URL.Query().Get("root"), r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	state, err := backend.State()
 	if err != nil {
 		fail(w, err)
 		return
@@ -154,12 +222,54 @@ func (h *handler) gates(w http.ResponseWriter, r *http.Request) {
 	if !h.guardRead(w, r) {
 		return
 	}
-	gates, err := h.backend.Gates()
+	backend, err := h.backendFor(r.URL.Query().Get("root"), r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"gates": gates})
+	gates, err := backend.Gates()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, gates)
+}
+
+func (h *handler) gateEdit(w http.ResponseWriter, r *http.Request) {
+	if !h.guardWrite(w, r) {
+		return
+	}
+	var request gateRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	backend, err := h.backendFor(request.Root, r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var deletion GateDeletion
+	path := request.Path
+	switch request.Operation {
+	case "create":
+		path, err = backend.CreateGate(request.ID, request.Layers, request.Content)
+	case "save":
+		err = backend.SaveGate(request.ID, request.Layer, request.Path, request.Content, request.Revision)
+	case "delete":
+		if !revisionsPresent(request.Expected) {
+			writeError(w, http.StatusBadRequest, "expected must carry both user and project revisions")
+			return
+		}
+		deletion, err = backend.DeleteGate(request.ID, request.Layer, request.Path, request.Revision, request.Layers, request.Expected)
+	default:
+		writeError(w, http.StatusBadRequest, "unknown operation "+request.Operation)
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "deletion": deletion, "revision": gateRevision([]byte(request.Content)), "path": path})
 }
 
 func (h *handler) executionOptions(w http.ResponseWriter, r *http.Request) {
@@ -167,12 +277,18 @@ func (h *handler) executionOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	options, err := h.backend.ExecutionOptions(query.Get("configuration"), facade.ExecutionSelectionInput{
+	backend, err := h.backendFor(query.Get("root"), r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	options, err := backend.ExecutionOptions(query.Get("configuration"), query.Get("runId"), facade.ExecutionSelectionInput{
 		Node:     query.Get("node"),
 		Platform: query.Get("platform"),
 		Model:    query.Get("model"),
 		Effort:   query.Get("effort"),
-	})
+		Refresh:  query.Get("refresh") == "1",
+	}, query.Get("defaults") == "1")
 	if err != nil {
 		fail(w, err)
 		return
@@ -196,7 +312,11 @@ func (h *handler) configurations(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "expected must carry both user and project revisions")
 		return
 	}
-	var err error
+	backend, err := h.backendFor(request.Root, r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	created := ""
 	switch request.Operation {
 	case "save":
@@ -204,15 +324,15 @@ func (h *handler) configurations(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "candidate is required for save")
 			return
 		}
-		_, err = h.backend.Save(request.Scope, request.Name, *request.Candidate, request.Overwrite, request.Expected, request.RunID)
+		_, err = backend.Save(request.Scope, request.Name, *request.Candidate, request.Overwrite, request.Expected, request.RunID)
 	case "copy":
-		created, err = h.backend.Copy(request.Scope, request.Source, request.Expected)
+		created, err = backend.Copy(request.Scope, request.Source, request.Expected)
 	case "rename":
-		_, err = h.backend.Rename(request.Scope, request.Name, request.NewName, request.Expected)
+		_, err = backend.Rename(request.Scope, request.Name, request.NewName, request.Expected)
 	case "delete":
-		_, err = h.backend.Delete(request.Scope, request.Name, request.Expected)
+		_, err = backend.Delete(request.Scope, request.Name, request.Expected)
 	case "use":
-		_, err = h.backend.Use(request.Name, request.Expected)
+		_, err = backend.Use(request.Name, request.Expected)
 	default:
 		writeError(w, http.StatusBadRequest, "unknown operation "+request.Operation)
 		return
@@ -240,7 +360,12 @@ func (h *handler) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "expected must carry both user and project revisions")
 		return
 	}
-	effective, err := h.backend.EditPanelSetting(request.Name, request.Value, request.Expected)
+	backend, err := h.backendFor(request.Root, r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	effective, err := backend.editPanelSetting(r.Context(), request.Name, request.Value, request.Model, request.Expected)
 	if err != nil {
 		fail(w, err)
 		return
@@ -260,7 +385,12 @@ func (h *handler) intakeCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "candidate and configuration are required")
 		return
 	}
-	check, err := h.backend.CheckIntake(request.Candidate, request.Configuration)
+	backend, err := h.backendFor(request.Root, r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	check, err := backend.CheckIntake(request.Candidate, request.Configuration)
 	if err != nil {
 		fail(w, err)
 		return
@@ -271,9 +401,11 @@ func (h *handler) intakeCheck(w http.ResponseWriter, r *http.Request) {
 // Window request types carry the bodies and query
 // for the window session endpoints.
 type windowSelectRequest struct {
-	Intake        string `json:"intake,omitempty"`
-	Window        string `json:"window"`
-	Configuration string `json:"configuration"`
+	Expected      map[string]string `json:"expected,omitempty"`
+	Root          string            `json:"root,omitempty"`
+	Intake        string            `json:"intake,omitempty"`
+	Window        string            `json:"window"`
+	Configuration string            `json:"configuration"`
 }
 
 type windowHeartbeatRequest struct {
@@ -293,6 +425,8 @@ func (h *handler) registerWindowRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/requirement", h.requirement)
 	mux.HandleFunc("POST /api/windows/open", h.windowOpen)
 	mux.HandleFunc("POST /api/window/heartbeat", h.windowHeartbeat)
+	mux.HandleFunc("POST /api/window/run", h.windowRun)
+	mux.HandleFunc("POST /api/window/program-path", h.programPath)
 	mux.HandleFunc("POST /api/window/select", h.windowSelect)
 	mux.HandleFunc("POST /api/window/close", h.windowClose)
 }
@@ -312,7 +446,12 @@ func (h *handler) requirement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown window")
 		return
 	}
-	document, err := h.backend.Requirement(intake, r.URL.Query().Get("runId"))
+	backend, err := h.windowBackend(session)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	document, err := backend.Requirement(intake, r.URL.Query().Get("runId"))
 	if err != nil {
 		fail(w, err)
 		return
@@ -323,7 +462,10 @@ func (h *handler) requirement(w http.ResponseWriter, r *http.Request) {
 // windowOpenRequest opens or reuses an editor window for a lifecycle client.
 // It manages windows only; nothing here starts, resets, or drives a run.
 type windowOpenRequest struct {
-	Intake string `json:"intake"`
+	PackageRoot string `json:"packageRoot,omitempty"`
+	Root        string `json:"root"`
+	Intake      string `json:"intake"`
+	RunID       string `json:"runId"`
 }
 
 func (h *handler) windowOpen(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +476,7 @@ func (h *handler) windowOpen(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	window, reused, err := h.server.openWindow(request.Intake)
+	window, reused, err := h.server.openWindow(request.Root, request.Intake, request.RunID, request.PackageRoot)
 	if err != nil {
 		fail(w, err)
 		return
@@ -408,7 +550,12 @@ func (h *handler) windowGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if intake, _ := view["intakePath"].(string); intake != "" {
-		check, err := h.backend.CheckIntakeFreshness(intake)
+		backend, err := h.windowBackend(session)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		check, err := backend.CheckIntakeFreshness(intake)
 		if err != nil {
 			fail(w, err)
 			return
@@ -441,6 +588,43 @@ func (h *handler) windowHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// windowRun changes the run associated with a window while holding the same
+// lock used to open and reuse windows.
+func (h *handler) windowRun(w http.ResponseWriter, r *http.Request) {
+	if !h.guardWrite(w, r) {
+		return
+	}
+	var request struct {
+		Window string `json:"window"`
+		RunID  string `json:"runId"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	h.server.mu.Lock()
+	defer h.server.mu.Unlock()
+	session, ok := h.server.windows[request.Window]
+	if !ok || !session.open {
+		writeError(w, http.StatusNotFound, "unknown window")
+		return
+	}
+	if session.mode == "intake" {
+		writeError(w, http.StatusConflict, "intake window cannot select a run")
+		return
+	}
+	if other := h.server.matchingWindowLocked(session.root, "", request.RunID); other != nil && other != session {
+		writeError(w, http.StatusConflict, "该 run 已在其他面板窗口打开")
+		return
+	}
+	session.runID = request.RunID
+	if request.RunID == "" {
+		session.mode = "library"
+	} else {
+		session.mode = "run"
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
 // windowSelect runs the saved configuration through the intake checks. A
 // superseded candidate resolves the caller's waiter but leaves the window
 // open as a library/run window.
@@ -455,9 +639,20 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 	h.server.mu.Lock()
 	session, known := h.server.windows[request.Window]
 	if request.Intake != "" {
+		if strings.TrimSpace(request.Root) == "" {
+			h.server.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "project root is required")
+			return
+		}
+		root, rootErr := CanonicalRoot(request.Root)
+		if rootErr != nil {
+			h.server.mu.Unlock()
+			writeError(w, http.StatusBadRequest, rootErr.Error())
+			return
+		}
 		known = false
 		for _, current := range h.server.windows {
-			if current.open && current.mode == "intake" && current.intakePath == request.Intake {
+			if current.open && current.mode == "intake" && current.root == root && current.intakePath == request.Intake {
 				session, known = current, true
 				break
 			}
@@ -498,12 +693,51 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "result": result})
 	}
 	var selection facade.IntakeSelection
-	var err error
-	if request.Intake != "" {
-		selection, err = facade.CheckIntakeSelection(h.server.backend.Root, session.intakePath, request.Configuration)
-	} else {
-		selection, err = facade.SelectIntake(h.server.backend.Root, session.intakePath, request.Configuration, h.server.backend.Home)
+	backend, err := h.windowBackend(session)
+	if err != nil {
+		fail(w, err)
+		return
 	}
+	var result Result
+	if request.Intake != "" {
+		selection, err = facade.CheckIntakeSelection(backend.Root, session.intakePath, request.Configuration)
+	} else {
+		if !revisionsPresent(request.Expected) {
+			writeError(w, http.StatusBadRequest, "expected must carry both user and project revisions")
+			return
+		}
+		selection, err = facade.SelectIntake(r.Context(), backend.Root, session.intakePath, request.Configuration, func(choice facade.IntakeSelection, configured settings.Configuration) error {
+			disabled := []string{}
+			if configured.FlowSelection != nil {
+				disabled = configured.FlowSelection.Disabled
+			}
+			result = Result{Status: "selected", Configuration: choice.Configuration, Disabled: disabled}
+			return nil
+		}, func(write func() error) error {
+			// The owner holds configuration and selection locks; the window mutex
+			// orders cancellation against this exact write and its selected result.
+			current, err := settings.Revisions(backend.Root, backend.Home)
+			if err != nil {
+				return err
+			}
+			for _, scope := range []string{"user", "project"} {
+				if current[scope] != request.Expected[scope] {
+					return fmt.Errorf("the %s configuration file changed since it was read; reload the settings and retry", scope)
+				}
+			}
+			h.server.mu.Lock()
+			defer h.server.mu.Unlock()
+			if !session.open || session.mode != "intake" || session.result != nil {
+				return fmt.Errorf("intake window selection is no longer current")
+			}
+			if err := write(); err != nil {
+				return err
+			}
+			h.server.resolveLocked(session, result)
+			return nil
+		}, backend.Home)
+	}
+
 	if err != nil {
 		if strings.HasPrefix(err.Error(), facade.InvalidIntakeConfirmation) || os.IsNotExist(err) {
 			supersede(err.Error())
@@ -512,21 +746,23 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	_, options, err := settings.LoadConfigurations(h.server.backend.Root, h.server.backend.Home)
-	if err != nil {
-		fail(w, err)
-		return
+	if request.Intake != "" {
+		_, options, err := settings.LoadConfigurations(backend.Root, backend.Home)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		configured, err := settings.SelectConfiguration(options, selection.Configuration)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		disabled := []string{}
+		if configured.Configuration.FlowSelection != nil {
+			disabled = configured.Configuration.FlowSelection.Disabled
+		}
+		result = Result{Status: "selected", Configuration: selection.Configuration, Disabled: disabled}
 	}
-	configured, err := settings.SelectConfiguration(options, selection.Configuration)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	disabled := []string{}
-	if configured.Configuration.FlowSelection != nil {
-		disabled = configured.Configuration.FlowSelection.Disabled
-	}
-	result := Result{Status: "selected", Configuration: selection.Configuration, Disabled: disabled}
 	h.server.closeWindow(session, result)
 	writeJSON(w, map[string]any{"ok": true, "result": result})
 }
@@ -544,7 +780,7 @@ func (h *handler) windowClose(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown window")
 		return
 	}
-	h.server.closeWindow(session, h.server.endResult(session, "cancelled"))
+	h.server.closeWindow(session, h.server.endResult(session, "cancelled", ReasonWindowClosed))
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -586,6 +822,8 @@ func (h *handler) page(w http.ResponseWriter, r *http.Request) {
 		bootstrap = map[string]string{
 			"window":     session.id,
 			"mode":       session.mode,
+			"root":       session.root,
+			"runId":      session.runID,
 			"intakePath": session.intakePath,
 			"token":      h.token,
 		}
@@ -617,59 +855,58 @@ func (h *handler) reviews(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "runId is required")
 		return
 	}
-	value, err := h.backend.Reviews(r.URL.Query().Get("runId"))
+	backend, err := h.backendFor(r.URL.Query().Get("root"), r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	value, err := backend.Reviews(r.URL.Query().Get("runId"))
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	writeJSON(w, value)
 }
-func (h *handler) reviewDisposition(w http.ResponseWriter, r *http.Request) {
+
+func (h *handler) programPath(w http.ResponseWriter, r *http.Request) {
 	if !h.guardWrite(w, r) {
 		return
 	}
-	var input reviewDispositionRequest
-	if !decode(w, r, &input) {
+	var request struct {
+		Window   string `json:"window"`
+		Platform string `json:"platform"`
+	}
+	if !decode(w, r, &request) {
 		return
 	}
-	if err := h.backend.disposeReview(input); err != nil {
-		fail(w, err)
+	session, ok := h.server.session(request.Window)
+	if !ok {
+		writeError(w, http.StatusNotFound, "unknown window")
 		return
 	}
-	writeJSON(w, map[string]bool{"ok": true})
-}
-func (h *handler) continuationPreview(w http.ResponseWriter, r *http.Request) {
-	h.continuationControl(w, r, false)
-}
-func (h *handler) keepRequirement(w http.ResponseWriter, r *http.Request) {
-	if !h.guardWrite(w, r) {
+	var program *ExecutionProgram
+	for _, candidate := range executionPrograms() {
+		if candidate.Platform == request.Platform {
+			program = &candidate
+			break
+		}
+	}
+	if program == nil {
+		writeError(w, http.StatusBadRequest, "unknown execution platform")
 		return
 	}
-	var input keepRequirementRequest
-	if !decode(w, r, &input) {
-		return
-	}
-	if err := h.backend.keepRequirement(input); err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, map[string]bool{"ok": true})
-}
-func (h *handler) continuationConfirm(w http.ResponseWriter, r *http.Request) {
-	h.continuationControl(w, r, true)
-}
-func (h *handler) continuationControl(w http.ResponseWriter, r *http.Request, apply bool) {
-	if !h.guardWrite(w, r) {
-		return
-	}
-	var input continuationRequest
-	if !decode(w, r, &input) {
-		return
-	}
-	preview, err := h.backend.continuation(input, apply)
+	path, err := pickProgramPath(r.Context(), program.Platform+" · 选择执行程序")
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, preview)
+	if current, open := h.server.session(request.Window); !open || current != session {
+		writeError(w, http.StatusConflict, "window is no longer open")
+		return
+	}
+	if path == "" {
+		writeJSON(w, map[string]bool{"cancelled": true})
+		return
+	}
+	writeJSON(w, map[string]string{"path": path})
 }

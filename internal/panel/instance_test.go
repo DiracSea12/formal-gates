@@ -50,6 +50,16 @@ func instanceClient(t *testing.T, instance Instance, method, path, body string) 
 	return response
 }
 
+// panelRecordPath is the machine-wide service descriptor tests observe.
+func panelRecordPath(t *testing.T) string {
+	t.Helper()
+	_, record, err := instancePaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
 func TestPanelServiceSingletonOwnership(t *testing.T) {
 	// The window assertions below need a managed browser and a desktop
 	// session.
@@ -71,7 +81,7 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner, err := PrepareService(ctx, Backend{Root: root, Home: home})
+	owner, err := PrepareService(ctx, home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +92,7 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 
 	// A second start in the same project delegates to the same port; it must
 	// never open a second HTTP listener.
-	delegate, err := PrepareService(ctx, Backend{Root: root, Home: home})
+	delegate, err := PrepareService(ctx, home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,25 +105,25 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 	}
 
 	// Same intake reuses its window; a different intake opens a second one.
-	first, err := delegate.OpenWindow(ctx, firstIntake)
+	first, err := delegate.OpenWindow(ctx, root, firstIntake, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := delegate.OpenWindow(ctx, firstIntake)
+	again, err := delegate.OpenWindow(ctx, root, firstIntake, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !again.Reused || again.Window != first.Window {
 		t.Fatalf("same intake did not reuse its window: %+v then %+v", first, again)
 	}
-	second, err := delegate.OpenWindow(ctx, otherIntake)
+	second, err := delegate.OpenWindow(ctx, root, otherIntake, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Reused || second.Window == first.Window {
 		t.Fatalf("different intake did not open a distinct window: %+v", second)
 	}
-	library, err := delegate.OpenWindow(ctx, "")
+	library, err := delegate.OpenWindow(ctx, root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +145,7 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 	}
 
 	// The instance record exists with owner-private permissions.
-	info, err := os.Stat(filepath.Join(root, ".gates", "panel-instance.json"))
+	info, err := os.Stat(panelRecordPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +154,36 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 	}
 }
 
+func TestPanelServiceSharesProjects(t *testing.T) {
+	home := panelHome(t)
+	owner, err := PrepareService(context.Background(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !owner.Owned() {
+		t.Fatal("first caller did not own service")
+	}
+	serveHandle(t, owner)
+	delegate, err := PrepareService(context.Background(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delegate.Owned() || delegate.Instance != owner.Instance {
+		t.Fatal("second project did not share service")
+	}
+	first, err := owner.Server.NewWindow(t.TempDir(), "", "same-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := owner.Server.NewWindow(t.TempDir(), "", "same-run")
+	if err != nil || first.ID == second.ID {
+		t.Fatalf("project windows not isolated: %v", err)
+	}
+}
+
 func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 	home := panelHome(t)
-	root := t.TempDir()
-	record := filepath.Join(root, ".gates", "panel-instance.json")
+	record := panelRecordPath(t)
 	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +192,7 @@ func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 	}
 	// With the lock free, a stale record belongs to a dead owner and is
 	// replaced, not trusted.
-	handle, err := PrepareService(context.Background(), Backend{Root: root, Home: home})
+	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +200,7 @@ func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 		t.Fatal("stale record blocked ownership")
 	}
 	serveHandle(t, handle)
-	delegate, err := PrepareService(context.Background(), Backend{Root: root, Home: home})
+	delegate, err := PrepareService(context.Background(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +211,7 @@ func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 
 func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 	home := panelHome(t)
-	root := t.TempDir()
-	handle, err := PrepareService(context.Background(), Backend{Root: root, Home: home})
+	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +223,7 @@ func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("serve exit = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".gates", "panel-instance.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(panelRecordPath(t)); !os.IsNotExist(err) {
 		t.Fatalf("instance record survived owner exit: %v", err)
 	}
 	response, err := http.Get("http://" + addr + "/api/state")
@@ -197,7 +232,7 @@ func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 		t.Fatal("listener survived owner exit")
 	}
 	// The kernel lock is free again: a new owner starts immediately.
-	next, err := PrepareService(context.Background(), Backend{Root: root, Home: home})
+	next, err := PrepareService(context.Background(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +244,7 @@ func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 
 func TestPanelServiceEmptyStartupGrace(t *testing.T) {
 	home := panelHome(t)
-	root := t.TempDir()
-	handle, err := PrepareService(context.Background(), Backend{Root: root, Home: home})
+	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,8 +264,7 @@ func TestPanelServiceEmptyStartupGrace(t *testing.T) {
 
 func TestPanelWindowOpenRequiresGuards(t *testing.T) {
 	home := panelHome(t)
-	root := t.TempDir()
-	handle, err := PrepareService(context.Background(), Backend{Root: root, Home: home})
+	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,18 +298,17 @@ func TestPanelWindowOpenRequiresGuards(t *testing.T) {
 // kernel lock before publishing its record must not strand waiting callers —
 // the waiter acquires the same lock and takes over as owner.
 func TestWaitOrAcquireTakesOverDeadStarter(t *testing.T) {
-	root := t.TempDir()
-	canonical, err := CanonicalRoot(root)
+	panelHome(t)
+	lockPath, _, err := instancePaths()
 	if err != nil {
 		t.Fatal(err)
 	}
-	lockPath, _ := instancePaths(canonical)
 	starter, err := coordination.AcquirePath(lockPath, "dead starter")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A stale half-written record from the dead starter must not be trusted.
-	record := filepath.Join(canonical, ".gates", "panel-instance.json")
+	record := panelRecordPath(t)
 	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +325,7 @@ func TestWaitOrAcquireTakesOverDeadStarter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	go func() {
-		instance, unlock, err := WaitOrAcquire(ctx, canonical)
+		instance, unlock, err := WaitOrAcquire(ctx)
 		waited <- outcome{instance, unlock, err}
 	}()
 	// While the starter's lock is held the waiter can only wait.
@@ -325,7 +357,7 @@ func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	ctx := context.Background()
-	owner, err := PrepareService(ctx, Backend{Root: root, Home: home})
+	owner, err := PrepareService(ctx, home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,12 +367,16 @@ func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
 	serveHandle(t, owner)
 
 	// Corrupt the configuration after the service is already running.
-	if err := os.WriteFile(filepath.Join(root, ".gates", "config.json"), []byte("{not-json"), 0o600); err != nil {
+	gatesDir := filepath.Join(root, ".gates")
+	if err := os.MkdirAll(gatesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gatesDir, "config.json"), []byte("{not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	// A delegate still discovers and health-checks the live owner.
-	delegate, err := PrepareService(ctx, Backend{Root: root, Home: home})
+	delegate, err := PrepareService(ctx, home)
 	if err != nil {
 		t.Fatalf("bad config blocked delegate discovery: %v", err)
 	}
@@ -352,7 +388,7 @@ func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
 	if _, err := FindBrowser(); err != nil {
 		t.Skipf("no managed browser on this host: %v", err)
 	}
-	window, err := delegate.OpenWindow(ctx, "")
+	window, err := delegate.OpenWindow(ctx, root, "", "")
 	if err != nil {
 		t.Fatalf("bad config service could not open a window: %v", err)
 	}

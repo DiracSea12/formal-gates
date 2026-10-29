@@ -213,14 +213,15 @@ func assertConfirmedMaterial(t *testing.T, d *validationDriver, input protocol.V
 
 // Confirmed full material and native content survive delivery and retained user control.
 func TestConfirmedRequirementDeliveryRetainsHumanBoundary(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, child, _, _ := deliveredChildCheckpoint(t, validationDocument+"\n")
 	f, root := child.f, d.f.root
-	request, err := protocol.NewRequestEvent("checkpoint-user-control", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Cancel"})
+	request, err := f.PrepareControl(ControlInput{Request: protocol.ControlAbort})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, pending, err := f.Submit(request)
+	_, pending, err := f.SubmitConversationControl(request)
 	if err != nil {
 		t.Fatal(err)
 	}

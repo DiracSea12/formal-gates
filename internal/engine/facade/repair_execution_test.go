@@ -18,6 +18,7 @@ import (
 )
 
 func TestRepairMemberRedoUsesCurrentSourceClosure(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, initial, id := nativeRepairReady(t, "P2")
 	p := repairBatchPlan("FINAL")
@@ -216,6 +217,7 @@ func nativeMemberCompletion(t *testing.T, d *validationDriver, id string, in pro
 }
 
 func TestRepairNativeDependenciesAndFinalSelfRun(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, severity := range []string{"P1", "P2"} {
 		for _, tier := range []string{"FINAL", "CHECKPOINT"} {
@@ -326,6 +328,7 @@ func TestRepairNativeDependenciesAndFinalSelfRun(t *testing.T) {
 }
 
 func TestRepairNativeGateFailureKeepsFrozenSource(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, initial, id := nativeRepairReady(t, "P1")
 	p := repairBatchPlan("FINAL")

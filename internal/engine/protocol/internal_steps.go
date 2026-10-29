@@ -21,6 +21,28 @@ type InternalStep struct {
 
 const reviewResultPredicate authoring.PredicateID = "pred.review.post"
 
+// ValidateRuntimeDefinition binds decoded rules to the engine's actual local,
+// durable, predicate and native adapter implementations without executing them.
+func ValidateRuntimeDefinition(cd *compiler.CompiledDefinition, registry *compiler.Registry) error {
+	if err := ValidateDefinitionConditions(cd); err != nil {
+		return err
+	}
+	if _, err := bindInternalSteps(cd, registry, nil); err != nil {
+		return err
+	}
+	for _, step := range cd.Steps {
+		if p, ok := step.Payload.(compiler.CompiledHostActionStep); ok {
+			if !nativeOperation(p.Operation) {
+				return fmt.Errorf("step %q operation %q has no native implementation", step.Header.ID, p.Operation)
+			}
+			if err := validateAdapterPayload(p.Schema, "adapter parameters", map[string]any{}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateDefinitionConditions binds the closed condition references to the
 // typed worker-result contract; other condition implementations are unavailable.
 func ValidateDefinitionConditions(cd *compiler.CompiledDefinition) error {

@@ -195,4 +195,60 @@ func TestProjectRuntimeFilesCollectsInstalledHosts(t *testing.T) {
 	if _, err := ResolveEngineAdmission(home, ""); err == nil || !strings.Contains(err.Error(), "conflicting active registry records") {
 		t.Fatal("read-only inventory weakened formal admission conflict", err)
 	}
+	for name, identity := range map[string]struct{ key, value, provider string }{
+		"claude": {"CLAUDE_CODE_ENTRYPOINT", "cli", host.Claude},
+		"codex":  {"CODEX_HOME", filepath.Join(home, ".codex"), host.Codex},
+	} {
+		for _, other := range []string{"CLAUDE_CODE_ENTRYPOINT", "CODEX_HOME", "CODEX_CLI_PATH"} {
+			t.Setenv(other, "")
+		}
+		t.Setenv(identity.key, identity.value)
+		admission, err := ResolveEngineAdmission(home, "")
+		if err != nil || admission.Provider != identity.provider || !strings.Contains(filepath.ToSlash(admission.Target), "/."+name+"/") {
+			t.Fatalf("calling host %s did not select its own installed record: %+v %v", name, admission, err)
+		}
+	}
+	// Two hosts identifying themselves are still ambiguous.
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	if _, err := ResolveEngineAdmission(home, ""); err == nil || !strings.Contains(err.Error(), "conflicting active registry records") {
+		t.Fatal("two identifying hosts selected an installed record", err)
+	}
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := ResolveEngineAdmission(home, ""); err == nil || !strings.Contains(err.Error(), "no active registry record matches calling host "+host.DeepSeek) {
+			t.Fatal("uninstalled calling host selected another host's record", err)
+		}
+	}
+	admission, err := ResolveEngineAdmission(home, targets[0])
+	if err != nil || admission.Provider != host.Claude {
+		t.Fatalf("explicit installed target lost its identity: %+v %v", admission, err)
+	}
+	byRecord, err := ResolveEngineAdmissionForRun(home, admission.RecordID, admission.RegistryPath)
+	if err != nil || !reflect.DeepEqual(byRecord, admission) {
+		t.Fatalf("run binding selected the ambient host: %+v != %+v, err=%v", byRecord, admission, err)
+	}
+	registry := filepath.Join(home, ".formal-gates", "registry.json")
+	document, err := LoadRegistry(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range document.Records {
+		if record.ID == admission.RecordID {
+			document.Records = []RegistryRecord{record}
+			break
+		}
+	}
+	data, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveEngineAdmission(home, ""); err == nil || !strings.Contains(err.Error(), "no active registry record matches calling host "+host.DeepSeek) {
+		t.Fatal("single installed identity bypassed the calling host", err)
+	}
 }

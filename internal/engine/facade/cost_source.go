@@ -94,7 +94,7 @@ func nativeCostSourcePaths(root string, ref protocol.CostSourceRef, identity str
 		directory := filepath.Join(actionDir, entry.Name())
 		if _, err := os.Stat(filepath.Join(directory, "owner")); os.IsNotExist(err) {
 			var source struct {
-				Host *host.CodexInvocation `json:"host"`
+				Host *host.Invocation `json:"host"`
 			}
 			body, readErr := os.ReadFile(filepath.Join(directory, "native-request.json"))
 			if os.IsNotExist(readErr) {
@@ -125,8 +125,8 @@ func nativeCostSourcePaths(root string, ref protocol.CostSourceRef, identity str
 			continue
 		}
 		var request struct {
-			Provider string                `json:"provider"`
-			Host     *host.CodexInvocation `json:"host"`
+			Provider string           `json:"provider"`
+			Host     *host.Invocation `json:"host"`
 			Engine   struct {
 				Root           string         `json:"root"`
 				RunID          string         `json:"runId"`
@@ -164,7 +164,14 @@ func nativeCostSourcePaths(root string, ref protocol.CostSourceRef, identity str
 				continue
 			}
 			path := request.Host.Transcript
-			if _, err := cost.ParseTranscript(ref.Provider, path); err != nil {
+			if request.Host.UsageTranscript != "" {
+				path = request.Host.UsageTranscript
+			}
+			metered, err := cost.ParseTranscript(ref.Provider, path)
+			if err == nil && (request.Host.Platform() == host.DeepSeek || request.Host.Platform() == host.Claude) && (!turn.UsageAvailable || metered != turn.Usage) {
+				err = fmt.Errorf("native metering projection differs from its original turn")
+			}
+			if err != nil {
 				missing = errors.Join(missing, err)
 				continue
 			}

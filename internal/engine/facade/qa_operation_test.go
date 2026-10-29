@@ -40,6 +40,7 @@ func main() {
 }
 
 func TestQAApprovedOperationsObserveOriginalFacts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	snapshotRepoCommits(t, root)
@@ -244,6 +245,7 @@ func TestQAApprovedOperationsObserveOriginalFacts(t *testing.T) {
 }
 
 func TestQAOperationPublicWorkflowUsesNativeReceipts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -370,6 +372,7 @@ func TestQAOperationPublicWorkflowUsesNativeReceipts(t *testing.T) {
 }
 
 func TestQAGoPublicWorkflowKeepsUnmatchedCasePending(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	snapshotRepoCommits(t, root)

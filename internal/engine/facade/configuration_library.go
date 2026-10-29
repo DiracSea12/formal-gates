@@ -73,9 +73,17 @@ func configurationLibrary(root string) func(string) (settings.Configuration, err
 	}
 }
 
-func configurationGates(target string) func() ([]string, error) {
+func gateCatalog(target, root string) (prompts.PromptCatalog, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return prompts.PromptCatalog{}, err
+	}
+	return prompts.LoadGateCatalog(target, root, home)
+}
+
+func configurationGates(target, root string) func() ([]string, error) {
 	return func() ([]string, error) {
-		catalogue, err := prompts.LoadPromptCatalog(target)
+		catalogue, err := gateCatalog(target, root)
 		if err != nil {
 			return nil, err
 		}

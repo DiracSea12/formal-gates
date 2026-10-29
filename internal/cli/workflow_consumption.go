@@ -29,24 +29,49 @@ import (
 // Consumption reports the original engine projection and foreground boundary.
 // Active calls below are local waits; original jobs own all execution facts.
 type workflowConsumption struct {
-	Run         facade.Run                     `json:"run"`
-	Boundary    string                         `json:"boundary"`
-	Blocked     map[string]string              `json:"blocked,omitempty"`
-	Acceptance  *protocol.Acceptance           `json:"acceptance,omitempty"`
-	Children    map[string]workflowConsumption `json:"children,omitempty"`
-	HostWorkers map[string]workflowHostWorker  `json:"hostWorkers,omitempty"`
-	HostActions []protocol.HostActionIntent    `json:"hostActions,omitempty"`
-	Progress    struct {
+	Run               facade.Run                     `json:"run"`
+	Boundary          string                         `json:"boundary"`
+	Blocked           map[string]string              `json:"blocked,omitempty"`
+	Acceptance        *protocol.Acceptance           `json:"acceptance,omitempty"`
+	Children          map[string]workflowConsumption `json:"children,omitempty"`
+	HostWorkers       map[string]workflowHostWorker  `json:"hostWorkers,omitempty"`
+	HostActions       []workflowHostAction           `json:"hostActions,omitempty"`
+	HostConfirmations []*workflowHostConfirmation    `json:"hostConfirmations,omitempty"`
+	FeedbackSources   []map[string]string            `json:"feedbackSources,omitempty"`
+	Feedback          string                         `json:"feedback,omitempty"`
+	UserReply         *workflowUserReply             `json:"userReply,omitempty"`
+	Progress          struct {
 		Issued    int `json:"issued"`
 		Running   int `json:"running"`
 		Decisions int `json:"decisions"`
 	} `json:"progress"`
 }
 
+func attachWorkflowReplySources(streams IO, value *workflowConsumption) {
+	if value.UserReply != nil && value.UserReply.Delivery == "unknown" {
+		value.FeedbackSources = appendUniqueWorkflowSource(value.FeedbackSources, workflowReplyFeedbackSource(*value.UserReply))
+	}
+	if value.Run.RunID != "" {
+		for _, source := range workflowReplyPresentationSources(streams, value.Run.RunID) {
+			value.FeedbackSources = appendUniqueWorkflowSource(value.FeedbackSources, source)
+		}
+	}
+	for id, child := range value.Children {
+		attachWorkflowReplySources(streams, &child)
+		value.Children[id] = child
+	}
+}
+
+type workflowHostAction struct {
+	protocol.HostActionIntent
+	Native map[string]any `json:"native,omitempty"`
+}
+
 // workflowHostWorker projects original issued work for the controlling host.
 // Missing native child creation is a capability boundary, never a model handoff.
 type workflowHostWorker struct {
 	directory       string
+	operation       string
 	Material        facade.WorkerMaterial `json:"material"`
 	Provider        string                `json:"provider"`
 	Workspace       string                `json:"workspace"`
@@ -57,6 +82,7 @@ type workflowHostWorker struct {
 	Identity        string                `json:"identity,omitempty"`
 	State           string                `json:"state,omitempty"`
 	Worker          int                   `json:"worker"`
+	Native          map[string]any        `json:"native,omitempty"`
 }
 
 // Only foreground controls consume subsequent work. Native worker evidence
@@ -77,12 +103,32 @@ func consumeWorkflow(streams IO, f *facade.Facade, root, runID string) (result w
 }
 
 func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, executionContext context.Context) (result workflowConsumption, err error) {
+	streams = workflowReviewOutput(streams)
+	streams.replyRoot = root
+	if len(streams.presentation) != 0 && streams.presentationStep == nil {
+		streams.presentationStep = &workflowPresentationStep{}
+	}
+	if streams.userReply == nil {
+		streams.userReply = &workflowUserReply{}
+	}
 	unlease, err := coordination.AcquirePath(filepath.Join(root, facade.EngineNamespace, runID, "executor.lock"), "workflow consumer")
 	if err != nil {
 		return result, err
 	}
 	defer unlease()
 	ctx, stop := context.WithCancel(streams.Context)
+	if streams.nativeConfirmation != nil {
+		streams.nativeForm = streams.nativeConfirmation(ctx)
+		if streams.confirmationChannel != host.ConfirmationHostPermission {
+			streams.confirmation = streams.nativeForm
+			streams.nativePermission = streams.nativeForm
+		}
+	} else if streams.terminal == nil {
+		if input, err := terminalControlInput(streams); err == nil {
+			streams.terminal = newWorkflowTerminal(ctx, stop, input)
+			defer func() { _ = streams.terminal.Close() }()
+		}
+	}
 	result.Blocked = map[string]string{}
 	type completion struct {
 		key, action string
@@ -111,6 +157,29 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 			recordCompletion(<-done)
 		}
 		waits.Wait()
+		if streams.userReply.RunID != "" {
+			result.UserReply = streams.userReply
+		}
+		var confirmation *workflowHostConfirmation
+		if errors.As(err, &confirmation) {
+			result.HostConfirmations = append(result.HostConfirmations, confirmation)
+			result.Boundary, err = "HOST_CONFIRMATION", nil
+		}
+		var feedback *workflowReviewFeedbackRequired
+		if errors.As(err, &feedback) {
+			result.Blocked["reviewFeedback"] = feedback.reason()
+			result.Feedback, result.FeedbackSources = feedback.feedback, feedback.sources
+			result.Boundary, err = "REVIEW_FEEDBACK", nil
+		}
+		var controlFeedback *workflowControlFeedbackRequired
+		if errors.As(err, &controlFeedback) {
+			result.Feedback, result.FeedbackSources = controlFeedback.feedback, controlFeedback.sources
+			result.Boundary, err = "HOST_FEEDBACK", nil
+		}
+		var replyRequired *harness.FormReplyRequired
+		if errors.As(err, &replyRequired) && result.UserReply != nil {
+			result.Boundary, result.Feedback, err = "USER_REPLY", replyRequired.Error(), nil
+		}
 		if latest, showErr := f.Show(); showErr == nil {
 			result.Run = latest
 		}
@@ -133,8 +202,30 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 		if err != nil && result.Boundary == "" {
 			result.Boundary = "BLOCKED"
 		}
+		attachWorkflowReplySources(streams, &result)
 	}()
+	recoveredReply, err := recoverWorkflowUserReply(streams, f, root, "")
+	if err != nil {
+		return result, err
+	}
 	for {
+		if recoveredReply || acceptedWorkflowUserReply(streams) != nil {
+			result.Boundary = "USER_REPLY"
+			return result, nil
+		}
+		if streams.replyRecoveryOnly {
+			return result, fmt.Errorf("USER_INPUT_UNAVAILABLE: 通信中断后未找到可恢复的原生决定；原待办保留，请核对原调用结果后再明确继续")
+		}
+		for id, child := range result.Children {
+			if workflowConsumptionUserReply(child) {
+				result.Boundary = "USER_REPLY"
+				if failure := result.Blocked[id]; failure != "" {
+					result.Boundary = "BLOCKED"
+					return result, errors.New(failure)
+				}
+				return result, nil
+			}
+		}
 		var run facade.Run
 		var driveErr error
 		if advance {
@@ -149,7 +240,96 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 		result.Run = run
 		result.HostWorkers = nil
 		result.HostActions = nil
+		terminationPending, changed := consumeWorkflowTerminations(ctx, streams, f, &result)
+		terminationInProgress := false
+		advance = changed
+		if len(run.SliceChildren) != 0 {
+			controlled, controlErr := f.ControlRuns()
+			if controlErr != nil {
+				return result, controlErr
+			}
+			for _, current := range controlled {
+				if current.RunID == run.RunID {
+					continue
+				}
+				hasTermination := false
+				for _, intent := range current.AdapterIntents {
+					hasTermination = hasTermination || intent.Terminate != nil
+				}
+				if !hasTermination {
+					continue
+				}
+				terminationPending = true
+				if active["child:"+current.RunID] {
+					terminationInProgress = true
+					continue
+				}
+				child, childErr := facade.Open(root, current.RunID)
+				if childErr != nil {
+					return result, childErr
+				}
+				unlock, childErr := coordination.AcquirePath(filepath.Join(root, facade.EngineNamespace, current.RunID, "executor.lock"), "workflow consumer")
+				if childErr != nil {
+					return result, childErr
+				}
+				current, childErr = child.Show()
+				observed := workflowConsumption{Run: current, Blocked: map[string]string{}}
+				if childErr == nil {
+					_, changed = consumeWorkflowTerminations(ctx, streams, child, &observed)
+					advance = advance || changed
+				}
+				unlock()
+				if childErr != nil {
+					return result, childErr
+				}
+				if result.Children == nil {
+					result.Children = map[string]workflowConsumption{}
+				}
+				result.Children[current.RunID] = observed
+			}
+		}
+		if advance {
+			continue
+		}
+		if terminationPending {
+			result.Boundary = "BLOCKED"
+			if len(result.HostActions) != 0 {
+				result.Boundary = "HOST_ACTION"
+			}
+			for _, child := range result.Children {
+				if len(child.HostActions) != 0 {
+					result.Boundary = "HOST_ACTION"
+				}
+			}
+			if terminationInProgress && result.Boundary != "HOST_ACTION" {
+				select {
+				case finished := <-done:
+					recordCompletion(finished)
+					continue
+				case <-ctx.Done():
+					return result, ctx.Err()
+				}
+			}
+			return result, nil
+		}
+		if err := requireWorkflowReviewFeedback(streams, run); err != nil {
+			return result, err
+		}
+		if run.Status != "COMPLETE" && run.Status != "ABORTED" && run.Status != "SLICE_READY" {
+			if changed, interactionErr := relayWorkflowNativeInteractions(streams, root, run); interactionErr != nil {
+				return result, interactionErr
+			} else if changed {
+				advance = true
+				continue
+			}
+		}
 		if changed, confirmationErr := confirmWorkflowReviewFindings(streams, f, run); confirmationErr != nil {
+			return result, confirmationErr
+		} else if changed {
+			advance = true
+			continue
+		}
+		if changed, confirmationErr := confirmWorkflowPendingAsk(streams, f, root, run); confirmationErr != nil {
 			return result, confirmationErr
 		} else if changed {
 			advance = true
@@ -179,30 +359,20 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 					result.Children = map[string]workflowConsumption{}
 				}
 				observed := result.Children[id]
-				if observed.Run.Revision != current.Revision && (observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "BLOCKED" || observed.Boundary == "USER_CONTROL_REQUIRED") {
+				if observed.Run.Revision != current.Revision && (observed.Boundary == "ASK" || observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "HOST_CONFIRMATION" || observed.Boundary == "REVIEW_FEEDBACK" || observed.Boundary == "HOST_FEEDBACK" || observed.Boundary == "BLOCKED" || observed.Boundary == "USER_CONTROL_REQUIRED") {
 					observed.Boundary = ""
 					observed.HostWorkers = nil
 					observed.HostActions = nil
+					observed.HostConfirmations = nil
 				}
 				observed.Run = current
-				if len(current.PendingAsks) != 0 {
-					observed.Boundary = string(decision.KindAsk)
-				}
 				result.Children[id] = observed
-			}
-			if len(run.PendingAsks) != 0 || run.Next.Kind == decision.KindAsk {
-				stop()
-			}
-			for _, child := range result.Children {
-				if len(child.Run.PendingAsks) != 0 {
-					stop()
-				}
 			}
 			for _, id := range childIDs {
 				key := "child:" + id
 				observed := result.Children[id]
 				current := observed.Run
-				if active[key] || current.Status == "COMPLETE" || current.Status == "ABORTED" || current.Status == "SLICE_READY" || len(current.PendingAsks) != 0 && len(current.WorkerMaterials) == 0 || observed.Boundary == "BLOCKED" || observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "USER_CONTROL_REQUIRED" {
+				if active[key] || current.Status == "COMPLETE" || current.Status == "ABORTED" || current.Status == "SLICE_READY" || observed.Boundary == "ASK" || observed.Boundary == "BLOCKED" || observed.Boundary == "HOST_WORKER" || observed.Boundary == "HOST_ACTION" || observed.Boundary == "HOST_CONFIRMATION" || observed.Boundary == "REVIEW_FEEDBACK" || observed.Boundary == "HOST_FEEDBACK" || observed.Boundary == "USER_CONTROL_REQUIRED" {
 					continue
 				}
 				active[key] = true
@@ -210,6 +380,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				go func() {
 					defer waits.Done()
 					childStreams := streams
+					childStreams.userReply = nil
 					childStreams.Context = ctx
 					child, err := facade.Open(root, id)
 					var consumed workflowConsumption
@@ -225,16 +396,6 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				checksPending = checksPending || intent.Adapter != nil && intent.Adapter.Operation == "op.check" && !slices.Contains(run.FullTestApprovalRequired, intent.ActionID)
 				if intent.Resume != nil {
 					resumes[intent.Resume.WorkerActionID] = intent
-				}
-				if intent.Terminate != nil && result.Blocked[intent.ActionID] == "" {
-					if err := terminateWorkflowWorker(ctx, f, intent); err != nil {
-						var duty *hostWorkerInterrupt
-						if errors.As(err, &duty) {
-							result.Blocked[intent.ActionID] = duty.Error()
-						} else {
-							result.Blocked[intent.ActionID] = err.Error()
-						}
-					}
 				}
 			}
 			hostUnavailable, hostRunning := false, false
@@ -262,7 +423,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				if active[key] || result.Blocked[id] != "" {
 					continue
 				}
-				hostWorker, err := workflowWorkerForHost(f, ref, resume)
+				hostWorker, err := workflowWorkerForHost(f, ref, resume, streams)
 				if err != nil {
 					result.Blocked[id] = err.Error()
 					hostUnavailable = true
@@ -270,7 +431,17 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				}
 				if hostWorker != nil {
 					hostWorker.Worker = index + 1
-					if hostWorker.State == "completed" {
+					if streams.supportsNativeChild(hostWorker.Provider) && hostWorker.operation == "start" {
+						active[key] = true
+						waits.Add(1)
+						go func() {
+							defer waits.Done()
+							executionErr := executeWorkflowHostWorker(ctx, executionContext, streams, f, *hostWorker)
+							done <- completion{key: key, action: id, err: executionErr}
+						}()
+						continue
+					}
+					if hostWorker.State == "completed" || hostWorker.State == "failed" {
 						err := acceptWorkflowHostWorker(f, hostWorker.Material, hostWorker.directory)
 						if err != nil {
 							result.Blocked[id] = err.Error()
@@ -279,7 +450,8 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 						}
 						continue
 					}
-					if hostWorker.State == "running" {
+					observing := hostWorker.Native != nil && hostWorker.Native["operation"] == "observe"
+					if hostWorker.State == "running" && hostWorker.Native == nil || observing && (hostWorker.State == "pending" || hostWorker.State == "running") || streams.supportsNativeChild(hostWorker.Provider) && hostWorker.operation == "" && hostWorker.State == "pending" {
 						hostRunning = true
 						continue
 					}
@@ -287,7 +459,9 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 						result.HostWorkers = map[string]workflowHostWorker{}
 					}
 					result.HostWorkers[id] = *hostWorker
-					result.Blocked[id] = "HOST_SUBAGENT_UNAVAILABLE: the controlling host exposes no program-callable native child creation or continuation API; original execution remains recoverable"
+					if hostWorker.Native == nil {
+						result.Blocked[id] = "HOST_SUBAGENT_UNAVAILABLE: the controlling host exposes no program-callable native child creation or continuation API; original execution remains recoverable"
+					}
 					continue
 				}
 				active[key] = true
@@ -309,8 +483,8 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				result.Boundary = string(decision.KindAsk)
 				return result, nil
 			}
-			for _, child := range result.Children {
-				if len(child.Run.PendingAsks) != 0 {
+			for id, child := range result.Children {
+				if len(child.Run.PendingAsks) != 0 && !active["child:"+id] {
 					result.Boundary = string(decision.KindAsk)
 					return result, nil
 				}
@@ -321,11 +495,18 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 			}
 			if len(result.HostWorkers) != 0 {
 				result.Boundary = "BLOCKED"
+				if len(result.Blocked) == 0 {
+					result.Boundary = "HOST_WORKER"
+				}
 				stop()
 				return result, nil
 			}
 			for _, child := range result.Children {
-				if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" || child.Boundary == "BLOCKED" {
+				if child.Boundary == "REVIEW_FEEDBACK" || child.Boundary == "HOST_FEEDBACK" {
+					result.Boundary = "HOST_FEEDBACK"
+					return result, nil
+				}
+				if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" || child.Boundary == "HOST_CONFIRMATION" || child.Boundary == "BLOCKED" {
 					result.Boundary = child.Boundary
 					return result, nil
 				}
@@ -412,7 +593,7 @@ func refreshWorkflowChildren(root string, result *workflowConsumption) error {
 			}
 			continue
 		}
-		if len(child.Run.PendingAsks) != 0 {
+		if len(child.Run.PendingAsks) != 0 && child.Boundary != "REVIEW_FEEDBACK" && child.Boundary != "HOST_FEEDBACK" {
 			child.Boundary = string(decision.KindAsk)
 		}
 		result.Children[id] = child
@@ -475,7 +656,7 @@ func executeWorkflowWorker(ctx, executionContext context.Context, f *facade.Faca
 	}
 }
 
-func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume protocol.HostActionIntent) (*workflowHostWorker, error) {
+func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume protocol.HostActionIntent, connections ...IO) (*workflowHostWorker, error) {
 	// Claimed independent invocations retain their original executor on reentry.
 	claimed, err := f.HasNativeWorkerExecution(ref)
 	if err != nil {
@@ -503,7 +684,18 @@ func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume p
 	if provider.ID != controller.ID {
 		return nil, nil
 	}
-	if provider.ID != host.Codex {
+	var prepared facade.HostWorkerProjection
+	program := len(connections) != 0 && connections[0].nativeSource != nil && connections[0].nativeSource.Agent == "" && (provider.ID == host.Claude && connections[0].nativeSource.Transport == "" || provider.ID == host.Codex && connections[0].nativeSource.Transport == "codex-code-mode")
+	if len(connections) != 0 && (connections[0].supportsNativeChild(provider.ID) || program) {
+		parent := ""
+		if connections[0].owner != nil {
+			parent = connections[0].owner.Session
+		}
+		prepared, err = f.PrepareHostWorker(original, resume.ActionID, parent, connections[0].nativeMetadata)
+		if err != nil {
+			return nil, err
+		}
+	} else if provider.ID != host.Codex && request["host"] == nil {
 		return nil, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: verified native host worker integration is unavailable for %s", provider.InstallName)
 	}
 
@@ -515,9 +707,22 @@ func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume p
 		return nil, nil
 	}
 	request = projection.Request
+	if provider.ID == host.Codex && prepared.Operation == "" && projection.State == "pending" && request["controller"] == nil {
+		return nil, fmt.Errorf("HOST_DISPATCH_OUTCOME_UNKNOWN: 无法核验原控制调用，原生派发可能仍在进行，不能安全重发；请保留原预留并观察原调用")
+	}
 	model, _ := request["model"].(string)
 	effort, _ := request["reasoning_effort"].(string)
-	projected := &workflowHostWorker{directory: projection.Directory, Material: projection.Material, Provider: provider.InstallName, Workspace: request["workspace"].(string), Model: model, ReasoningEffort: effort, ResumeActionID: resume.ActionID, Identity: projection.Identity, State: projection.State}
+	projected := &workflowHostWorker{directory: projection.Directory, operation: prepared.Operation, Material: projection.Material, Provider: provider.InstallName, Workspace: request["workspace"].(string), Model: model, ReasoningEffort: effort, ResumeActionID: resume.ActionID, Identity: projection.Identity, State: projection.State}
+	if program {
+		operation := prepared.Operation
+		if operation == "" {
+			operation = "observe"
+		}
+		projected.Native, err = workflowHostRequest(projection.Directory, operation)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	return projected, nil
 }
@@ -678,26 +883,62 @@ func acceptWorkflowFailure(f *facade.Facade, ref facade.WorkerMaterial, resume p
 	if err := f.ObserveWorkerStart(ref, directory, harness.NativeStartEvidence); err != nil {
 		return err
 	}
-	event, err := protocol.NewWorkerResultEvent(facade.WorkerFailureEventID(ref, resume.ActionID), ref.ActionID, provider, protocol.OutcomeRuntimeError, digest, failure.Class)
+	event, err := worker.FailureResult(original.Input, facade.WorkerFailureEventID(ref, resume.ActionID), digest, failure.Class, failure.Error)
 	if err != nil {
 		return err
 	}
-	event.Result.InterruptionReason = failure.Error
 	_, _, err = f.Submit(event)
 	return err
 }
 
-type hostWorkerInterrupt struct{ intent protocol.HostActionIntent }
+type hostWorkerInterrupt struct {
+	intent protocol.HostActionIntent
+	native []map[string]any
+}
 
 func (e *hostWorkerInterrupt) Error() string {
 	return "HOST_SUBAGENT_UNAVAILABLE: no program-callable interruption API is available for original child " + e.intent.Terminate.Identity + "; retain its original execution and observe its actual terminal turn"
 }
 
-func terminateWorkflowWorker(ctx context.Context, f *facade.Facade, intent protocol.HostActionIntent) error {
+func consumeWorkflowTerminations(ctx context.Context, streams IO, f *facade.Facade, result *workflowConsumption) (pending, changed bool) {
+	for _, intent := range result.Run.AdapterIntents {
+		if intent.Terminate == nil {
+			continue
+		}
+		pending = true
+		if result.Blocked[intent.ActionID] != "" {
+			continue
+		}
+		if err := terminateWorkflowWorker(ctx, f, intent, streams); err != nil {
+			var interruption *hostWorkerInterrupt
+			if errors.As(err, &interruption) && len(interruption.native) != 0 {
+				for _, request := range interruption.native {
+					result.HostActions = append(result.HostActions, workflowHostAction{HostActionIntent: intent, Native: request})
+				}
+			} else {
+				result.Blocked[intent.ActionID] = err.Error()
+			}
+		} else {
+			changed = true
+		}
+	}
+	if pending {
+		result.Boundary = "BLOCKED"
+		if len(result.HostActions) != 0 {
+			result.Boundary = "HOST_ACTION"
+		}
+	}
+	return pending, changed
+}
+
+func terminateWorkflowWorker(ctx context.Context, f *facade.Facade, intent protocol.HostActionIntent, connections ...IO) error {
 	if handled, stopped, err := f.HostWorkerTermination(intent); err != nil {
 		return err
 	} else if handled {
 		if !stopped {
+			if len(connections) != 0 && (connections[0].nativeChild != nil || connections[0].nativeSource != nil) {
+				return interruptWorkflowHostWorker(ctx, connections[0], f, intent)
+			}
 			return &hostWorkerInterrupt{intent: intent}
 		}
 		return nil

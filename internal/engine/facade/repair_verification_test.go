@@ -17,6 +17,7 @@ import (
 )
 
 func TestRepairCompleteVerificationUsesApprovedCommands(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, regression := range []bool{true, false} {
 		t.Run(map[bool]string{true: "regression", false: "passed"}[regression], func(t *testing.T) {
@@ -300,6 +301,7 @@ func nativeRepairChecks(t *testing.T, child *validationDriver, sourceActions ...
 }
 
 func TestChildRepairWithoutQACasesUsesNativeCompletion(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, regression := range []bool{false, true} {
 		t.Run(map[bool]string{false: "passed", true: "regression"}[regression], func(t *testing.T) {
@@ -360,6 +362,7 @@ func TestChildRepairWithoutQACasesUsesNativeCompletion(t *testing.T) {
 }
 
 func TestChildRepairWithoutQACasesChecksIntegratedSource(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, regression := range []bool{false, true} {
 		t.Run(map[bool]string{false: "passed", true: "regression"}[regression], func(t *testing.T) {
@@ -438,6 +441,7 @@ func TestChildRepairWithoutQACasesChecksIntegratedSource(t *testing.T) {
 }
 
 func TestPureP2RepairWithApprovedCasesRequiresAffectedCases(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, input, repair := nativeRepairReady(t, "P2")
 	if len(input.Contract.Manifests) == 0 || !input.Binding.PureP2 {

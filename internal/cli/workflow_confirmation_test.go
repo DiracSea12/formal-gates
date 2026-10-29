@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,60 @@ func startedToolRunID(t *testing.T, result map[string]any) string {
 // is non-nil it counts the service's elicitation requests: a permission-gate
 // host confirms before the call arrives and must emit none.
 func serveConfirmationCall(t *testing.T, serveArgs []string, name string, arguments any, capability bool, action string, display func(map[string]any), elicitations *int, metadata ...any) map[string]any {
+	t.Helper()
+	return serveToolCall(t, serveArgs, name, arguments, capability, func(id any, params map[string]any) (any, map[string]any) {
+		if elicitations != nil {
+			*elicitations++
+		}
+		message := params["message"].(string)
+		if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
+			t.Fatal("confirmation exceeded its display budget")
+		}
+		schema := params["requestedSchema"].(map[string]any)
+		if params["mode"] != "form" || len(schema["properties"].(map[string]any)) != 0 || schema["required"] != nil {
+			t.Fatal("confirmation must leave the approval decision to the host", params)
+		}
+		var value map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(message, "Confirm this exact operation:\n")), &value); err != nil {
+			t.Fatal(err)
+		}
+		if display != nil {
+			display(value)
+		}
+		reply := action
+		if reply == "wrong identity" {
+			id, reply = "different-confirmation", "accept"
+		}
+		return id, map[string]any{"action": reply, "content": map[string]any{}}
+	}, metadata...)
+}
+
+// userDecisionFormCall answers each user decision form of one tools/call with
+// the given host action and content, after checking that the form displays a
+// short current operation and leaves an explicit choice to the user.
+func userDecisionFormCall(t *testing.T, serveArgs []string, name string, arguments any, capability bool, action string, content map[string]any, forms *int) map[string]any {
+	t.Helper()
+	return serveToolCall(t, serveArgs, name, arguments, capability, func(id any, params map[string]any) (any, map[string]any) {
+		*forms++
+		message := params["message"].(string)
+		if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
+			t.Fatal("user decision form exceeded its display budget", message)
+		}
+		schema := params["requestedSchema"].(map[string]any)
+		choice, _ := schema["properties"].(map[string]any)["choice"].(map[string]any)
+		if params["mode"] != "form" || choice == nil || !reflect.DeepEqual(schema["required"], []any{"choice"}) || choice["default"] != nil {
+			t.Fatal("user decision form did not leave an explicit choice to the user", params)
+		}
+		if action == "wrong identity" {
+			return "different-confirmation", map[string]any{"action": "accept", "content": map[string]any{"choice": "confirm"}}
+		}
+		return id, map[string]any{"action": action, "content": content}
+	})
+}
+
+// serveToolCall sends one tools/call to a fresh workflow serve and answers
+// each elicitation request with the identity and result returned by respond.
+func serveToolCall(t *testing.T, serveArgs []string, name string, arguments any, capability bool, respond func(id any, params map[string]any) (any, map[string]any), metadata ...any) map[string]any {
 	t.Helper()
 	in, client, err := os.Pipe()
 	if err != nil {
@@ -103,30 +158,8 @@ func serveConfirmationCall(t *testing.T, serveArgs []string, name string, argume
 		if frame["method"] != "elicitation/create" || frame["id"] == nil || !capability {
 			t.Fatal("unexpected host request", frame)
 		}
-		if elicitations != nil {
-			*elicitations++
-		}
-		params := frame["params"].(map[string]any)
-		message := params["message"].(string)
-		if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
-			t.Fatal("confirmation exceeded its display budget")
-		}
-		schema := params["requestedSchema"].(map[string]any)
-		if params["mode"] != "form" || len(schema["properties"].(map[string]any)) != 0 || schema["required"] != nil {
-			t.Fatal("confirmation must leave the approval decision to the host", params)
-		}
-		var value map[string]any
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(params["message"].(string), "Confirm this exact operation:\n")), &value); err != nil {
-			t.Fatal(err)
-		}
-		if display != nil {
-			display(value)
-		}
-		id := frame["id"]
-		if action == "wrong identity" {
-			id, action = "different-confirmation", "accept"
-		}
-		if err := encoder.Encode(map[string]any{"id": id, "result": map[string]any{"action": action, "content": map[string]any{}}}); err != nil {
+		id, reply := respond(frame["id"], frame["params"].(map[string]any))
+		if err := encoder.Encode(map[string]any{"id": id, "result": reply}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,6 +168,22 @@ func serveConfirmationCall(t *testing.T, serveArgs []string, name string, argume
 		t.Fatal(code, stderr.String())
 	}
 	return result
+}
+
+// hostFeedbackPresentation checks that a control call returned the current
+// operation for explanation in chat without changing anything, and returns
+// the presentation that continues exactly that displayed operation.
+func hostFeedbackPresentation(t *testing.T, result map[string]any, candidate facade.ControlCandidate) []map[string]any {
+	t.Helper()
+	view, _ := result["structuredContent"].(map[string]any)
+	if result["isError"] != false || view == nil || view["boundary"] != "HOST_FEEDBACK" || view["feedback"] != workflowControlFeedbackText(candidate, false) {
+		t.Fatal("control did not return its current operation for explanation in chat", result)
+	}
+	var sources []map[string]string
+	if err := json.Unmarshal(mustJSON(t, view["feedbackSources"]), &sources); err != nil || len(sources) != 1 || !reflect.DeepEqual(sources[0], workflowControlFeedbackSource(candidate, false)) {
+		t.Fatal("feedback does not identify the original selected operation", view["feedbackSources"], err)
+	}
+	return []map[string]any{{"source": sources[0]}}
 }
 
 func TestHostConfirmationPreservesCompleteJSONFrames(t *testing.T) {
@@ -260,27 +309,50 @@ func TestWorkflowConfirmationServiceKeepsAgentRequestsSeparateFromDecisions(t *t
 		}
 	}
 	arguments := map[string]any{"root": root, "candidate": position}
-	for _, test := range []struct {
-		action string
-		cap    bool
-	}{{"decline", true}, {"cancel", true}, {"accept", false}, {"wrong identity", true}} {
-		result := confirmationCall(t, "confirm_control", arguments, test.cap, test.action, func(value map[string]any) {
-			t.Fatal("agent-originated protected control opened a host form", value)
+	var presentation []map[string]any
+	for _, capability := range []bool{true, false} {
+		result := confirmationCall(t, "confirm_control", arguments, capability, "accept", func(value map[string]any) {
+			t.Fatal("control opened a host form before its operation was explained in chat", value)
 		})
-		if result["isError"] != true || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, pending.RunID)) {
-			t.Fatal("unconfirmed host response changed the run", test.action, result)
+		presentation = hostFeedbackPresentation(t, result, candidate)
+		if !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, pending.RunID)) {
+			t.Fatal("returning the operation for explanation changed the run", capability)
 		}
 	}
-	result := confirmationCall(t, "confirm_control", arguments, true, "accept", nil)
-	if result["isError"] != true || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, pending.RunID)) {
-		t.Fatal("host approval bypassed direct user control", result)
+	presented := map[string]any{"root": root, "candidate": position, "presentation": presentation}
+	for _, test := range []struct {
+		action  string
+		cap     bool
+		content map[string]any
+	}{
+		{"accept", false, nil},
+		{"decline", true, map[string]any{}},
+		{"cancel", true, map[string]any{}},
+		{"accept", true, map[string]any{}},
+		{"accept", true, map[string]any{"choice": "cancel"}},
+		{"accept", true, map[string]any{"choice": "confirm", "approved": true}},
+		{"decline", true, map[string]any{"choice": "confirm"}},
+		{"wrong identity", true, nil},
+	} {
+		forms := 0
+		result := userDecisionFormCall(t, nil, "confirm_control", presented, test.cap, test.action, test.content, &forms)
+		text := result["content"].([]any)[0].(map[string]any)["text"].(string)
+		if result["isError"] != true || forms > 1 || test.cap != (forms == 1) || !test.cap && !strings.Contains(text, "NATIVE_CONFIRMATION_UNAVAILABLE") || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, pending.RunID)) {
+			t.Fatal("a host response other than the user's explicit confirmation changed the run", test.action, test.content, forms, result)
+		}
 	}
-	if _, _, err := submitCLIControlWithHost(t, f, candidate); err != nil {
-		t.Fatal("direct user could not submit the exact candidate", err)
+	forms := 0
+	result := userDecisionFormCall(t, nil, "confirm_control", presented, true, "accept", map[string]any{"choice": "confirm"}, &forms)
+	if result["isError"] != false || forms != 1 {
+		t.Fatal("the user's explicit confirmation in the real form was not accepted", forms, result)
 	}
 	after, err := f.Show()
 	if err != nil || len(after.PendingAsks) != 0 || after.Revision != pending.Revision+1 {
-		t.Fatal("host response did not settle the original Ask exactly once", err, after)
+		t.Fatal("the user's confirmation did not settle the original Ask exactly once", err, after)
+	}
+	acceptance, recorded, err := f.RecordedControl(candidate)
+	if err != nil || !recorded || acceptance.Status != "ACCEPTED" || acceptance.Confirmation != "USER_INTERACTION" {
+		t.Fatal("the accepted decision lost its original event or direct-user source", acceptance, recorded, err)
 	}
 	accepted := snapshotEngineRunTree(t, root, pending.RunID)
 	replay := confirmationCall(t, "confirm_control", arguments, false, "", func(map[string]any) { t.Fatal("accepted replay requested another confirmation") })
@@ -321,11 +393,13 @@ func TestUserControlKeepsCompleteLongReasonWithoutHostForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := snapshotEngineRunTree(t, root, run.RunID)
 	result := confirmationCall(t, "confirm_control", map[string]any{"root": root, "candidate": position}, true, "accept", func(view map[string]any) {
 		t.Fatal("protected long candidate opened a host form", view)
 	})
-	if result["isError"] != true {
-		t.Fatal("host form approved protected control", result)
+	hostFeedbackPresentation(t, result, candidate)
+	if !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, run.RunID)) {
+		t.Fatal("host response changed protected control before the user's decision", result)
 	}
 	if _, _, err := f.SubmitUserControl(candidate, func(value any) error {
 		original := value.(facade.ControlCandidate)
@@ -701,20 +775,23 @@ func TestWorkflowConfirmationDeliversOnlyTheOriginalPendingNativeAnswer(t *testi
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	// Codex applies its own permission policy to the confirmation form, so
+	// the form response decides whether the saved answer is delivered.
 	root := t.TempDir()
-	f := startAdmittedEngineRun(t, root)
-	run, err := f.Show()
-	if err != nil {
-		t.Fatal(err)
-	}
-	job := filepath.Join(root, facade.EngineNamespace, run.RunID, "jobs", "permission")
+	target := installConfirmationHost(t, root, "codex")
+	serve := []string{"--package-root", target}
+	started := serveConfirmationCall(t, serve, "confirm_start", map[string]any{"root": root, "intake": hostPermissionProject(t, root), "configuration": "仅评审"}, true, "accept", func(value map[string]any) {
+		t.Fatal("startup requested a native confirmation", value)
+	}, nil)
+	runDirectory := filepath.Join(root, facade.EngineNamespace, startedToolRunID(t, started))
+	job := filepath.Join(runDirectory, "jobs", "permission")
 	pending := `[{"connection":1,"request_id":"original-permission","status":"pending","method":"session/request_permission","summary":"permission for original operation","toolCall":{"toolCallId":"original-tool","rawInput":{"command":"original-operation"}},"options":[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"}]}]`
 	mustWriteCLI(t, filepath.Join(job, "interaction-pending.json"), pending)
 	var output, stderr bytes.Buffer
 	if code := Run("formal-gates", []string{"native", "respond", "--root", root, "--question", "1", "--choice", "1"}, IO{Stdout: &output, Stderr: &stderr}); code != 0 {
 		t.Fatal(code, stderr.String())
 	}
-	directory, err := nativeRequestPayloadDirectory(filepath.Join(root, facade.EngineNamespace, run.RunID), 1)
+	directory, err := nativeRequestPayloadDirectory(runDirectory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,14 +822,15 @@ func TestWorkflowConfirmationDeliversOnlyTheOriginalPendingNativeAnswer(t *testi
 			t.Fatal("native confirmation lost the original pending question or selection", value)
 		}
 	}
-	result := confirmationCall(t, "confirm_native", arguments, true, "cancel", check)
+	forms := 0
+	result := serveConfirmationCall(t, serve, "confirm_native", arguments, true, "cancel", check, &forms)
 	if result["isError"] != true {
 		t.Fatal("cancelled native answer was not stopped", result)
 	}
-	result = confirmationCall(t, "confirm_native", arguments, true, "accept", func(value map[string]any) {
+	result = serveConfirmationCall(t, serve, "confirm_native", arguments, true, "accept", func(value map[string]any) {
 		check(value)
 		mustWriteCLI(t, filepath.Join(job, "interaction-pending.json"), strings.ReplaceAll(pending, "original-permission", "replacement-permission"))
-	})
+	}, &forms)
 	if result["isError"] != true {
 		t.Fatal("changed pending question reused approval", result)
 	}
@@ -760,9 +838,9 @@ func TestWorkflowConfirmationDeliversOnlyTheOriginalPendingNativeAnswer(t *testi
 		t.Fatal("unconfirmed or replaced native question received an answer", err)
 	}
 	mustWriteCLI(t, filepath.Join(job, "interaction-pending.json"), pending)
-	result = confirmationCall(t, "confirm_native", arguments, true, "accept", check)
-	if result["isError"] != false {
-		t.Fatal("native host could not directly deliver its confirmed answer", result)
+	result = serveConfirmationCall(t, serve, "confirm_native", arguments, true, "accept", check, &forms)
+	if result["isError"] != false || forms != 3 {
+		t.Fatal("native host could not directly deliver its confirmed answer", result, forms)
 	}
 	var answer map[string]any
 	body, err := os.ReadFile(filepath.Join(job, "interaction-answer.json"))
@@ -775,6 +853,7 @@ func TestConfirmStartPackageRootSelectsRegisteredHost(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	clearHostEnv(t)
 	root := t.TempDir()
 	source := writeInstallSource(t, "source")
 	if err := os.Remove(filepath.Join(source, "prompts", "actions", "sample-action.md")); err != nil {
@@ -822,6 +901,23 @@ func TestConfirmStartPackageRootSelectsRegisteredHost(t *testing.T) {
 	if err != nil || admission.Provider != "codex" {
 		t.Fatalf("package root did not select the codex record: %+v %v", admission, err)
 	}
+	// Without a package root the calling host's own identity selects its record.
+	var codexKeys []string
+	for _, descriptor := range host.All() {
+		if descriptor.ID == host.Codex {
+			codexKeys = descriptor.EnvironmentKeys
+		}
+	}
+	if len(codexKeys) == 0 {
+		t.Fatal("codex declares no environment identity keys")
+	}
+	for _, key := range codexKeys {
+		t.Setenv(key, "1")
+	}
+	if admission, err := validate.ResolveEngineAdmission(root, ""); err != nil || admission.Provider != "codex" {
+		t.Fatalf("calling host did not select its own record: %+v %v", admission, err)
+	}
+	clearHostEnv(t)
 	if _, err := callConfirmationTool("confirm_start", arguments, IO{}, confirm, "", codexTarget); err != nil && strings.Contains(err.Error(), "conflicting active registry records") {
 		t.Fatalf("package root admission still conflicts: %v", err)
 	}
@@ -830,7 +926,7 @@ func TestConfirmStartPackageRootSelectsRegisteredHost(t *testing.T) {
 // installConfirmationHost installs the named host at project scope the way its
 // launcher registers it and returns the installed package target; the fixture
 // keeps the registered launcher as the process identity for later engine opens.
-func installConfirmationHost(t *testing.T, root, hostName string) string {
+func installConfirmationHost(t *testing.T, root, hostName string, nativeLauncher ...bool) string {
 	t.Helper()
 	clearHostEnv(t)
 	source := writeInstallSource(t, "Host permission fixture")
@@ -844,12 +940,17 @@ func installConfirmationHost(t *testing.T, root, hostName string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := os.Args[0]
 	os.Args[0] = filepath.Join(home, ".local", "bin", installTestBinaryName())
+	if len(nativeLauncher) != 0 && nativeLauncher[0] && runtime.GOOS == "windows" {
+		os.Args[0] = filepath.Join(os.Getenv("LOCALAPPDATA"), "formal-gates", "bin", "formal-gates.exe")
+	}
 	t.Cleanup(func() { os.Args[0] = original })
 	option := validate.InstallOptions{Source: source, Host: hostName, Scope: "project", Project: root, BinaryTarget: os.Args[0], Force: true}
 	report, err := validate.Install(option)
@@ -975,6 +1076,15 @@ func TestHostPermissionConfirmControlAndNativeAnswer(t *testing.T) {
 	}
 }
 
+func TestHostPermissionContractsPreserveNativeAnswerAndProtectedControls(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	for _, platform := range []string{"claude", "cursor", "zcode", "workbuddy"} {
+		t.Run(platform, func(t *testing.T) { checkHostPermissionConfirmControlAndNativeAnswer(t, platform) })
+	}
+}
+
 func checkHostPermissionConfirmControlAndNativeAnswer(t *testing.T, platform string) {
 	t.Helper()
 	root := t.TempDir()
@@ -1030,7 +1140,15 @@ func checkHostPermissionConfirmControlAndNativeAnswer(t *testing.T, platform str
 	arguments := map[string]any{"root": root, "run": 1, "candidate": 1}
 	beforeRequest := snapshotEngineRunTree(t, root, runID)
 	result = serveConfirmationCall(t, []string{"--package-root", target}, "confirm_control", arguments, false, "accept", nil, &elicitation)
-	if result["isError"] != true || !reflect.DeepEqual(beforeRequest, snapshotEngineRunTree(t, root, runID)) {
+	presentation := hostFeedbackPresentation(t, result, candidate)
+	if !reflect.DeepEqual(beforeRequest, snapshotEngineRunTree(t, root, runID)) {
+		t.Fatalf("host permission changed protected control before its explanation: %v", result)
+	}
+	// After the explanation, the permitted call still needs the user's own
+	// decision in a real form; a connection without one cannot decide it.
+	presented := map[string]any{"root": root, "run": 1, "candidate": 1, "presentation": presentation}
+	result = serveConfirmationCall(t, []string{"--package-root", target}, "confirm_control", presented, false, "accept", nil, &elicitation)
+	if text := result["content"].([]any)[0].(map[string]any)["text"].(string); result["isError"] != true || !strings.Contains(text, "USER_CONTROL_REQUIRED") || !strings.Contains(text, "NATIVE_CONFIRMATION_UNAVAILABLE") || !reflect.DeepEqual(beforeRequest, snapshotEngineRunTree(t, root, runID)) {
 		t.Fatalf("host permission approved protected control: %v", result)
 	}
 	if _, _, err := submitCLIControlWithHost(t, f, candidate); err != nil {

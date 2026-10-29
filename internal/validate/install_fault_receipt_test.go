@@ -120,6 +120,7 @@ func faultInstallSource(t *testing.T) string {
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
 		copyValidateTestFile(t, repoRootValidateTest(t), root, "internal/harness/"+name)
 	}
+	copyHostDriverSources(t, root)
 	return root
 }
 

@@ -24,6 +24,7 @@ func planDocument(t *testing.T, plan *protocol.GranularityReview) string {
 }
 
 func TestUnconfirmedSliceDisplaysOnlyItsReviewedAllocation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -136,6 +137,7 @@ func TestUnconfirmedSliceDisplaysOnlyItsReviewedAllocation(t *testing.T) {
 }
 
 func TestRequirementPlanTravelsThroughIntakeReviewAndConfirmation(t *testing.T) {
+	requireEndToEnd(t)
 	for _, technicalReview := range []bool{true, false} {
 		t.Run(map[bool]string{true: "reviewed", false: "prepared"}[technicalReview], func(t *testing.T) {
 			root := t.TempDir()

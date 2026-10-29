@@ -148,7 +148,7 @@ func TestResetRebuildsReviewSeriesWithAppliedLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	request = request.WithResetPreview(e.LoadMustSucceed(t).State.ResetPreview())
-	if _, err := e.Submit(request, Observation{}); err != nil {
+	if _, err := e.Submit(request, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	token, err := e.Freshness(RequestID(request.ID))
@@ -161,7 +161,7 @@ func TestResetRebuildsReviewSeriesWithAppliedLimits(t *testing.T) {
 	}
 	state := e.LoadMustSucceed(t).State
 	decision.Decide.Reset = &ResetDecision{PreviewDigest: state.PendingAsks[string(request.ID)].Reset.Digest, Reason: "rebuild review obligations"}
-	accepted, err := e.Submit(decision, Observation{})
+	accepted, err := e.Submit(decision, userConfirmation())
 	if err != nil {
 		t.Fatal(err)
 	}

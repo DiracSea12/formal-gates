@@ -7,6 +7,7 @@ import (
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -234,6 +235,7 @@ func rejectExecutionScope(d *validationDriver, cases ...string) {
 }
 
 func TestExecutionScopeFollowsItsResponsibility(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, change := range []string{"route", "carry", "carry-route", "redo", "qa-retry"} {
 		t.Run(change, func(t *testing.T) {
@@ -306,7 +308,9 @@ func TestExecutionScopeFollowsItsResponsibility(t *testing.T) {
 }
 
 func TestHostScopeRequiresEveryFailureAndCannotUseDisposedCheckpoint(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, evidence := range []string{"failure", "disposed-checkpoint"} {
 		t.Run(evidence, func(t *testing.T) {
 			d := newValidationDriver(t, "blackbox", "quality")
@@ -462,6 +466,7 @@ func TestExecutionScopeKeepsOriginalEvidenceAcrossDeliveryOrder(t *testing.T) {
 }
 
 func TestHostCanFixScopeAfterRequirementCarryBeforeDispatch(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -480,7 +485,9 @@ func TestHostCanFixScopeAfterRequirementCarryBeforeDispatch(t *testing.T) {
 }
 
 func TestQAExecutionWaitsForAllRequirementAsksAndKeepsOriginalReceipts(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, reopen := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "reopened"}[reopen], func(t *testing.T) {
 			d := repairedExecutionDriver(t)

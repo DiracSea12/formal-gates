@@ -89,16 +89,39 @@ func fixtureRegisteredInvocation(registry, target, recordID string) func() {
 	return func() { os.Args[0] = original }
 }
 
-func prepareInstalledRuntimeFixture(t *testing.T, source, target string) {
+// prepareInstalledRuntimeFixture lays out target as an installation through
+// launcher leaves it: the runtime package copy plus the host hook files the
+// installer writes, with the driver taken from the source package receipt.
+func prepareInstalledRuntimeFixture(t *testing.T, source string, target installTarget, launcher string) {
 	t.Helper()
-	if err := os.RemoveAll(target); err != nil {
+	if err := os.RemoveAll(target.targetPath); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := installPackageFiles(source, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := copyInstallPackageFiles(source, target, entries); err != nil {
+	if err := copyInstallPackageFiles(source, target.targetPath, entries); err != nil {
+		t.Fatal(err)
+	}
+	if target.hookConfig == "" {
+		return
+	}
+	target.launcherPath = stableLauncherPath(launcher)
+	driver, ok, err := hostDriverFor(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		receipt, err := PackageReceipt(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target.driverPayload, err = readHostDriver(receipt, driver); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := configureInstallHook(target); err != nil {
 		t.Fatal(err)
 	}
 }

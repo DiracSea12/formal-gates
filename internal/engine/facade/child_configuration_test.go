@@ -14,6 +14,7 @@ import (
 )
 
 func TestChildCreationPreservesIdentityAcrossConfigurationEdits(t *testing.T) {
+	requireEndToEnd(t)
 	for _, window := range []string{"unchanged", "before-plan", "after-plan", "between-children", "restored"} {
 		t.Run(window, func(t *testing.T) {
 			d := splitMaster(t)
@@ -172,6 +173,7 @@ func TestChildCreationPreservesIdentityAcrossConfigurationEdits(t *testing.T) {
 }
 
 func TestChildCreationRejectsDifferentConfigurationBinding(t *testing.T) {
+	requireEndToEnd(t)
 	d := splitMaster(t)
 	parent := driverState(t, d)
 	digest, err := d.f.vcs.TreeDigest(parent.AcceptedNativeSnapshot())

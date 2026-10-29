@@ -372,32 +372,32 @@ func TestInteractionReplyBuilders(t *testing.T) {
 	allow := nativeAnswerChoice{OptionID: "allow-once"}
 	cancel := nativeAnswerChoice{Cancel: true}
 
-	dshParams := map[string]any{"options": []any{
+	acpParams := map[string]any{"options": []any{
 		map[string]any{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
 		map[string]any{"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
 	}}
-	payload, err := dshPermissionInteraction.reply(dshParams, allow)
+	payload, err := acpPermissionInteraction.reply(acpParams, allow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := mustCanonical(t, payload); got != `{"result":{"outcome":{"optionId":"allow-once","outcome":"selected"}}}` {
-		t.Fatalf("dsh option reply = %s", got)
+		t.Fatalf("ACP option reply = %s", got)
 	}
-	payload, err = dshPermissionInteraction.reply(dshParams, cancel)
+	payload, err = acpPermissionInteraction.reply(acpParams, cancel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := mustCanonical(t, payload); got != `{"result":{"outcome":{"outcome":"cancelled"}}}` {
-		t.Fatalf("dsh cancel reply = %s", got)
+		t.Fatalf("ACP cancel reply = %s", got)
 	}
-	if _, err := dshPermissionInteraction.reply(dshParams, nativeAnswerChoice{OptionID: "allow-always"}); err == nil ||
-		err.Error() != "DSH_INTERACTION: option is not one the host offered: allow-always" {
-		t.Fatalf("dsh non-host option: %v", err)
+	if _, err := acpPermissionInteraction.reply(acpParams, nativeAnswerChoice{OptionID: "allow-always"}); err == nil ||
+		err.Error() != "ACP_INTERACTION: option is not one the host offered: allow-always" {
+		t.Fatalf("ACP non-host option: %v", err)
 	}
-	if id, err := dshPermissionInteraction.requestID(map[string]any{}, jsonNumber("41")); err != nil || id != "41" {
-		t.Fatalf("dsh request id: %v %v", id, err)
+	if id, err := acpPermissionInteraction.requestID(map[string]any{}, jsonNumber("41")); err != nil || id != "41" {
+		t.Fatalf("ACP request id: %v %v", id, err)
 	}
-	if _, err := dshPermissionInteraction.requestID(map[string]any{}, nil); err == nil {
+	if _, err := acpPermissionInteraction.requestID(map[string]any{}, nil); err == nil {
 		t.Fatal("a missing frame id must be refused")
 	}
 

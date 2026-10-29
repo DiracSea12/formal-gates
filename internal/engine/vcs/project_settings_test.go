@@ -13,12 +13,12 @@ import (
 )
 
 func TestProjectSettingsRuntimePathsAreExact(t *testing.T) {
-	for _, path := range []string{".gates/config.json", ".gates/config.json.lock"} {
+	for _, path := range []string{".gates/config.json", ".gates/config.json.lock", ".gates/gates", ".gates/gates/project-docs.md"} {
 		if !RuntimePath(filepath.FromSlash(path)) {
 			t.Fatal("tool-managed settings path not recognized", path)
 		}
 	}
-	for _, path := range []string{".gates", ".gates/token-cap.json", ".gates/other-tool.json", ".gates/config.json.backup", ".gates/config.json.lock.backup", "config.json", "other/.gates/config.json", ".gates/config.json/child"} {
+	for _, path := range []string{".gates", ".gates/token-cap.json", ".gates/other-tool.json", ".gates/config.json.backup", ".gates/config.json.lock.backup", "config.json", "other/.gates/config.json", ".gates/config.json/child", ".gates/gates.md", "other/.gates/gates/project-docs.md"} {
 		if RuntimePath(filepath.FromSlash(path)) {
 			t.Fatal("non-settings path classified as runtime", path)
 		}

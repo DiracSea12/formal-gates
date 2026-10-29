@@ -6,7 +6,7 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 
 const api = {
 	async get(path) {
-		const r = await fetch(path);
+		const r = await fetch(path, { headers: { "X-Formal-Gates-Window": BOOT.window } });
 		const j = await r.json().catch(() => ({}));
 		if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
 		return j;
@@ -14,11 +14,11 @@ const api = {
 	async post(path, body) {
 		const r = await fetch(path, {
 			method: "POST",
-			headers: { "Content-Type": "application/json", "X-Formal-Gates-Token": BOOT.token },
+			headers: { "Content-Type": "application/json", "X-Formal-Gates-Token": BOOT.token, "X-Formal-Gates-Window": BOOT.window },
 			body: JSON.stringify(body),
 		});
 		const j = await r.json().catch(() => ({}));
-		if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+		if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
 		return j;
 	},
 };
@@ -46,17 +46,18 @@ let editing = null;        // configuration name being edited
 let editingScope = "project";
 let work = null;           // browser-only draft
 let dirty = false;
+let gateEditor = null;     // unsaved gate content is independent of configuration drafts
 let baselineRev = null;    // overlay revisions the draft was read against
 let sel = null;            // selected responsibility (a RESP id, shared by repeated graph nodes)
 let selKey = null;         // clicked graph node key; distinct instances of one resp differ
 let saveMode = false;
-let runID = null;          // selected run; "" means library view
+let runID = BOOT.runId || null; // selected run; "" means library view
 let closing = false;
 let optSeq = 0;            // stale async guard for execution options
 let gone = false;
 let downSince = 0;         // first failure of the current poll-failure streak; a successful poll clears it
 let pendingDo = null;      // continuation to run after a successful dirty-guard save
-let inspSig = "";          // inspector content signature; rebuilds only on change
+let inspSig = "";          // content actually applied by renderInspector
 let inspGen = 0;           // bumped on each inspector rebuild so stale async work bails
 let requirementContext = "";
 let requirementSeq = 0;
@@ -112,11 +113,133 @@ function matchingConfiguration() {
 	const matches = (state.configurations || []).filter(o => configurationSignature(o.configuration) === signature);
 	return matches.find(o => o.name === editing) || matches.find(o => o.name === currentName()) || matches[0];
 }
+// ---------- gate catalog semantics (mirroring the layered /api/gates list) ----------
+const GATE_LAYERS = ["package", "user", "project"]; // ascending precedence
+function gateLayerName(layer) { return { package: "内置", user: "用户层", project: "项目层" }[layer] || layer; }
+function gateLayerShort(layer) { return { package: "内置", user: "用户", project: "项目" }[layer] || layer; }
+// The layer directly below the effective one, when the gate overrides it.
+function gateOverrideTag(g) { return g.layers.length > 1 ? "覆盖" + gateLayerName(g.layers[g.layers.length - 2]) : ""; }
+// First prose line of a gate: headings and list/quote markers stripped.
+function gateSummary(content) {
+	const body = (content || "").replace(/\r\n?/g, "\n").replace(/^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/, "");
+	for (const raw of body.split("\n")) {
+		const line = raw.trim();
+		if (!line || /^#{1,6}\s/.test(line) || /^(```|~~~)/.test(line) || /^([-*_])(\s*\1){2,}$/.test(line)) continue;
+		return line.replace(/^(>\s*|[-*+]\s+|\d+[.)]\s+)/, "").replace(/[*_`]/g, "");
+	}
+	return "";
+}
+// Live create-ID check against the catalog: error blocks saving, warn explains
+// how the new file sits beside same-ID files in other layers.
+function gateIdProblem(id, chosen, cat) {
+	if (!cat) return { error: "门目录暂不可用，请关闭后重新打开再试" };
+	if (!id) return { error: "请输入门 ID" };
+	if (!new RegExp(cat.pattern).test(id)) return { error: "只能用小写字母、数字和单个连字符，如 security-review" };
+	if ((cat.reserved || []).includes(id)) return { error: `「${id}」是内置保留 ID` };
+	if (!chosen.length) return { error: "至少选择一个层" };
+	const existing = (cat.gates || []).find(g => g.id === id);
+	if (!existing) return {};
+	const clash = chosen.filter(l => existing.layers.includes(l));
+	if (clash.length) return { error: `${clash.map(gateLayerName).join("、")}已有同名门` };
+	const top = Math.max(...chosen.map(l => GATE_LAYERS.indexOf(l)));
+	const above = existing.layers.filter(l => GATE_LAYERS.indexOf(l) > top);
+	if (above.length) return { warn: `${gateLayerName(above[above.length - 1])}已有同名门，生效的仍是它` };
+	return { warn: `将覆盖${gateLayerName(existing.layers[existing.layers.length - 1])}的同名门` };
+}
+// ---------- safe Markdown preview ----------
+// Every text run is HTML-escaped before markup is added, so user HTML never
+// reaches the page as markup.
+function escapeHTML(s) { return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
+function mdInline(s) {
+	return s.split(/(`[^`]+`)/).map((part, i) => i % 2
+		? "<code>" + escapeHTML(part.slice(1, -1)) + "</code>"
+		: escapeHTML(part)
+			.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "<strong>$2</strong>")
+			.replace(/\*(?=\S)(.+?)(?<=\S)\*/g, "<em>$1</em>")).join("");
+}
+const MD_ITEM = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
+const mdIndent = l => l.match(/^\s*/)[0].replace(/\t/g, "  ").length;
+const mdHeading = l => l.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+const mdRule = l => /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l);
+const mdFence = l => l.match(/^\s*(```|~~~)/);
+const mdBlockStart = l => !!(mdHeading(l) || mdRule(l) || mdFence(l) || /^\s*>/.test(l));
+// mdList renders the list starting at lines[i]; deeper-indented items nest.
+function mdList(lines, i) {
+	const base = mdIndent(lines[i]);
+	const first = lines[i].match(MD_ITEM)[1];
+	const ordered = /\d/.test(first);
+	const start = ordered ? parseInt(first, 10) : 1;
+	let html = ordered ? (start !== 1 ? `<ol start="${start}">` : "<ol>") : "<ul>";
+	let item = null;
+	while (i < lines.length) {
+		const l = lines[i];
+		if (!l.trim()) {
+			let j = i + 1;
+			while (j < lines.length && !lines[j].trim()) j++;
+			if (j < lines.length && mdIndent(lines[j]) >= base && (MD_ITEM.test(lines[j]) || mdIndent(lines[j]) > base)) { i = j; continue; }
+			break;
+		}
+		const indent = mdIndent(l), m = l.match(MD_ITEM);
+		if (m && indent === base) { if (item !== null) html += "<li>" + item + "</li>"; item = mdInline(m[2]); i++; continue; }
+		if (m && indent > base) { const [sub, next] = mdList(lines, i); item += sub; i = next; continue; }
+		if (indent < base || m || mdBlockStart(l)) break;
+		item += "<br>" + mdInline(l.trim()); i++;
+	}
+	if (item !== null) html += "<li>" + item + "</li>";
+	return [html + (ordered ? "</ol>" : "</ul>"), i];
+}
+// renderMarkdown supports headings, paragraphs with line breaks, nested
+// ordered/unordered lists, quotes, rules, fenced code, inline code, bold and
+// italic; it returns escaped HTML.
+function renderMarkdown(src) {
+	const lines = src.replace(/\r\n?/g, "\n").split("\n");
+	const out = [];
+	let i = 0;
+	while (i < lines.length) {
+		const line = lines[i];
+		if (!line.trim()) { i++; continue; }
+		const fence = mdFence(line);
+		if (fence) {
+			const body = [];
+			for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) body.push(lines[i]);
+			i++;
+			out.push("<pre><code>" + escapeHTML(body.join("\n")) + "</code></pre>");
+			continue;
+		}
+		const h = mdHeading(line);
+		if (h) { out.push(`<h${h[1].length}>${mdInline(h[2].trim())}</h${h[1].length}>`); i++; continue; }
+		if (mdRule(line)) { out.push("<hr>"); i++; continue; }
+		if (/^\s*>/.test(line)) {
+			const quoted = [];
+			for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quoted.push(lines[i].replace(/^\s*>\s?/, ""));
+			out.push("<blockquote>" + renderMarkdown(quoted.join("\n")) + "</blockquote>");
+			continue;
+		}
+		if (MD_ITEM.test(line)) { const [html, next] = mdList(lines, i); out.push(html); i = next; continue; }
+		const para = [];
+		for (; i < lines.length && lines[i].trim() && !mdBlockStart(lines[i]) && !MD_ITEM.test(lines[i]); i++) para.push(mdInline(lines[i].trim()));
+		out.push("<p>" + para.join("<br>") + "</p>");
+	}
+	return out.join("");
+}
+
 // ---------- server state ----------
 async function loadState() {
-	state = await api.get("/api/state");
+	state = await api.get("/api/state?root=" + encodeURIComponent(BOOT.root));
 	if (!baselineRev) baselineRev = state.revisions;
 	return state;
+}
+async function selectInitialRun() {
+	if (runID !== null) return;
+	const first = BOOT.mode === "intake" ? null : ((state && state.runs) || []).find(r => r.status !== "COMPLETE" && r.status !== "ABORTED");
+	if (!first) { runID = ""; return; }
+	try {
+		await api.post("/api/window/run", { window: BOOT.window, runId: first.runId });
+		runID = first.runId;
+	} catch (e) {
+		if (e.status !== 409) throw e;
+		runID = "";
+	}
 }
 // The selected run: runID picks one; "" means library view; no selection falls
 // back to the first live run. An intake window is always a fresh admission: it
@@ -215,7 +338,7 @@ async function refreshEditing() {
 async function save(scope, name, overwrite) {
 	const expected = baselineRev || state.revisions;
 	await api.post("/api/configurations", {
-		operation: "save", scope, name, candidate: work, overwrite: !!overwrite,
+		root: BOOT.root, operation: "save", scope, name, candidate: work, overwrite: !!overwrite,
 		expected, runId: selectedRun() ? selectedRun().runId : "",
 	});
 	const keepSel = sel;
@@ -304,8 +427,8 @@ function buildGraph() {
 	const X = 250, Y = 118, SLICE_DX = 0.95;
 	// put() places a node on the col/row lattice: x = 40 + col*X,
 	// y = 50 + row*Y. op marks a non-configurable operation node — it carries
-	// no resp, so nodeState()/execOf() never see it, it renders no status pill
-	// and it cannot be selected. terminal marks a display-only end node that
+	// no resp, so nodeState()/execOf() never see it and it renders no status pill.
+	// Its inspector is read-only. terminal marks a display-only end node that
 	// closes the flow (the seal). Both flags describe the graph, not runtime
 	// state.
 	const put = (key, resp, label, sub, col, row, op, terminal, gateStatus) => {
@@ -327,8 +450,7 @@ function buildGraph() {
 		put("v-repair", "repair", "业务返修", "", col2 + 1.45, 1.4);
 		// Seal closes the flow as a display-only terminal operation: its resp is
 		// empty, so no nodeState()/execOf() lookup and no backend read or write
-		// can name it; only the repair edge into it plus the op/terminal render
-		// express it. It sits 1.2 * X = 300px right of repair so the manifold
+		// can name it; its graph identity supplies its read-only inspector. It sits 1.2 * X = 300px right of repair so the manifold
 		// channel stays clear.
 		put("v-seal", "", "封板 Seal", "终态操作 · 不可配置", col2 + 2.65, 1.4, true, true);
 		link("v-repair", "v-seal");
@@ -619,7 +741,7 @@ window.addEventListener("mouseup", () => { panning = false; canvas.classList.rem
 canvas.addEventListener("touchstart", e => { if (overChrome(e.target)) return; const t = e.touches[0]; panning = true; moved = 0; px = t.clientX; py = t.clientY; }, { passive: true });
 canvas.addEventListener("touchmove", e => { if (!panning) return; const t = e.touches[0]; view.x += t.clientX - px; view.y += t.clientY - py; moved += Math.abs(t.clientX - px) + Math.abs(t.clientY - py); px = t.clientX; py = t.clientY; viewAdjusted = true; applyView(); }, { passive: true });
 canvas.addEventListener("touchend", () => { panning = false; });
-canvas.addEventListener("click", e => { if (moved > 4) return; if (overChrome(e.target)) return; if (!sel) return; sel = null; selKey = null; render(); });
+canvas.addEventListener("click", e => { if (moved > 4) return; if (overChrome(e.target)) return; if (!selKey) return; sel = null; selKey = null; render(); });
 canvas.addEventListener("dblclick", e => { if (overChrome(e.target)) return; view.x = view.y = 0; view.z = 1; viewAdjusted = true; world.classList.add("anim"); applyView(); setTimeout(() => world.classList.remove("anim"), 300); });
 // Wheel zoom keeps the pointer as its fixed point: mx/my are the cursor in
 // canvas coordinates and the same p - (p - x) * z'/z transform leaves the world
@@ -631,7 +753,7 @@ document.addEventListener("keydown", e => {
 		if (!$("#requirementPanel").hidden) { closeRequirement(); return; }
 		if ($("#drawer").classList.contains("open")) { closeDrawer(); return; }
 		if ($("#banner").classList.contains("show")) { $("#banner").classList.remove("show"); return; }
-		if (sel) { sel = null; selKey = null; render(); } return;
+		if (selKey) { sel = null; selKey = null; render(); } return;
 	}
 	if (e.target.closest("input,select,textarea,#requirementPanel,#reviewPanel")) return;
 	// Arrow keys pan by 40px steps. The delta is expressed as content movement,
@@ -701,8 +823,8 @@ function renderNodes(prev) {
 		// highlights. An op node never takes disabled: it has no configuration to
 		// switch off, and its resp is empty.
 		const e = el("div", "node" + (n.op ? " op" : "") + (n.terminal ? " terminal" : "") + (n.op ? "" : nodeStatusClass(n.resp, n.gateStatus, n.preview))
-			+ (n.resp && !nodeEnabled(work, n.resp) ? " disabled" : "") + (sel === n.resp && RESP.find(r => r.id === n.resp) ? " sel" : ""));
-		e.style.left = n.x + "px"; e.style.top = n.y + "px"; e.dataset.key = n.key; if (n.resp) e.dataset.resp = n.resp; e.tabIndex = n.op ? -1 : 0;
+			+ (n.resp && !nodeEnabled(work, n.resp) ? " disabled" : "") + (selKey === n.key || n.resp && sel === n.resp ? " sel" : ""));
+		e.style.left = n.x + "px"; e.style.top = n.y + "px"; e.dataset.key = n.key; if (n.resp) e.dataset.resp = n.resp; e.tabIndex = 0; e.setAttribute("role", "button"); e.setAttribute("aria-label", n.label);
 		const meta = RESP.find(r => r.id === n.resp);
 		if (meta && meta.warning) e.title = meta.warning;
 		// Title and status share one header row (.head > .t + .st): a long label
@@ -726,14 +848,18 @@ function renderNodes(prev) {
 			if (ex.reasoningEffort) chips.appendChild(el("span", "chip", ex.reasoningEffort));
 			if (chips.childNodes.length) e.appendChild(chips);
 		}
-		if (!n.op) {
-			// render() opens the inspector for the new selection, so the fit that
-			// follows measures the inset already in effect; swap replays the
-			// slide-in when the panel was open before the click.
-			const pick = ev => { ev.stopPropagation(); const was = $("#insp").classList.contains("open"); sel = n.resp; selKey = n.key; render(); fitContent(inspectorInset()); if (was) { $("#insp").classList.remove("swap"); void $("#insp").offsetWidth; $("#insp").classList.add("swap"); } };
-			e.onclick = pick;
-			e.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") pick(ev); };
-		}
+		// The clicked graph identity selects the information shown; only resp
+		// selects shared configuration. Fit measures the opened inspector inset.
+		const pick = ev => {
+			ev.stopPropagation();
+			const was = $("#insp").classList.contains("open");
+			sel = n.resp || null; selKey = n.key;
+			render(); fitContent(inspectorInset());
+			if (was) { $("#insp").classList.remove("swap"); void $("#insp").offsetWidth; $("#insp").classList.add("swap"); }
+			if (ev.type === "keydown") [...world.querySelectorAll(".node")].find(node => node.dataset.key === n.key)?.focus({ preventScroll: true });
+		};
+		e.onclick = pick;
+		e.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(ev); } };
 		if (n.resp && prev && prev[n.resp] && JSON.stringify(prev[n.resp]) !== JSON.stringify(nodeSig(n.resp))) e.classList.add("flash");
 		world.appendChild(e);
 		NODE_H[n.key] = e.offsetHeight;
@@ -876,25 +1002,34 @@ function drawRepairLoops(svg, loops, add) {
 // The inspector rebuilds only when its inputs' governing signature changes,
 // so an in-progress edit keeps its focus and caret across polls.
 function inspectorSignature() {
+	const node = graph.nodes.find(n => n.key === selKey);
 	const st = nodeState(sel);
 	const run = selectedRun();
 	return JSON.stringify({
-		sel, editing, dirty,
-		enabled: sel ? nodeEnabled(work, sel) : null,
-		locked: !!st && !st.editable,
-		st: st ? [st.completed, st.running, st.closing, st.bypassed, st.enabled] : null,
-		bound: !!(run && editing === run.configuration),
-		round: sel ? roundOf(work, sel) : null,
-		exec: sel ? execOf(work, sel) : null,
+		content: {
+			sel, editing,
+			node: node ? [node.key, node.label, node.sub, node.op, node.terminal] : null,
+			enabled: sel ? nodeEnabled(work, sel) : null,
+			locked: !!st && !st.editable,
+			st: st ? [st.completed, st.running, st.closing, st.bypassed, st.enabled] : null,
+			bound: !!(run && editing === run.configuration),
+			installed: executionInstalled(),
+			round: sel ? roundOf(work, sel) : null,
+			exec: sel ? execOf(work, sel) : null,
+			optKey: [sigOptKey(), optCache[sigOptKey()] ? (optCache[sigOptKey()].error ? "err" : "ok") : "none"],
+		},
 		gates: sel === "gate" ? (gatesAll(work) ? "all" : work.gates) : null,
-		optKey: optCache[sigOptKey()] ? (optCache[sigOptKey()].error ? "err" : "ok") : "none",
 	});
 }
-// The built-in configuration supplies run defaults without node overrides.
-// Native catalogues are shared across nodes and configurations; overlay
-// revisions keep a changed native configuration from reusing an old answer.
+// Library answers follow the native input projection. A run keeps its frozen
+// defaults for its lifetime, independently of workflow progress revisions.
+function optionRun() {
+	const run = selectedRun();
+	return run && run.configuration === editing ? run : null;
+}
 function optPrefix() {
-	return JSON.stringify([(state && state.revisions) || {}, execOf(work, sel).provider || ""]).slice(0, -1) + ",";
+	const run = optionRun();
+	return JSON.stringify([run ? null : (state && state.executionContext) || "", run ? run.runId : null, execOf(work, sel).provider || ""]).slice(0, -1) + ",";
 }
 function sigOptKey() {
 	return optPrefix() + JSON.stringify(execOf(work, sel).model || "") + "]";
@@ -907,44 +1042,108 @@ function effectiveChoice(options, ex) {
 	if (value.options || ex.options) value.options = { ...(value.options || {}), ...(ex.options || {}) };
 	return value;
 }
-// Poll-driven rebuilds keep a focused draft control untouched; a committed
-// control change calls with force so dependent fields refresh immediately.
+// Drafts and catalogues are inputs. Only this renderer records which inputs
+// the mounted form reflects; focused controls can leave newer inputs pending.
 async function renderInspector(force) {
 	const i = $("#insp");
-	if (!sel || !RESP.find(n => n.id === sel)) { i.classList.remove("open"); inspSig = ""; return; }
-	const sig = inspectorSignature();
+	const node = graph.nodes.find(n => n.key === selKey);
+	if (!node) { i.classList.remove("open"); inspSig = ""; return; }
+	const sig = inspectorSignature(), inputs = JSON.parse(sig), wanted = inputs.content;
+	const rendered = inspSig && JSON.parse(inspSig), displayed = rendered && rendered.content;
 	const focused = i.contains(document.activeElement) && document.activeElement.matches("input,select,textarea");
-	if (i.classList.contains("open") && sig === inspSig && !force) return;
-	if (focused && !force) {
-		// Keep the in-progress edit and caret; still reflect the newest lock
-		// status on the controls already rendered.
-		const fst = nodeState(sel);
-		const flocked = !!fst && !fst.editable;
+	const field = focused && document.activeElement.dataset.f;
+	const fieldValue = view => {
+		const choice = view && view.exec || {};
+		if (field === "round") return String(view && view.round);
+		if (field === "provider" || field === "model") return choice[field] || "";
+		if (field && field.startsWith("exec:")) return choice[field.slice(5)] || "";
+		if (field && field.startsWith("option:")) return (choice.options || {})[field.slice(7)] || "";
+	};
+	const uncommitted = fieldValue(wanted) !== undefined && document.activeElement.value !== fieldValue(wanted) && document.activeElement.value !== fieldValue(displayed);
+	let draftChanged = false;
+	const sameNode = displayed && displayed.sel === wanted.sel && displayed.node && displayed.node[0] === wanted.node[0];
+	if (sameNode) {
+		// Lock attributes follow current node state on every rendering path.
 		const gatesUnavailable = !i.querySelector('input[data-f^="gate:"]');
 		i.querySelectorAll("input,select,textarea,button").forEach(c => {
-			if (!c.classList.contains("iconbtn")) c.disabled = flocked || c.dataset.f === "gates:all" && gatesUnavailable;
+			if (!c.classList.contains("iconbtn") && !c.classList.contains("gbtn") && !c.classList.contains("gnew")) c.disabled = wanted.locked || c.getAttribute("aria-busy") === "true" || c.dataset.f === "gates:all" && gatesUnavailable;
 		});
+	}
+	if (sameNode && !force && sel && (displayed.editing === wanted.editing || focused)) {
+		const oldExec = displayed.exec || {}, nextExec = wanted.exec || {};
+		const execChanged = JSON.stringify(oldExec) !== JSON.stringify(nextExec);
+		draftChanged = execChanged || displayed.enabled !== wanted.enabled || displayed.round !== wanted.round;
+		const from = oldExec.provider !== nextExec.provider ? "model" : oldExec.model !== nextExec.model ? "effort" : "";
+		const target = i.querySelector("[data-execution-fields]");
+		const directoryChanged = JSON.stringify(displayed.optKey) !== JSON.stringify(wanted.optKey);
+		const sameKey = displayed.optKey[0] === wanted.optKey[0];
+		// A current tuple's reply fills its dependencies even while an upstream
+		// select is focused. External native-context changes wait for that edit.
+		if (target && (from || !uncommitted && directoryChanged && sameKey && !pendingOptions(wanted.optKey[0]))) {
+			const meta = RESP.find(n => n.id === sel);
+			const applied = renderExecFields(i, meta, wanted.locked, editing, inspGen, { wrap: target, from: from || "effort" });
+			if (applied) inspSig = JSON.stringify({ ...rendered, content: { ...displayed, ...applied } });
+			return;
+		}
+		if (execChanged && !uncommitted) {
+			// These controls already show committed draft values, independently
+			// of the native defaults belonging to their mounted directory.
+			i.querySelectorAll(".efforts button[data-e]").forEach(b => b.classList.toggle("on", b.dataset.e === (nextExec.reasoningEffort || "")));
+			const effort = i.querySelector('[data-f="exec:reasoningEffort"]');
+			if (effort) effort.value = nextExec.reasoningEffort || "";
+			for (const control of i.querySelectorAll('[data-f^="option:"]')) {
+				const id = control.dataset.f.slice(7);
+				if ((oldExec.options || {})[id] !== (nextExec.options || {})[id]) control.value = (nextExec.options || {})[id] || "";
+			}
+			displayed.exec = structuredClone(nextExec);
+		}
+		const enabled = i.querySelector('[data-f="enabled"]');
+		if (enabled) {
+			enabled.classList.toggle("on", wanted.enabled);
+			if (sel === "gate") renderGateEnabledInformation(i.querySelector(".gate-picker"));
+			displayed.enabled = wanted.enabled;
+		}
+		const round = i.querySelector('[data-f="round"]');
+		if (round && displayed.round !== wanted.round && !(uncommitted && document.activeElement === round)) { round.value = wanted.round; displayed.round = wanted.round; }
+		const gates = [...i.querySelectorAll('input[data-f^="gate:"]')];
+		if (gates.length) {
+			for (const cb of gates) cb.checked = gatesAll(work) || work.gates.includes(cb.dataset.f.slice(5));
+			const all = i.querySelector('[data-f="gates:all"]'), count = gates.filter(cb => cb.checked).length;
+			all.checked = count === gates.length; all.indeterminate = count > 0 && count < gates.length;
+			rendered.gates = inputs.gates;
+		}
+		inspSig = JSON.stringify(rendered);
+		if (sameKey && pendingOptions(wanted.optKey[0]) && displayed.optKey[1] !== "none" && !from) return;
+	}
+	if (i.classList.contains("open") && JSON.stringify(wanted) === JSON.stringify(displayed) && !force) return;
+	if (focused && sameNode && !force && (!draftChanged || uncommitted)) {
 		return;
 	}
 	// The focused field's identity is captured so the rebuilt form can put
 	// focus back on the matching control.
 	const focusKey = i.contains(document.activeElement) && document.activeElement.dataset ? (document.activeElement.dataset.f || null) : null;
-	inspSig = sig;
+	const focusProgram = focusKey === "program-path" && document.activeElement.closest("[data-program]")?.dataset.program;
 	const gen = ++inspGen;
 	i.classList.add("open");
 	const meta = RESP.find(n => n.id === sel);
 	const st = nodeState(sel);
-	const locked = !!st && !st.editable;
+	const locked = !meta || !!st && !st.editable;
 	const run = selectedRun();
 	const bound = !!(run && editing === run.configuration);
 	i.classList.toggle("locked", locked);
 	i.textContent = "";
 	const head = el("div", ""); head.style.cssText = "display:flex;align-items:flex-start;justify-content:space-between";
-	const hd = el("div"); hd.appendChild(el("h3", "", meta.t));
-	if (meta.d) hd.appendChild(el("div", "sub", meta.d));
+	const hd = el("div"); hd.appendChild(el("h3", "", node.label));
+	if (meta && node.label !== meta.t) hd.appendChild(el("div", "sub", "共享「" + meta.t + "」配置"));
+	if (node.sub || meta?.d) hd.appendChild(el("div", "sub", node.sub || meta.d));
 	const x = el("button", "iconbtn", "✕"); x.style.padding = "4px 9px"; x.title = "收起面板（Esc）";
 	x.onclick = () => { sel = null; selKey = null; render(); };
 	head.appendChild(hd); head.appendChild(x); i.appendChild(head);
+	if (!meta) {
+		i.appendChild(el("div", "lockmsg", "此节点由工作流程序执行；此处仅供查看，不提供配置或执行操作。"));
+		inspSig = sig;
+		return;
+	}
 	if (st && (st.completed || st.bypassed)) {
 		const lm = el("div", "lockmsg"); lm.innerHTML = "<b>这个节点已经结束，不能在面板里修改。</b><br>如需回退，请在对话里向代理提出（reset 或需求变更需确认）。";
 		i.appendChild(lm);
@@ -961,27 +1160,31 @@ async function renderInspector(force) {
 	const sw = el("div", "switch"); sw.appendChild(el("span", "", "启用这个节点"));
 	const tg = el("button", "tg" + (nodeEnabled(work, sel) ? " on" : ""));
 	tg.disabled = locked; tg.dataset.f = "enabled";
-	tg.onclick = () => { const prev = snapshot(); setNodeEnabled(work, sel, !nodeEnabled(work, sel)); change(prev); renderInspector(true); };
+	tg.onclick = () => { setNodeEnabled(work, sel, !nodeEnabled(work, sel)); change(); };
 	sw.appendChild(tg); i.appendChild(sw);
 	const selAtStart = sel, editingAtStart = editing;
-	await renderExecFields(i, meta, locked, editingAtStart, gen);
+	const applied = renderExecFields(i, meta, locked, editingAtStart, gen);
 	if (gen !== inspGen || sel !== selAtStart || editing !== editingAtStart) return; // a newer rebuild owns the form now
 	if (meta.round) {
 		const f = el("div", "field");
 		f.appendChild(el("label", "", `自动轮数上限（${meta.rh}，1–64）`));
 		const inp = document.createElement("input"); inp.type = "number"; inp.min = "1"; inp.max = "64"; inp.value = roundOf(work, sel); inp.disabled = locked;
 		inp.dataset.f = "round";
-		inp.onchange = () => { const prev = snapshot(); const v = Math.max(1, Math.min(64, parseInt(inp.value) || 3)); inp.value = v; setRound(work, sel, v); change(prev); renderInspector(true); };
+		inp.onchange = () => { const v = Math.max(1, Math.min(64, parseInt(inp.value) || 3)); inp.value = v; setRound(work, sel, v); change(); };
 		f.appendChild(inp); i.appendChild(f);
+	}
+	i.appendChild(el("div", "hint", locked ? "此节点由当前 run 锁定。" : "修改先存为草稿；保存后在下一次派发评估生效。"));
+	inspSig = JSON.stringify({ content: { ...wanted, ...applied }, gates: null });
+	if (focusKey) {
+		const again = [...i.querySelectorAll("[data-f]")].find(c => c.dataset.f === focusKey && (!focusProgram || c.closest("[data-program]")?.dataset.program === focusProgram));
+		if (again && !again.disabled) again.focus();
 	}
 	if (sel === "gate") {
 		await renderGateField(i, locked, editingAtStart, gen);
 		if (gen !== inspGen || sel !== "gate" || editing !== editingAtStart) return;
-	}
-	i.appendChild(el("div", "hint", locked ? "此节点由当前 run 锁定。" : "修改先存为草稿；保存后在下一次派发评估生效。"));
-	if (focusKey) {
-		const again = [...i.querySelectorAll("[data-f]")].find(c => c.dataset.f === focusKey);
-		if (again && !again.disabled) again.focus();
+		// The independent gate field cannot acknowledge or replace execution
+		// content that another render applied while its catalogue was loading.
+		inspSig = JSON.stringify({ ...JSON.parse(inspSig), gates: JSON.parse(inspectorSignature()).gates });
 	}
 }
 
@@ -989,45 +1192,85 @@ async function renderInspector(force) {
 // inspector generations decide whether the reply still owns the rendered form.
 const optCache = {};
 const optInflight = {};
-async function fetchOptions(provider, model) {
-	const q = new URLSearchParams({ configuration: BUILTIN, node: "development", platform: provider || "", model: model || "", effort: "" });
+async function fetchOptions(provider, model, refresh, run, configuration) {
+	const q = new URLSearchParams({ root: BOOT.root, configuration: run ? configuration : BUILTIN, node: "development", defaults: "1", platform: provider || "", model: model || "", effort: "" });
+	if (run) q.set("runId", run.runId);
+	if (refresh) q.set("refresh", "1");
 	return api.get("/api/execution-options?" + q);
 }
-// Model lists are provider-wide; only the requested model's effort list is
-// guaranteed to be present in a native catalogue answer.
-function providerOptions() {
-	const prefix = optPrefix();
-	for (const key in optCache) {
-		const value = optCache[key];
-		if (key.startsWith(prefix) && value && (value.catalogue || value.unavailable)) return value;
+// Catalogue answers retain global defaults and each model's native metadata.
+function providerOptions(key = sigOptKey(), complete = false) {
+	const prefix = JSON.stringify(JSON.parse(key).slice(0, 3)).slice(0, -1) + ",";
+	for (const cached in optCache) {
+		const value = optCache[cached];
+		if (cached.startsWith(prefix) && value && (value.catalogue || value.unavailable) && (!complete || reportsModel(value, key))) return value;
 	}
 	return undefined;
 }
-async function optionsFor(force) {
-	const key = sigOptKey();
-	if (force) {
-		const revisionPrefix = JSON.stringify([(state && state.revisions) || {}]).slice(0, -1) + ",";
-		for (const cache of [optCache, optInflight]) {
-			for (const cachedKey in cache) if (cachedKey.startsWith(revisionPrefix)) delete cache[cachedKey];
+function reportsModel(options, key) {
+	if (options.unavailable) return true;
+	const [, , provider, requested] = JSON.parse(key), cat = options.catalogue || {};
+	const model = requested || effectiveChoice(options, { provider }).model || (cat.current || {}).model || (cat.default || {}).model || "";
+	return (cat.models || []).some(value => value.value === model && value.efforts != null);
+}
+function cachedOptions(key) {
+	if (optCache[key] !== undefined) return optCache[key];
+	const answer = providerOptions(key, true);
+	if (answer) return optCache[key] = answer;
+	return undefined;
+}
+function sameOptionPlatform(key, candidate, ambiguous = false) {
+	const parts = JSON.parse(key), other = JSON.parse(candidate);
+	if (parts[0] !== other[0] || parts[1] !== other[1]) return false;
+	let inherited = "";
+	for (const cached in optCache) {
+		const tuple = JSON.parse(cached);
+		if (parts[0] === tuple[0] && parts[1] === tuple[1]) {
+			inherited = (optCache[cached].effective || {}).provider || "";
+			if (inherited) break;
 		}
 	}
-	if (optCache[key] !== undefined) return optCache[key];
-	if (optInflight[key]) return optInflight[key];
+	return (parts[2] || inherited) === (other[2] || inherited) || ambiguous && !inherited && (!parts[2] || !other[2]);
+}
+function pendingOptions(key) {
+	for (const candidate in optInflight) if (sameOptionPlatform(key, candidate, true)) return optInflight[candidate];
+	return undefined;
+}
+async function queryOptions(key, run, configuration, force) {
+	if (force) {
+		const obsolete = [...new Set([...Object.keys(optCache), ...Object.keys(optInflight)])].filter(candidate => sameOptionPlatform(key, candidate));
+		for (const candidate of obsolete) { delete optCache[candidate]; delete optInflight[candidate]; }
+	}
+	for (;;) {
+		const cached = cachedOptions(key);
+		if (cached !== undefined) return cached;
+		const inflight = pendingOptions(key);
+		if (inflight) { await inflight; continue; }
+		const [, , provider, model] = JSON.parse(key);
+		const pending = (async () => {
+			let result;
+			try { result = await fetchOptions(provider, model, !!force, run, configuration); }
+			catch (e) { result = { error: e.message }; }
+			if (optInflight[key] === pending) {
+				optCache[key] = result;
+				delete optInflight[key];
+				if (result.catalogue && result.platform && result.effective && result.platform === result.effective.provider && (!provider || provider === result.platform)) {
+					const equivalent = JSON.parse(key);
+					equivalent[2] = provider ? "" : result.platform;
+					const alias = JSON.stringify(equivalent);
+					if (optCache[alias] === undefined && !optInflight[alias]) optCache[alias] = result;
+				}
+			}
+			return result;
+		})();
+		optInflight[key] = pending;
+		return pending;
+	}
+}
+async function optionsFor(force) {
+	const key = sigOptKey(), editingName = editing, node = sel, run = optionRun();
 	const seq = ++optSeq;
-	const editingName = editing, node = sel;
-	const ex = execOf(work, sel);
-	const pending = (async () => {
-		let result;
-		try { result = await fetchOptions(ex.provider || "", ex.model || ""); }
-		catch (e) { result = { error: e.message }; }
-		if (optInflight[key] === pending) {
-			optCache[key] = result;
-			delete optInflight[key];
-		}
-		return result;
-	})();
-	optInflight[key] = pending;
-	const result = await pending;
+	const result = await queryOptions(key, run, editingName, force);
 	if (seq !== optSeq || sel !== node || editing !== editingName || sigOptKey() !== key) return optCache[sigOptKey()];
 	return result;
 }
@@ -1045,20 +1288,22 @@ function fillEfforts(efforts, options, ex, locked, pending) {
 		const b = el("button", value === (ex.reasoningEffort || "") ? "on" : "", label);
 		b.dataset.e = value; b.dataset.f = "effort"; b.type = "button"; b.disabled = locked;
 		b.onclick = () => {
-			const prev = snapshot(); setExec(work, sel, { reasoningEffort: value }); change(prev, ["dirty", "exec", "optKey"]);
-			efforts.querySelectorAll("button[data-e]").forEach(button => button.classList.toggle("on", button.dataset.e === value));
+			setExec(work, sel, { reasoningEffort: value }); change();
 		};
 		efforts.appendChild(b);
 	}
 	if (pending) efforts.appendChild(el("span", "hint", "正在获取强度档…"));
 	else if (!effList.length) efforts.appendChild(el("span", "hint", "该平台未报告强度档"));
 }
+function executionInstalled() {
+	return (optionRun() || state || {}).installed;
+}
 // platformOption renders one platform entry; a platform whose executable the
-// backend could not resolve on PATH is marked 未安装 and cannot be picked.
-function platformOption(options, p, selected) {
-	const uninstalled = options.installed && options.installed[p] === false;
-	const o = new Option(uninstalled ? p + "（未安装）" : p, p, false, selected);
-	if (uninstalled) { o.disabled = true; o.title = "可执行文件不在 PATH（未安装或未加环境变量）"; }
+// backend could not resolve is marked 未识别 and cannot be picked.
+function platformOption(p, selected) {
+	const unrecognized = executionInstalled()?.[p] === false;
+	const o = new Option(unrecognized ? p + "（未识别）" : p, p, false, selected);
+	if (unrecognized) { o.disabled = true; o.title = "未识别执行程序；请检查 PATH 或指定程序完整路径"; }
 	return o;
 }
 // Backend option errors carry internal framing: a RuntimeBlocked wrapper and
@@ -1085,7 +1330,58 @@ function optionsErrorEl(error) {
 	lm.appendChild(el("div", "", "可手工填写平台/模型/强度（原生值）。"));
 	return lm;
 }
-async function renderExecFields(i, meta, locked, editingName, gen, update) {
+function renderExecutionProgramSetting(parent) {
+	const programs = ((state && state.executionPrograms) || []).filter(program => executionInstalled()?.[program.platform] === false);
+	if (!programs.length) return;
+	const region = el("div"); region.dataset.exec = "program";
+	region.dataset.programs = JSON.stringify([optionRun()?.runId, programs, programs.map(program => state.effective?.values?.[program.field])]);
+	for (const program of programs) {
+		const details = el("details", "program-location"); details.dataset.f = "execution-program"; details.dataset.program = program.platform;
+		const summary = el("summary");
+		summary.appendChild(el("span", "hint", program.platform + " 未识别"));
+		summary.appendChild(el("span", "program-action", "指定位置"));
+		details.appendChild(summary);
+		const path = document.createElement("input"); path.type = "text"; path.dataset.f = "program-path";
+		path.setAttribute("aria-label", program.platform + " 执行程序完整路径");
+		path.value = state.effective?.values?.[program.field] || ""; path.placeholder = program.command;
+		const browse = el("button", "b", "浏览…"); browse.type = "button"; browse.dataset.f = "program-browse:" + program.platform;
+		browse.onclick = async () => {
+			if (browse.disabled || browse.getAttribute("aria-busy") === "true") return;
+			const original = path.value, window = BOOT.window;
+			const current = () => details.isConnected && path.isConnected && BOOT.window === window && !path.disabled && path.value === original;
+			browse.disabled = true; browse.setAttribute("aria-busy", "true");
+			try {
+				const result = await api.post("/api/window/program-path", { window, platform: program.platform });
+				if (current() && !result.cancelled && result.path) { path.value = result.path; path.setCustomValidity(""); }
+			} catch (error) { if (current()) toast(error.message); }
+			finally { browse.removeAttribute("aria-busy"); if (browse.isConnected) browse.disabled = path.disabled; }
+		};
+		const pathRow = el("div", "program-path-row"); pathRow.appendChild(path); pathRow.appendChild(browse);
+		const help = program.platform === "cursor" ? "需要 Cursor Agent CLI（" + program.command + "）的程序路径；Cursor.exe 是桌面编辑器，不能代替。" : "请选择原生命令「" + program.command + "」的程序完整路径。";
+		const save = el("button", "b", "验证并保存"); save.type = "button"; save.dataset.f = "program-save:" + program.platform;
+		save.onclick = async () => {
+			const value = path.value.trim();
+			if (!value) { path.setCustomValidity("请输入执行程序完整路径"); path.reportValidity(); return; }
+			path.setCustomValidity(""); save.disabled = true; save.setAttribute("aria-busy", "true"); save.textContent = "正在验证并保存…";
+			const execution = execOf(work, sel), options = providerOptions();
+			const defaults = optionRun() ? null : state?.executionDefaults;
+			const effective = options?.effective || defaults;
+			const provider = execution.provider || defaults?.provider || options?.platform || effective?.provider || "";
+			await editSetting(program.field, value, provider === program.platform ? effectiveChoice({ effective }, execution).model || "" : undefined);
+			save.removeAttribute("aria-busy"); save.textContent = "验证并保存";
+			if (save.isConnected) { const st = nodeState(sel); save.disabled = !!st && !st.editable; }
+		};
+		path.oninput = () => path.setCustomValidity("");
+		details.appendChild(pathRow);
+		details.appendChild(el("div", "hint", "未加入 PATH 的程序可能无法自动识别，可在此指定完整路径。"));
+		details.appendChild(el("div", "hint", help));
+		details.appendChild(el("div", "hint", optionRun() ? "程序位置按原设置来源保存，供新流程使用；当前流程保留已冻结的程序位置。" : "按原设置来源保存到用户或项目设置；未设置过时保存到项目。"));
+		details.appendChild(save); region.appendChild(details);
+	}
+	const provider = parent.querySelector('[data-exec="provider"]');
+	parent.insertBefore(region, provider ? provider.nextSibling : null);
+}
+function renderExecFields(i, meta, locked, editingName, gen, update) {
 	if (gen !== inspGen || sel !== meta.id || editing !== editingName) return;
 	const key = sigOptKey();
 	const controls = el("div", "switch");
@@ -1093,7 +1389,7 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 	const refresh = (update && i.querySelector('[data-f="refresh-options"]')) || el("button", "iconbtn", "刷新平台/模型");
 	refresh.type = "button"; refresh.dataset.f = "refresh-options";
 	const syncRefresh = () => {
-		refresh.disabled = !!optInflight[sigOptKey()];
+		refresh.disabled = !!pendingOptions(sigOptKey());
 		refresh.textContent = refresh.disabled ? "正在获取…" : "刷新平台/模型";
 	};
 	syncRefresh();
@@ -1112,37 +1408,71 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 	if (!update) { controls.appendChild(refresh); i.appendChild(controls); }
 	const wrap = el("div");
 	const target = update ? update.wrap : wrap;
+	target.dataset.executionFields = "";
 	if (!update) i.appendChild(wrap);
 	const current = () => gen === inspGen && sel === meta.id && editing === editingName && sigOptKey() === key && target.isConnected;
 	const currentLocked = () => { const st = nodeState(meta.id); return !!st && !st.editable; };
 	const attach = () => {
 		if (!current()) return;
 		locked = currentLocked();
+		renderExecutionProgramSetting(wrap);
 		if (update) {
-			// Upstream fields stay mounted while only their dependencies move.
-			const previousDefault = target.querySelector('[data-exec="provider"] option[value=""]');
-			const nextDefault = wrap.querySelector('[data-exec="provider"] option[value=""]');
-			if (previousDefault && nextDefault && options && !options.unavailable && !options.error) previousDefault.textContent = nextDefault.textContent;
-			const keep = element => element.dataset.exec === "provider" || update.from === "effort" && element.dataset.exec === "model";
+			const keep = element => {
+				const field = element.dataset.exec;
+				const mounted = [...target.children].find(c => c.dataset.exec === field);
+				const replacement = [...wrap.children].find(c => c.dataset.exec === field);
+				if (field === "program") return !!mounted && !!replacement && mounted.dataset.programs === replacement.dataset.programs;
+				if (field !== "provider" && field !== "effort" && !(update.from === "effort" && field === "model")) return false;
+				if (field === "effort") return !!mounted && !!replacement && !!mounted.querySelector(".efforts") && !!replacement.querySelector(".efforts");
+				return !!mounted && (!replacement || !!mounted.querySelector("select") && !!replacement.querySelector("select"));
+			};
+			// Retained selects keep both their control and unchanged options.
+			// Their contents still reflect the answer actually being attached.
+			for (const field of [...wrap.children].filter(keep)) {
+				const mounted = [...target.children].find(c => c.dataset.exec === field.dataset.exec);
+				const previous = mounted && mounted.querySelector("select"), next = field.querySelector("select");
+				if (!previous || !next) continue;
+				const value = next.value;
+				const existing = [...previous.options];
+				const incoming = [...next.options];
+				for (const option of incoming) {
+					const retained = existing.find(o => o.value === option.value) || option;
+					retained.textContent = option.textContent; retained.disabled = option.disabled; retained.title = option.title;
+					previous.appendChild(retained);
+				}
+				for (const option of existing) if (!incoming.some(o => o.value === option.value)) option.remove();
+				previous.value = value;
+			}
+			const previousEfforts = target.querySelector(".efforts"), nextEfforts = wrap.querySelector(".efforts");
+			if (previousEfforts && nextEfforts) {
+				const existing = [...previousEfforts.children], incoming = [...nextEfforts.children];
+				for (const button of incoming) {
+					const retained = button.matches("button[data-e]") && existing.find(b => b.dataset.e === button.dataset.e) || button;
+					retained.textContent = button.textContent; retained.className = button.className; retained.disabled = button.disabled;
+					previousEfforts.appendChild(retained);
+				}
+				for (const button of existing) if (!incoming.some(b => b.matches("button[data-e]") && b.dataset.e === button.dataset.e)) button.remove();
+			}
 			[...target.children].filter(element => !keep(element)).forEach(element => element.remove());
 			[...wrap.children].filter(element => !keep(element)).forEach(element => target.appendChild(element));
 		}
-		target.querySelectorAll("input,select,button").forEach(c => { c.disabled = locked; });
-		syncInspectorSignature();
+		const provider = target.querySelector('[data-exec="provider"]'), programs = target.querySelector('[data-exec="program"]');
+		if (provider && programs) provider.after(programs);
+		target.querySelectorAll("input,select,button").forEach(c => { c.disabled = locked || c.getAttribute("aria-busy") === "true"; });
+		return { exec: structuredClone(execOf(work, meta.id)), optKey: [key, optCache[key] ? (optCache[key].error ? "err" : "ok") : "none"] };
 	};
 	const commit = patch => {
 		const from = patch.provider !== undefined ? "model" : patch.model !== undefined ? "effort" : "";
 		if (from === "model") { patch.model = ""; patch.reasoningEffort = ""; patch.options = {}; }
 		else if (from === "effort") { patch.reasoningEffort = ""; patch.options = {}; }
-		const prev = snapshot(); setExec(work, sel, patch); change(prev, ["dirty", "exec", "optKey"]);
-		if (from) renderExecFields(i, meta, currentLocked(), editingName, gen, { wrap: target, from });
+		setExec(work, sel, patch); change();
 	};
 	// The catalogue query can take seconds; a cached answer renders at once.
 	// The placeholder only marks a provider/model cache miss without a
 	// same-provider answer, while a sibling model's
 	// shared catalogue renders the form and only the effort row waits for the
 	// current model's own answer.
-	let options = optCache[key];
+	let options = cachedOptions(key);
 	let pending = false;
 	if (options === undefined) {
 		options = providerOptions();
@@ -1150,31 +1480,13 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 	}
 	if (options === undefined) {
 		wrap.appendChild(el("div", "lockmsg load", "正在获取平台/模型选项…"));
-		attach();
+		const applied = attach();
 		const request = optionsFor(); syncRefresh();
-		options = await request;
-		syncRefresh();
-		if (!current()) return;
-		locked = currentLocked();
-		if (!options) return; // a stale fetch lost to a newer one; the placeholder stays
+		request.then(() => { if (current()) renderInspector(); });
+		return applied;
 	} else if (pending) {
 		const request = optionsFor(); syncRefresh();
-		request.then(landed => {
-			if (!current()) return;
-			syncRefresh();
-			const live = target.querySelector(".efforts");
-			if (!live) return;
-			live.textContent = "";
-			// The current model's tuple answers the row; anything else (error,
-			// unavailable) replaces the sibling-rendered form with its own view.
-			if (landed && landed.catalogue) {
-				if ((landed.catalogue.options || []).length || (landed.catalogue.models || []).some(m => (m.options || []).length)) {
-					renderExecFields(i, meta, currentLocked(), editingName, gen, { wrap: target, from: "effort" });
-				} else { fillEfforts(live, landed, execOf(work, sel), currentLocked(), false); syncInspectorSignature(); }
-				return;
-			}
-			renderExecFields(i, meta, currentLocked(), editingName, gen, { wrap: target, from: update ? update.from : "model" });
-		});
+		request.then(() => { if (current()) renderInspector(); });
 	}
 	wrap.textContent = "";
 	if (options.unavailable) {
@@ -1194,7 +1506,7 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 		// The resolved value is not an execution platform, so the select holds
 		// an explicit unset entry and lists only adaptered platforms.
 		selP.appendChild(new Option("未选定执行平台", "", false, true));
-		for (const p of options.platforms || []) selP.appendChild(platformOption(options, p, false));
+		for (const p of options.platforms || []) selP.appendChild(platformOption(p, false));
 		selP.onchange = () => commit({ provider: selP.value });
 		pf.appendChild(selP); wrap.appendChild(pf);
 		for (const [key, label] of [["model", "模型"], ["reasoningEffort", "推理强度"]]) {
@@ -1203,7 +1515,7 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 			inp.onchange = () => commit({ [key]: inp.value });
 			f.appendChild(inp); wrap.appendChild(f);
 		}
-		attach(); return;
+		return attach();
 	}
 	if (options.error) {
 		wrap.appendChild(optionsErrorEl(options.error));
@@ -1214,17 +1526,17 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 			inp.onchange = () => commit({ [key]: inp.value });
 			f.appendChild(inp); wrap.appendChild(f);
 		}
-		attach(); return;
+		return attach();
 	}
 	const ex = execOf(work, sel);
 	const eff = effectiveChoice(options, { provider: ex.provider });
 	const pf = el("div", "field"); pf.dataset.exec = "provider"; pf.appendChild(el("label", "", "平台"));
 	const selP = document.createElement("select"); selP.disabled = locked; selP.dataset.f = "provider";
 	const effProvider = (options.effective || {}).provider || "?";
-	const effMark = options.installed && options.installed[effProvider] === false ? "·未安装" : "";
+	const effMark = executionInstalled()?.[effProvider] === false ? "·未识别" : "";
 	selP.appendChild(new Option("跟随 run 默认（" + effProvider + effMark + "）", "", false, !ex.provider));
-	for (const p of options.platforms || []) selP.appendChild(platformOption(options, p, p === ex.provider));
-	if (ex.provider && !(options.platforms || []).includes(ex.provider)) selP.appendChild(platformOption(options, ex.provider, true));
+	for (const p of options.platforms || []) selP.appendChild(platformOption(p, p === ex.provider));
+	if (ex.provider && !(options.platforms || []).includes(ex.provider)) selP.appendChild(platformOption(ex.provider, true));
 	pf.appendChild(selP); wrap.appendChild(pf);
 	const cat = options.catalogue || { models: [] };
 	const defaultModel = eff.model || (cat["default"] || {}).model || (cat.current || {}).model || "";
@@ -1289,7 +1601,7 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 			if (!control.reportValidity()) return;
 			const native = { ...(execOf(work, sel).options || {}) };
 			if (control.value) native[option.id] = control.value; else delete native[option.id];
-			const prev = snapshot(); setExec(work, sel, { options: native }); change(prev, ["dirty", "exec", "optKey"]);
+			setExec(work, sel, { options: native }); change();
 		};
 		field.appendChild(control); wrap.appendChild(field);
 	}
@@ -1299,7 +1611,52 @@ async function renderExecFields(i, meta, locked, editingName, gen, update) {
 	selM.onchange = () => {
 		commit({ model: selM.value });
 	};
-	attach();
+	return attach();
+}
+// ---------- gate catalog field + editor ----------
+let gateCat = null;        // last /api/gates payload
+let gateErr = "";          // last /api/gates failure
+async function loadGates() {
+	try { gateCat = await api.get("/api/gates?root=" + encodeURIComponent(BOOT.root)); gateErr = ""; }
+	catch (e) { gateCat = null; gateErr = e.message; }
+	return gateCat;
+}
+const ICON = {
+	edit: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L6 12l-2.8.8L4 10z"/></svg>',
+	trash: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.8v4.4M9.2 6.8v4.4"/></svg>',
+};
+function gateButton(cls, icon, text, title, onclick) {
+	const b = el("button", "gbtn" + (cls ? " " + cls : "")); b.type = "button"; b.title = title;
+	b.innerHTML = ICON[icon]; b.appendChild(el("span", "", text));
+	b.onclick = onclick;
+	return b;
+}
+function gateCard(g) {
+	const card = el("div", "gcard"); card.dataset.gate = g.id;
+	const top = el("div", "gc-top");
+	const titles = el("div", "gc-titles");
+	titles.appendChild(el("div", "gc-title", g.title));
+	titles.appendChild(el("code", "gc-id", g.id));
+	top.appendChild(titles);
+	const badges = el("div", "gc-badges");
+	if (g.layer) badges.appendChild(el("span", "lbadge " + g.layer, gateLayerShort(g.layer)));
+	const over = g.layer ? gateOverrideTag(g) : "已不存在";
+	if (over) badges.appendChild(el("span", "otag", over));
+	top.appendChild(badges);
+	card.appendChild(top);
+	const summary = gateSummary(g.content);
+	if (summary) card.appendChild(el("div", "gc-sum", summary));
+	if (!g.layer) return card;
+	const acts = el("div", "gc-acts");
+	acts.appendChild(gateButton("", "edit", "查看/编辑", "查看并编辑门内容", () => openGateEditor(g)));
+	card.appendChild(acts);
+	return card;
+}
+function renderGateEnabledInformation(picker) {
+	if (!picker) return;
+	const hint = picker.querySelector(".gate-disabled-info");
+	if (nodeEnabled(work, "gate")) hint?.remove();
+	else if (!hint) picker.appendChild(el("div", "hint gate-disabled-info", "质量门节点已关闭：普通门、分片门、合并门均不派发。"));
 }
 async function renderGateField(i, locked, editingName, gen) {
 	const f = el("div", "field"); f.appendChild(el("label", "", "普通门（合并门、分片门随质量门节点开关，不并入普通列表）"));
@@ -1308,7 +1665,7 @@ async function renderGateField(i, locked, editingName, gen) {
 	allCb.type = "checkbox"; allCb.disabled = true; allCb.dataset.f = "gates:all";
 	all.appendChild(allCb); all.appendChild(document.createTextNode(" 全部门")); list.appendChild(all);
 	let gates = [], loaded = true;
-	try { gates = (await api.get("/api/gates")).gates || []; } catch (e) { loaded = false; }
+	try { const cat = await loadGates(); if (!cat) throw new Error(gateErr); gates = (cat.gates || []).filter(g => !g.merge); } catch (e) { loaded = false; }
 	const available = gates.map(gate => gate.id);
 	if (gen !== inspGen || sel !== "gate" || editing !== editingName) return;
 	const currentLocked = () => { const st = nodeState("gate"); return !!st && !st.editable; };
@@ -1324,9 +1681,8 @@ async function renderGateField(i, locked, editingName, gen) {
 	};
 	const commit = edit => {
 		if (!currentLocked() && available.length) {
-			const prev = snapshot(); edit(); change(prev, ["dirty", "gates"]);
+			edit(); change();
 		}
-		sync();
 	};
 	allCb.onchange = () => commit(() => { work.gates = allCb.checked ? undefined : []; });
 	const options = el("div", "gate-options"); list.appendChild(options);
@@ -1334,27 +1690,275 @@ async function renderGateField(i, locked, editingName, gen) {
 		const label = el("label", "gate-option"), cb = document.createElement("input");
 		cb.type = "checkbox"; cb.dataset.f = "gate:" + gate.id;
 		cb.onchange = () => commit(() => { work.gates = setSel(gatesAll(work) ? available : work.gates, gate.id, cb.checked); });
-		const text = el("span", "gate-copy"); text.appendChild(el("span", "gate-name", gate.id));
+		const text = el("span", "gate-copy");
+		const heading = el("span", "gate-heading"); heading.appendChild(el("span", "gate-name", gate.id));
+		if (gate.layer) {
+			heading.appendChild(el("span", "lbadge " + gate.layer, gateLayerShort(gate.layer)));
+			const over = gateOverrideTag(gate);
+			if (over) heading.appendChild(el("span", "otag", over));
+		}
+		text.appendChild(heading);
 		if (gate.description && gate.description.trim()) text.appendChild(el("span", "gate-description", gate.description));
-		label.appendChild(cb); label.appendChild(text); options.appendChild(label);
+		const summary = gateSummary(gate.content);
+		if (summary) text.appendChild(el("span", "gc-sum", summary));
+		label.appendChild(cb); label.appendChild(text);
+		const row = el("div", "gate-entry"); row.dataset.gate = gate.id;
+		row.appendChild(label);
+		row.appendChild(gateButton("", "edit", "查看/编辑", "查看并编辑门内容", () => openGateEditor(gate)));
+		row.appendChild(gateButton("dan", "trash", "删除", "删除这个门文件", () => deleteGate(gate)));
+		options.appendChild(row);
+	}
+	if (loaded) {
+		const add = el("button", "gnew", "＋ 新建门"); add.type = "button";
+		add.onclick = () => openGateEditor(null); list.appendChild(add);
+		for (const gate of (gateCat.gates || []).filter(g => g.merge)) {
+			const auto = el("div", "gauto"); auto.appendChild(el("div", "gsec-h", "自动附加"));
+			auto.appendChild(gateCard(gate)); list.appendChild(auto);
+		}
 	}
 	if (!available.length) list.appendChild(el("div", "hint", loaded ? "暂无普通门；保留当前选择。" : "未能获取门列表；保留当前选择。"));
-	if (!nodeEnabled(work, "gate")) list.appendChild(el("div", "hint", "质量门节点已关闭：普通门、分片门、合并门均不派发。"));
-	sync(); f.appendChild(list); i.appendChild(f);
+	renderGateEnabledInformation(list);
+	sync(); f.appendChild(list); i.insertBefore(f, i.querySelector(":scope > .hint"));
 }
 
-function snapshot() { const o = {}; for (const n of RESP) o[n.id] = nodeSig(n.id); return o; }
-function syncInspectorSignature(keys = ["dirty", "exec", "optKey"]) {
-	if (!inspSig) return;
-	const previous = JSON.parse(inspSig), current = JSON.parse(inspectorSignature());
-	for (const key of keys) previous[key] = current[key];
-	inspSig = JSON.stringify(previous);
+function focusGateAction(opener, id, action = "edit") {
+	if ($(".dlgwrap,.gedwrap")) return;
+	const target = opener && opener.isConnected ? opener
+		: (id && $(`#insp .gate-entry[data-gate="${id}"] .gbtn${action === "delete" ? ".dan" : ":not(.dan)"}`)) ||
+		(id && $(`#insp .gcard[data-gate="${id}"] .gbtn${action === "delete" ? ".dan" : ":not(.dan)"}`)) || $("#insp .gnew") || $("#insp .iconbtn");
+	target?.focus();
 }
-function change(_, signatureKeys) {
+
+// openGateEditor shows one gate's file (g) or a new gate (g null) in a modal
+// split editor. Gate files are not configuration drafts: saving writes the
+// file and never marks the configuration dirty.
+function openGateEditor(g) {
+	const opener = document.activeElement;
+	let gate = g, orig = g ? g.content : "", chosen = ["project"], busy = false;
+	const wrap = el("div", "gedwrap"); wrap.tabIndex = -1;
+	const box = el("div", "ged"); box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.setAttribute("aria-labelledby", "gate-editor-title"); box.dataset.tab = "edit";
+	box.tabIndex = -1;
+	const hd = el("div", "ged-hd");
+	const main = el("div", "main");
+	const closeB = el("button", "iconbtn ged-x", "✕"); closeB.type = "button"; closeB.title = "关闭（Esc）";
+	hd.appendChild(main); hd.appendChild(closeB);
+	const tabs = el("div", "ged-tabs");
+	for (const [key, text] of [["edit", "编辑"], ["preview", "预览"]]) {
+		const t = el("button", "", text); t.type = "button"; t.dataset.tab = key;
+		t.setAttribute("aria-pressed", String(key === "edit"));
+		t.onclick = () => { box.dataset.tab = key; tabs.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === key))); };
+		tabs.appendChild(t);
+	}
+	const body = el("div", "ged-body");
+	const src = document.createElement("textarea"); src.className = "ged-src"; src.spellcheck = false; src.value = orig;
+	src.setAttribute("aria-label", "门内容（Markdown）");
+	const prev = el("div", "ged-prev md"); prev.setAttribute("aria-label", "预览");
+	body.appendChild(src); body.appendChild(prev);
+	const err = el("div", "ged-err"); err.setAttribute("role", "alert");
+	const ft = el("div", "ged-ft");
+	const counts = el("span", "counts"), unsaved = el("span", "unsaved", "未保存"), saved = el("span", "savedtick");
+	const hint = el("span", "fhint", "保存后从下一个尚未开始的门节点生效；已开始节点的重试、中断恢复仍用原内容。");
+	const cancelB = el("button", "b", "取消"); cancelB.type = "button";
+	const saveB = el("button", "b pri", "保存"); saveB.type = "button"; saveB.title = "保存（Ctrl/⌘+S）";
+	for (const n of [counts, unsaved, saved, hint, el("span", "sp"), cancelB, saveB]) ft.appendChild(n);
+	box.appendChild(hd); box.appendChild(tabs); box.appendChild(body); box.appendChild(err); box.appendChild(ft);
+	wrap.appendChild(box);
+
+	let idInp = null, idMsg = null;
+	const problem = () => gate ? {} : gateIdProblem(idInp.value.trim(), chosen, gateCat);
+	const changed = () => src.value !== orig || (!gate && idInp.value.trim() !== "");
+	function renderHead() {
+		main.textContent = "";
+		const h = el("h2");
+		h.id = "gate-editor-title";
+		main.appendChild(h);
+		if (!gate) {
+			h.appendChild(el("span", "", "新建门"));
+			const row = el("div", "ged-new");
+			const idBox = el("div", "ged-id");
+			idInp = document.createElement("input"); idInp.type = "text"; idInp.placeholder = "门 ID，如 security-review"; idInp.spellcheck = false; idInp.setAttribute("aria-label", "门 ID");
+			idMsg = el("div", "ged-msg"); idMsg.setAttribute("aria-live", "polite");
+			idInp.oninput = update;
+			idBox.appendChild(idInp); idBox.appendChild(idMsg);
+			const chips = el("div", "chips"); chips.setAttribute("role", "group"); chips.setAttribute("aria-label", "写入层");
+			for (const layer of ["user", "project"]) {
+				const c = el("button", "lchip", gateLayerName(layer)); c.type = "button"; c.title = gateCat.dirs[layer];
+				c.setAttribute("aria-pressed", String(chosen.includes(layer)));
+				c.onclick = () => { chosen = setSel(chosen, layer, !chosen.includes(layer)); c.setAttribute("aria-pressed", String(chosen.includes(layer))); update(); };
+				chips.appendChild(c);
+			}
+			row.appendChild(idBox); row.appendChild(chips);
+			main.appendChild(row);
+			return;
+		}
+		h.appendChild(el("span", "", gate.title));
+		h.appendChild(el("span", "lbadge " + gate.layer, gateLayerShort(gate.layer)));
+		const over = gateOverrideTag(gate);
+		if (over) h.appendChild(el("span", "otag", over));
+		if (gate.merge) h.appendChild(el("span", "otag", "自动附加 · 不可删除"));
+		const path = el("button", "ged-path", gate.path); path.type = "button"; path.title = "点击复制文件路径";
+		path.onclick = async () => {
+			try { await navigator.clipboard.writeText(gate.path); path.dataset.copied = "1"; setTimeout(() => { delete path.dataset.copied; }, 1200); }
+			catch (e) { getSelection().selectAllChildren(path); }
+		};
+		main.appendChild(path);
+	}
+	function update() {
+		box.setAttribute("aria-busy", String(busy));
+		src.readOnly = busy;
+		box.querySelectorAll("input,button").forEach(c => { c.disabled = busy; });
+		prev.innerHTML = renderMarkdown(src.value);
+		const text = src.value;
+		counts.textContent = `${text.length} 字符 · ${text ? text.split("\n").length : 0} 行`;
+		unsaved.classList.toggle("show", changed());
+		const p = problem();
+		if (idMsg) {
+			const typed = idInp.value.trim() !== "";
+			idMsg.textContent = typed ? (p.error || p.warn || "可以使用") : "小写字母、数字与连字符";
+			idMsg.className = "ged-msg" + (!typed ? "" : p.error ? " err" : p.warn ? " warn" : " ok");
+		}
+		saveB.disabled = busy || !text.trim() || !!p.error || (!!gate && text === orig);
+	}
+	async function doSave() {
+		if (saveB.disabled) return;
+		const content = src.value;
+		const id = gate ? gate.id : idInp.value.trim();
+		const creating = !gate;
+		const layers = chosen.slice();
+		const savedLayer = gate ? gate.layer : GATE_LAYERS.filter(layer => layers.includes(layer)).pop();
+		const focused = box.contains(document.activeElement) ? document.activeElement : null;
+		busy = true;
+		if (focused && !$(".dlgwrap")) (src.getClientRects().length ? src : box).focus();
+		update(); err.classList.remove("show"); saved.textContent = "";
+		try {
+			const result = gate
+				? await api.post("/api/gates", { root: BOOT.root, operation: "save", id, layer: gate.layer, path: gate.path, content, revision: gate.revision })
+				: await api.post("/api/gates", { root: BOOT.root, operation: "create", id, layers, content });
+			const catalog = await loadGates();
+			if (!catalog) throw new Error("写入已完成，但门目录刷新失败：" + gateErr + "。编辑内容已保留，请关闭后重新查看。");
+			const effective = catalog.gates.find(x => x.id === id);
+			if (!effective || (creating ? layers : [savedLayer]).some(layer => !effective.layers.includes(layer))) {
+				throw new Error("写入已完成，但写入层文件已在别处被删除。编辑内容已保留，请复制内容并关闭后重新查看；不会自动重新创建。");
+			}
+			const written = creating ? layers : [savedLayer];
+			if (!result.path || !result.revision || written.some(layer => !effective.files?.[layer]?.path || !effective.files[layer].revision)) {
+				throw new Error("写入已完成，但门目录刷新失败：无法核对写入文件。编辑内容已保留，请关闭后重新查看。");
+			}
+			if ((!creating && result.path !== gate.path) || effective.files[savedLayer].path !== result.path ||
+				written.some(layer => effective.files[layer].revision !== result.revision)) {
+				throw new Error("写入已完成，但写入文件已在别处被修改。编辑内容已保留，请复制内容并关闭后重新查看；不会覆盖其他文件。");
+			}
+			if (effective.layer !== savedLayer) {
+				if (!creating) throw new Error("写入已完成，但生效层已在别处改变。编辑内容已保留，请复制内容并关闭后重新查看；不会改写其他层。");
+				gateEditor = null;
+				wrap.remove();
+				toast(`已保存到${(creating ? layers : [savedLayer]).map(gateLayerName).join("、")}；当前生效的仍是${gateLayerName(effective.layer)}同名门。`);
+				await renderInspector(true);
+				focusGateAction(null, null);
+				return;
+			}
+			gate = { ...effective, path: result.path, content, revision: result.revision };
+			orig = content;
+			renderHead();
+			saved.textContent = "✓ 已保存"; setTimeout(() => { saved.textContent = ""; }, 2000);
+			await renderInspector(true);
+		} catch (e) {
+			err.textContent = "保存失败：" + e.message; err.classList.add("show");
+			await renderInspector(true);
+		}
+		busy = false; update();
+		if (focused && wrap.isConnected && gateEditor?.close === close && !$(".dlgwrap") &&
+			(document.activeElement === document.body || document.activeElement === box || document.activeElement === wrap)) {
+			const target = focused.isConnected && !focused.disabled && focused.getClientRects().length ? focused : src.getClientRects().length ? src : closeB;
+			target.focus();
+		}
+	}
+	async function close() {
+		if (busy) return false;
+		if (changed()) {
+			const r = await dlg({ title: "放弃未保存的修改？", msg: "门内容有未保存的修改，关闭后将丢失。", ok: "放弃修改", cancel: "继续编辑", danger: true });
+			if (r !== true) {
+				if (wrap.isConnected && gateEditor?.close === close && !$(".dlgwrap")) (src.getClientRects().length ? src : closeB).focus();
+				return false;
+			}
+		}
+		gateEditor = null;
+		wrap.classList.add("out");
+		setTimeout(() => {
+			wrap.remove();
+			focusGateAction(opener, g?.id);
+		}, 160);
+		return true;
+	}
+	src.oninput = update;
+	src.addEventListener("keydown", e => {
+		if (src.readOnly || e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+		e.preventDefault();
+		src.setRangeText("  ", src.selectionStart, src.selectionEnd, "end");
+		update();
+	});
+	wrap.addEventListener("keydown", e => {
+		trapModalTab(e, wrap);
+		if (e.key === "Escape") { e.preventDefault(); close(); }
+		else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); doSave(); }
+	});
+	wrap.addEventListener("mousedown", e => { if (e.target === wrap) close(); });
+	closeB.onclick = close; cancelB.onclick = close; saveB.onclick = doSave;
+	renderHead(); update();
+	document.body.appendChild(wrap);
+	gateEditor = { changed, close };
+	setTimeout(() => (idInp || src).focus());
+}
+
+// deleteGate confirms with the outcome the server applies: fallback to a lower
+// layer, or removal from every explicit configuration list.
+async function deleteGate(g) {
+	const opener = document.activeElement;
+	const expected = baselineRev || state.revisions;
+	await loadGates();
+	const current = gateCat && gateCat.gates.find(gate => gate.id === g.id);
+	if (!current || current.layer !== g.layer || current.path !== g.path || current.revision !== g.revision) {
+		toast("门已在别处被修改，请重新查看后再删除。");
+		await renderInspector(true);
+		focusGateAction(opener, g.id, "delete");
+		return;
+	}
+	g = current;
+	const lower = g.layers.slice(0, -1);
+	const affected = lower.length ? [] : (g.references || []);
+	let msg = `将删除${gateLayerName(g.layer)}文件：\n${g.path}\n\n`;
+	if (lower.length) msg += `删除后回退到${gateLayerName(lower[lower.length - 1])}的同名门，各配置对它的选择保持不变。`;
+	else if (affected.length) msg += "其他层没有同名门，删除后它将不复存在，并从以下配置的显式门列表中移除（含同名遮蔽项）：\n" + affected.map(o => `· ${o.name}（${gateLayerName(o.scope)}）`).join("\n");
+	else msg += "其他层没有同名门，删除后它将不复存在；没有配置显式选择它。";
+	if (await dlg({ title: `删除门「${g.title}」？`, msg, ok: "删除", danger: true }) !== true) {
+		if (!opener?.isConnected) await renderInspector(true);
+		focusGateAction(opener, g.id, "delete");
+		return;
+	}
+	try {
+		const r = await api.post("/api/gates", { root: BOOT.root, operation: "delete", id: g.id, layer: g.layer, path: g.path, layers: g.layers, revision: g.revision, expected });
+		const fallback = r.deletion && r.deletion.fallback;
+		if (!fallback && dirty && !gatesAll(work)) work.gates = work.gates.filter(id => id !== g.id);
+		// Dirty content can adopt only the commit checked against its own baseline.
+		if (dirty && baselineRev === expected && r.deletion?.revisions) baselineRev = r.deletion.revisions;
+		if (r.deletion && (r.deletion.cleaned || []).length) {
+			if (dirty) {
+				await loadState();
+				const changed = layersChanged(state);
+				if (changed.length) await onRevisionsChanged(changed);
+				else render();
+			} else await reloadLibrary(editing);
+		}
+		toast(fallback ? `已删除，现由${gateLayerName(fallback)}的同名门生效` : `已删除门「${g.title}」`);
+	} catch (e) { toast("删除失败：" + e.message); }
+	await renderInspector(true);
+	focusGateAction(opener, g.id, "delete");
+}
+function snapshot() { const o = {}; for (const n of RESP) o[n.id] = nodeSig(n.id); return o; }
+function change() {
 	const match = matchingConfiguration();
 	dirty = !match;
 	if (match) { editing = match.name; editingScope = match.scope || "project"; }
-	if (signatureKeys) syncInspectorSignature(signatureKeys);
 	render();
 }
 
@@ -1436,7 +2040,7 @@ function renderDrawer() {
 				if (!name || name === o.name) return;
 				await guardDirtyThen(async () => {
 					try {
-						await api.post("/api/configurations", { operation: "rename", scope: o.scope || "project", name: o.name, newName: name, expected: baselineRev || state.revisions });
+						await api.post("/api/configurations", { root: BOOT.root, operation: "rename", scope: o.scope || "project", name: o.name, newName: name, expected: baselineRev || state.revisions });
 						if (editing === o.name) editing = name; // identity update; draft preserved
 						await reloadLibrary(name);
 					} catch (e) { toast(e.message); }
@@ -1448,7 +2052,7 @@ function renderDrawer() {
 		cp.onclick = async ev => {
 			ev.stopPropagation();
 			await guardDirtyThen(async () => {
-				try { const r = await api.post("/api/configurations", { operation: "copy", scope: o.scope || "project", source: o.name, expected: baselineRev || state.revisions }); await reloadLibrary(r.name || editing); }
+				try { const r = await api.post("/api/configurations", { root: BOOT.root, operation: "copy", scope: o.scope || "project", source: o.name, expected: baselineRev || state.revisions }); await reloadLibrary(r.name || editing); }
 				catch (e) { toast(e.message); }
 			});
 		};
@@ -1460,7 +2064,7 @@ function renderDrawer() {
 				const ok = await dlg({ title: "删除配置", msg: `删除「${o.name}」？此操作不可撤销。`, ok: "删除", danger: true });
 				if (!ok) return;
 				await guardDirtyThen(async () => {
-					try { await api.post("/api/configurations", { operation: "delete", scope: o.scope || "project", name: o.name, expected: baselineRev || state.revisions }); await reloadLibrary(editing); }
+					try { await api.post("/api/configurations", { root: BOOT.root, operation: "delete", scope: o.scope || "project", name: o.name, expected: baselineRev || state.revisions }); await reloadLibrary(editing); }
 					catch (e) { toast(e.message); }
 				});
 			};
@@ -1471,7 +2075,7 @@ function renderDrawer() {
 			use.onclick = async ev => {
 				ev.stopPropagation();
 				await guardDirtyThen(async () => {
-					try { await api.post("/api/configurations", { operation: "use", name: o.name, expected: baselineRev || state.revisions }); await reloadLibrary(editing); }
+					try { await api.post("/api/configurations", { root: BOOT.root, operation: "use", name: o.name, expected: baselineRev || state.revisions }); await reloadLibrary(editing); }
 					catch (e) { toast(e.message); }
 				});
 			};
@@ -1516,13 +2120,13 @@ function uniqueName(base) {
 }
 
 // ---------- panel selection preference ----------
-async function editSetting(name, value) {
+async function editSetting(name, value, model) {
 	// The write is expected against the draft baseline, not a fresh re-read:
 	// an intervening external edit must surface as a conflict instead of being
 	// silently absorbed into the baseline.
 	const expected = baselineRev || state.revisions;
 	try {
-		const r = await api.post("/api/settings", { name, value: String(value), expected });
+		const r = await api.post("/api/settings", { root: BOOT.root, name, value: String(value), expected, ...(model !== undefined ? { model } : {}) });
 		await loadState();
 		baselineRev = r.revisions || state.revisions;
 		render();
@@ -1626,6 +2230,8 @@ function renderRunSelector() {
 	s.onchange = async () => {
 		const v = s.value;
 		await guardDirtyThen(async () => {
+			try { await api.post("/api/window/run", { window: BOOT.window, runId: v }); }
+			catch (e) { toast(e.message); return; }
 			runID = v;
 			const run = selectedRun();
 			const o = run && run.configuration && option(run.configuration);
@@ -1742,7 +2348,7 @@ if (DOM) {
 
 // ---------- original pre-development review reports ----------
 let reviewDocument = null, reviewContext = "", reviewSignature = "", reviewRequest = 0;
-const reviewSeen = new Set(), reviewChoices = new Map();
+const reviewSeen = new Set();
 const dispositionLabel = choice => ({ CONFIRM:"已采纳 · 等待需求或方案修订", DISMISS:"已驳回", DEFER:"已搁置 · 未声称修复", RESEVERITIZE:"用户调整等级", INVALIDATE_FINDING:"用户判定无效" }[choice] || choice);
 function closeReview() {
  $("#reviewPanel").hidden = true;
@@ -1774,23 +2380,13 @@ function appendOriginalFinding(parent, finding) {
  }
 }
 function renderReviews() {
- const content = $("#reviewContent"), form = $("#reviewForm"); content.textContent = "";
+ const content = $("#reviewContent"); content.textContent = "";
  const requirementAsk = reviewDocument?.pendingRequirementAsk;
  if (requirementAsk) {
   const notice = el("section", "review-finding"); notice.id = "pendingRequirement";
-  notice.appendChild(el("h3", "", "请求已接纳 · 需完整需求和方案确认"));
-  reviewText(notice,"","需求变更确认尚未完成，相关流程和意见处置正在等待。请回到对话中完善同一正式需求文件，按既有入口预检、展示完整需求和方案后再确认。关闭此侧栏会保留当前等待。");
-  const request = {runId:reviewDocument.runId,requestId:requirementAsk.requestId,revision:reviewDocument.revision};
-  const keep = el("button", "b", "保留原确认，继续原流程"); keep.id = "keepRequirement";
-  const error = el("p", "e"); error.setAttribute("role", "alert");
-  keep.onclick = async () => {
-   keep.disabled = true; error.textContent = "";
-   try {
-    await api.post("/api/requirement-change/keep",request);
-    toast("已保留原确认，解除本次需求变更等待"); await poll(); await loadReviews();
-   } catch (failure) { error.textContent = failure.message; keep.disabled = false; }
-  };
-  notice.append(keep,error); content.appendChild(notice);
+  notice.appendChild(el("h3", "", "请求已接纳 · 需确认需求和方案变更"));
+  reviewText(notice,"",requirementAsk.package?.intake ? "本次完整候选材料及版本已保存可查，采用与否尚待决定。请回到对话了解当前问题、具体改法及变更影响，再确认采用或保留原确认。关闭此侧栏会保留当前等待。" : "需求变更确认尚未完成，相关流程和意见处置正在等待。请回到对话说明当前问题和具体改法；完整需求和方案仍写入同一正式文件，预检留档后按原入口确认。关闭此侧栏会保留当前等待。");
+  content.appendChild(notice);
  }
  let pending = 0;
  for (const action of reviewDocument?.review?.actions || []) {
@@ -1799,25 +2395,21 @@ function renderReviews() {
    const report = el("details", "review-report"); report.open = index === action.candidates.length - 1;
    report.appendChild(el("summary", "", `${title} · 第 ${index+1} 份报告 · 原结论 ${candidate.rawStatus}${candidate.excluded ? " · 已排除，原文保留" : ""}`));
    const body = el("div", "review-report-body");
-   reviewText(body, "", `需求版本 ${candidate.requirementRevision}\n报告 ${candidate.resultDigest}`, "review-meta");
+   const source = el("details", "review-details"); source.appendChild(el("summary", "", "版本与来源"));
+   reviewText(source, "需求版本", candidate.requirementRevision, "review-meta"); reviewText(source, "报告标识", candidate.resultDigest, "review-meta"); body.appendChild(source);
    reviewText(body, "原审查结论", candidate.message || "（审查者未附结论正文）", "review-original");
-   if (!(candidate.findings || []).length) reviewText(body,"","本报告无审查意见。原结论已展示，程序按配置继续。","review-meta");
+   if (!(candidate.findings || []).length) reviewText(body,"","本报告无审查意见。原报告保留可查，程序按配置继续。","review-meta");
    for (const finding of candidate.findings || []) {
     const item = el("section", "review-finding"), original = finding.evidence || {};
     item.appendChild(el("h3", "", `${original.severity || finding.severity} · ${original.message || finding.message}`));
     appendOriginalFinding(item, original);
     if (finding.effectiveDecision) {
-     reviewText(item, "", `${dispositionLabel(finding.effectiveDecision)}${finding.revised ? " · 已确认修订" : ""}\n${finding.decisionReason || ""}`, "review-decision");
+     const reason = finding.effectiveDecision === "CONFIRM" && finding.decisionReason === "Accepted without an additional comment." ? "用户未补充说明" : finding.decisionReason || "";
+     reviewText(item, "", `${dispositionLabel(finding.effectiveDecision)}${finding.revised ? " · 已确认修订" : ""}\n${reason}`, "review-decision");
      if (finding.severity !== original.severity) reviewText(item,"用户决定后的有效等级",finding.severity);
     } else if (!candidate.excluded && candidate.requirementRevision === action.candidates[action.candidates.length-1]?.requirementRevision) {
      pending++;
-     const key = candidate.resultDigest+":"+finding.digest, select = el("select");
-     select.disabled = !!requirementAsk;
-     select.setAttribute("aria-label", "处置：" + (original.message || finding.message));
-     for (const [value,label] of [["","选择处置…"],["CONFIRM","采纳：等待确认修订"],["DISMISS","驳回"],["DEFER","搁置：保留意见及影响"]]) { const option = el("option","",label); option.value = value; select.appendChild(option); }
-     select.value = reviewChoices.get(key)?.decision || "";
-     select.onchange = () => { if (select.value) reviewChoices.set(key,{action:action.action,resultDigest:candidate.resultDigest,findingDigest:finding.digest,decision:select.value}); else reviewChoices.delete(key); };
-     item.appendChild(select);
+     reviewText(item, "", "请在当前宿主的专用确认窗口决定本条意见；面板仅供查阅。", "review-meta");
     }
     body.appendChild(item);
    }
@@ -1836,20 +2428,17 @@ function renderReviews() {
   }
  }
  $("#reviewCount").textContent = pending ? String(pending) : "";
- $("#reviewStatus").textContent = requirementAsk ? "需求变更等待确认。可在下方保留原确认，或回到对话继续准备完整材料。" : reviewDocument ? pending ? `有 ${pending} 条意见等待你决定。相关后续工作暂停，其他已授权工作继续。` : "以下为程序保存的原始审查反馈及用户处置。" : "选择一个流程后，即可查看产品审和技术审的完整反馈。";
+ $("#reviewStatus").textContent = requirementAsk ? "需求变更等待确认。请回到对话了解当前问题和具体改法，沿原入口决定；完整材料保留可查。" : reviewDocument ? pending ? `有 ${pending} 条意见等待你在当前宿主的专用确认窗口决定。相关后续工作暂停，其他已授权工作继续。` : "以下为程序保存的原始审查反馈及用户处置。" : "选择一个流程后，即可查看产品审和技术审的完整反馈。";
  if (reviewDocument && !content.children.length) content.appendChild(el("p","review-meta","尚无产品审或技术审报告。关闭的审查节点不会自动开启。"));
- form.hidden = pending === 0 || !!requirementAsk;
 }
 async function loadReviews() {
  const run = selectedRun(), context = run?.runId || "", seq = ++reviewRequest;
- if (reviewContext !== context) { reviewContext = context; reviewDocument = null; reviewSignature = ""; reviewChoices.clear(); if (DOM) renderReviews(); }
- $("#controlBtn").disabled = !context;
+ if (reviewContext !== context) { reviewContext = context; reviewDocument = null; reviewSignature = ""; if (DOM) renderReviews(); }
  if (!context || gone) return;
  try {
-  const value = await api.get("/api/reviews?runId="+encodeURIComponent(context));
+  const value = await api.get("/api/reviews?root="+encodeURIComponent(BOOT.root)+"&runId="+encodeURIComponent(context));
   if (gone || seq !== reviewRequest || context !== selectedRun()?.runId) return;
   reviewDocument = value;
-  $("#controlBtn").disabled = !value.pendingRequirementAsk && !(value.nodes || []).some(node => !node.unavailable);
   const signature = JSON.stringify([value.review,value.pendingRequirementAsk]);
   if (signature !== reviewSignature) { reviewSignature = signature; renderReviews(); }
   let fresh = false;
@@ -1866,75 +2455,35 @@ async function loadReviews() {
   if (fresh) openReview();
  } catch(error) { if (seq === reviewRequest) $("#reviewStatus").textContent = "读取失败，将自动重试："+error.message; }
 }
-async function submitReviewChoices(event) {
- event.preventDefault();
- const reason = $("#reviewReason").value.trim();
- if (!reason || !reviewChoices.size) { $("#reviewError").textContent = "请选择至少一条意见，并填写处置理由。"; return; }
- const button = $("#reviewForm button"); button.disabled = true;
- let completed = 0;
- try {
-  for (const [key, choice] of [...reviewChoices]) {
-   const action = reviewDocument.review.actions.find(item => item.action === choice.action);
-   await api.post("/api/reviews/disposition",{...choice,runId:reviewDocument.runId,effectiveRevision:action.effectiveRevision,reason});
-   reviewChoices.delete(key); completed++; await loadReviews();
-  }
-  $("#reviewReason").value = ""; $("#reviewError").textContent = ""; toast(`已提交 ${completed} 条用户处置`);
- } catch(error) { $("#reviewError").textContent = `${completed ? `已提交 ${completed} 条；` : ""}${error.message}`; }
- finally { button.disabled = false; }
-}
-async function openWorkflowControl() {
- const run = selectedRun(); if (!run) return;
- try { await loadReviews(); } catch(error) { toast(error.message); return; }
- if (!reviewDocument || reviewDocument.runId !== run.runId) return;
- if (reviewDocument.pendingRequirementAsk) { openReview(); return; }
- const ov = el("div","dlgwrap"), box = el("div","dlg control-dialog");
- box.appendChild(el("div","t","主动回退／跳过节点"));
- box.appendChild(el("p","m","选择从哪个节点继续，查看影响后再确认。取消不会改变当前流程。仅关闭后续节点可直接在路线面板保存配置。"));
- const select = el("select"); select.setAttribute("aria-label","从哪个节点继续");
- reviewDocument.nodes.forEach((node,index) => { const option = el("option","",node.label || node.id); option.value = String(index+1); option.disabled = !!node.unavailable; select.appendChild(option); });
- const reason = el("textarea"); reason.rows = 2; reason.placeholder = "本次回退或跳过的原因"; reason.setAttribute("aria-label",reason.placeholder);
- const preview = el("div","control-preview"); preview.hidden = true;
- const error = el("div","e"), buttons = el("div","bs"), cancel = el("button","b","取消"), next = el("button","b pri","查看影响");
- let current = null;
- const clear = () => { current = null; preview.hidden = true; next.textContent = "查看影响"; }; select.onchange = clear;
- cancel.onclick = () => ov.remove();
- next.onclick = async () => {
-  error.textContent = ""; next.disabled = true;
-  try {
-   if (!reason.value.trim()) throw new Error("请先填写原因");
-   if (!current) {
-    current = await api.post("/api/continuation/preview",{runId:run.runId,node:Number(select.value),reason:reason.value.trim()});
-    preview.textContent = `当前：${(current.from || []).join("、")}\n目标：${current.to.label || current.to.id}\n需求版本：${current.requirementRevision}\n\n${(current.effects || []).join("\n")}\n\n工作处置：\n${(current.work || []).map(item => `${item.work?.task?.node || ""}/${item.work?.task?.step || ""}：${item.disposition} · ${item.reason || ""}`).join("\n")}`;
-    preview.hidden = false; next.textContent = "确认执行本次操作";
-   } else {
-    await api.post("/api/continuation/confirm",{runId:run.runId,node:Number(select.value),digest:current.digest,reason:reason.value.trim()});
-    ov.remove(); toast(current.to.kind === "intake" ? "请求已接纳，需完整需求和方案确认" : "已接纳你确认的操作"); await poll();
-   }
-  } catch(err) { error.textContent = err.message; clear(); }
-  finally { next.disabled = false; }
- };
- buttons.append(cancel,next); box.append(select,reason,preview,error,buttons); ov.appendChild(box); document.body.appendChild(ov); select.focus();
- ov.addEventListener("keydown",event => { if (event.key === "Escape") { event.stopPropagation(); ov.remove(); } });
-}
 if (DOM) {
  $("#reviewBtn").onclick = () => { if (!$("#reviewPanel").hidden) closeReview(); else { openReview(); void loadReviews(); } };
  $("#reviewClose").onclick = closeReview;
- $("#reviewForm").onsubmit = submitReviewChoices;
- $("#controlBtn").onclick = openWorkflowControl;
 }
 
 // ---------- dialog ----------
+function trapModalTab(e, root) {
+	if (e.key !== "Tab" || e.defaultPrevented || root !== [...document.querySelectorAll(".dlgwrap,.gedwrap")].pop()) return;
+	const controls = [...root.querySelectorAll("button,input,textarea,select")].filter(c => !c.disabled && c.getClientRects().length);
+	const first = controls[0], last = controls[controls.length - 1];
+	if (!controls.length) { e.preventDefault(); root.firstElementChild.focus(); }
+	else if (!controls.includes(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+		e.preventDefault();
+		(e.shiftKey ? last : first).focus();
+	}
+}
+
 function dlg({ title, msg, input, ok = "确定", cancel = "取消", extra, danger }) {
+	const opener = document.activeElement;
 	return new Promise(res => {
-		const ov = el("div", "dlgwrap");
-		const box = el("div", "dlg");
+		const ov = el("div", "dlgwrap"); ov.tabIndex = -1;
+		const box = el("div", "dlg"); box.tabIndex = -1;
 		box.appendChild(el("div", "t", title));
 		if (msg) box.appendChild(el("div", "m", msg));
 		let inp = null;
 		if (input !== undefined) { inp = document.createElement("input"); inp.type = "text"; inp.value = input; box.appendChild(inp); }
 		const err = el("div", "e"); box.appendChild(err);
 		const bs = el("div", "bs");
-		const done = v => { ov.remove(); res(v); };
+		const done = v => { ov.remove(); if (opener?.isConnected) opener.focus(); res(v); };
 		const cancelB = el("button", "b", cancel); cancelB.onclick = () => done(extra ? false : undefined);
 		bs.appendChild(cancelB);
 		if (extra) { const eb = el("button", "b", extra); eb.onclick = () => done("extra"); bs.appendChild(eb); }
@@ -1942,7 +2491,7 @@ function dlg({ title, msg, input, ok = "确定", cancel = "取消", extra, dange
 		okB.onclick = () => { const v = inp ? inp.value.trim() : true; if (inp && !v) { err.textContent = "名称不能为空"; return; } done(v); };
 		bs.appendChild(okB); box.appendChild(bs); ov.appendChild(box); document.body.appendChild(ov);
 		if (inp) setTimeout(() => { inp.focus(); inp.select(); });
-		ov.addEventListener("keydown", e => { if (e.key === "Enter") okB.click(); if (e.key === "Escape") done(undefined); });
+		ov.addEventListener("keydown", e => { trapModalTab(e, ov); if (e.key === "Enter") okB.click(); if (e.key === "Escape") done(undefined); });
 	});
 }
 function showClosed(text) {
@@ -1963,7 +2512,7 @@ async function pollWindow() {
 		gone = true;
 		const r = w.result || {};
 		if (r.status === "selected") showClosed("已选择「" + (r.configuration || "") + "」。");
-		else showClosed("窗口会话已结束。");
+		else showClosed("窗口会话已结束" + (r.reason ? "：" + r.reason : "。"));
 		return;
 	}
 	if (BOOT.mode === "intake" && w.mode === "library" && w.result && w.result.status === "superseded") {
@@ -1977,17 +2526,14 @@ async function poll() {
 	try {
 		const prevRev = state && state.revisions;
 		await loadState();
+		await selectInitialRun();
 		downSince = 0;
 		ensureDraft();
 		lastLoadError = "";
 		if (prevRev && JSON.stringify(prevRev) !== JSON.stringify(state.revisions)) {
 			await onRevisionsChanged(layersChanged(state));
 		}
-		if (runID && selectedRunTerminal()) {
-			const live = (state.runs || []).find(r => r.runId !== runID && r.status !== "COMPLETE" && r.status !== "ABORTED");
-			if (live) runID = live.runId;
-			else settleTerminal();
-		}
+		if (runID && selectedRunTerminal()) settleTerminal();
 		await pollWindow();
 		if (!gone) { render(); await loadRequirement(); await loadReviews(); }
 	} catch (e) {
@@ -2024,7 +2570,7 @@ async function heartbeat() {
 	}
 }
 if (DOM) window.addEventListener("beforeunload", e => {
-	if (dirty && !closing) { e.preventDefault(); e.returnValue = ""; }
+	if ((dirty || gateEditor?.changed()) && !closing) { e.preventDefault(); e.returnValue = ""; }
 });
 
 // ---------- footer actions ----------
@@ -2055,7 +2601,7 @@ function renderFooter() {
 }
 async function doSelect() {
 	try {
-		const r = await api.post("/api/window/select", { window: BOOT.window, configuration: editing });
+		const r = await api.post("/api/window/select", { window: BOOT.window, configuration: editing, expected: baselineRev || state.revisions });
 		const res = r.result || {};
 		if (res.status === "superseded") {
 			BOOT.mode = "library";
@@ -2092,6 +2638,7 @@ if (DOM) $("#apply").onclick = async () => {
 };
 // Internal close posts the window close; it runs through the same dirty guard.
 if (DOM) $("#winClose").onclick = async () => {
+	if (gateEditor && !await gateEditor.close()) return;
 	await guardDirtyThen(async () => {
 		closing = true;
 		try { await api.post("/api/window/close", { window: BOOT.window }); } catch (e) { /* already gone */ }
@@ -2114,6 +2661,8 @@ function ensureDraft() {
 
 async function init() {
 	if (!BOOT.window) { showClosed("窗口参数缺失或已过期。"); return; }
+	$("#projectRoot").textContent = BOOT.root || "";
+	$("#projectRoot").title = BOOT.root || "";
 	try {
 		const w = await api.get("/api/window?window=" + BOOT.window);
 		winInfo = w;
@@ -2126,6 +2675,7 @@ async function init() {
 	setInterval(heartbeat, 2000);
 	try {
 		await loadState();
+		await selectInitialRun();
 	} catch (e) {
 		lastLoadError = e.message;
 		banner("状态读取失败（修复配置文件后自动恢复）：" + e.message, null, false);

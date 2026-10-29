@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -30,6 +31,7 @@ func nativeFixtureDirectory(t *testing.T) string {
 
 type nativeTestRunner struct {
 	port, user, client string
+	p4env              []string
 	log                *os.File
 	lost               string
 	didLose            bool
@@ -61,7 +63,7 @@ func (r *nativeTestRunner) RunRaw(dir, command string, input []byte, args ...str
 		}
 		cmd := exec.Command(command, append([]string{"-d", absolute}, args...)...)
 		cmd.Dir, cmd.Stdin = dir, bytes.NewReader(input)
-		cmd.Env = append(os.Environ(), "P4PORT="+r.port)
+		cmd.Env = append(r.p4env, "P4PORT="+r.port)
 		body, err = cmd.Output()
 		if err != nil {
 			detail := err.Error()
@@ -261,11 +263,44 @@ func TestSVNImmutableValuesWorkspacePromotionCleanup(t *testing.T) {
 }
 func TestNativeRawRunnerPreservesBytesAndStdin(t *testing.T) {
 	t.Parallel()
-	input := []byte(" leading\n\n")
-	body, err := (ExecRunner{}).RunRaw(nativeFixtureDirectory(t), "cat", input)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := []byte{' ', 'x', 0, 255, '\n', '\n'}
+	body, err := (ExecRunner{}).RunRaw(nativeFixtureDirectory(t), executable, input, "-test.run=^TestNativeRawRunnerEcho$", "native-raw-echo")
 	if err != nil || !bytes.Equal(body, input) {
 		t.Fatalf("raw bytes changed: %q %v", body, err)
 	}
+}
+
+func TestNativeRawRunnerEcho(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "native-raw-echo" {
+		return
+	}
+	if _, err := io.Copy(os.Stdout, os.Stdin); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+const p4FixturePassword = "FixturePassword!123"
+
+func privateP4Environment(root string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(strings.ToUpper(name), "P4") {
+			env = append(env, entry)
+		}
+	}
+	return append(env,
+		"P4ENVIRO="+filepath.Join(root, "p4env"),
+		"P4TICKETS="+filepath.Join(root, "p4tickets"),
+		"P4TRUST="+filepath.Join(root, "p4trust"),
+		"P4CONFIG=.fixture-p4-config",
+		"P4PASSWD="+p4FixturePassword,
+	)
 }
 func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 	t.Helper()
@@ -275,7 +310,7 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 		}
 	}
 	root := canonicalPath(nativeFixtureDirectory(t))
-	runner := &nativeTestRunner{user: "fixture", client: "main", log: nativeFixtureLog(t)}
+	runner := &nativeTestRunner{user: "fixture", client: "main", log: nativeFixtureLog(t), p4env: privateP4Environment(root)}
 	// A parallel CI package can take the probed port between close and the
 	// bind, and a loaded runner can outlast the readiness budget; each attempt
 	// re-picks a port and gets its own fresh server root, so a lost bind leaves
@@ -295,6 +330,7 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 			t.Fatal(err)
 		}
 		server = exec.Command("p4d", "-r", serverRoot, "-p", runner.port)
+		server.Env = runner.p4env
 		server.Stdout, server.Stderr = runner.log, runner.log
 		if err = server.Start(); err != nil {
 			probeErr = err
@@ -320,6 +356,12 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 		t.Fatalf("private p4d did not start after 5 attempts: address=%s log=%q readError=%v probe=%v\n%s", runner.port, runner.log.Name(), readErr, probeErr, body)
 	}
 	t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+	if _, err := runner.RunRaw(root, "p4", []byte(p4FixturePassword+"\n"+p4FixturePassword+"\n"), "passwd"); err != nil {
+		t.Fatalf("set private p4 password: %v", err)
+	}
+	if _, err := runner.RunRaw(root, "p4", []byte(p4FixturePassword+"\n"), "login"); err != nil {
+		t.Fatalf("log in to private p4 server: %v", err)
+	}
 	wc := filepath.Join(root, "main")
 	if err = os.MkdirAll(wc, 0755); err != nil {
 		t.Fatal(err)
@@ -337,8 +379,13 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 }
 
 func TestP4ConnectionBindingSurvivesReopen(t *testing.T) {
-	t.Parallel()
 	p, runner := p4Fixture(t)
+	for _, entry := range runner.p4env {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(name), "P4") {
+			t.Setenv(name, value)
+		}
+	}
 	base := nativeIdentityAt(t, p)
 	id, err := decodeNative(base)
 	if err != nil || id.Address != runner.port {
@@ -352,6 +399,12 @@ func TestP4ConnectionBindingSurvivesReopen(t *testing.T) {
 
 func TestP4RunnerUsesDeclaredWorkingDirectory(t *testing.T) {
 	p, runner := p4Fixture(t)
+	unauthenticated := *runner
+	unauthenticated.p4env = append(append([]string(nil), runner.p4env...),
+		"P4TICKETS="+filepath.Join(t.TempDir(), "tickets"), "P4PASSWD=incorrect-password")
+	if _, err := unauthenticated.Run(p.Root(), "p4", "client", "-o"); err == nil {
+		t.Fatal("private server accepted unauthenticated client access")
+	}
 	for _, test := range []struct{ name, dir string }{{"absolute", p.Root()}, {"relative", "main"}, {"process", ""}} {
 		t.Run(test.name, func(t *testing.T) {
 			cwd := filepath.Dir(p.Root())

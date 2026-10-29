@@ -50,6 +50,22 @@ func callWorkspace(t *testing.T, tools *nativeWorkspaceTools, args string) map[s
 	return value.(map[string]any)
 }
 
+func TestNativeToolsWithoutEngineDoNotRequestWorkerEvidenceWindow(t *testing.T) {
+	t.Parallel()
+	directory, workspace := nativeToolFixture(t)
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"workspace": workspace, "read_only": false}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errout bytes.Buffer
+	call := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"list"}}}` + "\n"
+	services := ExecutionServices{EvidenceWindow: func(string, string) (func(), error) {
+		return nil, fmt.Errorf("unexpected worker evidence window")
+	}}
+	if code := NativeTools(directory, strings.NewReader(call), &out, &errout, services); code != 0 || strings.Contains(out.String(), `"isError":true`) {
+		t.Fatalf("standalone native tools: %d %s %s", code, out.String(), errout.String())
+	}
+}
+
 func TestNativeWorkspaceTransfersOriginalFileBytes(t *testing.T) {
 	t.Parallel()
 	directory, workspace := nativeToolFixture(t)

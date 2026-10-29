@@ -298,19 +298,24 @@ func TestStartRevalidatesSelectionAndInitialApplicationBeforeBinding(t *testing.
 				}
 				return fmt.Errorf("capacity field is missing")
 			}}
-			f, _, err := startWithSelectedIntake(t, options)
+			_, _, err = startWithSelectedIntake(t, options)
+			if err == nil || !strings.Contains(err.Error(), IntakeSelectionRequired) {
+				t.Fatal("changed configuration reused its completed intake choice", err)
+			}
+			for _, path := range []string{filepath.Join(root, EngineNamespace, options.Request.RunID), startIntentPath(root, options.Request.RunID)} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatal("changed selection left startup state", path, err)
+				}
+			}
 			if disableAll {
-				if err == nil || !strings.Contains(err.Error(), "at least one enabled") {
-					t.Fatal("an all-disabled selection reached startup commit", err)
-				}
-				if _, err := os.Stat(filepath.Join(root, EngineNamespace, options.Request.RunID)); !os.IsNotExist(err) {
-					t.Fatal("disabled selection left run state", err)
-				}
 				return
 			}
+			options.Settings = &effective
+			f, _, err := startWithSelectedIntake(t, options)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatal("fresh current selection failed", err)
 			}
+
 			snapshot, err := f.engine.Load()
 			if err != nil {
 				t.Fatal(err)
@@ -324,6 +329,7 @@ func TestStartRevalidatesSelectionAndInitialApplicationBeforeBinding(t *testing.
 }
 
 func TestStartResolvesNativeBaseBeforeBindingItsConfiguration(t *testing.T) {
+	requireEndToEnd(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -334,7 +340,7 @@ func TestStartResolvesNativeBaseBeforeBindingItsConfiguration(t *testing.T) {
 	}
 	request.RunID, request.FlowSelection = "confirmed-start", nil
 	resolutions := 0
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Configuration: "工作", Admission: &original.admission, Request: request, VCSRunner: &configurationChangeRunner{Runner: vcs.ExecRunner{}, change: func() error {
+	_, _, err = startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Configuration: "工作", Admission: &original.admission, Request: request, VCSRunner: &configurationChangeRunner{Runner: vcs.ExecRunner{}, change: func() error {
 		resolutions++
 		for _, path := range []string{
 			filepath.Join(home, ".config", "formal-gates", "config.json.lock"),
@@ -352,9 +358,17 @@ func TestStartResolvesNativeBaseBeforeBindingItsConfiguration(t *testing.T) {
 		})
 		return err
 	}}})
-	if err != nil || resolutions != 1 || run.Status != "ACTIVE" || run.Configuration.Name != "工作" {
-		t.Fatalf("configuration startup failed: resolutions=%d status=%s binding=%q error=%v", resolutions, run.Status, run.Configuration.Name, err)
+	if err == nil || !strings.Contains(err.Error(), IntakeSelectionRequired) || resolutions != 1 {
+		t.Fatalf("changed configuration did not require reselection after native resolution: resolutions=%d error=%v", resolutions, err)
 	}
+	if _, err := os.Stat(filepath.Join(root, EngineNamespace, request.RunID)); !os.IsNotExist(err) {
+		t.Fatal("changed configuration wrote run state", err)
+	}
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Configuration: "工作", Admission: &original.admission, Request: request, VCSRunner: vcs.ExecRunner{}})
+	if err != nil || run.Status != "ACTIVE" || run.Configuration.Name != "工作" {
+		t.Fatal("fresh choice failed native startup", run.Status, err)
+	}
+
 	snapshot, err := f.engine.Load()
 	if err != nil || snapshot.State.ConfigurationName() != "工作" || snapshot.State.AppliedConfigurations[0].Configuration.RoundLimit("product-review") != 5 {
 		t.Fatal("startup did not persist the current initial application", err)

@@ -9,8 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/harness"
 	"formal-gates/internal/panel"
+	"formal-gates/internal/settings"
+	"slices"
 )
 
 // selectWorkflowRun resolves a public reentry from existing engine authority.
@@ -147,17 +152,93 @@ func runWorkflowSelect(args []string, streams IO) (int, error) {
 			return 1, fmt.Errorf("no saved intake candidate")
 		}
 	}
-	selection, err := facade.SelectIntake(*root, path, *configuration)
-	if err != nil {
-		return 1, err
-	}
-
 	ctx := streams.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	selection, err := facade.SelectIntake(ctx, *root, path, *configuration, func(choice facade.IntakeSelection, configured settings.Configuration) error {
+		return confirmIntakeSelection(streams, choice, configured)
+	}, nil)
+	if err != nil {
+		return 1, err
+	}
+
 	if err := panel.SelectOpenIntake(ctx, *root, path, selection.Configuration); err != nil {
 		return 1, err
 	}
 	return printValue(streams.Stdout, selection, nil)
+}
+
+func confirmIntakeSelection(streams IO, choice facade.IntakeSelection, configured settings.Configuration) error {
+	var nodes []string
+	for _, node := range definition.MainFlowNodes() {
+		enabled := configured.FlowSelection == nil || !slices.Contains(configured.FlowSelection.Disabled, node.ID)
+		if enabled && (node.ID != "qa" || len(configured.QAModes) != 0) {
+			nodes = append(nodes, node.Description)
+		}
+	}
+	gates := "全部已发现的普通门"
+	if configured.Gates != nil {
+		gates = strings.Join(*configured.Gates, "、")
+		if gates == "" {
+			gates = "无普通门"
+		}
+	}
+	qaModes := strings.Join(configured.QAModes, "、")
+	if qaModes == "" {
+		qaModes = "未选择"
+	}
+	message := "为本次受理选择配置「" + choice.Configuration + "」。\n启用节点：" + strings.Join(nodes, "、") + "。\nQA：" + qaModes + "；质量门：" + gates + "。"
+	message += "\n执行选择（以下为保存值；未保存的平台继承运行平台，未保存的模型、推理强度及附加选项在同平台继承运行值，跨平台使用原生默认值）："
+	savedValue := func(value string) string {
+		if value == "" {
+			return "未保存"
+		}
+		return value
+	}
+	for _, node := range definition.ExecutionNodes() {
+		execution := configured.Execution[node.ID]
+		options := []string{}
+		for name, value := range execution.Options {
+			options = append(options, name+"="+value)
+		}
+		slices.Sort(options)
+		message += fmt.Sprintf("\n%s（%s）：平台=%s；模型=%s；推理强度=%s；附加选项=%s", node.Description, node.ID,
+			savedValue(execution.Provider), savedValue(execution.Model), savedValue(execution.ReasoningEffort), savedValue(strings.Join(options, "；")))
+	}
+	message += "\n自动轮数上限："
+	for _, node := range settings.RoundLimitNodes {
+		source := "默认"
+		if _, saved := configured.RoundLimits[node]; saved {
+			source = "已保存"
+		}
+		message += fmt.Sprintf("\n%s：%d 轮（%s）", node, configured.RoundLimit(node), source)
+	}
+	message += "\n这只完成配置选择，启动仍需之后在对话明确确认。"
+
+	if streams.nativeForm == nil {
+		if _, err := terminalControlInput(streams); err != nil {
+			return err
+		}
+		return confirmTerminalChoice(streams, message)
+	}
+	form := harness.Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"choice": workflowChoiceProperty("本次配置选择", []protocol.AskOption{{ID: "select", Label: "使用此配置"}, {ID: "cancel", Label: "取消"}}),
+	}, "required": []string{"choice"}}}
+	if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
+		return err
+	}
+	var answer struct {
+		Choice string `json:"choice"`
+	}
+	if form.Action != "accept" {
+		return errUserControlCancelled
+	}
+	if err := harness.StrictDecode(form.Content, &answer); err != nil {
+		return err
+	}
+	if answer.Choice != "select" {
+		return errUserControlCancelled
+	}
+	return workflowInteractionContextError(streams)
 }

@@ -1,12 +1,16 @@
 package harness
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/host"
 )
 
@@ -41,7 +45,7 @@ func TestHostWorkerManagedToolsRetainOriginalCallerAndCompletion(t *testing.T) {
 	}
 	request := objectOrEmpty(requestValue)
 	request["provider"] = "codex"
-	request["host"] = host.CodexInvocation{Transcript: rollout, Session: child, Parent: parent, Turn: turn}
+	request["host"] = host.Invocation{Transcript: rollout, Session: child, Parent: parent, Turn: turn}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +100,98 @@ func TestHostWorkerManagedToolsRetainOriginalCallerAndCompletion(t *testing.T) {
 	}
 }
 
+func TestHostWorkerNativeFailureRetainsTerminalCause(t *testing.T) {
+	for _, reason := range []string{"error", "blocked", "max-tokens"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+			prompt := "original managed action"
+			ref := host.Invocation{Provider: host.DeepSeek, Session: "child", Parent: "parent", Turn: "0", Transcript: filepath.Join(directory, "session.jsonl"), InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(prompt)))}
+			var rows []any
+			rows = append(rows, map[string]any{"header": map[string]any{"id": "child", "parentSession": "parent", "origin": "subagent", "isSeeded": false}, "inheritedEventCount": 0})
+			event := func(kind string, data any) {
+				rows = append(rows, map[string]any{"sessionId": "child", "event": map[string]any{"seq": len(rows) - 1, "type": kind, "data": data}})
+			}
+			event("turn/start", map[string]any{"turn": 0})
+			event("subagent/descriptor", map[string]any{"version": 3, "mode": "continuable"})
+			event("user/message", map[string]any{"id": "input", "role": "user", "content": []any{map[string]any{"type": "text", "text": prompt}}})
+			event("request/header", map[string]any{"header": map[string]any{"config": map[string]any{"provider": "native-provider", "model": "original-model", "reasoningEffort": "high"}}})
+			publish := func() {
+				t.Helper()
+				var body []byte
+				for _, row := range rows {
+					line, err := json.Marshal(row)
+					if err != nil {
+						t.Fatal(err)
+					}
+					body = append(append(body, line...), '\n')
+				}
+				if err := os.WriteFile(ref.Transcript, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish()
+			value, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := objectOrEmpty(value)
+			request["provider"], request["host"] = "dsh", ref
+			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := NativeFailureEvidence("dsh", directory); err == nil {
+				t.Fatal("running invocation became a failure")
+			}
+			if _, err := InvokeHostWorkerTool(directory, "submit", "child", json.RawMessage(`{"findings":[]}`)); err != nil {
+				t.Fatal(err)
+			}
+			terminal := map[string]any{"kind": reason}
+			if reason == "error" {
+				terminal["error"] = map[string]any{"message": "Original provider quota failure", "code": "RATE_LIMIT", "status": 429, "providerRetryAfterMs": 1234}
+			}
+			event("turn/end", map[string]any{"turn": 0, "reason": terminal})
+			publish()
+			if _, err := HostWorkerResultSource(directory); err == nil {
+				t.Fatal("submitted semantics replaced a failed native terminal")
+			}
+			body, digest, identity, err := NativeFailureEvidence("dsh", directory)
+			if err != nil || digest == "" || identity != "child" {
+				t.Fatal(identity, digest, err)
+			}
+			var failure struct {
+				Class authoring.FailureClass `json:"failure_class"`
+				Error string                 `json:"error"`
+				Turn  host.InvocationTurn    `json:"turn"`
+				Host  host.Invocation        `json:"host"`
+			}
+			if err := json.Unmarshal(body, &failure); err != nil {
+				t.Fatal(err)
+			}
+			class := authoring.FailureUserActionRequired
+			if reason == "error" {
+				class = authoring.FailureTransientEngine
+				if !strings.Contains(failure.Error, "Original provider quota failure") || !strings.Contains(failure.Error, "1234") || len(failure.Turn.Failure) == 0 {
+					t.Fatal("structured native cause was lost", failure)
+				}
+			}
+			if failure.Class != class || failure.Turn.State != "failed" || failure.Turn.Reason != reason || failure.Host != ref {
+				t.Fatal("failure lost original terminal identity", failure)
+			}
+			repeated, again, _, err := NativeFailureEvidence("dsh", directory)
+			if err != nil || string(repeated) != string(body) || again != digest {
+				t.Fatal("repeated observation changed failure evidence", err)
+			}
+			if err := os.Remove(ref.Transcript); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := NativeFailureEvidence("dsh", directory); err == nil {
+				t.Fatal("lost original native facts were accepted as a failure")
+			}
+		})
+	}
+}
+
 func TestHostWorkerMissingSemanticsFailurePreservesSourceErrors(t *testing.T) {
 	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
 	const child = "11111111-1111-4111-8111-111111111111"
@@ -119,7 +215,7 @@ func TestHostWorkerMissingSemanticsFailurePreservesSourceErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := objectOrEmpty(value)
-	request["provider"], request["host"] = "codex", host.CodexInvocation{Transcript: path, Session: child, Parent: parent, Turn: turn}
+	request["provider"], request["host"] = "codex", host.Invocation{Transcript: path, Session: child, Parent: parent, Turn: turn}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}

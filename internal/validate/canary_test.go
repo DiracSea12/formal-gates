@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/engine/coverage"
+	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"os"
@@ -13,7 +15,33 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestPortableCanaryBoundsEachUnchangedCheckWait(t *testing.T) {
+	var wait canaryCheckWait
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	check := func(id string) protocol.HostActionIntent {
+		return protocol.HostActionIntent{ActionID: id, Adapter: &protocol.AdapterHostAction{Operation: "op.check"}}
+	}
+	run := facade.Run{Revision: 1, AdapterIntents: map[string]protocol.HostActionIntent{"first": check("first")}}
+	if wait.expired(run, start) || wait.expired(run, start.Add(maxCanaryCheckWait-time.Millisecond)) {
+		t.Fatal("unchanged check expired before five minutes")
+	}
+	if !wait.expired(run, start.Add(maxCanaryCheckWait)) {
+		t.Fatal("unchanged check did not expire at five minutes")
+	}
+	next := start.Add(maxCanaryCheckWait)
+	run.AdapterIntents = map[string]protocol.HostActionIntent{"second": check("second")}
+	if wait.expired(run, next) || wait.expired(run, next.Add(maxCanaryCheckWait-time.Millisecond)) {
+		t.Fatal("new check inherited the previous wait")
+	}
+	run.Revision++
+	progress := next.Add(maxCanaryCheckWait - time.Millisecond)
+	if wait.expired(run, progress) || !wait.expired(run, progress.Add(maxCanaryCheckWait)) {
+		t.Fatal("workflow progress did not restart the unchanged-wait limit")
+	}
+}
 
 func TestPortableCanaryGitExcludesInstalledRuntimeLeaves(t *testing.T) {
 	t.Parallel()
@@ -90,7 +118,7 @@ func TestInstalledScriptRuntimeAllowsDeclaredHostAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, relative := range []string{"internal/harness/native_dsh.mjs", "internal/harness/zcode_credential.mjs", "internal/harness/native_workbuddy.mjs"} {
+	for _, relative := range []string{"internal/harness/native_dsh.mjs", "internal/harness/zcode_credential.mjs", "internal/harness/native_workbuddy.mjs", claudeWorkerDriver.source, codexWorkerDriver.source, dshPluginDriver.source} {
 		declared := false
 		for _, entry := range entries {
 			if entry.Path == relative {
@@ -109,6 +137,77 @@ func TestInstalledScriptRuntimeAllowsDeclaredHostAssets(t *testing.T) {
 	report := InstallReport{Targets: []InstallTargetReport{{TargetPath: root, HookConfig: hook}}}
 	if detail := installedScriptRuntimeDetail(report); detail != "" {
 		t.Fatalf("declared native host assets were rejected: %s", detail)
+	}
+}
+
+func TestInstalledScriptRuntimeChecksInstalledHostDriver(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	for _, tc := range []struct {
+		host   string
+		driver hostDriver
+		other  hostDriver
+	}{
+		{host: "claude", driver: claudeWorkerDriver, other: codexWorkerDriver},
+		{host: "codex", driver: codexWorkerDriver, other: claudeWorkerDriver},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			source := copyPackageFixture(t)
+			options := InstallOptions{Source: source, Host: tc.host, Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true}
+			report, err := Install(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detail := installedScriptRuntimeDetail(report); detail != "" {
+				t.Fatalf("installer-owned driver rejected: %s", detail)
+			}
+			target := report.Targets[0].TargetPath
+			driverPath := filepath.Join(target, filepath.FromSlash(tc.driver.target))
+			sourcePath := filepath.Join(target, filepath.FromSlash(tc.driver.source))
+			original, err := os.ReadFile(driverPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{driverPath, sourcePath} {
+				if err := os.WriteFile(path, []byte("modified driver\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if detail := installedScriptRuntimeDetail(report); detail == "" {
+					t.Fatalf("modified driver accepted: %s", path)
+				}
+				if err := os.WriteFile(path, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range []string{driverPath, sourcePath} {
+				if err := os.WriteFile(path, []byte("matching modified driver\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if detail := installedScriptRuntimeDetail(report); detail == "" {
+				t.Fatal("matching modifications bypassed the candidate receipt")
+			}
+			for _, path := range []string{driverPath, sourcePath} {
+				if err := os.WriteFile(path, original, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			otherPath := filepath.Join(target, filepath.FromSlash(tc.other.target))
+			mustWriteValidateTest(t, otherPath, string(original))
+			if detail := installedScriptRuntimeDetail(report); !strings.Contains(detail, filepath.ToSlash(otherPath)) {
+				t.Fatalf("unexpected host driver was not rejected: %s", detail)
+			}
+			if err := os.Remove(otherPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(driverPath); err != nil {
+				t.Fatal(err)
+			}
+			if detail := installedScriptRuntimeDetail(report); detail == "" {
+				t.Fatal("missing installed host driver was accepted")
+			}
+		})
 	}
 }
 

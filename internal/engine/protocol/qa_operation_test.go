@@ -42,7 +42,7 @@ func addQAOperationReceipt(t *testing.T, s *State, p CheckParameters, stdout str
 	if intent.ActionID != "" {
 		id = intent.ActionID
 	} else {
-		intent = HostActionIntent{ActionID: id, PayloadDigest: digestOfCanonical(p), Adapter: &AdapterHostAction{Operation: "op.check", Params: params}, Correlation: "check:" + digestOfCanonical(p)}
+		intent = HostActionIntent{ActionID: id, Operation: HostActionExecuteAdapterOperation, PayloadDigest: digestOfCanonical(p), Adapter: &AdapterHostAction{Operation: "op.check", Schema: "schema.check", Params: params}, Correlation: "check:" + digestOfCanonical(p)}
 	}
 	proof := func(value string) CheckStreamProof {
 		sum := sha256.Sum256([]byte(value))

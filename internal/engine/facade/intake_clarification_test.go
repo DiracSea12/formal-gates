@@ -1,6 +1,8 @@
 package facade
 
 import (
+	"context"
+	"formal-gates/internal/settings"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +27,7 @@ func TestStartRequiresCurrentClarificationAfterConfigurationSelection(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := SelectIntake(root, candidate, configuration.ConfigurationName); err != nil {
+			if _, err := SelectIntake(context.Background(), root, candidate, configuration.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
 				t.Fatal(err)
 			}
 			if test.marker != "current" {

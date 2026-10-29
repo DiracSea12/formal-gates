@@ -32,6 +32,7 @@ func materialContextBytes(t *testing.T, material worker.Material) []byte {
 }
 
 func TestIssuedMaterialKeepsSelectedMDThroughEditingAndNewDispatch(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	first, err := f.Drive()
 	if err != nil {
@@ -89,6 +90,7 @@ func TestIssuedMaterialKeepsSelectedMDThroughEditingAndNewDispatch(t *testing.T)
 }
 
 func TestDesignMaterialUsesNativeFilesAndOriginalBusinessDocument(t *testing.T) {
+	requireEndToEnd(t)
 	root := t.TempDir()
 	runner := vcs.ExecRunner{}
 	git := func(args ...string) string {

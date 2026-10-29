@@ -494,31 +494,57 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 	const calls = [];
 	global.fetch = async path => {
 		const u = new URLSearchParams(path.split("?")[1]);
-		calls.push([u.get("configuration"), u.get("node"), u.get("platform"), u.get("model")]);
+		calls.push([u.get("configuration"), u.get("node"), u.get("platform"), u.get("model"), u.get("defaults")]);
 		const sent = u.get("model") || "m0";
 		await new Promise(r => setTimeout(r, sent === "slow" ? 40 : 0));
 		if (sent === "bad") return new Response("boom", { status: 500 });
+		const inherited = u.get("defaults") === "1" ? "zp" : "other";
 		return new Response(JSON.stringify({
-			effective: { provider: "zp", model: "m0", reasoningEffort: "run-effort" },
-			platforms: ["zp", "other"], platform: u.get("platform") || "zp",
+			effective: { provider: inherited, model: "m0", reasoningEffort: "run-effort" },
+			platforms: ["zp", "other"], platform: u.get("platform") || inherited,
 			catalogue: { models: ["m0", "m1", "m2", "slow"].map(value => ({
 				value, efforts: sent === value ? [value + "-low", value + "-high"] : null,
 				defaultEffort: sent === value ? value + "-low" : "",
 			})), "default": { model: "m0", effort: "m0-low" } },
 		}), { status: 200 });
 	};
-	A.env.state = { revisions: { user: "u1", project: "p1" } };
+	A.env.state = { revisions: { user: "u1", project: "p1" }, executionContext: "native-one" };
 	A.env.editing = "x";
 	A.env.work = {};
 	for (const node of A.RESP) { A.env.sel = node.id; await A.optionsFor(); }
-	eq("all default nodes share one native request", calls, [["默认", "development", "", ""]]);
+	eq("all default nodes share the unoverridden host catalogue", calls, [["默认", "development", "", "", "1"]]);
 	A.env.editing = "another configuration";
 	check("another configuration shares the default answer", (await A.optionsFor()).effective.model === "m0" && calls.length === 1);
 	const defaults = await A.optionsFor();
+	A.env.state.revisions.project = "library-save";
+	check("library metadata revision keeps the same native answer", await A.optionsFor() === defaults && calls.length === 1);
 	eq("shared answer retains run defaults", A.effectiveChoice(defaults, {}), { provider: "zp", model: "m0", reasoningEffort: "run-effort" });
 	eq("node overrides keep inherited effort on the same platform", A.effectiveChoice(defaults, { provider: "zp", model: "m1", reasoningEffort: "" }), { provider: "zp", model: "m1", reasoningEffort: "run-effort" });
 	eq("another platform clears inherited native model and effort", A.effectiveChoice(defaults, { provider: "other" }), { provider: "other" });
 	eq("explicit node effort remains its own value", A.effectiveChoice(defaults, { reasoningEffort: "chosen" }).reasoningEffort, "chosen");
+	// An explicit platform equal to the inherited platform uses the same native catalogue.
+	A.env.work = { execution: { development: {}, gate: { provider: "zp" } } };
+	A.env.sel = "gate";
+	check("explicit inherited platform reuses the default catalogue", await A.optionsFor() === defaults && calls.length === 1);
+	A.env.state.executionContext = "native-reverse";
+	const explicit = await A.optionsFor();
+	A.env.sel = "development";
+	check("default platform reuses an explicit matching catalogue", await A.optionsFor() === explicit && calls.length === 2);
+	A.env.state.executionContext = "native-one";
+	A.env.editing = "默认";
+	A.env.work = { execution: { development: { provider: "other" }, gate: {} } };
+	A.env.sel = "gate";
+	const inheritedGate = await A.optionsFor();
+	eq("unconfigured gate inherits the host, not the default development override", [inheritedGate.platform, A.effectiveChoice(inheritedGate, {}).provider], ["zp", "zp"]);
+	A.env.sel = "development";
+	const overriddenDevelopment = await A.optionsFor();
+	eq("development uses its own draft provider", [overriddenDevelopment.platform, A.effectiveChoice(overriddenDevelopment, { provider: "other" }).provider], ["other", "other"]);
+	A.env.editing = "另一个配置";
+	A.env.work = { execution: { development: {}, gate: { provider: "other" } } };
+	A.env.sel = "development";
+	check("another configuration still inherits the host and reuses its catalogue", await A.optionsFor() === inheritedGate);
+	A.env.sel = "gate";
+	check("another configuration's explicit provider reuses its own catalogue", await A.optionsFor() === overriddenDevelopment);
 
 	A.env.sel = "development";
 	A.env.work = { execution: { development: { provider: "zp", model: "m1" }, gate: { provider: "zp", model: "m1", reasoningEffort: "chosen" } } };
@@ -552,10 +578,10 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 	check("platforms have separate cache entries", other !== e1 && calls.filter(c => c[2] === "other" && c[3] === "m1").length === 1);
 	A.setExec(A.env.work, "gate", { model: "slow" });
 	const oldKey = A.sigOptKey(), oldRequest = A.optionsFor();
-	A.env.state.revisions.project = "p2";
+	A.env.state.executionContext = "native-two";
 	const freshKey = A.sigOptKey(), freshRequest = A.optionsFor();
 	await Promise.all([oldRequest, freshRequest]);
-	check("revision change refetches without accepting an old cache entry", oldKey !== freshKey && A.optCache[oldKey] !== A.optCache[freshKey] && calls.filter(c => c[2] === "other" && c[3] === "slow").length === 2);
+	check("native input change refetches without accepting an old cache entry", oldKey !== freshKey && A.optCache[oldKey] !== A.optCache[freshKey] && calls.filter(c => c[2] === "other" && c[3] === "slow").length === 2);
 	// Manual refresh replaces the revision's directory answers and supersedes
 	// older native replies without letting them remove the new pending owner.
 	const refreshCalls = [];
@@ -583,6 +609,59 @@ function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringif
 	refreshCalls[3].resolve(new Response(JSON.stringify({ catalogue: { models: [] }, marker: "recovered" }), { status: 200 }));
 	eq("manual refresh can retry a failed directory query", (await retryRefresh).marker, "recovered");
 	check("force refresh only sends catalogue reads", refreshCalls.length === 4 && refreshCalls.every(c => c.path.startsWith("/api/execution-options?") && (!c.init || !c.init.method || c.init.method === "GET")));
+	check("manual refresh asks the backend to re-read the platform catalogue", refreshCalls.slice(1).every(c => /[?&]refresh=1(&|$)/.test(c.path)) && !/refresh=/.test(refreshCalls[0].path));
+	const scopedCalls = [];
+	global.fetch = async path => {
+		const q = new URLSearchParams(path.split("?")[1]);
+		const id = q.get("runId") || "library";
+		scopedCalls.push([id, q.get("configuration")]);
+		await new Promise(resolve => setTimeout(resolve, id === "run-a" ? 20 : 0));
+		return new Response(JSON.stringify({ effective: { provider: "zp", model: id + "-model", reasoningEffort: id + "-effort" }, platform: "zp", catalogue: { models: [] } }), { status: 200 });
+	};
+	A.env.state = { revisions: { user: "u2" }, runs: [{ runId: "run-a", revision: 1, configuration: "bound", status: "RUNNING" }, { runId: "run-b", revision: 4, configuration: "bound", status: "RUNNING" }] };
+	A.env.editing = "bound"; A.env.work = { execution: { development: {}, gate: {} } }; A.env.sel = "development"; A.env.runID = "run-a";
+	const scopedDraft = JSON.stringify(A.env.work), runA = A.optionsFor();
+	A.env.runID = "run-b";
+	const runB = await A.optionsFor();
+	check("selected run supplies its frozen defaults", A.effectiveChoice(runB, {}).model === "run-b-model");
+	check("late reply from another run cannot replace selected run", await runA === runB);
+	A.env.sel = "gate";
+	check("nodes in the same run share a directory query", await A.optionsFor() === runB && scopedCalls.length === 2);
+	A.env.state.runs[1].revision++;
+	await A.optionsFor();
+	check("run business progress reuses its frozen native answer", await A.optionsFor() === runB && scopedCalls.length === 2);
+	A.env.editing = "other";
+	const library = await A.optionsFor();
+	check("unbound configuration uses current library defaults", library.effective.model === "library-model" && scopedCalls.at(-1)[0] === "library");
+	eq("run switching leaves unsaved draft unchanged", JSON.stringify(A.env.work), scopedDraft);
+	eq("run requests use their bound configuration", scopedCalls.filter(c => c[0] !== "library").map(c => c[1]), ["bound", "bound"]);
+	A.env.state = { executionContext: "complete-native", runs: [] };
+	A.env.runID = ""; A.env.editing = "complete";
+	const completeCalls = [], opaque = '{"providerId":"account","modelId":"other"}';
+	const completeAnswer = platform => ({ platform, effective: { provider: "zp" }, catalogue: {
+		current: { model: "m0" }, default: { model: "m0", effort: "low" }, options: [{ id: "window", current: "100" }],
+		models: [{ value: "m0", efforts: ["low"] }, { value: "m2", efforts: ["high"], options: [{ id: "speed", current: "fast" }] }, { value: opaque, efforts: [] }, { value: "unreported", efforts: null }],
+	} });
+	let releaseComplete;
+	global.fetch = path => {
+		const q = new URLSearchParams(path.split("?")[1]); completeCalls.push([q.get("platform"), q.get("model"), q.get("refresh")]);
+		return new Promise(resolve => { const done = () => resolve(new Response(JSON.stringify(completeAnswer(q.get("platform") || "zp")), { status: 200 })); if (completeCalls.length === 1) releaseComplete = done; else done(); });
+	};
+	A.env.work = { execution: { development: {}, gate: { provider: "zp", model: "m2" } } }; A.env.sel = "development";
+	const completeDefault = A.optionsFor(); A.env.sel = "gate"; const completeModel = A.optionsFor();
+	eq("default and explicit platform models wait for one initial platform request", completeCalls.length, 1);
+	releaseComplete(); await completeDefault; const complete = await completeModel;
+	check("complete native model options survive shared initial answer", complete.catalogue.models[1].options[0].current === "fast" && complete.catalogue.options[0].current === "100");
+	eq("known native model metadata does not query the directory again", completeCalls.length, 1);
+	A.setExec(A.env.work, "gate", { model: opaque }); await A.optionsFor();
+	eq("opaque model values with commas reuse complete unsupported metadata", completeCalls.length, 1);
+	A.setExec(A.env.work, "gate", { model: "unreported" }); await A.optionsFor(); await A.optionsFor();
+	eq("unreported model metadata is read once and exact nil answer is retained", completeCalls.length, 2);
+	A.setExec(A.env.work, "gate", { provider: "other", model: "m2" }); const retainedOther = await A.optionsFor();
+	A.env.sel = "development"; await A.optionsFor(true);
+	A.env.sel = "gate";
+	check("refresh preserves another platform's original answer", await A.optionsFor() === retainedOther);
+	eq("platform refresh sends only its own replacement read", completeCalls.length, 4);
 	A.env.sel = null; A.env.work = {};
 	for (const k of Object.keys(A.optCache)) delete A.optCache[k];
 	delete global.fetch;

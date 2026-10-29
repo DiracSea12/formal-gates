@@ -14,6 +14,7 @@ import (
 // TestPrewaveReviewFollowsArtifactResponsibility keeps transport facts while
 // requiring independent approval of each replacement test artifact.
 func TestPrewaveReviewFollowsArtifactResponsibility(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, kind := range []string{"THAW", "QA_ARTIFACT_REPAIR"} {
 		for _, delivery := range []string{"receipted", "result-first", "terminal-first", "retry"} {

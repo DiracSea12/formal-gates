@@ -441,8 +441,10 @@ func TestWorkflowConfirmationUsesSavedTargetAndOriginalBindings(t *testing.T) {
 		}
 		out.Reset()
 		stderr.Reset()
-		args := []string{"workflow", "submit", "--confirmation", saved, "--single-step"}
-		if code := runWithHostConfirmation(t, args, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
+		// Cancelling the run, or keeping it, is the user's chat decision; the
+		// host submits the saved original candidate through the conversation path.
+		args := []string{"workflow", "submit", "--confirmation", saved, "--conversation", "--single-step"}
+		if code := Run("formal-gates", args, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
 			t.Fatalf("saved target did not submit: %d %s", code, stderr.String())
 		}
 		accepted := snapshotEngineRunTree(t, root, "writer-exclusive")
@@ -453,7 +455,7 @@ func TestWorkflowConfirmationUsesSavedTargetAndOriginalBindings(t *testing.T) {
 		}
 		out.Reset()
 		stderr.Reset()
-		if code := runWithHostConfirmation(t, args, IO{Stdout: &out, Stderr: &stderr}); code != 0 || !reflect.DeepEqual(accepted, snapshotEngineRunTree(t, root, "writer-exclusive")) {
+		if code := Run("formal-gates", args, IO{Stdout: &out, Stderr: &stderr}); code != 0 || !reflect.DeepEqual(accepted, snapshotEngineRunTree(t, root, "writer-exclusive")) {
 			t.Fatalf("reopened replay changed the original event or run: %d %s", code, stderr.String())
 		}
 	}
@@ -561,7 +563,8 @@ func TestWorkflowSplitFixtureUsesEachReviewExecutionProvider(t *testing.T) {
 }
 
 // An actual install, Git baseline and ordinary split producer supply both run
-// identities. The CLI receives only the displayed node and Ask numbers.
+// identities. The CLI receives only the displayed node and Ask numbers; the
+// user confirms the request and its decision through direct user interaction.
 func TestWorkflowDirectNodeRequestSelectsOriginalChild(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
@@ -596,10 +599,29 @@ func TestWorkflowDirectNodeRequestSelectsOriginalChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Returning to or skipping a selected node is user-initiated in the panel or
+	// an interactive terminal; non-interactive input cannot submit the request.
+	before := snapshotEngineRunTree(t, root, childRun.RunID)
 	var stdout, stderr bytes.Buffer
 	args := []string{"workflow", "submit", "--root", root, "--node", fmt.Sprint(node), "--single-step"}
-	if code := Run("formal-gates", args, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := Run("formal-gates", args, IO{Stdout: &stdout, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+		t.Fatalf("non-interactive node request was accepted: %d %s", code, stderr.String())
+	}
+	if !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, childRun.RunID)) {
+		t.Fatal("rejected node request changed the original child")
+	}
+	requested := filepath.Join(t.TempDir(), "child-request.json")
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run("formal-gates", []string{"workflow", "next", "--root", root, "--node", fmt.Sprint(node), "--save-candidate", requested}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatal(stderr.String())
+	}
+	var request facade.ControlCandidate
+	if err := readJSONFileInto(requested, &request); err != nil || request.Run.RunID != childRun.RunID || request.Continuation == nil || request.Continuation.To.Kind != "route" {
+		t.Fatal("global node number did not select the actual child route", err)
+	}
+	if _, _, err := submitCLIControlWithHost(t, child, request); err != nil {
+		t.Fatal(err)
 	}
 	current, err := child.Show()
 	if err != nil {
@@ -642,10 +664,8 @@ func TestWorkflowDirectNodeRequestSelectsOriginalChild(t *testing.T) {
 	if err := readJSONFileInto(saved, &candidate); err != nil || candidate.Run.RunID != childRun.RunID {
 		t.Fatal("confirmation lost actual child identity", err)
 	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := runWithHostConfirmation(t, []string{"workflow", "submit", "--confirmation", saved, "--single-step"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
-		t.Fatal(stderr.String())
+	if _, _, err := submitCLIControlWithHost(t, child, candidate); err != nil {
+		t.Fatal(err)
 	}
 	current, err = child.Show()
 	if err != nil || current.NodeContinuation == nil || current.NodeContinuation.Receipt.RequestID != nodeAsk.RequestID || current.NodeContinuation.Status != "APPLIED" {
@@ -659,7 +679,7 @@ func workflowSplitFixture(t *testing.T, f *facade.Facade, root string) {
 	workflowTopologyFixture(t, f, root, &protocol.TopologyDecision{Decision: "split", Slices: []string{"core", "tooling"}, SplitCount: 2, Parallel: "two independent components", ACOwners: []protocol.ACOwner{{AC: "AC-001", Owner: "master-merge"}}})
 }
 
-func workflowTopologyFixture(t *testing.T, f *facade.Facade, root string, topology *protocol.TopologyDecision) {
+func workflowTopologyFixture(t *testing.T, f *facade.Facade, root string, topology *protocol.TopologyDecision, pendingOnly ...bool) {
 	t.Helper()
 	run, err := f.Show()
 	if err != nil {
@@ -684,6 +704,10 @@ func workflowTopologyFixture(t *testing.T, f *facade.Facade, root string, topolo
 	plan := &protocol.GranularityReview{Reason: "two independent components and their mainline integration", VerificationTier: "FINAL"}
 	for _, owner := range []string{"core", "tooling", "master-merge"} {
 		plan.Batches = append(plan.Batches, protocol.DevelopmentBatch{ID: owner, Owner: owner, Subtasks: []protocol.DevelopmentSubtask{{ID: owner + "-entry", Description: "implement the public " + owner + " responsibility"}}, Deliverable: owner + " public command behavior", PublicEntry: owner + " command", Artifacts: []string{owner + ".go"}, Interfaces: "documented command arguments", StateBoundary: "no persistent command state", Risk: "incorrect command output", DoD: []protocol.DevelopmentCriterion{{ID: owner + "-contract", Description: "public valid and invalid inputs have documented outcomes"}}, Checks: []protocol.DevelopmentCheck{{ID: owner + "-build", Purpose: protocol.CheckFullBuild, Goal: "Build the complete component project"}, {ID: owner + "-tests", Purpose: protocol.CheckFullTests, Goal: "Run the complete component project suite"}}, Rollback: "revert this component", Recovery: "retry from the confirmed source", Handoff: "document the component interface and checks", ContextCost: "one independent command component"})
+	}
+	if len(pendingOnly) != 0 && pendingOnly[0] && topology.Decision == "no-split" {
+		plan.Reason = "The reviewed command responsibilities share one implementation"
+		plan.Batches = plan.Batches[2:]
 	}
 	for _, action := range []review.Action{review.ProductReview, review.StartReadiness} {
 		provider := run.Configuration.Configuration.EffectiveExecutionChoice(string(action), settings.ExecutionChoice{Provider: requestBinding.Provider}).Provider
@@ -732,7 +756,7 @@ func workflowTopologyFixture(t *testing.T, f *facade.Facade, root string, topolo
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, value := range map[string]any{"native-request.json": map[string]any{"provider": descriptor.InstallName, "engine": map[string]any{"root": root, "runId": run.RunID, "workerMaterial": material, "resumeActionId": ""}}, "source.json": map[string]any{"provider": descriptor.InstallName, "identity": identity, "transcript": transcript, "sha256": fmt.Sprintf("%x", sha256.Sum256(usage))}} {
+		for name, value := range map[string]any{"native-request.json": map[string]any{"provider": descriptor.InstallName, "prompt": issued.Prompt, "workspace": root, "read_only": issued.ReadOnly, "schema": issued.ResultSchema, "engine": map[string]any{"root": root, "runId": run.RunID, "workerMaterial": material, "resumeActionId": ""}}, "source.json": map[string]any{"provider": descriptor.InstallName, "identity": identity, "transcript": transcript, "sha256": fmt.Sprintf("%x", sha256.Sum256(usage))}} {
 			raw, err := json.Marshal(value)
 			if err != nil {
 				t.Fatal(err)
@@ -803,6 +827,9 @@ func workflowTopologyFixture(t *testing.T, f *facade.Facade, root string, topolo
 		t.Fatal(err)
 	}
 	submit(request)
+	if len(pendingOnly) != 0 && pendingOnly[0] {
+		return
+	}
 	ask := run.PendingAsks[0]
 	if topology.Decision == "split" {
 		confirmedPlan, err := f.DevelopmentPlan(protocol.RouteDecision{}, *topology)

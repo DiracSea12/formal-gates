@@ -18,15 +18,16 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/host"
 )
 
 const nativeWorkspaceTool = "workspace"
 const nativeSemanticTool = "submit_semantics"
-const nativeAllowedMCPTools = "mcp__formal-gates__" + nativeWorkspaceTool + ",mcp__formal-gates__" + nativeSemanticTool
 const nativeToolCallsFile = "native-tool-calls.jsonl"
 const nativeToolContextFile = "native-tool-context.json"
 
@@ -134,6 +135,13 @@ func newNativeWorkspaceTools(directory string, services ...ExecutionServices) (*
 		// The native action directory is shared by its material and signed resumes.
 		t.evidence = filepath.Join(filepath.Dir(directory), "tool-facts.jsonl")
 	}
+	if t.material != nil && len(services) != 0 && services[0].EvidenceWindow != nil {
+		release, err := services[0].EvidenceWindow(t.directory, t.requestDigest)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	return t, t.refreshFacts()
 }
 
@@ -163,6 +171,16 @@ func (t *nativeWorkspaceTools) refreshFacts() error {
 }
 
 func (t *nativeWorkspaceTools) recordCall(request json.RawMessage, result any) error {
+	if t.material != nil && t.release == nil && len(t.services) != 0 && t.services[0].EvidenceWindow != nil {
+		release, err := t.services[0].EvidenceWindow(t.directory, t.requestDigest)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	if err := t.refreshFacts(); err != nil {
+		return err
+	}
 	context := nativeToolContext{Action: t.action, Workspace: t.workspace, RequestDigest: t.requestDigest, Facts: t.facts}
 	if err := writeAtomicJSON(filepath.Join(t.directory, nativeToolContextFile), context); err != nil {
 		return err
@@ -223,7 +241,7 @@ func verifyNativeToolEvidence(directory string) error {
 	if err != nil || len(files) == 0 {
 		return err
 	}
-	body, err := os.ReadFile(filepath.Join(directory, nativeToolContextFile))
+	body, err := atomicfile.ReadFile(filepath.Join(directory, nativeToolContextFile))
 	if err != nil {
 		return err
 	}
@@ -398,7 +416,15 @@ func (t *nativeWorkspaceTools) enterExecutionWindow() error {
 	if err != nil {
 		return err
 	}
-	t.release, err = admitExecution(t.directory, objectOrEmpty(request), t.services)
+	if len(t.services) > 0 && t.services[0].AdmitWorkspace != nil {
+		var files vcs.RuntimeFiles
+		files, t.release, err = t.services[0].AdmitWorkspace(t.directory, objectOrEmpty(request))
+		if err == nil && getOf(request, "engine") != nil {
+			t.runtimeFiles = files
+		}
+	} else {
+		t.release, err = admitExecution(t.directory, objectOrEmpty(request), t.services)
+	}
 	return err
 }
 
@@ -470,6 +496,10 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 		relative = fact.Paths[a.Entry-1]
 	}
 	switch a.Action {
+	case "payload":
+		return t.readMessagePayload(a)
+	case "message":
+		return t.readMessage(a)
 	case "context":
 		return t.readContext(a)
 	case "requirement":
@@ -1109,6 +1139,12 @@ func nativeWorkspaceToolSchema(readOnly bool, materials ...*worker.Material) map
 		description += " Requirement reads the frozen business text, excluding validated program plan blocks: omit material for the formal requirement or select its issued material number. Optional from/to selects published business-view lines; sourceLines maps each returned line to its original frozen source line. contentDigest identifies the complete frozen source, not the business view. It publishes semantic source evidence, without physical file authority."
 	}
 	if material != nil {
+		add("payload", []string{"read", "from", "to"}, []string{"read"})
+		description += " Payload explicitly follows an original saved text reference from a published message read. It verifies the same worker/action/attempt archive and its original digest. Message always returns its literal original text; it does not follow references. Payload bytes are semantic data, not workspace target authority. An unavailable payload capability leaves the original message unchanged; use inline text instead."
+		add("message", nil, nil)
+		add("message", []string{"entry", "from", "to"}, []string{"entry"})
+		add("message", []string{"read"}, []string{"read"})
+		description += " Message lists supplementary user text bound to this original host worker. Select entry and optional from/to to read original lines; the default page is at most 120 lines and an explicit to selects a larger original range. Then call message with the returned read number to acknowledge actual API delivery. An index is not delivery, and acknowledgement does not assert that the model read every page. Message facts are semantic evidence, never physical file authority."
 		if sections, err := worker.ContextSections(material.Input); err == nil && len(sections) > 0 {
 			names := make([]string, 0, len(sections))
 			for name := range sections {
@@ -1208,13 +1244,30 @@ type mcpFrame struct {
 	Params    json.RawMessage
 }
 
-// Form collects structured input on the requesting host's MCP connection.
-// Content is populated only by its accepted response; the caller validates its
-// business fields before applying any operation.
+// Form collects input on the original requesting MCP connection. Content exposes
+// logical fields; RawContent retains an extended response before normalization.
+// The caller validates business fields before applying any operation.
 type Form struct {
-	Message         string
-	RequestedSchema map[string]any
-	Content         json.RawMessage
+	Message           string
+	RequestedSchema   map[string]any
+	ChoiceText        *FormChoiceText
+	RawContent        json.RawMessage
+	Content           json.RawMessage
+	Action            string
+	UnacceptedContent json.RawMessage
+}
+
+type contextualConfirmation struct {
+	context context.Context
+	value   any
+}
+
+// ConfirmationWithContext keeps the original requesting connection and value,
+// while limiting its native wait to the current consumer's lifetime.
+func ConfirmationWithContext(ctx context.Context, confirm func(any) error) func(any) error {
+	return func(value any) error {
+		return confirm(contextualConfirmation{context: ctx, value: value})
+	}
 }
 
 // confirmWaiter is one outstanding elicitation request routed by its form ID.
@@ -1222,8 +1275,7 @@ type confirmWaiter struct {
 	reply chan mcpFrame
 }
 
-// toolCall tracks the single in-flight tools/call so cancellation targets it
-// and its result can be joined exactly once.
+// toolCall keeps cancellation and completion tied to the original request.
 type toolCall struct {
 	id          json.RawMessage
 	cancel      context.CancelCauseFunc
@@ -1240,7 +1292,30 @@ type toolCallResult struct {
 // probes the host through it while the serve blocks. Ping fails when no
 // serve holds the channel, the transport is closed, or the context expires.
 type ServePinger struct {
-	impl atomic.Pointer[func(context.Context) error]
+	impl            atomic.Pointer[func(context.Context) error]
+	child           atomic.Pointer[func(context.Context, any) (json.RawMessage, error)]
+	childProvider   atomic.Pointer[string]
+	control         atomic.Pointer[func(context.Context, any) (json.RawMessage, error)]
+	controlProvider atomic.Pointer[string]
+}
+
+func (p *ServePinger) NativeControl(ctx context.Context, request any) (json.RawMessage, error) {
+	if impl := p.control.Load(); impl != nil && p.controlProvider.Load() != nil {
+		return (*impl)(ctx, request)
+	}
+	return nil, fmt.Errorf("HOST_PERMISSION_UNAVAILABLE: this host connection has not advertised native control execution; the original Ask remains pending")
+}
+
+func (p *ServePinger) SupportsNativeChild(provider string) bool {
+	actual := p.childProvider.Load()
+	return actual != nil && *actual == provider
+}
+
+func (p *ServePinger) NativeChild(ctx context.Context, request any) (json.RawMessage, error) {
+	if impl := p.child.Load(); impl != nil && p.childProvider.Load() != nil {
+		return (*impl)(ctx, request)
+	}
+	return nil, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: this host connection has not advertised native child dispatch")
 }
 
 func (p *ServePinger) Ping(ctx context.Context) error {
@@ -1251,7 +1326,13 @@ func (p *ServePinger) Ping(ctx context.Context) error {
 }
 
 func (p *ServePinger) bind(impl func(context.Context) error) { p.impl.Store(&impl) }
-func (p *ServePinger) unbind()                               { p.impl.Store(nil) }
+func (p *ServePinger) unbind() {
+	p.impl.Store(nil)
+	p.child.Store(nil)
+	p.childProvider.Store(nil)
+	p.control.Store(nil)
+	p.controlProvider.Store(nil)
+}
 
 // ServeToolsWithContext serves the workflow-control MCP surface with caller
 // context and a dedicated reader: while one tool callback runs, the
@@ -1320,6 +1401,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 		}
 	}
 	formSupported := false
+	extendedFormSupported := false
 	var confirmationID atomic.Int32
 	var confirmMu sync.Mutex
 	pendingConfirm := map[string]*confirmWaiter{}
@@ -1334,19 +1416,56 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 	foreignReply := false
 	transportEOF := false
 	var active *toolCall
-	configureCalls := map[string]*toolCall{}
+	independentCalls := map[string]*toolCall{}
+	managedWorkerCall := func(frame mcpFrame) bool {
+		if queueOrdinary || frame.Method != "tools/call" {
+			return false
+		}
+		var params struct {
+			Name      string `json:"name"`
+			Arguments struct {
+				Material string                          `json:"material"`
+				Source   struct{ Session, Agent string } `json:"source"`
+			} `json:"arguments"`
+			Metadata struct {
+				CallID       string          `json:"claudecode/toolUseId"`
+				NativeCallID string          `json:"callId"`
+				Codex        json.RawMessage `json:"x-codex-turn-metadata"`
+			} `json:"_meta"`
+		}
+		if json.Unmarshal(frame.Params, &params) != nil || params.Name != "worker" || params.Arguments.Material == "" {
+			return false
+		}
+		if params.Arguments.Source.Session != "" && params.Arguments.Source.Agent != "" && params.Metadata.CallID != "" {
+			return true
+		}
+		if params.Metadata.NativeCallID == "" || len(params.Metadata.Codex) == 0 {
+			return false
+		}
+		metadata, _ := json.Marshal(map[string]json.RawMessage{"x-codex-turn-metadata": params.Metadata.Codex})
+		session, sessionErr := host.ConversationSession(metadata)
+		turn, turnErr := host.ConversationTurn(metadata)
+		return sessionErr == nil && turnErr == nil && session != "" && turn != ""
+	}
 	// Ordinary requests queued behind the active call in legacy mode.
 	var queued []mcpFrame
 	// Server-initiated ping replies route to their own request IDs.
 	pendingOutbound := map[string]chan mcpFrame{}
 	var outboundID atomic.Int64
-	pingRequest := func(reqCtx context.Context) error {
-		id := "formal-gates-ping-" + strconv.FormatInt(outboundID.Add(1), 10)
+	outboundRequest := func(reqCtx context.Context, method string, params any) (json.RawMessage, error) {
+		if err := reqCtx.Err(); err != nil {
+			return nil, err
+		}
+		prefix := "formal-gates-ping-"
+		if method != "ping" {
+			prefix = "formal-gates-native-child-"
+		}
+		id := prefix + strconv.FormatInt(outboundID.Add(1), 10)
 		reply := make(chan mcpFrame, 1)
 		confirmMu.Lock()
 		if transportEOF {
 			confirmMu.Unlock()
-			return io.EOF
+			return nil, io.EOF
 		}
 		pendingOutbound[id] = reply
 		confirmMu.Unlock()
@@ -1355,23 +1474,37 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			delete(pendingOutbound, id)
 			confirmMu.Unlock()
 		}()
-		if err := encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": "ping"}); err != nil {
-			return err
+		if err := reqCtx.Err(); err != nil {
+			return nil, err
+		}
+		if err := encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+			return nil, err
 		}
 		select {
 		case frame := <-reply:
 			if len(frame.Error) != 0 {
-				return fmt.Errorf("host ping failed: %s", frame.Error)
+				return nil, fmt.Errorf("host %s failed: %s", method, frame.Error)
 			}
-			return nil
+			return frame.Result, nil
 		case <-reqCtx.Done():
-			return reqCtx.Err()
+			if method != "ping" {
+				_ = encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id}})
+			}
+			return nil, reqCtx.Err()
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 	if pinger != nil {
-		pinger.bind(pingRequest)
+		pinger.bind(func(ctx context.Context) error { _, err := outboundRequest(ctx, "ping", nil); return err })
+		dispatchChild := func(ctx context.Context, request any) (json.RawMessage, error) {
+			return outboundRequest(ctx, "formal-gates/nativeChild", request)
+		}
+		pinger.child.Store(&dispatchChild)
+		dispatchControl := func(ctx context.Context, request any) (json.RawMessage, error) {
+			return outboundRequest(ctx, "formal-gates/nativeControl", request)
+		}
+		pinger.control.Store(&dispatchControl)
 		defer pinger.unbind()
 	}
 	// confirmNumber reads the sequence suffix of our own form IDs; the
@@ -1403,35 +1536,89 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 		switch result.Action {
 		case "accept":
 			if form != nil {
+				if extendedFormSupported && form.ChoiceText != nil {
+					form.RawContent, form.Action = result.Content, result.Action
+				}
 				var content map[string]json.RawMessage
 				if err := json.Unmarshal(result.Content, &content); err != nil || content == nil {
+					if extendedFormSupported && form.ChoiceText != nil {
+						return &FormReplyRequired{Problem: "native form acceptance requires structured content"}
+					}
 					return fmt.Errorf("native form acceptance requires structured content")
 				}
 				form.Content = result.Content
+				form.Action = result.Action
+				if extendedFormSupported && form.ChoiceText != nil {
+					return form.decodeChoiceText()
+				}
 			}
 			return nil
 		case "decline", "cancel":
+			if form != nil {
+				form.Action = result.Action
+				form.UnacceptedContent = result.Content
+				if extendedFormSupported && form.ChoiceText != nil {
+					form.RawContent = result.Content
+					_ = form.decodeChoiceText()
+					if len(form.Content) != 0 {
+						form.UnacceptedContent = form.Content
+					}
+					form.Content = nil
+				}
+			}
 			return fmt.Errorf("native confirmation %s; operation was not executed", result.Action)
 		default:
 			return fmt.Errorf("native confirmation has no supported host action")
 		}
 	}
+	retainUnaccepted := func(response mcpFrame, form *Form) {
+		if form == nil {
+			return
+		}
+		original := Form{ChoiceText: form.ChoiceText, RequestedSchema: form.RequestedSchema}
+		_ = confirmAnswer(response, &original)
+		form.RawContent = original.RawContent
+		form.Action = original.Action
+		form.UnacceptedContent = original.Content
+		if len(form.UnacceptedContent) == 0 {
+			form.UnacceptedContent = original.UnacceptedContent
+		}
+	}
 	makeConfirm := func(callCtx context.Context) func(any) error {
 		return func(value any) error {
+			confirmationCtx := callCtx
+			if scoped, ok := value.(contextualConfirmation); ok {
+				value = scoped.value
+				if scoped.context != nil {
+					confirmationCtx = scoped.context
+				}
+			}
 			form, structured := value.(*Form)
 			if structured {
 				if form == nil {
 					return fmt.Errorf("native form is missing its request")
 				}
 				form.Content = nil
+				form.Action = ""
+				form.UnacceptedContent = nil
+				form.RawContent = nil
 			}
-			if !formSupported {
+			if !formSupported && !(extendedFormSupported && structured && form.ChoiceText != nil) {
 				return fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: the current host does not support MCP form elicitation")
 			}
+			method := "elicitation/create"
 			message := ""
 			schema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
 			if structured {
 				message, schema = form.Message, form.RequestedSchema
+				if extendedFormSupported && form.ChoiceText != nil {
+					var err error
+					schema, err = form.choiceTextSchema()
+					if err != nil {
+						return err
+					}
+					method = "openai/elicitation/create"
+				}
 			} else {
 				var err error
 				message, err = confirmationMessage(value)
@@ -1441,6 +1628,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			}
 			id := "formal-gates-confirmation-" + strconv.Itoa(int(confirmationID.Add(1)))
 			waiter := &confirmWaiter{reply: make(chan mcpFrame, 1)}
+			sent, resolved := false, false
 			confirmMu.Lock()
 			pendingConfirm[id] = waiter
 			// The host is deciding; anything queued behind this call can
@@ -1456,16 +1644,20 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				confirmMu.Lock()
 				delete(pendingConfirm, id)
 				confirmMu.Unlock()
+				if sent && !resolved {
+					_ = encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id}})
+				}
 			}()
-			if err := encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": map[string]any{
+			if err := encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": map[string]any{
 				"mode": "form", "message": message,
 				"requestedSchema": schema,
 			}}); err != nil {
 				return err
 			}
+			sent = true
 			confirmMu.Lock()
 			switch {
-			case callCtx.Err() != nil && !errors.Is(context.Cause(callCtx), io.EOF):
+			case confirmationCtx.Err() != nil && !errors.Is(context.Cause(confirmationCtx), io.EOF):
 				confirmMu.Unlock()
 				return fmt.Errorf("native confirmation cancelled; operation was not executed")
 			}
@@ -1483,20 +1675,38 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			confirmMu.Unlock()
 			select {
 			case response := <-waiter.reply:
+				resolved = true
+				if confirmationCtx.Err() != nil && !errors.Is(context.Cause(confirmationCtx), io.EOF) {
+					retainUnaccepted(response, form)
+					return fmt.Errorf("native confirmation cancelled; operation was not executed")
+				}
 				return confirmAnswer(response, form)
-			case <-callCtx.Done():
+			case <-confirmationCtx.Done():
 				// EOF ends the host, but a reply that was already routed to
 				// this exact form still counts; an explicit cancellation
 				// never honours a late approval.
-				if errors.Is(context.Cause(callCtx), io.EOF) {
+				if errors.Is(context.Cause(confirmationCtx), io.EOF) {
 					select {
 					case response := <-waiter.reply:
+						resolved = true
 						return confirmAnswer(response, form)
 					default:
 					}
 				}
+				select {
+				case response := <-waiter.reply:
+					resolved = true
+					retainUnaccepted(response, form)
+				default:
+				}
 				return fmt.Errorf("native confirmation cancelled; operation was not executed")
 			case <-ctx.Done():
+				select {
+				case response := <-waiter.reply:
+					resolved = true
+					retainUnaccepted(response, form)
+				default:
+				}
 				return fmt.Errorf("native confirmation cancelled; operation was not executed")
 			}
 		}
@@ -1505,20 +1715,27 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 	finishCall := func(outcome toolCallResult) int {
 		var result any
 		var responseErr error
+		var body []byte
 		text := ""
+		presentation, presented := outcome.value.(fmt.Stringer)
 		if outcome.err != nil {
 			text = outcome.err.Error()
-		} else {
-			body, marshalErr := json.Marshal(outcome.value)
-			if marshalErr != nil {
-				responseErr = marshalErr
+			if presented {
+				body, responseErr = json.Marshal(outcome.value)
+				if responseErr != nil {
+					responseErr = errors.Join(outcome.err, responseErr)
+				}
 			}
+		} else {
+			body, responseErr = json.Marshal(outcome.value)
 			text = string(body)
 		}
 		response := map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": outcome.err != nil || responseErr != nil}
-		if presentation, ok := outcome.value.(fmt.Stringer); ok && outcome.err == nil && responseErr == nil {
-			response["structuredContent"] = json.RawMessage(text)
-			response["content"] = []any{map[string]any{"type": "text", "text": presentation.String()}}
+		if presented && responseErr == nil {
+			response["structuredContent"] = json.RawMessage(body)
+			if outcome.err == nil {
+				response["content"] = []any{map[string]any{"type": "text", "text": presentation.String()}}
+			}
 		}
 		result = response
 		if record != nil {
@@ -1541,8 +1758,8 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			fmt.Fprintln(errout, err)
 			return 1
 		}
-		if _, waiting := configureCalls[string(request.ID)]; waiting {
-			delete(configureCalls, string(request.ID))
+		if _, waiting := independentCalls[string(request.ID)]; waiting {
+			delete(independentCalls, string(request.ID))
 			return -1
 		}
 		confirmMu.Lock()
@@ -1564,8 +1781,35 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				Capabilities    map[string]json.RawMessage `json:"capabilities"`
 			}
 			callErr = json.Unmarshal(frame.Params, &params)
+			if pinger != nil {
+				pinger.childProvider.Store(nil)
+				pinger.controlProvider.Store(nil)
+				var experimental map[string]struct {
+					Provider string `json:"provider"`
+					Version  int    `json:"version"`
+				}
+				if json.Unmarshal(params.Capabilities["experimental"], &experimental) == nil {
+					capability := experimental["formal-gates/nativeChild"]
+					if descriptor, err := host.Lookup(capability.Provider); err == nil && descriptor.Installable && descriptor.ID == capability.Provider && capability.Version == 1 {
+						pinger.childProvider.Store(&capability.Provider)
+					}
+					control := experimental["formal-gates/nativeControl"]
+					if descriptor, err := host.Lookup(control.Provider); err == nil && descriptor.Installable && descriptor.ID == control.Provider && control.Version == 1 {
+						pinger.controlProvider.Store(&control.Provider)
+					}
+				}
+			}
 			var elicitation map[string]json.RawMessage
 			formSupported = false
+			extendedFormSupported = false
+			var extensions map[string]json.RawMessage
+			if json.Unmarshal(params.Capabilities["extensions"], &extensions) == nil {
+				var elicitation map[string]json.RawMessage
+				if json.Unmarshal(extensions["openai/elicitation"], &elicitation) == nil {
+					var capability map[string]json.RawMessage
+					extendedFormSupported = json.Unmarshal(elicitation["form"], &capability) == nil && capability != nil
+				}
+			}
 			if raw, ok := params.Capabilities["elicitation"]; ok && json.Unmarshal(raw, &elicitation) == nil && elicitation != nil {
 				_, formSupported = elicitation["form"]
 				formSupported = formSupported || len(elicitation) == 0
@@ -1584,9 +1828,9 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				callCtx, cancel := context.WithCancelCause(ctx)
 				confirmMu.Lock()
 				invocation := &toolCall{id: frame.ID, cancel: cancel, confirmBase: confirmationID.Load()}
-				panelWait := !queueOrdinary && params.Name == "configure"
-				if panelWait {
-					configureCalls[string(frame.ID)] = invocation
+				independent := !queueOrdinary && params.Name == "configure" || managedWorkerCall(frame)
+				if independent {
+					independentCalls[string(frame.ID)] = invocation
 				} else {
 					active = invocation
 					foreignReply = false
@@ -1594,8 +1838,8 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				}
 				confirmMu.Unlock()
 				confirmFunc := makeConfirm(callCtx)
-				if panelWait {
-					confirmFunc = func(any) error { return fmt.Errorf("panel configuration does not request native confirmation") }
+				if independent {
+					confirmFunc = func(any) error { return fmt.Errorf("independent tool calls do not request native confirmation") }
 				}
 				request := frame.Raw
 				go func() {
@@ -1639,13 +1883,13 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				confirmMu.Unlock()
 				// The owner pipe is gone: cancel the active call so owner
 				// cleanup (controller close, owned service EOF) runs now.
-				for _, waiting := range configureCalls {
+				for _, waiting := range independentCalls {
 					waiting.cancel(io.EOF)
 				}
 				if active != nil {
 					active.cancel(io.EOF)
 				}
-				if active != nil || len(configureCalls) != 0 {
+				if active != nil || len(independentCalls) != 0 {
 					continue
 				}
 				select {
@@ -1683,7 +1927,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				}
 				// Our own ping reply resolves its waiter; a stale one is still
 				// ours, so it never counts as a foreign response.
-				if strings.HasPrefix(id, "formal-gates-ping-") {
+				if strings.HasPrefix(id, "formal-gates-ping-") || strings.HasPrefix(id, "formal-gates-native-child-") {
 					confirmMu.Lock()
 					if waiter, waiting := pendingOutbound[id]; waiting {
 						delete(pendingOutbound, id)
@@ -1706,7 +1950,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 			}
 			if frame.Method == "notifications/cancelled" {
 				var cancelled string
-				if waiting := configureCalls[string(frame.RequestID)]; waiting != nil {
+				if waiting := independentCalls[string(frame.RequestID)]; waiting != nil {
 					waiting.cancel(context.Canceled)
 				}
 				callCancelled := active != nil && bytes.Equal(frame.RequestID, active.id)
@@ -1734,7 +1978,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				}
 				continue
 			}
-			if active != nil {
+			if active != nil && !managedWorkerCall(frame) {
 				confirmMu.Lock()
 				if queueOrdinary && len(pendingConfirm) == 0 {
 					queued = append(queued, frame)
@@ -1767,7 +2011,7 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 					break
 				}
 			}
-			if eof && active == nil && len(configureCalls) == 0 {
+			if eof && active == nil && len(independentCalls) == 0 {
 				select {
 				case err := <-decodeDone:
 					fmt.Fprintln(errout, err)
@@ -1777,13 +2021,13 @@ func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schema
 				}
 			}
 		case <-ctx.Done():
-			for _, waiting := range configureCalls {
+			for _, waiting := range independentCalls {
 				waiting.cancel(context.Canceled)
 			}
 			if active != nil {
 				active.cancel(context.Canceled)
 			}
-			for active != nil || len(configureCalls) != 0 {
+			for active != nil || len(independentCalls) != 0 {
 				if code := finishCall(<-callDone); code >= 0 {
 					return code
 				}

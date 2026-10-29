@@ -9,6 +9,7 @@ import (
 )
 
 func TestChildProjectionDistinguishesPlannedAndEstablishedRuns(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	state := driverState(t, master)
@@ -53,6 +54,7 @@ func TestChildProjectionDistinguishesPlannedAndEstablishedRuns(t *testing.T) {
 }
 
 func TestAbortBeforeChildBootstrapKeepsOriginalCleanupAuthority(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	state := driverState(t, master)

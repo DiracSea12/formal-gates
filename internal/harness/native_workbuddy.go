@@ -16,9 +16,9 @@ import (
 	"formal-gates/internal/settings"
 )
 
-var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyCaptureBinding, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyArguments, selection: streamSelection, checkSelection: workbuddyCheckSelection, sessionUnavailable: streamSessionUnavailable, stdinPrompt: true, prepareInput: workbuddyPrepareInput, cleanup: workbuddyCleanup, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, repeatedInit: workbuddyRepeatedInit, usageTranscript: workbuddyUsageTranscript}
+var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyCaptureBinding, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyArguments, selection: streamSelection, checkSelection: workbuddyCheckSelection, sessionUnavailable: streamSessionUnavailable, prepareInput: workbuddyPrepareInput, hooks: workbuddyStreamHooks, interaction: workbuddyHoldPermission, cleanup: workbuddyCleanup, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, repeatedInit: workbuddyRepeatedInit, usageTranscript: workbuddyUsageTranscript}
 
-func workbuddySelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, target string) (host.SelectionCatalogue, error) {
+func workbuddySelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, _ string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "WorkBuddy initialize and get_available_models"}
 	runtimeLaunch, err := workbuddyRuntimeLaunch(launch)
 	if err != nil {
@@ -39,9 +39,8 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 	}
 	catalogue.Current.Model = nativeSelectionString(getOf(initialized, "currentModelId"))
 	catalogue.Default.Model = catalogue.Current.Model
-	if target == "" {
-		target = catalogue.Current.Model
-	}
+	var cliEfforts []string
+	cliEffortsRead := false
 	for _, entry := range listOf(getOf(models, "rawModels")) {
 		option := host.ModelOption{Value: nativeSelectionString(getOf(entry, "id")), Label: nativeSelectionString(getOf(entry, "name"))}
 		reasoning := getOf(entry, "reasoning")
@@ -52,22 +51,26 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 		if option.Value == catalogue.Current.Model {
 			catalogue.Default.Effort = effort
 		}
-		if option.Value == target {
-			option.Efforts = nativeStringValues(getOf(reasoning, "supportedEfforts"), "")
-			if option.Efforts == nil && getOf(entry, "supportsReasoning") == true {
-				option.Efforts, err = workbuddyCLIEfforts(launch, workspace, environment)
+
+		option.Efforts = nativeStringValues(getOf(reasoning, "supportedEfforts"), "")
+		if option.Efforts == nil && getOf(entry, "supportsReasoning") == true {
+			if !cliEffortsRead {
+				cliEfforts, err = workbuddyCLIEfforts(launch, workspace, environment)
 				if err != nil {
 					return catalogue, err
 				}
+				cliEffortsRead = true
 			}
-			if getOf(entry, "supportsReasoning") == false {
-				option.Efforts = []string{}
-			}
-			option.DefaultEffort = effort
+			option.Efforts = cliEfforts
 		}
+		if getOf(entry, "supportsReasoning") == false {
+			option.Efforts = []string{}
+		}
+		option.DefaultEffort = effort
+
 		catalogue.Models = append(catalogue.Models, option)
 	}
-	workbuddyContextOptions(&catalogue, models, target)
+	workbuddyContextOptions(&catalogue, models)
 	current, err := workbuddyCompressionCurrent(runtimeLaunch, workspace, environment)
 	if err != nil {
 		return catalogue, err
@@ -265,7 +268,6 @@ func workbuddyProbe(launch map[string]any, workspace string, environment map[str
 	}
 	return map[string]any{"provider": "workbuddy", "executable": argv[0], "capabilities": map[string]any{"source": "native-cli-help", "selection_observed": false}, "selection": map[string]any{}, "model_calls": 0}, nil
 }
-func workbuddyValidateBinding(binding any) error { return validateNativeBinding(binding, "workbuddy") }
 func workbuddyVerifySource(directory string, source any) error {
 	if err := workbuddyVerifyOptionEvidence(directory); err != nil {
 		return err
@@ -303,8 +305,7 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 	if err != nil {
 		return nil, "", err
 	}
-	nativeConfig, err := workbuddyOptionConfig(request)
-	if err != nil {
+	if _, err := workbuddyOptionConfig(request); err != nil {
 		return nil, "", err
 	}
 	effort, _ := getOf(request, "reasoning_effort").(string)
@@ -352,18 +353,9 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 	if err := os.WriteFile(configPath, config, 0600); err != nil {
 		return nil, "", err
 	}
-	permission := "bypassPermissions"
-	if getOf(request, "read_only") == true {
-		permission = "dontAsk"
-	}
-	argv := nativeArgv(runtimeLaunch, "--print", "--verbose", "--output-format", "stream-json", "--input-format", "text", "--tools", "", "--strict-mcp-config", "--mcp-config", configPath, "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--permission-mode", permission, "--allowedTools", nativeAllowedMCPTools)
-	if len(nativeConfig) > 0 {
-		for index := range argv {
-			if argv[index] == "--input-format" {
-				argv[index+1] = "stream-json"
-			}
-		}
-	}
+	// The runner asks its SDK client about managed tools. The controlling
+	// host's original connection decides each held permission through the relay.
+	argv := nativeArgv(runtimeLaunch, "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json", "--tools", "", "--strict-mcp-config", "--mcp-config", configPath, "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--permission-mode", "default")
 	if model, _ := getOf(request, "model").(string); model != "" {
 		argv = append(argv, "--model", model)
 	}

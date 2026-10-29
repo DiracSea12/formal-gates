@@ -2,22 +2,30 @@ package facade
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
+	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/requirement"
+	"formal-gates/internal/settings"
 )
 
 // ControlInput contains choices and new semantic content. All positions are
 // one-based in the current Show projection; zero owner denotes master-merge.
 // It carries no event identity, freshness token, original digest or work binding.
 type ControlInput struct {
+	// UserInput comes only from the current native interaction owner.
+	UserInput *protocol.ControlUserInput `json:"-"`
 	// Gates retains the saved confirmation-candidate schema for exact replay.
 	// New controls cannot use it to select a per-run subset.
 	Gates              []int                    `json:"gates,omitempty"`
@@ -52,6 +60,10 @@ type WorkChoice struct {
 	Disposition string `json:"disposition"`
 	Reason      string `json:"reason"`
 }
+
+// AcceptedReviewWithoutComment records an explicit adoption without a user comment.
+const AcceptedReviewWithoutComment = "Accepted without an additional comment."
+
 type ChildChoice struct {
 	Work      []WorkChoice `json:"work"`
 	Receipt   string       `json:"receipt,omitempty"`
@@ -84,6 +96,7 @@ type ValidationControlInput struct {
 // neither records a decision nor authorizes a request. Submit retains the core's
 // exact replay, freshness and typed authorization checks.
 type ControlCandidate struct {
+	nativeInput        *protocol.ControlUserInput
 	FullTestInvocation *CheckInvocationFace              `json:"fullTestInvocation,omitempty"`
 	ReviewDelta        []MaterialDelta                   `json:"reviewDelta,omitempty"`
 	Continuation       *protocol.NodeContinuationPreview `json:"continuation,omitempty"`
@@ -133,6 +146,159 @@ func (f *Facade) PrepareControl(input ControlInput) (ControlCandidate, error) {
 		return ControlCandidate{}, err
 	}
 	return f.prepareControl(input, run)
+}
+
+type RequirementEvidenceUnavailable struct {
+	Run       Run
+	Confirmed IntakePreview
+}
+
+func (missing *RequirementEvidenceUnavailable) Error() string {
+	return fmt.Sprintf("original complete requirement evidence is unavailable for %s", missing.Run.PendingRequirementAsk.RequestID)
+}
+
+// PendingRequirementPreview reads original evidence or exactly bound workspace
+// materials without accepting a requirement change.
+func (f *Facade) PendingRequirementPreview() (ControlCandidate, error) {
+	run, err := f.Show()
+	if err != nil {
+		return ControlCandidate{}, err
+	}
+	pending := run.PendingRequirementAsk
+	if pending == nil || pending.Package == nil {
+		return ControlCandidate{}, fmt.Errorf("there is no pending complete requirement package")
+	}
+	if candidate, found, err := f.originalRequirementControlEvidence(run); err != nil {
+		return ControlCandidate{}, err
+	} else if found {
+		return candidate, nil
+	}
+	if pending.Package.Intake != nil {
+		intake, err := captureIntake(f.root, pending.Package.Intake)
+		if err == nil && validateIntakeEvidence(intake, *pending.Package.Intake) == nil {
+			if changes, err := f.requirementControlDelta(intake, pending.Package, run); err == nil {
+				return ControlCandidate{Root: f.root, Run: run, Intake: &intake, ReviewDelta: changes}, nil
+			}
+		}
+	}
+	confirmed, err := f.confirmedIntake(run)
+	if err != nil {
+		return ControlCandidate{}, err
+	}
+	return ControlCandidate{}, &RequirementEvidenceUnavailable{Run: run, Confirmed: confirmed}
+}
+
+func (f *Facade) originalRequirementControlEvidence(run Run) (ControlCandidate, bool, error) {
+	pending := run.PendingRequirementAsk
+	paths, err := OriginalPayloadPaths(f.controlPayloadDirectory(run))
+	if err != nil {
+		return ControlCandidate{}, false, err
+	}
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return ControlCandidate{}, false, err
+		}
+		var candidate ControlCandidate
+		if err := json.Unmarshal(body, &candidate); err != nil {
+			return ControlCandidate{}, false, err
+		}
+		request := candidate.Event.Request
+		if candidate.Run.RunID != run.RunID || request == nil || request.Control != protocol.ControlRequestRequirementChange || (string(candidate.Event.ID) != pending.RequestID && string(request.Request) != pending.RequestID) || controlDigest(request.Package) != controlDigest(pending.Package) {
+			continue
+		}
+		if _, recorded, err := f.recordedEvent(candidate.Event); err != nil {
+			return ControlCandidate{}, false, err
+		} else if recorded && candidate.Intake != nil {
+			candidate.Run = run
+			return candidate, true, nil
+		}
+	}
+	return ControlCandidate{}, false, nil
+}
+
+func (f *Facade) controlPayloadDirectory(run Run) string {
+	directory := f.stateDir
+	if run.MasterRunID != "" {
+		directory = filepath.Join(f.root, EngineNamespace, run.MasterRunID)
+	}
+	return filepath.Join(directory, "payloads", "control")
+}
+
+func (f *Facade) retainRequirementControlEvidence(candidate ControlCandidate) error {
+	candidate.Confirmation = ""
+	return f.admission.write(func() error {
+		_, err := SaveOriginalCandidate(f.controlPayloadDirectory(candidate.Run), candidate)
+		return err
+	})
+}
+
+func (f *Facade) requirementControlDelta(intake IntakePreview, pkg *protocol.RequirementDecisionPackage, run Run) ([]MaterialDelta, error) {
+	base, err := f.confirmedIntake(run)
+	if err != nil {
+		return nil, err
+	}
+	changes, digest := materialDelta(base, intake)
+	if digest != pkg.DeltaDigest {
+		return nil, fmt.Errorf("requirement confirmation differs from its complete original difference")
+	}
+	return changes, nil
+}
+
+func (f *Facade) recoverRequirementControlEvidence(candidate ControlCandidate) error {
+	request := candidate.Event.Request
+	if request == nil || request.Control != protocol.ControlRequestRequirementChange || request.Package == nil {
+		return nil
+	}
+	current, err := f.Show()
+	if err != nil {
+		return err
+	}
+	if pending := current.PendingRequirementAsk; pending == nil || (string(candidate.Event.ID) != pending.RequestID && string(request.Request) != pending.RequestID) || controlDigest(request.Package) != controlDigest(pending.Package) {
+		return nil
+	}
+	if _, found, err := f.originalRequirementControlEvidence(current); err != nil {
+		return err
+	} else if found {
+		return nil
+	}
+	unlock, err := f.acquireWriteWindow()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	run, err := f.Show()
+	if err != nil {
+		return err
+	}
+	pending := run.PendingRequirementAsk
+	if pending == nil || (string(candidate.Event.ID) != pending.RequestID && string(request.Request) != pending.RequestID) || controlDigest(request.Package) != controlDigest(pending.Package) {
+		return nil
+	}
+	if _, found, err := f.originalRequirementControlEvidence(run); err != nil {
+		return err
+	} else if found {
+		return nil
+	}
+	if _, recorded, err := f.RecordedControl(candidate); err != nil {
+		return err
+	} else if !recorded {
+		return fmt.Errorf("original material request has no accepted event")
+	}
+	if candidate.Intake == nil || request.Package.Intake == nil {
+		return fmt.Errorf("original material request lacks its complete intake")
+	}
+	if err := validateIntakeEvidence(*candidate.Intake, *request.Package.Intake); err != nil {
+		return err
+	}
+	changes, err := f.requirementControlDelta(*candidate.Intake, request.Package, run)
+	if err != nil {
+		return err
+	}
+	if controlDigest(changes) != controlDigest(candidate.ReviewDelta) {
+		return fmt.Errorf("original material evidence differs from its accepted difference")
+	}
+	return f.retainRequirementControlEvidence(candidate)
 }
 
 func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, error) {
@@ -455,6 +621,14 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 			}
 		}
 	}
+	if event.Decide != nil {
+		if input.UserInput != nil {
+			original := *input.UserInput
+			candidate.nativeInput = &original
+			payload := original
+			event.Decide.UserInput = &payload
+		}
+	}
 	event.ID = protocol.EventID("control:" + controlDigest(struct {
 		Run      string
 		Revision uint64
@@ -481,18 +655,279 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 // SubmitControl binds the saved original event to its project and run, then
 // delegates replay, freshness and authorization to the original Submit owner.
 func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
-	return f.submitControl(candidate, false, confirmation...)
+	return f.submitControl(candidate, controlHost, confirmation...)
 }
 
-// SubmitUserControl is used by the panel and interactive terminal after a user
-// explicitly initiates the displayed operation. The callback presents its exact
-// candidate and reads the user's response independently of host permission mode.
+// RecordedControl reads the original event receipt after a host executes the
+// exact saved operation. Its digest and run binding are checked by the same
+// replay owner used by SubmitControl.
+func (f *Facade) RecordedControl(candidate ControlCandidate) (protocol.Acceptance, bool, error) {
+	if candidate.Run.RunID != f.runID || !vcs.SamePath(candidate.Root, f.root) {
+		return protocol.Acceptance{}, false, fmt.Errorf("confirmation belongs to a different project or run")
+	}
+	return f.recordedEvent(candidate.Event)
+}
+
+// RecordedUserDecisions reads the original accepted Decide facts and receipts.
+// An empty request selects only records with retained native input. Missing
+// input on a requested user-exclusive decision remains explicitly unavailable;
+// ordinary host permission has no native form input to restore.
+func (f *Facade) RecordedUserDecisions(request string) ([]protocol.RecordedDecision, error) {
+	snapshot, err := f.engine.Load()
+	var state *protocol.State
+	if err == nil {
+		state = snapshot.State
+	} else if isMissingEngineState(err) {
+		run, showErr := f.Show()
+		if showErr != nil {
+			return nil, showErr
+		}
+		state = run.Termination
+	} else {
+		return nil, err
+	}
+	if state == nil {
+		if request == "" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("原 Decide 完整事实不可得，无法判定原生输入是否可恢复")
+	}
+	var decisions []protocol.RecordedDecision
+	for id, decision := range state.Decisions {
+		if request != "" && id != request || request == "" && decision.UserInput == nil {
+			continue
+		}
+		record, exists := state.Events[decision.EventID]
+		if !exists || decision.RequestID != id || record.Acceptance.EventID != decision.EventID || record.Acceptance.RequestID != id || record.Acceptance.Kind != string(protocol.KindDecide) || record.Acceptance.Status != "ACCEPTED" || record.Acceptance.Revision != decision.Revision {
+			return nil, fmt.Errorf("原用户输入缺少同源已接纳 Decide 回执，未恢复输入")
+		}
+		if decision.UserInput == nil && record.Acceptance.Confirmation == "conversation" {
+			continue
+		}
+		if decision.UserInput == nil {
+			ask, exists := state.PendingAsks[id]
+			if !exists || ask.Control != decision.Control {
+				return nil, fmt.Errorf("原 Decide 的权威 Ask 不可得，无法判定原生输入是否可恢复")
+			}
+			event := protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(id), Choice: decision.Choice, Validation: decision.Validation}}
+			if !state.UserControlRequired(event) {
+				continue
+			}
+		}
+		decisions = append(decisions, decision)
+	}
+	sort.Slice(decisions, func(i, j int) bool { return decisions[i].Revision < decisions[j].Revision })
+	return decisions, nil
+}
+
+// SubmitUserControl submits an exact candidate through direct user interaction.
+// The callback confirms that interaction independently of host permission mode.
 func (f *Facade) SubmitUserControl(candidate ControlCandidate, confirm func(any) error) (protocol.Acceptance, Run, error) {
 	if confirm == nil {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: direct user interaction is unavailable")
 	}
-	return f.submitControl(candidate, true, confirm)
+	return f.submitControl(candidate, controlUser, confirm)
 }
+
+// SubmitConversationControl accepts an original candidate after the user has
+// made the corresponding decision in chat. Like conversational startup, the
+// program does not inspect the conversation.
+func (f *Facade) SubmitConversationControl(candidate ControlCandidate) (protocol.Acceptance, Run, error) {
+	return f.submitControl(candidate, controlConversation)
+}
+
+// RequirementConversationEligible projects the current Ask's effects from its
+// actual run and child states. It neither records nor approves a decision.
+func (f *Facade) RequirementConversationEligible(request string) (bool, error) {
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return false, err
+	}
+	ask, exists := snapshot.State.PendingAsks[request]
+	if !exists || ask.Resolved || ask.Control != protocol.ControlRequestRequirementChange {
+		return false, fmt.Errorf("requirement Ask is no longer current")
+	}
+	if ask.Package == nil {
+		return true, nil
+	}
+	required, err := f.requirementNeedsUserWindow(snapshot.State, ask.Package)
+	return !required, err
+}
+
+func completedRequirementWork(state *protocol.State, definition *compiler.CompiledDefinition, choices []protocol.RequirementWorkDecision) bool {
+	for _, choice := range choices {
+		if choice.Disposition == protocol.RequirementWorkRedo && state.RequirementWorkCompleted(choice.Work, definition) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Facade) requirementNeedsUserWindow(state *protocol.State, change *protocol.RequirementDecisionPackage) (bool, error) {
+	if change == nil {
+		return false, nil
+	}
+	if change.Source == protocol.RequirementSourceReviewFindingP1 || change.Source == protocol.RequirementSourceReviewFindingP2 {
+		_, disposition, _, found := review.FindingDecision(state.ReviewSeries, change.FindingDigest)
+		if !found || disposition != "CONFIRM" && disposition != "RESEVERITIZE" {
+			return true, nil
+		}
+	}
+	if change.RedoProductReview && state.ReviewSeries.ProductReview.FirstPass || change.RedoStartReadiness && state.ReviewSeries.StartReadiness.FirstPass || change.RedoTopology && state.Topology != nil || change.RedoRoute && state.RouteConfirmed || completedRequirementWork(state, f.definition, change.WorkDecisions) {
+		return true, nil
+	}
+	for _, choice := range change.Children {
+		if choice.RouteDisposition != protocol.RequirementWorkRedo && choice.ReceiptDisposition != protocol.RequirementWorkRedo && choice.CandidateDisposition != protocol.RequirementWorkRedo && !hasRedoRequirementWork(choice.WorkDecisions) {
+			continue
+		}
+		child, err := Open(f.root, choice.ChildRunID, f.runtimeFiles)
+		if err != nil {
+			return false, err
+		}
+		actual, err := child.engine.Load()
+		if isMissingEngineState(err) {
+			summary, readErr := child.readSummary()
+			if readErr != nil {
+				return false, readErr
+			}
+			actual.State, err = summary.Termination, nil
+		}
+		if err != nil || actual.State == nil {
+			return false, fmt.Errorf("child requirement impact is unavailable: %v", err)
+		}
+		if choice.RouteDisposition == protocol.RequirementWorkRedo && actual.State.RouteConfirmed || choice.ReceiptDisposition == protocol.RequirementWorkRedo && actual.State.SliceReceipt != nil || completedRequirementWork(actual.State, child.definition, choice.WorkDecisions) {
+			return true, nil
+		}
+		if choice.CandidateDisposition == protocol.RequirementWorkRedo && actual.State.Validation != nil && actual.State.Validation.Candidate != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func hasRedoRequirementWork(choices []protocol.RequirementWorkDecision) bool {
+	for _, choice := range choices {
+		if choice.Disposition == protocol.RequirementWorkRedo {
+			return true
+		}
+	}
+	return false
+}
+
+// UserWindowRequired identifies an effect that must be decided by the actual
+// user through the native form. Its candidate and pending Ask stay unchanged.
+type UserWindowRequired struct{ Detail string }
+
+func (required *UserWindowRequired) Error() string {
+	return "USER_WINDOW_REQUIRED: " + required.Detail
+}
+
+// ConversationControlEligible classifies this exact candidate, including its
+// chosen option, against the original current state without accepting it.
+func (f *Facade) ConversationControlEligible(candidate ControlCandidate) (bool, error) {
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return false, err
+	}
+	err = f.validateConversationControl(snapshot.State, candidate.Event)
+	var required *UserWindowRequired
+	if errors.As(err, &required) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (f *Facade) validateConversationControl(state *protocol.State, event protocol.Event) error {
+	if request := event.Request; request != nil {
+		if request.Control == protocol.ControlReviewFindingDecision {
+			return &UserWindowRequired{Detail: "审核意见的处置须使用原用户确认窗口"}
+		}
+		if request.Control == protocol.ControlRequestRequirementChange && request.Package != nil && request.Request == "" {
+			return fmt.Errorf("conversation requirement control requires the original requirement barrier before preparing its package")
+		}
+		return nil
+	}
+	decision := event.Decide
+	if decision == nil || decision.UserInput != nil {
+		return fmt.Errorf("conversation control requires an original candidate without native input")
+	}
+	ask, exists := state.PendingAsks[string(decision.Request)]
+	if !exists {
+		return fmt.Errorf("conversation control requires the original pending Ask")
+	}
+	switch ask.Control {
+	case protocol.ControlReviewFindingDecision:
+		return &UserWindowRequired{Detail: "审核意见的处置须使用原用户确认窗口"}
+	case protocol.ControlReset:
+		if decision.Choice == "proceed" {
+			return &UserWindowRequired{Detail: "回到已完成节点须使用原用户确认窗口"}
+		}
+	case protocol.ControlContinueNode:
+		if decision.Choice == "approve" {
+			if ask.Continuation == nil || decision.Continuation == nil {
+				return fmt.Errorf("节点继续缺少原影响预览")
+			}
+			to := ask.Continuation.To
+			completed := completedRequirementWork(state, f.definition, decision.Continuation.Work)
+			switch to.Kind {
+			case "intake":
+				completed = completed || state.IntakeReceipt != nil
+			case "product-review":
+				completed = completed || state.ReviewSeries.ProductReview.FirstPass
+			case "start-readiness":
+				completed = completed || state.ReviewSeries.StartReadiness.FirstPass
+			case "topology":
+				completed = completed || state.Topology != nil
+			case "route":
+				completed = completed || state.RouteConfirmed
+			case "candidate":
+				completed = completed || state.Validation != nil && state.Validation.Candidate != nil
+			case "qa-review":
+				completed = completed || state.Validation != nil && state.Validation.Sets[to.Mode] != nil && state.Validation.Sets[to.Mode].Status == "FROZEN"
+			case "slice-ready":
+				completed = completed || state.SliceReceipt != nil
+			}
+			if completed {
+				return &UserWindowRequired{Detail: "回到已完成节点须使用原用户确认窗口"}
+			}
+		}
+	case protocol.ControlRequestRequirementChange:
+		if decision.Review != nil {
+			return &UserWindowRequired{Detail: "审核意见的处置须使用原用户确认窗口"}
+		}
+		if decision.Requirement != nil {
+			required, err := f.requirementNeedsUserWindow(state, ask.Package)
+			if err != nil {
+				return err
+			}
+			if required {
+				return &UserWindowRequired{Detail: "需求修订涉及审核意见或回到已完成节点，当前待办保留，请使用原用户确认窗口"}
+			}
+		}
+	case protocol.ControlValidation:
+		if ask.Validation == nil {
+			return fmt.Errorf("validation decision has no original request")
+		}
+		reopensArtifact := ask.Validation.Kind == "THAW" || ask.Validation.Kind == "QA_ARTIFACT_REPAIR" || decision.Validation != nil && decision.Validation.Remedy == "QA_ARTIFACT_REPAIR"
+		if state.Validation != nil && (decision.Choice == "redesign" || reopensArtifact) {
+			if set := state.Validation.Sets[ask.Validation.Mode]; set != nil && (set.Status == "REVIEW" || set.Status == "SUGGESTIONS" || set.Status == "FROZEN") {
+				return &UserWindowRequired{Detail: "回到已完成节点须使用原用户确认窗口"}
+			}
+			if reopensArtifact && state.Validation.Candidate != nil {
+				return &UserWindowRequired{Detail: "回到已完成节点须使用原用户确认窗口"}
+			}
+		}
+	}
+	return nil
+}
+
+type controlAuthority uint8
+
+const (
+	controlHost controlAuthority = iota
+	controlUser
+	controlConversation
+)
 
 func (f *Facade) UserControlRequired(candidate ControlCandidate) (bool, error) {
 	if _, recorded, err := f.recordedEvent(candidate.Event); err != nil || recorded {
@@ -505,24 +940,101 @@ func (f *Facade) UserControlRequired(candidate ControlCandidate) (bool, error) {
 	return snapshot.State.UserControlRequired(candidate.Event), nil
 }
 
-func (f *Facade) submitControl(candidate ControlCandidate, userControl bool, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
+// PendingUserControlRequest derives an existing direct user request from its
+// current Ask and original accepted event. An automatic obligation is not a
+// request to skip, reset or otherwise change the user's workflow.
+func (f *Facade) PendingUserControlRequest(requestID string) (bool, error) {
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return false, err
+	}
+	ask, exists := snapshot.State.PendingAsks[requestID]
+	if !exists || !snapshot.State.PendingAskCurrent(ask) || ask.RequestID != requestID {
+		return false, nil
+	}
+	record, exists := snapshot.State.Events[requestID]
+	if !exists || record.Acceptance.EventID != requestID || record.Acceptance.Kind != string(protocol.KindRequestControl) || record.Acceptance.Status != "ACCEPTED" || record.Acceptance.RequestID != requestID {
+		return false, nil
+	}
+	request := protocol.Event{Kind: protocol.KindRequestControl, Request: &protocol.RequestPayload{Control: ask.Control, Validation: ask.Validation}}
+	return snapshot.State.UserControlRequired(request), nil
+}
+
+func (f *Facade) validateControlConfiguration(candidate ControlCandidate) error {
+	configuration, err := StartConfiguration(f.root, candidate.Run.Configuration.Name)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(configuration.Configuration, candidate.Run.Configuration.Configuration) {
+		return fmt.Errorf("saved configuration changed; review the current run before continuing")
+	}
+	return nil
+}
+
+func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuthority, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
+	if authority == controlConversation {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		release, err := settings.LockConfigurations(f.root, home)
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		defer release()
+	}
 	if candidate.Run.RunID != f.runID || !vcs.SamePath(candidate.Root, f.root) {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("confirmation belongs to a different project or run")
 	}
-	if candidate.Event.Request == nil && candidate.Event.Decide == nil && (candidate.Event.Observation == nil || candidate.Event.Observation.Review == nil) {
+	if authority != controlConversation && candidate.Event.Request == nil && candidate.Event.Decide == nil && (candidate.Event.Observation == nil || candidate.Event.Observation.Review == nil) {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("confirmation contains no program-generated control")
 	}
-	_, recorded, err := f.recordedEvent(candidate.Event)
+	accepted, recorded, err := f.recordedEvent(candidate.Event)
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
+	}
+	if recorded {
+		if err := f.recoverRequirementControlEvidence(candidate); err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		if authority == controlConversation {
+			run, err := f.Show()
+			return accepted, run, err
+		}
+	}
+	if !recorded && authority != controlConversation && candidate.Event.Decide != nil && candidate.Event.Decide.UserInput != nil && (candidate.nativeInput == nil || *candidate.nativeInput != *candidate.Event.Decide.UserInput) {
+		return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_INPUT_REQUIRED: 原生输入只能来自当前真实表单，保存候选或普通输入不能提供宿主回复")
 	}
 	snapshot, err := f.engine.Load()
+	if err != nil && recorded && isMissingEngineState(err) {
+		terminal, terminalErr := f.Show()
+		if terminalErr != nil {
+			return protocol.Acceptance{}, Run{}, terminalErr
+		}
+		if terminal.Termination == nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		snapshot.State, err = terminal.Termination, nil
+	}
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
 	}
+	if !recorded && authority == controlConversation {
+		if err := f.validateConversationControl(snapshot.State, candidate.Event); err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+	}
 	protected := snapshot.State.UserControlRequired(candidate.Event)
-	if !recorded && protected && !userControl {
+	if !recorded && protected && authority == controlHost {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: initiate and confirm this operation in the panel or interactive terminal; an agent cannot request its confirmation")
+	}
+	if !recorded && authority == controlConversation {
+		if snapshot.Revision != candidate.Run.Revision {
+			return protocol.Acceptance{}, Run{}, fmt.Errorf("control candidate is stale; review the current run before continuing")
+		}
+		if err := f.validateControlConfiguration(candidate); err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
 	}
 	if !recorded {
 		preview, err := f.fullTestInvocation(candidate)
@@ -539,6 +1051,9 @@ func (f *Facade) submitControl(candidate ControlCandidate, userControl bool, con
 			return protocol.Acceptance{}, Run{}, fmt.Errorf("requirement package differs from its complete material preview")
 		}
 		if !recorded {
+			if err := validateIntakeEvidence(*candidate.Intake, *request.Package.Intake); err != nil {
+				return protocol.Acceptance{}, Run{}, err
+			}
 			if err := validateArtifactBindings(f.root, candidate.Intake.IntakeCandidate); err != nil {
 				return protocol.Acceptance{}, Run{}, err
 			}
@@ -585,17 +1100,19 @@ func (f *Facade) submitControl(candidate ControlCandidate, userControl bool, con
 		pkg = &protocol.RequirementDecisionPackage{Source: r.Source, DeltaDigest: r.DeltaDigest}
 	}
 	if !recorded && pkg != nil && pkg.Source != protocol.RequirementSourceReset && candidate.Intake != nil {
-		base, err := f.confirmedIntake(candidate.Run)
+		changes, err := f.requirementControlDelta(*candidate.Intake, pkg, candidate.Run)
 		if err != nil {
 			return protocol.Acceptance{}, Run{}, err
 		}
-		changes, digest := materialDelta(base, *candidate.Intake)
-		if digest != pkg.DeltaDigest || controlDigest(changes) != controlDigest(candidate.ReviewDelta) {
+		if controlDigest(changes) != controlDigest(candidate.ReviewDelta) {
 			return protocol.Acceptance{}, Run{}, fmt.Errorf("requirement confirmation differs from its complete original difference")
 		}
 	}
 	confirmed := ""
-	if !recorded && (candidate.Event.Decide != nil || protected) {
+	if authority == controlConversation {
+		confirmed = "conversation"
+	}
+	if !recorded && (candidate.Event.Decide != nil || protected) && authority != controlConversation {
 		if len(confirmation) != 1 || confirmation[0] == nil {
 			return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: a user decision requires confirmation from the current host")
 		}
@@ -604,15 +1121,54 @@ func (f *Facade) submitControl(candidate ControlCandidate, userControl bool, con
 		}
 		confirmed = candidate.Confirmation
 	}
-	if protected && userControl {
+	if !recorded && authority == controlUser {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		release, err := settings.LockConfigurations(f.root, home)
+		if err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+		defer release()
+		if err := f.validateControlConfiguration(candidate); err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		}
+	}
+	if protected && authority != controlHost {
 		expected, err := candidate.Event.Digest()
 		if err != nil {
 			return protocol.Acceptance{}, Run{}, err
 		}
-		return f.submit(candidate.Event, "USER_INTERACTION", func(event protocol.Event) error {
+		source := "USER_INTERACTION"
+		if authority == controlConversation {
+			source = "conversation"
+		}
+		return f.submit(candidate.Event, source, func(event protocol.Event) error {
 			actual, err := event.Digest()
 			if err != nil || actual != expected {
 				return fmt.Errorf("user confirmation differs from its original control event")
+			}
+			if authority == controlConversation {
+				current, err := f.engine.Load()
+				if err != nil {
+					return err
+				}
+				if current.Revision != candidate.Run.Revision {
+					return fmt.Errorf("requirement candidate is stale; review the current run before continuing")
+				}
+				if err := f.validateConversationControl(current.State, event); err != nil {
+					return err
+				}
+				if candidate.FullTestInvocation != nil {
+					currentInvocation, err := f.fullTestInvocation(candidate)
+					if err != nil || controlDigest(currentInvocation) != controlDigest(candidate.FullTestInvocation) {
+						return fmt.Errorf("full test invocation changed before authorization: %v", err)
+					}
+				}
+			}
+			if event.Request != nil && event.Request.Control == protocol.ControlRequestRequirementChange && event.Request.Package != nil && candidate.Intake != nil {
+				return f.retainRequirementControlEvidence(candidate)
 			}
 			return nil
 		})

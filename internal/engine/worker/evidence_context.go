@@ -13,14 +13,6 @@ func promptCheck(e protocol.CheckEvidence) map[string]any {
 	return map[string]any{"exitCode": e.ExitCode, "error": e.Error, "stdout": e.Stdout, "stderr": e.Stderr, "stdoutText": e.StdoutText, "stderrText": e.StderrText, "tool": e.Tool, "environment": e.Environment, "invocation": e.Invocation, "goTestName": e.GoTestName, "goResult": e.GoResult}
 }
 
-func promptChecks(checks []protocol.CheckEvidence) []any {
-	result := make([]any, 0, len(checks))
-	for _, check := range checks {
-		result = append(result, promptCheck(check))
-	}
-	return result
-}
-
 func promptRecords(records []coverage.ExecutionRecord, execution bool) []any {
 	result := make([]any, 0, len(records))
 	for _, record := range records {

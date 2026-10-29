@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -69,18 +70,28 @@ func runRequirement(args []string, streams IO) (int, error) {
 		}
 	}
 	if *documentPosition != 0 || *path == "" && requirementSource == "" {
-		documents, err := requirementDocuments(fullRoot)
+		if *documentPosition == 0 {
+			if command != "show" {
+				return 1, fmt.Errorf("select a published --document position, or use --file for a new document")
+			}
+			materials, err := publishIntakeMaterials(fullRoot)
+			if err != nil {
+				return 1, err
+			}
+			documents, err := requirementDocuments(fullRoot, materials)
+			if err != nil {
+				return 1, err
+			}
+			return printJSON(streams.Stdout, documents)
+		}
+		published, err := loadPublishedIntakeMaterials(fullRoot)
 		if err != nil {
 			return 1, err
 		}
-		if *documentPosition == 0 && command == "show" {
-			return printJSON(streams.Stdout, documents)
+		requirementSource, err = selectPublishedMaterial(fullRoot, published, *documentPosition)
+		if err != nil {
+			return 1, err
 		}
-		index := slices.IndexFunc(documents, func(document requirementDocumentChoice) bool { return document.Position == *documentPosition })
-		if index < 0 {
-			return 1, fmt.Errorf("select a published --document position, or use --file for a new document")
-		}
-		requirementSource = documents[index].Path
 	}
 	target := requirementSource
 	if *path != "" {
@@ -166,11 +177,7 @@ func repositoryMetadata(entry os.DirEntry) bool {
 	return entry.Name() == ".git" || entry.IsDir() && entry.Name() == ".svn"
 }
 
-func requirementDocuments(root string) ([]requirementDocumentChoice, error) {
-	materials, err := intakeMaterials(root)
-	if err != nil {
-		return nil, err
-	}
+func requirementDocuments(root string, materials []requirementDocumentChoice) ([]requirementDocumentChoice, error) {
 	documents := []requirementDocumentChoice{}
 	for _, material := range materials {
 		if !strings.EqualFold(filepath.Ext(material.Path), ".md") {
@@ -223,61 +230,109 @@ func intakeMaterials(root string) ([]requirementDocumentChoice, error) {
 	return materials, err
 }
 
-func printIntakeMaterials(root string, out io.Writer) (int, error) {
+// publishedIntakeMaterialsFile holds the one project material list the program last published;
+// positions in --document, --solution-document and --artifact-document select from it.
+func publishedIntakeMaterialsFile(root string) string {
+	return filepath.Join(root, ".gates", "tmp", "intake-materials", "payload-000000001")
+}
+
+func publishIntakeMaterials(root string) ([]requirementDocumentChoice, error) {
 	materials, err := intakeMaterials(root)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.MarshalIndent(materials, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	path := publishedIntakeMaterialsFile(root)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	if err := facade.WriteOriginalPayload(path, append(body, byte(10)), false); err != nil {
+		return nil, err
+	}
+	return materials, nil
+}
+
+func printIntakeMaterials(root string, out io.Writer) (int, error) {
+	materials, err := publishIntakeMaterials(root)
 	return printValue(out, materials, err)
 }
 
-func selectIntakeDocuments(root string, structured bool, requirementPath *string, document int, solutionPath *string, solution int, artifacts *stringListFlag, artifactPositions []int, out io.Writer) (bool, error) {
+// selectPublishedMaterial resolves a position against the published list, never a fresh enumeration.
+func selectPublishedMaterial(root string, published []requirementDocumentChoice, position int) (string, error) {
+	index := slices.IndexFunc(published, func(choice requirementDocumentChoice) bool { return choice.Position == position })
+	if index < 0 {
+		return "", fmt.Errorf("select an original displayed material position")
+	}
+	path := published[index].Path
+	if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); err != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("published material %s no longer exists; list project materials again with --precheck --materials", path)
+	}
+	return path, nil
+}
+
+func loadPublishedIntakeMaterials(root string) ([]requirementDocumentChoice, error) {
+	body, err := os.ReadFile(publishedIntakeMaterialsFile(root))
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf("no published material list; list project materials first with --precheck --materials")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var published []requirementDocumentChoice
+	if err := json.Unmarshal(body, &published); err != nil {
+		return nil, fmt.Errorf("published material list is unreadable; list project materials again with --precheck --materials: %w", err)
+	}
+	return published, nil
+}
+
+func selectIntakeDocuments(root string, requirementPath *string, document int, solutionPath *string, solution int, artifacts *stringListFlag, artifactPositions []int, out io.Writer) (bool, error) {
 	if document != 0 && *requirementPath != "" {
 		return false, fmt.Errorf("select a document position or exact requirement file")
-	}
-	if *requirementPath == "" {
-		listDocuments := requirementDocuments
-		if !structured {
-			listDocuments = intakeMaterials
-		}
-		documents, err := listDocuments(root)
-		if err != nil {
-			return false, err
-		}
-		if document == 0 && len(documents) == 1 {
-			document = documents[0].Position
-		}
-		if document == 0 {
-			_, err := printJSON(out, documents)
-			return false, err
-		}
-		index := slices.IndexFunc(documents, func(choice requirementDocumentChoice) bool { return choice.Position == document })
-		if index < 0 {
-			return false, fmt.Errorf("select an original displayed requirement document")
-		}
-		*requirementPath = documents[index].Path
 	}
 	if solution != 0 && *solutionPath != "" || len(artifactPositions) != 0 && len(*artifacts) != 0 {
 		return false, fmt.Errorf("select confirmation material positions or exact material files")
 	}
-	if solution == 0 && len(artifactPositions) == 0 {
-		return true, nil
-	}
-	materials, err := intakeMaterials(root)
-	if err != nil {
-		return false, err
-	}
-	selectPath := func(position int) (string, error) {
-		if position < 1 || position > len(materials) {
-			return "", fmt.Errorf("select an original displayed confirmation material")
+	var published []requirementDocumentChoice
+	positioned := func(position int) (string, error) {
+		if published == nil {
+			var err error
+			if published, err = loadPublishedIntakeMaterials(root); err != nil {
+				return "", err
+			}
 		}
-		return materials[position-1].Path, nil
+		return selectPublishedMaterial(root, published, position)
+	}
+	if *requirementPath == "" {
+		if document == 0 {
+			materials, err := publishIntakeMaterials(root)
+			if err != nil {
+				return false, err
+			}
+			if len(materials) != 1 {
+				_, err := printJSON(out, materials)
+				return false, err
+			}
+			*requirementPath = materials[0].Path
+		} else {
+			path, err := positioned(document)
+			if err != nil {
+				return false, err
+			}
+			*requirementPath = path
+		}
 	}
 	if solution != 0 {
-		*solutionPath, err = selectPath(solution)
+		path, err := positioned(solution)
 		if err != nil {
 			return false, err
 		}
+		*solutionPath = path
 	}
 	for _, position := range artifactPositions {
-		path, err := selectPath(position)
+		path, err := positioned(position)
 		if err != nil {
 			return false, err
 		}

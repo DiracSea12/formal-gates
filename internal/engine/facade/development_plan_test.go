@@ -115,6 +115,7 @@ func planBatchAction(d *validationDriver, batch string) (string, protocol.Valida
 	return "", protocol.ValidationInput{}
 }
 func TestConfirmedBatchesPreserveDependenciesAndCandidateSources(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, tier := range []string{"FINAL", "CHECKPOINT"} {
 		for _, reopen := range []bool{false, true} {
@@ -556,7 +557,7 @@ func TestPlanAdmissionRequiresCompleteProposalAndExactConfirmation(t *testing.T)
 		}
 		return id, event
 	}
-	for _, kind := range []string{"missing", "duplicate-batch", "cycle", "duplicate-subtask", "missing-check", "missing-full-tests", "missing-handoff", "checkpoint-omission"} {
+	for _, kind := range []string{"missing", "duplicate-batch", "cycle", "duplicate-subtask", "missing-check", "missing-full-build", "missing-handoff", "checkpoint-omission"} {
 		t.Run(kind, func(t *testing.T) {
 			d := startValidationDriver(t, nil)
 			_, product := finish(d, review.ProductReview, nil)
@@ -575,8 +576,8 @@ func TestPlanAdmissionRequiresCompleteProposalAndExactConfirmation(t *testing.T)
 				p.Batches[0].Subtasks = append(p.Batches[0].Subtasks, p.Batches[0].Subtasks[0])
 			case "missing-check":
 				p.Batches[0].Checks = nil
-			case "missing-full-tests":
-				p.Batches[0].Checks[1].Purpose = ""
+			case "missing-full-build":
+				p.Batches[0].Checks[0].Purpose = ""
 			case "missing-handoff":
 				p.Batches[0].Handoff = ""
 			case "checkpoint-omission":
@@ -600,8 +601,8 @@ func TestPlanAdmissionRequiresCompleteProposalAndExactConfirmation(t *testing.T)
 			if rejected.Status != "REJECTED_INVALID_RESULT" || rejected.Reason == "" || !reflect.DeepEqual(rejected.Payload.Review, event.Result.Review) {
 				t.Fatalf("invalid proposal lost original evidence: %+v", rejected)
 			}
-			if kind == "missing-full-tests" && !strings.Contains(rejected.Reason, protocol.CheckFullTests) {
-				t.Fatal("missing project-test purpose was rejected for another reason", rejected.Reason)
+			if kind == "missing-full-build" && !strings.Contains(rejected.Reason, protocol.CheckFullBuild) {
+				t.Fatal("missing project-build purpose was rejected for another reason", rejected.Reason)
 			}
 			if snap.State.ReviewSeries.StartReadiness.Completed != 0 || snap.State.ReviewSeries.StartReadiness.FirstPass || snap.State.RouteConfirmed || len(snap.State.SliceChildren) != 0 {
 				t.Fatal("invalid worker content unlocked route or counted a semantic round")
@@ -636,6 +637,27 @@ func TestPlanAdmissionRequiresCompleteProposalAndExactConfirmation(t *testing.T)
 			}
 		})
 	}
+	t.Run("targeted-regression", func(t *testing.T) {
+		d := startValidationDriver(t, nil)
+		_, product := finish(d, review.ProductReview, nil)
+		d.submit(product)
+		verifyReviewFixture(t, d, product)
+		d.drive()
+		p := commandPlan()
+		p.Batches[0].Checks[1].Purpose = ""
+		_, event := finish(d, review.StartReadiness, p)
+		if accepted := d.submit(event); accepted.Status == "REJECTED_INVALID_RESULT" {
+			t.Fatal("a build with targeted regression required a full-test purpose")
+		}
+		verifyReviewFixture(t, d, event)
+		completed, err := d.f.engine.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if completed.State.ReviewSeries.StartReadiness.Completed != 1 {
+			t.Fatal("a build with targeted regression did not complete the review")
+		}
+	})
 	d := startValidationDriver(t, nil)
 	_, product := finish(d, review.ProductReview, nil)
 	d.submit(product)
@@ -701,6 +723,7 @@ func TestPlanAdmissionRequiresCompleteProposalAndExactConfirmation(t *testing.T)
 }
 
 func TestSplitTopologyConfirmsExactPlanAndReopens(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := nativeMasterDriver(t)
 	passPreDevelopmentReviews(t, d, splitCommandPlan())
@@ -768,6 +791,7 @@ func TestSplitTopologyConfirmsExactPlanAndReopens(t *testing.T) {
 }
 
 func TestReleasedSlicePlanPreviewUsesConfirmedOwnership(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := splitMaster(t)
 	master.drive()
@@ -811,6 +835,7 @@ func TestReleasedSlicePlanPreviewUsesConfirmedOwnership(t *testing.T) {
 }
 
 func TestCheckpointMasterConfirmsFinalSliceAndReopensItsOriginalPlan(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master := nativeMasterDriver(t)
 	plan := splitCommandPlan()

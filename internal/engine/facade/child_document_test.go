@@ -19,6 +19,7 @@ import (
 // Complete confirmation preserves carried child evidence across recovery;
 // a pending parent review still prevents delivery.
 func TestChildConfirmedParentDocumentPreservesRecoveryAndReviewBoundary(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, reviewPending := range []bool{false, true} {
 		t.Run(fmt.Sprintf("parent-review-pending-%t", reviewPending), func(t *testing.T) {

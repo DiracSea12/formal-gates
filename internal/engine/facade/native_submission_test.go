@@ -14,6 +14,7 @@ import (
 // Waiting submissions re-read the current event/terminal owner. The native
 // owner may accept a receipt or finish cleanup before releasing its window.
 func TestNativeSubmissionReplaysFactsAcceptedWhileWaiting(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, kind := range []string{"recorded", "mismatch", "terminal-recorded", "terminal-new"} {
 		t.Run(kind, func(t *testing.T) {
@@ -74,7 +75,9 @@ func TestNativeSubmissionReplaysFactsAcceptedWhileWaiting(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = f.engine.Submit(request, protocol.Observation{}); err != nil {
+				// The native owner records the user's direct cancellation inside its
+				// own window, before the waiting submission re-reads the run.
+				if _, err = f.engine.Submit(request, directUserObservation(t, request)); err != nil {
 					t.Fatal(err)
 				}
 				token, err := f.Freshness(string(request.ID))
@@ -85,7 +88,7 @@ func TestNativeSubmissionReplaysFactsAcceptedWhileWaiting(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = f.engine.Submit(decide, protocol.Observation{}); err != nil {
+				if _, err = f.engine.Submit(decide, directUserObservation(t, decide)); err != nil {
 					t.Fatal(err)
 				}
 				if _, _, err = f.engine.Drive(protocol.Observation{}); err != nil {
@@ -130,7 +133,25 @@ func TestNativeSubmissionReplaysFactsAcceptedWhileWaiting(t *testing.T) {
 	}
 }
 
+// directUserObservation is the observation a direct user interaction handler
+// supplies for exactly the original event it confirmed.
+func directUserObservation(t *testing.T, event protocol.Event) protocol.Observation {
+	t.Helper()
+	expected, err := event.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return protocol.Observation{Confirmation: "USER_INTERACTION", UserControl: func(actual protocol.Event) error {
+		digest, err := actual.Digest()
+		if err != nil || digest != expected {
+			return errors.New("direct user operation changed its original event")
+		}
+		return nil
+	}}
+}
+
 func TestAcceptedNativeSubmissionReplayDoesNotWait(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]

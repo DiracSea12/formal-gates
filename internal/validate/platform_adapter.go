@@ -32,11 +32,11 @@ var platformAdapters map[string]platformAdapter
 func init() {
 	platformAdapters = map[string]platformAdapter{
 		host.Claude: {
-			hook:              genericHook,
+			hook:              hookCapability{configure: configureClaudeHook, remove: removeGenericInstallHooks, packageFiles: claudeHookPackageFiles, driver: claudeWorkerDriver},
 			retiredHookEvents: []string{"SubagentStart", "SubagentStop"},
 		},
 		host.Codex: {
-			hook:              genericHook,
+			hook:              hookCapability{configure: configureGenericInstallHook, remove: removeGenericInstallHooks, driver: codexWorkerDriver},
 			controlPath:       controlSiblingPath("config.toml"),
 			configureControl:  configureCodexControl,
 			retiredHookEvents: []string{"SubagentStart", "SubagentStop"},
@@ -48,7 +48,7 @@ func init() {
 		},
 		host.DeepSeek: {
 			paths:             dshInstallTargetPaths,
-			hook:              hookCapability{configure: configureDshHook, remove: removeDshHook, packageFiles: dshHookPackageFiles},
+			hook:              hookCapability{configure: configureDshHook, remove: removeDshHook, driver: dshPluginDriver},
 			retiredHookEvents: []string{"SubagentStart", "SubagentStop"},
 		},
 		host.ZCode: {

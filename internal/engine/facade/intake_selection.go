@@ -1,6 +1,8 @@
 package facade
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 
 	"formal-gates/internal/coordination"
+	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/settings"
 )
 
@@ -40,10 +43,18 @@ func intakeSelectionPath(root, identity string) (string, error) {
 	return filepath.Join(root, ".gates", "tmp", "intake-selection", identity), nil
 }
 
-// SelectIntake validates and records an explicit configuration choice. Saving
-// or activating a configuration and confirming startup do not call this method.
-func SelectIntake(root, candidate, configuration string, homes ...string) (IntakeSelection, error) {
+// SelectIntake records a current interactive choice after rechecking its original
+// candidate, saved configuration and prior selection under their write locks.
+// commit may order the original write with the interaction owner's lifecycle;
+// it runs after validation while configuration and selection locks are held.
+func SelectIntake(ctx context.Context, root, candidate, configuration string, confirm func(IntakeSelection, settings.Configuration) error, commit func(func() error) error, homes ...string) (IntakeSelection, error) {
 	var selection IntakeSelection
+	if err := ctx.Err(); err != nil {
+		return selection, err
+	}
+	if confirm == nil {
+		return selection, fmt.Errorf("%s: a current user selection interaction is required", IntakeSelectionRequired)
+	}
 	if configuration == "" {
 		return selection, fmt.Errorf("select an explicit saved configuration")
 	}
@@ -58,21 +69,6 @@ func SelectIntake(root, candidate, configuration string, homes ...string) (Intak
 	if err != nil {
 		return selection, err
 	}
-	body, err := os.ReadFile(candidate)
-	if err != nil {
-		return selection, err
-	}
-	var receipt IntakeConfirmationReceipt
-	if err := json.Unmarshal(body, &receipt); err != nil {
-		return selection, err
-	}
-	path, err := intakeSelectionPath(root, receipt.IntakeID)
-	if err != nil {
-		return selection, err
-	}
-	if _, err := CheckIntakeCandidate(root, receipt, true); err != nil {
-		return selection, err
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return selection, err
@@ -80,26 +76,52 @@ func SelectIntake(root, candidate, configuration string, homes ...string) (Intak
 	if len(homes) != 0 {
 		home = homes[0]
 	}
-	_, options, err := settings.LoadConfigurations(root, home)
+	prepare := func() (IntakeSelection, settings.Configuration, error) {
+		body, err := os.ReadFile(candidate)
+		if err != nil {
+			return IntakeSelection{}, settings.Configuration{}, err
+		}
+		var receipt IntakeConfirmationReceipt
+		if err := json.Unmarshal(body, &receipt); err != nil {
+			return IntakeSelection{}, settings.Configuration{}, err
+		}
+		if _, err := CheckIntakeCandidate(root, receipt, true); err != nil {
+			return IntakeSelection{}, settings.Configuration{}, err
+		}
+		_, options, err := settings.LoadConfigurations(root, home)
+		if err != nil {
+			return IntakeSelection{}, settings.Configuration{}, err
+		}
+		selected, err := settings.SelectConfiguration(options, configuration)
+		if err != nil {
+			return IntakeSelection{}, settings.Configuration{}, err
+		}
+		if err := ValidateStartConfiguration(selected.Configuration); err != nil {
+			return IntakeSelection{}, settings.Configuration{}, err
+		}
+		digest, err := intakeSelectionDigest(receipt, selected.Name, selected.Configuration)
+		return IntakeSelection{IntakeID: receipt.IntakeID, Candidate: candidate, Digest: digest, Configuration: selected.Name}, selected.Configuration, err
+	}
+	selection, selected, err := prepare()
 	if err != nil {
 		return selection, err
 	}
-	selected, err := settings.SelectConfiguration(options, configuration)
+	path, err := intakeSelectionPath(root, selection.IntakeID)
 	if err != nil {
 		return selection, err
 	}
-	if err := ValidateStartConfiguration(selected.Configuration); err != nil {
+	prior, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return selection, err
 	}
-	digest, err := IntakeDigest(receipt)
+	if err := confirm(selection, selected); err != nil {
+		return selection, err
+	}
+	releaseConfigurations, err := settings.LockConfigurations(root, home)
 	if err != nil {
 		return selection, err
 	}
-	selection = IntakeSelection{IntakeID: receipt.IntakeID, Candidate: candidate, Digest: digest, Configuration: selected.Name}
-	body, err = json.MarshalIndent(selection, "", "  ")
-	if err != nil {
-		return selection, err
-	}
+	defer releaseConfigurations()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return selection, err
 	}
@@ -108,7 +130,55 @@ func SelectIntake(root, candidate, configuration string, homes ...string) (Intak
 		return selection, err
 	}
 	defer unlock()
-	return selection, WriteOriginalPayload(path, append(body, '\n'), false)
+	if err := ctx.Err(); err != nil {
+		return selection, err
+	}
+	current, _, err := prepare()
+	if err != nil {
+		return selection, err
+	}
+	recorded, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return selection, err
+	}
+	if current != selection || !bytes.Equal(prior, recorded) {
+		return selection, fmt.Errorf("%s: intake, saved configuration or selection changed during user interaction; review the current choice", IntakeSelectionRequired)
+	}
+	body, err := json.MarshalIndent(selection, "", "  ")
+	if err != nil {
+		return selection, err
+	}
+	write := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return WriteOriginalPayload(path, append(body, '\n'), false)
+	}
+	if commit != nil {
+		return selection, commit(write)
+	}
+	return selection, write()
+}
+
+func intakeSelectionDigest(receipt IntakeConfirmationReceipt, name string, configuration settings.Configuration) (string, error) {
+	material, err := IntakeDigest(receipt)
+	if err != nil {
+		return "", err
+	}
+	canonical, err := settings.CanonicalConfiguration(configuration)
+	if err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(struct {
+		IntakeID      string                 `json:"intakeID"`
+		Material      string                 `json:"material"`
+		Name          string                 `json:"name"`
+		Configuration settings.Configuration `json:"configuration"`
+	}{receipt.IntakeID, material, name, canonical})
+	if err != nil {
+		return "", err
+	}
+	return encoder.Digest(body), nil
 }
 
 func validateIntakeSelection(root string, receipt IntakeConfirmationReceipt, effective settings.Effective, selected *IntakeSelection) error {
@@ -124,7 +194,7 @@ func validateIntakeSelection(root string, receipt IntakeConfirmationReceipt, eff
 	if err := json.Unmarshal(body, &selection); err != nil {
 		return err
 	}
-	digest, err := IntakeDigest(receipt)
+	digest, err := intakeSelectionDigest(receipt, effective.ConfigurationName, effective.Configuration)
 	if err != nil {
 		return err
 	}
@@ -143,8 +213,15 @@ func validateIntakeSelection(root string, receipt IntakeConfirmationReceipt, eff
 	if err != nil {
 		return err
 	}
-	if original.IntakeID != receipt.IntakeID || originalDigest != digest {
+	materialDigest, err := IntakeDigest(receipt)
+	if err != nil {
+		return err
+	}
+	if original.IntakeID != receipt.IntakeID || originalDigest != materialDigest {
 		return fmt.Errorf("%s: original intake candidate changed", IntakeSelectionRequired)
+	}
+	if _, err := CheckIntakeCandidate(root, original, true); err != nil {
+		return err
 	}
 	*selected = selection
 	return nil
@@ -161,10 +238,31 @@ func CheckIntakeSelection(root, candidate, configuration string) (IntakeSelectio
 	if err := json.Unmarshal(body, &receipt); err != nil {
 		return selection, err
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return selection, err
+	}
+	release, err := settings.LockConfigurations(root, home)
+	if err != nil {
+		return selection, err
+	}
+	defer release()
 	effective, err := StartConfiguration(root, configuration)
 	if err != nil {
 		return selection, err
 	}
+	path, err := intakeSelectionPath(root, receipt.IntakeID)
+	if err != nil {
+		return selection, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return selection, fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
+	}
+	unlock, err := coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
+	if err != nil {
+		return selection, err
+	}
+	defer unlock()
 	err = validateIntakeSelection(root, receipt, effective, &selection)
 	return selection, err
 }

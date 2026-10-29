@@ -1454,7 +1454,7 @@ func TestCodexNativePeerRejectsWrongLaunchInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 			bound["environment"] = binding["environment"]
-			if err := codexValidateBinding(bound); err != nil {
+			if err := registeredNativeImplementation(t, "codex").validateBinding(bound); err != nil {
 				t.Fatalf("launch control has invalid binding: %v", err)
 			}
 			s.request["binding"] = bound

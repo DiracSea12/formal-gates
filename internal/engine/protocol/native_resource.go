@@ -68,6 +68,7 @@ type ResourceObservation struct {
 	Merge            *IntegrationEvidence  `json:"merge,omitempty"`
 	ParametersDigest string                `json:"parametersDigest"`
 	Resource         NativeResource        `json:"resource"`
+	CheckUnclaimed   bool                  `json:"checkUnclaimed,omitempty"`
 	WorktreeExists   bool                  `json:"worktreeExists"`
 	RefIdentity      string                `json:"refIdentity"`
 	Prefix           *PromotionObservation `json:"prefix,omitempty"`

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"fmt"
 	"formal-gates/internal/engine/testkit"
 	"os"
@@ -214,7 +215,11 @@ func TestRequirementParsesFlagsBeforeSelectingExistingRuns(t *testing.T) {
 			t.Fatalf("invalid flags reached run choices: %d %s %s", code, &out, &stderr)
 		}
 	}
-	documents, err := requirementDocuments(root)
+	materials, err := publishIntakeMaterials(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documents, err := requirementDocuments(root, materials)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,6 +497,9 @@ func TestRequirementCommandsReviseExistingSectionsWithoutSelectingARequirement(t
 	correctedContext := strings.Replace(correctedSolution, "Confirmed context", "Corrected context", 1)
 	finalSolution := strings.Replace(correctedContext, "Corrected solution", "Final solution", 1)
 	finalSections := strings.Replace(strings.Replace(finalSolution, "Corrected context", "Final context", 1), "Final solution", "Completed solution", 1)
+	if code := Run("formal-gates", []string{"requirement", "show", "--root", root}, streams); code != 0 {
+		t.Fatalf("list documents: %d %s", code, errout.String())
+	}
 	for _, test := range []struct {
 		flags []string
 		want  string
@@ -533,6 +541,9 @@ func TestRequirementCommandsAddContextToAnExistingEmptySection(t *testing.T) {
 	create := []string{"requirement", "append", "--root", root, "--file", "requirement.md", "--title", "Output", "--requirement", "Return output", "--acceptance", "Output is returned", "--source", "User", "--solution", "Existing solution"}
 	if code := Run("formal-gates", create, streams); code != 0 {
 		t.Fatalf("create: %d %s", code, errout.String())
+	}
+	if code := Run("formal-gates", []string{"requirement", "show", "--root", root}, streams); code != 0 {
+		t.Fatalf("list documents: %d %s", code, errout.String())
 	}
 	out.Reset()
 	errout.Reset()
@@ -696,5 +707,83 @@ func TestProjectDocumentsExcludeRepositoryMetadataAndPreserveUserFiles(t *testin
 				}
 			}
 		})
+	}
+}
+
+// precheckDocumentPosition runs a position-selecting precheck and returns stdout, stderr and the exit code.
+func precheckDocumentPosition(root string, position int) (string, string, int) {
+	var out, stderr bytes.Buffer
+	code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--document", strconv.Itoa(position)}, IO{Stdout: &out, Stderr: &stderr})
+	return out.String(), stderr.String(), code
+}
+
+func listPublishedMaterials(t *testing.T, root string) []requirementDocumentChoice {
+	t.Helper()
+	var out bytes.Buffer
+	if code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--materials"}, IO{Stdout: &out, Stderr: io.Discard}); code != 0 {
+		t.Fatal("material listing failed", code)
+	}
+	var materials []requirementDocumentChoice
+	if err := json.Unmarshal(out.Bytes(), &materials); err != nil {
+		t.Fatal(err)
+	}
+	return materials
+}
+
+func publishedPosition(t *testing.T, materials []requirementDocumentChoice, path string) int {
+	t.Helper()
+	for _, material := range materials {
+		if material.Path == path {
+			return material.Position
+		}
+	}
+	t.Fatal("material was not published", path)
+	return 0
+}
+
+func TestDocumentPositionKeepsPublishedMaterialWhenProjectFilesAreAdded(t *testing.T) {
+	root := t.TempDir()
+	mustWriteCLI(t, filepath.Join(root, "mmm.md"), cliStructuredRequirement("Bind the listed document."))
+	mustWriteCLI(t, filepath.Join(root, "zzz.md"), cliStructuredRequirement("Another change's document."))
+	position := publishedPosition(t, listPublishedMaterials(t, root), "mmm.md")
+	mustWriteCLI(t, filepath.Join(root, "aaa.txt"), "Added after listing, sorts first.\n")
+	mustWriteCLI(t, filepath.Join(root, "bbb.txt"), "Also added after listing.\n")
+	out, stderr, code := precheckDocumentPosition(root, position)
+	if code != 0 {
+		t.Fatal("precheck with a published position failed", stderr)
+	}
+	var preview facade.IntakePreview
+	if err := json.Unmarshal([]byte(out), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.IntakeCandidate.RequirementSource != "mmm.md" || preview.RequirementDocument == nil || preview.RequirementDocument.Path != "mmm.md" {
+		t.Fatalf("position drifted to another document: %+v", preview.IntakeCandidate)
+	}
+	if !strings.Contains(stderr, "已绑定需求文档：mmm.md") {
+		t.Fatal("precheck did not echo the bound requirement document", stderr)
+	}
+}
+
+func TestDocumentPositionWithoutPublishedMaterialsReportsListFirst(t *testing.T) {
+	root := t.TempDir()
+	mustWriteCLI(t, filepath.Join(root, "need.md"), cliStructuredRequirement("Needs a listing."))
+	mustWriteCLI(t, filepath.Join(root, "other.txt"), "Other.\n")
+	_, stderr, code := precheckDocumentPosition(root, 1)
+	if code == 0 || !strings.Contains(stderr, "--materials") {
+		t.Fatal("position without a published list was accepted", code, stderr)
+	}
+}
+
+func TestDocumentPositionRejectsPublishedMaterialRemovedSinceListing(t *testing.T) {
+	root := t.TempDir()
+	mustWriteCLI(t, filepath.Join(root, "need.md"), cliStructuredRequirement("Removed after listing."))
+	mustWriteCLI(t, filepath.Join(root, "other.txt"), "Other.\n")
+	position := publishedPosition(t, listPublishedMaterials(t, root), "need.md")
+	if err := os.Remove(filepath.Join(root, "need.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := precheckDocumentPosition(root, position)
+	if code == 0 || !strings.Contains(stderr, "need.md") || !strings.Contains(stderr, "--materials") {
+		t.Fatal("removed published material was not reported", code, stderr)
 	}
 }

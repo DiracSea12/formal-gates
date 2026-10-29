@@ -8,7 +8,7 @@ GOMODCACHE="$(go env GOMODCACHE)"
 export GOCACHE GOMODCACHE
 export GODEBUG="${GODEBUG:+$GODEBUG,}memprofilerate=0"
 gofmt -w <changed-go-files>
-go test ./... -timeout=0 -tags=qastructure
+go test ./... -timeout=0 -tags=qastructure,e2e
 go test -timeout=0 -race ./internal/validate ./internal/cli
 go vet ./...
 go build -o bin/formal-gates ./cmd/formal-gates
@@ -19,6 +19,19 @@ git diff --cached --check
 ```
 
 测量全量执行耗时时，在测试命令中加 `-count=1`，确保实际执行全部用例。
+
+`internal/engine/facade` 中驱动真实 VCS 与原生 shell 进程的端到端用例带 `e2e`
+构建标签：默认 `go test` 跳过它们并注明原因，只运行进程内用例；需要端到端覆盖
+时显式加标签，例如：
+
+```bash
+go test -count=1 ./internal/engine/facade/
+go test -count=1 -tags e2e -timeout=60m ./internal/engine/facade/
+```
+
+完整校验清单中的全量命令同样带上该标签（`-tags=qastructure,e2e`）。端到端用例需要
+git、svn/svnadmin 与 p4/p4d 在 PATH 中；缺少时用例直接失败并指出缺少的工具，不以跳
+过冒充已验证。
 
 Windows 上使用 `bin\formal-gates.exe`。实机 host hook canary 是独立的一项，只
 有在修改或声明某个 host 的自动拦截时才需要。这些检查不能替代用户授权的正式 run

@@ -6,6 +6,7 @@ import (
 
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/settings"
 )
 
 func (s *State) developmentGates() []string {
@@ -13,7 +14,7 @@ func (s *State) developmentGates() []string {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(s.SelectedGates), func(gate string) bool {
-		return gate == "blackbox" || gate == "whitebox" || slices.Contains(reservedRouteGates, gate)
+		return !settings.IsOrdinaryGateID(gate)
 	})
 }
 

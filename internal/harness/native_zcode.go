@@ -38,6 +38,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -141,12 +142,6 @@ const zcodeAccessFamilyKey = "accountType"
 
 const zcodeAccessModeKey = "mode"
 
-// zcodeIsRegularFile mirrors Path.is_file(): follows symlinks, refuses
-// directories and anything unreadable.
-func zcodeIsRegularFile(path string) bool {
-	return nativeRegularFile(path)
-}
-
 // zcodeExpandUser expands a leading "~" the way Path.expanduser does for the
 // paths this adapter reads from configuration.
 func zcodeExpandUser(path string) string {
@@ -156,16 +151,6 @@ func zcodeExpandUser(path string) string {
 		}
 	}
 	return path
-}
-
-// zcodeContainsString reports exact membership in a string list.
-func zcodeContainsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
 
 // --- the provider catalogue ---------------------------------------------------
@@ -179,12 +164,12 @@ func zcodeBundledProviderCatalogue(script string) string {
 		filepath.Join(directory, "provider", "zcode-builtin.json"),
 		filepath.Join(directory, "..", "..", "..", "..", "..", "config", "provider", "zcode-builtin.json"),
 	} {
-		if zcodeIsRegularFile(candidate) {
+		if nativeRegularFile(candidate) {
 			return ""
 		}
 	}
 	resources := filepath.Join(filepath.Dir(directory), "config", "provider", "zcode-builtin.json")
-	if zcodeIsRegularFile(resources) {
+	if nativeRegularFile(resources) {
 		return resources
 	}
 	return ""
@@ -279,7 +264,7 @@ func zcodeResolvePaths(native, sources map[string]string) error {
 		launch, script, executableSource, scriptSource = cli, "", "PATH", "PATH"
 	} else {
 		script = resolveNativePath(zcodeExpandUser(script))
-		if !zcodeIsRegularFile(script) {
+		if !nativeRegularFile(script) {
 			return &blockedError{message: "ZCODE_UNAVAILABLE: node or app-server script missing"}
 		}
 		var err error
@@ -433,7 +418,7 @@ func zcodeRequestAuth(node, provider, accountType string, environment map[string
 		return ""
 	}
 	helper, helperErr := zcodeCredentialHelperPath()
-	if helperErr != nil || !zcodeIsRegularFile(helper) {
+	if helperErr != nil || !nativeRegularFile(helper) {
 		return ""
 	}
 	var stdout bytes.Buffer
@@ -1159,7 +1144,7 @@ func zcodeStoreAccountProvider(key string) string {
 // availability.
 func zcodeProvisionedAccountProviders(catalogue string, client *zcodeClient) ([]string, error) {
 	store := client.environment[zcodeCredentialHelperEnv]
-	if !zcodeIsRegularFile(store) {
+	if !nativeRegularFile(store) {
 		return []string{}, nil
 	}
 	keys, notAnIndex, err := zcodeStoreKeyOrder(store)
@@ -1171,7 +1156,7 @@ func zcodeProvisionedAccountProviders(catalogue string, client *zcodeClient) ([]
 	}
 	candidates := []string{}
 	for _, key := range keys {
-		if provider := zcodeStoreAccountProvider(key); provider != "" && !zcodeContainsString(candidates, provider) {
+		if provider := zcodeStoreAccountProvider(key); provider != "" && !slices.Contains(candidates, provider) {
 			candidates = append(candidates, provider)
 		}
 	}
@@ -1189,7 +1174,7 @@ func zcodeProvisionedAccountProviders(catalogue string, client *zcodeClient) ([]
 	if err != nil {
 		return nil, err
 	}
-	if selected != "" && !zcodeContainsString(candidates, selected) {
+	if selected != "" && !slices.Contains(candidates, selected) {
 		candidates = append(candidates, selected)
 	}
 	provisioned := []string{}
@@ -1228,7 +1213,7 @@ func zcodeAccountProviderConfiguration(catalogue string, wanted map[string]any, 
 	var current string
 	var chosen string
 	named, _ := getOf(wanted, "providerId").(string)
-	if zcodeContainsString(providers, named) {
+	if slices.Contains(providers, named) {
 		current, chosen = named, "requested"
 	} else if selected, err := zcodeHostSelectedAccountProvider(catalogue, providers, client.hostData); err != nil {
 		return nil, err
@@ -1338,7 +1323,7 @@ func (z *zcodeClient) applySelection(snapshot any, wanted map[string]any, effort
 		}
 		wantedText := string(wantedJSON)
 		advertised := zcodeAdvertisedModels(snapshot)
-		if len(advertised) > 0 && !zcodeContainsString(advertised, wantedText) {
+		if len(advertised) > 0 && !slices.Contains(advertised, wantedText) {
 			return nil, &blockedError{message: "ZCODE_CONFIG: requested exact provider/model is not advertised; no fallback"}
 		}
 		if textOf(configured["model"]) != wantedText {
@@ -1534,12 +1519,9 @@ func zcodeExecute(request any, directory string, probe bool, services ...Executi
 	return session.settleTurn()
 }
 
-func zcodeSelectionOptions(snapshot any, target string) host.SelectionCatalogue {
+func zcodeSelectionOptions(snapshot any, _ string) host.SelectionCatalogue {
 	current := nativeModelSelection(zcodeSelection(snapshot))
 	catalogue := host.SelectionCatalogue{Current: current, Default: current, Source: "ZCode session settings"}
-	if target == "" {
-		target = current.Model
-	}
 	for _, entry := range listOf(getOf(getOf(getOf(snapshot, "settings"), "model"), "available")) {
 		ref, ok := getOf(entry, "ref").(map[string]any)
 		if !ok {
@@ -1553,11 +1535,11 @@ func zcodeSelectionOptions(snapshot any, target string) host.SelectionCatalogue 
 		if option.Label == "" {
 			option.Label = nativeSelectionString(getOf(entry, "label"))
 		}
-		if option.Value == target {
-			reasoning := zcodeAdvertisedReasoning(snapshot, ref)
-			option.Efforts = nativeStringValues(getOf(reasoning, "levels"), "")
-			option.DefaultEffort = nativeSelectionString(getOf(reasoning, "default"))
-		}
+
+		reasoning := zcodeAdvertisedReasoning(snapshot, ref)
+		option.Efforts = nativeStringValues(getOf(reasoning, "levels"), "")
+		option.DefaultEffort = nativeSelectionString(getOf(reasoning, "default"))
+
 		catalogue.Models = append(catalogue.Models, option)
 	}
 	return catalogue
@@ -1910,21 +1892,11 @@ func (s *zcodeSession) settleTurn() (map[string]any, error) {
 
 // --- provider dispatch and the registry operations ------------------------------
 
-// zcodeValidateBinding is the registry's validate_binding for zcode: the
-// provider must match and every bound file proof must still hold.
-func zcodeValidateBinding(binding any) error {
-	return validateNativeBinding(binding, "zcode")
-}
-
-// zcodeVerifySource is the registry's verify_source for zcode.
+// zcodeVerifyStart checks the original session acknowledgement and protocol.
 func zcodeVerifyStart(_ any, acknowledgement any, identity string) error {
 	if getOf(getOf(acknowledgement, "session"), "sessionId") != identity {
 		return fmt.Errorf("native session acknowledgement differs")
 	}
 	_, err := zcodeHandshake(acknowledgement)
 	return err
-}
-
-func zcodeVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "zcode")
 }

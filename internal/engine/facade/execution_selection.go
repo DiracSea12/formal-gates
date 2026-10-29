@@ -1,6 +1,7 @@
 package facade
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,6 +21,9 @@ type ExecutionSelectionInput struct {
 	Model    string            `json:"model,omitempty"`
 	Effort   string            `json:"effort,omitempty"`
 	Options  map[string]string `json:"options,omitempty"`
+	// Refresh re-reads the native catalogue instead of reusing a recent
+	// in-process read.
+	Refresh bool `json:"refresh,omitempty"`
 }
 
 type ExecutionOptions struct {
@@ -79,7 +83,23 @@ func executionPlatforms() []string {
 	return names
 }
 
-func selectionCatalogue(root, runtimeTarget string, native map[string]string, provider, model string) (host.SelectionCatalogue, error) {
+func selectionCatalogue(root, runtimeTarget string, native map[string]string, provider, model string, refresh bool) (host.SelectionCatalogue, error) {
+	return selectionCatalogueContext(context.Background(), root, runtimeTarget, native, provider, model, refresh)
+}
+
+// RefreshExecutionCatalogue verifies a candidate through the original catalogue owner.
+func RefreshExecutionCatalogue(ctx context.Context, root, runtimeTarget string, native map[string]string, provider, model string) error {
+	catalogue, err := selectionCatalogueContext(ctx, root, runtimeTarget, native, provider, model, true)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(catalogue.Models, func(model host.ModelOption) bool { return model.Value != "" }) {
+		return fmt.Errorf("无法验证所选程序：原生目录未提供可用模型：%s", catalogue.Source)
+	}
+	return nil
+}
+
+func selectionCatalogueContext(ctx context.Context, root, runtimeTarget string, native map[string]string, provider, model string, refresh bool) (host.SelectionCatalogue, error) {
 	adapter, err := host.LookupAdapter(provider)
 	if err != nil {
 		return host.SelectionCatalogue{}, err
@@ -88,7 +108,14 @@ func selectionCatalogue(root, runtimeTarget string, native map[string]string, pr
 	if !ok {
 		return host.SelectionCatalogue{}, fmt.Errorf("platform %q has no execution selection adapter (available: %v)", provider, executionPlatforms())
 	}
-	return options.SelectionOptions(root, runtimeTarget, native, model)
+	return selectionCatalogueReads.read(ctx, catalogueReadKey(root, runtimeTarget, native, adapter.HostDescriptor().ID, model), refresh, func() (host.SelectionCatalogue, error) {
+		if contextual, ok := options.(interface {
+			SelectionOptionsContext(context.Context, string, string, map[string]string, string) (host.SelectionCatalogue, error)
+		}); ok {
+			return contextual.SelectionOptionsContext(ctx, root, runtimeTarget, native, model)
+		}
+		return options.SelectionOptions(root, runtimeTarget, native, model)
+	})
 }
 
 func selectionModel(catalogue host.SelectionCatalogue, value string) (host.ModelOption, error) {
@@ -141,7 +168,7 @@ func QueryExecutionOptions(root, runtimeTarget string, native map[string]string,
 	} else if _, ok := adapter.(host.SelectionAdapter); !ok {
 		return ExecutionOptions{Node: node, Effective: effective, Platforms: executionPlatforms(), Platform: platform, Unavailable: true, Host: true}, nil
 	}
-	catalogue, err := selectionCatalogue(root, runtimeTarget, native, platform, model)
+	catalogue, err := selectionCatalogue(root, runtimeTarget, native, platform, model, input.Refresh)
 	if err != nil {
 		return ExecutionOptions{}, err
 	}
@@ -151,7 +178,7 @@ func QueryExecutionOptions(root, runtimeTarget string, native map[string]string,
 			return ExecutionOptions{}, err
 		}
 		if option.Value != model {
-			catalogue, err = selectionCatalogue(root, runtimeTarget, native, platform, option.Value)
+			catalogue, err = selectionCatalogue(root, runtimeTarget, native, platform, option.Value, false)
 			if err != nil {
 				return ExecutionOptions{}, err
 			}
@@ -160,7 +187,7 @@ func QueryExecutionOptions(root, runtimeTarget string, native map[string]string,
 	return ExecutionOptions{Node: node, Effective: effective, Platforms: executionPlatforms(), Platform: platform, Catalogue: catalogue}, nil
 }
 
-func (f *Facade) executionContext(input ExecutionSelectionInput) (protocol.ExecutionChoice, map[string]string, error) {
+func (f *Facade) executionContext(input ExecutionSelectionInput, defaultsOnly bool) (protocol.ExecutionChoice, map[string]string, error) {
 	node, err := executionNode(strings.TrimSpace(input.Node))
 	if err != nil {
 		return protocol.ExecutionChoice{}, nil, err
@@ -173,11 +200,37 @@ func (f *Facade) executionContext(input ExecutionSelectionInput) (protocol.Execu
 	if snap.State.Settings != nil {
 		native = snap.State.Settings.Values.Native
 	}
+	if defaultsOnly {
+		return snap.State.EffectiveExecutionChoice(""), native, nil
+	}
 	return snap.State.EffectiveExecutionChoice(node.ID), native, nil
 }
 
 func (f *Facade) executionOptions(input ExecutionSelectionInput) (ExecutionOptions, error) {
-	current, native, err := f.executionContext(input)
+	current, native, err := f.executionContext(input, false)
+	if err != nil {
+		return ExecutionOptions{}, err
+	}
+	return QueryExecutionOptions(f.root, f.admission.Target, native, current, input)
+}
+
+// QueryExecutionDefaults uses the run's frozen base without a node override.
+func (f *Facade) QueryExecutionDefaults(input ExecutionSelectionInput) (ExecutionOptions, error) {
+	if retired, ok, err := f.RetiredTerminal(); err != nil {
+		return ExecutionOptions{}, err
+	} else if ok {
+		var native map[string]string
+		if retired.Termination.Settings != nil {
+			native = retired.Termination.Settings.Values.Native
+		}
+		return QueryExecutionOptions(f.root, f.admission.Target, native, retired.Termination.EffectiveExecutionChoice(""), input)
+	}
+	unlock, err := f.acquireControlReadWindow()
+	if err != nil {
+		return ExecutionOptions{}, err
+	}
+	defer unlock()
+	current, native, err := f.executionContext(input, true)
 	if err != nil {
 		return ExecutionOptions{}, err
 	}

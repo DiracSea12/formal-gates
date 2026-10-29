@@ -918,6 +918,7 @@ func TestKnownTotalAtCapStillGatesWhenUsageUnreliable(t *testing.T) {
 }
 
 func TestStagedNativeCostObservationSettlesThroughDrive(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, source := range []string{"PENDING", "READY", "UNAVAILABLE", "READY_BARRIER"} {
 		t.Run(source, func(t *testing.T) {
@@ -943,7 +944,7 @@ func TestStagedNativeCostObservationSettlesThroughDrive(t *testing.T) {
 				t.Fatal("no dispatch")
 			}
 			submit := func(ev protocol.Event) {
-				if _, _, err := f.Submit(ev); err != nil {
+				if _, _, err := submitFixtureEvent(t, f, ev); err != nil {
 					t.Fatal(err)
 				}
 			}

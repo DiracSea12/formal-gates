@@ -60,7 +60,7 @@ func TestNodeContinuationCannotEnableDisabledResponsibility(t *testing.T) {
 		t.Fatal("disabled responsibility was selectable", err, p.To)
 	}
 	event := Event{ID: "continue-disabled", Kind: KindRequestControl, Request: &RequestPayload{Control: ControlContinueNode, Options: []AskOption{{ID: "approve", Label: "Continue"}, {ID: "decline", Label: "Keep the flow"}}, Continuation: &NodeContinuationRequest{Target: p.To.ID, StateRevision: p.StateRevision, PreviewDigest: p.Digest}}}
-	if _, err := e.Submit(event, Observation{}); err != nil {
+	if _, err := e.Submit(event, userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	state := e.LoadMustSucceed(t).State
@@ -76,7 +76,7 @@ func TestNodeContinuationCannotEnableDisabledResponsibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Submit(approve, Observation{}); err == nil || !bytes.Equal(before, stateBytesOf(t, dir)) {
+	if _, err := e.Submit(approve, userConfirmation()); err == nil || !bytes.Equal(before, stateBytesOf(t, dir)) {
 		t.Fatal("disabled continuation changed authority", err)
 	}
 }

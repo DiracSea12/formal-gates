@@ -44,6 +44,22 @@ func newInstalledStartProject(t *testing.T) installedStartProject {
 		t.Fatal(err)
 	}
 	p := installedStartProject{home: t.TempDir(), project: t.TempDir()}
+	t.Cleanup(func() {
+		// Windows keeps the installed executable or the uninstall helper
+		// mapped for a moment after the test body returns.
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			homeErr := os.RemoveAll(p.home)
+			projectErr := os.RemoveAll(p.project)
+			if (homeErr == nil || os.IsNotExist(homeErr)) && (projectErr == nil || os.IsNotExist(projectErr)) {
+				return
+			}
+			if time.Now().After(deadline) {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
 	testkit.ConfigureNativePaths(t, p.project, "codex", "zcode")
 	p.binary = executablePath(filepath.Join(p.home, ".local", "bin", "formal-gates"))
 	buildInstalledBinaryAt(t, repository, "./cmd/formal-gates", p.binary)
@@ -69,13 +85,15 @@ func newInstalledStartProject(t *testing.T) installedStartProject {
 		p.git(t, args...)
 	}
 	p.base = p.git(t, "rev-parse", "HEAD")
+	p.call(t, nil, "settings", "set", "panelSelection", "false", "--root", p.project, "--scope", "project")
 	p.prepareIntake(t, "requirements.md")
 	return p
 }
 
 func (p *installedStartProject) prepareIntake(t *testing.T, requirementPath string) {
 	t.Helper()
-	output := p.call(t, nil, "workflow", "start", "--machine", "--precheck", "--root", p.project, "--requirement", requirementPath, "--solution", "design.md")
+	// 夹具用户已完成需求澄清；预检记录该完成事实，启动才被接纳。
+	output := p.call(t, nil, "workflow", "start", "--machine", "--precheck", "--clarification-complete", "--root", p.project, "--requirement", requirementPath, "--solution", "design.md")
 	var response struct {
 		facade.IntakePreview
 		Position int `json:"intake"`
@@ -84,11 +102,33 @@ func (p *installedStartProject) prepareIntake(t *testing.T, requirementPath stri
 		t.Fatalf("prepare original intake: %v %s", err, output)
 	}
 	p.preview, p.intake, p.intakePosition = response.IntakePreview, response.IntakeCandidate, response.Position
-	effective, err := facade.StartConfiguration(p.project, "")
+	effective, _, err := settings.LoadConfigurations(p.project, p.home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.call(t, nil, "workflow", "select", "--root", p.project, "--intake", fmt.Sprint(p.intakePosition), "--configuration", effective.ConfigurationName)
+	p.selectIntake(t, effective.ConfigurationName)
+}
+
+func (p installedStartProject) selectIntake(t *testing.T, configuration string) {
+	t.Helper()
+	observed := false
+	output, err := p.confirmation(t, "select_intake", map[string]any{"root": p.project, "intake": p.intakePosition, "configuration": configuration}, func(map[string]any) {
+		if observed {
+			t.Fatal("selection repeated its native form")
+		}
+		observed = true
+	})
+	if err != nil || !observed {
+		t.Fatalf("select original intake: form=%t err=%v output=%s", observed, err, output)
+	}
+	var selection facade.IntakeSelection
+	if err := json.Unmarshal(output, &selection); err != nil || selection.IntakeID != p.intake.IntakeID || selection.Configuration != configuration || selection.Digest == "" {
+		t.Fatalf("select original intake: %+v %v", selection, err)
+	}
+	var candidate facade.IntakeConfirmationReceipt
+	if err := json.Unmarshal(readInstalledFile(t, selection.Candidate), &candidate); err != nil || !reflect.DeepEqual(candidate, p.intake) {
+		t.Fatalf("selection changed its original candidate: %+v %v", candidate, err)
+	}
 }
 
 func (p installedStartProject) git(t *testing.T, args ...string) string {
@@ -109,17 +149,27 @@ func (p installedStartProject) command(input []byte, args ...string) *exec.Cmd {
 	cmd := exec.Command(p.binary, args...)
 	cmd.Dir = p.project
 	cmd.Stdin = bytes.NewReader(input)
-	cmd.Env = testkit.HostFilteredEnvironment(os.Environ(), "HOME="+p.home, "USERPROFILE="+p.home)
+	cmd.Env = testkit.HostFilteredEnvironment(os.Environ(), "HOME="+p.home, "USERPROFILE="+p.home, "LOCALAPPDATA="+p.home, "APPDATA="+p.home, "XDG_CACHE_HOME="+p.home, "XDG_CONFIG_HOME="+p.home)
 	return cmd
 }
 
 func (p installedStartProject) call(t *testing.T, input []byte, args ...string) []byte {
 	t.Helper()
-	output, err := p.command(input, args...).CombinedOutput()
+	// 机器可读结果只走 stdout；stderr 承载面向用户的提示行，
+	// 合并两路会把提示混进 JSON。
+	command := p.command(input, args...)
+	stdout, stderr, err := installedOutput(command)
 	if err != nil {
-		t.Fatalf("installed %v: %v\n%s", args, err, output)
+		t.Fatalf("installed %v: %v\n%s%s", args, err, stdout, stderr)
 	}
-	return output
+	return stdout
+}
+
+func installedOutput(command *exec.Cmd) ([]byte, []byte, error) {
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err := command.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
 func (p installedStartProject) install(t *testing.T, host, scope string) {
@@ -205,10 +255,12 @@ func exchangeInstalledConfirmation(input io.Writer, output io.Reader, tool strin
 				Mode    string `json:"mode"`
 				Message string `json:"message"`
 				Schema  struct {
+					Type       string   `json:"type"`
 					Required   []string `json:"required"`
 					Properties map[string]struct {
-						Type    string `json:"type"`
-						Default any    `json:"default"`
+						Type    string   `json:"type"`
+						Default any      `json:"default"`
+						Enum    []string `json:"enum"`
 					} `json:"properties"`
 				} `json:"requestedSchema"`
 			} `json:"params"`
@@ -225,17 +277,37 @@ func exchangeInstalledConfirmation(input io.Writer, output io.Reader, tool strin
 			return nil, err
 		}
 		if frame.Method != "" {
-			if frame.Method != "elicitation/create" || len(frame.ID) == 0 || frame.Params.Mode != "form" || len(frame.Params.Schema.Properties) != 0 || len(frame.Params.Schema.Required) != 0 {
+			if frame.Method != "elicitation/create" || len(frame.ID) == 0 || frame.Params.Mode != "form" {
 				return nil, fmt.Errorf("service omitted the original explicit confirmation form: %+v", frame)
 			}
 			var original map[string]any
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(frame.Params.Message, "Confirm this exact operation:\n")), &original); err != nil {
-				return nil, err
+			content := map[string]any{}
+			if tool == "select_intake" {
+				choice := frame.Params.Schema.Properties["choice"]
+				if frame.Params.Schema.Type != "object" || len(frame.Params.Schema.Properties) != 1 || !slices.Equal(frame.Params.Schema.Required, []string{"choice"}) || choice.Type != "string" || !slices.Equal(choice.Enum, []string{"select", "cancel"}) {
+					return nil, fmt.Errorf("service changed the original intake selection schema: %+v", frame.Params.Schema)
+				}
+				proposal, ok := arguments.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("selection arguments are not an object")
+				}
+				configuration, ok := proposal["configuration"].(string)
+				if !ok || configuration == "" || !strings.Contains(frame.Params.Message, "配置「"+configuration+"」") {
+					return nil, fmt.Errorf("selection form lost its proposed configuration: %q", frame.Params.Message)
+				}
+				content["choice"] = "select"
+			} else {
+				if len(frame.Params.Schema.Properties) != 0 || len(frame.Params.Schema.Required) != 0 {
+					return nil, fmt.Errorf("service changed the original explicit confirmation schema: %+v", frame.Params.Schema)
+				}
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(frame.Params.Message, "Confirm this exact operation:\n")), &original); err != nil {
+					return nil, fmt.Errorf("decode confirmation message %q: %w", frame.Params.Message, err)
+				}
 			}
 			if check != nil {
 				check(original)
 			}
-			if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"action": "accept", "content": map[string]any{}}}); err != nil {
+			if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"action": "accept", "content": content}}); err != nil {
 				return nil, err
 			}
 			continue

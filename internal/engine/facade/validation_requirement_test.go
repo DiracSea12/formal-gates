@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/engine/testkit"
 )
 
 // confirmValidationWork submits the same semantic document with a formatting
@@ -223,7 +224,9 @@ func materializeUnchangedCandidate(d *validationDriver, candidate coverage.Valid
 }
 
 func TestRequirementGateRedoPreservesCarriedQAExecution(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, delivery := range []string{"completed", "in-flight", "staged", "retry", "terminal-first"} {
 		t.Run(delivery, func(t *testing.T) {
 			d := newValidationDriver(t, "blackbox", "quality")
@@ -397,6 +400,7 @@ func TestRequirementCarryPreservesRequiredAffectedExecution(t *testing.T) {
 // Explicit carry retains original delivery facts while the confirmed document
 // is assembled into its own candidate through the native receipt owner.
 func TestDeliveredCandidateRequalifiesAfterExplicitCarry(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	identities := snapshotRepoCommits(t, root, "implementation", "review input")
@@ -420,7 +424,7 @@ func TestDeliveredCandidateRequalifiesAfterExplicitCarry(t *testing.T) {
 		if _, _, err := d.f.engine.Drive(protocol.Observation{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := d.f.driveNative(); err != nil {
+		if _, err := d.f.driveNative(nil); err != nil {
 			t.Fatal(err)
 		}
 		current, err := d.f.engine.Load()
@@ -488,6 +492,7 @@ func TestDeliveredCandidateRequalifiesAfterExplicitCarry(t *testing.T) {
 }
 
 func TestRequirementRedoStopsOriginalExecutionBeforeReplacement(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, status := range []string{"spawned", "awaiting-result", "unknown", "attached", "unstarted-claim", "failed"} {
 		t.Run(status, func(t *testing.T) {
@@ -722,6 +727,7 @@ func TestRequirementRedoStopsOriginalExecutionBeforeReplacement(t *testing.T) {
 }
 
 func TestRequirementRedoReviewSeriesWaitForOriginalStop(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, kind := range []review.Action{review.ProductReview, review.StartReadiness} {
 		for _, terminal := range []bool{false, true} {
@@ -837,6 +843,7 @@ func TestRequirementRedoReviewSeriesWaitForOriginalStop(t *testing.T) {
 	}
 }
 func TestRequirementRedoTracksLatestReplacementAndPreservesIndependentWorker(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]

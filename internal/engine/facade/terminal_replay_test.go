@@ -6,15 +6,108 @@ import (
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestTerminalControlReplayPreservesAcceptedEvents(t *testing.T) {
+	requireEndToEnd(t)
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	isolatedHome := t.TempDir()
+	t.Setenv("HOME", isolatedHome)
+	t.Setenv("USERPROFILE", isolatedHome)
+	t.Setenv("LOCALAPPDATA", isolatedHome)
+	t.Setenv("APPDATA", isolatedHome)
+	t.Setenv("XDG_CACHE_HOME", isolatedHome)
+	t.Setenv("XDG_CONFIG_HOME", isolatedHome)
+	root := t.TempDir()
+	base := snapshotRepoCommits(t, root)[0]
+	d := startValidationDriverAtVCS(t, root, DefaultProvider, nil, base, nil)
+	request, err := d.f.PrepareControl(ControlInput{Request: protocol.ControlAbort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestReceipt, run, err := d.f.SubmitConversationControl(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.run = run
+	decision, err := d.f.PrepareControl(ControlInput{Ask: askPosition(t, run, protocol.ControlAbort), Choice: "abort", Reason: "Fixture user stops this run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisionReceipt, run, err := d.f.SubmitConversationControl(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.run = run
+	d.drive()
+	if d.run.Status != "ABORTED" {
+		t.Fatalf("abort did not complete: %s", d.run.Status)
+	}
+	f, err := Open(root, d.f.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(f.stateDir, "state.json")
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("terminal state was not cleaned: %v", err)
+	}
+	before, err := os.ReadFile(terminalSummaryPath(f.stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		candidate ControlCandidate
+		receipt   protocol.Acceptance
+	}{{request, requestReceipt}, {decision, decisionReceipt}} {
+		for i := 0; i < 2; i++ {
+			for _, submit := range []func(ControlCandidate) (protocol.Acceptance, Run, error){func(candidate ControlCandidate) (protocol.Acceptance, Run, error) { return f.SubmitControl(candidate) }, func(candidate ControlCandidate) (protocol.Acceptance, Run, error) {
+				return f.SubmitUserControl(candidate, func(any) error { t.Fatal("replay requested another decision"); return nil })
+			}, f.SubmitConversationControl} {
+				receipt, terminal, err := submit(item.candidate)
+				if err != nil || !reflect.DeepEqual(receipt, item.receipt) || terminal.Status != "ABORTED" {
+					t.Fatalf("accepted control replay: %+v %s %v", receipt, terminal.Status, err)
+				}
+			}
+		}
+	}
+	changed := decision
+	changedDecision := *decision.Event.Decide
+	changedDecision.Choice = "different"
+	changed.Event.Decide = &changedDecision
+	if _, _, err := f.SubmitControl(changed); err == nil || !strings.Contains(err.Error(), string(protocol.CodeDuplicateEventMismatch)) {
+		t.Fatalf("changed event replay: %v", err)
+	}
+	unknown := decision
+	unknown.Event.ID = "never-accepted"
+	if _, _, err := f.SubmitControl(unknown); err == nil || !strings.Contains(err.Error(), string(protocol.CodeNotInitialized)) {
+		t.Fatalf("unaccepted terminal event: %v", err)
+	}
+	foreign := decision
+	foreign.Root = t.TempDir()
+	if _, _, err := f.SubmitControl(foreign); err == nil {
+		t.Fatal("foreign control candidate was accepted")
+	}
+	after, err := os.ReadFile(terminalSummaryPath(f.stateDir))
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("control replay changed terminal evidence: %v", err)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("control replay recreated active state: %v", err)
+	}
+}
 
 // Terminal reads and accepted-event replay expose retained review facts without
 // changing the immutable summary or recreating active state.
 func TestTerminalReadsRetainReviewFacts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -104,6 +197,7 @@ func TestTerminalReadsRetainReviewFacts(t *testing.T) {
 // Each supported abort control preserves its accepted business identity while
 // signed workers finish through their original lifecycle and typed receipts.
 func TestTerminalAbortDecisionSurvivesLaterHostFacts(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, control := range []protocol.ControlKind{protocol.ControlAbort, protocol.ControlValidation, protocol.ControlRecovery} {
 		t.Run(string(control), func(t *testing.T) {
@@ -256,6 +350,7 @@ func TestTerminalAbortDecisionSurvivesLaterHostFacts(t *testing.T) {
 
 // Accepted events retain their original receipts across every terminal cleanup seam.
 func TestTerminalEventReceiptSurvivesCleanup(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, seam := range []string{"before-cleanup", "after-cleanup", "intent-before-cleanup", "cleanup-before-summary", "summary-before-intent-removal"} {
 		t.Run(seam, func(t *testing.T) {

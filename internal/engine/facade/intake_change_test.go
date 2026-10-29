@@ -18,6 +18,7 @@ import (
 // User edits use the same complete material preview and typed confirmation at
 // review, route, development and validation boundaries on a native microproject.
 func TestUserRequirementEditsConfirmCompleteSourceAtBusinessBoundaries(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	second := "\n### REQ-002：错误输入\n\n#### 要求\n错误输入拒绝。\n\n#### 验收条件\n- AC-002：错误输入退出码非零。\n\n#### 来源\n用户要求。\n"
 	original := strings.Replace(validationDocument, "正常输入成功，错误输入拒绝。", "正常输入退出码零。", 1) + second
@@ -185,6 +186,7 @@ func TestUserRequirementEditsConfirmCompleteSourceAtBusinessBoundaries(t *testin
 }
 
 func TestRequirementChangePreservesSelectedMaterials(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, scenario := range []string{"independent", "same-content", "updated-solution", "changed-solution", "changed-reference"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -388,6 +390,7 @@ func TestRequirementChangePreservesSelectedMaterials(t *testing.T) {
 }
 
 func TestResetReconfirmsCurrentSelectedMaterials(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	snapshotRepoCommits(t, root)

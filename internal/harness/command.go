@@ -3,6 +3,7 @@ package harness
 import (
 	"fmt"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/vcs"
 	"io"
 )
 
@@ -10,8 +11,12 @@ import (
 // Native adapters receive the same services during ordinary turns and recovery.
 type ExecutionServices struct {
 	Admit          func(string, map[string]any) (func(), error)
+	AdmitWorkspace func(string, map[string]any) (vcs.RuntimeFiles, func(), error)
 	ClaimMessage   func(string, string, bool) (*protocol.TaskMessage, error)
 	ReceiptMessage func(string, protocol.TaskMessage) error
+	Messages       func(string, string, int) ([]protocol.TaskMessage, error)
+	EvidenceWindow func(string, string) (func(), error)
+	Payload        func(string, string, protocol.TaskMessage) ([]byte, error)
 }
 
 func admitExecution(directory string, request map[string]any, services []ExecutionServices) (func(), error) {

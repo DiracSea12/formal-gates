@@ -1059,7 +1059,7 @@ func mustLifecycleEvent(t *testing.T, id, correlation, identity, event string) E
 func TestOperatorObservationAdmits(t *testing.T) {
 	t.Parallel()
 	engine, _, plan, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, _, err := engine.IssueFromPlan(plan, decision.Admission{Capacity: 4}, observedInput); err != nil {
 		t.Fatalf("issue: %v", err)
 	}

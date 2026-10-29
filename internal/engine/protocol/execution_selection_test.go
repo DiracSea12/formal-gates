@@ -518,6 +518,17 @@ func TestResumedWorkerKeepsOriginalChoiceAndExactStop(t *testing.T) {
 	if _, err := e.stopControlledWorkers(s, "stop-original", "Stop ", 6, true); err != nil {
 		t.Fatal(err)
 	}
+	if s.PendingActions[pending.ActionID] != pending {
+		t.Fatal("the signed termination released the original target before its acknowledgement")
+	}
+	for _, intent := range s.PendingHostActions {
+		if intent.Terminate != nil && intent.Terminate.WorkerActionID == pending.ActionID {
+			s.HostActionReceipts[intent.ActionID] = HostActionReceipt{ActionID: intent.ActionID, Operation: HostActionTerminateAgent, Provider: choice.Provider, Status: HostActionStatusExecuted}
+		}
+	}
+	if _, err := e.stopControlledWorkers(s, "stop-original", "Stop ", 7, true); err != nil {
+		t.Fatal(err)
+	}
 	if got, ok := s.ActionExecutionChoice(pending.ActionID); !ok || !got.Equal(choice) || !s.executionChoice(s.ObsoleteActions[pending.ActionID].Bindings).Equal(choice) {
 		t.Fatal("retirement changed the original execution selection", got, ok)
 	}

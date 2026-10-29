@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 	"reflect"
 	"testing"
 )
 
 func TestGateImpactKeepsItsCandidateAndOriginalResponsibility(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, choice := range []string{"INHERIT", "RERUN"} {
 		for _, route := range []bool{false, true} {
 			name := choice

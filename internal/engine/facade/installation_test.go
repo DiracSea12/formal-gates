@@ -126,7 +126,9 @@ func TestRetainedInstallationKeepsNamespaceAndReadOnlyReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted, _, err := d.f.Submit(event)
+	// Cancelling the run is a protected control; the user's direct interaction
+	// records it, and its exact replay is read-only on every submit path.
+	accepted, _, err := submitDirectUser(t, d.f, event)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +151,6 @@ func TestRetainedInstallationKeepsNamespaceAndReadOnlyReplay(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	advanceInstallation(t, d.f.admission)
 	reopened, err := Open(d.f.root, d.f.runID)
 	if err != nil {
 		t.Fatal(err)
@@ -173,8 +174,12 @@ func TestRetainedInstallationKeepsNamespaceAndReadOnlyReplay(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(replayed, accepted) {
 		t.Fatalf("stable replay=%+v err=%v", replayed, err)
 	}
+	advanceInstallation(t, d.f.admission)
+	if _, err := Open(d.f.root, d.f.runID); !errors.Is(err, errStaleFencingToken) {
+		t.Fatalf("stale active run opened through a different namespace: %v", err)
+	}
 	next, _ := protocol.NewRequestEvent("another-stop", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Abort"})
-	if _, _, err := reopened.Submit(next); !errors.Is(err, errStaleFencingToken) {
+	if _, _, err := submitDirectUser(t, reopened, next); !errors.Is(err, errStaleFencingToken) {
 		t.Fatalf("stale new event=%v", err)
 	}
 	if after := installationFiles(t, d.f.root); !reflect.DeepEqual(before, after) {
@@ -320,6 +325,7 @@ func TestPersistenceRecoveryUsesOwningInstallation(t *testing.T) {
 // acceptance on replay. Independent input must be read against the recovered
 // revision before acceptance.
 func TestSubmitPreservesPendingCommitAndReplay(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, point := range []persistence.FaultPoint{persistence.FaultIntentAfter, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
 		for _, replay := range []bool{false, true} {
@@ -348,7 +354,7 @@ func TestSubmitPreservesPendingCommitAndReplay(t *testing.T) {
 					t.Fatal(err)
 				}
 				d.f.store, d.f.engine = store, engine
-				if _, _, err := d.f.Submit(original); !errors.Is(err, persistence.ErrInjectedCrash) {
+				if _, _, err := submitFixtureEvent(t, d.f, original); !errors.Is(err, persistence.ErrInjectedCrash) {
 					t.Fatalf("interrupted public submit: %v", err)
 				}
 				statePath := filepath.Join(d.f.stateDir, "state.json")
@@ -397,7 +403,7 @@ func TestSubmitPreservesPendingCommitAndReplay(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				acceptance, _, err := f.Submit(submitted)
+				acceptance, _, err := submitFixtureEvent(t, f, submitted)
 				if point == persistence.FaultIntentAfter {
 					var conflict *persistence.RevisionConflictError
 					if !errors.As(err, &conflict) || conflict.Expected != baseline.Revision || conflict.Observed != durable.Revision {
@@ -407,7 +413,7 @@ func TestSubmitPreservesPendingCommitAndReplay(t *testing.T) {
 					if loadErr != nil || recovered.Revision != durable.Revision || !reflect.DeepEqual(recovered.State, &durable.Content) {
 						t.Fatalf("stale submit changed original durable state: %+v %v", recovered, loadErr)
 					}
-					acceptance, _, err = f.Submit(submitted)
+					acceptance, _, err = submitFixtureEvent(t, f, submitted)
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -502,6 +508,25 @@ func TestNewInstallationStartsWithoutWritingFencedOwnerPeer(t *testing.T) {
 	}
 	if after := installationFiles(t, old.stateDir); !reflect.DeepEqual(before, after) {
 		t.Fatal("new installation wrote fenced peer")
+	}
+}
+
+func TestOwnerPeerOpenFailurePreventsStart(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	transcript := filepath.Join(t.TempDir(), "owner.jsonl")
+	writeTranscript(t, transcript, []string{intervalBaseLine})
+	old := startIntervalRun(t, root, "old-owner", transcript)
+	if err := os.Remove(filepath.Join(old.stateDir, "request.json")); err != nil {
+		t.Fatal(err)
+	}
+	before := installationFiles(t, old.stateDir)
+	_, _, err := startWithSelectedIntake(t, StartOptions{Root: root, VCSRunner: testkit.NewFrozenGitRepo(), Owner: OwnerBinding{Transcript: transcript, Provider: meteredProvider}, Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "new-owner", IntakeConfirmationReceipt: testReceipt()}, Admission: &old.admission})
+	if err == nil || !strings.Contains(err.Error(), "open overlapping peer run \"old-owner\"") || !strings.Contains(err.Error(), "intake receipt is unavailable") {
+		t.Fatalf("peer open failure=%v", err)
+	}
+	if after := installationFiles(t, old.stateDir); !reflect.DeepEqual(before, after) {
+		t.Fatal("start wrote peer with unavailable intake receipt")
 	}
 }
 
@@ -832,6 +857,7 @@ func TestFencedUnknownAttachmentPreservesItsObservation(t *testing.T) {
 }
 
 func TestPromotionFencingPreservesIntentAndExecutedNativeFact(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, window := range []string{"before-intent", "before-effect", "before-result"} {
 		t.Run(window, func(t *testing.T) {
@@ -923,6 +949,7 @@ func TestPromotionFencingPreservesIntentAndExecutedNativeFact(t *testing.T) {
 }
 
 func TestSliceReceiptUsesOriginalRunAdmissions(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, window := range []string{"publish", "handoff", "discovery", "replay"} {
 		t.Run(window, func(t *testing.T) {
@@ -996,6 +1023,7 @@ func TestSliceReceiptUsesOriginalRunAdmissions(t *testing.T) {
 }
 
 func TestCheckpointFencingLeavesTheChildActive(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	child := promotedSlice(t, "selected", OwnerBinding{})
 	before, err := os.ReadFile(filepath.Join(child.f.stateDir, "state.json"))
@@ -1046,6 +1074,7 @@ func (runner *admittedGitRunner) RunRaw(dir, command string, input []byte, args 
 }
 
 func TestNativePromotionHoldsItsActualAdmissionWindow(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	identities := snapshotRepoCommits(t, root, "application", "reviewed changes")

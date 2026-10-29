@@ -317,7 +317,7 @@ func TestZcodePathFreezeKeepsIndependentPathsAndFreshProofs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := zcodeValidateBinding(binding); err != nil {
+		if err := registeredNativeImplementation(t, "zcode").validateBinding(binding); err != nil {
 			t.Fatal(err)
 		}
 		if getOf(getOf(binding, "launch"), "executable") != a.executable || getOf(getOf(binding, "launch"), "script") != a.script {
@@ -338,7 +338,7 @@ func TestZcodePathFreezeKeepsIndependentPathsAndFreshProofs(t *testing.T) {
 	if err := os.WriteFile(a.script, []byte("changed script"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := zcodeValidateBinding(original); err == nil {
+	if err := registeredNativeImplementation(t, "zcode").validateBinding(original); err == nil {
 		t.Fatal("original invocation proof accepted a changed script")
 	}
 	current, err := zcodeConfiguredBinding(reopened.Values)

@@ -247,7 +247,9 @@ func TestOwnerBaselineAndTerminalDelta(t *testing.T) {
 		`{"type":"assistant","uuid":"base-1","message":{"usage":{"input_tokens":100,"output_tokens":40,"cache_read_input_tokens":10}}}`,
 		`{"type":"assistant","uuid":"delta-1","message":{"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":1}}}`,
 	})
-	run, err = abortVerifiedRun(t, f)
+	driver := &validationDriver{t: t, f: f, run: run}
+	abortRun(t, driver)
+	run, err = f.Drive()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,11 +286,13 @@ func TestOwnerMissingBaselineMarksUnavailable(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	verifiedStartFixture(t, root)
-	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: OwnerBinding{Transcript: filepath.Join(root, "missing.jsonl"), Provider: "claude-code"}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "owner-missing", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: OwnerBinding{Transcript: filepath.Join(root, "missing.jsonl"), Provider: "claude-code"}, VCSRunner: testkit.NewFrozenGitRepo(), Request: StartRequest{RunID: "owner-missing", BaseSnapshot: testkit.FrozenSnapshot, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: testReceipt()}, Admission: testAdmission(t, root, "candidate", "sha256:package", DefaultProvider)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := abortVerifiedRun(t, f)
+	driver := &validationDriver{t: t, f: f, run: run}
+	abortRun(t, driver)
+	run, err = f.Drive()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -132,7 +132,7 @@ func TestClaudeResolvePathsDerivesScriptFromExtensionCliJS(t *testing.T) {
 	for i := 2; i+1 < len(argv); i++ {
 		options[argv[i]] = argv[i+1]
 	}
-	if options["--tools"] != "" || options["--allowedTools"] != "mcp__formal-gates__workspace,mcp__formal-gates__submit_semantics" || options["--settings"] != "" {
+	if options["--tools"] != "" || options["--allowedTools"] != "" || options["--settings"] != "" || options["--permission-prompt-tool"] != "stdio" || options["--input-format"] != "stream-json" {
 		t.Fatalf("managed tool selection or native settings changed: %v", argv)
 	}
 	if nativeBindingEnvironment(binding)["CLAUDE_CONFIG_DIR"] != native["claudeConfigRoot"] {

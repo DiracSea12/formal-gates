@@ -2,6 +2,21 @@ package host
 
 import "testing"
 
+func TestConfirmationUsesVerifiedNativePolicyContract(t *testing.T) {
+	for _, descriptor := range All() {
+		if !descriptor.Installable {
+			continue
+		}
+		want := ConfirmationHostPermission
+		if descriptor.ID == Codex {
+			want = ConfirmationElicitation
+		}
+		if descriptor.Confirmation != want {
+			t.Errorf("%s ordinary confirmation source=%q want=%q", descriptor.ID, descriptor.Confirmation, want)
+		}
+	}
+}
+
 func TestRegistryExposesFiniteInstallableHostCapabilities(t *testing.T) {
 	for _, want := range []struct {
 		value       string

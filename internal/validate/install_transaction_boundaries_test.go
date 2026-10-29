@@ -115,6 +115,7 @@ func installFixtureSource(t *testing.T) string {
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
 		copyValidateTestFile(t, repoRootValidateTest(t), root, "internal/harness/"+name)
 	}
+	copyHostDriverSources(t, root)
 	return root
 }
 
@@ -450,7 +451,7 @@ func TestBootstrapReceiptBindsExactRegistryIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepareInstalledRuntimeFixture(t, source, targets[0].targetPath)
+	prepareInstalledRuntimeFixture(t, source, targets[0], launcher)
 	installWriteFile(t, launcher, installReadFile(t, filepath.Join(source, "bin", nativeBinaryName())), 0o700)
 	report, err := Install(InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Bootstrap: true})
 	if err != nil {
@@ -1145,7 +1146,7 @@ func installCreateSourceArchive(t *testing.T, path string) {
 	}
 }
 
-func TestBootstrapWrappersForwardOnlyToStableOwner(t *testing.T) {
+func TestBootstrapWrappersUseVerifiedReleaseOwner(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("wrapper fixture is for supported Unix release platforms")
@@ -1239,7 +1240,7 @@ esac
 	powershell := string(installReadFile(t, filepath.Join(root, "install.ps1")))
 	unixWrapper := string(installReadFile(t, script))
 	batch := string(installReadFile(t, filepath.Join(root, "install.bat")))
-	for _, required := range []string{"--release-root", "--binary-target", "install", "--bootstrap", "& $formalBinary @args", "& $formalBinary @bootstrapArgs"} {
+	for _, required := range []string{"--release-root", "--binary-target", "install", "--bootstrap", "& $installOwner @args", "& $formalBinary @bootstrapArgs"} {
 		if !strings.Contains(powershell, required) {
 			t.Fatalf("PowerShell wrapper omits native-owner delegation %q", required)
 		}
@@ -1257,15 +1258,33 @@ esac
 		"INSTALL_SOURCE_ZIP="+sourceZip, "INSTALL_BINARY="+binaryAsset, "INSTALL_CANARY="+canary,
 		"INSTALL_CHECKSUMS="+checksums, "INSTALL_OWNER_LOG="+logPath,
 	)
+	reject := exec.Command("bash", script, "--host", "codex", "--scope", "project", "--project", project, "--skip-hooks")
+	reject.Dir, reject.Env = upgrade.Dir, upgrade.Env
+	beforeCalls := installReadFile(t, logPath)
+	if output, err := reject.CombinedOutput(); err == nil || !strings.Contains(string(output), "re-run with --force to upgrade") {
+		t.Fatalf("different stable release was not rejected before installation: %v\n%s", err, output)
+	}
+	if !bytes.Equal(installReadFile(t, launcher), oldStable) || !bytes.Equal(installReadFile(t, logPath), beforeCalls) {
+		t.Fatal("unforced release upgrade changed stable bytes or invoked a native owner")
+	}
 	if output, err := upgrade.CombinedOutput(); err != nil {
 		t.Fatalf("stable upgrade wrapper failed: %v\n%s", err, output)
 	}
 	lines = strings.Split(strings.TrimSpace(string(installReadFile(t, logPath))), "\n")
-	if len(lines) != 4 || !strings.HasPrefix(lines[2], "old ") || !strings.HasPrefix(lines[3], "old ") {
-		t.Fatalf("existing stable launcher was overwritten before native ownership: %q", lines)
+	if len(lines) != 4 || strings.HasPrefix(lines[2], "old ") || strings.HasPrefix(lines[2], launcher+" ") || !strings.HasSuffix(strings.SplitN(lines[2], " install ", 2)[0], "/source/formal-gates-install/bin/formal-gates") || !strings.HasPrefix(lines[3], launcher+" ") {
+		t.Fatalf("upgrade did not use verified release owner and published stable bootstrap: %q", lines)
 	}
-	if got := string(installReadFile(t, launcher)); got != string(oldStable) {
-		t.Fatalf("existing stable launcher changed during wrapper preflight: %q", got)
+	if got := installReadFile(t, launcher); !bytes.Equal(got, installReadFile(t, binaryAsset)) {
+		t.Fatalf("native owner did not publish candidate launcher: %q", got)
+	}
+	newTarget := exec.Command("bash", script, "--host", "codex", "--scope", "project", "--project", t.TempDir(), "--skip-hooks")
+	newTarget.Dir, newTarget.Env = upgrade.Dir, upgrade.Env
+	if output, err := newTarget.CombinedOutput(); err != nil {
+		t.Fatalf("matching stable release could not install a new target without force: %v\n%s", err, output)
+	}
+	lines = strings.Split(strings.TrimSpace(string(installReadFile(t, logPath))), "\n")
+	if len(lines) != 6 || !strings.HasPrefix(lines[4], launcher+" ") || !strings.HasPrefix(lines[5], launcher+" ") {
+		t.Fatalf("matching release did not keep the stable installation and bootstrap entry: %q", lines)
 	}
 	if !strings.Contains(batch, "install.ps1") || strings.Contains(powershell, "SymbolicLink") || strings.Contains(powershell, "Remove-Item $installRoot") {
 		t.Fatal("Windows wrappers retain a second pointer-mutating transaction")

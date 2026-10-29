@@ -154,6 +154,12 @@ func overlayPaths(root, home string) []string {
 	return []string{filepath.Join(home, ".config", "formal-gates", "config.json"), filepath.Join(root, ".gates", "config.json")}
 }
 
+// GateDirs returns the user and project gate directories beside their overlays.
+func GateDirs(root, home string) (user, project string) {
+	paths := overlayPaths(root, home)
+	return filepath.Join(filepath.Dir(paths[0]), "gates"), filepath.Join(filepath.Dir(paths[1]), "gates")
+}
+
 // applyOverlay is the single-file parser and validator for persisted and edited
 // configuration. A project cap can retain precedence over the user cap field.
 func applyOverlay(e *Effective, configurations *configurationSet, path string, data []byte, preserveTokenCap bool) error {

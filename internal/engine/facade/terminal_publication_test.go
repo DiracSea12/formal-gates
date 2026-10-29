@@ -11,6 +11,7 @@ import (
 
 // Public terminal status waits for the immutable summary committed by Drive.
 func TestAbortPublicationWaitsForCleanup(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := nativeMasterDriver(t)
 	for id := range d.run.PendingActions {
@@ -108,7 +109,7 @@ func settleAbortForPublication(t *testing.T, d *validationDriver) {
 		if snapshot.State.Phase == runtime.PhaseTerminal {
 			return
 		}
-		progress, err := d.f.driveNative()
+		progress, err := d.f.driveNative(nil)
 		if err != nil {
 			t.Fatal(err)
 		}

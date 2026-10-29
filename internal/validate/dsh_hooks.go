@@ -2,21 +2,19 @@ package validate
 
 import (
 	"bytes"
-	"crypto/sha256"
-	_ "embed"
 	"fmt"
 	yaml "gopkg.in/yaml.v3"
 
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
 // DeepSeek Harness (DSH) 没有内置的 hooks.json 协议。安装器使用最小 Cordis
 // 插件：在 tools/pre-execute 上调用原生 `formal-gates hook decide`，并把控制
 // 服务的确认请求交给当前根代理的 userQuestions 真人 UI。
-// 插件文件写在已安装的 skill 目录内，home 级 `cordis.patch.yml` 用相对 specifier
+// 插件文件来自候选包源文件 internal/validate/dsh_plugin.mjs（dshPluginDriver），
+// 写在已安装的 skill 目录内，home 级 `cordis.patch.yml` 用相对 specifier
 // 引用它。DSH 将插入项的相对路径锚定在 patch 文件所在目录，所以 home patch
 // 写 `./skills/...`：任何机器、任何 profile 都会解析回 `$DSH_HOME/skills/...`，
 // 不携带用户名或盘符。插件按宿主平台解析用户级固定 stable launcher；
@@ -27,15 +25,11 @@ import (
 // 只安装 skill 与宿主指令文件，不写 hook 补丁；需要 hook 集成时安装 global。
 
 const (
-	dshPluginEntryID  = "formal-gates-dsh"
-	dshPluginFileRel  = "plugin/formal-gates.mjs"
-	dshPluginFileMode = 0o600
-	dshPluginRelName  = "./skills/formal-gates/plugin/formal-gates.mjs"
-	dshPatchFileName  = "cordis.patch.yml"
+	dshPluginEntryID = "formal-gates-dsh"
+	dshPluginFileRel = "plugin/formal-gates.mjs"
+	dshPluginRelName = "./skills/formal-gates/plugin/formal-gates.mjs"
+	dshPatchFileName = "cordis.patch.yml"
 )
-
-//go:embed dsh_plugin.mjs
-var dshPluginSource string
 
 // dshInstallTargetPaths owns every DSH path decision for one platform here, so
 // host-specific switches in install.go stay small: global resolves $DSH_HOME
@@ -69,25 +63,9 @@ func dshPluginPath(target installTarget) string {
 	return filepath.Join(target.targetPath, filepath.FromSlash(dshPluginFileRel))
 }
 
-func dshHookPackageFiles() []PackageEntry {
-	mode := uint32(dshPluginFileMode)
-	if runtime.GOOS == "windows" {
-		// Windows reports writable regular files with permission bits 0666.
-		mode = 0o666
-	}
-	sum := sha256.Sum256([]byte(dshPluginSource))
-	return []PackageEntry{{Path: dshPluginFileRel, Mode: mode, Size: int64(len(dshPluginSource)), SHA256: fmt.Sprintf("%x", sum)}}
-}
-
 func configureDshHook(target installTarget) (bool, error) {
 	if strings.TrimSpace(target.hookConfig) == "" {
 		return false, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(dshPluginPath(target)), 0o700); err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(dshPluginPath(target), []byte(dshPluginSource), dshPluginFileMode); err != nil {
-		return false, err
 	}
 	doc, err := readDshPatch(target.hookConfig)
 	if err != nil {

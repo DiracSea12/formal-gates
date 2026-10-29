@@ -14,9 +14,97 @@ package harness
 
 import (
 	"fmt"
+	"formal-gates/internal/host"
 	"path/filepath"
 	"time"
 )
+
+// acpPermissionInteraction owns the shared ACP request-permission contract.
+// The frame shapes follow @agentclientprotocol/sdk's permission schemas:
+//
+//   - Request params: @agentclientprotocol/sdk 1.4.0 (the SDK the dsh acp app
+//     imports) schema/zod.gen.js zRequestPermissionRequest -
+//     {sessionId, toolCall: {toolCallId, ...}, options: [{optionId, name,
+//     kind: allow_once|allow_always|reject_once|reject_always}]}. The dsh acp
+//     app builds exactly this on its approval/request hook
+//     (@deepseek-ai/dsh-acp lib/index.js, "approval/request" handler) with
+//     option ids "allow-once" and "reject-once".
+//   - Request identity: ACP has no id inside the params; the JSON-RPC frame id
+//     is it (sdk dist/jsonrpc.js prepareRequest: {jsonrpc: "2.0", id:
+//     nextRequestId++, method, params}; one connection assigns each id once
+//     and ACP never re-announces).
+//   - Reply shape: zRequestPermissionResponse - {outcome: {outcome:
+//     "selected", optionId}} or {outcome: {outcome: "cancelled"}}. The dsh
+//     acp app reads exactly `outcome.outcome === "cancelled"` and
+//     `outcome.optionId === "allow-once"` off the reply.
+var acpPermissionInteraction = nativeInteractionSpec{
+	method: "session/request_permission",
+	requestID: func(params map[string]any, frameID any) (string, error) {
+		if frameID == nil {
+			return "", &bindingError{message: "ACP_INTERACTION: permission request carries no frame id"}
+		}
+		return nativeSerializeID(frameID), nil
+	},
+	summary: func(params map[string]any) string {
+		toolCall := objectOrEmpty(getOf(params, "toolCall"))
+		if id := textOf(getOf(toolCall, "toolCallId")); id != "" && id != "null" {
+			return "permission for tool call " + id
+		}
+		return "permission request"
+	},
+	options: func(params map[string]any) any { return getOf(params, "options") },
+	body: func(params map[string]any) map[string]any {
+		// The toolCall names the operation being approved (its toolCallId and
+		// whatever else the host put in it) and persists verbatim.
+		return nativePickParams(params, "toolCall")
+	},
+	reply: func(params map[string]any, choice nativeAnswerChoice) (map[string]any, error) {
+		if choice.Cancel {
+			return map[string]any{"result": map[string]any{
+				"outcome": map[string]any{"outcome": "cancelled"}}}, nil
+		}
+		for _, option := range listOf(getOf(params, "options")) {
+			if valuesEqual(getOf(option, "optionId"), choice.OptionID) {
+				return map[string]any{"result": map[string]any{"outcome": map[string]any{
+					"outcome": "selected", "optionId": choice.OptionID}}}, nil
+			}
+		}
+		return nil, &blockedError{message: "ACP_INTERACTION: option is not one the host offered: " + choice.OptionID}
+	},
+}
+
+// acpObservesDelivered is ACP's attribution rule for a delivered hold's
+// continuation (hooks.observes). Two kinds of fact may confirm it:
+//
+//   - A session/update of the held session whose tool-card update names the
+//     held request's toolCallId. The host's own protocol stack (dsh-acp
+//     lib/index.js toolCallUpdate/toolResultUpdate) puts toolCallId at the
+//     update's top level with sessionUpdate "tool_call" or "tool_call_update"
+//     and content an array; metadata updates - available_commands_update, mode
+//     or title traffic - name no tool call and never confirm.
+//   - A plain response frame. While a hold is delivered this adapter's request
+//     loop has exactly one request in flight - that session's prompt, because
+//     request sends one frame and blocks on its matching reply - so a response
+//     arriving then is the original operation answering.
+func acpObservesDelivered(hold *nativePendingHold, message map[string]any) bool {
+	if !isLiveMethod(getOf(message, "method")) {
+		return true
+	}
+	if !valuesEqual(message["method"], "session/update") {
+		return false
+	}
+	params := objectOrEmpty(getOf(message, "params"))
+	if !valuesEqual(getOf(params, "sessionId"), getOf(hold.params, "sessionId")) {
+		return false
+	}
+	toolCallID, _ := getOf(objectOrEmpty(getOf(hold.params, "toolCall")), "toolCallId").(string)
+	update := objectOrEmpty(getOf(params, "update"))
+	kind := getOf(update, "sessionUpdate")
+	if !valuesEqual(kind, "tool_call") && !valuesEqual(kind, "tool_call_update") {
+		return false
+	}
+	return toolCallID != "" && valuesEqual(getOf(update, "toolCallId"), toolCallID)
+}
 
 // acpEnvelope is the JSON-RPC 2.0 frame shape every ACP host speaks.
 func acpEnvelope(value map[string]any) map[string]any {
@@ -55,6 +143,31 @@ func acpVerifyStart(_ any, acknowledgement any, identity string) error {
 		return fmt.Errorf("native session acknowledgement differs")
 	}
 	return nil
+}
+
+// readACPRecoveryInputs reads both original artifacts before checking their
+// workspace binding and retains their original field values.
+func readACPRecoveryInputs(directory, prefix string) (any, any, error) {
+	identity, err := readJSONFile(filepath.Join(directory, "identity.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	workspace, err := mustEntry(identity, "workspace")
+	if err != nil {
+		return nil, nil, err
+	}
+	requestWorkspace, err := mustEntry(request, "workspace")
+	if err != nil {
+		return nil, nil, err
+	}
+	if !valuesEqual(workspace, requestWorkspace) {
+		return nil, nil, &blockedError{message: prefix + "_RECONCILE: workspace changed"}
+	}
+	return identity, request, nil
 }
 
 // acpDispatch is the shared front of an ACP execute request: the platform
@@ -255,4 +368,59 @@ func (s *acpSession) close() {
 	}
 	s.attached = false
 	_ = s.client.close()
+}
+
+func acpSelectionCatalogue(raw any) host.SelectionCatalogue {
+	catalogue := host.SelectionCatalogue{Source: "ACP configOptions"}
+	for _, option := range listOf(getOf(raw, "configOptions")) {
+		switch getOf(option, "id") {
+		case "model":
+			catalogue.Current.Model = nativeSelectionString(getOf(option, "currentValue"))
+			var collect func(any)
+			collect = func(options any) {
+				for _, entry := range listOf(options) {
+					if nested, ok := entryOf(entry, "options"); ok {
+						collect(nested)
+					} else if value := nativeSelectionString(getOf(entry, "value")); value != "" {
+						catalogue.Models = append(catalogue.Models, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "name"))})
+					}
+				}
+			}
+			collect(getOf(option, "options"))
+		case "reasoning_effort":
+			catalogue.Current.Effort = nativeSelectionString(getOf(option, "currentValue"))
+		}
+	}
+	catalogue.Default = catalogue.Current
+	for i := range catalogue.Models {
+		if catalogue.Models[i].Value != catalogue.Current.Model {
+			continue
+		}
+		catalogue.Models[i].Efforts = []string{}
+		catalogue.Models[i].DefaultEffort = catalogue.Current.Effort
+		for _, option := range listOf(getOf(raw, "configOptions")) {
+			if getOf(option, "id") == "reasoning_effort" {
+				catalogue.Models[i].Efforts = nativeStringValues(getOf(option, "options"), "value")
+			}
+		}
+	}
+	return catalogue
+}
+
+// acpHooks binds ACP framing, permission attribution and per-message waits
+// to the native transport.
+func acpHooks(prefix string, startupTimeout time.Duration) nativeHooks {
+	return nativeHooks{
+		transportPrefix: prefix + "_TRANSPORT",
+		requestPrefix:   prefix + "_NATIVE",
+		defaultTimeout:  startupTimeout,
+		bounded:         false,
+		closedKey:       "transport_error",
+		closedMessage:   "native ACP process closed its output",
+		invalidMessage:  "non-JSON ACP output",
+		interactions:    []nativeInteractionSpec{acpPermissionInteraction},
+		observes:        acpObservesDelivered,
+		identify:        func(c *nativeClient) any { return c.nextCounter() },
+		envelope:        acpEnvelope,
+	}
 }

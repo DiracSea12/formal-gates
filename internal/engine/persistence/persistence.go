@@ -109,8 +109,8 @@ func (e *CommitResponseLostError) Error() string {
 
 // Envelope 是 state 文档的版本信封。四个身份字段之外，definitionDigest
 // 与 packageDigest 是双重绑定字段：definitionDigest 绑定拓扑与语义身份
-// （同源 definition 生成常量），packageDigest 绑定 owning runtime 的实现
-// 字节（由安装事务计算并注入）。五个字段都在读取侧逐字段精确校验。
+// （同源 definition 生成常量），packageDigest 绑定创建 run 的实现字节
+// （由安装事务计算并注入）。当前写权限由 Store 的 Admission 窗口独立验证。
 type Envelope struct {
 	Writer                    string `json:"writer"`
 	StateSchemaVersion        string `json:"stateSchemaVersion"`
@@ -123,6 +123,9 @@ type Envelope struct {
 
 // expectedEnvelope 返回当前 engine 身份下的唯一合法信封。
 func expectedEnvelope(cfg Config) Envelope {
+	if cfg.Envelope != nil {
+		return *cfg.Envelope
+	}
 	return Envelope{
 		Writer:                    Writer,
 		StateSchemaVersion:        encoder.StateSchemaVersion,
@@ -176,6 +179,12 @@ func ValidateEnvelopeWithIdentity(observed Envelope, packageDigest, definitionSo
 // 匹配；调用方据此在写入前拒绝，本包不做迁移、修复或兼容读取。
 func validateEnvelope(observed Envelope, cfg Config) error {
 	expected := expectedEnvelope(cfg)
+	return ValidateEnvelopeAgainst(observed, expected)
+}
+
+// ValidateEnvelopeAgainst checks provenance against the adopted original
+// envelope. Interpretation belongs to its reader and runtime capability check.
+func ValidateEnvelopeAgainst(observed, expected Envelope) error {
 	checks := []struct {
 		field, got, want string
 	}{

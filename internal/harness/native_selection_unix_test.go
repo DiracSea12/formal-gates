@@ -156,7 +156,7 @@ exec '`+strings.ReplaceAll(executable, "'", `'"'"'`)+`' "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalogue.Models) != 2 || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-low", "native-high"}) || catalogue.Models[0].Efforts != nil || catalogue.Models[1].DefaultEffort != "native-high" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original"}) || catalogue.Current.Effort != "" {
+	if len(catalogue.Models) != 2 || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-low", "native-high"}) || catalogue.Models[0].Efforts == nil || len(catalogue.Models[0].Efforts) != 0 || catalogue.Models[1].DefaultEffort != "native-high" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original"}) || catalogue.Current.Effort != "" {
 		t.Fatalf("native catalogue: %+v", catalogue)
 	}
 	if catalogue.Current.Options["autoCompactWindow"] != "345678" || len(catalogue.Options) != 1 || catalogue.Options[0].Current != "345678" {
@@ -214,7 +214,7 @@ func TestCodexSelectionOptionsReadNativePagesAndConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalogue := result["selection_options"].(host.SelectionCatalogue)
-	if len(catalogue.Models) != 2 || catalogue.Models[0].Efforts != nil || catalogue.Models[1].Value != "selected" || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-large"}) || catalogue.Models[1].DefaultEffort != "native-large" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original", Effort: "native-small"}) {
+	if len(catalogue.Models) != 2 || !reflect.DeepEqual(catalogue.Models[0].Efforts, []string{"native-small"}) || catalogue.Models[1].Value != "selected" || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-large"}) || catalogue.Models[1].DefaultEffort != "native-large" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original", Effort: "native-small"}) {
 		t.Fatalf("native catalogue: %+v", catalogue)
 	}
 	if len(catalogue.Options) != 1 || catalogue.Options[0].ID != "model_context_window" || catalogue.Options[0].Kind != "integer" || len(catalogue.Models[1].Options) != 1 || len(catalogue.Models[1].Options[0].Choices) != 1 || catalogue.Models[1].Options[0].Choices[0].Value != "native-fast" {

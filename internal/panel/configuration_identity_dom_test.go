@@ -19,7 +19,7 @@ func TestPanelDOMConfigurationRecognitionAndBuiltinSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow("")
+	window, err := server.NewWindow(root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

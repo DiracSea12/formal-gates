@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 )
 
-// OwnerCost belongs only to this run. SourceUnavailable means the interval
-// could not be measured; its absent measurement is serialized as null.
+// OwnerCost belongs only to this run. SourceUnavailable marks an incomplete
+// interval; measured lower bounds remain and absent measurements serialize as null.
+// UnmeteredSession retains a verified extra source; RecheckTranscript permits
+// remeasurement only against the original bound transcript and baseline.
 type OwnerCost struct {
 	InputCacheHitTokens  int64  `json:"inputCacheHitTokens"`
 	InputCacheMissTokens int64  `json:"inputCacheMissTokens"`
@@ -18,6 +22,8 @@ type OwnerCost struct {
 	TotalInputTokens     int64  `json:"totalInputTokens"`
 	Source               string `json:"source"`
 	Reason               string `json:"reason,omitempty"`
+	UnmeteredSession     string `json:"unmeteredSession,omitempty"`
+	RecheckTranscript    bool   `json:"recheckTranscript,omitempty"`
 }
 
 // TranscriptSnapshot fixes the parsed start baseline and the bytes it covers.
@@ -28,6 +34,16 @@ type TranscriptSnapshot struct {
 	Usage  Usage  `json:"usage"`
 	Size   int64  `json:"size"`
 	Digest string `json:"digest"`
+}
+
+type ownerTranscriptReadError struct{ error }
+
+func (e *ownerTranscriptReadError) Unwrap() error { return e.error }
+
+// OwnerTranscriptReadFailed distinguishes a source read from an invalid interval.
+func OwnerTranscriptReadFailed(err error) bool {
+	var readError *ownerTranscriptReadError
+	return errors.As(err, &readError)
 }
 
 // CaptureBaseline reads a single snapshot of the owner transcript. A missing
@@ -47,11 +63,11 @@ func MeasureOwner(provider, path string, baseline *TranscriptSnapshot) (Usage, e
 		return Usage{}, fmt.Errorf("owner baseline is unavailable")
 	}
 	data, end, err := readOwnerTranscript(provider, path)
+	if baseline.Size < 0 || data != nil && (int64(len(data)) < baseline.Size || transcriptDigest(data[:baseline.Size]) != baseline.Digest) {
+		return Usage{}, fmt.Errorf("owner transcript was truncated or rewritten")
+	}
 	if err != nil {
 		return Usage{}, err
-	}
-	if baseline.Size < 0 || int64(len(data)) < baseline.Size || transcriptDigest(data[:baseline.Size]) != baseline.Digest {
-		return Usage{}, fmt.Errorf("owner transcript was truncated or rewritten")
 	}
 	delta := Usage{
 		InputCacheHitTokens:  end.InputCacheHitTokens - baseline.Usage.InputCacheHitTokens,
@@ -67,7 +83,7 @@ func MeasureOwner(provider, path string, baseline *TranscriptSnapshot) (Usage, e
 func readOwnerTranscript(provider, path string) ([]byte, Usage, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, Usage{}, err
+		return nil, Usage{}, &ownerTranscriptReadError{err}
 	}
 	// A host may be writing its final JSONL record while start/Seal is called.
 	// Keep such an interval unavailable instead of accepting a partial total.
@@ -76,7 +92,13 @@ func readOwnerTranscript(provider, path string) ([]byte, Usage, error) {
 		tail = tail[i+1:]
 	}
 	if !json.Valid(tail) {
-		return nil, Usage{}, fmt.Errorf("owner transcript has no complete trailing record")
+		err := fmt.Errorf("owner transcript has no complete trailing record")
+		var value any
+		decodeErr := json.NewDecoder(bytes.NewReader(tail)).Decode(&value)
+		if !bytes.HasSuffix(bytes.TrimRight(data, " \t\r"), []byte("\n")) && errors.Is(decodeErr, io.ErrUnexpectedEOF) {
+			return data, Usage{}, &ownerTranscriptReadError{err}
+		}
+		return data, Usage{}, err
 	}
 	usage, err := parseTranscript(provider, bytes.NewReader(data))
 	return data, usage, err
@@ -87,13 +109,48 @@ func transcriptDigest(data []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// RecordOwner records this run's terminal interval at most once.
+// RecordOwner records this run's owner measurement or unavailable source once.
 func RecordOwner(run *RunCost, entry OwnerCost) {
 	if run == nil || run.Owner != nil {
 		return
 	}
 	run.Owner = &entry
 	run.addTokens(entry.TotalInputTokens, entry.InputCacheHitTokens, entry.InputCacheMissTokens, entry.OutputTokens)
+}
+
+// RecordOwnerCumulative preserves measured lower bounds when an owner interval
+// is remeasured or an additional source makes the full cost unavailable.
+func RecordOwnerCumulative(run *RunCost, entry OwnerCost) {
+	if run == nil {
+		return
+	}
+	if run.Owner == nil {
+		RecordOwner(run, entry)
+		return
+	}
+	previous := *run.Owner
+	if previous.UnmeteredSession != "" {
+		entry.UnmeteredSession = previous.UnmeteredSession
+	}
+	if previous.Source == SourceUnavailable && !previous.RecheckTranscript {
+		entry.Source, entry.Reason, entry.RecheckTranscript = SourceUnavailable, previous.Reason, false
+	}
+	if entry.UnmeteredSession != "" {
+		entry.Source, entry.RecheckTranscript = SourceUnavailable, false
+	}
+	if entry.TotalInputTokens < previous.TotalInputTokens || entry.InputCacheHitTokens < previous.InputCacheHitTokens || entry.InputCacheMissTokens < previous.InputCacheMissTokens || entry.OutputTokens < previous.OutputTokens {
+		reason, session, recheck := entry.Reason, entry.UnmeteredSession, entry.RecheckTranscript
+		entry = previous
+		entry.Source = SourceUnavailable
+		entry.UnmeteredSession, entry.RecheckTranscript = session, recheck
+		if reason != "" {
+			entry.Reason = reason
+		} else if entry.Reason == "" {
+			entry.Reason = "owner cumulative usage is below a prior measurement"
+		}
+	}
+	run.Owner = &entry
+	run.addTokens(entry.TotalInputTokens-previous.TotalInputTokens, entry.InputCacheHitTokens-previous.InputCacheHitTokens, entry.InputCacheMissTokens-previous.InputCacheMissTokens, entry.OutputTokens-previous.OutputTokens)
 }
 
 // AddChildOwner adds a frozen child interval without assigning this run's Owner.

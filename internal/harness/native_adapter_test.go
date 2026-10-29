@@ -11,6 +11,15 @@ import (
 	"testing"
 )
 
+func registeredNativeImplementation(t *testing.T, provider string) nativeImplementation {
+	t.Helper()
+	implementation, err := nativeImplementationFor(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return implementation
+}
+
 func TestNativeAdapterEntriesImplementWholeBoundary(t *testing.T) {
 	seen := make(map[string]bool)
 	for _, entry := range host.RegisteredAdapters() {

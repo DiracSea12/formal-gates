@@ -1,17 +1,11 @@
 package harness
 
-// The DSH ACP adapter serves `formal-gates harness native <dir>`.
-// One native job is one process: read
-// native-request.json, run the ACP sequence, land every evidence file, print
-// the result JSON to stdout as one canonical line, and on any execution error
-// write native-error.json and exit 1.
+// The DSH adapter binds its native profile and committed session events to
+// the shared ACP lifecycle. Its profile mounts the issued workspace tools.
 
 import (
 	"fmt"
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,111 +17,10 @@ import (
 // finish its own turn.
 const dshStartupTimeout = 40 * time.Second
 
-// dshPermissionInteraction declares DSH's one held client-directed request.
-// Every frame shape below is reverse-read from the host's own protocol stack
-// (2026-09-20, dsh 0.1.5-rc.1):
-//
-//   - Request params: @agentclientprotocol/sdk 1.4.0 (the SDK the dsh acp app
-//     imports) schema/zod.gen.js zRequestPermissionRequest -
-//     {sessionId, toolCall: {toolCallId, ...}, options: [{optionId, name,
-//     kind: allow_once|allow_always|reject_once|reject_always}]}. The dsh acp
-//     app builds exactly this on its approval/request hook
-//     (@deepseek-ai/dsh-acp lib/index.js, "approval/request" handler) with
-//     option ids "allow-once" and "reject-once".
-//   - Request identity: ACP has no id inside the params; the JSON-RPC frame id
-//     is it (sdk dist/jsonrpc.js prepareRequest: {jsonrpc: "2.0", id:
-//     nextRequestId++, method, params}; one connection assigns each id once
-//     and ACP never re-announces).
-//   - Reply shape: zRequestPermissionResponse - {outcome: {outcome:
-//     "selected", optionId}} or {outcome: {outcome: "cancelled"}}. The dsh
-//     acp app reads exactly `outcome.outcome === "cancelled"` and
-//     `outcome.optionId === "allow-once"` off the reply.
-var dshPermissionInteraction = nativeInteractionSpec{
-	method: "session/request_permission",
-	requestID: func(params map[string]any, frameID any) (string, error) {
-		if frameID == nil {
-			return "", &bindingError{message: "DSH_INTERACTION: permission request carries no frame id"}
-		}
-		return nativeSerializeID(frameID), nil
-	},
-	summary: func(params map[string]any) string {
-		toolCall := objectOrEmpty(getOf(params, "toolCall"))
-		if id := textOf(getOf(toolCall, "toolCallId")); id != "" && id != "null" {
-			return "permission for tool call " + id
-		}
-		return "permission request"
-	},
-	options: func(params map[string]any) any { return getOf(params, "options") },
-	body: func(params map[string]any) map[string]any {
-		// The toolCall names the operation being approved (its toolCallId and
-		// whatever else the host put in it) and persists verbatim.
-		return nativePickParams(params, "toolCall")
-	},
-	reply: func(params map[string]any, choice nativeAnswerChoice) (map[string]any, error) {
-		if choice.Cancel {
-			return map[string]any{"result": map[string]any{
-				"outcome": map[string]any{"outcome": "cancelled"}}}, nil
-		}
-		for _, option := range listOf(getOf(params, "options")) {
-			if valuesEqual(getOf(option, "optionId"), choice.OptionID) {
-				return map[string]any{"result": map[string]any{"outcome": map[string]any{
-					"outcome": "selected", "optionId": choice.OptionID}}}, nil
-			}
-		}
-		return nil, &blockedError{message: "DSH_INTERACTION: option is not one the host offered: " + choice.OptionID}
-	},
-}
-
-// dshObservesDelivered is DSH's attribution rule for a delivered hold's
-// continuation (hooks.observes). Two kinds of fact may confirm it:
-//
-//   - A session/update of the held session whose tool-card update names the
-//     held request's toolCallId. The host's own protocol stack (dsh-acp
-//     lib/index.js toolCallUpdate/toolResultUpdate) puts toolCallId at the
-//     update's top level with sessionUpdate "tool_call" or "tool_call_update"
-//     and content an array; metadata updates - available_commands_update, mode
-//     or title traffic - name no tool call and never confirm.
-//   - A plain response frame. While a hold is delivered this adapter's request
-//     loop has exactly one request in flight - that session's prompt, because
-//     request sends one frame and blocks on its matching reply - so a response
-//     arriving then is the original operation answering.
-func dshObservesDelivered(hold *nativePendingHold, message map[string]any) bool {
-	if !isLiveMethod(getOf(message, "method")) {
-		return true
-	}
-	if !valuesEqual(message["method"], "session/update") {
-		return false
-	}
-	params := objectOrEmpty(getOf(message, "params"))
-	if !valuesEqual(getOf(params, "sessionId"), getOf(hold.params, "sessionId")) {
-		return false
-	}
-	toolCallID, _ := getOf(objectOrEmpty(getOf(hold.params, "toolCall")), "toolCallId").(string)
-	update := objectOrEmpty(getOf(params, "update"))
-	kind := getOf(update, "sessionUpdate")
-	if !valuesEqual(kind, "tool_call") && !valuesEqual(kind, "tool_call_update") {
-		return false
-	}
-	return toolCallID != "" && valuesEqual(getOf(update, "toolCallId"), toolCallID)
-}
-
-// DSH decides when a turn ends; the transport has no total execution budget.
-// A dead reader is a transport error. Permission requests wait for the user.
 func dshHooks() nativeHooks {
-	return nativeHooks{
-		transportPrefix: "DSH_TRANSPORT",
-		requestPrefix:   "DSH_NATIVE",
-		defaultTimeout:  dshStartupTimeout,
-		bounded:         false,
-		closedKey:       "transport_error",
-		closedMessage:   "native ACP process closed its output",
-		invalidMessage:  "non-JSON ACP output",
-		interactions:    []nativeInteractionSpec{dshPermissionInteraction},
-		observes:        dshObservesDelivered,
-		identify:        func(c *nativeClient) any { return c.nextCounter() },
-		envelope:        acpEnvelope,
-		classify:        dshClassifySessionUnavailable,
-	}
+	hooks := acpHooks("DSH", dshStartupTimeout)
+	hooks.classify = dshClassifySessionUnavailable
+	return hooks
 }
 
 // dshClassifySessionUnavailable is the narrow DSH error classification: never
@@ -152,52 +45,6 @@ func dshClassifySessionUnavailable(method string, errValue any, params map[strin
 		}
 	}
 	return nil
-}
-
-func dshSelectionOptions(raw any) host.SelectionCatalogue {
-	catalogue := host.SelectionCatalogue{Source: "ACP configOptions"}
-	for _, option := range listOf(getOf(raw, "configOptions")) {
-		switch getOf(option, "id") {
-		case "model":
-			catalogue.Current.Model = nativeSelectionString(getOf(option, "currentValue"))
-			var collect func(any)
-			collect = func(options any) {
-				for _, entry := range listOf(options) {
-					if nested, ok := entryOf(entry, "options"); ok {
-						collect(nested)
-					} else if value := nativeSelectionString(getOf(entry, "value")); value != "" {
-						catalogue.Models = append(catalogue.Models, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "name"))})
-					}
-				}
-			}
-			collect(getOf(option, "options"))
-		case "reasoning_effort":
-			catalogue.Current.Effort = nativeSelectionString(getOf(option, "currentValue"))
-		}
-	}
-	catalogue.Default = catalogue.Current
-	for i := range catalogue.Models {
-		if catalogue.Models[i].Value != catalogue.Current.Model {
-			continue
-		}
-		catalogue.Models[i].Efforts = []string{}
-		catalogue.Models[i].DefaultEffort = catalogue.Current.Effort
-		for _, option := range listOf(getOf(raw, "configOptions")) {
-			if getOf(option, "id") == "reasoning_effort" {
-				catalogue.Models[i].Efforts = nativeStringValues(getOf(option, "options"), "value")
-			}
-		}
-	}
-	return catalogue
-}
-
-// nativePackageRoot locates the package supplying the native host assets.
-func nativePackageRoot() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Dir(filepath.Dir(exe)), nil
 }
 
 // dshPluginPath resolves the package-owned DSH native plugin.
@@ -348,24 +195,9 @@ func observeNative(directory string, identity any) (map[string]any, error) {
 // Recovery retains the original session, workspace and host selection.
 func dshReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
 	recover := func() (map[string]any, error) {
-		identity, err := readJSONFile(filepath.Join(directory, "identity.json"))
+		identity, request, err := readACPRecoveryInputs(directory, "DSH")
 		if err != nil {
 			return nil, err
-		}
-		request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
-		if err != nil {
-			return nil, err
-		}
-		workspace, err := mustEntry(identity, "workspace")
-		if err != nil {
-			return nil, err
-		}
-		requestWorkspace, err := mustEntry(request, "workspace")
-		if err != nil {
-			return nil, err
-		}
-		if !valuesEqual(workspace, requestWorkspace) {
-			return nil, &blockedError{message: "DSH_RECONCILE: workspace changed"}
 		}
 		selection := objectOrEmpty(getOrOf(identity, "selection", map[string]any{}))
 		for _, option := range []string{"model", "reasoning_effort"} {
@@ -443,7 +275,7 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 		}
 	}
 	if getOf(request, "selection_options") == true {
-		catalogue := dshSelectionOptions(options)
+		catalogue := acpSelectionCatalogue(options)
 		target := nativeSelectionString(getOf(request, "selection_model"))
 		for _, option := range catalogue.Models {
 			if option.Value != target || target == catalogue.Current.Model {
@@ -453,7 +285,7 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 			if err != nil {
 				return nil, err
 			}
-			updated := dshSelectionOptions(changed)
+			updated := acpSelectionCatalogue(changed)
 			if updated.Current.Model != target {
 				return nil, fmt.Errorf("DSH_CONFIG: queried model selection was not applied")
 			}
@@ -666,207 +498,4 @@ func dshConfiguredBinding(config settings.Values) (map[string]any, error) {
 		binding["environment"].(map[string]any)["USERPROFILE"] = home
 	}
 	return binding, nil
-}
-
-// dshValidateBinding is the registry's validate_binding: the provider must
-// match and every bound file proof must still hold.
-func dshValidateBinding(binding any) error {
-	return validateNativeBinding(binding, "dsh")
-}
-
-// dshVerifySource checks the bound provider, identity and required evidence
-// files against the original directory.
-func dshVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "dsh")
-}
-
-func sameKeySet(object map[string]any, names []string) bool {
-	if len(object) != len(names) {
-		return false
-	}
-	for _, name := range names {
-		if _, ok := object[name]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// --- the narrow entry command --------------------------------------------------
-
-// RunNative is `formal-gates harness native <job-directory>`: one native
-// job, one process. It reads
-// native-request.json, dispatches by provider, prints the result JSON to
-// stdout as one canonical line, and on ANY execution error writes
-// native-error.json (canonical), echoes the same text to stderr and returns 1.
-func RunNative(directory string, errout io.Writer, services ...ExecutionServices) int {
-	resolved := resolveNativePath(directory)
-	result, err := runNativeJob(resolved, services...)
-	if err != nil {
-		writeNativeError(resolved, err, errout)
-		return 1
-	}
-	encoded, err := canonicalBody(result)
-	if err != nil {
-		writeNativeError(resolved, err, errout)
-		return 1
-	}
-	fmt.Fprintln(os.Stdout, string(encoded))
-	return 0
-}
-
-func runNativeJob(directory string, services ...ExecutionServices) (map[string]any, error) {
-	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
-	if err != nil {
-		return nil, err
-	}
-	object, isObject := request.(map[string]any)
-	if !isObject {
-		return nil, fmt.Errorf("native-request.json must contain a JSON object")
-	}
-	if _, managed := object["engine"]; managed {
-		if source, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
-			provider, ok := getOf(source, "provider").(string)
-			if !ok {
-				return nil, fmt.Errorf("native source provider is missing")
-			}
-			return NativeJobSource(provider, directory, services...)
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
-		if _, err := os.Stat(filepath.Join(directory, "exit.json")); err == nil {
-			provider, _ := object["provider"].(string)
-			return NativeJobSource(provider, directory, services...)
-		} else if !os.IsNotExist(err) {
-			return nil, err
-		}
-	}
-	release, err := admitExecution(directory, object, services)
-	if err != nil {
-		return nil, err
-	}
-	if release != nil {
-		defer func() {
-			if release != nil {
-				release()
-			}
-		}()
-	}
-	providerValue, present := entryOf(request, "provider")
-	if !present {
-		return nil, fmt.Errorf("missing JSON field %q", "provider")
-	}
-	provider, isString := providerValue.(string)
-	if !isString {
-		return nil, fmt.Errorf("provider must be a string")
-	}
-	impl, err := nativeImplementationFor(provider)
-	if err != nil {
-		return nil, err
-	}
-	if err := impl.checkOptions(request); err != nil {
-		return nil, err
-	}
-	// The registry's execute wrapper: a captured binding is validated before
-	// the implementation runs (NativeAdapter.execute). An empty binding
-	// object is nothing captured, so there is nothing to validate.
-	if binding := getOf(request, "binding"); binding != nil {
-		object, isObject := binding.(map[string]any)
-		if !isObject {
-			return nil, fmt.Errorf("binding must be a JSON object")
-		}
-		if len(object) > 0 {
-			if err := impl.validateBinding(object); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if release != nil {
-		if err := prepareNativeInvocation(directory, object, impl); err != nil {
-			return nil, err
-		}
-		release()
-		release = nil
-	}
-	if object["engine"] != nil && (len(services) == 0 || services[0].ClaimMessage == nil || services[0].ReceiptMessage == nil) {
-		return nil, fmt.Errorf("UNSUPPORTED_EXECUTION: current engine message services are unavailable")
-	}
-	prepared, err := queueNativeMessages(directory, object, services)
-	if err != nil {
-		return nil, err
-	}
-	source, err := impl.execute(prepared, directory, getOf(request, "probe") == true, services...)
-	if messageErr := settleQueuedMessages(directory, object, err, services); messageErr != nil {
-		return nil, messageErr
-	}
-
-	if _, managed := object["engine"]; managed && getOf(request, "probe") != true && err != nil {
-		return nil, &nativeInvocationError{err}
-	}
-	return source, err
-}
-
-// writeNativeError lands the failure record and echoes it to stderr.
-// SessionUnavailable carries its four extra keys with the host's original
-// code value (null included).
-func writeNativeError(directory string, err error, errout io.Writer) {
-	text := nativeErrorText(err)
-	detail := map[string]any{"error": text}
-	if invocation, ok := err.(*nativeInvocationError); ok {
-		detail["invoked"] = true
-		detail["failure_class"] = invocation.failureClass()
-		err = invocation.err
-	}
-	if unavailable, ok := err.(*sessionUnavailableError); ok {
-		method := unavailable.method
-		if method == "" {
-			method = "session/resume"
-		}
-		detail["error_kind"] = "SESSION_UNAVAILABLE"
-		detail["identity"] = unavailable.identity
-		detail["method"] = method
-		detail["native_code"] = unavailable.code
-	}
-	if writeErr := writeAtomicJSON(filepath.Join(directory, "native-error.json"), detail); writeErr != nil {
-		fmt.Fprintf(errout, "%s\n", text)
-		fmt.Fprintf(errout, "cannot write native-error.json: %v\n", writeErr)
-		return
-	}
-	fmt.Fprintln(errout, text)
-}
-
-// NativeBinding uses the existing host registry's capture and proof validation.
-func NativeBinding(provider string, configs ...settings.Values) (map[string]any, error) {
-	impl, err := nativeImplementationFor(provider)
-	if err != nil {
-		return nil, err
-	}
-	var binding map[string]any
-	if len(configs) != 0 && impl.captureConfigured != nil {
-		binding, err = impl.captureConfigured(configs[0])
-	} else {
-		binding, err = impl.capture()
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := impl.validateBinding(binding); err != nil {
-		return nil, err
-	}
-	return binding, nil
-}
-
-type nativeInvocationError struct{ err error }
-
-func (e *nativeInvocationError) Error() string { return nativeErrorText(e.err) }
-func (e *nativeInvocationError) Unwrap() error { return e.err }
-func (e *nativeInvocationError) failureClass() authoring.FailureClass {
-	switch e.err.(type) {
-	case *bindingError:
-		return authoring.FailureInvariantViolation
-	case *blockedError, *sessionUnavailableError:
-		return authoring.FailureUserActionRequired
-	default:
-		return authoring.FailureTransientEngine
-	}
 }

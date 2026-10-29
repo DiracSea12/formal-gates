@@ -25,7 +25,7 @@ func cancelAbortRequest(t *testing.T, id EventID) Event {
 func TestRequestCreatesPendingAsk(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	acceptance, err := engine.Submit(cancelAbortRequest(t, "req-abort-1"), observedInput)
 	if err != nil {
 		t.Fatalf("submit request: %v", err)
@@ -59,7 +59,7 @@ func TestRequestCreatesPendingAsk(t *testing.T) {
 func TestRequestIdempotentReplay(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	first, err := engine.Submit(cancelAbortRequest(t, "req-abort-1"), observedInput)
 	if err != nil {
 		t.Fatalf("first submit: %v", err)
@@ -85,7 +85,7 @@ func TestRequestIdempotentReplay(t *testing.T) {
 func TestSameIDDifferentDigestHardReject(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, err := engine.Submit(cancelAbortRequest(t, "req-abort-1"), observedInput); err != nil {
 		t.Fatalf("first submit: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestSameIDDifferentDigestHardReject(t *testing.T) {
 func TestDecideTwoPhaseHappyPath(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, err := engine.Submit(cancelAbortRequest(t, "req-abort-1"), observedInput); err != nil {
 		t.Fatalf("request: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestRecoveryRequestEvidenceSurvivesDecisionAndReopen(t *testing.T) {
 func TestFreshnessStaleRejectedZeroChange(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, err := engine.Submit(cancelAbortRequest(t, "req-abort-1"), observedInput); err != nil {
 		t.Fatalf("request 1: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestFreshnessStaleRejectedZeroChange(t *testing.T) {
 func TestDecideNegatives(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, err := engine.Submit(cancelAbortRequest(t, "req-abort-1"), observedInput); err != nil {
 		t.Fatalf("request: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestDecideNegatives(t *testing.T) {
 func TestReplayAcrossEngineRestart(t *testing.T) {
 	t.Parallel()
 	engine, dir, plan, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, _, err := engine.IssueFromPlan(plan, decision.Admission{Capacity: 4}, observedInput); err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -359,7 +359,7 @@ func reopenEngine(t *testing.T, dir string) *Engine {
 func TestSnapshotFreshnessRetainsItsRevision(t *testing.T) {
 	t.Parallel()
 	engine, _, _, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	accepted, err := engine.Submit(cancelAbortRequest(t, "original-request"), observedInput)
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 )
 
@@ -12,8 +13,14 @@ import (
 // a transcript with no assistant line carrying usage is a structural failure.
 func parseClaudeTranscript(reader io.Reader) (Usage, error) {
 	total := Usage{}
+	var completed *claudeEvent
 	seen := map[string]bool{}
 	err := scanTranscriptLines(reader, func(line []byte) bool {
+		var event claudeEvent
+		if json.Unmarshal(line, &event) == nil && event.Type == "turn.complete" {
+			completed = &event
+			return true
+		}
 		var entry struct {
 			Type    string `json:"type"`
 			UUID    string `json:"uuid"`
@@ -48,15 +55,11 @@ func parseClaudeTranscript(reader io.Reader) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	return total, nil
-}
-
-// nonNegative returns the pointer value, or zero for a missing or negative
-// field. A corrupted negative count is treated as absent rather than
-// subtracted.
-func nonNegative(value *int64) int64 {
-	if value == nil || *value < 0 {
-		return 0
+	if completed != nil {
+		if completed.Event.Usage == nil {
+			return Usage{}, fmt.Errorf("Claude native turn has no response usage")
+		}
+		return completed.Event.Usage.value(), nil
 	}
-	return *value
+	return total, nil
 }

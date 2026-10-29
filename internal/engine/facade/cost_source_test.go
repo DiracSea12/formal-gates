@@ -135,6 +135,7 @@ func TestCostSourceBridgeRetainsMissingSourceReasons(t *testing.T) {
 }
 
 func TestExecutionSelectionCostUsesOnlyClaimedInvocations(t *testing.T) {
+	requireEndToEnd(t)
 	f, root := workerMaterialFacade(t)
 	run, err := f.Drive()
 	if err != nil {

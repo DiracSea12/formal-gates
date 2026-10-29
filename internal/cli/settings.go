@@ -34,7 +34,7 @@ func runSettings(args []string, streams IO) (int, error) {
 	})
 }
 
-func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error) (int, error) {
+func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error, wrap ...func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {
 	command := "show"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
@@ -137,6 +137,13 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 		expected[revisionScope] = revision
 	}
 	profileEdit := *flowNode != "" || *qaMode != "" || execution.Node != "" || *roundLimit != "" || *allGates || *noGates || len(gates) != 0
+	guard := func(root string) settings.ConfigurationWriteGuard {
+		check := facade.ConfigurationWriteGuard(root, approve)
+		for _, transform := range wrap {
+			check = transform(check)
+		}
+		return check
+	}
 	if profileEdit && command != "set" && command != "remove" && command != "execution-options" {
 		return 1, fmt.Errorf("workflow choices are changed with settings set or remove")
 	}
@@ -164,7 +171,7 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 			if supplied["name"] && strings.TrimSpace(*name) == "" {
 				return 1, fmt.Errorf("configuration name must be nonempty")
 			}
-			created, err := settings.SaveConfiguration(*root, *userHome, *scope, *name, *configuration, expected, facade.ConfigurationWriteGuard(*root, approve))
+			created, err := settings.SaveConfiguration(*root, *userHome, *scope, *name, *configuration, expected, guard(*root))
 			if err != nil {
 				return 1, err
 			}
@@ -177,10 +184,10 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 			resolveBindings := func() (map[string][]string, error) { return facade.BoundConfigurations(*root) }
 			var err error
 			if command == "delete" {
-				_, err = settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected, facade.ConfigurationWriteGuard(*root, approve))
+				_, err = settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected, guard(*root))
 				*configuration = ""
 			} else {
-				_, err = settings.RenameConfiguration(*root, *userHome, *scope, *configuration, *name, resolveBindings, expected, facade.ConfigurationWriteGuard(*root, approve))
+				_, err = settings.RenameConfiguration(*root, *userHome, *scope, *configuration, *name, resolveBindings, expected, guard(*root))
 				*configuration = *name
 			}
 			if err != nil {
@@ -276,7 +283,7 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 				}
 				chosen := []string{}
 				if len(gates) != 0 {
-					available, err := settingsGates(*root)
+					available, err := settingsGates(*root, *userHome)
 					if err != nil {
 						return err
 					}
@@ -290,7 +297,7 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 				}
 				selected.Gates = &chosen
 				return nil
-			}, facade.ConfigurationWriteGuard(*root, approve))
+			}, guard(*root))
 			if err != nil {
 				return 1, err
 			}
@@ -303,20 +310,40 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 			if err != nil {
 				return 1, err
 			}
-			node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
-			if err != nil {
-				return 1, err
-			}
 			admission, err := validate.ResolveEngineAdmission(*root, "")
 			if err != nil {
 				return 1, err
 			}
-			current := selected.Configuration.EffectiveExecutionChoice(node.ID, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort})
-			queried, err := facade.QueryExecutionOptions(*root, admission.Target, effective.Values.Native, current, execution)
+			query := func(node definition.FlowNode, input facade.ExecutionSelectionInput) (map[string]any, error) {
+				current := selected.Configuration.EffectiveExecutionChoice(node.ID, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort})
+				queried, err := facade.QueryExecutionOptions(*root, admission.Target, effective.Values.Native, current, input)
+				if err != nil {
+					return nil, fmt.Errorf("execution node %q: %w", node.ID, err)
+				}
+				return map[string]any{"options": queried, "platforms": numberedChoices(queried.Platforms), "models": numberedModels(queried)}, nil
+			}
+			if execution.Node == "" {
+				// 同一进程内复用可用的原生目录，逐节点保留查询结果或错误。
+				nodes := []map[string]any{}
+				for _, node := range definition.ExecutionNodes() {
+					view, err := query(node, facade.ExecutionSelectionInput{Node: node.ID})
+					if err != nil {
+						view = map[string]any{"node": node, "error": err.Error()}
+					}
+					nodes = append(nodes, view)
+				}
+				return printJSON(streams.Stdout, map[string]any{"configuration": selected.Name, "nodes": nodes})
+			}
+			node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
 			if err != nil {
 				return 1, err
 			}
-			return printJSON(streams.Stdout, map[string]any{"configuration": selected.Name, "options": queried, "platforms": numberedChoices(queried.Platforms), "models": numberedModels(queried)})
+			view, err := query(node, execution)
+			if err != nil {
+				return 1, err
+			}
+			view["configuration"] = selected.Name
+			return printJSON(streams.Stdout, view)
 		default:
 			return 1, fmt.Errorf("settings command must be show, save, set, remove, use, rename, delete or execution-options")
 		}
@@ -358,16 +385,16 @@ func settingsExecutionContext(root, home string, configuration settings.Configur
 	return admission, effective.Values.Native, configuration.EffectiveExecutionChoice(node, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort}), nil
 }
 
-func settingsGates(root string) ([]string, error) {
+func settingsGates(root, home string) ([]string, error) {
 	admission, err := validate.ResolveEngineAdmission(root, "")
 	if err != nil {
 		return nil, err
 	}
-	candidates, err := prompts.PackageRouteCandidates(admission.Target)
+	catalog, err := prompts.LoadGateCatalog(admission.Target, root, home)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(candidates, func(gate string) bool { return gate == prompts.BlackboxQAID || gate == prompts.WhiteboxQAID }), nil
+	return slices.DeleteFunc(catalog.RouteCandidates(), func(gate string) bool { return gate == prompts.BlackboxQAID || gate == prompts.WhiteboxQAID }), nil
 }
 
 func numberedModels(options facade.ExecutionOptions) []map[string]any {
@@ -411,7 +438,7 @@ func printSettings(root, home, selection string, listGates bool, streams IO) (in
 	}
 	view := map[string]any{"effective": effective, "fields": fields, "configurations": options, "configuration": selected.Name, "flowNodes": flow, "qaModes": qa, "executionNodes": execution, "roundLimits": roundLimits, "revisions": effective.Revisions}
 	if listGates {
-		available, err := settingsGates(root)
+		available, err := settingsGates(root, home)
 		if err != nil {
 			return 1, err
 		}

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestLauncherChecksApplyToTheActualTestExecutable(t *testing.T) {
@@ -63,6 +65,63 @@ func TestAdmissionRequiresCompleteIdentityInEveryBuild(t *testing.T) {
 		}
 		if validAdmissionRegistryRecord(copy) {
 			t.Fatalf("missing %s was accepted because of executable/build identity", field)
+		}
+	}
+}
+
+// Git Bash exports HOME as the same user profile. A registered target is still
+// maintained through the launcher its registry record names, and a new target
+// installed through that registered launcher shares it.
+func TestRegisteredLauncherOwnsMaintenanceWhenHomeNamesTheProfile(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	profile := t.TempDir()
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", profile)
+	t.Setenv("LOCALAPPDATA", filepath.Join(profile, "AppData", "Local"))
+	source := copyPackageFixture(t)
+	global := InstallOptions{Source: source, Host: "codex", Scope: "global", Force: true}
+	report, err := Install(global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := LoadRegistry(report.Registry)
+	if err != nil || len(document.Records) != 1 {
+		t.Fatalf("first installation did not register one target: %+v %v", document, err)
+	}
+	registered := document.Records[0].LauncherPath
+	if canonicalRegistryPath(registered) != canonicalRegistryPath(defaultStableLauncherPath(global)) {
+		t.Fatalf("first installation did not use the documented launcher: %s", registered)
+	}
+
+	t.Setenv("HOME", profile)
+	fixtureLauncherInvocation(t, registered)
+	if err := RequireInstallLauncher(global); err != nil {
+		t.Fatalf("registered launcher was refused maintenance: %v", err)
+	}
+	if _, err := Install(global); err != nil {
+		t.Fatalf("maintenance through the registered launcher failed: %v", err)
+	}
+	project := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), Force: true}
+	if err := RequireInstallLauncher(project); err != nil {
+		t.Fatalf("registered launcher was refused a new target: %v", err)
+	}
+	if _, err := Install(project); err != nil {
+		t.Fatalf("new target through the registered launcher failed: %v", err)
+	}
+	document, err = LoadRegistry(report.Registry)
+	if err != nil || len(document.Records) != 2 {
+		t.Fatalf("maintenance changed the registered targets: %+v %v", document, err)
+	}
+	for _, record := range document.Records {
+		if canonicalRegistryPath(record.LauncherPath) != canonicalRegistryPath(registered) {
+			t.Fatalf("target %s moved to launcher %s instead of %s", record.Target, record.LauncherPath, registered)
+		}
+	}
+	if homeDefault := defaultStableLauncherPath(global); canonicalRegistryPath(homeDefault) != canonicalRegistryPath(registered) {
+		if _, err := os.Stat(homeDefault); !os.IsNotExist(err) {
+			t.Fatalf("maintenance published a second launcher at %s: %v", homeDefault, err)
 		}
 	}
 }

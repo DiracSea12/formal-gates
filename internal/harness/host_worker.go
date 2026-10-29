@@ -12,21 +12,22 @@ import (
 	"formal-gates/internal/host"
 )
 
-func hostWorkerInvocation(directory string) (host.CodexInvocation, host.CodexTurn, error) {
+func hostWorkerInvocation(directory string) (host.Invocation, host.InvocationTurn, error) {
 	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
 	if err != nil {
-		return host.CodexInvocation{}, host.CodexTurn{}, err
+		return host.Invocation{}, host.InvocationTurn{}, err
 	}
-	if getOf(request, "provider") != "codex" {
-		return host.CodexInvocation{}, host.CodexTurn{}, fmt.Errorf("host worker original provider is not Codex")
-	}
-	var ref host.CodexInvocation
+	var ref host.Invocation
 	body, err := json.Marshal(getOf(request, "host"))
 	if err != nil {
-		return ref, host.CodexTurn{}, err
+		return ref, host.InvocationTurn{}, err
 	}
 	if err := json.Unmarshal(body, &ref); err != nil {
-		return ref, host.CodexTurn{}, err
+		return ref, host.InvocationTurn{}, err
+	}
+	descriptor, err := host.Lookup(textOf(getOf(request, "provider")))
+	if err != nil || descriptor.ID != ref.Platform() {
+		return ref, host.InvocationTurn{}, fmt.Errorf("host worker original provider differs from its native source")
 	}
 	_, turn, err := ref.Observe()
 	return ref, turn, err
@@ -34,8 +35,8 @@ func hostWorkerInvocation(directory string) (host.CodexInvocation, host.CodexTur
 
 // HostWorkerPromptAndToolSchemas publishes the issued prompt and managed tools
 // after the caller has claimed its original host invocation.
-func HostWorkerPromptAndToolSchemas(directory string) (string, []any, error) {
-	tools, err := newNativeWorkspaceTools(directory)
+func HostWorkerPromptAndToolSchemas(directory string, services ...ExecutionServices) (string, []any, error) {
+	tools, err := newNativeWorkspaceTools(directory, services...)
 	if err != nil {
 		return "", nil, err
 	}
@@ -67,6 +68,16 @@ func InvokeHostWorkerTool(directory, operation, session string, arguments json.R
 		return nil, fmt.Errorf("unknown host worker operation %s", operation)
 	}
 	value, callErr := tools.invoke(name, arguments)
+	if callErr == nil && len(services) != 0 && services[0].Messages != nil {
+		index, err := tools.readMessage(nativeWorkspaceArguments{Action: "message"})
+		if result, ok := value.(map[string]any); ok {
+			if err != nil {
+				result["supplementary"] = map[string]any{"error": err.Error()}
+			} else if _, listing := result["messages"]; !listing && len(index.(map[string]any)["messages"].([]map[string]any)) != 0 {
+				result["supplementary"] = index
+			}
+		}
+	}
 	request, err := json.Marshal(map[string]any{"method": "workflow/worker", "params": map[string]any{"operation": operation, "session": session, "arguments": arguments}})
 	if err != nil {
 		return nil, err
@@ -91,9 +102,14 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 	if turn.State != "completed" {
 		return nil, fmt.Errorf("host worker original turn is %s", turn.State)
 	}
+	descriptor, err := host.Lookup(ref.Platform())
+	if err != nil {
+		return nil, err
+	}
+	provider := descriptor.InstallName
 	if value, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
 		source := objectOrEmpty(value)
-		_, err := HostWorkerResultEvidence("codex", directory, source)
+		_, err := HostWorkerResultEvidence(provider, directory, source)
 		return source, err
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -108,6 +124,12 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 	}
 	files := map[string]any{}
 	names := []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile}
+	if ref.Provider == host.DeepSeek {
+		names = append(names, "native-session.jsonl", "native-events.jsonl")
+	}
+	if ref.Provider == host.Claude {
+		names = append(names, "native-events.jsonl")
+	}
 	toolFiles, err := nativeToolEvidenceFiles(directory)
 	if err != nil {
 		return nil, err
@@ -123,7 +145,7 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 		}
 		files[name] = proof
 	}
-	source := map[string]any{"source": "host", "provider": "codex", "identity": ref.Session, "host": ref, "turn": turn, "transcript": ref.Transcript, "files": files}
+	source := map[string]any{"source": "host", "provider": provider, "identity": ref.Session, "host": ref, "turn": turn, "transcript": ref.Transcript, "files": files}
 	if facts != nil {
 		source["effects"] = facts
 	}
@@ -147,7 +169,8 @@ func HostWorkerResultEvidence(provider, directory string, source map[string]any)
 	if err != nil {
 		return worker.ResultSource{}, err
 	}
-	if provider != "codex" || source["provider"] != provider || source["source"] != "host" || source["identity"] != ref.Session || turn.State != "completed" || !hostEvidenceEqual(source["host"], ref) || !hostEvidenceEqual(source["turn"], turn) {
+	descriptor, err := host.Lookup(provider)
+	if err != nil || descriptor.ID != ref.Platform() || source["provider"] != provider || source["source"] != "host" || source["identity"] != ref.Session || turn.State != "completed" || !hostEvidenceEqual(source["host"], ref) || !hostEvidenceEqual(source["turn"], turn) {
 		return worker.ResultSource{}, fmt.Errorf("host result differs from original native child facts")
 	}
 	for name, expected := range objectOrEmpty(source["files"]) {
@@ -156,7 +179,11 @@ func HostWorkerResultEvidence(provider, directory string, source map[string]any)
 			return worker.ResultSource{}, fmt.Errorf("host worker original %s evidence differs", name)
 		}
 	}
-	for _, name := range []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile} {
+	required := []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile}
+	if ref.Provider == host.Claude {
+		required = append(required, "native-events.jsonl")
+	}
+	for _, name := range required {
 		if getOf(source["files"], name) == nil {
 			return worker.ResultSource{}, fmt.Errorf("host worker original %s proof is missing", name)
 		}
@@ -197,8 +224,9 @@ func hostWorkerFailureEvidence(provider, directory string) ([]byte, string, stri
 	if err != nil {
 		return nil, "", "", err
 	}
-	if provider != "codex" || turn.State != "completed" {
-		return nil, "", "", fmt.Errorf("host failure requires its original completed child")
+	descriptor, err := host.Lookup(provider)
+	if err != nil || descriptor.ID != ref.Platform() || turn.State != "completed" && turn.State != "failed" {
+		return nil, "", "", fmt.Errorf("host failure requires its original terminal child")
 	}
 	if _, err := os.Stat(filepath.Join(directory, nativeToolContextFile)); err == nil {
 		if _, err := os.Stat(filepath.Join(directory, nativeToolCallsFile)); err != nil {
@@ -207,17 +235,27 @@ func hostWorkerFailureEvidence(provider, directory string) ([]byte, string, stri
 	} else if !os.IsNotExist(err) {
 		return nil, "", "", err
 	}
-	if _, err := submittedSemantics(directory); !errors.Is(err, ErrSemanticSubmissionMissing) {
-		if err == nil {
-			err = fmt.Errorf("host invocation has a submitted result")
+	failure := &nativeInvocationError{err: ErrSemanticSubmissionMissing}
+	if turn.State == "failed" {
+		failure.err = fmt.Errorf("Native host child failed: %s", turn.Reason)
+		if len(turn.Failure) != 0 && string(turn.Failure) != "null" {
+			failure.err = fmt.Errorf("%w: %s", failure.err, turn.Failure)
 		}
-		return nil, "", "", err
+		if turn.Reason == "refusal" || turn.Reason == "blocked" || turn.Reason == "max-tokens" {
+			failure.err = &blockedError{message: failure.err.Error()}
+		}
+	} else {
+		if _, err := submittedSemantics(directory); !errors.Is(err, ErrSemanticSubmissionMissing) {
+			if err == nil {
+				err = fmt.Errorf("host invocation has a submitted result")
+			}
+			return nil, "", "", err
+		}
 	}
 	proof, err := fileProofOf(filepath.Join(directory, "native-request.json"))
 	if err != nil {
 		return nil, "", "", err
 	}
-	failure := &nativeInvocationError{err: ErrSemanticSubmissionMissing}
 	evidence := map[string]any{"host": ref, "turn": turn, "request": proof, "invoked": true, "failure_class": failure.failureClass(), "error": failure.Error()}
 	encoded, err := json.Marshal(evidence)
 	if err != nil {

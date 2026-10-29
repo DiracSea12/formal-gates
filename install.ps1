@@ -18,10 +18,6 @@ $ErrorActionPreference = "Stop"
 if (-not $Version) { $Version = "v0.1.0" }
 $stagedLauncher = $false
 
-function Test-LegacyOwnerRejectedNewFlags([string]$Output) {
-  return $Output -match "flag provided but not defined|unknown flag|unknown option"
-}
-
 $repo = "DiracSea12/formal-gates"
 $os = "windows"
 $arch = "amd64"
@@ -68,6 +64,10 @@ try {
   # a verified binary only at an empty stable path for the first installation.
   $launcherDir = Split-Path -Parent $formalBinary
   New-Item -ItemType Directory -Force -Path $launcherDir | Out-Null
+  if ((Test-Path -LiteralPath $formalBinary) -and -not $Force -and
+      (Get-FileHash -Algorithm SHA256 $formalBinary).Hash -ne (Get-FileHash -Algorithm SHA256 (Join-Path $sourceDir.FullName "bin\formal-gates.exe")).Hash) {
+    throw "stable launcher differs from the verified release; re-run with -Force to upgrade"
+  }
   if (-not (Test-Path -LiteralPath $formalBinary)) {
     Copy-Item (Join-Path $sourceDir.FullName "bin\formal-gates.exe") $formalBinary -Force
     $stagedLauncher = $true
@@ -76,17 +76,16 @@ try {
   if ($Project) { $args += @("--project", $Project) }
   if ($Force) { $args += "--force" }
   if ($SkipHooks) { $args += "--skip-hooks" }
-  $ownerOutput = & $formalBinary @args 2>&1
+  $installOwner = $formalBinary
+  if ($Force -and -not $stagedLauncher) {
+    # The verified release binary owns its embedded host payload. Its native
+    # transaction snapshots the existing launcher before any replacement.
+    $installOwner = Join-Path $sourceDir.FullName "bin\formal-gates.exe"
+  }
+  $ownerOutput = & $installOwner @args 2>&1
   if ($LASTEXITCODE -ne 0) {
     $ownerText = ($ownerOutput | Out-String)
-    if (-not (Test-LegacyOwnerRejectedNewFlags $ownerText)) {
-      throw "formal-gates install failed with exit code $LASTEXITCODE; $ownerText"
-    }
-    if (-not $Force) { throw "formal-gates install failed with exit code $LASTEXITCODE; $ownerText" }
-    # The verified source binary runs the same native release transaction;
-    # its journal snapshots the existing launcher before any replacement.
-    & (Join-Path $sourceDir.FullName "bin\formal-gates.exe") @args
-    if ($LASTEXITCODE -ne 0) { throw "formal-gates install failed with exit code $LASTEXITCODE" }
+    throw "formal-gates install failed with exit code $LASTEXITCODE; $ownerText"
   }
   $stagedLauncher = $false
   # Bootstrap the installed artifact through the same stable launcher before

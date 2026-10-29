@@ -15,6 +15,7 @@ import (
 )
 
 func TestCancelledStoppedDispatchRetainsManagedNativeCost(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, scenario := range []struct {
 		control protocol.ControlKind
@@ -49,7 +50,7 @@ func TestCancelledStoppedDispatchRetainsManagedNativeCost(t *testing.T) {
 			}
 			submit := func(event protocol.Event) {
 				t.Helper()
-				_, run, err = f.Submit(event)
+				_, run, err = submitFixtureEvent(t, f, event)
 				if err != nil {
 					t.Fatal(err)
 				}

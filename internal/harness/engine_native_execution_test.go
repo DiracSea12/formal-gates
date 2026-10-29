@@ -7,6 +7,7 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -206,7 +207,7 @@ func engineNativeFixtureWith(t *testing.T, installed bool, qaModes []string) (*f
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := facade.SelectIntake(project, paths[position-1], effective.ConfigurationName, s.home); err != nil {
+		if _, err := facade.SelectIntake(context.Background(), project, paths[position-1], effective.ConfigurationName, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, s.home); err != nil {
 			t.Fatal(err)
 		}
 		f, _, err = facade.Start(facade.StartOptions{Root: project, Request: facade.StartRequest{RunID: s.runID, VCS: "git", Provider: controller, BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &admission, Settings: &effective, Capacity: 2})

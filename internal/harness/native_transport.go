@@ -481,10 +481,7 @@ func nativeArgv(launch map[string]any, args ...string) []string {
 	return append(argv, args...)
 }
 
-// validateNativeBinding is the proof-checking body behind every adapter's
-// validate_binding (dshValidateBinding, zcodeValidateBinding): the provider
-// must match the adapter's own name and every bound file proof must still
-// hold. Only the provider name differs between the adapters.
+// validateNativeBinding checks the provider and each bound file proof.
 func validateNativeBinding(binding any, provider string) error {
 	object, ok := binding.(map[string]any)
 	if !ok {
@@ -907,8 +904,9 @@ type nativePendingHold struct {
 	// deliveredArrival is the message-arrival sequence at delivery time:
 	// only messages that arrived under a higher sequence are facts after
 	// the vote. Zero until delivered.
-	deliveredArrival int64
-	updatedAt        time.Time
+	deliveredArrival   int64
+	actualAnswerDigest string
+	updatedAt          time.Time
 }
 
 // nativeAnswerPollInterval is how often a job process polls the answer file
@@ -917,8 +915,8 @@ var nativeAnswerPollInterval = 200 * time.Millisecond
 
 // nativeConnectionGeneration counts native transports this process created:
 // the "连接代次" every pending record carries as the label of the connection
-// that held it. The answer file carries no generation, so this labels the
-// record's connection; it is not a cross-connection isolation guarantee.
+// that held it. New answers carry the same connection value; answers without
+// that metadata remain a supported input format for the original sender.
 var nativeConnectionGeneration int64
 
 // nativeClient is one host process and the JSON request/reply loop over its
@@ -1401,7 +1399,7 @@ func (c *nativeClient) deliverOneAnswer() bool {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	hold := c.holdByIDLocked(requestID)
-	if hold == nil || hold.status != "pending" {
+	if hold == nil || hold.status != "pending" || record["connection"] != nil && !valuesEqual(record["connection"], c.generation) {
 		// An answer names a request this connection never held, or one that
 		// already got its single vote: refused, recorded, and the wait for the
 		// real user decision continues.
@@ -1415,6 +1413,11 @@ func (c *nativeClient) deliverOneAnswer() bool {
 		c.appendInteractionLocked(map[string]any{
 			"request_id": requestID, "method": hold.method,
 			"status": "answer-refused-invalid-choice"})
+		return true
+	}
+	answerDigest, err := nativeAnswerDigest(record)
+	if err != nil {
+		c.appendInteractionLocked(map[string]any{"request_id": requestID, "method": hold.method, "status": "answer-refused-malformed"})
 		return true
 	}
 	frame := map[string]any{"id": hold.frameID}
@@ -1434,13 +1437,14 @@ func (c *nativeClient) deliverOneAnswer() bool {
 		// state is visible rather than laundered into a delivered vote.
 		c.appendInteractionLocked(map[string]any{
 			"request_id": requestID, "method": hold.method,
-			"status": "answer-send-failed"})
+			"status": "answer-send-failed", "connection": c.generation, "attemptedAnswerDigest": answerDigest})
 		return true
 	}
 	// Fact two of three: the vote was delivered to the original connection.
 	// (Fact one was the answer file; fact three - observed - lands when a
 	// message the host attributes to the held request arrives afterwards.)
 	hold.status = "delivered"
+	hold.actualAnswerDigest = answerDigest
 	hold.deliveredArrival = deliveredArrival
 	hold.updatedAt = time.Now()
 	if err := c.writePendingsLocked(); err != nil {
@@ -1479,16 +1483,17 @@ func (c *nativeClient) observePendings(message map[string]any, arrival int64) {
 	}
 }
 
-// invalidatePendings invalidates every still-pending interaction: the
-// connection its request belonged to is gone (output closed, host timed out,
-// transport closed), so the host will never read a reply and the old option
-// ids are no longer authorized answers. Delivered and observed records keep
-// their status - those votes did reach their connection.
-func (c *nativeClient) invalidatePendings() {
+// invalidatePendings withdraws the specified original request, or every pending
+// interaction when the connection is gone. Delivered and observed records keep
+// their status because those responses reached their original connection.
+func (c *nativeClient) invalidatePendings(requestID ...string) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	changed := false
 	for _, hold := range c.holdings {
+		if len(requestID) != 0 && hold.requestID != requestID[0] {
+			continue
+		}
 		if hold.status == "pending" {
 			hold.status = "invalidated"
 			hold.updatedAt = time.Now()
@@ -1550,6 +1555,9 @@ func (h *nativePendingHold) pendingRecord(generation int) map[string]any {
 		"options":    options,
 		"status":     h.status,
 		"updated_at": h.updatedAt.UTC().Format(time.RFC3339),
+	}
+	if h.actualAnswerDigest != "" {
+		record["actualAnswerDigest"] = h.actualAnswerDigest
 	}
 	for key, value := range h.body {
 		record[key] = value
@@ -1856,4 +1864,25 @@ func nativeChildEnvironment(environment map[string]string) []string {
 		childEnv = append(filtered, key+"="+value)
 	}
 	return childEnv
+}
+
+// nativePackageRoot locates the package supplying the native host assets.
+func nativePackageRoot() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(filepath.Dir(exe)), nil
+}
+
+func sameKeySet(object map[string]any, names []string) bool {
+	if len(object) != len(names) {
+		return false
+	}
+	for _, name := range names {
+		if _, ok := object[name]; !ok {
+			return false
+		}
+	}
+	return true
 }

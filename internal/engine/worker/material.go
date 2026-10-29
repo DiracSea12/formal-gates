@@ -30,28 +30,14 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 		input.AvailableRouteCandidates = catalog.RouteCandidates()
 		input.AvailableRouteCandidates = slices.DeleteFunc(input.AvailableRouteCandidates, func(id string) bool { return id == "blackbox" || id == "whitebox" })
 	}
-	value := Material{Input: input, ReadOnly: true}
-	actionID, independent := "", false
+	actionID, independent, editable, err := workerAction(input.Handler)
+	if err != nil {
+		return Material{}, err
+	}
+	value := Material{Input: input, ReadOnly: !editable}
 	switch input.Handler {
-	case "engine.review.worker.v3":
-		actionID = "product-review"
-		independent = true
-	case "engine.readiness.plan.v6":
-		actionID = "start-readiness"
-		independent = true
-	case "engine.development.plan.v1":
-		actionID = "development-plan"
 	case "engine.development.batch.v6":
-		actionID = "development-worker"
 		value.ReadOnly = missingEditCalls(input)
-	case "engine.repair.v7":
-		actionID = "repair-worker"
-		value.ReadOnly = false
-	case "engine.merge.resolve.v3":
-		actionID = "merge-resolution"
-		value.ReadOnly = false
-	case "engine.repair.verify.v2":
-		actionID = "repair-verification"
 	case "engine.qa.design.v6", "engine.qa.review.rationale.v2", "engine.qa.execution.v4":
 		if input.Validation == nil {
 			return Material{}, fmt.Errorf("worker material has no typed QA input")
@@ -66,18 +52,9 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 			value.ReadOnly = mode != "whitebox"
 		case "engine.qa.review.rationale.v2":
 			actionID = "qa-review-" + mode
-			independent = true
 		case "engine.qa.execution.v4":
 			actionID = "qa-execution-" + mode
 		}
-	case "engine.validation.observation.v2":
-		actionID = "validation-observation"
-		independent = true
-	case "engine.gate.v3":
-		actionID = "gate"
-		independent = true
-	default:
-		return Material{}, fmt.Errorf("unsupported worker role %s", input.Handler)
 	}
 	if input.Review == nil && input.Validation == nil {
 		return Material{}, fmt.Errorf("worker material has no typed role input")

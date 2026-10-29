@@ -101,7 +101,7 @@ flowchart LR
 | --- | --- | --- |
 | 1. Clarify | The AI reads your repo and writes the requirements, plan, and acceptance criteria into one formal document | Answer the questions it genuinely can't resolve |
 | 2. Pick a route | A configuration panel opens so you can choose which stages run (reviews, QA, quality gates, …) | Click in the panel, or just say it in chat |
-| 3. Confirm start | The AI shows you the full requirements document | Say "confirm start" |
+| 3. Confirm start | The AI explains the current issues and concrete approach; the full requirements remain available | Say "confirm start" |
 | 4. Product and technical review | Two independent reviewers look for problems in the plan. The technical review also splits the work into batches | Accept, reject, or defer each finding, then confirm the development plan |
 | 5. Build in batches | Each batch is written by a fresh AI session, so context doesn't leak between batches | Wait |
 | 6. QA and gates | Independent QA and several quality gates (implementation quality, complexity, …) check the result. Problems are fixed in one combined repair round | Wait |
@@ -116,14 +116,16 @@ You: Use formal-gates to add an archive command to the todo tool. Completed task
 AI:  I've read the repo. One thing for you to decide: can archived tasks be restored?
 You: Yes.
 
-AI:  The requirements document is ready (full text below…). The configuration panel is open.
+AI:  The requirements are saved. The plan moves completed tasks into an archive
+     and adds list and restore commands. The configuration panel is open.
      Pick there, or just tell me.
 You: Use the default configuration.
 
 AI:  "默认" (Default) selected. Confirm start?
 You: Confirm start.
 
-AI:  Product review raised 2 findings (original text below…). Please decide them in the form.
+AI:  Product review raised 2 issues (current problems and proposed changes below…).
+     Decide them in your current host's dedicated confirmation window. The original report remains available.
      …
 AI:  All gates passed and the run is sealed. Summary of changes…
 ```
@@ -187,7 +189,7 @@ Uninstalling removes only what formal-gates added. Your own settings and hooks s
 Under `.gates/` in your project. That's what makes resuming possible.
 
 **Can the AI click "approve" for me?**
-No. Starting a run needs your explicit confirmation in chat. Going back, skipping a step, and approving a full test run need your confirmation in the configuration panel or an interactive terminal; review findings are decided by you in a form your tool shows. If you've turned on auto-approve (YOLO/bypass) in your tool, ordinary confirmations follow that setting. The decisions listed above still need you.
+No. Starting a run and each specific full test invocation need your explicit authorization in chat. Returning to a completed node, skipping a selected future node through chat, and deciding requirements, product review, or technical review findings need your decision in the current host's dedicated confirmation window. Changes you personally save to future nodes in the configuration panel take effect directly. The panel provides configuration and reference views; it cannot replace that confirmation window. Ordinary permissions follow your tool's YOLO/bypass setting, while protected decisions still require you.
 
 **Why separate the writer and the reviewer?**
 An agent that reviews its own work tends to find nothing wrong. A separate reviewer sees only the requirements and the code change, not the developer's reasoning, so its review is more objective.

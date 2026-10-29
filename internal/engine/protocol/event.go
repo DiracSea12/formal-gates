@@ -156,6 +156,7 @@ type DevelopmentHandoffRequest struct {
 // 控制携带 typed Requirement 载荷（或作为 decline 两者皆空）。两个变体
 // 指针同时只允许一个非空。
 type DecidePayload struct {
+	UserInput    *ControlUserInput `json:"userInput,omitempty"`
 	Continuation *NodeContinuationDecision
 	Validation   *ValidationDecision
 	Request      RequestID
@@ -164,6 +165,17 @@ type DecidePayload struct {
 	Review       *ReviewDecisionPayload
 	Requirement  *RequirementDecisionPayload
 	Reset        *ResetDecision
+}
+
+// ControlUserInput preserves the original host form data on its accepted
+// decision. It is evidence of that decision, never authority for another one.
+type ControlUserInput struct {
+	Session       string `json:"session"`
+	Choice        string `json:"choice"`
+	Text          string `json:"text"`
+	CallID        string `json:"callId,omitempty"`
+	Action        string `json:"action,omitempty"`
+	ContentDigest string `json:"contentDigest,omitempty"`
 }
 
 // TaskPayload 是 TASK_PROGRESS 的 payload：目标任务、期望的当前
@@ -670,6 +682,9 @@ func (e Event) Validate() error {
 			return validationError("该请求不接受节点继续载荷")
 		}
 	case KindDecide:
+		if input := e.Decide.UserInput; input != nil && (strings.TrimSpace(input.Session) == "" || strings.TrimSpace(input.Choice) == "") {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "native control input requires its original session and choice"}
+		}
 		if strings.TrimSpace(string(e.Decide.Request)) == "" {
 			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide request id is empty"}
 		}

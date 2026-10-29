@@ -137,10 +137,10 @@ func refresh(s *Series) {
 // ---- effective 投影与决定查询 ----
 
 // Effective 把系列内全部未被整轮排除、且与最新候选绑定同一需求 revision 的
-// 候选 findings 求并集，投影为 effective status：DISMISS/INVALIDATE_FINDING
+// 候选 findings 求并集，投影为 effective status：DISMISS/DEFER/INVALIDATE_FINDING
 // 的 finding 跳过；其余按有效严重度计入——未裁决保持原始严重度，未处置或
-// 已确认的 P0/P1 阻塞即 FAIL；仅 P2/P3 为 PASS+advisory；全部 P0/P1 被驳回
-// /判无效且无其他 blocker 时直接 PASS，不签发只为改聚合状态的 fresh review
+// 已确认的 P0/P1 阻塞即 FAIL；仅 P2/P3 为 PASS+advisory；全部 P0/P1 被驳回、
+// 延后或判无效且无其他 blocker 时直接 PASS，不签发只为改聚合状态的 fresh review
 // （refactor-plan/final-implementation-draft.md §4.4）。绑定字段（RawStatus/
 // ResultDigest/RequirementRevision）锚最新候选：旧 revision 的证据随
 // revision 前移不再拦新轮，与 HasConfirmedBlocking 同一 revision 界；

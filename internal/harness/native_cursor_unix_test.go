@@ -506,7 +506,7 @@ func TestCursorCaptureProbeAndClosure(t *testing.T) {
 		t.Fatalf("wrapper closure %v %v", bound, err)
 	}
 	os.WriteFile(filepath.Join(filepath.Dir(executable), "index.js"), []byte("changed"), 0o755)
-	if err := cursorValidateBinding(bound); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
+	if err := registeredNativeImplementation(t, "cursor").validateBinding(bound); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
 		t.Fatal("changed native entry was accepted")
 	}
 }
@@ -1319,7 +1319,7 @@ func TestCursorPathFreezePreservesIndependentRootsAndSiblingProofs(t *testing.T)
 		if err := os.WriteFile(filepath.Join(aBin, name), []byte("changed "+name), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := cursorValidateBinding(original); err == nil {
+		if err := registeredNativeImplementation(t, "cursor").validateBinding(original); err == nil {
 			t.Fatal("changed sibling/executable accepted", name)
 		}
 		updated, err := NativeBinding("cursor", restored.Values)

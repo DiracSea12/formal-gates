@@ -66,7 +66,7 @@ func admissionGitProject(t *testing.T) string {
 
 // admissionManifest registers every installable host target so install only
 // rejects a host when a scenario explicitly mutates the registration.
-const admissionManifest = `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","bin/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs"],"hosts":[
+const admissionManifest = `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","bin/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs","internal/validate/claude_worker.js","internal/validate/codex_worker.js","internal/validate/dsh_plugin.mjs"],"hosts":[
   {"name": "Claude Code", "support": "host-target"},
   {"name": "Codex", "support": "host-target"},
   {"name": "Cursor", "support": "host-target"},
@@ -100,6 +100,7 @@ func admissionSource(t *testing.T) string {
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
 		copyValidateTestFile(t, repoRootValidateTest(t), root, "internal/harness/"+name)
 	}
+	copyHostDriverSources(t, root)
 	return root
 }
 

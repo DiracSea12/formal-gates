@@ -5,13 +5,16 @@ import (
 	"fmt"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/engine/testkit"
 	"reflect"
 	"slices"
 	"testing"
 )
 
 func TestDisposedValidationTargetRetiresEveryRetryDelivery(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, delivery := range []string{"staged", "receipted", "terminal", "late-runtime-error"} {
 		t.Run(delivery, func(t *testing.T) {
 			d := newValidationDriver(t, "blackbox", "quality")

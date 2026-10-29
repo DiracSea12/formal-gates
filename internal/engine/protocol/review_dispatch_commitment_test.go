@@ -453,7 +453,7 @@ func TestQuarantinedTerminalReviewKeepsItsObligationThroughReplay(t *testing.T) 
 			if err != nil {
 				t.Fatalf("request: %v", err)
 			}
-			if _, err := engine.Submit(request, Observation{}); err != nil {
+			if _, err := engine.Submit(request, userConfirmation()); err != nil {
 				t.Fatalf("request submit: %v", err)
 			}
 			evidence := blockingReviewEvidence(review.ProductReview, action, "quarantined review")
@@ -464,7 +464,7 @@ func TestQuarantinedTerminalReviewKeepsItsObligationThroughReplay(t *testing.T) 
 			if err != nil {
 				t.Fatalf("event: %v", err)
 			}
-			if acceptance, err := engine.Submit(event, Observation{}); err != nil || acceptance.Status != "QUARANTINED" {
+			if acceptance, err := engine.Submit(event, userConfirmation()); err != nil || acceptance.Status != "QUARANTINED" {
 				t.Fatalf("quarantine: %+v %v", acceptance, err)
 			}
 			assertSeriesCommitmentHeld(t, engine)

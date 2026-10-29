@@ -40,7 +40,31 @@ func retireInstallBinary(path, retired string) error {
 	return err
 }
 
-func installBinaryInUse(err error) bool {
+func reserveInstallBinary(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "reserve installed executable", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+func installBinaryInUse(path string, err error) bool {
+	name, nameErr := windows.UTF16PtrFromString(path)
+	if nameErr != nil {
+		return false
+	}
+	attributes, attributeErr := windows.GetFileAttributes(name)
+	if attributeErr != nil || attributes&windows.FILE_ATTRIBUTE_READONLY != 0 {
+		return false
+	}
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
 
@@ -118,11 +142,22 @@ while ($true) {
     $journal = Get-Journal
     if (-not $journal) { exit 0 }
     foreach ($path in $journal.staged) {
-      if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path, $true); continue }
+      if ([IO.Directory]::Exists($path)) {
+        $binary = [IO.Path]::Combine($path, 'bin', 'formal-gates.exe')
+        try { [IO.File]::Delete($binary) }
+        catch {
+          $code = (Get-Cause $_).HResult -band 65535
+          if (($code -ne 5 -and $code -ne 32) -or (([IO.File]::GetAttributes($binary) -band [IO.FileAttributes]::ReadOnly) -ne 0)) { throw }
+          $busy = $true
+          continue
+        }
+        [IO.Directory]::Delete($path, $true)
+        continue
+      }
       try { [IO.File]::Delete($path) }
       catch {
         $code = (Get-Cause $_).HResult -band 65535
-        if ($code -ne 5 -and $code -ne 32) { throw }
+        if (($code -ne 5 -and $code -ne 32) -or (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReadOnly) -ne 0)) { throw }
         $busy = $true
       }
     }

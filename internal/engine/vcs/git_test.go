@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -621,4 +622,13 @@ func TestRealRepositorySmokeCoversProviderOperations(t *testing.T) {
 func (s *stubRunner) RunRaw(dir, command string, input []byte, args ...string) ([]byte, error) {
 	out, err := s.Run(dir, command, args...)
 	return []byte(out), err
+}
+
+// A missing tool reports which program to install while keeping the
+// not-found cause for callers that tolerate an absent optional tool.
+func TestExecRunnerNamesMissingTool(t *testing.T) {
+	_, err := ExecRunner{}.Run(t.TempDir(), "formal-gates-missing-vcs-tool")
+	if err == nil || !strings.Contains(err.Error(), "TOOL_UNAVAILABLE: formal-gates-missing-vcs-tool") || !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("missing tool error = %v", err)
+	}
 }

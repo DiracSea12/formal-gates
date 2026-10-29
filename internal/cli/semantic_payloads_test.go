@@ -280,7 +280,9 @@ func TestControlPayloadSelectionConfirmsOriginalAskWithoutRewriting(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	call("submit", "--confirmation-candidate", "1", "--single-step")
+	// Cancelling the run is the user's chat decision; confirm_conversation
+	// submits each selected original candidate.
+	call("submit", "--confirmation-candidate", "1", "--conversation", "--single-step")
 	run, err := f.Show()
 	if err != nil || len(run.PendingAsks) != 1 {
 		t.Fatal(run, err)
@@ -294,7 +296,7 @@ func TestControlPayloadSelectionConfirmsOriginalAskWithoutRewriting(t *testing.T
 	if got, err := os.ReadFile(paths[0]); err != nil || !bytes.Equal(got, original) {
 		t.Fatal("preparing another candidate replaced original", err)
 	}
-	call("submit", "--confirmation-candidate", "2", "--single-step")
+	call("submit", "--confirmation-candidate", "2", "--conversation", "--single-step")
 	run, err = f.Show()
 	if err != nil || len(run.PendingAsks) != 0 || run.Status != "ACTIVE" {
 		t.Fatal(run, err)
@@ -305,7 +307,7 @@ func TestControlPayloadSelectionConfirmsOriginalAskWithoutRewriting(t *testing.T
 		t.Fatal("original request/token/content lost", candidate, err)
 	}
 	accepted := snapshotEngineRunTree(t, root, "writer-exclusive")
-	call("submit", "--confirmation-candidate", "2", "--single-step")
+	call("submit", "--confirmation-candidate", "2", "--conversation", "--single-step")
 	if !reflect.DeepEqual(accepted, snapshotEngineRunTree(t, root, "writer-exclusive")) {
 		t.Fatal("replay modified original accepted state")
 	}
@@ -511,14 +513,15 @@ func TestNativeOriginalTextSelectionFollowsEachInputQuestion(t *testing.T) {
 	}
 	call("", "--decision", "1")
 	var answer struct {
-		Request   int    `json:"request_id"`
-		Cancel    bool   `json:"cancel"`
-		WrittenAt string `json:"written_at"`
-		Answers   map[string]struct {
+		Connection int    `json:"connection"`
+		Request    int    `json:"request_id"`
+		Cancel     bool   `json:"cancel"`
+		WrittenAt  string `json:"written_at"`
+		Answers    map[string]struct {
 			Answers []string `json:"answers"`
 		} `json:"answers"`
 	}
-	if err := readJSONFileInto(filepath.Join(job, "interaction-answer.json"), &answer); err != nil || answer.Request != 17 || answer.Cancel || answer.WrittenAt == "" || !reflect.DeepEqual(answer.Answers["first"].Answers, []string{first}) || !reflect.DeepEqual(answer.Answers["second"].Answers, []string{second}) {
+	if err := readJSONFileInto(filepath.Join(job, "interaction-answer.json"), &answer); err != nil || answer.Connection != 1 || answer.Request != 17 || answer.Cancel || answer.WrittenAt == "" || !reflect.DeepEqual(answer.Answers["first"].Answers, []string{first}) || !reflect.DeepEqual(answer.Answers["second"].Answers, []string{second}) {
 		t.Fatal("original input-question identities or content crossed", answer, err)
 	}
 	t.Log("two original text payload position 1 values stayed bound to their separate original input-question IDs in the same native answer")

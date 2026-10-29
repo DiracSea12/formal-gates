@@ -91,7 +91,7 @@ func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
 		t.Skipf("no managed browser on this host: %v", err)
 	}
 	root, home := t.TempDir(), panelHome(t)
-	server, err := NewServer(Backend{Root: root, Home: home})
+	server, err := NewServer(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,11 @@ func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
 			t.Errorf("HTTP server: %v", err)
 		}
 	})
-	response := serverPost(t, server, "/api/windows/open", `{"intake":""}`)
+	requestBody, err := json.Marshal(map[string]string{"root": root, "intake": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := serverPost(t, server, "/api/windows/open", string(requestBody))
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(response.Body)
 		response.Body.Close()
@@ -129,7 +133,11 @@ func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
 	if session == nil {
 		t.Fatal("window did not register its session")
 	}
-	profile, err := BrowserProfileDir(root, opened.Window)
+	canonical, err := CanonicalRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := BrowserProfileDir(canonical, opened.Window)
 	if err != nil {
 		t.Fatal(err)
 	}

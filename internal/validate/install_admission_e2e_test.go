@@ -76,7 +76,7 @@ func e2eStartFixture(t *testing.T) (string, string) {
 // hostTargetTestManifest 是测试 fixture 的最小 manifest：登记四个可安装 host
 // target。install 会拒绝 manifest 未登记为 host-target 的安装目标（unknown
 // target 在写 target/state 前非零拒绝），fixture 必须携带该登记。
-const hostTargetTestManifest = `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","bin/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs"],"hosts":[` +
+const hostTargetTestManifest = `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","bin/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs","internal/validate/claude_worker.js","internal/validate/codex_worker.js","internal/validate/dsh_plugin.mjs"],"hosts":[` +
 	`{"name":"Claude Code","support":"host-target"},` +
 	`{"name":"Codex","support":"host-target"},` +
 	`{"name":"Cursor","support":"host-target"},` +
@@ -96,6 +96,7 @@ func e2eInstallSource(t *testing.T) string {
 	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
 		copyValidateTestFile(t, repoRootValidateTest(t), root, "internal/harness/"+name)
 	}
+	copyHostDriverSources(t, root)
 	return root
 }
 
@@ -402,14 +403,14 @@ func TestInstallBootstrapReceiptBindsRecordAndCreatesNoState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, target := range targets {
-		prepareInstalledRuntimeFixture(t, source, target.targetPath)
+		prepareInstalledRuntimeFixture(t, source, target, launcher)
 	}
 	codexTargets, err := resolveInstallTargets("codex", "project", project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range codexTargets {
-		prepareInstalledRuntimeFixture(t, source, target.targetPath)
+		prepareInstalledRuntimeFixture(t, source, target, launcher)
 	}
 	beforeTarget, err := PackageReceipt(targets[0].targetPath)
 	if err != nil {
@@ -988,11 +989,18 @@ func TestBootstrapScriptsDelegateToNativeTransactionOwner(t *testing.T) {
 			t.Fatalf("bootstrap script still mutates the release pointer itself: %q", forbidden)
 		}
 	}
-	if !strings.Contains(shell, `"$binary_target" install`) || !strings.Contains(shell, `"$source_root/bin/formal-gates" "${cmd[@]:1}"`) {
-		t.Fatal("shell bootstrap omits stable maintenance or native release upgrade")
+	// The stable launcher owns ordinary installation and bootstrap; a forced
+	// upgrade of an existing launcher runs the verified release binary, and an
+	// unforced differing launcher is rejected before any native owner runs.
+	for _, required := range []string{`cmd=("$binary_target" install`, `cmd[0]="$source_root/bin/formal-gates"`, `"${cmd[@]}"`, `bootstrap_cmd=("$binary_target" install --bootstrap`, "re-run with --force to upgrade"} {
+		if !strings.Contains(shell, required) {
+			t.Fatalf("shell bootstrap omits stable maintenance or native release upgrade: %q", required)
+		}
 	}
-	if !strings.Contains(powershell, `& $formalBinary @args`) || !strings.Contains(powershell, `& (Join-Path $sourceDir.FullName "bin\formal-gates.exe") @args`) {
-		t.Fatal("PowerShell bootstrap omits stable maintenance or native release upgrade")
+	for _, required := range []string{`$installOwner = $formalBinary`, `$installOwner = Join-Path $sourceDir.FullName "bin\formal-gates.exe"`, `& $installOwner @args`, `& $formalBinary @bootstrapArgs`, "re-run with -Force to upgrade"} {
+		if !strings.Contains(powershell, required) {
+			t.Fatalf("PowerShell bootstrap omits stable maintenance or native release upgrade: %q", required)
+		}
 	}
 	for _, forbidden := range []string{"launcher.before", "launcherBackup", "launcherWasLink"} {
 		if strings.Contains(shell, forbidden) || strings.Contains(powershell, forbidden) {

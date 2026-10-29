@@ -11,6 +11,7 @@ import (
 )
 
 func TestWhiteboxSemanticRevisionReusesExactAuthoringMaterials(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, runner := startNativeProviderDriver(t, "svn")
 	passPreDevelopmentReviews(t, d, commandPlan())

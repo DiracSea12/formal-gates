@@ -33,8 +33,12 @@ func TestRunHookPrecheckMatchesStartCLI(t *testing.T) {
 		if code := Run("formal-gates", argv, IO{Stdout: &out, Stderr: &errOut}); code != 0 || strings.TrimSpace(out.String()) != "[]" {
 			t.Fatalf("precheck CLI failed: argv=%q code=%d stdout=%q stderr=%q", argv, code, out.String(), errOut.String())
 		}
-		if _, err := os.Stat(filepath.Join(root, ".gates")); !os.IsNotExist(err) {
-			t.Fatalf("read-only precheck wrote project state: %v", err)
+		if _, err := os.Stat(filepath.Join(root, ".gates", "tmp", "intake-materials")); err != nil {
+			t.Fatalf("material listing did not save the published list: %v", err)
+		}
+		saved, err := filepath.Glob(filepath.Join(root, ".gates", "*", "*"))
+		if err != nil || len(saved) != 1 || filepath.Base(saved[0]) != "intake-materials" {
+			t.Fatalf("material listing wrote project state beyond its published list: %v %v", saved, err)
 		}
 	}
 }

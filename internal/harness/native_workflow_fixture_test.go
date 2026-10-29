@@ -481,7 +481,7 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		filepath.Join(directory, "provider", "zcode-builtin.json"),
 		filepath.Join(directory, "..", "..", "..", "..", "..", "config", "provider", "zcode-builtin.json"),
 	} {
-		if zcodeIsRegularFile(path) {
+		if nativeRegularFile(path) {
 			bundled = resolveNativePath(path)
 			break
 		}
@@ -566,7 +566,7 @@ func (c *engineCanary) recordIsolation() error {
 	return writeAtomicJSON(filepath.Join(c.jobs, "host-isolation.json"), map[string]any{
 		"provider": c.provider(), "nativeHost": c.nativeName(), "separateRoots": c.separateRoots, "candidate": paths,
 		"observed": observed, "installReport": c.installed, "binding": c.binding["launch"],
-		"nativeRuntime": map[string]any{"bundledCatalogue": bundled, "bundledCatalogueObserved": zcodeIsRegularFile(bundled)},
+		"nativeRuntime": map[string]any{"bundledCatalogue": bundled, "bundledCatalogueObserved": nativeRegularFile(bundled)},
 	})
 }
 

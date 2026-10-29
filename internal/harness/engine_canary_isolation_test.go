@@ -875,7 +875,7 @@ func TestCanaryInstalledHostUsesPrivateRoot(t *testing.T) {
 		t.Fatal("managed rule differs from the installed package's canonical block")
 	}
 	helper := filepath.Join(target.TargetPath, "internal", "harness", zcodeCredentialHelper)
-	if !zcodeIsRegularFile(helper) {
+	if !nativeRegularFile(helper) {
 		t.Fatalf("installed helper = %s, %v", helper, err)
 	}
 

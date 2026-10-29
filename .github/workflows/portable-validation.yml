@@ -128,7 +128,7 @@ jobs:
           echo "FORMAL_GATES_ARCHIVE_ROOT=$archive_root" >> "$GITHUB_ENV"
       - name: Run Go tests
         if: matrix.check == 'tests'
-        run: go test ./... -json -count=1 -timeout=0 -tags=qastructure -parallel=20
+        run: go test ./... -json -count=1 -timeout=0 -tags=qastructure,e2e -parallel=20
       - name: Run go vet
         if: matrix.check == 'tests'
         run: go vet ./...

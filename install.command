@@ -65,17 +65,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-legacy_owner_rejected_new_flags() {
-  case "$1" in
-    *"flag provided but not defined"*|*"unknown flag"*|*"unknown option"*)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
 curl -fsSL "https://api.github.com/repos/${repo}/zipball/${tag}" -o "$tmp/source.zip"
 curl -fsSL "https://github.com/${repo}/releases/download/${tag}/${binary}" -o "$tmp/${binary}"
 curl -fsSL "https://github.com/${repo}/releases/download/${tag}/${canary}" -o "$tmp/${canary}"
@@ -116,6 +105,10 @@ if [ -e "$binary_target" ]; then
     echo "stable launcher exists but is not executable: $binary_target" >&2
     exit 1
   fi
+  if [ "$force" != true ] && ! cmp -s "$source_root/bin/formal-gates" "$binary_target"; then
+    echo "stable launcher differs from the verified release; re-run with --force to upgrade" >&2
+    exit 1
+  fi
 else
   cp "$source_root/bin/formal-gates" "$binary_target"
   chmod +x "$binary_target"
@@ -132,18 +125,14 @@ if [ "$skip_hooks" = true ]; then
   cmd+=(--skip-hooks)
 fi
 owner_output=""
+if [ "$force" = true ] && [ "$staged_launcher" = false ]; then
+  # The verified release binary owns its embedded host payload. Its native
+  # transaction snapshots the existing launcher before any replacement.
+  cmd[0]="$source_root/bin/formal-gates"
+fi
 if ! owner_output=$("${cmd[@]}" 2>&1); then
-  if ! legacy_owner_rejected_new_flags "$owner_output"; then
-    printf '%s\n' "$owner_output" >&2
-    exit 1
-  fi
-  if [ "$force" != true ]; then
-    printf '%s\n' "$owner_output" >&2
-    exit 1
-  fi
-  # The verified source binary runs the same native release transaction;
-  # its journal snapshots the existing launcher before any replacement.
-  "$source_root/bin/formal-gates" "${cmd[@]:1}"
+  printf '%s\n' "$owner_output" >&2
+  exit 1
 fi
 staged_launcher=false
 

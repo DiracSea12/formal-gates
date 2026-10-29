@@ -3,7 +3,6 @@ package harness
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,7 +49,7 @@ func workbuddyOptionConfig(request any) (map[string]any, error) {
 	return config, nil
 }
 
-func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any, target string) {
+func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any) {
 	for _, entry := range listOf(getOf(raw, "rawModels")) {
 		id := nativeSelectionString(getOf(entry, "id"))
 		for index := range catalogue.Models {
@@ -63,9 +62,6 @@ func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any, target
 			}
 			if number, err := strconv.Atoi(textOf(getOf(entry, "maxOutputTokens"))); err == nil {
 				model.OutputTokens = number
-			}
-			if id != target {
-				continue
 			}
 			lengths := workbuddyContextLengths(entry)
 			if len(lengths) < 2 {
@@ -118,8 +114,7 @@ func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt 
 		return err
 	}
 	if len(config) == 0 {
-		_, err = io.WriteString(client.stdin, prompt)
-		return err
+		return workbuddySendPrompt(client, prompt)
 	}
 	initialized, err := nativeControlRequest(client, "initialize")
 	if err != nil {
@@ -145,12 +140,7 @@ func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt 
 			return fmt.Errorf("WORKBUDDY_CONFIG: selected model does not offer requested context_window")
 		}
 	}
-	identity := ""
-	for index, arg := range client.cmd.Args {
-		if (arg == "--session-id" || arg == "--resume") && index+1 < len(client.cmd.Args) {
-			identity = client.cmd.Args[index+1]
-		}
-	}
+	identity := workbuddySessionIdentity(client)
 	if identity == "" {
 		return fmt.Errorf("WORKBUDDY_CONFIG: exact native session identity is required")
 	}
@@ -190,6 +180,27 @@ func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt 
 			return err
 		}
 		break
+	}
+	return workbuddySendPrompt(client, prompt)
+}
+
+func workbuddySessionIdentity(client *nativeClient) string {
+	return workbuddyIdentity(client.cmd.Args)
+}
+
+func workbuddyIdentity(argv []string) string {
+	for index, arg := range argv {
+		if (arg == "--session-id" || arg == "--resume") && index+1 < len(argv) {
+			return argv[index+1]
+		}
+	}
+	return ""
+}
+
+func workbuddySendPrompt(client *nativeClient, prompt string) error {
+	identity := workbuddySessionIdentity(client)
+	if identity == "" {
+		return fmt.Errorf("WORKBUDDY_CONFIG: exact native session identity is required")
 	}
 	return client.send(map[string]any{"type": "user", "session_id": identity, "message": map[string]any{"role": "user", "content": prompt}, "parent_tool_use_id": nil})
 }

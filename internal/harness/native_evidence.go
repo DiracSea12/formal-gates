@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/worker"
 	"os"
 	"path/filepath"
@@ -53,7 +54,7 @@ func workerLocationFacts(facts []nativeToolFact) []worker.LocationFact {
 }
 
 func nativeToolFacts(directory string) ([]nativeToolFact, error) {
-	body, err := os.ReadFile(filepath.Join(directory, nativeToolContextFile))
+	body, err := atomicfile.ReadFile(filepath.Join(directory, nativeToolContextFile))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

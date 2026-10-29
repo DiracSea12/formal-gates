@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"formal-gates/internal/panel"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,17 @@ import (
 
 // Startup fixtures carry a conversational user decision. Other user-control
 // fixtures verify the displayed operation through the actual MCP transport.
+
+// panelRecord is the machine-wide panel descriptor the CLI fixtures observe.
+func panelRecord(t *testing.T) string {
+	t.Helper()
+	record, err := panel.InstanceRecordPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
 func runWithHostConfirmation(t *testing.T, args []string, streams IO) int {
 	t.Helper()
 	if len(args) >= 2 && args[0] == "workflow" && args[1] == "start" {

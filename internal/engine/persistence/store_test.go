@@ -338,6 +338,74 @@ func TestLoadRejectsTamperedContent(t *testing.T) {
 	assertNothingWritten(t, store, before)
 }
 
+// TestLoadReusesVerificationOnlyForIdenticalBytes：每次读取都重读磁盘；逐字节
+// 相同的内容复用上次校验结果，其他 Store（如另一进程）的提交、篡改内容或
+// 改写信封都按新字节完整重新校验，返回的内容与已记住的结果互不共享。
+func TestLoadReusesVerificationOnlyForIdenticalBytes(t *testing.T) {
+	store := newTestStore(t)
+	if _, err := store.Save(Transaction{ExpectedFingerprint: "fp", CollectFingerprint: staticFingerprint("fp"), Content: map[string]any{"phase": "INTAKE"}}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	first, err := store.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	original := bytes.Clone(first.Content)
+	if !bytes.Equal(store.verified.data, stateBytes(t, store)) {
+		t.Fatal("verified bytes are not the current state file")
+	}
+	first.Content[0] = 'X'
+	again, err := store.Load()
+	if err != nil || !bytes.Equal(again.Content, original) || again.Revision != 1 {
+		t.Fatalf("unchanged state reload = %q, %v; want the original content", again.Content, err)
+	}
+
+	other, err := NewStore(store.dir, store.cfg)
+	if err != nil {
+		t.Fatalf("other store: %v", err)
+	}
+	if _, err := other.Save(Transaction{ExpectedRevision: 1, ExpectedFingerprint: "fp", CollectFingerprint: staticFingerprint("fp"), Content: map[string]any{"phase": "DEV"}}); err != nil {
+		t.Fatalf("other save: %v", err)
+	}
+	current, err := store.Load()
+	if err != nil || current.Revision != 2 || bytes.Equal(current.Content, original) {
+		t.Fatalf("load after another writer = revision %d %q, %v; want revision 2", current.Revision, current.Content, err)
+	}
+	committed := stateBytes(t, store)
+
+	var doc map[string]any
+	if err := json.Unmarshal(committed, &doc); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	doc["content"] = map[string]any{"phase": "SEALED"}
+	tampered, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal tampered: %v", err)
+	}
+	if err := os.WriteFile(store.statePath(), append(tampered, '\n'), 0o600); err != nil {
+		t.Fatalf("write tampered: %v", err)
+	}
+	var integrity *IntegrityMismatchError
+	if _, err := store.Load(); !errors.As(err, &integrity) {
+		t.Fatalf("tampered content after a verified load = %v, want *IntegrityMismatchError", err)
+	}
+
+	if err := os.WriteFile(store.statePath(), committed, 0o600); err != nil {
+		t.Fatalf("restore state: %v", err)
+	}
+	if restored, err := store.Load(); err != nil || restored.Revision != 2 || !bytes.Equal(restored.Content, current.Content) {
+		t.Fatalf("restored committed bytes = %v; want revision 2", err)
+	}
+	writeRawDocument(t, store, func(doc map[string]any) {
+		doc["revision"] = 2
+		doc["packageDigest"] = "sha256:stale"
+	})
+	var unsupported *UnsupportedRunVersionError
+	if _, err := store.Load(); !errors.As(err, &unsupported) {
+		t.Fatalf("changed envelope after a verified load = %v, want *UnsupportedRunVersionError", err)
+	}
+}
+
 // TestRevisionCASConflict：两个事务携带同一期望 revision，后到者在锁内
 // 重读发现 revision 已推进，冲突拒绝且不覆盖第一次提交。
 func TestRevisionCASConflict(t *testing.T) {

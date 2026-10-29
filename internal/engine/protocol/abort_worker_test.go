@@ -36,7 +36,7 @@ func TestAbortUsesOriginalWorkerExecutionObservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := e.Submit(request, Observation{}); err != nil {
+			if _, err := e.Submit(request, userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 			token, err := e.Freshness(RequestID(request.ID))
@@ -47,7 +47,7 @@ func TestAbortUsesOriginalWorkerExecutionObservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			accepted, err := e.Submit(decision, Observation{})
+			accepted, err := e.Submit(decision, userConfirmation())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +78,7 @@ func TestAbortUsesOriginalWorkerExecutionObservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if replay, err := reopened.Submit(decision, Observation{}); err != nil || !reflect.DeepEqual(replay, accepted) {
+			if replay, err := reopened.Submit(decision, userConfirmation()); err != nil || !reflect.DeepEqual(replay, accepted) {
 				t.Fatal("reopened abort did not replay its original decision", replay, err)
 			}
 			if _, _, err := reopened.Drive(Observation{}); err != nil {

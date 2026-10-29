@@ -15,6 +15,7 @@ import (
 )
 
 func TestUnknownGitCandidateObservesNormalizedManifestWithoutWriting(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	snapshotRepoCommits(t, root, "base")
@@ -128,6 +129,7 @@ func nativeCandidateIntent(t *testing.T, stage, base string, paths ...string) pr
 }
 
 func TestNativeCandidateFreezeKeepsAcceptedSourcePrefix(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, name := range []string{"svn", "p4"} {
 		t.Run(name, func(t *testing.T) {
@@ -174,6 +176,7 @@ func TestNativeCandidateFreezeKeepsAcceptedSourcePrefix(t *testing.T) {
 }
 
 func TestNativeCandidateFreezeMapsCopiedSourceAndRejectsForeignCommits(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, name := range []string{"svn", "p4"} {
 		t.Run(name, func(t *testing.T) {
@@ -252,6 +255,7 @@ func TestNativeCandidateFreezeMapsCopiedSourceAndRejectsForeignCommits(t *testin
 }
 
 func TestNativeWhiteboxArtifactRetainsMaterialsAcrossSemanticAndFileRevisions(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, name := range []string{"svn", "p4"} {
 		t.Run(name, func(t *testing.T) {

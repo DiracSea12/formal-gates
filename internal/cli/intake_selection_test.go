@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/harness"
 	"formal-gates/internal/settings"
 )
 
@@ -40,7 +42,7 @@ func chooseCLIIntake(t *testing.T, root string, receipt *facade.IntakeConfirmati
 		}
 		configuration = effective.ConfigurationName
 	}
-	if _, err := facade.SelectIntake(root, candidate, configuration); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), root, candidate, configuration, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -55,6 +57,11 @@ func prepareCLIIntakeChoice(t *testing.T, root, requirement, solution string, ar
 }
 
 func TestIntakeChoiceSupportsRelativeProjectAndExactCandidate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	t.Setenv("XDG_CACHE_HOME", home)
 	working, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +102,7 @@ func TestIntakeChoiceSupportsRelativeProjectAndExactCandidate(t *testing.T) {
 			args = append(args, "--intake", strconv.Itoa(preview.Intake))
 		}
 		output.Reset()
-		if _, err := runWorkflowSelect(args, IO{Stdout: &output}); err != nil {
+		if _, err := runWorkflowSelect(args, IO{nativeForm: acceptIntakeForm, Stdout: &output}); err != nil {
 			t.Fatal(err)
 		}
 		var selection facade.IntakeSelection
@@ -114,12 +121,18 @@ func TestIntakeChoiceSupportsRelativeProjectAndExactCandidate(t *testing.T) {
 			t.Fatalf("choice evidence: %+v %v", saved, err)
 		}
 	}
+	if _, err := os.Stat(panelRecord(t)); !os.IsNotExist(err) {
+		t.Fatalf("conversation selection created a panel record: %v", err)
+	}
 }
 
 func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	cache := t.TempDir()
+	t.Setenv("LOCALAPPDATA", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
 	root := t.TempDir()
 	setIntakePanelPreference(t, root, false)
 	startAdmittedEngineRun(t, root)
@@ -160,10 +173,10 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer controller.Close()
-	if _, err := callConfirmationTool("select_intake", arguments, IO{Context: context.Background(), panelCtl: controller}, nil, "", ""); err != nil {
+	if _, err := callConfirmationTool("select_intake", arguments, IO{Context: context.Background(), panelCtl: controller}, acceptIntakeForm, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".gates", "panel-instance.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(panelRecord(t)); !os.IsNotExist(err) {
 		t.Fatalf("conversation selection opened service: %v", err)
 	}
 	result, err := callConfirmationTool("confirm_start", arguments, IO{}, func(any) error { t.Fatal("native startup confirmation"); return nil }, "", "")
@@ -195,4 +208,17 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 	if err != nil || run.Configuration.Name != "仅评审" {
 		t.Fatalf("saved binding: %+v %v", run.Configuration, err)
 	}
+}
+
+func acceptIntakeForm(value any) error {
+	form, ok := value.(*harness.Form)
+	if !ok {
+		return fmt.Errorf("expected an intake selection form, got %T", value)
+	}
+	property, ok := form.RequestedSchema["properties"].(map[string]any)["choice"].(map[string]any)
+	if !ok || !reflect.DeepEqual(property["enum"], []string{"select", "cancel"}) {
+		return fmt.Errorf("unexpected selection form")
+	}
+	form.Action, form.Content = "accept", json.RawMessage(`{"choice":"select"}`)
+	return nil
 }

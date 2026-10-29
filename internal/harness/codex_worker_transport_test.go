@@ -1,0 +1,75 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"formal-gates/internal/host"
+)
+
+func TestCodexManagedClaimAndSubmitShareWaitingDriveConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	in, feed := io.Pipe()
+	defer in.Close()
+	defer feed.Close()
+	var out, stderr panelWaitBuffer
+	driving, submitted := make(chan struct{}), make(chan struct{})
+	done := make(chan int, 1)
+	go func() {
+		done <- ServeToolsWithContext(ctx, in, &out, &stderr, nil, func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
+			if name == "drive" {
+				close(driving)
+				select {
+				case <-submitted:
+					return "original-drive-completed", nil
+				case <-callCtx.Done():
+					return nil, callCtx.Err()
+				}
+			}
+			if name != "worker" {
+				return nil, fmt.Errorf("ordinary control bypassed waiting drive")
+			}
+			var input struct{ Material, Operation string }
+			if err := json.Unmarshal(raw, &input); err != nil {
+				return nil, err
+			}
+			if input.Material != "original-material" || confirm(nil) == nil {
+				return nil, fmt.Errorf("worker changed material or acquired native control")
+			}
+			session, err := host.ConversationSession(metadata)
+			if err != nil || session != "11111111-1111-4111-8111-111111111111" {
+				return nil, fmt.Errorf("original metadata changed: %s", metadata)
+			}
+			if input.Operation == "submit" {
+				close(submitted)
+			}
+			return "original-child-" + input.Operation, nil
+		}, nil, nil)
+	}()
+	fmt.Fprintln(feed, `{"id":"drive","method":"tools/call","params":{"name":"drive","arguments":{}}}`)
+	select {
+	case <-driving:
+	case <-ctx.Done():
+		t.Fatal("parent drive did not start")
+	}
+	fmt.Fprintln(feed, `{"id":"control","method":"tools/call","params":{"name":"confirm_control","arguments":{}}}`)
+	waitPanelOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
+	for _, operation := range []string{"claim", "submit"} {
+		fmt.Fprintf(feed, `{"id":%q,"method":"tools/call","params":{"name":"worker","arguments":{"material":"original-material","operation":%q},"_meta":{"callId":%q,"x-codex-turn-metadata":{"thread_id":"11111111-1111-4111-8111-111111111111","turn_id":"native-turn","parent_thread_id":"22222222-2222-4222-8222-222222222222"}}}}`+"\n", operation, operation, "exec-"+operation)
+		waitPanelOutput(t, &out, "original-child-"+operation)
+	}
+	waitPanelOutput(t, &out, "original-drive-completed")
+	feed.Close()
+	if code := <-done; code != 0 || stderr.String() != "" {
+		t.Fatal("serve failed", code, stderr.String())
+	}
+	if !strings.Contains(out.String(), `"code":-32000`) {
+		t.Fatal("ordinary control lost its exclusive parent boundary", out.String())
+	}
+}

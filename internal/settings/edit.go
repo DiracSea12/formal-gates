@@ -143,6 +143,15 @@ type ConfigurationWriteGuard func(scope string, before, after []ConfigurationOpt
 // take no locks, including loads inside change callbacks. A dangling active
 // pointer does not block the change, but the candidate must pass the loader.
 func editOverlay(root, home, scope string, expected map[string]string, change func(map[string]json.RawMessage, Effective, []ConfigurationOption) error, guards ...ConfigurationWriteGuard) (Effective, error) {
+	release, err := LockConfigurations(root, home)
+	if err != nil {
+		return Effective{}, err
+	}
+	defer release()
+	return editOverlayLocked(root, home, scope, expected, change, guards...)
+}
+
+func editOverlayLocked(root, home, scope string, expected map[string]string, change func(map[string]json.RawMessage, Effective, []ConfigurationOption) error, guards ...ConfigurationWriteGuard) (Effective, error) {
 	files := overlayPaths(root, home)
 	var path string
 	switch scope {
@@ -153,11 +162,6 @@ func editOverlay(root, home, scope string, expected map[string]string, change fu
 	default:
 		return Effective{}, fmt.Errorf("configuration scope must be project or user")
 	}
-	release, err := LockConfigurations(root, home)
-	if err != nil {
-		return Effective{}, err
-	}
-	defer release()
 	effective, options, err := LoadConfigurations(root, home)
 	if err != nil && !errors.Is(err, ErrActiveConfigurationMissing) {
 		return Effective{}, err

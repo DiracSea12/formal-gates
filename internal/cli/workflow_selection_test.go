@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,8 +37,19 @@ func TestWorkflowReentrySelectsExistingRunWithoutCopyingIdentity(t *testing.T) {
 	if code := Run("formal-gates", []string{"workflow", "drive", "--root", root, "--single-step"}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
 		t.Fatal("drive did not reenter its existing run", stderr.String())
 	}
+	var prepared struct {
+		Position int `json:"confirmationCandidate"`
+	}
+	var nextOut, nextErr bytes.Buffer
+	if code := Run("formal-gates", []string{"workflow", "next", "--root", root, "--request", "ABORT"}, IO{Stdout: &nextOut, Stderr: &nextErr}); code != 0 {
+		t.Fatal("reentry preparation failed", nextErr.String())
+	}
+	if err := json.Unmarshal(nextOut.Bytes(), &prepared); err != nil || prepared.Position < 1 {
+		t.Fatal("reentry preparation did not publish an input position", nextOut.String())
+	}
 	out.Reset()
-	if code := Run("formal-gates", []string{"workflow", "submit", "--root", root, "--single-step"}, IO{Stdin: strings.NewReader(`{"request":"ABORT"}`), Stdout: &out, Stderr: &stderr}); code != 0 {
+	// 中断是用户专属控制；--conversation 表示用户已在对话中作出该决定。
+	if code := Run("formal-gates", []string{"workflow", "submit", "--root", root, "--confirmation-candidate", strconv.Itoa(prepared.Position), "--conversation", "--single-step"}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
 		t.Fatal("active request required a copied run ID", stderr.String())
 	}
 	run, err := f.Show()
@@ -46,7 +58,7 @@ func TestWorkflowReentrySelectsExistingRunWithoutCopyingIdentity(t *testing.T) {
 	}
 }
 
-func TestWorkflowReentryRetainsUnavailableRunAndSelectsCurrentRun(t *testing.T) {
+func TestWorkflowUpgradeKeepsRunsSelectableAndDamagedInstallKeepsBarriers(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -61,6 +73,7 @@ func TestWorkflowReentryRetainsUnavailableRunAndSelectsCurrentRun(t *testing.T) 
 	if err := json.Unmarshal(body, &request); err != nil {
 		t.Fatal(err)
 	}
+	installedTarget := request.AdmissionTarget
 	var installation validate.InstallReport
 	if err := readJSONFileInto(request.AdmissionRegistryPath+".install.json", &installation); err != nil {
 		t.Fatal(err)
@@ -77,12 +90,22 @@ func TestWorkflowReentryRetainsUnavailableRunAndSelectsCurrentRun(t *testing.T) 
 			t.Fatal("normal installation update failed", stderr.String())
 		}
 	}
+	// 重装后活动 run 不归当前安装接管；只读屏障与 run 证据保持不变。
 	oldBefore := snapshotEngineRunTree(t, root, oldID)
-	var out, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "show", "--root", root}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "UNREGISTERED_INSTALL") {
-		t.Fatal("single unavailable run bypassed its admission barrier", out.String(), stderr.String())
+	for _, entry := range []string{"show", "status", "next", "drive"} {
+		var out, stderr bytes.Buffer
+		args := []string{"workflow", entry, "--root", root, "--run-id", oldID}
+		if entry == "drive" {
+			args = append(args, "--single-step")
+		}
+		if code := Run("formal-gates", args, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "UNSUPPORTED_RUN_VERSION") {
+			t.Fatalf("reinstalled %s accepted original active run: %d %s", entry, code, stderr.String())
+		}
 	}
-	barrier := stderr.String()
+	if !reflect.DeepEqual(oldBefore, snapshotEngineRunTree(t, root, oldID)) {
+		t.Fatal("reinstall changed original active run evidence")
+	}
+	var out, stderr bytes.Buffer
 	admission, err := validate.ResolveEngineAdmission(root, "")
 	if err != nil {
 		t.Fatal(err)
@@ -96,22 +119,55 @@ func TestWorkflowReentryRetainsUnavailableRunAndSelectsCurrentRun(t *testing.T) 
 	out.Reset()
 	stderr.Reset()
 	if code := Run("formal-gates", []string{"workflow", "show", "--root", root}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
-		t.Fatal("unavailable run blocked current choices", stderr.String())
+		t.Fatal("upgraded runs blocked the selection list", stderr.String())
 	}
 	var choices struct {
 		Runs []map[string]any `json:"runs"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &choices); err != nil || len(choices.Runs) != 2 || choices.Runs[0]["runId"] != request.RunID || choices.Runs[1]["runId"] != oldID || choices.Runs[1]["available"] != false || choices.Runs[1]["error"] != strings.TrimSpace(barrier) {
-		t.Fatal("unavailable run lost its position or original error", err, out.String())
+	if err := json.Unmarshal(out.Bytes(), &choices); err != nil || len(choices.Runs) != 2 || choices.Runs[0]["runId"] != request.RunID || choices.Runs[1]["runId"] != oldID {
+		t.Fatal("upgraded run lost its position", err, out.String())
 	}
 	if _, present := choices.Runs[1]["diagnostic"]; present {
 		t.Fatal("run selection exposed a full raw diagnostic")
 	}
-	for position, wantCode := range map[string]int{"1": 0, "2": 1} {
+	if choices.Runs[1]["available"] != false || !strings.Contains(choices.Runs[1]["error"].(string), "UNSUPPORTED_RUN_VERSION") {
+		t.Fatal("original active run lost its version barrier", choices.Runs[1])
+	}
+	if choices.Runs[0]["available"] == false {
+		t.Fatal("current installation run was blocked before package damage", choices.Runs[0])
+	}
+	// 损坏当前安装包后，各 run 保留各自安装屏障，位置与只读选择不变。
+	mustWriteCLI(t, filepath.Join(installedTarget, "README.md"), "damaged current installed payload\n")
+	out.Reset()
+	stderr.Reset()
+	if code := Run("formal-gates", []string{"workflow", "show", "--root", root}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
+		t.Fatal("damaged install blocked the selection list", stderr.String())
+	}
+	choices.Runs = nil
+	if err := json.Unmarshal(out.Bytes(), &choices); err != nil || len(choices.Runs) != 2 || choices.Runs[0]["runId"] != request.RunID || choices.Runs[1]["runId"] != oldID {
+		t.Fatal("unavailable run lost its position", err, out.String())
+	}
+	if choices.Runs[0]["available"] != false || !strings.Contains(choices.Runs[0]["error"].(string), "digest is stale") {
+		t.Fatal("current run lost stale digest barrier", choices.Runs[0])
+	}
+	if choices.Runs[1]["available"] != false {
+		t.Fatal("original active run became selectable after package damage", choices.Runs[1])
+	}
+	oldBarrier := choices.Runs[1]["error"].(string)
+	if !strings.Contains(oldBarrier, "UNSUPPORTED_RUN_VERSION") && !strings.Contains(oldBarrier, "UNREGISTERED_INSTALL") {
+		t.Fatal("original active run lost installation barrier after package damage", choices.Runs[1])
+	}
+	for _, tc := range []struct {
+		position string
+		want     string
+	}{
+		{"1", "digest is stale"},
+		{"2", oldBarrier},
+	} {
 		out.Reset()
 		stderr.Reset()
-		if code := Run("formal-gates", []string{"workflow", "show", "--root", root, "--run", position}, IO{Stdout: &out, Stderr: &stderr}); code != wantCode || wantCode != 0 && stderr.String() != barrier || wantCode == 0 && !strings.Contains(out.String(), request.RunID) {
-			t.Fatal("selected run did not use its original admission", position, code, out.String(), stderr.String())
+		if code := Run("formal-gates", []string{"workflow", "show", "--root", root, "--run", tc.position}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), strings.TrimSpace(tc.want)) {
+			t.Fatal("selected run did not use its original admission", tc.position, code, out.String(), stderr.String())
 		}
 	}
 	if !reflect.DeepEqual(oldBefore, snapshotEngineRunTree(t, root, oldID)) || !reflect.DeepEqual(currentBefore, snapshotEngineRunTree(t, root, request.RunID)) {
@@ -187,18 +243,30 @@ func TestWorkflowRetiredRunReplaysAfterInstallationUpdate(t *testing.T) {
 		}
 	}
 	var controlOut, controlError bytes.Buffer
+	// 升级后终态 run 仍可只读重放，但只接纳其账本里已记录的事件；
+	// 新的控制写入不属于该终态账本，必须在写入前拒绝。
 	if code := Run("formal-gates", []string{"workflow", "submit", "--root", root, "--run", "1", "--single-step"}, IO{Stdin: strings.NewReader(`{"request":"ABORT"}`), Stdout: &controlOut, Stderr: &controlError}); code == 0 || !strings.Contains(controlError.String(), "STALE_FENCING_TOKEN") {
 		t.Fatal("retired read granted a new control writer", controlOut.String(), controlError.String())
 	}
 	if !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, "writer-exclusive")) {
 		t.Fatal("rejected control changed original terminal authority")
 	}
-	// An unfinished cleanup intent must retain the original installation fence.
+	// 重装后不接管遗留写路径；终态证据与 intent 保持原样，只读回放仍可达。
 	intent := filepath.Join(root, facade.EngineNamespace, "writer-exclusive", "terminal-summary.intent.json")
 	mustWriteCLI(t, intent, before["terminal-summary.json"])
+	withIntent := snapshotEngineRunTree(t, root, "writer-exclusive")
 	var out, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "drive", "--root", root, "--run", "1", "--machine"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "UNREGISTERED_INSTALL") {
-		t.Fatal("unfinished cleanup bypassed admission", out.String(), stderr.String())
+	if code := Run("formal-gates", []string{"workflow", "drive", "--root", root, "--run", "1", "--machine"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 {
+		t.Fatal("upgraded installation took over terminal cleanup", out.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "UNSUPPORTED_RUN_VERSION") {
+		t.Fatal("cleanup rejection did not preserve run version barrier", stderr.String())
+	}
+	if _, err := os.Stat(intent); err != nil {
+		t.Fatal("cleanup intent was removed without current installation ownership", err)
+	}
+	if !reflect.DeepEqual(withIntent, snapshotEngineRunTree(t, root, "writer-exclusive")) {
+		t.Fatal("rejected cleanup changed terminal authority")
 	}
 }
 
@@ -257,8 +325,19 @@ func TestWorkflowMultipleRunsRequireProgramPositionBeforeAnyWrite(t *testing.T) 
 			}
 		}
 	}
+	var prepared struct {
+		Position int `json:"confirmationCandidate"`
+	}
+	var nextOut, nextErr bytes.Buffer
+	if code := Run("formal-gates", []string{"workflow", "next", "--root", root, "--run", "2", "--request", "ABORT"}, IO{Stdout: &nextOut, Stderr: &nextErr}); code != 0 {
+		t.Fatal("numbered preparation failed", nextErr.String())
+	}
+	if err := json.Unmarshal(nextOut.Bytes(), &prepared); err != nil || prepared.Position < 1 {
+		t.Fatal("numbered preparation did not publish an input position", nextOut.String())
+	}
 	var out, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "submit", "--root", root, "--run", "2", "--single-step"}, IO{Stdin: strings.NewReader(`{"request":"ABORT"}`), Stdout: &out, Stderr: &stderr}); code != 0 {
+	// 中断是用户专属控制；--conversation 表示用户已在对话中作出该决定。
+	if code := Run("formal-gates", []string{"workflow", "submit", "--root", root, "--run", "2", "--confirmation-candidate", strconv.Itoa(prepared.Position), "--conversation", "--single-step"}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
 		t.Fatal("numbered request failed", stderr.String())
 	}
 	if !reflect.DeepEqual(before["another-target"], snapshotEngineRunTree(t, root, "another-target")) || reflect.DeepEqual(before["writer-exclusive"], snapshotEngineRunTree(t, root, "writer-exclusive")) {
@@ -272,22 +351,19 @@ func TestWorkflowReentryReadsTerminalAuthorityWithoutRunIdentity(t *testing.T) {
 	}
 	root := t.TempDir()
 	f := startAdmittedEngineRun(t, root)
-	request, err := protocol.NewRequestEvent("request-abort", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Abort"})
+	// 中断是用户专属控制，经面板/终端同款用户确认入口提交原始候选。
+	request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Submit(request); err != nil {
+	if _, _, err := submitCLIControlWithHost(t, f, request); err != nil {
 		t.Fatal(err)
 	}
-	token, err := f.Freshness(string(request.ID))
+	decision, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	decision, err := protocol.NewDecideEvent("decide-abort", protocol.RequestID(request.ID), token, "abort")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.Submit(decision); err != nil {
+	if _, _, err := submitCLIControlWithHost(t, f, decision); err != nil {
 		t.Fatal(err)
 	}
 	if run, err := f.Drive(); err != nil || run.Status != "ABORTED" {

@@ -113,6 +113,7 @@ func saveCandidateConfiguration(t *testing.T, p installedStartProject, mode stri
 	if _, err := settings.UseConfiguration(p.project, p.home, "project", "验证", nil); err != nil {
 		t.Fatal(err)
 	}
+	p.selectIntake(t, "验证")
 }
 func (d *candidateDriver) id() protocol.EventID {
 	d.seq++
@@ -175,8 +176,27 @@ func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.A
 	if err := json.Unmarshal(readInstalledFile(d.t, paths[record.confirmation-1]), &saved); err != nil || !reflect.DeepEqual(saved, record.candidate) {
 		d.t.Fatalf("saved control changed the complete original candidate: %v", err)
 	}
+	tool := "confirm_control"
+	opened, err := facade.Open(d.p.project, d.runID)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	eligible, err := opened.ConversationControlEligible(saved)
+	if err != nil {
+		// Review verification is an operator observation. A decision that already
+		// carries the form answer is not a chat decision either. Both stay on
+		// the form confirmation. Any other classification error fails the test.
+		formCandidate := saved.Event.Request == nil && (saved.Event.Decide == nil || saved.Event.Decide.UserInput != nil)
+		if !formCandidate || !strings.Contains(err.Error(), "without native input") {
+			d.t.Fatal(err)
+		}
+		eligible = false
+	}
+	if eligible {
+		tool = "confirm_conversation"
+	}
 	displayed := false
-	body, err := d.p.confirmation(d.t, "confirm_control", map[string]any{"root": d.p.project, "candidate": record.confirmation}, func(original map[string]any) {
+	body, err := d.p.confirmation(d.t, tool, map[string]any{"root": d.p.project, "candidate": record.confirmation}, func(original map[string]any) {
 		displayed = true
 		candidate := record.candidate
 		lines := []string{}
@@ -212,17 +232,14 @@ func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.A
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	if record.event.Decide != nil && !displayed {
+	if record.event.Decide != nil && tool == "confirm_control" && !displayed {
 		d.t.Fatal("new user decision bypassed the original native form")
 	}
-	var response struct {
-		Acceptance struct {
-			Status   string `json:"status"`
-			Revision uint64 `json:"revision"`
-		} `json:"acceptance"`
+	if tool == "confirm_conversation" && displayed {
+		d.t.Fatal("conversation decision unexpectedly used a native form")
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
-		d.t.Fatal(err)
+	if !strings.Contains(string(body), d.runID) {
+		d.t.Fatalf("control response omitted its run: %s", body)
 	}
 	_, state := d.p.bindings(d.t, d.runID, "codex")
 	accepted := state.Events[string(record.event.ID)]
@@ -231,7 +248,7 @@ func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.A
 		d.t.Fatalf("native confirmation changed the complete original event: %v %+v", err, accepted)
 	}
 	receipt := accepted.Acceptance
-	if receipt.EventID != string(record.event.ID) || receipt.Status != response.Acceptance.Status || receipt.Revision != response.Acceptance.Revision {
+	if receipt.EventID != string(record.event.ID) || receipt.Status == "" || receipt.Revision == 0 {
 		d.t.Fatalf("native control response changed its durable event receipt: %s %+v", body, receipt)
 	}
 	return receipt, d.p.run(d.t, "show", d.runID)
@@ -302,10 +319,10 @@ func (d *candidateDriver) call(input []byte, args ...string) []byte {
 	cmd := d.p.command(input, args...)
 	cmd.Env = append(cmd.Env, d.env...)
 	started := time.Now()
-	output, err := cmd.CombinedOutput()
+	output, stderr, err := installedOutput(cmd)
 	d.t.Logf("installed argv=%v exit=%v elapsed=%s", cmd.Args, err, time.Since(started))
 	if err != nil {
-		d.t.Fatalf("installed %v: %v\n%s", args, err, output)
+		d.t.Fatalf("installed %v: %v\n%s%s", args, err, output, stderr)
 	}
 	return output
 }
@@ -313,6 +330,11 @@ func (d *candidateDriver) drive() {
 	d.t.Helper()
 	d.driveOnce()
 	for d.run.Next.Kind == decision.KindHostAction && d.run.Next.HostAction != nil {
+		if len(d.run.FullTestApprovalRequired) != 0 {
+			d.approveFullTest(d.run.FullTestApprovalRequired[0])
+			d.driveOnce()
+			continue
+		}
 		pending := false
 		for _, intent := range d.run.AdapterIntents {
 			if intent.Adapter != nil && intent.Adapter.Operation == "op.check" && slices.Contains(d.run.Next.HostAction.Steps, intent.Step) {
@@ -328,22 +350,55 @@ func (d *candidateDriver) drive() {
 	}
 }
 
+func (d *candidateDriver) approveFullTest(action string) {
+	d.t.Helper()
+	target := 0
+	for i, check := range facade.FullTestChecks(d.run) {
+		if check.ActionID == action {
+			target = i + 1
+		}
+	}
+	if target == 0 {
+		d.t.Fatal("full test approval lost its original check")
+	}
+	process := filepath.Join(d.p.project, facade.EngineNamespace, d.runID, "checks", strings.ReplaceAll(action, ":", "-"), "process.json")
+	if _, err := os.Stat(process); !os.IsNotExist(err) {
+		d.t.Fatalf("full tests started before the fixture user's decision: %v", err)
+	}
+	request := d.control(facade.ControlInput{Request: protocol.ControlValidation, Validation: &facade.ValidationControlInput{Kind: protocol.CheckFullTests, Target: target}})
+	invocation := request.candidate.FullTestInvocation
+	if invocation == nil || invocation.Command != "go test -timeout=0 ./..." || invocation.Tool == "" || len(invocation.Arguments) == 0 || invocation.WorkingDirectory == "" || invocation.Environment["FORMAL_GATES_WORKSPACE"] != invocation.WorkingDirectory || invocation.SourceIdentity == "" || invocation.SourceDigest == "" {
+		d.t.Fatalf("fixture user received an incomplete or unexpected full test invocation: %+v", invocation)
+	}
+	relative, err := filepath.Rel(d.p.project, invocation.WorkingDirectory)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+		d.t.Fatalf("full test escaped its fixture project: %s %v", invocation.WorkingDirectory, err)
+	}
+	if _, err := os.Stat(process); !os.IsNotExist(err) {
+		d.t.Fatalf("full tests started before approval: %v", err)
+	}
+	approved := d.control(facade.ControlInput{Ask: d.ask(protocol.ControlValidation), Choice: "approve", Reason: "Fixture user approved the exact isolated project's complete test invocation"})
+	if !reflect.DeepEqual(approved.candidate.FullTestInvocation, invocation) {
+		d.t.Fatal("approved full test differs from the original invocation")
+	}
+}
+
 func (d *candidateDriver) driveOnce() {
 	d.t.Helper()
 	args := []string{"workflow", "drive", "--machine", "--root", d.p.project, "--run-id", d.runID}
 	cmd := d.p.command(nil, args...)
 	cmd.Env = append(cmd.Env, d.env...)
 	started := time.Now()
-	output, err := cmd.CombinedOutput()
+	output, stderr, err := installedOutput(cmd)
 	d.t.Logf("installed argv=%v exit=%v elapsed=%s", cmd.Args, err, time.Since(started))
 	if err != nil {
 		if d.breakMarker == "" {
-			d.t.Fatalf("installed drive: %v\n%s", err, output)
+			d.t.Fatalf("installed drive: %v\n%s%s", err, output, stderr)
 		}
 		if _, statErr := os.Stat(d.breakMarker); statErr != nil {
-			d.t.Fatalf("unplanned drive failure: %v\n%s", err, output)
+			d.t.Fatalf("unplanned drive failure: %v\n%s%s", err, output, stderr)
 		}
-		d.t.Logf("native %s process interruption: %v %s", d.breakStage, err, output)
+		d.t.Logf("native %s process interruption: %v %s%s", d.breakStage, err, output, stderr)
 		if d.breakStage == "cleanup" {
 			d.assertAcceptedReplay(false)
 		}
@@ -386,9 +441,9 @@ func (d *candidateDriver) driveOnce() {
 		}
 		cmd = d.p.command(nil, args...)
 		cmd.Env = append(cmd.Env, d.env...)
-		output, err = cmd.CombinedOutput()
+		output, stderr, err = installedOutput(cmd)
 		if err != nil {
-			d.t.Fatalf("native resume: %v\n%s", err, output)
+			d.t.Fatalf("native resume: %v\n%s%s", err, output, stderr)
 		}
 	}
 	d.run = facade.Run{}

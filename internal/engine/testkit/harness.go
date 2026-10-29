@@ -1506,30 +1506,59 @@ func newHarnessFixture(root string) (*ProtocolFixture, error) {
 	} else if statErr != nil {
 		return nil, statErr
 	}
-	snapshot, err := fixture.Engine.Load()
-	if err != nil {
+	// 容量场景的状态引用合成任务 TASK_1/TASK_2；严格的定义绑定校验会在
+	// 读取时拒绝它，所以先按原始文档判定，再采用容量定义重新打开。
+	if capacityRefillStateFile(statePath) {
+		compiled, registry, err := capacityRefillDefinition()
+		if err != nil {
+			return nil, err
+		}
+		return NewProtocolFixtureWithDefinition(root, compiled, registry, 1)
+	}
+	if _, err := fixture.Engine.Load(); err != nil {
 		return nil, err
 	}
-	if !isCapacityRefillState(snapshot.State) {
-		return fixture, nil
-	}
-	compiled, registry, err := capacityRefillDefinition()
+	return fixture, nil
+}
+
+func capacityRefillStateFile(statePath string) bool {
+	data, err := os.ReadFile(statePath)
 	if err != nil {
-		return nil, err
+		return false
 	}
-	return NewProtocolFixtureWithDefinition(root, compiled, registry, 1)
+	var document struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
+		return false
+	}
+	var state protocol.State
+	if json.Unmarshal(document.Content, &state) != nil {
+		return false
+	}
+	return isCapacityRefillState(&state)
 }
 
 func isCapacityRefillState(state *protocol.State) bool {
-	if state == nil || len(state.Expected) == 0 {
+	if state == nil {
 		return false
 	}
+	// 终态后 Expected 为空，完成任务仍保留合成步骤身份，因此两者都要看。
+	synthetic := func(step string) bool { return step == "TASK_1" || step == "TASK_2" }
+	seen := false
 	for _, task := range state.Expected {
-		if string(task.Node) != "capacity" || (string(task.Step) != "TASK_1" && string(task.Step) != "TASK_2") {
+		if string(task.Node) != "capacity" || !synthetic(string(task.Step)) {
 			return false
 		}
+		seen = true
 	}
-	return true
+	for _, id := range state.Completed {
+		if !synthetic(string(id)) {
+			return false
+		}
+		seen = true
+	}
+	return seen
 }
 
 func runCapacityRefill(report HarnessReport, options HarnessOptions, root string) (HarnessReport, error) {

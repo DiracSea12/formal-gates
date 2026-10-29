@@ -96,11 +96,7 @@ func assertStopNativeJobWithoutConsole(t *testing.T, detachedCaller bool) {
 			_ = command.Wait()
 		}
 	})
-	waitForFile(t, filepath.Join(directory, "ready"))
-	rootPID, err := strconv.Atoi(string(readBytes(t, filepath.Join(directory, "ready"))))
-	if err != nil {
-		t.Fatal(err)
-	}
+	rootPID := waitForFileInteger(t, filepath.Join(directory, "ready"))
 	native, err := readJSONFile(filepath.Join(directory, "native-process.json"))
 	if err != nil {
 		t.Fatal(err)

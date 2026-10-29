@@ -41,22 +41,27 @@ func runtimePackageDigest(entries []PackageEntry) string {
 
 // The install receipt owns the published prompt baseline. The staged install
 // tree owns preservation; conflicts are reported before any target is replaced.
-func preservedInstallPrompts(registryPath, target string, source PackageReceiptReport) ([]PackageEntry, error) {
+type preservedPrompts struct {
+	entries []PackageEntry
+	deleted []string
+}
+
+func preservedInstallPrompts(registryPath, target string, source PackageReceiptReport) (preservedPrompts, error) {
 	if !exists(target) {
-		return nil, nil
+		return preservedPrompts{}, nil
 	}
 	current, err := PackageReceipt(target)
 	if err != nil {
-		return nil, err
+		return preservedPrompts{}, err
 	}
 	var report InstallReport
 	data, readErr := os.ReadFile(registryPath + ".install.json")
 	if readErr == nil {
 		if err := json.Unmarshal(data, &report); err != nil {
-			return nil, fmt.Errorf("prompt baseline receipt %s.install.json is invalid: %w", registryPath, err)
+			return preservedPrompts{}, fmt.Errorf("prompt baseline receipt %s.install.json is invalid: %w", registryPath, err)
 		}
 	} else if !os.IsNotExist(readErr) {
-		return nil, readErr
+		return preservedPrompts{}, readErr
 	}
 	baseline := map[string]PackageEntry{}
 	baselineKnown := false
@@ -74,7 +79,7 @@ func preservedInstallPrompts(registryPath, target string, source PackageReceiptR
 		published[entry.Path] = entry
 	}
 	seen := map[string]bool{}
-	var preserve []PackageEntry
+	var preserve preservedPrompts
 	var conflicts []string
 	for _, local := range current.Entries {
 		if !editablePromptPath(local.Path) {
@@ -90,11 +95,11 @@ func preservedInstallPrompts(registryPath, target string, source PackageReceiptR
 			continue
 		}
 		if known && nextExists && next.SHA256 == original.SHA256 {
-			preserve = append(preserve, local)
+			preserve.entries = append(preserve.entries, local)
 			continue
 		}
 		if baselineKnown && !known && !nextExists {
-			preserve = append(preserve, local)
+			preserve.entries = append(preserve.entries, local)
 			continue
 		}
 		reason := "published and local contents differ; baseline is unavailable"
@@ -107,14 +112,47 @@ func preservedInstallPrompts(registryPath, target string, source PackageReceiptR
 		}
 		conflicts = append(conflicts, filepath.Join(target, filepath.FromSlash(local.Path))+": "+reason)
 	}
-	for path := range baseline {
-		if _, publishedExists := published[path]; editablePromptPath(path) && !seen[path] && publishedExists {
-			conflicts = append(conflicts, filepath.Join(target, filepath.FromSlash(path))+": local prompt was deleted; choose whether to restore the published file")
+	for path, original := range baseline {
+		next, publishedExists := published[path]
+		if !editablePromptPath(path) || seen[path] || !publishedExists {
+			continue
+		}
+		if strings.HasPrefix(path, "gates/") && next.SHA256 == original.SHA256 {
+			preserve.deleted = append(preserve.deleted, path)
+			continue
+		}
+		conflicts = append(conflicts, filepath.Join(target, filepath.FromSlash(path))+": local prompt was deleted; choose whether to restore the published file")
+	}
+	if !baselineKnown {
+		_, gateDirErr := os.Stat(filepath.Join(target, "gates"))
+		if gateDirErr != nil && !os.IsNotExist(gateDirErr) {
+			return preservedPrompts{}, gateDirErr
+		}
+		legacyWithoutGates := os.IsNotExist(gateDirErr)
+		if legacyWithoutGates {
+			manifestPath := filepath.Join(target, "formal-gates.manifest.json")
+			data, err := os.ReadFile(manifestPath)
+			if err == nil {
+				var installed manifest
+				if err := json.Unmarshal(data, &installed); err != nil {
+					return preservedPrompts{}, fmt.Errorf("installed package manifest %s is invalid: %w", manifestPath, err)
+				}
+				legacyWithoutGates = !manifestContainsPath(installed.Parts, "gates", true)
+			} else if !os.IsNotExist(err) {
+				return preservedPrompts{}, err
+			}
+		}
+		if !legacyWithoutGates {
+			for path := range published {
+				if strings.HasPrefix(path, "gates/") && editablePromptPath(path) && !seen[path] {
+					conflicts = append(conflicts, filepath.Join(target, filepath.FromSlash(path))+": baseline is unavailable; cannot determine whether the gate was deleted locally")
+				}
+			}
 		}
 	}
 	if len(conflicts) != 0 {
 		sort.Strings(conflicts)
-		return nil, fmt.Errorf("PROMPT_CONFLICT: installation was not changed:\n%s\nBack up the listed local files. To use the published version, copy the corresponding file from %s into the target (remove an obsolete file if the package removed it). To keep or merge local content, put the chosen content in the source package and validate it. Then retry installation; --force does not resolve prompt conflicts", strings.Join(conflicts, "\n"), source.Root)
+		return preservedPrompts{}, fmt.Errorf("PROMPT_CONFLICT: installation was not changed:\n%s\nBack up the listed local files. To use the published version, copy the corresponding file from %s into the target (remove an obsolete file if the package removed it). To keep or merge local content, put the chosen content in the source package and validate it. Then retry installation; --force does not resolve prompt conflicts", strings.Join(conflicts, "\n"), source.Root)
 	}
 	return preserve, nil
 }

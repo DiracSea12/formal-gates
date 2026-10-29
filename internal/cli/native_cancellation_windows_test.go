@@ -200,22 +200,19 @@ func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
 			if err := f.ObserveWorkerStart(material, directory, harness.NativeStartEvidence); err != nil {
 				t.Fatal(err)
 			}
-			request, err := protocol.NewRequestEvent("abort-original", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Abort"})
+			// 中断属于用户专属控制，经面板/终端同款用户确认入口提交原始候选。
+			request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := f.Submit(request); err != nil {
+			if _, _, err := submitCLIControlWithHost(t, f, request); err != nil {
 				t.Fatal(err)
 			}
-			token, err := f.Freshness(string(request.ID))
+			decision, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			decision, err := protocol.NewDecideEvent("abort-decision", protocol.RequestID(request.ID), token, "abort")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, run, err = f.Submit(decision); err != nil {
+			if _, run, err = submitCLIControlWithHost(t, f, decision); err != nil {
 				t.Fatal(err)
 			}
 			run, err = f.Drive()

@@ -163,6 +163,7 @@ func TestNodeContinuationEntersExistingReviewAndRouteOwners(t *testing.T) {
 }
 
 func TestNodeContinuationPreparesMissingPlanThroughOriginalOwners(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d := nativeMasterDriver(t)
 	decision := continueBusinessNode(d, "development")
@@ -215,6 +216,7 @@ func TestNodeContinuationWaitsForExactOldExecutionAndRejectsLateResult(t *testin
 }
 
 func TestNodeContinuationRepeatedChoiceRetainsAuthorizedReplacement(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, reopen := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "reopen"}[reopen], func(t *testing.T) {
@@ -255,6 +257,7 @@ func TestNodeContinuationRepeatedChoiceRetainsAuthorizedReplacement(t *testing.T
 }
 
 func TestNodeContinuationConcurrentAuthorizationsKeepDistinctBatchIdentity(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, reopen := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "reopen"}[reopen], func(t *testing.T) {
@@ -450,6 +453,7 @@ func TestNodeContinuationPreservesReviewLimitAndSingleExtraGrant(t *testing.T) {
 }
 
 func TestNodeContinuationReopensRealChildCheckpointAndPreservesParentAuthority(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", false)
 	child := children[0]
@@ -518,6 +522,7 @@ func TestNodeContinuationReopensRealChildCheckpointAndPreservesParentAuthority(t
 }
 
 func TestNodeContinuationRetainsMainlinePrefixAndRejectsOrdinaryReturnToChild(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", false)
 	continueBusinessNode(master, "mainline-integration")
@@ -570,6 +575,7 @@ func TestNodeContinuationRetainsMainlinePrefixAndRejectsOrdinaryReturnToChild(t 
 }
 
 func TestNodeContinuationChildGrantRecoversThroughOriginalParentObservation(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", false)
 	child := children[0]
@@ -623,6 +629,7 @@ func TestNodeContinuationChildGrantRecoversThroughOriginalParentObservation(t *t
 }
 
 func TestNodeContinuationShowsOriginalSignedIntegrationClaimBeforeChildChoice(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	master, children := mainlineReady(t, "", false)
 	interruption := &mergeInterruption{Runner: vcs.ExecRunner{}, point: "merge"}
@@ -686,6 +693,7 @@ func TestNodeContinuationShowsOriginalSignedIntegrationClaimBeforeChildChoice(t 
 }
 
 func TestNodeContinuationKeepsIndependentDesignRunningDuringDeveloperStop(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, reopen := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "reopen"}[reopen], func(t *testing.T) {
@@ -749,6 +757,7 @@ func TestNodeContinuationKeepsIndependentDesignRunningDuringDeveloperStop(t *tes
 }
 
 func TestNodeContinuationCarriedReviewSurvivesReplayAndHonorsRedo(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	for _, target := range []string{"qa-review:BLACKBOX", "qa-design:BLACKBOX", "requirement-review", "requirement-design"} {
 		t.Run(target, func(t *testing.T) {
@@ -805,6 +814,7 @@ func TestNodeContinuationCarriedReviewSurvivesReplayAndHonorsRedo(t *testing.T) 
 }
 
 func TestNodeContinuationEntersOriginalRepairResponsibility(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	d, original, action := nativeRepairReady(t, "P2")
 	d.receipt(action)
@@ -827,6 +837,7 @@ func TestNodeContinuationEntersOriginalRepairResponsibility(t *testing.T) {
 }
 
 func TestNodeContinuationAbortUsesOriginalNativeCleanup(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root)[0]
@@ -846,6 +857,7 @@ func TestNodeContinuationAbortUsesOriginalNativeCleanup(t *testing.T) {
 }
 
 func TestNodeContinuationCleanupWaitsForOriginalDeliveryAndCompletes(t *testing.T) {
+	requireEndToEnd(t)
 	t.Parallel()
 	root := t.TempDir()
 	base := snapshotRepoCommits(t, root, "implementation")[0]

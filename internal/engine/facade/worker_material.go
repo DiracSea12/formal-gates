@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"formal-gates/internal/prompts"
 	"os"
@@ -106,7 +107,7 @@ func claimedWorkerInvocations(root, runID, actionID, attemptID string) ([]native
 		directory := filepath.Join(actionDir, entry.Name())
 		if _, err := os.Stat(filepath.Join(directory, "owner")); os.IsNotExist(err) {
 			var source struct {
-				Host *host.CodexInvocation `json:"host"`
+				Host *host.Invocation `json:"host"`
 			}
 			body, readErr := os.ReadFile(filepath.Join(directory, "native-request.json"))
 			if os.IsNotExist(readErr) {
@@ -121,7 +122,7 @@ func claimedWorkerInvocations(root, runID, actionID, attemptID string) ([]native
 			if source.Host == nil {
 				continue
 			}
-			if _, _, err := source.Host.Observe(); err != nil {
+			if _, _, err := source.Host.Observe(); err != nil && !errors.Is(err, host.ErrInvocationPending) {
 				return nil, err
 			}
 		} else if err != nil {
@@ -155,7 +156,12 @@ func workerExecutionBridge(root, runID string) func(protocol.PendingAction, prot
 				if err != nil {
 					return nil, err
 				}
-				if _, _, err := ref.Observe(); err != nil {
+				if _, _, err := ref.Observe(); errors.Is(err, host.ErrInvocationPending) {
+					if ref.Session != "" {
+						fact.Correlation = ref.Session
+					}
+					return fact, nil
+				} else if err != nil {
 					return nil, err
 				}
 				fact.Correlation, fact.Status = ref.Session, protocol.SpawnStatusSpawned
@@ -189,6 +195,9 @@ func workerExecutionStoppedBridge(root, runID string) func(protocol.PendingActio
 					return false, err
 				}
 				_, turn, err := ref.Observe()
+				if errors.Is(err, host.ErrInvocationPending) {
+					return false, nil
+				}
 				if err != nil {
 					return false, err
 				}
@@ -245,47 +254,84 @@ func workerInvocationDelivered(state *protocol.State, invocation nativeWorkerInv
 // A nil release identifies independent harness work, outside an engine run.
 // A non-nil release holds the existing native window through job ownership.
 func AdmitExecution(directory string, request map[string]any) (release func(), err error) {
+	_, release, err = AdmitWorkspaceExecution(directory, request)
+	return release, err
+}
+
+// WorkerEvidenceWindow serializes evidence for an already issued invocation,
+// including after its execution ends. It grants no further business execution.
+func WorkerEvidenceWindow(directory, requestDigest string) (func(), error) {
+	f, _, err := nativeMessageOwner(directory, "")
+	if err != nil {
+		return nil, err
+	}
+	if f == nil {
+		return nil, fmt.Errorf("worker evidence requires its original issued material")
+	}
+	release, err := f.acquireWriteWindow()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := readNativeWorkerInvocation(f.root, f.runID, directory); err != nil {
+		release()
+		return nil, err
+	}
+	body, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(body)) != requestDigest {
+		release()
+		return nil, fmt.Errorf("worker evidence differs from its original job request")
+	}
+	return release, nil
+}
+
+// AdmitWorkspaceExecution returns the verified inventory of the same snapshot
+// that holds the native write window, without changing the original request.
+func AdmitWorkspaceExecution(directory string, request map[string]any) (files vcs.RuntimeFiles, release func(), err error) {
 	ref, managed := request["engine"]
 	if !managed {
 		if executionInEngineWorkspace(directory, request) {
-			return nil, fmt.Errorf("UNSUPPORTED_EXECUTION: engine work requires its original issued reference")
+			return files, nil, fmt.Errorf("UNSUPPORTED_EXECUTION: engine work requires its original issued reference")
 		}
-		return nil, nil
+		return files, nil, nil
 	}
 	var binding nativeWorkerBinding
 	body, err := json.Marshal(ref)
 	if err != nil {
-		return nil, err
+		return files, nil, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&binding); err != nil {
-		return nil, err
+		return files, nil, err
 	}
 	if binding.Root == "" || binding.RunID == "" {
-		return nil, fmt.Errorf("engine execution requires its root and run")
+		return files, nil, fmt.Errorf("engine execution requires its root and run")
 	}
 	outer := request
 	if request["kind"] == "native" {
 		body, readErr := os.ReadFile(filepath.Join(directory, "native-request.json"))
 		if readErr != nil {
-			return nil, readErr
+			return files, nil, readErr
 		}
 		request = nil
 		if err := json.Unmarshal(body, &request); err != nil {
-			return nil, err
+			return files, nil, err
 		}
 		if !jsonValuesEqual(request["engine"], ref) {
-			return nil, fmt.Errorf("supervised native request has a different engine reference")
+			return files, nil, fmt.Errorf("supervised native request has a different engine reference")
 		}
 	}
 	f, err := Open(binding.Root, binding.RunID)
 	if err != nil {
-		return nil, err
+		return files, nil, err
 	}
 	release, err = f.acquireWriteWindow()
 	if err != nil {
-		return nil, err
+		return files, nil, err
 	}
 	defer func() {
 		if err != nil {
@@ -294,7 +340,7 @@ func AdmitExecution(directory string, request map[string]any) (release func(), e
 		}
 	}()
 	err = f.admitExecution(directory, request, binding, outer)
-	return release, err
+	return f.runtimeFiles, release, err
 }
 
 func (f *Facade) admitExecution(directory string, request map[string]any, binding nativeWorkerBinding, outer map[string]any) error {
@@ -333,7 +379,7 @@ func (f *Facade) admitExecution(directory string, request map[string]any, bindin
 		if binding.ResumeActionID != "" && snap.State.HostActionReceipts[binding.ResumeActionID].Status != "" {
 			return fmt.Errorf("worker resume is already executed; observe its original claimed invocation")
 		}
-		catalog, err := prompts.LoadPromptCatalog(f.admission.Target)
+		catalog, err := gateCatalog(f.admission.Target, f.root)
 		if err != nil {
 			return err
 		}
@@ -389,7 +435,7 @@ func (f *Facade) admitExecution(directory string, request map[string]any, bindin
 		}
 	}
 	if request["host"] != nil {
-		if _, _, err := f.verifyHostWorker(request, value); err != nil {
+		if _, _, err := f.verifyHostWorker(request, value); err != nil && !errors.Is(err, host.ErrInvocationPending) {
 			return err
 		}
 	}
@@ -466,7 +512,7 @@ func (f *Facade) workerExecutionRequest(material WorkerMaterial, resumeActionID 
 			selected = invocation
 		}
 		if err == nil && selected == nil {
-			catalog, loadErr := prompts.LoadPromptCatalog(f.admission.Target)
+			catalog, loadErr := gateCatalog(f.admission.Target, f.root)
 			if loadErr != nil {
 				err = loadErr
 			} else {
@@ -965,10 +1011,27 @@ func (f *Facade) workerMaterials(s *protocol.State, write bool) (map[string]Work
 	if err != nil {
 		return nil, err
 	}
+	var gateSource *prompts.PromptCatalog
 	for ref, value := range materials {
 		input, current := inputs[ref.ActionID]
 		if !current {
 			continue
+		}
+		if input.Handler == "engine.gate.v3" {
+			if gateSource == nil {
+				loaded, err := gateCatalog(f.admission.Target, f.root)
+				if err != nil {
+					return nil, err
+				}
+				gateSource = &loaded
+			}
+			gate, err := f.workerGate(input, *gateSource, materials)
+			if err != nil {
+				return nil, err
+			}
+			if len(value.Prompts.Gates) != 1 || !jsonValuesEqual(value.Prompts.Gates[0], gate) {
+				continue
+			}
 		}
 		input.Materials = value.Input.Materials
 		input.ImplementationChanges = value.Input.ImplementationChanges
@@ -984,7 +1047,7 @@ func (f *Facade) workerMaterials(s *protocol.State, write bool) (map[string]Work
 	if !write || len(refs) == len(inputs) {
 		return refs, nil
 	}
-	catalog, err := prompts.LoadPromptCatalog(f.admission.Target)
+	catalog, err := gateCatalog(f.admission.Target, f.root)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,6 +1071,14 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 	if err != nil {
 		return WorkerMaterial{}, err
 	}
+	var gate *prompts.Gate
+	if input.Handler == "engine.gate.v3" {
+		selected, err := f.workerGate(input, catalog, originals)
+		if err != nil {
+			return WorkerMaterial{}, err
+		}
+		gate = &selected
+	}
 	var frozen *prompts.PromptCatalog
 	var routes []string
 	for ref, original := range originals {
@@ -1017,10 +1088,13 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 		if len(original.Prompts.Actions) == 0 {
 			return WorkerMaterial{}, fmt.Errorf("issued worker material lacks its selected prompt sources")
 		}
-		if frozen != nil && !jsonValuesEqual(*frozen, original.Prompts) {
+		value := original.Prompts
+		if gate != nil {
+			value.Gates = nil
+		}
+		if frozen != nil && !jsonValuesEqual(*frozen, value) {
 			return WorkerMaterial{}, fmt.Errorf("issued worker materials disagree on selected prompt sources")
 		}
-		value := original.Prompts
 		frozen = &value
 		if routes != nil && !slices.Equal(routes, original.Input.AvailableRouteCandidates) {
 			return WorkerMaterial{}, fmt.Errorf("issued worker materials disagree on available route choices")
@@ -1030,6 +1104,9 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 	if frozen != nil {
 		catalog = *frozen
 		input.AvailableRouteCandidates = slices.Clone(routes)
+	}
+	if gate != nil {
+		catalog.Gates = []prompts.PromptDefinition{*gate}
 	}
 
 	if input.Intake != nil {
@@ -1088,6 +1165,48 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 		return WorkerMaterial{}, err
 	}
 	return ref, nil
+}
+
+// workerGate uses the first claimed gate source for this task. Unclaimed
+// previews are not a node entry and cannot freeze later executions.
+func (f *Facade) workerGate(input protocol.WorkerInput, catalog prompts.PromptCatalog, materials map[WorkerMaterial]worker.Material) (prompts.Gate, error) {
+	if input.Validation == nil || input.Validation.Gate == nil {
+		return prompts.Gate{}, fmt.Errorf("gate material lacks exact gate duty")
+	}
+	id := input.Validation.Gate.Gate
+	var selected *prompts.Gate
+	if input.Pending.Task.Valid() {
+		for ref, material := range materials {
+			if material.Input.Pending.Task != input.Pending.Task || material.Input.RunID != input.RunID || material.Input.Handler != "engine.gate.v3" {
+				continue
+			}
+			invocations, err := claimedWorkerInvocations(f.root, f.runID, ref.ActionID, ref.AttemptID)
+			if err != nil {
+				return prompts.Gate{}, err
+			}
+			for _, invocation := range invocations {
+				if invocation.binding.WorkerMaterial == nil || *invocation.binding.WorkerMaterial != ref {
+					continue
+				}
+				if len(invocation.material.Prompts.Gates) != 1 || invocation.material.Prompts.Gates[0].ID != id {
+					return prompts.Gate{}, fmt.Errorf("claimed gate material lacks its exact gate source")
+				}
+				gate := invocation.material.Prompts.Gates[0]
+				if selected != nil && !jsonValuesEqual(*selected, gate) {
+					return prompts.Gate{}, fmt.Errorf("gate task has conflicting claimed gate sources")
+				}
+				selected = &gate
+			}
+		}
+	}
+	if selected != nil {
+		return *selected, nil
+	}
+	gate, ok := catalog.Gate(id)
+	if !ok {
+		return prompts.Gate{}, fmt.Errorf("gate %s has no bound prompt", id)
+	}
+	return gate, nil
 }
 
 // registerIntakeRequirement uses the same typed requirement admission as
@@ -1176,7 +1295,7 @@ func (f *Facade) SubmitWorkerResult(eventID protocol.EventID, material WorkerMat
 }
 
 func (f *Facade) routeRequestPayload(child bool) (*protocol.RequestPayload, error) {
-	catalog, err := prompts.LoadPromptCatalog(f.admission.Target)
+	catalog, err := gateCatalog(f.admission.Target, f.root)
 	if err != nil {
 		return nil, err
 	}

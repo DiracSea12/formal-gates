@@ -59,22 +59,18 @@ func TestWorkflowConsumerReturnsTerminalBeforeChildLookup(t *testing.T) {
 				t.Fatal(err)
 			}
 			{
-				event, err := protocol.NewRequestEvent("abort-request", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Abort"})
+				request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err = f.Submit(event); err != nil {
+				if _, _, err = submitCLIControlWithHost(t, f, request); err != nil {
 					t.Fatal(err)
 				}
-				token, err := f.Freshness(string(event.ID))
+				decision, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort", Reason: "The user ends the isolated terminal checkpoint fixture."})
 				if err != nil {
 					t.Fatal(err)
 				}
-				decide, err := protocol.NewDecideEvent("abort-decision", protocol.RequestID(event.ID), token, "abort")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err = f.Submit(decide); err != nil {
+				if _, _, err = submitCLIControlWithHost(t, f, decision); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -117,22 +113,20 @@ func TestWorkflowConsumerReturnsTerminalBeforeChildLookup(t *testing.T) {
 
 func TestWorkflowConsumerRefreshRetainsRetiredChildren(t *testing.T) {
 	f, root, statePath := startEngineRunForWriterTest(t)
-	request, err := protocol.NewRequestEvent("abort-observed-children", protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Abort"})
+	// The user cancels the whole run in chat; the host submits the program's
+	// original abort candidates through the conversation control path.
+	request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = f.Submit(request); err != nil {
+	if _, _, err = f.SubmitConversationControl(request); err != nil {
 		t.Fatal(err)
 	}
-	token, err := f.Freshness(string(request.ID))
+	decision, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort", Reason: "The user cancels the run with observed children."})
 	if err != nil {
 		t.Fatal(err)
 	}
-	event, err := protocol.NewDecideEvent("abort-observed-children-decision", protocol.RequestID(request.ID), token, "abort")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = f.Submit(event); err != nil {
+	if _, _, err = f.SubmitConversationControl(decision); err != nil {
 		t.Fatal(err)
 	}
 	retainRetiredChildReference(t, root, "writer-exclusive")

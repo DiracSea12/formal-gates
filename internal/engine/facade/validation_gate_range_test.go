@@ -24,7 +24,9 @@ func TestStartRequiresNativeBaseBeforeWriting(t *testing.T) {
 }
 
 func TestGateRangeRequiresBoundOwnershipEvidence(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, variant := range []string{"missing", "duplicate", "empty-path", "wrong-parameters"} {
 		t.Run(variant, func(t *testing.T) {
 			d, intent := candidateAtStage(t, "REVIEW_READY")

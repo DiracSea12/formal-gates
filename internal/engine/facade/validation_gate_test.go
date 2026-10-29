@@ -7,6 +7,7 @@ import (
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 )
 
 func (d *validationDriver) gateAction(gate string) (string, protocol.ValidationInput) {
@@ -39,7 +40,9 @@ func (d *validationDriver) disposeGate(gate string) {
 }
 
 func TestGateCarryPreservesEvidenceAndCandidateScopedDisposition(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, verdict := range []string{"PASS", "FAIL"} {
 		for _, original := range []string{"PASS", "DISPOSED"} {
 			t.Run(verdict+"/"+original, func(t *testing.T) {

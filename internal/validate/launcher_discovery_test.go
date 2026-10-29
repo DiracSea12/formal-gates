@@ -9,10 +9,12 @@ package validate
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/settings"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,12 +121,33 @@ func TestStableLauncherDiscoveryFencesCandidateWrites(t *testing.T) {
 	record := admissionRecordByID(t, document, report.Targets[0].RegistryRecordID)
 	packageRoot := record.Target
 	launcherCopyExecutable(t, launcher, candidate)
+	// Precheck with --clarification-complete records the clarified intake.
 	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	intake, err := facade.SaveOriginalCandidate(filepath.Join(root, ".gates", "tmp", "intake"), preview.IntakeCandidate)
+	if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := facade.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
+		t.Fatal(err)
+	}
+	intakeDirectory := filepath.Join(root, ".gates", "tmp", "intake")
+	intake, err := facade.SaveOriginalCandidate(intakeDirectory, preview.IntakeCandidate)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The user selects the configuration for this published intake separately
+	// (panel or select_intake); startup only confirms that selection.
+	candidates, err := facade.OriginalPayloadPaths(intakeDirectory)
+	if err != nil || len(candidates) < intake {
+		t.Fatal("published intake candidate is missing", candidates, err)
+	}
+	configuration, err := facade.StartConfiguration(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := facade.SelectIntake(context.Background(), root, candidates[intake-1], configuration.ConfigurationName, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home); err != nil {
 		t.Fatal(err)
 	}
 	baseEnvironment := map[string]string{

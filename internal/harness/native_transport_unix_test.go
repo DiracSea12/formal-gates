@@ -217,7 +217,7 @@ func TestTransportRequestPermissionIsHeld(t *testing.T) {
 		{Send: `{"jsonrpc": "2.0", "id": 3, "method": "session/request_permission", "params": {"sessionId": "s", "toolCall": {"toolCallId": "call-1"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}, {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}]}}`},
 		{On: "initialize", Send: `{"id": 1, "result": {}}`},
 	}}, func(h *nativeHooks) {
-		h.interactions = []nativeInteractionSpec{dshPermissionInteraction}
+		h.interactions = []nativeInteractionSpec{acpPermissionInteraction}
 	})
 	defer client.close()
 	if _, err := client.request("initialize", map[string]any{}); err != nil {

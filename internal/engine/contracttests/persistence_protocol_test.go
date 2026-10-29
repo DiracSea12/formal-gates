@@ -1536,5 +1536,7 @@ func protocolObservation(read func() (string, error)) protocol.Observation {
 	facts := func(value string) decision.Observation {
 		return decision.Observation{Facts: []decision.Fact{{Source: decision.SourceFile, Key: "protocol-fixture", Value: value}}}
 	}
-	return protocol.Observation{Facts: facts(protocolFingerprint), Read: func() (decision.Observation, error) { value, err := read(); return facts(value), err }}
+	return protocol.Observation{Facts: facts(protocolFingerprint), Read: func() (decision.Observation, error) { value, err := read(); return facts(value), err },
+		// 本夹具代表直接作出决定的用户；受保护控制必须携带这一确认。
+		UserControl: func(protocol.Event) error { return nil }}
 }

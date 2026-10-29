@@ -22,8 +22,9 @@ func (s *State) ConfigurationReadFailure() *RecoveryRecord {
 	return nil
 }
 
-// configurationEvaluation shares one library sample across an operation's
-// transactions. Its initial failure fact is not changed by its own commits.
+// configurationEvaluation shares one library sample and one route candidate
+// sample across an operation's transactions. Its initial failure fact is not
+// changed by its own commits.
 type configurationEvaluation struct {
 	sampled         bool
 	value           settings.Configuration
@@ -31,26 +32,39 @@ type configurationEvaluation struct {
 	assessed        bool
 	failedBefore    bool
 	failureRevision uint64
+	gatesSampled    bool
+	gates           []string
+	gatesErr        error
 }
 
 func (e *Engine) evaluatingConfiguration() *Engine {
-	if e.configuration != nil || e.cfg.Configuration == nil {
+	if e.configuration != nil || e.cfg.Configuration == nil && e.cfg.RouteGates == nil {
 		return e
 	}
 	local := *e
 	sample := &configurationEvaluation{}
 	local.configuration = sample
-	read := e.cfg.Configuration
-	local.cfg.Configuration = func(name string) (settings.Configuration, error) {
-		if !sample.sampled {
-			sample.value, sample.err = read(name)
-			sample.sampled = true
+	if read := e.cfg.Configuration; read != nil {
+		local.cfg.Configuration = func(name string) (settings.Configuration, error) {
+			if !sample.sampled {
+				sample.value, sample.err = read(name)
+				sample.sampled = true
+			}
+			var unavailable *ConfigurationUnavailable
+			if sample.err != nil && !errors.As(sample.err, &unavailable) && sample.failedBefore {
+				return sample.value, &ConfigurationUnavailable{Reason: fmt.Sprintf("configuration %q could not be read in consecutive evaluations: %v", name, sample.err)}
+			}
+			return sample.value, sample.err
 		}
-		var unavailable *ConfigurationUnavailable
-		if sample.err != nil && !errors.As(sample.err, &unavailable) && sample.failedBefore {
-			return sample.value, &ConfigurationUnavailable{Reason: fmt.Sprintf("configuration %q could not be read in consecutive evaluations: %v", name, sample.err)}
+	}
+	if read := e.cfg.RouteGates; read != nil {
+		local.cfg.RouteGates = func() ([]string, error) {
+			if !sample.gatesSampled {
+				sample.gates, sample.gatesErr = read()
+				sample.gatesSampled = true
+			}
+			return slices.Clone(sample.gates), sample.gatesErr
 		}
-		return sample.value, sample.err
 	}
 	return &local
 }

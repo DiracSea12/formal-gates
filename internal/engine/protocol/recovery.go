@@ -324,6 +324,9 @@ func (s *State) pendingAttemptRecovery(actionID, attemptID string) (RecoveryPlan
 		if record.ActionID != actionID || record.AttemptID != attemptID || record.RequestID == "" {
 			continue
 		}
+		if record.Handoff && s.Decisions[record.RequestID].Choice == "resume" {
+			continue
+		}
 		if record.Action == RecoveryAsk && !s.PendingAsks[record.RequestID].Resolved {
 			return RecoveryPlan{Action: RecoveryAsk, RequestID: record.RequestID, Options: recoveryAskOptions(), Detail: record.Detail}, true
 		}
@@ -538,7 +541,10 @@ func (e *Engine) ReconcileHostAction(actionID, observationDigest string, fulfill
 			}
 		}
 	}
-	if len(observations) == 1 && (state.abortRequested() || state.resetPending() || state.NodeContinuationWithdraws(state.PendingHostActions[actionID]) || state.WorkspaceMirrorSuperseded(state.PendingHostActions[actionID], e.cfg.Definition)) && observations[0].Resource != nil && observations[0].Promotion == nil {
+	intent := state.PendingHostActions[actionID]
+	_, hasReceipt := state.HostActionReceipts[actionID]
+	supersededCheck := !hasReceipt && state.CheckSuperseded(intent) && len(observations) == 1 && observations[0].Resource != nil && observations[0].Resource.CheckUnclaimed
+	if len(observations) == 1 && (state.abortRequested() || state.resetPending() || state.NodeContinuationWithdraws(intent) || state.WorkspaceMirrorSuperseded(intent, e.cfg.Definition) || supersededCheck) && observations[0].Resource != nil && observations[0].Promotion == nil {
 		intent, ok := state.PendingHostActions[actionID]
 		observation := observations[0]
 		if !ok || observationDigest != observation.Digest() {
@@ -547,7 +553,11 @@ func (e *Engine) ReconcileHostAction(actionID, observationDigest string, fulfill
 		if err := state.validateResourceObservation(intent, *observation.Resource); err != nil {
 			return RecoveryPlan{}, 0, err
 		}
-		state.retireNative(intent, "WITHDRAWN", observationDigest, &observation, revision+1)
+		status := "WITHDRAWN"
+		if supersededCheck {
+			status = "SUPERSEDED"
+		}
+		state.retireNative(intent, status, observationDigest, &observation, revision+1)
 		plan := RecoveryPlan{Class: authoring.FailureSideEffectUnknown, Action: RecoveryReconcile, Detail: "native remainder withdrawn from its exact resource prefix"}
 		committed, _, err := e.commitEffects(state, revision, input, nil)
 		return plan, committed, err

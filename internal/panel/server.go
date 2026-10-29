@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,32 @@ type Result struct {
 	Configuration string   `json:"configuration,omitempty"`
 	Disabled      []string `json:"disabled,omitempty"`
 	Reason        string   `json:"reason,omitempty"`
+}
+
+// Reasons recorded when a window ends without a selection. The CLI notice and
+// the MCP configure result both carry them verbatim.
+const (
+	ReasonHeartbeatLost  = "网页心跳丢失（窗口被关闭、浏览器崩溃或网页不再响应），窗口已自动结束"
+	ReasonWindowClosed   = "窗口已被关闭"
+	ReasonServiceStopped = "面板服务已停止"
+	ReasonBrowserFailed  = "未能打开面板浏览器窗口"
+)
+
+// Notice explains a result that carries no selection, with the next step; a
+// selection needs none and yields "".
+func (r Result) Notice() string {
+	if r.Status == "selected" {
+		return ""
+	}
+	reason := r.Reason
+	if reason == "" {
+		reason = "未提供原因"
+	}
+	next := "请回到对话选择本次配置，或重新运行预检再打开面板；当前尚未批准配置选择或启动流程。"
+	if r.Status == "superseded" {
+		next = "绑定材料已变化或已被更新的预检取代，本次候选已失效；请重新运行预检生成新候选，或回到对话选择本次配置；当前尚未批准配置选择或启动流程。"
+	}
+	return fmt.Sprintf("配置选择面板结束但没有产生选择：状态 %s，原因：%s。%s", r.Status, reason, next)
 }
 
 // Window describes one browser session. Done closes when the caller's result
@@ -47,16 +74,19 @@ const (
 )
 
 type windowSession struct {
-	server     *Server
-	id         string
-	intakePath string
-	mode       string // intake | library
-	created    time.Time
-	seen       time.Time
-	open       bool
-	result     *Result
-	done       chan struct{}
-	closer     func() error
+	server      *Server
+	id          string
+	root        string
+	packageRoot string
+	runID       string
+	intakePath  string
+	mode        string // intake | run | library
+	created     time.Time
+	seen        time.Time
+	open        bool
+	result      *Result
+	done        chan struct{}
+	closer      func() error
 }
 
 func (w *windowSession) outcome() Result {
@@ -70,9 +100,9 @@ func (w *windowSession) outcome() Result {
 
 // Server owns the loopback panel service and its browser windows. Window
 // results and liveness live only in memory; the service carries no workflow
-// authority of its own.
+// authority of its own. One server serves every project, so the project is a
+// per-window property rather than a service identity.
 type Server struct {
-	backend  Backend
 	listener net.Listener
 	token    string
 	handler  http.Handler
@@ -83,11 +113,14 @@ type Server struct {
 	// emptyTimeout bounds a service with no windows so a spawned serve-only
 	// owner cannot orphan when its caller disappears before opening one.
 	emptyTimeout time.Duration
+	// backendFor resolves one project's backend projection for sweeps; the
+	// service itself carries no project identity.
+	backendFor func(root string) (Backend, error)
 }
 
 // NewServer binds a loopback listener on an ephemeral port and mints a
 // per-start secret token that guards writes.
-func NewServer(backend Backend) (*Server, error) {
+func NewServer(home string) (*Server, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -98,14 +131,14 @@ func NewServer(backend Backend) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		backend:  backend,
 		listener: listener,
 		token:    hex.EncodeToString(token),
 		windows:  map[string]*windowSession{},
 		now:      time.Now,
 		started:  time.Now(),
 	}
-	h := &handler{backend: backend, host: listener.Addr().String(), token: s.token, server: s}
+	h := &handler{home: home, host: listener.Addr().String(), token: s.token, server: s}
+	s.backendFor = func(root string) (Backend, error) { return h.backendFor(root) }
 	mux := http.NewServeMux()
 	h.registerRoutes(mux)
 	h.registerWindowRoutes(mux)
@@ -127,21 +160,39 @@ func (s *Server) SetEmptyTimeout(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// NewWindow registers a window. A nonempty intake path reuses a live window
-// opened for the same candidate; an empty path opens a library/run window.
-func (s *Server) NewWindow(intakePath string) (Window, error) {
-	w, _, err := s.openWindow(intakePath)
+// NewWindow reuses a live window for the same project and run or intake
+// candidate, preserving its installed context. An empty pair opens a fresh
+// library window.
+func (s *Server) NewWindow(root, intakePath, runID string, packageRoot ...string) (Window, error) {
+	w, _, err := s.openWindow(root, intakePath, runID, packageRoot...)
 	return w, err
 }
 
 // openWindow registers or reuses a window and reports whether an existing
 // live window answered the request.
-func (s *Server) openWindow(intakePath string) (Window, bool, error) {
+func (s *Server) openWindow(root, intakePath, runID string, packageRoot ...string) (Window, bool, error) {
+	if strings.TrimSpace(root) == "" {
+		return Window{}, false, fmt.Errorf("panel window requires a project root")
+	}
+	canonical, err := CanonicalRoot(root)
+	if err != nil {
+		return Window{}, false, err
+	}
+	root = canonical
+	selected := ""
+	if len(packageRoot) != 0 && packageRoot[0] != "" {
+		selected, err = CanonicalRoot(packageRoot[0])
+		if err != nil {
+			return Window{}, false, err
+		}
+	}
+	if _, err := s.backendFor(root); err != nil {
+		return Window{}, false, err
+	}
 	if intakePath != "" {
 		if !filepath.IsAbs(intakePath) {
-			intakePath = filepath.Join(s.backend.Root, intakePath)
+			intakePath = filepath.Join(root, intakePath)
 		}
-		var err error
 		intakePath, err = CanonicalRoot(intakePath)
 		if err != nil {
 			return Window{}, false, err
@@ -149,33 +200,48 @@ func (s *Server) openWindow(intakePath string) (Window, bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if intakePath != "" {
-		for _, w := range s.windows {
-			if w.open && w.intakePath == intakePath {
-				return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, true, nil
-			}
-		}
+	if w := s.matchingWindowLocked(root, intakePath, runID); w != nil {
+		return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, true, nil
 	}
 	id := make([]byte, 8)
 	if _, err := rand.Read(id); err != nil {
 		return Window{}, false, err
 	}
 	mode := "library"
-	if intakePath != "" {
+	if runID != "" {
+		mode = "run"
+	} else if intakePath != "" {
 		mode = "intake"
 	}
 	now := s.now()
 	w := &windowSession{
-		server:     s,
-		id:         hex.EncodeToString(id),
-		intakePath: intakePath,
-		mode:       mode,
-		created:    now,
-		open:       true,
-		done:       make(chan struct{}),
+		server:      s,
+		id:          hex.EncodeToString(id),
+		root:        root,
+		packageRoot: selected,
+		runID:       runID,
+		intakePath:  intakePath,
+		mode:        mode,
+		created:     now,
+		open:        true,
+		done:        make(chan struct{}),
 	}
 	s.windows[w.id] = w
 	return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, false, nil
+}
+
+// matchingWindowLocked finds the live window for one business identity; the
+// caller holds s.mu. Library windows have no shared business identity.
+func (s *Server) matchingWindowLocked(root, intakePath, runID string) *windowSession {
+	for _, w := range s.windows {
+		if !w.open || w.root != root {
+			continue
+		}
+		if runID != "" && w.runID == runID || runID == "" && w.runID == "" && intakePath != "" && w.intakePath == intakePath {
+			return w
+		}
+	}
+	return nil
 }
 
 func (s *Server) windowURL(id string) string {
@@ -193,7 +259,7 @@ func (s *Server) launchBrowser(w Window) error {
 	if err != nil {
 		return err
 	}
-	profile, err := BrowserProfileDir(s.backend.Root, w.ID)
+	profile, err := BrowserProfileDir(w.session.root, w.ID)
 	if err != nil {
 		return err
 	}
@@ -344,10 +410,15 @@ func (s *Server) sweep() {
 	}
 	s.mu.Unlock()
 	for _, w := range expired {
-		s.closeWindow(w, s.endResult(w, "cancelled"))
+		s.closeWindow(w, s.endResult(w, "cancelled", ReasonHeartbeatLost))
 	}
 	for _, w := range supersedeCheck {
-		check, err := s.backend.CheckIntakeFreshness(w.intakePath)
+		backend, backendErr := s.backendFor(w.root)
+		if backendErr != nil {
+			continue
+		}
+		backend.PackageRoot = w.packageRoot
+		check, err := backend.CheckIntakeFreshness(w.intakePath)
 		if err == nil && check.Superseded {
 			s.mu.Lock()
 			if w.open && w.result == nil {
@@ -361,13 +432,13 @@ func (s *Server) sweep() {
 
 // endResult names the result for a window closing without a selection:
 // cancelled while a configure caller waits on intake, closed otherwise.
-func (s *Server) endResult(w *windowSession, intake string) Result {
+func (s *Server) endResult(w *windowSession, intake, reason string) Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if w.mode == "intake" && w.result == nil {
-		return Result{Status: intake}
+		return Result{Status: intake, Reason: reason}
 	}
-	return Result{Status: "closed"}
+	return Result{Status: "closed", Reason: reason}
 }
 
 // closeAll shuts every open window with the end result for its mode.
@@ -381,7 +452,7 @@ func (s *Server) closeAll() {
 	}
 	s.mu.Unlock()
 	for _, w := range windows {
-		s.closeWindow(w, s.endResult(w, "cancelled"))
+		s.closeWindow(w, s.endResult(w, "cancelled", ReasonServiceStopped))
 	}
 }
 

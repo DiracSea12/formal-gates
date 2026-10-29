@@ -25,6 +25,8 @@ type stagedInstallTree struct {
 	Temp        string
 	Prepared    PackageReceiptReport
 	RuntimeOnly bool
+	binary      *os.File
+	retired     string
 }
 
 func newStagedInstallTree(source, destination string, runtimeOnly bool) stagedInstallTree {
@@ -57,14 +59,19 @@ func prepareInstallTree(candidate stagedInstallTree, source PackageReceiptReport
 	return candidate, nil
 }
 
-func preserveStagedPrompts(candidate stagedInstallTree, entries []PackageEntry) (stagedInstallTree, error) {
-	for _, entry := range entries {
+func preserveStagedPrompts(candidate stagedInstallTree, prompts preservedPrompts) (stagedInstallTree, error) {
+	for _, entry := range prompts.entries {
 		path := filepath.FromSlash(entry.Path)
 		if err := copyFile(filepath.Join(candidate.Destination, path), filepath.Join(candidate.Temp, path), os.FileMode(entry.Mode)); err != nil {
 			return candidate, err
 		}
 	}
-	if len(entries) != 0 {
+	for _, path := range prompts.deleted {
+		if err := os.Remove(filepath.Join(candidate.Temp, filepath.FromSlash(path))); err != nil {
+			return candidate, err
+		}
+	}
+	if len(prompts.entries) != 0 || len(prompts.deleted) != 0 {
 		var err error
 		candidate.Prepared, err = PackageReceipt(candidate.Temp, candidate.Source)
 		if err != nil {
@@ -79,7 +86,28 @@ func switchPreparedInstallTree(candidate *stagedInstallTree, force bool) error {
 		if !force {
 			return fmt.Errorf("target already exists: %s; re-run with --force to replace it", candidate.Destination)
 		}
-		if err := os.RemoveAll(candidate.Destination); err != nil {
+		if candidate.retired == "" || exists(candidate.retired) {
+			return fmt.Errorf("install tree requires an unused transaction-owned retirement path")
+		}
+		if candidate.binary != nil {
+			if exists(candidate.retired + ".exe") {
+				return fmt.Errorf("install binary retirement path already exists: %s", candidate.retired+".exe")
+			}
+			if err := retireInstallBinary(candidate.binary.Name(), candidate.retired+".exe"); err != nil {
+				return err
+			}
+			if err := candidate.binary.Close(); err != nil {
+				return err
+			}
+			candidate.binary = nil
+			if err := installFault("binary-retired"); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(candidate.Destination, candidate.retired); err != nil {
+			return err
+		}
+		if err := installFault("tree-retired"); err != nil {
 			return err
 		}
 	}
@@ -88,6 +116,44 @@ func switchPreparedInstallTree(candidate *stagedInstallTree, force bool) error {
 	}
 	candidate.Temp = ""
 	return nil
+}
+
+func retiredInstallTreePath(destination, token string) string {
+	return destination + ".formal-gates-retired-" + token
+}
+
+func discardPreparedInstall(path string, journal outerInstallJournal) error {
+	journal.Phase = "committed"
+	if err := persistOuterJournal(path, journal); err != nil {
+		return err
+	}
+	return cleanupOuterJournal(path, journal)
+}
+
+// Reservations reject existing runtime readers and prevent new executable
+// opens until each original name has been retired by its switching owner.
+func reserveInstallTrees(candidates []stagedInstallTree) error {
+	for index := range candidates {
+		binary := filepath.Join(candidates[index].Destination, "bin", nativeBinaryName())
+		reserved, err := reserveInstallBinary(binary)
+		if err != nil {
+			if installBinaryInUse(binary, err) {
+				return fmt.Errorf("INSTALL_DEFERRED: installed executable is in use; retain the original package and retry after it is released: %w", err)
+			}
+			return err
+		}
+		candidates[index].binary = reserved
+	}
+	return nil
+}
+
+func releaseInstallTrees(candidates []stagedInstallTree) {
+	for index := range candidates {
+		if candidates[index].binary != nil {
+			_ = candidates[index].binary.Close()
+			candidates[index].binary = nil
+		}
+	}
 }
 
 func verifySwitchedInstallTree(candidate stagedInstallTree) error {
@@ -594,32 +660,56 @@ func outerTreeFromBackup(tree installTreeBackup) outerTreeSnapshot {
 	return outerTreeSnapshot{Path: tree.path, Backup: tree.backup, Existed: tree.existed}
 }
 
-func restoreOuterTree(snapshot outerTreeSnapshot) error {
+func restoreOuterTree(journalPath string, journal *outerInstallJournal, snapshot outerTreeSnapshot) error {
 	if strings.TrimSpace(snapshot.Path) == "" {
 		return nil
 	}
-	if !snapshot.Existed {
-		if err := os.RemoveAll(snapshot.Path); err != nil {
-			return err
+	retired := retiredInstallTreePath(snapshot.Path, journal.Token)
+	if journal.Operation == "install" {
+		planned := contains(journal.Staged, retiredInstallTreePath(journal.Release.Path, journal.Token))
+		for _, target := range journal.Targets {
+			planned = planned || contains(journal.Staged, retiredInstallTreePath(target.Tree.Path, journal.Token))
 		}
-		return nil
+		changed := false
+		for _, path := range []string{retired, retired + ".exe"} {
+			if _, err := os.Lstat(path); err == nil {
+				changed = true
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if journal.Phase == "intent" || snapshot.Existed && planned && !changed {
+			return nil
+		}
 	}
 	// Materialize the complete old tree beside the live path first. Removing the
 	// current release before a copy has succeeded can leave prompts/gates or the
 	// binary missing when recovery itself encounters an ordinary validation
 	// error.
 	restoreTemp := fmt.Sprintf("%s.formal-gates-restore-%d", snapshot.Path, time.Now().UnixNano())
-	if err := os.RemoveAll(restoreTemp); err != nil {
-		return err
-	}
-	defer os.RemoveAll(restoreTemp)
-	if err := copyTreeImmutable(snapshot.Backup, restoreTemp); err != nil {
-		return err
+	if snapshot.Existed {
+		if exists(restoreTemp) {
+			return fmt.Errorf("install restore path already exists: %s", restoreTemp)
+		}
+		journal.Staged = append(journal.Staged, restoreTemp)
+		if err := persistOuterJournal(journalPath, *journal); err != nil {
+			return err
+		}
+		if err := copyTreeImmutable(snapshot.Backup, restoreTemp); err != nil {
+			return err
+		}
 	}
 
 	oldPath := fmt.Sprintf("%s.formal-gates-old-%d", snapshot.Path, time.Now().UnixNano())
 	oldExists := false
 	if _, err := os.Lstat(snapshot.Path); err == nil {
+		if exists(oldPath) {
+			return fmt.Errorf("install retirement path already exists: %s", oldPath)
+		}
+		journal.Staged = append(journal.Staged, oldPath)
+		if err := persistOuterJournal(journalPath, *journal); err != nil {
+			return err
+		}
 		if err := os.Rename(snapshot.Path, oldPath); err != nil {
 			return err
 		}
@@ -627,14 +717,14 @@ func restoreOuterTree(snapshot outerTreeSnapshot) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if !snapshot.Existed {
+		return nil
+	}
 	if err := os.Rename(restoreTemp, snapshot.Path); err != nil {
 		if oldExists {
 			_ = os.Rename(oldPath, snapshot.Path)
 		}
 		return err
-	}
-	if oldExists {
-		return os.RemoveAll(oldPath)
 	}
 	return nil
 }
@@ -674,7 +764,7 @@ func restoreOuterJournal(path string, journal outerInstallJournal, recovered boo
 	var firstErr error
 	for index := len(journal.Targets) - 1; index >= 0; index-- {
 		target := journal.Targets[index]
-		if err := restoreOuterTree(target.Tree); err != nil && firstErr == nil {
+		if err := restoreOuterTree(path, &journal, target.Tree); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		if err := restoreOuterFile(target.Hook); err != nil && firstErr == nil {
@@ -700,7 +790,7 @@ func restoreOuterJournal(path string, journal outerInstallJournal, recovered boo
 			removeEmptyDirectory(target.ResourcePath)
 		}
 	}
-	if err := restoreOuterTree(journal.Release); err != nil && firstErr == nil {
+	if err := restoreOuterTree(path, &journal, journal.Release); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	if err := restoreOuterBinary(path, &journal); err != nil && firstErr == nil {
@@ -749,12 +839,20 @@ func cleanupOuterJournal(path string, journal outerInstallJournal) error {
 			return err
 		}
 		if info.IsDir() {
+			binary := filepath.Join(staged, "bin", nativeBinaryName())
+			if err := removeInstallBinary(binary); err != nil {
+				if installBinaryInUse(binary, err) && validateBinaryFormat(binary) == nil {
+					deferred = true
+					continue
+				}
+				return err
+			}
 			err = os.RemoveAll(staged)
 		} else {
 			err = removeInstallBinary(staged)
 		}
 		if err != nil {
-			if info.Mode().IsRegular() && installBinaryInUse(err) && validateBinaryFormat(staged) == nil {
+			if info.Mode().IsRegular() && installBinaryInUse(staged, err) && validateBinaryFormat(staged) == nil {
 				deferred = true
 				continue
 			}
@@ -917,6 +1015,15 @@ func installLockPath(target string) string {
 
 func acquireInstallLock(target string) (func(), error) {
 	return acquireExclusiveLock(installLockPath(target), "install/uninstall")
+}
+
+// LockInstalledPackage serializes gate edits with installation transactions.
+func LockInstalledPackage() (func(), error) {
+	registry := installRegistryPath(InstallOptions{})
+	if registry == "" {
+		return nil, fmt.Errorf("UNREGISTERED_INSTALL: stable launcher registry path is unavailable")
+	}
+	return coordination.AcquirePathWaiting(installLockPath(registry), "installed package edit")
 }
 
 // acquireExclusiveLock 复用 coordination.AcquirePath 的跨进程内核文件

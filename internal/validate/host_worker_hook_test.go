@@ -119,7 +119,7 @@ func newHostHookFixture(t *testing.T) *hostHookFixture {
 	f.write(materialPath, body)
 	ref := facade.WorkerMaterial{Path: materialPath, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(body)), ActionID: pending.ActionID, AttemptID: pending.AttemptID, ReadOnly: false}
 	job := facade.WorkerExecutionDirectory(ref, "")
-	f.json(filepath.Join(job, "native-request.json"), map[string]any{"provider": "codex", "host": host.CodexInvocation{Transcript: f.transcript, Session: f.child, Parent: f.parent, Turn: f.turn}, "workspace": f.root, "read_only": false, "engine": map[string]any{"root": f.root, "runId": "host-hook", "workerMaterial": ref}})
+	f.json(filepath.Join(job, "native-request.json"), map[string]any{"provider": "codex", "host": host.Invocation{Transcript: f.transcript, Session: f.child, Parent: f.parent, Turn: f.turn}, "workspace": f.root, "read_only": false, "engine": map[string]any{"root": f.root, "runId": "host-hook", "workerMaterial": ref}})
 	stateRoot := filepath.Join(home, ".gates")
 	f.json(filepath.Join(home, ".formal-gates", "registry.json"), RegistryDocument{SchemaVersion: RegistrySchemaVersion, Records: []RegistryRecord{{ID: "codex-global", Host: "codex", Status: "active", StateRoot: stateRoot}}})
 	f.json(filepath.Join(stateRoot, "host-workers", f.child+".json"), map[string]string{"job": job})

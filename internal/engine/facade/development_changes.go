@@ -2,8 +2,11 @@ package facade
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/protocol"
 )
 
@@ -53,10 +56,68 @@ func (f *Facade) RequestWorkerHandoff(worker int, reason string) (Run, error) {
 		Run   string
 		Event protocol.Event
 	}{snap.State.RunID, event}))
+	for {
+		previous, exists := snap.State.Events[string(event.ID)]
+		if !exists {
+			break
+		}
+		resolved := false
+		for _, recovery := range snap.State.RecoveryRecords {
+			if recovery.RequestID == previous.Acceptance.RequestID && snap.State.Decisions[recovery.RequestID].Choice == "resume" {
+				event.ID = protocol.EventID("handoff:" + controlDigest(struct {
+					Run      string
+					Event    protocol.Event
+					Previous string
+				}{snap.State.RunID, event, recovery.RequestID}))
+				resolved = true
+				break
+			}
+		}
+		if !resolved {
+			break
+		}
+	}
 	_, err = f.engine.Submit(event, protocol.Observation{})
 	release()
 	if err != nil {
 		return Run{}, err
 	}
 	return f.Show()
+}
+
+func (f *Facade) handoffResumeObservation(intent protocol.HostActionIntent) (protocol.Observation, error) {
+	read := func() (decision.Observation, error) {
+		value := "UNCLAIMED"
+		dir := workerActionDirectory(f.stateDir, intent.Resume.WorkerActionID)
+		entries, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			entries, err = nil, nil
+		}
+		if err != nil {
+			return decision.Observation{}, err
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			directory := filepath.Join(dir, entry.Name())
+			_, err := os.Stat(filepath.Join(directory, "native-request.json"))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return decision.Observation{}, err
+			}
+			invocation, err := readNativeWorkerInvocation(f.root, f.runID, directory)
+			if err != nil {
+				return decision.Observation{}, err
+			}
+			if invocation.binding.ResumeActionID == intent.ActionID {
+				value = "UNKNOWN"
+			}
+		}
+		return decision.Observation{Facts: []decision.Fact{{Source: decision.SourceHost, Key: "native-invocation:" + intent.ActionID, Value: value}}}, nil
+	}
+	facts, err := read()
+	return protocol.Observation{Facts: facts, Read: read}, err
 }

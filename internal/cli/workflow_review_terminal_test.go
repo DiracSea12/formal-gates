@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/lifecycle"
 )
 
@@ -29,51 +30,74 @@ func terminalReviewFixture(t *testing.T) (string, *facade.Facade, facade.Run) {
 	return root, f, run
 }
 
-func terminalReviewSourceFixture(t *testing.T, noFindings, reviewOnly bool) (string, *facade.Facade, facade.Run, facade.ControlCandidate) {
+func terminalReviewSourceFixture(t *testing.T, noFindings, reviewOnly bool, start ...func(*testing.T, string) *facade.Facade) (string, *facade.Facade, facade.Run, facade.ControlCandidate) {
+	create := func(t *testing.T, root string) *facade.Facade { return startAdmittedEngineRun(t, root) }
+	if len(start) != 0 {
+		create = start[0]
+	}
+	return terminalReviewSource(t, noFindings, reviewOnly, create, nil)
+}
+
+func terminalReviewSource(t *testing.T, noFindings, reviewOnly bool, create func(*testing.T, string) *facade.Facade, findings []review.Finding, actions ...review.Action) (string, *facade.Facade, facade.Run, facade.ControlCandidate) {
 	t.Helper()
 	root := t.TempDir()
 	if reviewOnly {
 		saveReviewOnlyConfiguration(t, root)
 	}
-	f := startAdmittedEngineRun(t, root)
+	action := review.ProductReview
+	if len(actions) != 0 {
+		action = actions[0]
+	}
+	f := create(t, root)
 	run, err := f.Drive()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := ""
-	for action, pending := range run.PendingActions {
-		if pending.ReviewSeries == review.ProductReview {
-			id = action
+	for issued, pending := range run.PendingActions {
+		if pending.ReviewSeries == action {
+			id = issued
 		}
 	}
 	if id == "" {
-		t.Fatal("fixture did not issue the original product review")
+		t.Fatalf("fixture did not issue the original %s", action)
 	}
-	spawn, err := protocol.NewSpawnReceiptEvent("terminal-review-source", id, "zcode", "terminal-review-session", protocol.SpawnStatusSpawned)
+	var material worker.Material
+	if err := readJSONFileInto(run.WorkerMaterials[id].Path, &material); err != nil {
+		t.Fatal(err)
+	}
+	provider := material.Input.Provider
+	spawn, err := protocol.NewSpawnReceiptEvent("terminal-review-source", id, provider, "terminal-review-session", protocol.SpawnStatusSpawned)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = f.Submit(spawn); err != nil {
 		t.Fatal(err)
 	}
-	evidence := protocol.ReviewResultEvidence{Action: review.ProductReview, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: "PASS", Message: "Original terminal review conclusion", Findings: []review.Finding{{Severity: "P3", Message: "Original terminal review suggestion", NormalPath: "documented command invocation", ActualError: "missing documentation detail", DeferralImpact: "The consequence remains in the original report", Locations: []string{"requirements.md"}}}}
-	findings := []protocol.ReviewFindingVerification{{Valid: true, Reason: "The original suggestion concerns a missing command documentation detail"}}
+	evidence := protocol.ReviewResultEvidence{Action: action, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: "PASS", Message: "Original terminal review conclusion", Findings: []review.Finding{{Severity: "P3", Message: "Original terminal review suggestion", NormalPath: "documented command invocation", ActualError: "missing documentation detail", DeferralImpact: "The consequence remains in the original report", Locations: []string{"requirements.md"}}}}
+	if findings != nil {
+		evidence.Findings = findings
+	}
+	verified := make([]protocol.ReviewFindingVerification, len(evidence.Findings))
+	for index := range verified {
+		verified[index] = protocol.ReviewFindingVerification{Valid: true, Reason: "The original suggestion concerns a missing command documentation detail"}
+	}
 	if noFindings {
 		evidence.Findings = []review.Finding{}
-		findings = []protocol.ReviewFindingVerification{}
+		verified = []protocol.ReviewFindingVerification{}
 	}
-	event, err := protocol.NewReviewWorkerResultEvent("terminal-review-result", id, "zcode", "terminal-original-result", evidence)
+	event, err := protocol.NewReviewWorkerResultEvent("terminal-review-result", id, provider, "terminal-original-result", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = f.Submit(event); err != nil {
 		t.Fatal(err)
 	}
-	if err = lifecycle.ObserveNativeCompletion(root, run.RunID, id, "zcode", "terminal-review-session"); err != nil {
+	if err = lifecycle.ObserveNativeCompletion(root, run.RunID, id, provider, "terminal-review-session"); err != nil {
 		t.Fatal(err)
 	}
 	for index, edge := range []string{protocol.LifecycleStart, protocol.LifecycleStop} {
-		event, err := protocol.NewLifecycleEventEvent(protocol.EventID(fmt.Sprintf("terminal-review-life-%d", index)), "zcode", "terminal-review-session", edge)
+		event, err := protocol.NewLifecycleEventEvent(protocol.EventID(fmt.Sprintf("terminal-review-life-%d", index)), provider, "terminal-review-session", edge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +112,7 @@ func terminalReviewSourceFixture(t *testing.T, noFindings, reviewOnly bool) (str
 	for _, check := range review.RequiredVerificationChecks() {
 		checks = append(checks, "The fixture independently compared "+check+" against its original declared command behavior")
 	}
-	verification, err := f.PrepareControl(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Verification: checks, Findings: findings}})
+	verification, err := f.PrepareControl(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Verification: checks, Findings: verified}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +177,7 @@ func TestReviewConfirmationKeyboardDecisions(t *testing.T) {
 				t.Fatal("original keyboard review decision was not accepted", changed, err)
 			}
 			shown := observed.String()
-			if strings.Index(shown, "Original terminal review conclusion") < 0 || strings.Index(shown, "The consequence remains in the original report") > strings.Index(shown, "请选择") || strings.Index(shown, "The consequence remains in the original report") < 0 {
+			if strings.Index(shown, "Original terminal review suggestion") < 0 || strings.Index(shown, "The consequence remains in the original report") > strings.Index(shown, "请选择") || strings.Index(shown, "The consequence remains in the original report") < 0 {
 				t.Fatal("keyboard choice appeared before complete original feedback", shown)
 			}
 			reopened, err := facade.Open(root, run.RunID)

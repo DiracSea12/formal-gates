@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ func panelHTTPServer(t *testing.T, b Backend) (*httptest.Server, string, string)
 		t.Fatal(err)
 	}
 	host, token := listener.Addr().String(), "panel-token"
-	server := httptest.NewUnstartedServer(NewHandler(b, host, token))
+	server := httptest.NewUnstartedServer(NewHandler(b.Home, host, token))
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
@@ -59,7 +60,7 @@ func TestPanelHTTPRejectsWrongHostOriginAndToken(t *testing.T) {
 		t.Fatalf("foreign host read = %d", response.StatusCode)
 	}
 
-	response, err = http.Get(server.URL + "/api/state")
+	response, err = http.Get(server.URL + "/api/state?root=" + url.QueryEscape(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestPanelHTTPRejectsWrongHostOriginAndToken(t *testing.T) {
 		t.Fatalf("state = %d %+v", response.StatusCode, state)
 	}
 
-	body := `{"operation":"use","name":"默认","expected":{"user":"","project":""}}`
+	body := `{"root":` + mustJSON(t, root) + `,"operation":"use","name":"默认","expected":{"user":"","project":""}}`
 	request, _ = http.NewRequest("POST", server.URL+"/api/configurations", strings.NewReader(body))
 	response, err = http.DefaultClient.Do(request)
 	if err != nil {
@@ -141,6 +142,7 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	revisions := panelRevisions(t, b)
 
 	save := map[string]any{
+		"root":      root,
 		"operation": "save", "scope": "project", "name": "新配置",
 		"candidate": map[string]any{"qaModes": []string{"whitebox"}},
 		"expected":  revisions,
@@ -152,7 +154,7 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	}
 
 	// Missing the project revision is rejected before any write.
-	missing := map[string]any{"operation": "save", "scope": "project", "name": "新配置", "candidate": save["candidate"], "expected": map[string]string{"user": revisions["user"]}}
+	missing := map[string]any{"root": root, "operation": "save", "scope": "project", "name": "新配置", "candidate": save["candidate"], "expected": map[string]string{"user": revisions["user"]}}
 	response := post(missing)
 	response.Body.Close()
 	if response.StatusCode != http.StatusBadRequest {
@@ -160,7 +162,7 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	}
 
 	// A stale user revision conflicts with zero writes.
-	stale := map[string]any{"operation": "save", "scope": "project", "name": "新配置", "candidate": save["candidate"], "expected": map[string]string{"user": "stale", "project": revisions["project"]}}
+	stale := map[string]any{"root": root, "operation": "save", "scope": "project", "name": "新配置", "candidate": save["candidate"], "expected": map[string]string{"user": "stale", "project": revisions["project"]}}
 	response = post(stale)
 	response.Body.Close()
 	if response.StatusCode != http.StatusConflict {
@@ -189,24 +191,24 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	}
 
 	// Strict decoding refuses unknown fields before touching state.
-	response = panelPost(t, server, host, token, "/api/configurations", `{"operation":"use","name":"默认","bogus":1,"expected":{"user":"","project":""}}`)
+	response = panelPost(t, server, host, token, "/api/configurations", `{"root":`+mustJSON(t, root)+`,"operation":"use","name":"默认","bogus":1,"expected":{"user":"","project":""}}`)
 	response.Body.Close()
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unknown field = %d", response.StatusCode)
 	}
 
 	// Non-panel settings are refused through the settings endpoint.
-	response = panelPost(t, server, host, token, "/api/settings", `{"name":"capacity","value":"9","expected":{"user":"","project":""}}`)
+	response = panelPost(t, server, host, token, "/api/settings", `{"root":`+mustJSON(t, root)+`,"name":"capacity","value":"9","expected":{"user":"","project":""}}`)
 	response.Body.Close()
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("non-panel setting = %d", response.StatusCode)
 	}
-	response = panelPost(t, server, host, token, "/api/settings", `{"name":"panelSelection","value":"false","expected":{"user":"","project":""}}`)
+	response = panelPost(t, server, host, token, "/api/settings", `{"root":`+mustJSON(t, root)+`,"name":"panelSelection","value":"false","expected":{"user":"","project":""}}`)
 	response.Body.Close()
 	if response.StatusCode != http.StatusConflict {
 		t.Fatalf("stale setting revision = %d", response.StatusCode)
 	}
-	response = panelPost(t, server, host, token, "/api/settings", `{"name":"panelSelection","value":"false","expected":`+mustJSON(t, panelRevisions(t, b))+`}`)
+	response = panelPost(t, server, host, token, "/api/settings", `{"root":`+mustJSON(t, root)+`,"name":"panelSelection","value":"false","expected":`+mustJSON(t, panelRevisions(t, b))+`}`)
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("panel setting = %d", response.StatusCode)
@@ -214,7 +216,7 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 
 	// A missing runtime reports unavailable on the options endpoint without
 	// breaking the library state.
-	response, err = http.Get(server.URL + "/api/gates")
+	response, err = http.Get(server.URL + "/api/gates?root=" + url.QueryEscape(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,13 +224,45 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	if response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("gates without runtime = %d", response.StatusCode)
 	}
-	response, err = http.Get(server.URL + "/api/state")
+	response, err = http.Get(server.URL + "/api/state?root=" + url.QueryEscape(root))
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("state after failed options = %d", response.StatusCode)
+	}
+}
+
+func TestPanelHTTPProjectWritesAreIsolated(t *testing.T) {
+	home := panelHome(t)
+	first, second := t.TempDir(), t.TempDir()
+	b := Backend{Root: first, Home: home}
+	server, host, token := panelHTTPServer(t, b)
+	beforeUser, beforeSecond := overlayBytes(t, second, home)
+	payload := map[string]any{
+		"root": first, "operation": "save", "scope": "project", "name": "仅甲",
+		"candidate": map[string]any{"qaModes": []string{"whitebox"}}, "expected": panelRevisions(t, b),
+	}
+	response := panelPost(t, server, host, token, "/api/configurations", mustJSON(t, payload))
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("save first project: %d", response.StatusCode)
+	}
+	_, options, err := settings.LoadConfigurations(first, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, option := range options {
+		found = found || option.Name == "仅甲"
+	}
+	if !found {
+		t.Fatal("first project did not persist configuration")
+	}
+	afterUser, afterSecond := overlayBytes(t, second, home)
+	if string(beforeUser) != string(afterUser) || string(beforeSecond) != string(afterSecond) {
+		t.Fatal("first project write changed the other project or user layer")
 	}
 }
 

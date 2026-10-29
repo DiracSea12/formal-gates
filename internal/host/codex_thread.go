@@ -25,32 +25,25 @@ type CodexThread struct {
 	ForkedFromID     string
 	InheritedHistory bool
 	Turns            []CodexTurn
+	Messages         []CodexMessage
+	IncomingTasks    []CodexIncomingTask
+	Children         map[string]string
+	Workspace        string
 }
 
-type CodexTurn struct {
-	ID                string
-	State             string
-	Reason            string
-	Model             string
-	Effort            string
-	ApprovalPolicy    string
-	ApprovalsReviewer string
-	SandboxPolicy     json.RawMessage
-	Usage             Usage
-	UsageAvailable    bool
-	Tools             []CodexToolCall
+// CodexIncomingTask is an original native message delivered to a subagent turn.
+type CodexIncomingTask struct {
+	ID, Turn, Author, Recipient, Text string
 }
 
-// CodexToolCall preserves native call/output bytes. Output presence does not
-// establish tool success, and an exec wrapper does not establish nested calls.
-type CodexToolCall struct {
-	Type      string
-	CallID    string
-	Namespace string
-	Name      string
-	Arguments string
-	Input     string
-	Output    json.RawMessage
+type CodexTurn = InvocationTurn
+
+type CodexToolCall = InvocationToolCall
+
+// CodexMessage is a completed native conversation item, not model history.
+type CodexMessage struct {
+	Turn, Text string
+	SourceLine int
 }
 
 var codexThreadID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -95,7 +88,7 @@ func FindCodexThread(home, id string) (CodexThread, error) {
 		}
 	}
 	if found == nil {
-		return CodexThread{}, fmt.Errorf("Codex rollout for thread %s is unavailable under %s", id, home)
+		return CodexThread{}, fmt.Errorf("%w: Codex rollout for thread %s is unavailable under %s", ErrInvocationPending, id, home)
 	}
 	return *found, nil
 }
@@ -158,6 +151,7 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 		}
 		var payload struct {
 			Type              string          `json:"type"`
+			ID                string          `json:"id"`
 			Reason            string          `json:"reason"`
 			TurnID            string          `json:"turn_id"`
 			ThreadID          string          `json:"thread_id"`
@@ -172,8 +166,21 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 			Name              string          `json:"name"`
 			Arguments         string          `json:"arguments"`
 			Input             string          `json:"input"`
+			Author            json.RawMessage `json:"author"`
+			Recipient         json.RawMessage `json:"recipient"`
+			Content           json.RawMessage `json:"content"`
 			Output            json.RawMessage `json:"output"`
-			Metadata          struct {
+			Cwd               string          `json:"cwd"`
+			Item              struct {
+				Type, ID, Server, Tool, Status string
+				Phase                          string
+				Content                        []struct{ Type, Text string }
+				AgentThreadID                  string `json:"agent_thread_id"`
+				AgentPath                      string `json:"agent_path"`
+				Arguments                      json.RawMessage
+				Result                         json.RawMessage
+			} `json:"item"`
+			Metadata struct {
 				TurnID string `json:"turn_id"`
 			} `json:"internal_chat_message_metadata_passthrough"`
 		}
@@ -184,9 +191,7 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 			if payload.TurnID == "" {
 				return thread, fmt.Errorf("task_started has no turn_id")
 			}
-			if current >= 0 && thread.Turns[current].State == "running" {
-				return thread, fmt.Errorf("task_started overlaps unfinished turn %s", thread.Turns[current].ID)
-			}
+			// A native start selects the next interval without terminating its predecessor.
 			if err := finishUsage(); err != nil {
 				return thread, err
 			}
@@ -215,6 +220,7 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 				return thread, fmt.Errorf("turn_context changes model/effort within turn %s", turn.ID)
 			}
 			turn.Model, turn.Effort = payload.Model, payload.Effort
+			thread.Workspace = payload.Cwd
 			turn.ApprovalPolicy, turn.ApprovalsReviewer, turn.SandboxPolicy = payload.ApprovalPolicy, payload.ApprovalsReviewer, payload.SandboxPolicy
 		case "token_usage_record":
 			if payload.TurnID != turn.ID || payload.ThreadID != thread.ID || payload.ResponseID == "" {
@@ -223,6 +229,58 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 			usage.Write(line)
 			usage.WriteByte('\n')
 		case "event_msg":
+			if payload.Type == "item_completed" {
+				item := payload.Item
+				knownTurn := payload.TurnID == turn.ID
+				if (item.Type == "SubAgentActivity" || item.Type == "AgentMessage") && !knownTurn {
+					for _, origin := range thread.Turns {
+						if origin.ID == payload.TurnID {
+							knownTurn = true
+							break
+						}
+					}
+				}
+				if payload.ThreadID != thread.ID || !knownTurn {
+					return thread, fmt.Errorf("native item does not identify thread %s turn %s", thread.ID, turn.ID)
+				}
+				if item.Type == "AgentMessage" && (item.Phase == "" || item.Phase == "commentary" || item.Phase == "final_answer") {
+					var text string
+					for _, block := range item.Content {
+						if block.Type == "Text" {
+							text += block.Text
+						}
+					}
+					if item.ID != "" && text != "" {
+						thread.Messages = append(thread.Messages, CodexMessage{Turn: payload.TurnID, Text: text, SourceLine: lineNumber})
+					}
+				}
+				if item.Type == "SubAgentActivity" && item.AgentThreadID != "" && item.AgentPath != "" {
+					if thread.Children == nil {
+						thread.Children = map[string]string{}
+					}
+					if previous := thread.Children[item.AgentPath]; previous != "" && previous != item.AgentThreadID {
+						return thread, fmt.Errorf("Codex agent path %s identifies multiple native children", item.AgentPath)
+					}
+					thread.Children[item.AgentPath] = item.AgentThreadID
+				}
+				if item.Type == "McpToolCall" {
+					if item.ID == "" || item.Server == "" || item.Tool == "" || turn.State != "running" {
+						return thread, fmt.Errorf("native MCP item has no original running call identity")
+					}
+					duplicate := false
+					for _, call := range turn.Tools {
+						if call.CallID == item.ID {
+							if call.Type != item.Type || call.Namespace != item.Server || call.Name != item.Tool || call.Arguments != string(item.Arguments) || !bytes.Equal(call.Output, item.Result) {
+								return thread, fmt.Errorf("native MCP item %s changes its original facts", item.ID)
+							}
+							duplicate = true
+						}
+					}
+					if !duplicate {
+						turn.Tools = append(turn.Tools, CodexToolCall{Type: item.Type, CallID: item.ID, Namespace: item.Server, Name: item.Tool, Arguments: string(item.Arguments), Output: item.Result})
+					}
+				}
+			}
 			state := ""
 			switch payload.Type {
 			case "task_complete":
@@ -240,17 +298,35 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 				turn.State, turn.Reason = state, payload.Reason
 			}
 		case "response_item":
+			if payload.Type == "agent_message" {
+				var author, recipient string
+				var content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if payload.ID != "" && payload.Metadata.TurnID == turn.ID && json.Unmarshal(payload.Author, &author) == nil && json.Unmarshal(payload.Recipient, &recipient) == nil && json.Unmarshal(payload.Content, &content) == nil && len(content) == 1 && content[0].Type == "input_text" {
+					thread.IncomingTasks = append(thread.IncomingTasks, CodexIncomingTask{ID: payload.ID, Turn: turn.ID, Author: author, Recipient: recipient, Text: content[0].Text})
+				}
+				continue
+			}
 			if payload.Type != "function_call" && payload.Type != "function_call_output" && payload.Type != "custom_tool_call" && payload.Type != "custom_tool_call_output" {
 				continue
 			}
-			if payload.Metadata.TurnID != turn.ID || payload.CallID == "" || turn.State != "running" {
+			if payload.Metadata.TurnID != turn.ID || turn.State != "running" {
+				return thread, fmt.Errorf("tool fact does not identify active turn %s", turn.ID)
+			}
+			// Named context outputs have an item identity but no execution identity.
+			if payload.Type == "function_call_output" && payload.CallID == "" && payload.ID != "" && payload.Namespace != "" && payload.Name != "" {
+				continue
+			}
+			if payload.CallID == "" {
 				return thread, fmt.Errorf("tool fact does not identify active turn %s", turn.ID)
 			}
 			if payload.Type == "function_call" || payload.Type == "custom_tool_call" {
 				if payload.Name == "" {
 					return thread, fmt.Errorf("tool call %s has no name", payload.CallID)
 				}
-				turn.Tools = append(turn.Tools, CodexToolCall{Type: payload.Type, CallID: payload.CallID, Namespace: payload.Namespace, Name: payload.Name, Arguments: payload.Arguments, Input: payload.Input})
+				turn.Tools = append(turn.Tools, CodexToolCall{Type: payload.Type, ItemID: payload.ID, SourceLine: lineNumber, CallID: payload.CallID, Namespace: payload.Namespace, Name: payload.Name, Arguments: payload.Arguments, Input: payload.Input})
 				continue
 			}
 			matched := false
@@ -258,6 +334,9 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 				call := &turn.Tools[index]
 				if call.CallID == payload.CallID && payload.Type == call.Type+"_output" {
 					call.Output, matched = payload.Output, true
+					call.Outputs = append(call.Outputs, payload.Output)
+					call.OutputLines = append(call.OutputLines, lineNumber)
+					call.OutputNames = append(call.OutputNames, payload.Name)
 					break
 				}
 			}

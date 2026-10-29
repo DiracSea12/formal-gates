@@ -10,11 +10,14 @@ import (
 
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 )
 
 func TestSemanticObservationFixesAffectedScopeAndGateImpactTogether(t *testing.T) {
-	t.Parallel()
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, scenario := range []string{"complete", "mandatory-and-selected", "illegal-impact"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := gateImpactBoundary(t)

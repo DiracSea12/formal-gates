@@ -37,7 +37,8 @@ func workEngine(t *testing.T, names ...string) (*Engine, string) {
 }
 
 // stopSupersededDispatch supplies the original execution's receipt and paired
-// lifecycle, then accepts its exact termination receipt if one was signed.
+// lifecycle, then accepts its exact termination receipt if one was signed. It
+// returns the revision that released the original execution.
 func stopSupersededDispatch(t *testing.T, engine *Engine, actionID string) uint64 {
 	t.Helper()
 	state := engine.LoadMustSucceed(t).State
@@ -82,9 +83,11 @@ func stopSupersededDispatch(t *testing.T, engine *Engine, actionID string) uint6
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(event, Observation{}); err != nil {
+		accepted, err := engine.Submit(event, Observation{})
+		if err != nil {
 			t.Fatal(err)
 		}
+		stopRevision = accepted.Revision
 	}
 	state = engine.LoadMustSucceed(t).State
 	if _, _, active := state.workerActionTarget(actionID); active {
@@ -106,7 +109,7 @@ func TestRequirementWorkRequiresEveryDispositionBeforeOpeningBarrier(t *testing.
 			t.Fatal(err)
 		}
 		before := stateBytesOf(t, dir)
-		if _, err := engine.Submit(request, Observation{}); err == nil || rejectionCode(t, err) != CodeRequirementDecisionRejected {
+		if _, err := engine.Submit(request, userConfirmation()); err == nil || rejectionCode(t, err) != CodeRequirementDecisionRejected {
 			t.Fatalf("incomplete work accepted: %v", err)
 		}
 		if !slices.Equal(before, stateBytesOf(t, dir)) {
@@ -183,12 +186,12 @@ func TestRequirementWorkRedoPreservesEvidenceAtEveryArrivalBoundary(t *testing.T
 				t.Fatal(err)
 			}
 			if boundary == "staged" {
-				if _, err := engine.Submit(result, Observation{}); err != nil {
+				if _, err := engine.Submit(result, userConfirmation()); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if boundary == "terminal" || boundary == "completed" {
-				if _, err := engine.Submit(spawnReceipt(t, "old-spawn", old, "old-worker"), Observation{}); err != nil {
+				if _, err := engine.Submit(spawnReceipt(t, "old-spawn", old, "old-worker"), userConfirmation()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -200,13 +203,13 @@ func TestRequirementWorkRedoPreservesEvidenceAtEveryArrivalBoundary(t *testing.T
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := engine.Submit(event, Observation{}); err != nil {
+					if _, err := engine.Submit(event, userConfirmation()); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			if boundary == "completed" {
-				if _, err := engine.Submit(result, Observation{}); err != nil {
+				if _, err := engine.Submit(result, userConfirmation()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -215,11 +218,11 @@ func TestRequirementWorkRedoPreservesEvidenceAtEveryArrivalBoundary(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := engine.Submit(request, Observation{}); err != nil {
+			if _, err := engine.Submit(request, userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 			if boundary == "quarantined" {
-				if _, err := engine.Submit(result, Observation{}); err != nil {
+				if _, err := engine.Submit(result, userConfirmation()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -227,7 +230,7 @@ func TestRequirementWorkRedoPreservesEvidenceAtEveryArrivalBoundary(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := engine.Submit(requirementDecideEvent(t, "change-work", token, "proceed", payload), Observation{}); err != nil {
+			if _, err := engine.Submit(requirementDecideEvent(t, "change-work", token, "proceed", payload), userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 			state := engine.LoadMustSucceed(t).State
@@ -251,7 +254,7 @@ func TestRequirementWorkRedoPreservesEvidenceAtEveryArrivalBoundary(t *testing.T
 				t.Fatal("exact stop did not issue the distinct replacement obligation")
 			}
 			if boundary == "terminal" {
-				acceptance, err := engine.Submit(result, Observation{})
+				acceptance, err := engine.Submit(result, userConfirmation())
 				if err != nil || acceptance.Status != "OBSOLETE_RESULT" {
 					t.Fatalf("late terminal result: %+v %v", acceptance, err)
 				}
@@ -264,7 +267,7 @@ func TestRequirementWorkQueuedRedoCanBeSupersededWhileBarrierIsHeld(t *testing.T
 	t.Parallel()
 	engine, dir := workEngine(t, "develop")
 	old := issueReady(t, engine)[0]
-	if _, err := engine.Submit(spawnReceipt(t, "original-spawn", old, "original-worker"), Observation{}); err != nil {
+	if _, err := engine.Submit(spawnReceipt(t, "original-spawn", old, "original-worker"), userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	first := workChange(t, engine, "rev-2", map[string]string{"develop": RequirementWorkRedo})
@@ -273,7 +276,7 @@ func TestRequirementWorkQueuedRedoCanBeSupersededWhileBarrierIsHeld(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -281,7 +284,7 @@ func TestRequirementWorkQueuedRedoCanBeSupersededWhileBarrierIsHeld(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.Submit(requirementDecideEvent(t, "change-first", token, "proceed", first), Observation{}); err != nil {
+	if _, err := engine.Submit(requirementDecideEvent(t, "change-first", token, "proceed", first), userConfirmation()); err != nil {
 		t.Fatal(err)
 	}
 	for id, pending := range engine.LoadMustSucceed(t).State.PendingActions {
@@ -368,7 +371,7 @@ func TestRequirementWorkArchivesAllQuarantinedResultsDeterministically(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(request, Observation{}); err != nil {
+		if _, err := engine.Submit(request, userConfirmation()); err != nil {
 			t.Fatal(err)
 		}
 		transient, err := NewWorkerResultEvent("transient-result", action, testProvider, OutcomeRuntimeError, "transient-payload", authoring.FailureTransientEngine)
@@ -384,7 +387,7 @@ func TestRequirementWorkArchivesAllQuarantinedResultsDeterministically(t *testin
 			slices.Reverse(results)
 		}
 		for _, event := range results {
-			if _, err := engine.Submit(event, Observation{}); err != nil {
+			if _, err := engine.Submit(event, userConfirmation()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -392,7 +395,7 @@ func TestRequirementWorkArchivesAllQuarantinedResultsDeterministically(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(requirementDecideEvent(t, "change-work", token, "proceed", payload), Observation{}); err != nil {
+		if _, err := engine.Submit(requirementDecideEvent(t, "change-work", token, "proceed", payload), userConfirmation()); err != nil {
 			t.Fatal(err)
 		}
 		history := engine.LoadMustSucceed(t).State.ObsoleteResults[action]
@@ -411,14 +414,14 @@ func TestRequirementWorkArchivesAllQuarantinedResultsDeterministically(t *testin
 		archived = digests
 		replay := transient
 		replay.ID = "late-same-result"
-		if acceptance, err := engine.Submit(replay, Observation{}); err != nil || acceptance.Status != "OBSOLETE_RESULT" {
+		if acceptance, err := engine.Submit(replay, userConfirmation()); err != nil || acceptance.Status != "OBSOLETE_RESULT" {
 			t.Fatalf("known obsolete evidence replay: %+v %v", acceptance, err)
 		}
 		if len(engine.LoadMustSucceed(t).State.ObsoleteResults[action]) != 2 {
 			t.Fatal("duplicate payload was archived again")
 		}
 		before := stateBytesOf(t, dir)
-		if _, err := engine.Submit(replay, Observation{}); err != nil {
+		if _, err := engine.Submit(replay, userConfirmation()); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(before, stateBytesOf(t, dir)) {
@@ -429,7 +432,7 @@ func TestRequirementWorkArchivesAllQuarantinedResultsDeterministically(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := engine.Submit(conflict, Observation{}); err == nil || rejectionCode(t, err) != CodeReceiptConflict {
+		if _, err := engine.Submit(conflict, userConfirmation()); err == nil || rejectionCode(t, err) != CodeReceiptConflict {
 			t.Fatalf("conflicting late evidence accepted: %v", err)
 		}
 	}

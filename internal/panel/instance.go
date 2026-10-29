@@ -1,6 +1,5 @@
-// Per-project panel service singleton: the kernel lock on
-// .gates/panel-instance.lock decides ownership for the service's whole
-// lifetime; panel-instance.json only describes the live owner to delegates.
+// The panel service uses a user-level kernel lock for ownership and a record
+// that describes the live owner to delegates.
 package panel
 
 import (
@@ -51,19 +50,33 @@ func CanonicalRoot(root string) (string, error) {
 	return abs, nil
 }
 
-func instancePaths(root string) (lock, record string) {
-	return filepath.Join(root, ".gates", "panel-instance.lock"),
-		filepath.Join(root, ".gates", "panel-instance.json")
+// instancePaths returns the machine-wide panel service lock and record. One
+// panel serves every project for this OS user, so the identity never includes
+// a project root.
+func instancePaths() (lock, record string, err error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", "", err
+	}
+	dir := filepath.Join(cache, "formal-gates", "panel")
+	return filepath.Join(dir, "panel-instance.lock"), filepath.Join(dir, "panel-instance.json"), nil
 }
 
-// InstanceLockPath is the canonical singleton lock path for a project root,
-// exported so owners outside this package can probe the same lock object.
-func InstanceLockPath(root string) string {
-	lock, _ := instancePaths(root)
-	return lock
+// InstanceLockPath is the canonical machine-wide singleton lock path, exported
+// so owners outside this package can probe the same lock object.
+func InstanceLockPath() (string, error) {
+	lock, _, err := instancePaths()
+	return lock, err
 }
 
-// ServiceHandle is one caller's view of the per-project service: either the
+// InstanceRecordPath is the machine-wide descriptor record, exported so
+// callers and tests can observe the singleton without duplicating its layout.
+func InstanceRecordPath() (string, error) {
+	_, record, err := instancePaths()
+	return record, err
+}
+
+// ServiceHandle is one caller's view of the shared service: either the
 // owner (Server non-nil) or a delegate that only holds the descriptor.
 type ServiceHandle struct {
 	Instance     Instance
@@ -88,19 +101,17 @@ func (h *ServiceHandle) Release() {
 	h.unlock = nil
 }
 
-// PrepareService makes this process the per-project panel service owner, or
+// PrepareService makes this process the machine-wide panel service owner, or
 // waits for the descriptor of the live owner and returns a delegate handle.
 // Lock contention is decided by the kernel: a held lock means a live owner is
 // starting or serving, so delegates only wait for its record to become usable;
 // if that owner dies before publishing one, the waiter takes the same lock and
 // becomes the owner itself.
-func PrepareService(ctx context.Context, backend Backend) (*ServiceHandle, error) {
-	root, err := CanonicalRoot(backend.Root)
+func PrepareService(ctx context.Context, home string) (*ServiceHandle, error) {
+	lockPath, recordPath, err := instancePaths()
 	if err != nil {
 		return nil, err
 	}
-	backend.Root = root
-	lockPath, recordPath := instancePaths(root)
 	unlock, err := coordination.AcquirePath(lockPath, "panel service")
 	if err != nil {
 		var held *coordination.LockHeldError
@@ -108,7 +119,7 @@ func PrepareService(ctx context.Context, backend Backend) (*ServiceHandle, error
 			return nil, err
 		}
 		var instance Instance
-		instance, unlock, err = WaitOrAcquire(ctx, root)
+		instance, unlock, err = WaitOrAcquire(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -116,13 +127,13 @@ func PrepareService(ctx context.Context, backend Backend) (*ServiceHandle, error
 			return &ServiceHandle{Instance: instance}, nil
 		}
 	}
-	return ownService(backend, unlock, recordPath)
+	return ownService(home, unlock, recordPath)
 }
 
 // ownService starts the in-process service under an already-held lock and
 // publishes its descriptor record.
-func ownService(backend Backend, unlock func(), recordPath string) (*ServiceHandle, error) {
-	server, err := NewServer(backend)
+func ownService(home string, unlock func(), recordPath string) (*ServiceHandle, error) {
+	server, err := NewServer(home)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -153,12 +164,11 @@ func ownService(backend Backend, unlock func(), recordPath string) (*ServiceHand
 // dies before its record becomes usable, the waiter acquires the same kernel
 // lock itself and returns it — the caller then takes over through the normal
 // owner path instead of waiting on a dead record forever.
-func WaitOrAcquire(ctx context.Context, root string) (Instance, func(), error) {
-	canonical, err := CanonicalRoot(root)
+func WaitOrAcquire(ctx context.Context) (Instance, func(), error) {
+	lockPath, recordPath, err := instancePaths()
 	if err != nil {
 		return Instance{}, nil, err
 	}
-	lockPath, recordPath := instancePaths(canonical)
 	for {
 		body, err := os.ReadFile(recordPath)
 		if err == nil {
@@ -188,8 +198,8 @@ func WaitOrAcquire(ctx context.Context, root string) (Instance, func(), error) {
 
 // OpenWindowOn opens or reuses a window on an instance this process does not
 // own, using the descriptor's loopback address and token.
-func OpenWindowOn(ctx context.Context, instance Instance, intakePath string) (WindowDescriptor, error) {
-	return (&ServiceHandle{Instance: instance}).OpenWindow(ctx, intakePath)
+func OpenWindowOn(ctx context.Context, instance Instance, root, intakePath, runID string, packageRoot ...string) (WindowDescriptor, error) {
+	return (&ServiceHandle{Instance: instance}).OpenWindow(ctx, root, intakePath, runID, packageRoot...)
 }
 
 // instanceReady confirms the recorded process actually serves on its own
@@ -225,10 +235,22 @@ func (h *ServiceHandle) Serve(ctx context.Context) error {
 }
 
 // OpenWindow opens or reuses one window through the guarded lifecycle
-// endpoint. An empty intake opens a library/run window; the same intake
-// candidate returns its existing window with Reused set.
-func (h *ServiceHandle) OpenWindow(ctx context.Context, intakePath string) (WindowDescriptor, error) {
-	body, err := json.Marshal(map[string]string{"intake": intakePath})
+// endpoint. The window is bound to its project root: the same run (or intake
+// candidate) returns its existing window with Reused set, while library
+// windows without either stay one-per-open.
+func (h *ServiceHandle) OpenWindow(ctx context.Context, root, intakePath, runID string, packageRoot ...string) (WindowDescriptor, error) {
+	selected := ""
+	if len(packageRoot) != 0 {
+		selected = packageRoot[0]
+	}
+	if selected != "" {
+		var err error
+		selected, err = CanonicalRoot(selected)
+		if err != nil {
+			return WindowDescriptor{}, err
+		}
+	}
+	body, err := json.Marshal(map[string]string{"root": root, "intake": intakePath, "runId": runID, "packageRoot": selected})
 	if err != nil {
 		return WindowDescriptor{}, err
 	}
@@ -339,7 +361,10 @@ func SelectOpenIntake(ctx context.Context, root, intakePath, configuration strin
 	if err != nil {
 		return err
 	}
-	_, recordPath := instancePaths(canonical)
+	_, recordPath, err := instancePaths()
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(recordPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -354,7 +379,7 @@ func SelectOpenIntake(ctx context.Context, root, intakePath, configuration strin
 	if !instanceReady(ctx, instance) {
 		return nil
 	}
-	body, err := json.Marshal(windowSelectRequest{Intake: intakePath, Configuration: configuration})
+	body, err := json.Marshal(windowSelectRequest{Root: canonical, Intake: intakePath, Configuration: configuration})
 	if err != nil {
 		return err
 	}

@@ -232,7 +232,6 @@ func codexConfiguredBinding(config settings.Values) (map[string]any, error) {
 	return binding, nil
 }
 
-func codexValidateBinding(binding any) error { return validateNativeBinding(binding, "codex") }
 func codexVerifySource(directory string, source any) error {
 	if err := verifyNativeSource(directory, source, "codex"); err != nil {
 		return err
@@ -451,7 +450,7 @@ func codexExecute(request any, directory string, probe bool, services ...Executi
 	if err != nil {
 		return nil, err
 	}
-	if err := codexValidateBinding(binding); err != nil {
+	if err := validateNativeBinding(binding, "codex"); err != nil {
 		return nil, err
 	}
 	executable, _ := getOf(getOf(binding, "launch"), "executable").(string)
@@ -702,7 +701,7 @@ func codexExecute(request any, directory string, probe bool, services ...Executi
 	return source, nil
 }
 
-func codexSelectionOptions(client *nativeClient, workspace, target string) (host.SelectionCatalogue, error) {
+func codexSelectionOptions(client *nativeClient, workspace string, _ string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "Codex model/list and config/read"}
 	configuration, err := client.request("config/read", map[string]any{"cwd": workspace, "includeLayers": false}, nativeUnbounded)
 	if err != nil {
@@ -737,20 +736,20 @@ func codexSelectionOptions(client *nativeClient, workspace, target string) (host
 				catalogue.Current.Model = value
 			}
 			catalogue.Models = append(catalogue.Models, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "displayName"))})
-			if value == target || target == "" && value == catalogue.Current.Model {
-				option := &catalogue.Models[len(catalogue.Models)-1]
-				option.Efforts = nativeStringValues(getOf(entry, "supportedReasoningEfforts"), "reasoningEffort")
-				option.DefaultEffort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
-				tiers := []host.SelectionOptionValue{}
-				for _, tier := range listOf(getOf(entry, "serviceTiers")) {
-					if id := nativeSelectionString(getOf(tier, "id")); id != "" {
-						tiers = append(tiers, host.SelectionOptionValue{Value: id, Label: nativeSelectionString(getOf(tier, "name"))})
-					}
-				}
-				if len(tiers) > 0 {
-					option.Options = []host.SelectionOption{{ID: "service_tier", Label: "速度 / 服务档位", Kind: "select", Choices: tiers, Current: nativeSelectionString(getOf(config, "service_tier"))}}
+
+			option := &catalogue.Models[len(catalogue.Models)-1]
+			option.Efforts = nativeStringValues(getOf(entry, "supportedReasoningEfforts"), "reasoningEffort")
+			option.DefaultEffort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
+			tiers := []host.SelectionOptionValue{}
+			for _, tier := range listOf(getOf(entry, "serviceTiers")) {
+				if id := nativeSelectionString(getOf(tier, "id")); id != "" {
+					tiers = append(tiers, host.SelectionOptionValue{Value: id, Label: nativeSelectionString(getOf(tier, "name"))})
 				}
 			}
+			if len(tiers) > 0 {
+				option.Options = []host.SelectionOption{{ID: "service_tier", Label: "速度 / 服务档位", Kind: "select", Choices: tiers, Current: nativeSelectionString(getOf(config, "service_tier"))}}
+			}
+
 			if value == catalogue.Current.Model && catalogue.Current.Effort == "" {
 				catalogue.Current.Effort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
 			}

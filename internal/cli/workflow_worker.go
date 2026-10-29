@@ -11,6 +11,7 @@ import (
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 )
 
 type workflowWorkerInput struct {
@@ -127,22 +128,30 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 				resume = intent.ActionID
 			}
 		}
-		directory, err := f.ClaimHostWorker(ref, resume, session, nativeHome)
+		directory, err := f.ClaimHostWorker(ref, resume, session, nativeHome, streams.nativeTurn)
 		if err != nil {
 			return nil, err
 		}
-		prompt, schemas, err := harness.HostWorkerPromptAndToolSchemas(directory)
+		prompt, schemas, err := harness.HostWorkerPromptAndToolSchemas(directory, hostWorkerExecutionServices())
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"claimed": true, "material": ref, "prompt": prompt, "tools": schemas, "instruction": "Read the returned prompt completely. Workspace action=context lists available business sections; select section/entry and optional from/to lines to read their original contents. Use this exact material path for every call. Call worker operation=workspace with original workspace arguments or operation=submit with direct submit_semantics. CLI: workflow worker --material <original path> --operation workspace|submit --arguments '<JSON>'. Business workspace reads, edits and commands must use the returned managed workspace tools; direct native access is not permitted."}, nil
+		messages, err := harness.HostWorkerMessageIndex(directory, session, hostWorkerExecutionServices())
+		if err != nil {
+			return nil, err
+		}
+		value := map[string]any{"claimed": true, "material": ref, "prompt": prompt, "tools": schemas, "instruction": "Read the returned prompt completely. Before editing files or running commands, read all supplementary messages, including later corrections. When a message explicitly supersedes earlier source material, do not apply that material; read the current referenced payload instead. Workspace action=context lists available business sections; select section/entry and optional from/to lines to read their original contents. Workspace action=message lists supplementary user text for this original action; select entry/from/to to read it, then acknowledge the returned read number with action=message. Check supplementary indexes returned by managed calls for new messages; an index is not delivery. Use this exact material path for every call. Call worker operation=workspace with original workspace arguments or operation=submit with direct submit_semantics. CLI: workflow worker --material <original path> --operation workspace|submit --arguments '<JSON>'. Business workspace reads, edits and commands must use the returned managed workspace tools; direct native access is not permitted."}
+		if len(messages.(map[string]any)["messages"].([]map[string]any)) != 0 {
+			value["supplementary"] = messages
+		}
+		return value, nil
 	}
 	directory, turn, err := f.HostWorkerExecution(ref, session, input.Operation == "observe")
 	if err != nil {
 		return nil, err
 	}
 	if input.Operation == "observe" {
-		if turn.State != "completed" {
+		if turn.State != "completed" && turn.State != "failed" {
 			return map[string]any{"state": turn.State, "model": turn.Model, "reasoningEffort": turn.Effort}, nil
 		}
 		if err := acceptWorkflowHostWorker(f, ref, directory); err != nil {
@@ -152,7 +161,7 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		response := map[string]any{"state": "completed", "accepted": true}
+		response := map[string]any{"state": turn.State, "accepted": true}
 		if feedback := workflowReviewFeedback(current.Review); feedback != "" {
 			response["reviewFeedback"] = feedback
 		}
@@ -164,16 +173,41 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 	if len(input.Arguments) == 0 {
 		return nil, fmt.Errorf("worker operation requires its original arguments")
 	}
-	return harness.InvokeHostWorkerTool(directory, input.Operation, session, input.Arguments, harness.ExecutionServices{Admit: facade.AdmitExecution})
+	return harness.InvokeHostWorkerTool(directory, input.Operation, session, input.Arguments, hostWorkerExecutionServices())
+}
+
+func hostWorkerExecutionServices() harness.ExecutionServices {
+	return harness.ExecutionServices{Admit: facade.AdmitExecution, AdmitWorkspace: facade.AdmitWorkspaceExecution, Messages: facade.NativeTaskMessages, ReceiptMessage: facade.RecordNativeMessage, EvidenceWindow: facade.WorkerEvidenceWindow, Payload: facade.NativeMessagePayload}
 }
 
 func workflowWorkerCaller(streams IO, run facade.Run) (string, string, error) {
+	if streams.nativeSource != nil {
+		session := streams.nativeSource.Agent
+		if session == "" {
+			session = streams.nativeSource.Session
+		}
+		return session, streams.nativeSource.home, nil
+	}
 	session := os.Getenv("CODEX_THREAD_ID")
+	provider := host.Codex
 	if streams.owner != nil && streams.owner.Session != "" {
 		session = streams.owner.Session
+		if streams.owner.Provider != "" {
+			descriptor, err := host.Lookup(streams.owner.Provider)
+			if err != nil {
+				return "", "", err
+			}
+			provider = descriptor.ID
+		}
 	}
 	if session == "" {
 		return "", "", fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: native calling conversation is unavailable")
+	}
+	if provider == host.DeepSeek {
+		return session, "", nil
+	}
+	if provider != host.Codex {
+		return "", "", fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: %s native calling source is unavailable", provider)
 	}
 	nativeHome := ""
 	if run.Settings != nil {
@@ -207,6 +241,17 @@ func acceptWorkflowHostWorker(f *facade.Facade, ref facade.WorkerMaterial, direc
 	}
 	if err := json.Unmarshal(body, &binding); err != nil {
 		return err
+	}
+	_, turn, err := f.HostWorkerExecution(ref, "", true)
+	if err != nil {
+		return err
+	}
+	if turn.State == "failed" {
+		var request map[string]any
+		if err := json.Unmarshal(body, &request); err != nil {
+			return err
+		}
+		return acceptWorkflowFailure(f, ref, protocol.HostActionIntent{ActionID: binding.Engine.Resume}, directory, request)
 	}
 	source, err := harness.HostWorkerResultSource(directory)
 	if err != nil {

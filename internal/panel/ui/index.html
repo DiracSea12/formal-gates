@@ -9,14 +9,13 @@
 </head>
 <body>
 <div class="win" id="win">
-  <div class="titlebar"><span class="logo"></span>formal-gates · 流程配置<button class="iconbtn" id="winClose" title="关闭面板">✕</button></div>
+  <div class="titlebar"><span class="logo"></span>formal-gates · 流程配置 <span id="projectRoot"></span><button class="iconbtn" id="winClose" title="关闭面板">✕</button></div>
   <div class="header">
     <button class="iconbtn" id="libBtn">☰ 配置库</button>
     <div class="cfgname"><span id="cfgTitle"></span><span class="curmark" id="curBadge" style="display:none">（当前）</span><span class="badge dirty" id="dirtyBadge" style="display:none">未保存</span></div>
     <div class="runinfo" id="runinfo"></div>
     <select id="runSel" class="runsel" style="display:none"></select>
     <button class="iconbtn" id="reviewBtn" aria-expanded="false" aria-controls="reviewPanel">审查反馈<span id="reviewCount"></span></button>
-    <button class="iconbtn" id="controlBtn">流程操作</button>
     <button class="iconbtn" id="requirementBtn" aria-expanded="false" aria-controls="requirementPanel">▤ 当前需求</button>
   </div>
   <div class="banner" id="banner"></div>
@@ -52,7 +51,6 @@
       <div class="requirement-head"><div><span class="requirement-eyebrow">原始报告 · 用户决定</span><h2 id="reviewTitle">审查反馈</h2></div><button class="iconbtn" id="reviewClose" aria-label="关闭审查反馈">✕</button></div>
       <div class="requirement-meta"><p id="reviewStatus" role="status" aria-live="polite"></p><p>采纳后等待已确认的需求或方案修订；驳回或搁置保留原意见和理由。主代理不能代替你处置。</p></div>
       <div class="review-content" id="reviewContent"></div>
-      <form class="review-submit" id="reviewForm" hidden><label for="reviewReason">本次处置理由</label><textarea id="reviewReason" rows="2" required placeholder="说明所选意见为何采纳、驳回或暂时搁置"></textarea><button class="b pri" type="submit">提交选中的处置</button><p id="reviewError" role="alert"></p></form>
     </aside>
     <div class="scrim" id="scrim"></div>
     <div class="drawer" id="drawer">

@@ -13,8 +13,9 @@ import (
 // streamAdapter supplies platform differences to the shared print-mode lifecycle.
 type streamAdapter struct {
 	usageTranscript    func(string, map[string]any, string, []string) (string, error)
-	stdinPrompt        bool
 	prepareInput       func(*nativeClient, any, string, string) error
+	hooks              func([]string) nativeHooks
+	interaction        func(*nativeClient, any) error
 	checkResult        func(any, any) error
 	checkMessage       func(any) error
 	repeatedInit       func(map[string]any, map[string]any) bool
@@ -67,7 +68,11 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 		return nil, err
 	}
 	defer events.Close()
-	client, err := newNativeClientWithEnv(nativeHooks{transportPrefix: adapter.prefix + "_NATIVE", closedMessage: "Native output closed"}, argv, nativeWorkspace, directory, environment)
+	hooks := nativeHooks{transportPrefix: adapter.prefix + "_NATIVE", closedMessage: "Native output closed"}
+	if adapter.hooks != nil {
+		hooks = adapter.hooks(argv)
+	}
+	client, err := newNativeClientWithEnv(hooks, argv, nativeWorkspace, directory, environment)
 	if err != nil {
 		return nil, err
 	}
@@ -75,17 +80,16 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 	if adapter.cleanup != nil {
 		defer adapter.cleanup(nativeWorkspace)
 	}
-	// Print mode starts after the adapter prepares its input and stdin closes.
+	// Interactive print protocols keep stdin available for original permission
+	// replies until their root terminal result; text protocols end input now.
 	if adapter.prepareInput != nil {
 		if err := adapter.prepareInput(client, request, directory, prompt); err != nil {
 			return nil, err
 		}
-	} else if adapter.stdinPrompt {
-		if _, err := client.stdin.Write([]byte(prompt)); err != nil {
-			return nil, err
-		}
 	}
-	client.stdin.Close()
+	if adapter.interaction == nil {
+		client.stdin.Close()
+	}
 	identity := ""
 	selection := map[string]any{}
 	nativeSource := map[string]any{"sessionId": identity, "workspace": workspace, "nativeWorkspace": nativeWorkspace, "selection": selection}
@@ -108,6 +112,14 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 		}
 		if _, err := events.Write(append(line, '\n')); err != nil {
 			return nil, err
+		}
+		if adapter.interaction != nil {
+			if err := adapter.interaction(client, message); err != nil {
+				return nil, err
+			}
+			if !streamSubagent(message) && getOf(message, "type") == "result" {
+				client.stdin.Close()
+			}
 		}
 		if adapter.checkMessage != nil {
 			if err := adapter.checkMessage(message); err != nil {

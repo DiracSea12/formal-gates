@@ -26,7 +26,7 @@ import (
 func TestBarrierRejectsRecoveryAndReconciliationUntilTheAskResolves(t *testing.T) {
 	t.Parallel()
 	engine, dir, plan, _ := preparedEngine(t)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	if _, _, err := engine.IssueFromPlan(plan, decision.Admission{Capacity: 4}, observedInput); err != nil {
 		t.Fatalf("issue: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestBarrierHoldsSettlementsUntilTheAskResolves(t *testing.T) {
 	t.Parallel()
 	cd, reg := hostAskStepsFixture(t)
 	engine, _ := reviewEngine(t, cd, reg)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 
 	// 取消终止 Ask 先建（绑定 gate.confirm），host intent 随后，最后立屏障。
 	abortAsk, err := NewRequestEvent("req-hold-abort", ControlAbort, AskOption{ID: "cancel", Label: "取消终止"})
@@ -248,7 +248,7 @@ func driveFailedReceipt(t *testing.T, receiptDuringBarrier bool) failedRoutingFa
 	t.Helper()
 	cd, reg := reviewStepsFixture(t, "product.review")
 	engine, _ := reviewEngine(t, cd, reg)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	product := issueReady(t, engine)[0]
 	task := engine.LoadMustSucceed(t).State.PendingActions[product].Task
 
@@ -448,7 +448,7 @@ func TestUnknownReceiptAttachPairsWhenTheBarrierLifts(t *testing.T) {
 	t.Parallel()
 	cd, reg := reviewStepsFixture(t, "product.review")
 	engine, _ := reviewEngine(t, cd, reg)
-	observedInput := Observation{}
+	observedInput := userConfirmation()
 	product := issueReady(t, engine)[0]
 
 	staged, err := NewReviewWorkerResultEvent("result-attach-staged", product, testProvider, "sha256:payload-attach-staged",

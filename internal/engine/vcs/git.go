@@ -3,6 +3,7 @@ package vcs
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"formal-gates/internal/lifecycle"
 )
 
 // Runner executes a native command in its workspace and returns stdout.
@@ -41,6 +44,9 @@ func (ExecRunner) RunRaw(dir, command string, input []byte, args ...string) ([]b
 		args = append([]string{"-d", absolute}, args...)
 	}
 	cmd := exec.Command(command, args...)
+	if errors.Is(cmd.Err, exec.ErrNotFound) {
+		return nil, fmt.Errorf("TOOL_UNAVAILABLE: %s 未安装或不在 PATH 中；请安装它或把它加入 PATH 后重试: %w", command, cmd.Err)
+	}
 	if cmd.Err != nil {
 		return nil, fmt.Errorf("%s: %w", command, cmd.Err)
 	}
@@ -356,7 +362,8 @@ func normalizeStatusPath(path string) string {
 func RuntimePath(path string) bool {
 	path = filepath.ToSlash(filepath.Clean(path))
 	if path == ".gates/config.json" || path == ".gates/config.json.lock" ||
-		path == ".gates/panel-instance.json" || path == ".gates/panel-instance.lock" {
+		path == ".gates/panel-instance.json" || path == ".gates/panel-instance.lock" ||
+		path == ".gates/gates" || strings.HasPrefix(path, ".gates/gates/") {
 		return true
 	}
 	for _, dir := range runtimeStatusDirs {
@@ -372,12 +379,22 @@ func RuntimePath(path string) bool {
 type RuntimeFiles struct {
 	Files            []string `json:"files,omitempty"`
 	EmptyDirectories []string `json:"emptyDirectories,omitempty"`
+	ProjectLocations []string `json:"projectLocations,omitempty"`
 }
 
 // ContainsFile compares only verified installed leaves, preserving user files
 // beside them and through their canonical native path identity.
 func (files RuntimeFiles) ContainsFile(path string) bool {
-	return slices.Contains(files.Files, canonicalPath(path))
+	path = canonicalPath(path)
+	if slices.Contains(files.Files, path) {
+		return true
+	}
+	for _, directory := range files.ProjectLocations {
+		if lifecycle.IsProjectLocationFile(directory, path) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Provider) WithRuntimeFiles(files RuntimeFiles) *Provider {
@@ -390,7 +407,8 @@ func (p *Provider) isRuntimeStatusPath(path string) bool {
 }
 
 func (p *Provider) isEmptyRuntimeDirectory(path string) bool {
-	return slices.Contains(p.runtimeFiles.EmptyDirectories, canonicalPath(materialPath(p.root, path)))
+	path = canonicalPath(materialPath(p.root, path))
+	return slices.Contains(p.runtimeFiles.EmptyDirectories, path) || slices.Contains(p.runtimeFiles.ProjectLocations, path)
 }
 
 // SamePath compares native directory identity, including a missing leaf whose

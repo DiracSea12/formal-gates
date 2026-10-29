@@ -130,7 +130,10 @@
     "definitions/",
     "internal/harness/native_dsh.mjs",
     "internal/harness/zcode_credential.mjs",
-    "internal/harness/native_workbuddy.mjs"
+    "internal/harness/native_workbuddy.mjs",
+    "internal/validate/claude_worker.js",
+    "internal/validate/codex_worker.js",
+    "internal/validate/dsh_plugin.mjs"
   ],
   "install_commands": [
     "./install.command --host claude --scope global --force",

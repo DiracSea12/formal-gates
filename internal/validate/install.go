@@ -15,6 +15,7 @@ import (
 
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/settings"
 )
 
 type InstallOptions struct {
@@ -119,6 +120,9 @@ type installTarget struct {
 	launcherPath    string
 	hookConfig      string
 	managedRulePath string
+	// driverPayload holds the host driver bytes read from the admitted
+	// candidate package (see hostDriver).
+	driverPayload []byte
 }
 
 func Install(options InstallOptions) (_ InstallReport, resultErr error) {
@@ -140,12 +144,12 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 	}
 	// A stable launcher is a public pointer, separate from every replaceable
 	// host payload.  Release bootstrap callers can choose the documented path;
-	// direct installs use one fixed launcher namespace for their scope.
+	// direct installs keep the launcher the registry names for the target.
 	for index := range targets {
 		if strings.TrimSpace(options.BinaryTarget) != "" {
 			targets[index].launcherPath = stableLauncherPath(options.BinaryTarget)
 		} else {
-			targets[index].launcherPath = defaultStableLauncherPath(options)
+			targets[index].launcherPath = installLauncherPath(options, targets[index])
 		}
 	}
 	for _, target := range targets {
@@ -193,6 +197,10 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 			"sourceRoot": canonicalRegistryPath(sourceAbs),
 		}
 		for name, path := range record.CanonicalPaths {
+			// Global projectRoot identifies the profile, not a write destination.
+			if record.Scope == "global" && name == "projectRoot" {
+				continue
+			}
 			namespaces[name] = path
 		}
 		if registryPath != "" {
@@ -209,6 +217,25 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 	}
 	if err := validateInstallPackage(sourceAbs); err != nil {
 		return InstallReport{}, fmt.Errorf("formal-gates source failed complete package validation: %w", err)
+	}
+	if !options.SkipHooks {
+		for index := range targets {
+			if targets[index].hookConfig == "" {
+				continue
+			}
+			driver, ok, err := hostDriverFor(targets[index])
+			if err != nil {
+				return InstallReport{}, err
+			}
+			if !ok {
+				continue
+			}
+			payload, err := readHostDriver(sourcePackage, driver)
+			if err != nil {
+				return InstallReport{}, err
+			}
+			targets[index].driverPayload = payload
+		}
 	}
 	manifestData, readErr := os.ReadFile(filepath.Join(sourceAbs, "formal-gates.manifest.json"))
 	if readErr != nil {
@@ -276,7 +303,7 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		}
 	}
 
-	preservedPrompts := map[string][]PackageEntry{}
+	preservedPrompts := map[string]preservedPrompts{}
 	for _, target := range targets {
 		entries, err := preservedInstallPrompts(registryPath, target.targetPath, sourcePackage)
 		if err != nil {
@@ -386,10 +413,17 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		return InstallReport{}, err
 	}
 	journaled = true
+	treeSwitchStarted := false
 	createdResourceRoots := []string{}
 	rollbackAll := func(cause error) error {
 		markOuterCopyEvidence(&outer)
-		if restoreErr := restoreOuterJournal(outerPath, outer, false); restoreErr != nil {
+		var restoreErr error
+		if !treeSwitchStarted {
+			restoreErr = discardPreparedInstall(outerPath, outer)
+		} else {
+			restoreErr = restoreOuterJournal(outerPath, outer, false)
+		}
+		if restoreErr != nil {
 			cause = fmt.Errorf("%w (rollback failed: %v)", cause, restoreErr)
 		}
 		for _, path := range createdResourceRoots {
@@ -408,22 +442,19 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 	}
 	staged := make([]stagedInstallTree, 0, len(targets)+1)
 	defer func() {
+		releaseInstallTrees(staged)
 		for _, candidate := range staged {
 			_ = os.RemoveAll(candidate.Temp)
 		}
 	}()
-	// A release copy has a real copy phase. Mark the journal prepared before
-	// entering it so component faults produce evidence that the transaction
-	// reached the copy boundary rather than stopping at intent validation.
-	if strings.TrimSpace(options.ReleaseRoot) != "" {
-		outer.Phase = "prepared"
-		if err := persistOuterJournal(outerPath, outer); err != nil {
-			return InstallReport{}, rollbackAll(err)
-		}
-	}
 	if strings.TrimSpace(options.ReleaseRoot) != "" {
 		candidate := newStagedInstallTree(sourceAbs, options.ReleaseRoot, false)
-		outer.Staged = append(outer.Staged, candidate.Temp)
+		candidate.retired = retiredInstallTreePath(candidate.Destination, outer.Token)
+		if exists(candidate.retired) || exists(candidate.retired+".exe") {
+			return InstallReport{}, rollbackAll(fmt.Errorf("install retirement path already exists: %s", candidate.retired))
+		}
+		outer.Staged = append(outer.Staged, candidate.Temp, candidate.retired, candidate.retired+".exe")
+		outer.Phase = "prepared"
 		if err := persistOuterJournal(outerPath, outer); err != nil {
 			return InstallReport{}, rollbackAll(err)
 		}
@@ -435,7 +466,11 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 	}
 	for _, target := range targets {
 		candidate := newStagedInstallTree(sourceAbs, target.targetPath, true)
-		outer.Staged = append(outer.Staged, candidate.Temp)
+		candidate.retired = retiredInstallTreePath(candidate.Destination, outer.Token)
+		if exists(candidate.retired) || exists(candidate.retired+".exe") {
+			return InstallReport{}, rollbackAll(fmt.Errorf("install retirement path already exists: %s", candidate.retired))
+		}
+		outer.Staged = append(outer.Staged, candidate.Temp, candidate.retired, candidate.retired+".exe")
 		if err := persistOuterJournal(outerPath, outer); err != nil {
 			return InstallReport{}, rollbackAll(err)
 		}
@@ -457,7 +492,11 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 	if err := installFault("prepared"); err != nil {
 		return InstallReport{}, rollbackAll(err)
 	}
+	if err := reserveInstallTrees(staged); err != nil {
+		return InstallReport{}, rollbackAll(err)
+	}
 	for index := range staged {
+		treeSwitchStarted = true
 		if switchErr := switchPreparedInstallTree(&staged[index], options.Force); switchErr != nil {
 			return InstallReport{}, rollbackAll(switchErr)
 		}
@@ -557,6 +596,10 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		if strings.TrimSpace(options.ReleaseRoot) != "" {
 			canonicalNamespaces["releaseRoot"] = canonicalRegistryPath(options.ReleaseRoot)
 		}
+		sourceProjectProof := "PASS"
+		if record.Scope == "global" {
+			sourceProjectProof = "NOT_APPLICABLE"
+		}
 		targetReport := InstallTargetReport{
 			Host:            target.host,
 			TargetPath:      filepath.ToSlash(target.targetPath),
@@ -577,7 +620,7 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 			DisjointProof: map[string]string{
 				"source-target":         "PASS",
 				"source-launcher":       "PASS",
-				"source-project":        "PASS",
+				"source-project":        sourceProjectProof,
 				"target-state-resource": "PASS",
 			},
 		}
@@ -737,6 +780,28 @@ func Uninstall(options UninstallOptions) (_ UninstallReport, resultErr error) {
 			sharedRelease[canonicalRegistryPath(record.ReleaseRoot)] = true
 			sharedBinary[canonicalRegistryPath(record.LauncherPath)] = true
 			sharedResource[canonicalRegistryPath(record.ResourceRoot)] = true
+		}
+	}
+	// Retain the original project location before removing its installation
+	// record. The engine state remains authoritative after uninstall.
+	if len(selected) != 0 {
+		home, err := installHomeDir()
+		if err != nil {
+			return UninstallReport{}, err
+		}
+		userGates, _ := settings.GateDirs(home, home)
+		for _, record := range selected {
+			if !validRegistryRecord(record) {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(record.ProjectRoot, ".gates", "engine")); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return UninstallReport{}, err
+			}
+			if err := lifecycle.RegisterProjectLocation(lifecycle.ProjectLocations(userGates), record.ProjectRoot); err != nil {
+				return UninstallReport{}, err
+			}
 		}
 	}
 	transactionParent := filepath.Dir(registryPath)
@@ -1105,9 +1170,36 @@ func installRegistryPath(options InstallOptions) string {
 	return ""
 }
 
-// defaultStableLauncherPath follows an explicit HOME together with the
-// registry. Windows without HOME uses LOCALAPPDATA when available; other
-// environments use the resolved home directory.
+// installLauncherPath resolves the stable launcher that maintains target. The
+// registry is the only source for an installed launcher: a registered target
+// keeps the launcher its active record names, and a new target installed
+// through an already registered launcher shares that launcher. Only an
+// installation without a registered launcher uses the documented default.
+func installLauncherPath(options InstallOptions, target installTarget) string {
+	if document, err := LoadRegistry(installRegistryPath(options)); err == nil {
+		invoked := ""
+		for _, record := range document.Records {
+			if !strings.EqualFold(record.Status, "active") || !validRegistryRecord(record) {
+				continue
+			}
+			if canonicalRegistryPath(record.Target) == canonicalRegistryPath(target.targetPath) {
+				return stableLauncherPath(record.LauncherPath)
+			}
+			if invoked == "" && launcherInvocationMatches(record.LauncherPath) {
+				invoked = stableLauncherPath(record.LauncherPath)
+			}
+		}
+		if invoked != "" {
+			return invoked
+		}
+	}
+	return defaultStableLauncherPath(options)
+}
+
+// defaultStableLauncherPath is the documented launcher for a first
+// installation. It follows an explicit HOME together with the registry.
+// Windows without HOME uses LOCALAPPDATA when available; other environments
+// use the resolved home directory.
 func defaultStableLauncherPath(options InstallOptions) string {
 	if runtime.GOOS == "windows" {
 		if strings.TrimSpace(os.Getenv("HOME")) != "" {
@@ -1171,27 +1263,34 @@ func launcherInvocationMatches(expected string) bool {
 // upgrades from the source package's actual binary. Release upgrades use the
 // same native installation transaction; bootstrap still requires the launcher.
 func RequireInstallLauncher(options InstallOptions) error {
-	expected := defaultStableLauncherPath(options)
+	registered := defaultStableLauncherPath(options)
+	if targets, err := resolveInstallTargets(options.Host, options.Scope, options.Project); err == nil && len(targets) > 0 {
+		registered = installLauncherPath(options, targets[0])
+	}
+	expected := registered
 	if strings.TrimSpace(options.BinaryTarget) != "" {
 		expected = stableLauncherPath(options.BinaryTarget)
 	}
+	// The registered launcher and, for a first installation, the documented
+	// default are the launchers a transaction may publish without admission.
+	documented := canonicalRegistryPath(expected) == canonicalRegistryPath(registered) ||
+		canonicalRegistryPath(expected) == canonicalRegistryPath(defaultStableLauncherPath(options))
 	if !launcherInvocationMatches(expected) {
 		executable, executableErr := os.Executable()
 		launcher, launcherErr := os.Stat(expected)
 		if options.Bootstrap || !options.Force || strings.TrimSpace(options.ReleaseRoot) == "" ||
-			strings.TrimSpace(options.BinaryTarget) == "" || expected != defaultStableLauncherPath(options) ||
+			strings.TrimSpace(options.BinaryTarget) == "" || !documented ||
 			executableErr != nil || stableLauncherPath(executable) != stableLauncherPath(filepath.Join(options.Source, "bin", nativeBinaryName())) ||
 			launcherErr != nil || !launcher.Mode().IsRegular() {
 			return fmt.Errorf("UNREGISTERED_INSTALL: install maintenance must run through stable launcher %s", expected)
 		}
 	}
-	// An explicit non-default transaction launcher must already be admitted.
-	// This keeps a plain candidate executable from selecting itself as a new
-	// stable launcher (the portable-canary fence), while preserving first
-	// install at the documented default launcher and maintenance through an
-	// existing custom launcher.
-	if strings.TrimSpace(options.BinaryTarget) != "" &&
-		canonicalRegistryPath(expected) != canonicalRegistryPath(defaultStableLauncherPath(options)) {
+	// An explicit transaction launcher other than the registered or default
+	// one must already be admitted. This keeps a plain candidate executable
+	// from selecting itself as a new stable launcher (the portable-canary
+	// fence), while preserving first install at the documented default
+	// launcher and maintenance through an existing custom launcher.
+	if strings.TrimSpace(options.BinaryTarget) != "" && !documented {
 		registry := installRegistryPath(options)
 		doc, loadErr := LoadRegistry(registry)
 		admitted := false
@@ -1207,7 +1306,7 @@ func RequireInstallLauncher(options InstallOptions) error {
 			return fmt.Errorf("UNREGISTERED_INSTALL: cannot verify transaction launcher admission: %w", loadErr)
 		}
 		if !admitted {
-			return fmt.Errorf("UNREGISTERED_INSTALL: transaction launcher %s is not registered; invoke the documented install through the stable launcher %s", expected, defaultStableLauncherPath(options))
+			return fmt.Errorf("UNREGISTERED_INSTALL: transaction launcher %s is not registered; invoke the documented install through the stable launcher %s", expected, registered)
 		}
 	}
 	return nil
@@ -1364,12 +1463,12 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 		}
 		targetExpected := expected
 		if !options.SkipHooks && target.hookConfig != "" {
-			descriptor, err := host.Lookup(target.host)
+			hookFiles, err := installHookPackageFiles(target)
 			if err != nil {
 				return InstallReport{}, rollback(err)
 			}
-			if packageFiles := platformAdapters[descriptor.ID].hook.packageFiles; packageFiles != nil {
-				targetExpected = append(append([]PackageEntry(nil), expected...), packageFiles()...)
+			if len(hookFiles) > 0 {
+				targetExpected = append(append([]PackageEntry(nil), expected...), hookFiles...)
 				sort.Slice(targetExpected, func(i, j int) bool { return targetExpected[i].Path < targetExpected[j].Path })
 			}
 		}
@@ -1903,9 +2002,12 @@ func copyFile(from, to string, mode os.FileMode) error {
 }
 
 type hookCapability struct {
-	configure    func(installTarget) (bool, error)
-	remove       func(installTarget) error
-	packageFiles func() []PackageEntry
+	configure func(installTarget) (bool, error)
+	remove    func(installTarget) error
+	// packageFiles lists host-generated hook files written into the target.
+	packageFiles func(installTarget) []PackageEntry
+	// driver is the host-loaded module copied from the candidate package.
+	driver hostDriver
 }
 
 func configureInstallHook(target installTarget) (bool, error) {
@@ -1919,6 +2021,11 @@ func configureInstallHook(target installTarget) (bool, error) {
 	adapter, ok := platformAdapters[descriptor.ID]
 	if !ok || adapter.hook.configure == nil {
 		return false, fmt.Errorf("host %q has no hook install capability", descriptor.ID)
+	}
+	if adapter.hook.driver.source != "" {
+		if err := writeHostDriver(target, adapter.hook.driver); err != nil {
+			return false, err
+		}
 	}
 	return adapter.hook.configure(target)
 }

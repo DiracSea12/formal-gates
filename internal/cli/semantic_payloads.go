@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -68,8 +67,7 @@ func workerTextDirectory(f *facade.Facade, root, runID string, worker int) (stri
 		return "", fmt.Errorf("select a current displayed worker")
 	}
 	material := run.WorkerMaterials[ids[worker-1]]
-	identity := sha256.Sum256([]byte(fmt.Sprintf("%q\n%q", material.ActionID, material.AttemptID)))
-	return filepath.Join(workflowPayloadDirectory(root, runID, "messages"), fmt.Sprintf("%x", identity)), nil
+	return f.WorkerTextDirectory(material.ActionID, material.AttemptID), nil
 }
 
 type positionListFlag []int

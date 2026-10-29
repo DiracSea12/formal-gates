@@ -794,6 +794,77 @@ func TestWriteConfigurationOverwriteKeepsScopeAndUnrelatedValues(t *testing.T) {
 	}
 }
 
+func TestNamedConfigurationSourceControlsOverwriteDeleteAndRename(t *testing.T) {
+	for _, operation := range []string{"overwrite", "delete", "rename"} {
+		t.Run(operation, func(t *testing.T) {
+			root, home := t.TempDir(), t.TempDir()
+			paths := overlayPaths(root, home)
+			putConfig(t, paths[0], `{"capacity":7,"configurations":{"Shared":{"qaModes":["blackbox"]}}}`)
+			putConfig(t, paths[1], `{"capacity":9,"configurations":{"Shared":{"qaModes":["whitebox"]}}}`)
+			effective, err := Load(root, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := make([][]byte, len(paths))
+			for i, path := range paths {
+				before[i], err = os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			apply := func(scope string) error {
+				switch operation {
+				case "overwrite":
+					_, err := WriteConfiguration(root, home, scope, "Shared", Configuration{RoundLimits: map[string]int{"repair": 5}}, true, effective.Revisions)
+					return err
+				case "delete":
+					_, err := DeleteConfiguration(root, home, scope, "Shared", configurationBindings(nil), effective.Revisions)
+					return err
+				default:
+					_, err := RenameConfiguration(root, home, scope, "Shared", "Renamed", configurationBindings(nil), effective.Revisions)
+					return err
+				}
+			}
+			for repeat := 0; repeat < 2; repeat++ {
+				if err := apply("user"); err == nil || !strings.Contains(err.Error(), "not the user scope") {
+					t.Fatalf("shadowed source accepted %s: %v", operation, err)
+				}
+				for i, path := range paths {
+					after, err := os.ReadFile(path)
+					if err != nil || !bytes.Equal(before[i], after) {
+						t.Fatalf("rejected %s changed %s: %s %v", operation, path, after, err)
+					}
+				}
+			}
+			if err := apply("project"); err != nil {
+				t.Fatal("source-scope operation failed", err)
+			}
+			_, options, err := LoadConfigurations(root, home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := "Shared"
+			if operation == "rename" {
+				name = "Renamed"
+			}
+			selected, err := SelectConfiguration(options, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if operation == "delete" {
+				if selected.Source != paths[0] || !reflect.DeepEqual(selected.Configuration.QAModes, []string{"blackbox"}) {
+					t.Fatal("deletion did not reveal original user value", selected)
+				}
+			} else if selected.Source != paths[1] || operation == "overwrite" && selected.Configuration.RoundLimit("repair") != 5 || operation == "rename" && !reflect.DeepEqual(selected.Configuration.QAModes, []string{"whitebox"}) {
+				t.Fatal("source operation lost the selected value", selected)
+			}
+			if after, err := os.ReadFile(paths[0]); err != nil || !bytes.Equal(before[0], after) {
+				t.Fatal("source operation changed hidden user value", err)
+			}
+		})
+	}
+}
+
 func TestWriteConfigurationRejectionsLeaveBothOverlaysUntouched(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	user, project := overlayPaths(root, home)[0], overlayPaths(root, home)[1]

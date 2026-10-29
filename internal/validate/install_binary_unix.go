@@ -22,6 +22,8 @@ func removeInstallBinary(path string) error {
 
 func retireInstallBinary(path, retired string) error { return removeInstallBinary(path) }
 
-func installBinaryInUse(err error) bool { return false }
+func reserveInstallBinary(path string) (*os.File, error) { return nil, nil }
+
+func installBinaryInUse(path string, err error) bool { return false }
 
 func deferOuterCleanup(path string, journal outerInstallJournal) error { return nil }

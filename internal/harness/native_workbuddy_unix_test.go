@@ -3,9 +3,9 @@
 package harness
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +61,7 @@ func TestWorkBuddyCLI(t *testing.T) {
 		values[name] = args[index+1]
 		index += 2
 	}
-	want := map[string]string{"--print": "present", "--verbose": "present", "--strict-mcp-config": "present", "--output-format": "stream-json", "--input-format": "text", "--tools": "", "--allowedTools": "mcp__formal-gates__workspace,mcp__formal-gates__submit_semantics", "--setting-sources": "", "--settings": `{"disableAllHooks":true}`, "--permission-mode": "dontAsk", "--model": "selected-model", "--effort": "high"}
+	want := map[string]string{"--print": "present", "--verbose": "present", "--strict-mcp-config": "present", "--output-format": "stream-json", "--input-format": "stream-json", "--tools": "", "--setting-sources": "", "--settings": `{"disableAllHooks":true}`, "--permission-mode": "default", "--model": "selected-model", "--effort": "high"}
 	for name, value := range want {
 		if values[name] != value {
 			fail("wrong native option " + name)
@@ -70,8 +70,9 @@ func TestWorkBuddyCLI(t *testing.T) {
 	if len(values) != len(want)+2 {
 		fail("unexpected native option")
 	}
-	prompt, err := io.ReadAll(os.Stdin)
-	if err != nil || string(prompt) != "Review current input" {
+	prompt, err := bufio.NewReader(os.Stdin).ReadBytes('\n')
+	var input map[string]any
+	if err != nil || json.Unmarshal(prompt, &input) != nil || input["type"] != "user" || getOf(input["message"], "content") != "Review current input" {
 		fail("wrong prompt stdin")
 	}
 	for _, key := range []string{"HOME", "CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR", "ACC_PRODUCT_CONFIG_PATH"} {
@@ -451,7 +452,7 @@ func TestWorkBuddyPathFreezePreservesIndependentRootsWithoutInvocation(t *testin
 	if err := os.WriteFile(want["workbuddyExecutable"], []byte(peer+"# bound file content\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := workbuddyValidateBinding(first); err == nil {
+	if err := registeredNativeImplementation(t, "workbuddy").validateBinding(first); err == nil {
 		t.Fatal("file change preserved original proof")
 	}
 	second, err := NativeBinding("workbuddy", persisted.Values)
