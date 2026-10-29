@@ -63,7 +63,7 @@ func requireWorkflowControlFeedback(streams IO, candidate facade.ControlCandidat
 		return nil
 	}
 	source := workflowControlFeedbackSource(candidate, recovery)
-	if workflowPresentationContinues(streams, []map[string]string{source}, "control:"+workflowFeedbackSourceKey(source)) {
+	if workflowPresentationContinues(streams, []map[string]string{source}) {
 		return nil
 	}
 	return &workflowControlFeedbackRequired{feedback: workflowControlFeedbackText(candidate, recovery), sources: []map[string]string{source}}

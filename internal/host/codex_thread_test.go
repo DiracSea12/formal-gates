@@ -339,7 +339,7 @@ func TestFindCodexThreadVerifiesFirstEntityAndRetainsOriginalPath(t *testing.T) 
 	}
 }
 
-func TestCodexThreadRetainsAllOriginalOutputsAndLatestOutput(t *testing.T) {
+func TestCodexThreadRetainsLatestOutput(t *testing.T) {
 	prefix := codexIdentity(codexParentID, "") + codexStarted("current") + codexContext("current", "model", "high") + codexTool("custom_tool_call", "original-call", "current", map[string]any{"id": "original-item", "name": "exec", "input": "original driver"})
 	first := "Original product feedback\nComplete content"
 	second := []any{map[string]string{"type": "input_text", "text": "Original technical feedback\nComplete content"}}
@@ -351,14 +351,8 @@ func TestCodexThreadRetainsAllOriginalOutputsAndLatestOutput(t *testing.T) {
 	}
 	call := thread.Turns[0].Tools[0]
 	last, _ := json.Marshal(final)
-	if call.ItemID != "original-item" || call.CallID != "original-call" || string(call.Output) != string(last) || len(call.Outputs) != 3 || !reflect.DeepEqual(call.OutputNames, []string{"", "exec", ""}) {
-		t.Fatal("output sequence or latest-output semantics changed", call)
-	}
-	for index, value := range []any{first, second, final} {
-		expected, _ := json.Marshal(value)
-		if string(call.Outputs[index]) != string(expected) {
-			t.Fatal("original output bytes changed", index)
-		}
+	if call.ItemID != "original-item" || call.CallID != "original-call" || string(call.Output) != string(last) {
+		t.Fatal("latest-output semantics changed", call)
 	}
 	observed, err := parseCodexThread([]byte(raw))
 	if err != nil || !reflect.DeepEqual(thread, observed) {

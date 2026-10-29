@@ -224,7 +224,7 @@ func reviewRequirementNativeCallAs(t *testing.T, root string, candidate facade.C
 	if err := decoder.Decode(&frame); err != nil {
 		t.Fatal(err)
 	}
-	arguments := map[string]any{"root": root, "candidate": position, "presentation": caller.presentation, "replyRecoveryOnly": caller.replyRecoveryOnly}
+	arguments := map[string]any{"root": root, "candidate": position, "presentation": caller.presentation}
 	if caller.nativeSource != nil && caller.nativeSource.Transport == "" && caller.nativeSource.Session != "" {
 		arguments["source"] = map[string]string{"session": caller.nativeSource.Session}
 	}
@@ -343,7 +343,7 @@ func TestReviewRequirementNativeConfirmationRetainsPendingOnRefusalAndResume(t *
 			t.Fatal("non-decision changed the original request", response, result, forms)
 		}
 		caller = replyRetryCaller(t, request.Run, result, "exec")
-		caller.presentation = []workflowPresentation{{Source: workflowControlFeedbackSource(request, false)}}
+		caller.presentation = append(caller.presentation, workflowPresentation{Source: workflowControlFeedbackSource(request, false)})
 	}
 	result, forms := reviewRequirementNativeCallAs(t, root, request, caller, false, func(map[string]any) map[string]any { t.Fatal("unsupported host opened a form"); return nil })
 	if result["isError"] != true || forms != 0 {
@@ -353,7 +353,7 @@ func TestReviewRequirementNativeConfirmationRetainsPendingOnRefusalAndResume(t *
 		t.Fatal(err)
 	}
 	caller = replyRetryCaller(t, request.Run, result, "exec")
-	caller.presentation = []workflowPresentation{{Source: workflowControlFeedbackSource(request, false)}}
+	caller.presentation = append(caller.presentation, workflowPresentation{Source: workflowControlFeedbackSource(request, false)})
 	result, forms = reviewRequirementNativeCallAs(t, root, request, caller, true, func(map[string]any) map[string]any {
 		return map[string]any{"action": "accept", "content": map[string]any{"choice": "CONFIRM"}}
 	})

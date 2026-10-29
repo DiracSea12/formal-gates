@@ -192,11 +192,17 @@ func startAdmittedEngineRunWithProviders(t *testing.T, root string, providers []
 }
 
 // snapshotEngineRunTree 固定 engine run 目录全部文件字节（相对路径→内容）。
+// snapshotEngineRunTree reads the run's files. Presented-reply acknowledgements
+// only route later calls, so they are not part of the run's facts.
 func snapshotEngineRunTree(t *testing.T, root, runID string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	dir := filepath.Join(root, facade.EngineNamespace, runID)
+	presented := workflowPayloadDirectory(root, runID, workflowPresentedRepliesPayload)
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() && path == presented {
+			return filepath.SkipDir
+		}
 		if err != nil || entry.IsDir() {
 			return err
 		}

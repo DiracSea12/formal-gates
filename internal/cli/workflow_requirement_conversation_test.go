@@ -98,9 +98,8 @@ func TestRequirementChangeUsesConversationAcrossTheOriginalBarrier(t *testing.T)
 	if err != nil || !recorded || accepted.Confirmation != "conversation" {
 		t.Fatal("requirement decision did not retain its actual conversation source", accepted, err)
 	}
-	decisions, err := f.RecordedUserDecisions(string(decision.Event.Decide.Request))
-	if err != nil || len(decisions) != 0 {
-		t.Fatal("conversation decision was mistaken for a missing native response", decisions, err)
+	if native, err := f.RecordedUserDecision(string(decision.Event.Decide.Request)); err != nil || native != nil {
+		t.Fatal("conversation decision was recorded as a native response", native, err)
 	}
 	beforeReplay := snapshotEngineRunTree(t, root, updated.RunID)
 	call(decision)

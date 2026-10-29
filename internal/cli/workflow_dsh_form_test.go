@@ -86,13 +86,13 @@ func TestWorkflowDSHChoiceTextUsesOriginalCandidate(t *testing.T) {
 				t.Fatalf("merged original native form chain: %v\n%s", err, output)
 			}
 			after, err := f.Show()
-			decisions, decisionErr := f.RecordedUserDecisions(before.PendingAsks[0].RequestID)
+			decision, decisionErr := f.RecordedUserDecision(before.PendingAsks[0].RequestID)
 			expected := mode
 			if mode == "missing-reason" || mode == "text-only" || mode == "cancel" {
 				expected = "DEFER"
 			}
-			if err != nil || decisionErr != nil || after.Revision != before.Revision+1 || len(decisions) != 1 || decisions[0].UserInput == nil || decisions[0].UserInput.Choice != expected || after.Review.Actions[0].Candidates[0].Findings[0].EffectiveDecision != expected {
-				t.Fatal("original candidate acceptance changed", after.Revision, before.Revision, decisions, err, decisionErr)
+			if err != nil || decisionErr != nil || after.Revision != before.Revision+1 || decision == nil || decision.UserInput.Choice != expected || after.Review.Actions[0].Candidates[0].Findings[0].EffectiveDecision != expected {
+				t.Fatal("original candidate acceptance changed", after.Revision, before.Revision, decision, err, decisionErr)
 			}
 			for _, ask := range after.PendingAsks {
 				if ask.RequestID == before.PendingAsks[0].RequestID {
@@ -110,26 +110,22 @@ func TestWorkflowDSHChoiceTextUsesOriginalCandidate(t *testing.T) {
 			if len(paths) != expectedReplies {
 				t.Fatal("native original replies lost or duplicated", paths)
 			}
-			var originals []workflowNativeReplyEvidence
+			var accepted *workflowUserReply
 			for _, path := range paths {
-				var original workflowNativeReplyEvidence
+				var original workflowUserReply
 				if err := readJSONFileInto(path, &original); err != nil {
 					t.Fatal(err)
 				}
-				if original.RequestID != before.PendingAsks[0].RequestID || original.Provider != "deepseek-harness" || original.Session != "original-dsh-form" {
-					t.Fatal("native source identity changed", original)
+				if original.RequestID != before.PendingAsks[0].RequestID {
+					t.Fatal("native reply belongs to another request", original)
 				}
-				originals = append(originals, original)
-			}
-			var accepted *workflowNativeReplyEvidence
-			for i := range originals {
-				if originals[i].CallID == "accepted-form" {
-					accepted = &originals[i]
+				if original.Choice == expected {
+					accepted = &original
 				}
 			}
 			const raw = "  SDK 原话\n保留🙂  "
-			if accepted == nil || accepted.Choice != expected || accepted.Text != raw || decisions[0].UserInput.Text != raw || decisions[0].UserInput.ContentDigest != workflowReplyContentDigest(accepted.Content) {
-				t.Fatal("raw original text/digest changed", accepted, decisions)
+			if accepted == nil || accepted.Reason != raw || decision.UserInput.Text != raw {
+				t.Fatal("raw original text changed", accepted, decision)
 			}
 			if outputRoot := os.Getenv("FORMAL_GATES_FORM_INTEGRATION_EVIDENCE"); outputRoot != "" {
 				directory := filepath.Join(outputRoot, mode)
@@ -145,7 +141,7 @@ func TestWorkflowDSHChoiceTextUsesOriginalCandidate(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				data, _ := json.MarshalIndent(map[string]any{"runId": after.RunID, "beforeRevision": before.Revision, "afterRevision": after.Revision, "originalReplies": originals, "decisions": decisions}, "", "  ")
+				data, _ := json.MarshalIndent(map[string]any{"runId": after.RunID, "beforeRevision": before.Revision, "afterRevision": after.Revision, "acceptedReply": accepted, "decision": decision}, "", "  ")
 				if err := os.WriteFile(filepath.Join(directory, "accepted-originals.json"), data, 0600); err != nil {
 					t.Fatal(err)
 				}

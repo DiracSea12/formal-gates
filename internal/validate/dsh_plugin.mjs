@@ -524,23 +524,6 @@ async function registerControlTools(ctx, binary, dshHome, provider) {
     visit(result.structuredContent)
     return replies
   }
-  const replyObservation = async (exec, identity) => {
-    try {
-      const query = ctx && typeof ctx.get === 'function' ? ctx.get('sessionQuery') : undefined
-      if (!identity.session_id || !exec.callId || typeof query?.readSession !== 'function') return undefined
-      const source = await query.readSession(identity.session_id)
-      if (source.session?.id !== identity.session_id || !Array.isArray(source.events)) return undefined
-      const current = source.events.find(event => event.type === 'tool/call' && event.data?.callId === exec.callId && event.data?.name === exec.name)
-      if (!current) return undefined
-      const calls = new Map(source.events.filter(event => event.type === 'tool/call' && event.seq < current.seq && ['drive', 'confirm_control'].includes(event.data?.name)).map(event => [event.seq, event.data.callId]))
-      const results = source.events.filter(event => event.type === 'tool/result' && event.seq < current.seq && event.surfaceOp === 'append' && event.sourceEventSeqs?.some(seq => calls.get(seq) === event.data?.message?.source?.callId)).map(event => event.data.message.content).filter(content => Array.isArray(content) && content.some(block => {
-        try { return block.type === 'text' && JSON.parse(block.text)?.structuredContent?.userReply } catch { return false }
-      }))
-      return { session: identity.session_id, callId: exec.callId, results }
-    } catch {
-      return undefined
-    }
-  }
   for (const tool of tools) {
     const remove = ctx.tools.register({
       name: tool.name,
@@ -564,8 +547,7 @@ async function registerControlTools(ctx, binary, dshHome, provider) {
         if (!exec.agent) throw new Error('formal-gates confirmation requires the live root agent')
         const identity = payloadFor(ctx, exec)
         const owner = { session: identity.session_id, transcript: identity.transcript_path, provider: identity.transcript_path ? provider : '' }
-        const replySource = ['drive', 'confirm_control'].includes(tool.name) ? await replyObservation(exec, identity) : undefined
-        const meta = { 'formal-gates/owner': owner, 'formal-gates/call-id': exec.callId, 'formal-gates/provider': provider, ...(replySource ? { 'formal-gates/reply-observation': replySource } : {}) }
+        const meta = { 'formal-gates/owner': owner, 'formal-gates/call-id': exec.callId, 'formal-gates/provider': provider }
         const root = headerOf(exec.agent)?.cwd
         if (tool.name === 'configure') {
           exec.signal?.throwIfAborted()

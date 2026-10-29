@@ -668,60 +668,28 @@ func (f *Facade) RecordedControl(candidate ControlCandidate) (protocol.Acceptanc
 	return f.recordedEvent(candidate.Event)
 }
 
-// RecordedUserDecisions reads the original accepted Decide facts and receipts.
-// An empty request selects only records with retained native input. Missing
-// input on a requested user-exclusive decision remains explicitly unavailable;
-// ordinary host permission has no native form input to restore.
-func (f *Facade) RecordedUserDecisions(request string) ([]protocol.RecordedDecision, error) {
+// RecordedUserDecision returns the accepted decision of request when it carries
+// native user input, including after the run has terminated.
+func (f *Facade) RecordedUserDecision(request string) (*protocol.RecordedDecision, error) {
 	snapshot, err := f.engine.Load()
-	var state *protocol.State
-	if err == nil {
-		state = snapshot.State
-	} else if isMissingEngineState(err) {
+	state := snapshot.State
+	if isMissingEngineState(err) {
 		run, showErr := f.Show()
 		if showErr != nil {
 			return nil, showErr
 		}
-		state = run.Termination
-	} else {
+		state, err = run.Termination, nil
+	}
+	if err != nil || state == nil {
 		return nil, err
 	}
-	if state == nil {
-		if request == "" {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("原 Decide 完整事实不可得，无法判定原生输入是否可恢复")
+	decision, exists := state.Decisions[request]
+	if !exists || decision.UserInput == nil {
+		return nil, nil
 	}
-	var decisions []protocol.RecordedDecision
-	for id, decision := range state.Decisions {
-		if request != "" && id != request || request == "" && decision.UserInput == nil {
-			continue
-		}
-		record, exists := state.Events[decision.EventID]
-		if !exists || decision.RequestID != id || record.Acceptance.EventID != decision.EventID || record.Acceptance.RequestID != id || record.Acceptance.Kind != string(protocol.KindDecide) || record.Acceptance.Status != "ACCEPTED" || record.Acceptance.Revision != decision.Revision {
-			return nil, fmt.Errorf("原用户输入缺少同源已接纳 Decide 回执，未恢复输入")
-		}
-		if decision.UserInput == nil && record.Acceptance.Confirmation == "conversation" {
-			continue
-		}
-		if decision.UserInput == nil {
-			ask, exists := state.PendingAsks[id]
-			if !exists || ask.Control != decision.Control {
-				return nil, fmt.Errorf("原 Decide 的权威 Ask 不可得，无法判定原生输入是否可恢复")
-			}
-			event := protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(id), Choice: decision.Choice, Validation: decision.Validation}}
-			if !state.UserControlRequired(event) {
-				continue
-			}
-		}
-		decisions = append(decisions, decision)
-	}
-	sort.Slice(decisions, func(i, j int) bool { return decisions[i].Revision < decisions[j].Revision })
-	return decisions, nil
+	return &decision, nil
 }
 
-// SubmitUserControl submits an exact candidate through direct user interaction.
-// The callback confirms that interaction independently of host permission mode.
 func (f *Facade) SubmitUserControl(candidate ControlCandidate, confirm func(any) error) (protocol.Acceptance, Run, error) {
 	if confirm == nil {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: direct user interaction is unavailable")

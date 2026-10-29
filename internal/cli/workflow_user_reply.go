@@ -12,162 +12,64 @@ import (
 	"formal-gates/internal/host"
 )
 
-// User replies belong to the current invocation. Accepted events remain their
-// authority; this result preserves the host's original optional text.
+// workflowUserReply is the user's own answer to a native form. Native answers
+// are saved with their run before the decision is submitted and are returned
+// until a later call presents their feedback source, so an interrupted call
+// delivers them again instead of losing them. The engine Decide remains the
+// authority for what was accepted.
 type workflowUserReply struct {
 	RunID     string `json:"runId"`
 	RequestID string `json:"requestId"`
 	Revision  uint64 `json:"revision"`
 	EventID   string `json:"eventId,omitempty"`
-	CallID    string `json:"callId,omitempty"`
 	Action    string `json:"action,omitempty"`
 	Choice    string `json:"choice"`
 	Decision  string `json:"decision,omitempty"`
 	Reason    string `json:"reason"`
 	Content   string `json:"content,omitempty"`
-	Delivery  string `json:"delivery,omitempty"`
 	Accepted  bool   `json:"accepted"`
 }
 
-type workflowNativeReplyEvidence struct {
-	Provider  string          `json:"provider"`
-	Session   string          `json:"session"`
-	Metadata  json.RawMessage `json:"metadata"`
-	RunID     string          `json:"runId"`
-	RequestID string          `json:"requestId"`
-	Revision  uint64          `json:"revision"`
-	CallID    string          `json:"callId"`
-	Action    string          `json:"action,omitempty"`
-	Choice    string          `json:"choice"`
-	Text      string          `json:"text"`
-	Content   string          `json:"content,omitempty"`
+const (
+	workflowRepliesPayload          = "native-replies"
+	workflowPresentedRepliesPayload = "native-replies-presented"
+)
+
+func workflowReplyRequest(candidate facade.ControlCandidate) string {
+	switch {
+	case candidate.Event.Decide != nil:
+		return string(candidate.Event.Decide.Request)
+	case candidate.Event.Request != nil && candidate.Event.Request.Request != "":
+		return string(candidate.Event.Request.Request)
+	}
+	return string(candidate.Event.ID)
 }
 
-type workflowNativeReplyObservation struct {
-	Session string            `json:"session"`
-	CallID  string            `json:"callId"`
-	Results []json.RawMessage `json:"results"`
-}
-
-func workflowNativeReplyCallID(metadata json.RawMessage) (string, error) {
-	var identity struct {
-		ItemID     string `json:"itemId"`
-		CallID     string `json:"callId"`
-		ClaudeCall string `json:"claudecode/toolUseId"`
-		HostCall   string `json:"formal-gates/call-id"`
-	}
-	if len(metadata) == 0 {
-		return "", nil
-	}
-	if err := json.Unmarshal(metadata, &identity); err != nil {
-		return "", err
-	}
-	if identity.ItemID != "" && identity.CallID != "" {
-		return identity.CallID, nil
-	}
-	if identity.ClaudeCall != "" {
-		return identity.ClaudeCall, nil
-	}
-	return identity.HostCall, nil
-}
-
-func workflowNativeReplySession(streams IO) (string, error) {
-	session, err := host.ConversationSession(streams.nativeMetadata)
-	if err != nil {
-		return "", err
-	}
-	if session == "" && streams.nativeSource != nil {
-		session = streams.nativeSource.Session
-	}
-	if session == "" && streams.owner != nil {
-		session = streams.owner.Session
-	}
-	if session != "" && (streams.nativeSource != nil && streams.nativeSource.Session != "" && streams.nativeSource.Session != session || streams.owner != nil && streams.owner.Session != "" && streams.owner.Session != session) {
-		return "", fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: 原生回复缺少匹配的真实宿主会话")
-	}
-	return session, nil
-}
-
-func workflowReplyFromInput(runID, request string, revision uint64, input protocol.ControlUserInput) workflowUserReply {
-	return workflowUserReply{RunID: runID, RequestID: request, Revision: revision, CallID: input.CallID, Action: input.Action, Choice: input.Choice, Reason: input.Text}
-}
-
-func (reply workflowUserReply) withAcceptedDecision(eventID string, choice protocol.AskOptionID) workflowUserReply {
-	reply.EventID, reply.Decision, reply.Accepted = eventID, string(choice), true
-	return reply
-}
-
-func assignWorkflowUserReply(streams IO, candidate facade.ControlCandidate, choice, reason string) {
-	if streams.userReply == nil {
-		return
-	}
-	request := string(candidate.Event.ID)
-	if candidate.Event.Request != nil && candidate.Event.Request.Request != "" {
-		request = string(candidate.Event.Request.Request)
-	}
-	if candidate.Event.Decide != nil {
-		request = string(candidate.Event.Decide.Request)
-	}
-	*streams.userReply = workflowReplyFromInput(candidate.Run.RunID, request, candidate.Run.Revision, protocol.ControlUserInput{Choice: choice, Text: reason})
-}
-
-// Native reply payloads are evidence only; the engine Decide remains the authority.
-func captureWorkflowUserReply(streams IO, candidate facade.ControlCandidate, choice, reason string, content json.RawMessage, action ...string) error {
-	assignWorkflowUserReply(streams, candidate, choice, reason)
+// captureWorkflowUserReply keeps the answer for this call and saves a native
+// answer from an identified conversation before its decision is submitted.
+func captureWorkflowUserReply(streams IO, candidate facade.ControlCandidate, choice, reason string, content json.RawMessage, action string) error {
 	if streams.userReply == nil {
 		return nil
 	}
-	streams.userReply.Content = string(content)
-	if len(action) != 0 {
-		streams.userReply.Action = action[0]
-	}
-	if choice == "" && streams.userReply.Action == "" && len(content) == 0 || streams.nativeForm == nil {
-		return nil
-	}
+	reply := workflowUserReply{RunID: candidate.Run.RunID, RequestID: workflowReplyRequest(candidate), Revision: candidate.Run.Revision, Action: action, Choice: choice, Reason: reason, Content: string(content)}
+	*streams.userReply = reply
 	root := candidate.Root
 	if root == "" {
 		root = streams.replyRoot
 	}
-	if root == "" || candidate.Run.RunID == "" || streams.userReply.RequestID == "" {
+	if streams.nativeForm == nil || root == "" || reply.RunID == "" || reply.RequestID == "" || choice == "" && action == "" && len(content) == 0 {
 		return nil
 	}
-	session, err := workflowNativeReplySession(streams)
+	// Only a reply from an identified host conversation can be resumed there.
+	if session, err := workflowNativeSession(streams); err != nil || session == "" {
+		return err
+	}
+	body, err := json.Marshal(reply)
 	if err != nil {
 		return err
 	}
-	callID, err := workflowNativeReplyCallID(streams.nativeMetadata)
-	if err != nil {
-		return err
-	}
-	if session == "" || callID == "" {
-		return nil
-	}
-	streams.userReply.CallID = callID
-	provider := ""
-	if streams.owner != nil {
-		provider = streams.owner.Provider
-	}
-	if provider == "" {
-		var metadata struct {
-			Provider string `json:"formal-gates/provider"`
-		}
-		if err := json.Unmarshal(streams.nativeMetadata, &metadata); err != nil {
-			return err
-		}
-		provider = metadata.Provider
-	}
-	if workflowCodeModeConfirmation(streams) || workflowCodeModeFeedbackCaller(streams) {
-		provider = host.Codex
-	} else if streams.nativeSource != nil && streams.nativeSource.Session != "" {
-		provider = host.Claude
-	}
-	body, err := json.Marshal(workflowNativeReplyEvidence{Provider: provider, Session: session, Metadata: streams.nativeMetadata, RunID: streams.userReply.RunID, RequestID: streams.userReply.RequestID, Revision: streams.userReply.Revision, CallID: callID, Action: streams.userReply.Action, Choice: choice, Text: reason, Content: string(content)})
-	if err != nil {
-		return err
-	}
-	_, _, err = facade.SaveOriginalPayload(workflowPayloadDirectory(root, candidate.Run.RunID, "native-replies"), body)
-	if err != nil {
-		return fmt.Errorf("无法保存原生回复的原始证据，决定尚未提交：%w", err)
+	if _, _, err := facade.SaveOriginalPayload(workflowPayloadDirectory(root, reply.RunID, workflowRepliesPayload), body); err != nil {
+		return fmt.Errorf("无法保存原生回复，决定尚未提交：%w", err)
 	}
 	return nil
 }
@@ -177,7 +79,8 @@ func captureWorkflowFormResponse(streams IO, candidate facade.ControlCandidate, 
 	if len(content) == 0 {
 		content = form.Content
 	}
-	if form.Action != "accept" && form.Action != "cancel" && form.Action != "decline" && len(content) == 0 {
+	completed := form.Action == "accept" || form.Action == "cancel" || form.Action == "decline"
+	if !completed && len(content) == 0 {
 		return nil
 	}
 	var answer struct{ Choice, Reason, Action string }
@@ -190,230 +93,123 @@ func captureWorkflowFormResponse(streams IO, candidate facade.ControlCandidate, 
 	if len(form.RawContent) != 0 {
 		content = form.RawContent
 	}
-	if form.Action == "accept" || form.Action == "cancel" || form.Action == "decline" {
-		return captureWorkflowUserReply(streams, candidate, answer.Choice, answer.Reason, content, form.Action)
+	action := ""
+	if completed {
+		action = form.Action
 	}
-	return captureWorkflowUserReply(streams, candidate, answer.Choice, answer.Reason, content)
+	return captureWorkflowUserReply(streams, candidate, answer.Choice, answer.Reason, content, action)
 }
 
+// recordWorkflowUserReply marks this call's answer as accepted by candidate.
 func recordWorkflowUserReply(streams IO, candidate facade.ControlCandidate, choice, reason string) {
-	var previous workflowUserReply
-	if streams.userReply != nil {
-		previous = *streams.userReply
+	reply := streams.userReply
+	if reply == nil {
+		return
 	}
-	assignWorkflowUserReply(streams, candidate, choice, reason)
-	if streams.userReply != nil {
-		if previous.RequestID == streams.userReply.RequestID && previous.Choice == choice && previous.Reason == reason {
-			streams.userReply.Content = previous.Content
-			streams.userReply.Action = previous.Action
-			streams.userReply.CallID = previous.CallID
-		}
-		var decision protocol.AskOptionID
-		if candidate.Event.Decide != nil {
-			decision = candidate.Event.Decide.Choice
-		}
-		*streams.userReply = streams.userReply.withAcceptedDecision(string(candidate.Event.ID), decision)
+	if reply.RequestID != workflowReplyRequest(candidate) || reply.Choice != choice || reply.Reason != reason {
+		*reply = workflowUserReply{RunID: candidate.Run.RunID, RequestID: workflowReplyRequest(candidate), Revision: candidate.Run.Revision, Choice: choice, Reason: reason}
+	}
+	reply.EventID, reply.Accepted = string(candidate.Event.ID), true
+	if candidate.Event.Decide != nil {
+		reply.Decision = string(candidate.Event.Decide.Choice)
 	}
 }
 
+func workflowNativeSession(streams IO) (string, error) {
+	session, err := host.ConversationSession(streams.nativeMetadata)
+	if session == "" && streams.nativeSource != nil {
+		session = streams.nativeSource.Session
+	}
+	if session == "" && streams.owner != nil {
+		session = streams.owner.Session
+	}
+	return session, err
+}
+
+// workflowNativeUserInput is the native answer recorded with the engine Decide.
 func workflowNativeUserInput(streams IO) (*protocol.ControlUserInput, error) {
-	if streams.nativeForm == nil || streams.userReply == nil || streams.userReply.Choice == "" {
+	reply := streams.userReply
+	if streams.nativeForm == nil || reply == nil || reply.Choice == "" {
 		return nil, nil
 	}
-	session, err := workflowNativeReplySession(streams)
-	if err != nil {
+	session, err := workflowNativeSession(streams)
+	if err != nil || session == "" {
 		return nil, err
 	}
-	callID, err := workflowNativeReplyCallID(streams.nativeMetadata)
-	if err != nil {
-		return nil, err
-	}
-	if session == "" || callID == "" {
-		if !workflowCodeModeConfirmation(streams) && !workflowCodeModeFeedbackCaller(streams) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: 原生回复缺少匹配的真实宿主会话，决定尚未提交")
-	}
-	return &protocol.ControlUserInput{Session: session, Choice: streams.userReply.Choice, Text: streams.userReply.Reason, CallID: callID, Action: streams.userReply.Action, ContentDigest: workflowReplyContentDigest(streams.userReply.Content)}, nil
+	return &protocol.ControlUserInput{Session: session, Choice: reply.Choice, Text: reply.Reason, Action: reply.Action}, nil
 }
 
-func workflowReplyContentDigest(content string) string {
-	if content == "" {
-		return ""
-	}
-	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(content)))
-}
-
-func workflowEvidenceMatchesDecision(original workflowNativeReplyEvidence, decision protocol.RecordedDecision) bool {
-	input := decision.UserInput
-	if input == nil || original.RequestID != decision.RequestID || original.Session != input.Session || original.Choice != input.Choice || original.Text != input.Text || original.Action == "cancel" || original.Action == "decline" {
-		return false
-	}
-	return (input.CallID == "" || original.CallID == input.CallID) && (input.Action == "" || original.Action == input.Action) && (input.ContentDigest == "" || workflowReplyContentDigest(original.Content) == input.ContentDigest)
-}
-
-func workflowReplySeen(replies []workflowUserReply, reply workflowUserReply) bool {
-	reply.Delivery = ""
-	for _, actual := range replies {
-		actual.Delivery = ""
-		if actual == reply {
-			return true
-		}
-	}
-	return false
-}
-
-func workflowReplyFeedbackSource(reply workflowUserReply) map[string]string {
-	reply.Delivery = ""
+// workflowReplySource identifies a reply independently of its later acceptance.
+func workflowReplySource(reply workflowUserReply) map[string]string {
+	reply.EventID, reply.Decision, reply.Accepted = "", "", false
 	body, _ := json.Marshal(reply)
 	return map[string]string{"kind": "native-reply", "runId": reply.RunID, "requestId": reply.RequestID, "replyDigest": fmt.Sprintf("sha256:%x", sha256.Sum256(body))}
 }
 
-func readWorkflowNativeReplyEvidence(root, runID string) ([]workflowNativeReplyEvidence, error) {
-	paths, err := facade.OriginalPayloadPaths(workflowPayloadDirectory(root, runID, "native-replies"))
+// presentWorkflowUserReplies records the native replies whose sources the
+// caller presented, so they are not returned again.
+func presentWorkflowUserReplies(streams IO, root string) error {
+	for _, item := range streams.presentation {
+		if item.Source["kind"] != "native-reply" || item.Source["runId"] == "" {
+			continue
+		}
+		directory := workflowPayloadDirectory(root, item.Source["runId"], workflowPresentedRepliesPayload)
+		if _, _, err := facade.SaveOriginalPayload(directory, []byte(workflowFeedbackSourceKey(item.Source))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readWorkflowPayloads(directory string) ([][]byte, error) {
+	paths, err := facade.OriginalPayloadPaths(directory)
 	if err != nil {
 		return nil, err
 	}
-	var evidence []workflowNativeReplyEvidence
+	bodies := make([][]byte, 0, len(paths))
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
-		var original workflowNativeReplyEvidence
-		if err := json.Unmarshal(body, &original); err != nil {
-			return nil, err
-		}
-		originalSession, err := host.ConversationSession(original.Metadata)
-		if err != nil {
-			return nil, err
-		}
-		originalCall, err := workflowNativeReplyCallID(original.Metadata)
-		if err != nil {
-			return nil, err
-		}
-		if originalSession != "" && originalSession != original.Session || originalCall != original.CallID {
-			return nil, fmt.Errorf("原生回复证据与原宿主调用不一致")
-		}
-		evidence = append(evidence, original)
+		bodies = append(bodies, body)
 	}
-	return evidence, nil
+	return bodies, nil
 }
 
-// Recovery reads the same accepted Decide input used by normal delivery.
-// Only actual tool output in the original or current session establishes delivery.
-func recoverWorkflowUserReply(streams IO, f *facade.Facade, root, request string) (bool, error) {
-	if !workflowReplyObservationAvailable(streams) {
-		return false, nil
+// pendingWorkflowUserReply returns the earliest saved reply of the run that
+// has not been presented, with its accepted decision when there is one.
+func pendingWorkflowUserReply(f *facade.Facade, root, runID string) (*workflowUserReply, error) {
+	saved, err := readWorkflowPayloads(workflowPayloadDirectory(root, runID, workflowRepliesPayload))
+	if err != nil || len(saved) == 0 {
+		return nil, err
 	}
-	runs, err := f.ControlRuns()
+	presented, err := readWorkflowPayloads(workflowPayloadDirectory(root, runID, workflowPresentedRepliesPayload))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if len(runs) == 0 {
-		return false, fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: 原流程投影不可得，未判定用户回复送达状态")
+	seen := map[string]bool{}
+	for _, key := range presented {
+		seen[string(key)] = true
 	}
-	if request != "" {
-		runs = runs[:1]
-	}
-	for _, run := range runs {
-		owner := f
-		if run.RunID != runs[0].RunID {
-			owner, err = facade.Open(root, run.RunID)
-			if err != nil {
-				return false, err
-			}
+	for _, body := range saved {
+		var reply workflowUserReply
+		if err := json.Unmarshal(body, &reply); err != nil {
+			return nil, err
 		}
-		decisions, err := owner.RecordedUserDecisions(request)
-		if err != nil {
-			return false, err
-		}
-		evidence, err := readWorkflowNativeReplyEvidence(root, run.RunID)
-		if err != nil {
-			return false, err
-		}
-		if len(decisions) == 0 && len(evidence) == 0 {
+		if seen[workflowFeedbackSourceKey(workflowReplySource(reply))] {
 			continue
 		}
-		originalInputs := map[string]*workflowNativeReplyEvidence{}
-		ambiguousEvidence := map[int]bool{}
-		for _, decision := range decisions {
-			var matches []int
-			for index, original := range evidence {
-				if workflowEvidenceMatchesDecision(original, decision) {
-					matches = append(matches, index)
-				}
-			}
-			if len(matches) == 1 {
-				originalInputs[decision.RequestID] = &evidence[matches[0]]
-			} else if len(matches) > 1 {
-				for _, index := range matches {
-					ambiguousEvidence[index] = true
-				}
-			}
-		}
-		readCurrentReplies, observeReply, err := workflowReplyObservations(streams, run)
+		decision, err := f.RecordedUserDecision(reply.RequestID)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		recoverUnseenReply := func(reply workflowUserReply, original *workflowNativeReplyEvidence) (bool, error) {
-			reply, seen, err := observeReply(reply, original)
-			if err != nil || seen {
-				return false, err
-			}
-			if reply.Delivery == "unknown" && workflowReplyPresentationContinues(streams, reply) {
-				return false, nil
-			}
-			*streams.userReply = reply
-			return true, nil
+		if decision != nil && decision.UserInput.Choice == reply.Choice && decision.UserInput.Text == reply.Reason {
+			reply.EventID, reply.Decision, reply.Accepted = decision.EventID, string(decision.Choice), true
 		}
-		legacy := false
-		for _, decision := range decisions {
-			originalEvidence := originalInputs[decision.RequestID]
-			if decision.UserInput == nil {
-				delivered, err := readCurrentReplies()
-				if err != nil {
-					return false, err
-				}
-				seen := false
-				for _, actual := range delivered {
-					seen = seen || actual.RunID == run.RunID && actual.RequestID == decision.RequestID && actual.EventID == decision.EventID
-				}
-				legacy = legacy || !seen
-				continue
-			}
-			input := decision.UserInput
-			reply := workflowReplyFromInput(run.RunID, decision.RequestID, decision.Revision-1, *input).withAcceptedDecision(decision.EventID, decision.Choice)
-			if originalEvidence != nil {
-				reply.Content = originalEvidence.Content
-				reply.Action = originalEvidence.Action
-			}
-			if found, err := recoverUnseenReply(reply, originalEvidence); err != nil || found {
-				return found, err
-			}
-		}
-		if legacy {
-			return false, fmt.Errorf("USER_INPUT_UNAVAILABLE: 原 Decide 已接纳，但旧记录未保存原生输入，无法逐字恢复原补充；原决定保留")
-		}
-		for index := len(evidence) - 1; index >= 0; index-- {
-			original := evidence[index]
-			reply := workflowReplyFromInput(original.RunID, original.RequestID, original.Revision, protocol.ControlUserInput{CallID: original.CallID, Action: original.Action, Choice: original.Choice, Text: original.Text})
-			reply.Content = original.Content
-			if reply.RunID != run.RunID || reply.RequestID == "" || reply.CallID == "" || request != "" && reply.RequestID != request {
-				continue
-			}
-			if originalInputs[original.RequestID] == &evidence[index] {
-				continue
-			}
-			if ambiguousEvidence[index] {
-				return false, fmt.Errorf("USER_INPUT_UNAVAILABLE: 原决定未保存足够的调用身份，无法区分同内容的多次原生回复；原决定与回复均保留")
-			}
-			if found, err := recoverUnseenReply(reply, &original); err != nil || found {
-				return found, err
-			}
-		}
+		return &reply, nil
 	}
-	return false, nil
+	return nil, nil
 }
 
 func acceptedWorkflowUserReply(streams IO) *workflowUserReply {
@@ -439,19 +235,33 @@ func workflowResultUserReply(value map[string]any) bool {
 	if value["userReply"] != nil {
 		return true
 	}
-	switch children := value["children"].(type) {
+	var children []any
+	switch items := value["children"].(type) {
 	case []any:
-		for _, item := range children {
-			if child, ok := item.(map[string]any); ok && workflowResultUserReply(child) {
-				return true
-			}
-		}
+		children = items
 	case map[string]any:
-		for _, item := range children {
-			if child, ok := item.(map[string]any); ok && workflowResultUserReply(child) {
-				return true
-			}
+		for _, item := range items {
+			children = append(children, item)
+		}
+	}
+	for _, item := range children {
+		if child, ok := item.(map[string]any); ok && workflowResultUserReply(child) {
+			return true
 		}
 	}
 	return false
+}
+
+// resumeWorkflowUserReply records the replies the caller presented and loads
+// the run's pending reply into this call. It reports whether one is pending.
+func resumeWorkflowUserReply(streams IO, f *facade.Facade, root, runID string) (bool, error) {
+	if err := presentWorkflowUserReplies(streams, root); err != nil {
+		return false, err
+	}
+	reply, err := pendingWorkflowUserReply(f, root, runID)
+	if err != nil || reply == nil || streams.userReply == nil {
+		return false, err
+	}
+	*streams.userReply = *reply
+	return true, nil
 }

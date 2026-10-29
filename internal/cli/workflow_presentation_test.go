@@ -18,99 +18,37 @@ import (
 	"formal-gates/internal/lifecycle"
 )
 
-func TestWorkflowPresentationContinuesOnlyOneCurrentInteraction(t *testing.T) {
+func TestWorkflowPresentationContinuesOnlyPresentedInteractions(t *testing.T) {
 	ask := facade.PendingAskFace{RequestID: "original-ask", Control: protocol.ControlRecovery, Options: []protocol.AskOption{{ID: "resume", Label: "resume"}}}
 	first := facade.ControlCandidate{Root: "original-root", Run: facade.Run{RunID: "first-run", Revision: 4, PendingAsks: []facade.PendingAskFace{ask}}}
-	second := facade.ControlCandidate{Root: "original-root", Run: facade.Run{RunID: "second-run", Revision: 4, PendingAsks: []facade.PendingAskFace{ask}}}
-	forms := 0
-	streams := IO{nativeForm: func(any) error { forms++; return nil }, presentation: []workflowPresentation{{Source: workflowControlFeedbackSource(first, false)}, {Source: workflowControlFeedbackSource(second, false)}}, presentationStep: &workflowPresentationStep{}}
-	if err := requireWorkflowControlFeedback(streams, first, false); err != nil {
-		t.Fatal("continuation did not select the current interaction", err)
-	}
-	var feedback *workflowControlFeedbackRequired
-	if err := requireWorkflowControlFeedback(streams, second, false); !errors.As(err, &feedback) || forms != 0 {
-		t.Fatal("one continuation skipped a different interaction or approved it", err, forms)
-	}
-	if err := requireWorkflowControlFeedback(streams, first, false); err != nil || forms != 0 {
-		t.Fatal("rechecking the same interaction repeated or approved it", err, forms)
-	}
-}
-
-func TestWorkflowPresentationRoutesConcurrentChildrenAndChangedMaterial(t *testing.T) {
-	ask := facade.PendingAskFace{RequestID: "original-ask", Control: protocol.ControlRecovery, Options: []protocol.AskOption{{ID: "resume", Label: "resume"}}}
-	children := []facade.ControlCandidate{
-		{Root: "original-root", Run: facade.Run{RunID: "first-child", Revision: 4, PendingAsks: []facade.PendingAskFace{ask}}},
-		{Root: "original-root", Run: facade.Run{RunID: "second-child", Revision: 4, PendingAsks: []facade.PendingAskFace{ask}}},
-	}
-	streams := IO{nativeForm: func(any) error { t.Error("routing opened a form"); return nil }, presentationStep: &workflowPresentationStep{}}
-	for _, child := range children {
-		streams.presentation = append(streams.presentation, workflowPresentation{Source: workflowControlFeedbackSource(child, false)})
-	}
-	start := make(chan struct{})
-	results := make(chan error, len(children))
-	for _, child := range children {
-		go func(candidate facade.ControlCandidate) {
-			<-start
-			results <- requireWorkflowControlFeedback(streams, candidate, false)
-		}(child)
-	}
-	close(start)
-	continued, waiting := 0, 0
-	for range children {
-		err := <-results
-		var feedback *workflowControlFeedbackRequired
-		switch {
-		case err == nil:
-			continued++
-		case errors.As(err, &feedback):
-			waiting++
-		default:
-			t.Fatal(err)
-		}
-	}
-	if continued != 1 || waiting != 1 {
-		t.Fatalf("one continuation selected %d children and left %d waiting", continued, waiting)
-	}
-
-	changed := children[0]
+	second := first
+	second.Run.RunID = "second-run"
+	changed := first
 	changed.Run.Revision++
-	streams.presentationStep = &workflowPresentationStep{}
-	var feedback *workflowControlFeedbackRequired
-	if err := requireWorkflowControlFeedback(streams, changed, false); !errors.As(err, &feedback) || !reflect.DeepEqual(feedback.sources, []map[string]string{workflowControlFeedbackSource(changed, false)}) {
-		t.Fatal("changed material did not return its own feedback", err)
+	forms := 0
+	streams := IO{nativeForm: func(any) error { forms++; return nil }, presentation: []workflowPresentation{{Source: workflowControlFeedbackSource(first, false)}}}
+	if err := requireWorkflowControlFeedback(streams, first, false); err != nil {
+		t.Fatal("a presented interaction did not continue", err)
+	}
+	for _, candidate := range []facade.ControlCandidate{second, changed} {
+		var feedback *workflowControlFeedbackRequired
+		if err := requireWorkflowControlFeedback(streams, candidate, false); !errors.As(err, &feedback) || !reflect.DeepEqual(feedback.sources, []map[string]string{workflowControlFeedbackSource(candidate, false)}) {
+			t.Fatal("an unpresented interaction did not return its own feedback", err)
+		}
+	}
+	if forms != 0 {
+		t.Fatal("presentation opened a form", forms)
 	}
 }
 
-func TestWorkflowReplyContinuationStaysBoundToOriginalResponse(t *testing.T) {
-	original := workflowUserReply{RunID: "first-child", RequestID: "original-ask", Revision: 4, CallID: "original-call", Action: "cancel", Reason: "original text", Content: `{"reason":"original text"}`}
-	otherChild := original
-	otherChild.RunID = "second-child"
-	otherCall := original
-	otherCall.CallID = "another-call"
+func TestWorkflowReplySourceIgnoresLaterAcceptance(t *testing.T) {
+	original := workflowUserReply{RunID: "first-child", RequestID: "original-ask", Revision: 4, Action: "accept", Choice: "resume", Reason: "original text"}
+	accepted := original
+	accepted.EventID, accepted.Decision, accepted.Accepted = "original-event", "resume", true
 	changed := original
-	changed.Content = `{"reason":"changed text"}`
-	streams := IO{presentation: []workflowPresentation{{Source: workflowReplyFeedbackSource(original)}}, presentationStep: &workflowPresentationStep{}}
-	start := make(chan struct{})
-	results := make(chan bool, 4)
-	for _, reply := range []workflowUserReply{original, otherChild, otherCall, changed} {
-		go func(reply workflowUserReply) {
-			<-start
-			results <- workflowReplyPresentationContinues(streams, reply)
-		}(reply)
-	}
-	close(start)
-	continued := 0
-	for range 4 {
-		if <-results {
-			continued++
-		}
-	}
-	if continued != 1 || streams.presentationStep.key != "" || len(workflowReplyPresentationSources(streams, original.RunID)) != 1 || len(workflowReplyPresentationSources(streams, otherChild.RunID)) != 0 {
-		t.Fatal("reply routing crossed original responses or became a decision", continued)
-	}
-	streams.replyRecoveryOnly = true
-	if workflowReplyPresentationContinues(streams, original) {
-		t.Fatal("a communication retry used a continuation source to advance")
+	changed.Reason = "changed text"
+	if !reflect.DeepEqual(workflowReplySource(original), workflowReplySource(accepted)) || reflect.DeepEqual(workflowReplySource(original), workflowReplySource(changed)) {
+		t.Fatal("reply source depends on acceptance or ignores the user's text")
 	}
 }
 

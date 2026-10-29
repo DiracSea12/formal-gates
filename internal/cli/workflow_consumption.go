@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -47,17 +48,16 @@ type workflowConsumption struct {
 	} `json:"progress"`
 }
 
-func attachWorkflowReplySources(streams IO, value *workflowConsumption) {
-	if value.UserReply != nil && value.UserReply.Delivery == "unknown" {
-		value.FeedbackSources = appendUniqueWorkflowSource(value.FeedbackSources, workflowReplyFeedbackSource(*value.UserReply))
-	}
-	if value.Run.RunID != "" {
-		for _, source := range workflowReplyPresentationSources(streams, value.Run.RunID) {
-			value.FeedbackSources = appendUniqueWorkflowSource(value.FeedbackSources, source)
+// Every returned reply carries its source; presenting it acknowledges the reply.
+func attachWorkflowReplySources(value *workflowConsumption) {
+	if value.UserReply != nil {
+		source := workflowReplySource(*value.UserReply)
+		if !slices.ContainsFunc(value.FeedbackSources, func(existing map[string]string) bool { return maps.Equal(existing, source) }) {
+			value.FeedbackSources = append(value.FeedbackSources, source)
 		}
 	}
 	for id, child := range value.Children {
-		attachWorkflowReplySources(streams, &child)
+		attachWorkflowReplySources(&child)
 		value.Children[id] = child
 	}
 }
@@ -105,9 +105,6 @@ func consumeWorkflow(streams IO, f *facade.Facade, root, runID string) (result w
 func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, executionContext context.Context) (result workflowConsumption, err error) {
 	streams = workflowReviewOutput(streams)
 	streams.replyRoot = root
-	if len(streams.presentation) != 0 && streams.presentationStep == nil {
-		streams.presentationStep = &workflowPresentationStep{}
-	}
 	if streams.userReply == nil {
 		streams.userReply = &workflowUserReply{}
 	}
@@ -202,19 +199,16 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 		if err != nil && result.Boundary == "" {
 			result.Boundary = "BLOCKED"
 		}
-		attachWorkflowReplySources(streams, &result)
+		attachWorkflowReplySources(&result)
 	}()
-	recoveredReply, err := recoverWorkflowUserReply(streams, f, root, "")
+	pendingReply, err := resumeWorkflowUserReply(streams, f, root, runID)
 	if err != nil {
 		return result, err
 	}
 	for {
-		if recoveredReply || acceptedWorkflowUserReply(streams) != nil {
+		if pendingReply || acceptedWorkflowUserReply(streams) != nil {
 			result.Boundary = "USER_REPLY"
 			return result, nil
-		}
-		if streams.replyRecoveryOnly {
-			return result, fmt.Errorf("USER_INPUT_UNAVAILABLE: 通信中断后未找到可恢复的原生决定；原待办保留，请核对原调用结果后再明确继续")
 		}
 		for id, child := range result.Children {
 			if workflowConsumptionUserReply(child) {

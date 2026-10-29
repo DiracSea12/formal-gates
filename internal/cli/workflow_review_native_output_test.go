@@ -182,9 +182,9 @@ func TestReviewNativeFeedbackContinuesWithoutOutputReceipt(t *testing.T) {
 	if err != nil || len(paths) != 1 {
 		t.Fatal("original Claude form cancellation has no response evidence", paths, err)
 	}
-	var evidence workflowNativeReplyEvidence
-	if err := readJSONFileInto(paths[0], &evidence); err != nil || evidence.Provider != host.Claude || evidence.Session != parent || evidence.CallID != callID || evidence.RequestID != original.PendingAsks[0].RequestID || evidence.Action != "cancel" || evidence.Choice != "" {
-		t.Fatal("Claude response evidence changed the original form or caller", evidence, err)
+	var saved workflowUserReply
+	if err := readJSONFileInto(paths[0], &saved); err != nil || saved.RequestID != original.PendingAsks[0].RequestID || saved.Action != "cancel" || saved.Choice != "" {
+		t.Fatal("Claude response changed the original form", saved, err)
 	}
 	codexRoot := filepath.Join(home, ".codex")
 	t.Setenv("CODEX_HOME", codexRoot)
@@ -201,14 +201,12 @@ func TestReviewNativeFeedbackContinuesWithoutOutputReceipt(t *testing.T) {
 	before := snapshotEngineRunTree(t, root, current.RunID)
 	consumed, err := consumeWorkflow(caller, f, root, current.RunID)
 	reply := consumed.UserReply
-	if err != nil || consumed.Boundary != "USER_REPLY" || reply == nil || reply.Delivery != "unknown" || reply.Accepted || reply.Action != "cancel" || reply.CallID != callID || reply.RequestID != evidence.RequestID || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) {
-		t.Fatal("cross-host recovery did not retain the original cancellation with unknown delivery", reply, err)
+	if err != nil || consumed.Boundary != "USER_REPLY" || reply == nil || *reply != saved || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) {
+		t.Fatal("another host did not receive the original cancellation", reply, err)
 	}
-	result := map[string]any{"isError": false, "structuredContent": map[string]any{"boundary": consumed.Boundary, "userReply": reply}}
-	caller = continueReplySession(t, callerRun, caller, result)
+	caller = replyRetryCaller(t, callerRun, map[string]any{"structuredContent": map[string]any{"userReply": reply}}, "exec")
 	caller.userReply = &workflowUserReply{}
-	recovered, err := recoverWorkflowUserReply(caller, f, root, evidence.RequestID)
-	if err != nil || recovered || caller.userReply.RunID != "" {
-		t.Fatal("the original Claude cancellation repeated after delivery to the current session", recovered, caller.userReply, err)
+	if pending, err := resumeWorkflowUserReply(caller, f, root, current.RunID); err != nil || pending || caller.userReply.RunID != "" {
+		t.Fatal("the original Claude cancellation repeated after it was presented", pending, caller.userReply, err)
 	}
 }

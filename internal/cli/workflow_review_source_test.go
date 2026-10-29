@@ -284,7 +284,7 @@ func TestWorkflowReviewRechecksEachOriginalFindingAndRetainsUserChoices(t *testi
 			t.Fatal("current finding reply did not return before the next decision", consumed.Boundary, forms, err)
 		}
 		next := replyRetryCaller(t, consumed.Run, map[string]any{"structuredContent": map[string]any{"boundary": "USER_REPLY", "userReply": consumed.UserReply}}, "exec")
-		next.nativeForm, next.presentation = streams.nativeForm, streams.presentation
+		next.nativeForm, next.presentation = streams.nativeForm, append(streams.presentation, next.presentation...)
 		streams = next
 	}
 	if forms != len(findings) || len(consumed.Run.PendingAsks) != 0 {
@@ -391,7 +391,7 @@ func TestWorkflowReviewOriginalMCPFormFollowsCompleteOutput(t *testing.T) {
 		t.Fatal("first decision was not retained before next form", err)
 	}
 	next := replyRetryCaller(t, current, frame["result"].(map[string]any), "exec")
-	next.presentation = caller.presentation
+	next.presentation = append(caller.presentation, next.presentation...)
 	caller = next
 	statePath := filepath.Join(root, facade.EngineNamespace, run.RunID, "state.json")
 	before, err := os.ReadFile(statePath)
@@ -410,7 +410,7 @@ func TestWorkflowReviewOriginalMCPFormFollowsCompleteOutput(t *testing.T) {
 	}
 	shown := caller.presentation
 	caller = replyRetryCaller(t, current, frame["result"].(map[string]any), "exec")
-	caller.presentation = shown
+	caller.presentation = append(shown, caller.presentation...)
 	for _, attempt := range []string{"cancel-second", "missing-reason", "retry-second"} {
 		drive(attempt)
 		form := read()
@@ -447,7 +447,7 @@ func TestWorkflowReviewOriginalMCPFormFollowsCompleteOutput(t *testing.T) {
 			}
 			shown := caller.presentation
 			caller = replyRetryCaller(t, current, frame["result"].(map[string]any), "exec")
-			caller.presentation = shown
+			caller.presentation = append(shown, caller.presentation...)
 			continue
 		}
 		if frame["result"].(map[string]any)["isError"] != false {

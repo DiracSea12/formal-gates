@@ -336,7 +336,7 @@ for (const thrown of [false, true]) {
   assert.strictEqual((await run(consumer, consumerCatalog, {sourceTool: 'mcp__formal_gates__program_source', root: 'original-root', run: 3})).structuredContent, terminal)
   assert.equal(attempts.length, 4)
   assert.ok(attempts.every(input => input === attempts[0]), 'communication recovery must reuse the exact original consumer request')
-  assert.deepEqual(restrictions, [undefined, true, true, true], 'only communication recovery may restrict the existing invocation')
+  assert.deepEqual(restrictions, [undefined, undefined, undefined, undefined], 'communication recovery must not add arguments to the original request')
 }
 for (const message of [
   'native invocation failed: timed out awaiting tools/call after 300s',
@@ -387,15 +387,14 @@ for (const target of ['drive', 'confirm_control']) {
   const catalog = [...consumerCatalog, {name: 'mcp__formal_gates__confirm_control'}]
   const selection = {sourceTool: 'mcp__formal_gates__program_source', root: 'original', ...(target === 'confirm_control' ? {candidate: 7} : {})}
   await assert.rejects(run(tools, catalog, selection), /USER_INPUT_UNAVAILABLE/)
-  assert.deepEqual(restrictions, [undefined, true], 'an unavailable accepted reply must stop automatic continuation')
+  assert.deepEqual(restrictions, [undefined, undefined], 'a reconnected call must repeat the original request unchanged')
   const actual = {isError: false, structuredContent: {boundary: 'USER_REPLY', userReply: {accepted: true}}}
   tools[`mcp__formal_gates__${target}`] = async request => {
-    assert.equal(request.replyRecoveryOnly, undefined, 'a new explicit operation cannot inherit another invocation restriction')
     return actual
   }
   assert.strictEqual(await run(tools, catalog, selection), actual)
 }
-console.log('PASS: timeout reconnect only recovers accepted input; unavailable input stops, and new explicit operations remain independent')
+console.log('PASS: timeout reconnect repeats the original request; a returned error stops, and new explicit operations remain independent')
 
 for (const rejected of [false, true]) {
   for (const nested of [false, true]) {

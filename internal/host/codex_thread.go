@@ -25,7 +25,6 @@ type CodexThread struct {
 	ForkedFromID     string
 	InheritedHistory bool
 	Turns            []CodexTurn
-	Messages         []CodexMessage
 	IncomingTasks    []CodexIncomingTask
 	Children         map[string]string
 	Workspace        string
@@ -39,12 +38,6 @@ type CodexIncomingTask struct {
 type CodexTurn = InvocationTurn
 
 type CodexToolCall = InvocationToolCall
-
-// CodexMessage is a completed native conversation item, not model history.
-type CodexMessage struct {
-	Turn, Text string
-	SourceLine int
-}
 
 var codexThreadID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
@@ -173,8 +166,6 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 			Cwd               string          `json:"cwd"`
 			Item              struct {
 				Type, ID, Server, Tool, Status string
-				Phase                          string
-				Content                        []struct{ Type, Text string }
 				AgentThreadID                  string `json:"agent_thread_id"`
 				AgentPath                      string `json:"agent_path"`
 				Arguments                      json.RawMessage
@@ -242,17 +233,6 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 				}
 				if payload.ThreadID != thread.ID || !knownTurn {
 					return thread, fmt.Errorf("native item does not identify thread %s turn %s", thread.ID, turn.ID)
-				}
-				if item.Type == "AgentMessage" && (item.Phase == "" || item.Phase == "commentary" || item.Phase == "final_answer") {
-					var text string
-					for _, block := range item.Content {
-						if block.Type == "Text" {
-							text += block.Text
-						}
-					}
-					if item.ID != "" && text != "" {
-						thread.Messages = append(thread.Messages, CodexMessage{Turn: payload.TurnID, Text: text, SourceLine: lineNumber})
-					}
 				}
 				if item.Type == "SubAgentActivity" && item.AgentThreadID != "" && item.AgentPath != "" {
 					if thread.Children == nil {
@@ -326,7 +306,7 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 				if payload.Name == "" {
 					return thread, fmt.Errorf("tool call %s has no name", payload.CallID)
 				}
-				turn.Tools = append(turn.Tools, CodexToolCall{Type: payload.Type, ItemID: payload.ID, SourceLine: lineNumber, CallID: payload.CallID, Namespace: payload.Namespace, Name: payload.Name, Arguments: payload.Arguments, Input: payload.Input})
+				turn.Tools = append(turn.Tools, CodexToolCall{Type: payload.Type, ItemID: payload.ID, CallID: payload.CallID, Namespace: payload.Namespace, Name: payload.Name, Arguments: payload.Arguments, Input: payload.Input})
 				continue
 			}
 			matched := false
@@ -334,9 +314,6 @@ func parseCodexThread(raw []byte) (CodexThread, error) {
 				call := &turn.Tools[index]
 				if call.CallID == payload.CallID && payload.Type == call.Type+"_output" {
 					call.Output, matched = payload.Output, true
-					call.Outputs = append(call.Outputs, payload.Output)
-					call.OutputLines = append(call.OutputLines, lineNumber)
-					call.OutputNames = append(call.OutputNames, payload.Name)
 					break
 				}
 			}

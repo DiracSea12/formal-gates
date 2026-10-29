@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -290,4 +291,23 @@ func TestCodexConsumerProjectsUnclaimedWorkFromAnotherConversation(t *testing.T)
 	if starts != 0 || !errors.Is(err, context.DeadlineExceeded) || observed.Boundary != "INTERRUPTED" {
 		t.Fatal("consumer did not wait on the existing native reservation", starts, observed.Boundary, err)
 	}
+}
+
+func replySessionCaller(t *testing.T, run facade.Run) IO {
+	t.Helper()
+	const session = "01900000-0000-7000-8000-000000000099"
+	const turn, item = "another-controller-turn", "another-controller-item"
+	records := []map[string]any{
+		{"type": "session_meta", "payload": map[string]any{"id": session, "source": "vscode"}},
+		{"type": "event_msg", "payload": map[string]any{"type": "task_started", "turn_id": turn}},
+		{"type": "turn_context", "payload": map[string]any{"turn_id": turn, "model": "controller-model", "effort": "high"}},
+		{"type": "response_item", "payload": map[string]any{"type": "custom_tool_call", "id": item, "call_id": "another-controller-call", "name": "exec", "input": "continue the original pending control", "internal_chat_message_metadata_passthrough": map[string]string{"turn_id": turn}}},
+	}
+	var body strings.Builder
+	for _, record := range records {
+		body.Write(mustJSON(t, record))
+		body.WriteByte('\n')
+	}
+	mustWriteCLI(t, filepath.Join(run.Settings.Values.Native["codexConfigRoot"], "sessions", "2026", "10", "25", "rollout-controller-"+session+".jsonl"), body.String())
+	return IO{Context: context.Background(), Stdout: io.Discard, Stderr: io.Discard, owner: &facade.OwnerBinding{Session: session, Provider: host.Codex}, nativeSource: &workflowNativeSource{Session: session, Transport: "codex-code-mode"}, nativeTurn: turn, nativeMetadata: mustJSON(t, map[string]any{"itemId": item, "callId": "nested-another-controller-call", "x-codex-turn-metadata": map[string]string{"thread_id": session, "turn_id": turn}})}
 }

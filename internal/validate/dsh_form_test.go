@@ -22,7 +22,7 @@ func init() {
 	}
 }
 
-func TestDSHSDKReplyOutputAndObservation(t *testing.T) {
+func TestDSHSDKReplyOutput(t *testing.T) {
 	sdk := os.Getenv("FORMAL_GATES_DSH_SDK_ROOT")
 	if sdk == "" {
 		t.Skip("installed DSH SDK root not supplied")
@@ -77,49 +77,7 @@ func dshReplyPeer() {
 		case "tools/list":
 			send(map[string]any{"id": frame.ID, "result": map[string]any{"tools": []any{map[string]any{"name": "drive", "inputSchema": map[string]any{"type": "object"}}}}})
 		case "tools/call":
-			var params struct {
-				Arguments struct{ Mode string }
-				Meta      struct {
-					CallID      string `json:"formal-gates/call-id"`
-					Observation *struct {
-						Session string            `json:"session"`
-						CallID  string            `json:"callId"`
-						Results []json.RawMessage `json:"results"`
-					} `json:"formal-gates/reply-observation"`
-				} `json:"_meta"`
-			}
-			if json.Unmarshal(frame.Params, &params) != nil {
-				continue
-			}
-			boundary := "USER_REPLY"
-			view := map[string]any{"boundary": boundary, "userReply": map[string]any{"runId": "original-run", "requestId": "original-request", "revision": 4, "callId": "first-call", "choice": "CANCEL", "reason": "  原话\n保留空白  ", "content": `{"choice":"CANCEL","reason":"  原话\n保留空白  "}`, "accepted": false}}
-			if params.Arguments.Mode == "continued" {
-				if params.Meta.Observation == nil || params.Meta.Observation.Session != "original-reply-session" || params.Meta.Observation.CallID != params.Meta.CallID || len(params.Meta.Observation.Results) != 1 {
-					send(map[string]any{"id": frame.ID, "error": map[string]any{"message": "missing original SDK tool result: " + string(frame.Params)}})
-					continue
-				}
-				var blocks []struct{ Type, Text string }
-				if json.Unmarshal(params.Meta.Observation.Results[0], &blocks) != nil || len(blocks) < 2 {
-					send(map[string]any{"id": frame.ID, "error": map[string]any{"message": "original SDK result content changed"}})
-					continue
-				}
-				var original struct {
-					StructuredContent struct {
-						UserReply struct{ CallID, Choice, Reason, Content string }
-					} `json:"structuredContent"`
-				}
-				if json.Unmarshal([]byte(blocks[len(blocks)-1].Text), &original) != nil || original.StructuredContent.UserReply.CallID != "first-call" || original.StructuredContent.UserReply.Choice != "CANCEL" || original.StructuredContent.UserReply.Reason != "  原话\n保留空白  " || original.StructuredContent.UserReply.Content != `{"choice":"CANCEL","reason":"  原话\n保留空白  "}` {
-					send(map[string]any{"id": frame.ID, "error": map[string]any{"message": "original native reply changed"}})
-					continue
-				}
-				view = map[string]any{"boundary": "ASK", "originalCall": original.StructuredContent.UserReply.CallID}
-			} else if params.Arguments.Mode == "indirect" {
-				if params.Meta.Observation != nil {
-					send(map[string]any{"id": frame.ID, "error": map[string]any{"message": "indirect call was falsely observed"}})
-					continue
-				}
-				view = map[string]any{"boundary": "USER_INPUT_UNAVAILABLE"}
-			}
+			view := map[string]any{"boundary": "USER_REPLY", "userReply": map[string]any{"runId": "original-run", "requestId": "original-request", "revision": 4, "choice": "CANCEL", "reason": "  原话\n保留空白  ", "content": `{"choice":"CANCEL","reason":"  原话\n保留空白  "}`, "accepted": false}}
 			send(map[string]any{"id": frame.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "原待办保留。"}}, "structuredContent": view}})
 		}
 	}

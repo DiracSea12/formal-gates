@@ -29,7 +29,6 @@ async function drive(request, name = driveName) {
       const occupied = message.includes('a native confirmation is pending; retry this request after it finishes')
       if (!message.startsWith('tool call error:') || (!timeout && !(reconnecting && occupied))) throw error
       reconnecting = true
-      original.replyRecoveryOnly = true
       await new Promise(resolve => setTimeout(resolve, 1000))
     }
   }

@@ -59,8 +59,7 @@ func requireWorkflowReviewFeedback(streams IO, run facade.Run) error {
 			sources = append(sources, report.Source)
 		}
 	}
-	body, _ := json.Marshal(sources)
-	if workflowPresentationContinues(streams, sources, "review:"+string(body)) {
+	if workflowPresentationContinues(streams, sources) {
 		return nil
 	}
 	return &workflowReviewFeedbackRequired{feedback: feedback, sources: sources}

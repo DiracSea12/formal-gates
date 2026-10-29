@@ -71,9 +71,8 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 			return nil, err
 		}
 		var context struct {
-			Owner       *facade.OwnerBinding            `json:"formal-gates/owner"`
-			Provider    string                          `json:"formal-gates/provider"`
-			ReplySource *workflowNativeReplyObservation `json:"formal-gates/reply-observation"`
+			Owner    *facade.OwnerBinding `json:"formal-gates/owner"`
+			Provider string               `json:"formal-gates/provider"`
 		}
 		if len(metadata) != 0 {
 			if err := json.Unmarshal(metadata, &context); err != nil {
@@ -100,13 +99,6 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 		current.owner = context.Owner
 		current.nativeMetadata = metadata
 		current.nativeSource = source
-		if context.ReplySource != nil && context.Owner != nil && context.Owner.Session == context.ReplySource.Session {
-			callID, callErr := workflowNativeReplyCallID(metadata)
-			descriptor, providerErr := host.Lookup(context.Provider)
-			if callErr == nil && providerErr == nil && descriptor.ID == host.DeepSeek && callID != "" && callID == context.ReplySource.CallID {
-				current.nativeReplySource = context.ReplySource
-			}
-		}
 		current.Context = callCtx
 		current.nativeChild = pinger.NativeChild
 		current.nativeChildAvailable = pinger.SupportsNativeChild
@@ -143,8 +135,7 @@ func confirmationTools() []any {
 	}
 	tool := func(name, description string, properties map[string]any, required ...string) any {
 		if name == "drive" || name == "confirm_control" || name == "confirm_conversation" {
-			properties["replyRecoveryOnly"] = map[string]any{"type": "boolean", "description": "Invocation-local communication retry restriction: recover the original native reply without opening another form or advancing pending work. Its acceptance and delivery status remain explicit. Explicit new operations omit this field."}
-			properties["presentation"] = map[string]any{"type": "array", "description": "After explaining feedback in chat, pass its original feedbackSources to select the next interaction. For an original USER_REPLY with unknown delivery, carry its returned feedbackSources when explicitly continuing. These sources route the interaction only; they do not prove delivery, user decision, permission, or host identity.", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "problem": map[string]any{"type": "string"}, "fix": map[string]any{"type": "string"}}, "additionalProperties": false}}
+			properties["presentation"] = map[string]any{"type": "array", "description": "After explaining feedback in chat, pass its original feedbackSources to select the next interaction. After a USER_REPLY, pass its returned feedbackSources to acknowledge the reply. These sources route the interaction only; they do not prove a user decision, permission, or host identity.", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "problem": map[string]any{"type": "string"}, "fix": map[string]any{"type": "string"}}, "additionalProperties": false}}
 		}
 		properties["source"] = map[string]any{"type": "object", "description": "Native host integration envelope. Codex Code Mode selects transport and may request exact interruption observation on drive; conversation and turn come from original host metadata.", "properties": map[string]any{"session": map[string]any{"type": "string"}, "agent": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string", "enum": []string{"codex-code-mode"}}}, "additionalProperties": false}
 		if name == "drive" {
@@ -157,8 +148,8 @@ func confirmationTools() []any {
 		return entry
 	}
 	return []any{
-		tool("program_source", "Read the installed Codex Code Mode driver. Run it with the original root/run selection and sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call it again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the original input; if delivery is unknown, pass its feedbackSources when explicitly continuing. Source positions only select the interaction and never establish delivery, identity, permission, or a user decision. Preserve the returned MCP response and do not invent child identities.", map[string]any{}),
-		tool("drive", "Continue the original selected workflow through its existing consumer. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call drive again with the returned feedbackSources as presentation source values. At USER_REPLY, read the original input; if delivery is unknown, pass its feedbackSources when explicitly continuing. These sources select the interaction only and never establish delivery, permission, or a user decision. Issued work, native forms, and full-test authorization retain their original owners.", map[string]any{
+		tool("program_source", "Read the installed Codex Code Mode driver. Run it with the original root/run selection and sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call it again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then pass its feedbackSources when continuing; an unpresented reply is returned again. Source positions only select the interaction and never establish identity, permission, or a user decision. Preserve the returned MCP response and do not invent child identities.", map[string]any{}),
+		tool("drive", "Continue the original selected workflow through its existing consumer. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call drive again with the returned feedbackSources as presentation source values. At USER_REPLY, read the user's original input, then pass its feedbackSources as presentation when continuing; an unpresented reply is returned again. These sources select the interaction only and never establish permission or a user decision. Issued work, native forms, and full-test authorization retain their original owners.", map[string]any{
 			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
 			"dispatchErrors": map[string]any{"type": "array", "description": "Fixed native driver reports actual failed calls as effect-unknown evidence; this never grants retry or completes a worker.", "items": map[string]any{"type": "object"}},
 		}),
@@ -217,20 +208,6 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if restriction, exists := fields["replyRecoveryOnly"]; exists {
-		if name != "drive" && name != "confirm_control" && name != "confirm_conversation" {
-			return nil, fmt.Errorf("reply recovery belongs to the controlling drive or original control confirmation")
-		}
-		if err := harness.StrictDecode(restriction, &invocation.replyRecoveryOnly); err != nil {
-			return nil, err
-		}
-		delete(fields, "replyRecoveryOnly")
-		var err error
-		raw, err = json.Marshal(fields)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if declaration, exists := fields["presentation"]; exists {
 		if name != "drive" && name != "confirm_control" && name != "confirm_conversation" {
 			return nil, fmt.Errorf("presentation belongs to the controlling drive or original control confirmation")
@@ -245,15 +222,11 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 			return nil, err
 		}
 	}
-	if len(invocation.presentation) != 0 {
-		invocation.presentationStep = &workflowPresentationStep{}
-	}
 	invocation.nativeChild, invocation.nativeChildAvailable = streams.nativeChild, streams.nativeChildAvailable
 	invocation.nativeControl = streams.nativeControl
 	invocation.nativeSource = streams.nativeSource
 	invocation.nativeTurn = streams.nativeTurn
 	invocation.nativeMetadata = streams.nativeMetadata
-	invocation.nativeReplySource = streams.nativeReplySource
 	invocation.nativeConfirmation = func(ctx context.Context) func(any) error {
 		return harness.ConfirmationWithContext(ctx, confirm)
 	}
@@ -295,7 +268,7 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 		if err := harness.StrictDecode(raw, &input); err != nil {
 			return nil, err
 		}
-		return map[string]any{"source": validate.CodexWorkerProgram(), "instruction": "Load this source in one allowed Code Mode cell using AsyncFunction(tools, ALL_TOOLS, input), passing the actual tools and original root/run selection plus sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call the program again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the original input; if delivery is unknown, carry its original feedbackSources when explicitly continuing. Sources select the interaction only and never establish delivery, identity, permission, or a user decision. Return the original MCP response unchanged; do not invent child identities."}, nil
+		return map[string]any{"source": validate.CodexWorkerProgram(), "instruction": "Load this source in one allowed Code Mode cell using AsyncFunction(tools, ALL_TOOLS, input), passing the actual tools and original root/run selection plus sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call the program again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then carry its feedbackSources when continuing; an unpresented reply is returned again. Sources select the interaction only and never establish identity, permission, or a user decision. Return the original MCP response unchanged; do not invent child identities."}, nil
 	case "drive":
 		var input struct {
 			Root           string                           `json:"root"`
@@ -570,8 +543,9 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 		if view == nil {
 			view = map[string]any{}
 		}
-		if invocation.userReply.RunID != "" {
-			view["userReply"] = invocation.userReply
+		if _, reported := view["userReply"]; !reported && invocation.userReply.RunID != "" {
+			sources, _ := view["feedbackSources"].([]any)
+			view["userReply"], view["feedbackSources"] = invocation.userReply, append(sources, workflowReplySource(*invocation.userReply))
 		}
 		var replyRequired *harness.FormReplyRequired
 		if errors.As(err, &replyRequired) && invocation.userReply.RunID != "" {
@@ -590,11 +564,11 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 	if err != nil {
 		var feedback *workflowControlFeedbackRequired
 		if errors.As(err, &feedback) {
-			return map[string]any{"boundary": "HOST_FEEDBACK", "feedback": feedback.feedback, "feedbackSources": workflowFeedbackReplySources(invocation, feedback.sources)}, nil
+			return map[string]any{"boundary": "HOST_FEEDBACK", "feedback": feedback.feedback, "feedbackSources": feedback.sources}, nil
 		}
 		var reviewFeedback *workflowReviewFeedbackRequired
 		if errors.As(err, &reviewFeedback) {
-			return map[string]any{"boundary": "HOST_FEEDBACK", "feedback": reviewFeedback.feedback, "feedbackSources": workflowFeedbackReplySources(invocation, reviewFeedback.sources)}, nil
+			return map[string]any{"boundary": "HOST_FEEDBACK", "feedback": reviewFeedback.feedback, "feedbackSources": reviewFeedback.sources}, nil
 		}
 		return nil, err
 	}

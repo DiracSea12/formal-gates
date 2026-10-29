@@ -457,9 +457,6 @@ func workflowConsumptionText(view map[string]any) string {
 			} else {
 				text = "已找回本次原生回复，但决定尚未接纳；原待办保留。"
 			}
-			if reply.Delivery == "unknown" {
-				text += " 原会话是否已收到这条回复尚不明确。"
-			}
 		}
 	case "BLOCKED", "WAIT":
 		text = "流程正在等待当前依赖或待办；已接纳的结果保留。"
@@ -521,7 +518,7 @@ func printCurrentWorkflowConsumption(streams IO, f *facade.Facade, value workflo
 	if executionErr == nil && workflowConsumptionUserReply(value) {
 		value.Boundary = "USER_REPLY"
 	}
-	attachWorkflowReplySources(streams, &value)
+	attachWorkflowReplySources(&value)
 	if machine {
 		return printWorkflowConsumption(streams, value, executionErr)
 	}

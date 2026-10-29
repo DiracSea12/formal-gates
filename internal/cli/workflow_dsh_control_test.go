@@ -110,9 +110,9 @@ func testWorkflowDSHNativeReply(t *testing.T, mode string) {
 		t.Fatalf("actual SDK reply chain: %v\n%s", err, output)
 	}
 	after, err := f.Show()
-	decisions, decisionErr := f.RecordedUserDecisions(before.PendingAsks[0].RequestID)
-	if err != nil || decisionErr != nil || after.Revision != before.Revision+1 || len(after.PendingAsks) != 0 || len(decisions) != 1 || decisions[0].UserInput == nil || decisions[0].UserInput.Text != "The actual explicit disposition" || after.Review.Actions[0].Candidates[0].Findings[0].EffectiveDecision != "DEFER" {
-		t.Fatal("only the later explicit native choice may decide the original finding", after.Revision, decisions, err, decisionErr)
+	decision, decisionErr := f.RecordedUserDecision(before.PendingAsks[0].RequestID)
+	if err != nil || decisionErr != nil || after.Revision != before.Revision+1 || len(after.PendingAsks) != 0 || decision == nil || decision.UserInput.Text != "The actual explicit disposition" || after.Review.Actions[0].Candidates[0].Findings[0].EffectiveDecision != "DEFER" {
+		t.Fatal("only the later explicit native choice may decide the original finding", after.Revision, decision, err, decisionErr)
 	}
 	t.Log(string(output))
 }

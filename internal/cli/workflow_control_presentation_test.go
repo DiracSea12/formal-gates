@@ -539,10 +539,8 @@ func TestWorkflowCandidateFeedbackUsesOriginalMCPEnvelope(t *testing.T) {
 		return nil
 	})
 	recovered, _ := nativeReplyResult(t, result)["userReply"].(map[string]any)
-	delivery := recovered["delivery"]
-	delete(recovered, "delivery")
-	if result["isError"] != false || forms != 0 || delivery != "unknown" || !reflect.DeepEqual(recovered, originalReply) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) {
-		t.Fatal("reopening the accepted original candidate lost its reply, claimed its delivery or changed state", result, forms)
+	if result["isError"] != false || forms != 0 || !reflect.DeepEqual(recovered, originalReply) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) {
+		t.Fatal("reopening the accepted original candidate lost its reply or changed state", result, forms)
 	}
 	caller = replyRetryCaller(t, current, result, "wait")
 	result, forms = reviewRequirementNativeCallAs(t, root, candidate, caller, false, func(map[string]any) map[string]any {

@@ -50,13 +50,10 @@ type IO struct {
 	nativeSource        *workflowNativeSource
 	nativeTurn          string
 	nativeMetadata      json.RawMessage
-	nativeReplySource   *workflowNativeReplyObservation
 	reviewOutput        func(string) error
 	userReply           *workflowUserReply
 	replyRoot           string
 	presentation        []workflowPresentation
-	presentationStep    *workflowPresentationStep
-	replyRecoveryOnly   bool
 	panelCtl            *panelController
 }
 
@@ -668,9 +665,6 @@ func runWorkflowDrive(args []string, streams IO) (int, error) {
 
 func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	streams = workflowReviewOutput(streams)
-	if len(streams.presentation) != 0 && streams.presentationStep == nil {
-		streams.presentationStep = &workflowPresentationStep{}
-	}
 	fs := newFlagSet("workflow submit", streams)
 	machine := fs.Bool("machine", false, "print the complete program projection for machine consumers")
 	root := fs.String("root", ".", "repository root")
@@ -838,27 +832,16 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	}
 	var acceptance protocol.Acceptance
 	var run facade.Run
-	if saved != nil && (saved.Event.Decide != nil || workflowRequirementPackage(*saved) != nil) {
-		request := string(saved.Event.ID)
-		if saved.Event.Decide != nil {
-			request = string(saved.Event.Decide.Request)
-		} else if saved.Event.Request != nil && saved.Event.Request.Request != "" {
-			request = string(saved.Event.Request.Request)
-		}
-		recovered, err := recoverWorkflowUserReply(streams, f, *root, request)
+	pending, err := resumeWorkflowUserReply(streams, f, *root, saved.Run.RunID)
+	if err != nil {
+		return 1, err
+	}
+	if pending {
+		current, err := f.Show()
 		if err != nil {
 			return 1, err
 		}
-		if recovered {
-			current, err := f.Show()
-			if err != nil {
-				return 1, err
-			}
-			return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current, Boundary: "USER_REPLY", UserReply: streams.userReply}, *machine, nil)
-		}
-	}
-	if streams.replyRecoveryOnly {
-		return 1, fmt.Errorf("USER_INPUT_UNAVAILABLE: 通信中断后未找到可恢复的原生决定；原待办保留，请核对原调用结果后再明确继续")
+		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current, Boundary: "USER_REPLY", UserReply: streams.userReply}, *machine, nil)
 	}
 	saved.Confirmation = string(streams.confirmationChannel)
 	confirmation := streams.confirmation

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 原生回复送达改为待确认提示（2026-10-29）
+
+- 改动：原生表单回复在提交决定前存入 run 的 `payloads/native-replies`；`drive` 与原控制确认在调用方以 `presentation` 交回该回复的 `feedbackSources` 之前，先返回 `USER_REPLY`。中断后的补送因此不再读取 Codex、Claude 或 DSH 会话记录。
+- 移除：`replyRecoveryOnly` 参数、按会话与 call-id 核对回复证据、按调用记步骤的展示状态，以及 DSH 插件的 `formal-gates/reply-observation` 元数据。
+- 简化：控制确认只在用户作答后核对一次 revision 与保存配置。
+- 边界：跳过、回到已完成节点及意见处置仍由 engine 要求专用确认窗口，不受本次改动影响。
+
 ### 职责提示词公共块（2026-10-25）
 
 - 改动：多个职责共用的规则移入 `prompts/shared/*.md`，动作提示词在 frontmatter `shared` 列表中引用；程序加载提示词目录时按列表顺序接在动作正文之后并去掉 frontmatter，签发材料照常冻结展开后的全文。`prompts/shared` 列入可编辑提示词，重装保留本地修改。

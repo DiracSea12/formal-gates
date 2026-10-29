@@ -259,27 +259,27 @@ func TestNativeReviewSingleStepRetainsOriginalReply(t *testing.T) {
 					return map[string]any{"action": action, "content": content}
 				})
 				reply := nativeReplyResult(t, result)["userReply"].(map[string]any)
-				if forms != 1 || result["isError"] != (action == "cancel") || reply["accepted"] != (action == "accept") || reply["action"] != action || reply["callId"] != "nested-mcp-call" || reply["content"] != string(mustJSON(t, content)) {
+				if forms != 1 || result["isError"] != (action == "cancel") || reply["accepted"] != (action == "accept") || reply["action"] != action || reply["content"] != string(mustJSON(t, content)) {
 					t.Fatal("single-step form lost its actual response", result, forms)
 				}
 				paths, err := facade.OriginalPayloadPaths(workflowPayloadDirectory(root, original.RunID, "native-replies"))
 				if err != nil || len(paths) != 1 {
 					t.Fatal("single-step form did not retain exactly one response", paths, err)
 				}
-				var evidence workflowNativeReplyEvidence
-				if err := readJSONFileInto(paths[0], &evidence); err != nil || evidence.RunID != original.RunID || evidence.RequestID != reply["requestId"] || evidence.Session != feedbackParent || evidence.CallID != reply["callId"] || evidence.Action != action || evidence.Content != reply["content"] || evidence.Text != content["reason"] {
-					t.Fatal("original response evidence lost form content or identity", evidence, err)
+				var saved workflowUserReply
+				if err := readJSONFileInto(paths[0], &saved); err != nil || saved.RunID != original.RunID || saved.RequestID != reply["requestId"] || saved.Action != action || saved.Content != reply["content"] || saved.Reason != content["reason"] {
+					t.Fatal("saved response lost form content", saved, err)
 				}
-				decisions, err := f.RecordedUserDecisions(evidence.RequestID)
+				decision, err := f.RecordedUserDecision(saved.RequestID)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if action == "accept" {
-					if len(decisions) != 1 || decisions[0].EventID != reply["eventId"] || decisions[0].UserInput == nil || decisions[0].UserInput.CallID != evidence.CallID || decisions[0].UserInput.Action != action || decisions[0].UserInput.ContentDigest != workflowReplyContentDigest(evidence.Content) {
-						t.Fatal("accepted decision was not bound to the original form", decisions)
+					if decision == nil || decision.EventID != reply["eventId"] || decision.UserInput.Action != action || decision.UserInput.Text != saved.Reason {
+						t.Fatal("accepted decision was not bound to the original form", decision)
 					}
-				} else if len(decisions) != 0 {
-					t.Fatal("cancelled form created a decision", decisions)
+				} else if decision != nil {
+					t.Fatal("cancelled form created a decision", decision)
 				}
 				current, err := f.Show()
 				if err != nil {
@@ -288,21 +288,23 @@ func TestNativeReviewSingleStepRetainsOriginalReply(t *testing.T) {
 				caller := replyRetryCaller(t, current, result, delivery)
 				caller.userReply = &workflowUserReply{}
 				before := snapshotEngineRunTree(t, root, original.RunID)
-				found, err := recoverWorkflowUserReply(caller, f, root, evidence.RequestID)
-				if err != nil || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, original.RunID)) {
-					t.Fatal("recovery changed the original facts", err)
+				found, err := resumeWorkflowUserReply(caller, f, root, original.RunID)
+				if err != nil {
+					t.Fatal("recovery failed", err)
+				}
+				for path, body := range before {
+					if snapshotEngineRunTree(t, root, original.RunID)[path] != body {
+						t.Fatal("recovery changed the original facts", path)
+					}
 				}
 				if delivery == "exec" {
 					if found {
-						t.Fatal("a delivered native reply was repeated", caller.userReply)
+						t.Fatal("a presented native reply was repeated", caller.userReply)
 					}
 				} else {
 					var expected workflowUserReply
 					if err := json.Unmarshal(mustJSON(t, reply), &expected); err != nil {
 						t.Fatal(err)
-					}
-					if delivery == "no output" {
-						expected.Delivery = "unknown"
 					}
 					if !found || *caller.userReply != expected {
 						t.Fatal("recovery did not return the exact original reply", found, caller.userReply, expected)
@@ -520,7 +522,7 @@ func TestNativeReviewChoiceTextKeepsOriginalDecisionAndReply(t *testing.T) {
 			})
 			view := nativeReplyResult(t, result)
 			reply := view["userReply"].(map[string]any)
-			if forms != 1 || reply["accepted"] != tc.accepted || reply["content"] != string(mustJSON(t, content)) || reply["action"] != tc.action || reply["callId"] != "nested-mcp-call" {
+			if forms != 1 || reply["accepted"] != tc.accepted || reply["content"] != string(mustJSON(t, content)) || reply["action"] != tc.action {
 				t.Fatal("raw reply or binding lost", result)
 			}
 			current, err := f.Show()
@@ -547,15 +549,15 @@ func TestNativeReviewChoiceTextKeepsOriginalDecisionAndReply(t *testing.T) {
 			if err != nil || len(paths) != 1 {
 				t.Fatal(paths, err)
 			}
-			var evidence workflowNativeReplyEvidence
-			if err := readJSONFileInto(paths[0], &evidence); err != nil || evidence.Content != reply["content"] {
-				t.Fatal(evidence, err)
+			var saved workflowUserReply
+			if err := readJSONFileInto(paths[0], &saved); err != nil || saved.Content != reply["content"] {
+				t.Fatal(saved, err)
 			}
 			before := snapshotEngineRunTree(t, root, original.RunID)
 			caller := replyRetryCaller(t, current, result, "no output")
 			caller.userReply = &workflowUserReply{}
-			found, err := recoverWorkflowUserReply(caller, f, root, evidence.RequestID)
-			if err != nil || !found || caller.userReply.Content != evidence.Content || caller.userReply.Accepted != tc.accepted || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, original.RunID)) {
+			found, err := resumeWorkflowUserReply(caller, f, root, original.RunID)
+			if err != nil || !found || caller.userReply.Content != saved.Content || caller.userReply.Accepted != tc.accepted || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, original.RunID)) {
 				t.Fatal("original reply recovery changed", found, err, caller.userReply)
 			}
 		})

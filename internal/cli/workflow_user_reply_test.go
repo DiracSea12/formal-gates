@@ -37,51 +37,86 @@ func TestNativeControlReturnsUnacceptedReplyWithoutReopeningForm(t *testing.T) {
 	}
 }
 
-func TestNativeReplyEvidenceRetainsOriginalProviderIdentity(t *testing.T) {
-	metadata := mustJSON(t, map[string]any{"itemId": "original-item", "callId": "original-call", "x-codex-turn-metadata": map[string]string{"thread_id": feedbackParent, "turn_id": "original-turn"}})
-	original := workflowNativeReplyEvidence{Session: feedbackParent, Metadata: metadata}
-	if !workflowCodexReplyEvidence(&original) {
-		t.Fatal("provider-less evidence lost its complete original Codex metadata")
-	}
-	original.Provider = host.Claude
-	if workflowCodexReplyEvidence(&original) {
-		t.Fatal("a different recorded provider was inferred from a matching session")
-	}
-	original.Provider = ""
-	original.Session = "another-session"
-	if workflowCodexReplyEvidence(&original) || workflowCodexReplyEvidence(nil) {
-		t.Fatal("incomplete or mismatched original identity was guessed")
-	}
-}
-
-func TestNativeReplyAttributionKeepsCancelledAndDifferentCallsSeparate(t *testing.T) {
-	legacy := protocol.RecordedDecision{RequestID: "original-request", UserInput: &protocol.ControlUserInput{Session: "original-session", Choice: "CONFIRM", Text: "original text"}}
-	original := workflowNativeReplyEvidence{Session: "original-session", RequestID: "original-request", CallID: "first-call", Action: "accept", Choice: "CONFIRM", Text: "original text", Content: `{"choice":"CONFIRM","reason":"original text"}`}
-	cancelled := original
-	cancelled.CallID, cancelled.Action = "second-call", "cancel"
-	if !workflowEvidenceMatchesDecision(original, legacy) || workflowEvidenceMatchesDecision(cancelled, legacy) {
-		t.Fatal("legacy input attributed a cancelled response to its accepted decision")
-	}
-	input := *legacy.UserInput
-	input.CallID, input.Action, input.ContentDigest = original.CallID, original.Action, workflowReplyContentDigest(original.Content)
-	legacy.UserInput = &input
-	other := original
-	other.CallID = "other-call"
-	changed := original
-	changed.Content = `{"choice":"CONFIRM","reason":"original text","parallel":"other"}`
-	if !workflowEvidenceMatchesDecision(original, legacy) || workflowEvidenceMatchesDecision(other, legacy) || workflowEvidenceMatchesDecision(changed, legacy) || workflowEvidenceMatchesDecision(cancelled, legacy) {
-		t.Fatal("accepted input matched a different native call, action, or complete form")
-	}
-}
-
-func TestNativeReplyObservationReadsMachineChildResults(t *testing.T) {
-	reply := workflowUserReply{RunID: "original-child", RequestID: "original-request", CallID: "original-call", Action: "cancel", Reason: "Original child response"}
+func TestNativeReplyIsFoundInMachineChildResults(t *testing.T) {
+	reply := workflowUserReply{RunID: "original-child", RequestID: "original-request", Action: "cancel", Reason: "Original child response"}
 	view := map[string]any{"children": map[string]any{"original-child": map[string]any{"userReply": reply}}}
-	var observed []workflowUserReply
-	observeWorkflowOutputReplies(mustJSON(t, map[string]any{"isError": true, "structuredContent": view}), func(actual workflowUserReply) { observed = append(observed, actual) })
-	if !reflect.DeepEqual(observed, []workflowUserReply{reply}) || !workflowResultUserReply(view) {
-		t.Fatal("machine child reply was lost from original tool output", observed)
+	if !workflowResultUserReply(view) {
+		t.Fatal("machine child reply was lost from the result")
 	}
+}
+
+// assertOnlyNativeReplyEvidenceAdded requires one new saved reply equal to reply.
+func assertOnlyNativeReplyEvidenceAdded(t *testing.T, before, after map[string]string, reply map[string]any) {
+	t.Helper()
+	for path, original := range before {
+		if value, exists := after[path]; !exists || value != original {
+			t.Fatal("native reply changed an existing run artifact", path)
+		}
+	}
+	added := 0
+	for path, body := range after {
+		if _, exists := before[path]; exists {
+			continue
+		}
+		if !strings.HasPrefix(path, filepath.Join("payloads", workflowRepliesPayload)+string(os.PathSeparator)) {
+			t.Fatal("native reply created an unrelated run artifact", path)
+		}
+		var saved workflowUserReply
+		if err := json.Unmarshal([]byte(body), &saved); err != nil || saved.RunID != reply["runId"] || saved.RequestID != reply["requestId"] || saved.Choice != reply["choice"] || saved.Reason != reply["reason"] || saved.Content != reply["content"] && !(saved.Content == "" && reply["content"] == nil) || saved.Action != reply["action"] && !(saved.Action == "" && reply["action"] == nil) {
+			t.Fatal("saved reply does not preserve the actual original reply", path, err)
+		}
+		added++
+	}
+	if added != 1 {
+		t.Fatal("expected one saved native reply", added)
+	}
+}
+
+// replyRetryCaller is the next Codex call after response. A delivered response
+// ("exec" or "wait") presents its reply sources; any other delivery does not.
+func replyRetryCaller(t *testing.T, run facade.Run, response map[string]any, delivery string, _ ...string) IO {
+	t.Helper()
+	turn := fmt.Sprintf("reply-turn-%d", run.Revision)
+	caller := IO{Context: context.Background(), Stdout: io.Discard, Stderr: io.Discard, owner: &facade.OwnerBinding{Session: feedbackParent, Provider: host.Codex}, nativeSource: &workflowNativeSource{Session: feedbackParent, Transport: "codex-code-mode"}, nativeTurn: turn, nativeMetadata: mustJSON(t, map[string]any{"itemId": "item-" + turn, "callId": "call-" + turn, "x-codex-turn-metadata": map[string]string{"thread_id": feedbackParent, "turn_id": turn}})}
+	if delivery == "exec" || delivery == "wait" {
+		for _, source := range responseReplySources(t, response) {
+			caller.presentation = append(caller.presentation, workflowPresentation{Source: source})
+		}
+	}
+	return caller
+}
+
+func responseReplySources(t *testing.T, response any) []map[string]string {
+	t.Helper()
+	var sources []map[string]string
+	var walk func(any)
+	walk = func(value any) {
+		switch v := value.(type) {
+		case map[string]any:
+			if raw, exists := v["userReply"]; exists && raw != nil {
+				var reply workflowUserReply
+				if err := json.Unmarshal(mustJSON(t, raw), &reply); err != nil {
+					t.Fatal(err)
+				}
+				sources = append(sources, workflowReplySource(reply))
+			}
+			for key, child := range v {
+				if key != "userReply" {
+					walk(child)
+				}
+			}
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		}
+	}
+	var decoded any
+	if err := json.Unmarshal(mustJSON(t, response), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	walk(decoded)
+	return sources
 }
 
 func TestNativeControlReplyRetainsCompleteFormContent(t *testing.T) {
@@ -123,7 +158,7 @@ func TestNativeControlReplyRetainsCompleteFormContent(t *testing.T) {
 	}
 	retry := replyRetryCaller(t, run, nil, "completed without reply")
 	retry.userReply = &workflowUserReply{}
-	recovered, err := recoverWorkflowUserReply(retry, reopened, root, ask.RequestID)
+	recovered, err := resumeWorkflowUserReply(retry, reopened, root, run.RunID)
 	if err != nil || !recovered || *retry.userReply != *streams.userReply || retry.userReply.Content != content || retry.userReply.Accepted {
 		t.Fatal("recovery changed, accepted, or discarded the original requirement response", recovered, retry.userReply, err)
 	}
@@ -208,7 +243,7 @@ func TestNativeMaterialEvidenceReplyRetainsOriginalFile(t *testing.T) {
 	assertOnlyNativeReplyEvidenceAdded(t, before, snapshotEngineRunTree(t, root, run.RunID), reply)
 	retry := replyRetryCaller(t, run, nil, "completed without reply")
 	retry.userReply = &workflowUserReply{}
-	recovered, err := recoverWorkflowUserReply(retry, f, root, ask.RequestID)
+	recovered, err := resumeWorkflowUserReply(retry, f, root, run.RunID)
 	if err != nil || !recovered || *retry.userReply != *caller.userReply || retry.userReply.Content != content || retry.userReply.Accepted {
 		t.Fatal("material restoration reply was not recovered without executing it", recovered, retry.userReply, err)
 	}
@@ -403,64 +438,37 @@ func TestNativeMaterialInterruptionRetainsAcceptedRequestAndOriginalReply(t *tes
 	if _, _, err := submitWorkflowUserControl(replayStreams, reopened, request, func(any) error { t.Fatal("accepted Request was asked again"); return nil }); err != nil || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) || replayStreams.userReply.RunID != "" {
 		t.Fatal("Request existence was treated as a user Decide authorization", err)
 	}
-	otherWhileRunning := replySessionCaller(t, current)
-	otherWhileRunning.userReply = &workflowUserReply{}
-	if found, err := recoverWorkflowUserReply(otherWhileRunning, reopened, root, string(request.Event.ID)); !found || err != nil || otherWhileRunning.userReply.Delivery != "unknown" || otherWhileRunning.userReply.Accepted {
-		t.Fatal("an active original call was not returned as an unaccepted reply with unknown delivery", found, otherWhileRunning.userReply, err)
+	another := replySessionCaller(t, current)
+	another.userReply = &workflowUserReply{}
+	if found, err := resumeWorkflowUserReply(another, reopened, root, current.RunID); !found || err != nil || *another.userReply != *streams.userReply || another.userReply.Accepted {
+		t.Fatal("another conversation did not receive the exact unaccepted original reply", found, another.userReply, err)
 	}
-	activeReply := *otherWhileRunning.userReply
-	activeReply.Delivery = ""
-	if activeReply != *streams.userReply {
-		t.Fatal("the current conversation did not receive the exact original reply", activeReply, streams.userReply)
-	}
-	unknown, forms := nativeReviewCall(t, root, "drive", map[string]any{}, true, func(map[string]any) map[string]any {
-		t.Fatal("an unresolved original response was asked again")
+	pending, forms := nativeReviewCall(t, root, "drive", map[string]any{}, true, func(map[string]any) map[string]any {
+		t.Fatal("an unpresented original response was asked again")
 		return nil
-	}, otherWhileRunning)
+	}, another)
 	var returned workflowUserReply
-	if unknown["isError"] != false || forms != 0 || json.Unmarshal(mustJSON(t, nativeReplyResult(t, unknown)["userReply"]), &returned) != nil || returned != *otherWhileRunning.userReply {
-		t.Fatal("the current conversation did not receive the actual response and unknown delivery status", unknown, forms)
+	if pending["isError"] != false || forms != 0 || nativeReplyResult(t, pending)["boundary"] != "USER_REPLY" || json.Unmarshal(mustJSON(t, nativeReplyResult(t, pending)["userReply"]), &returned) != nil || returned != *streams.userReply {
+		t.Fatal("drive did not return the unpresented original reply first", pending, forms)
 	}
-	otherWhileRunning = continueReplySession(t, current, otherWhileRunning, unknown)
+	presented := replyRetryCaller(t, current, pending, "exec")
 	beforeContinuation := snapshotEngineRunTree(t, root, current.RunID)
 	continued, forms := nativeReviewCall(t, root, "drive", map[string]any{}, true, func(map[string]any) map[string]any {
 		t.Fatal("continuation opened a form before presenting the current question")
 		return nil
-	}, otherWhileRunning)
-	if continued["isError"] != false || forms != 0 || nativeReplyResult(t, continued)["boundary"] == "USER_REPLY" || nativeReplyResult(t, continued)["userReply"] != nil || !reflect.DeepEqual(beforeContinuation, snapshotEngineRunTree(t, root, current.RunID)) {
-		t.Fatal("delivered unknown reply blocked or changed the current question", continued, forms)
+	}, presented)
+	if continued["isError"] != false || forms != 0 || nativeReplyResult(t, continued)["boundary"] == "USER_REPLY" || nativeReplyResult(t, continued)["userReply"] != nil {
+		t.Fatal("a presented reply was returned again or changed the current question", continued, forms)
 	}
-	retry := replyRetryCaller(t, current, nil, "completed without reply")
-	retry.userReply = &workflowUserReply{}
-	found, err := recoverWorkflowUserReply(retry, reopened, root, string(request.Event.ID))
-	if err != nil || !found || *retry.userReply != *streams.userReply || retry.userReply.Accepted || retry.userReply.CallID == "" {
-		t.Fatal("interrupted response was not recovered as its original unaccepted input", found, retry.userReply, err)
+	for path := range snapshotEngineRunTree(t, root, current.RunID) {
+		if _, existed := beforeContinuation[path]; !existed && !strings.HasPrefix(path, filepath.Join("payloads", workflowPresentedRepliesPayload)) && path != "executor.lock" {
+			t.Fatal("presenting a reply changed run state", path)
+		}
 	}
-	another := replySessionCaller(t, current)
-	another.userReply = &workflowUserReply{}
-	if found, err := recoverWorkflowUserReply(another, reopened, root, string(request.Event.ID)); err != nil || !found || *another.userReply != *streams.userReply || another.userReply.Accepted {
-		t.Fatal("another conversation could not recover the completed original unaccepted reply", found, another.userReply, err)
-	}
-	retry.replyRecoveryOnly = true
-	retry.nativeForm = func(any) error { t.Fatal("reply recovery opened another form"); return nil }
-	result, err := consumeWorkflow(retry, reopened, root, current.RunID)
-	after := snapshotEngineRunTree(t, root, current.RunID)
-	if _, existed := before["executor.lock"]; !existed && after["executor.lock"] == "" {
-		delete(after, "executor.lock")
-	}
-	if err != nil || result.Boundary != "USER_REPLY" || result.UserReply == nil || *result.UserReply != *streams.userReply || !reflect.DeepEqual(before, after) {
-		t.Fatal("communication recovery submitted or changed the original request", result.Boundary, result.UserReply, err)
-	}
-	wrong := retry
-	wrong.userReply = &workflowUserReply{}
-	if found, err := recoverWorkflowUserReply(wrong, reopened, root, "different-request"); err != nil || found || wrong.userReply.Choice != "" {
-		t.Fatal("reply crossed into another request", found, wrong.userReply, err)
-	}
-	output := map[string]any{"isError": true, "structuredContent": map[string]any{"boundary": "BLOCKED", "userReply": streams.userReply}}
-	delivered := replyRetryCaller(t, current, output, "exec")
-	delivered.userReply = &workflowUserReply{}
-	if found, err := recoverWorkflowUserReply(delivered, reopened, root, string(request.Event.ID)); err != nil || found || delivered.userReply.Choice != "" {
-		t.Fatal("already delivered unaccepted reply was repeated", found, delivered.userReply, err)
+	again := replyRetryCaller(t, current, nil, "missing")
+	again.userReply = &workflowUserReply{}
+	if found, err := resumeWorkflowUserReply(again, reopened, root, current.RunID); err != nil || found {
+		t.Fatal("a presented reply was returned again", found, again.userReply, err)
 	}
 }
 
@@ -481,7 +489,7 @@ func TestNativeSavedMaterialDecisionUsesActualTextAndReplaysExactEvent(t *testin
 	content := string(mustJSON(t, map[string]string{"choice": "CONFIRM", "reason": text}))
 	input := original.Input
 	input.Reason = text
-	input.UserInput = &protocol.ControlUserInput{Session: feedbackParent, Choice: "CONFIRM", Text: text, CallID: "nested-mcp-call", Action: "accept", ContentDigest: workflowReplyContentDigest(content)}
+	input.UserInput = &protocol.ControlUserInput{Session: feedbackParent, Choice: "CONFIRM", Text: text, Action: "accept"}
 	expected, err := f.PrepareControl(input)
 	if err != nil {
 		t.Fatal(err)
@@ -490,7 +498,7 @@ func TestNativeSavedMaterialDecisionUsesActualTextAndReplaysExactEvent(t *testin
 		return map[string]any{"action": "accept", "content": map[string]string{"choice": "CONFIRM", "reason": text}}
 	})
 	reply := nativeReplyResult(t, result)["userReply"].(map[string]any)
-	if result["isError"] != false || forms != 1 || reply["choice"] != "CONFIRM" || reply["decision"] != "proceed" || reply["reason"] != text || reply["callId"] != "nested-mcp-call" || reply["action"] != "accept" || reply["content"] != content || reply["eventId"] != string(expected.Event.ID) {
+	if result["isError"] != false || forms != 1 || reply["choice"] != "CONFIRM" || reply["decision"] != "proceed" || reply["reason"] != text || reply["action"] != "accept" || reply["content"] != content || reply["eventId"] != string(expected.Event.ID) {
 		t.Fatal("wrapper confirmation replaced the actual material choice or user text", result, forms)
 	}
 	if _, recorded, err := f.RecordedControl(expected); err != nil || !recorded {
@@ -632,8 +640,8 @@ func TestNativeChoiceTextControlRetainsOriginalEvidence(t *testing.T) {
 	if err != nil || len(paths) != 1 {
 		t.Fatal(paths, err)
 	}
-	var original workflowNativeReplyEvidence
-	if err := readJSONFileInto(paths[0], &original); err != nil || original.Content != raw || original.Text != input.Reason {
+	var original workflowUserReply
+	if err := readJSONFileInto(paths[0], &original); err != nil || original.Content != raw || original.Reason != input.Reason {
 		t.Fatal(original, err)
 	}
 }

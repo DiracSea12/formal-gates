@@ -50,18 +50,14 @@ type InvocationTurn struct {
 // InvocationToolCall preserves native call/output bytes. Output presence does
 // not establish tool success or prove a nested call in an execution wrapper.
 type InvocationToolCall struct {
-	Type        string
-	ItemID      string `json:",omitempty"`
-	SourceLine  int    `json:",omitempty"`
-	CallID      string
-	Namespace   string
-	Name        string
-	Arguments   string
-	Input       string
-	Output      json.RawMessage
-	Outputs     []json.RawMessage `json:",omitempty"`
-	OutputLines []int             `json:",omitempty"`
-	OutputNames []string          `json:",omitempty"`
+	Type      string
+	ItemID    string `json:",omitempty"`
+	CallID    string
+	Namespace string
+	Name      string
+	Arguments string
+	Input     string
+	Output    json.RawMessage
 }
 
 func (ref Invocation) Platform() string {
