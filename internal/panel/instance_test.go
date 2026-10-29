@@ -32,24 +32,6 @@ func serveHandle(t *testing.T, h *ServiceHandle) {
 	})
 }
 
-// instanceClient sends a guarded write like a lifecycle delegate does.
-func instanceClient(t *testing.T, instance Instance, method, path, body string) *http.Response {
-	t.Helper()
-	request, err := http.NewRequest(method, "http://"+instance.Addr+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Host = instance.Addr
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Origin", "http://"+instance.Addr)
-	request.Header.Set("X-Formal-Gates-Token", instance.Token)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response
-}
-
 // panelRecordPath is the machine-wide service descriptor tests observe.
 func panelRecordPath(t *testing.T) string {
 	t.Helper()

@@ -2,8 +2,6 @@ package validate
 
 import (
 	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
 
 	"formal-gates/internal/engine/facade"
@@ -17,15 +15,6 @@ func TestMain(m *testing.M) {
 		os.Setenv(key, "")
 	}
 	os.Exit(m.Run())
-}
-
-func repoRootForCanaryTest(t *testing.T) string {
-	t.Helper()
-	_, sourceFile, _, ok := runtime.Caller(0)
-	if !ok || !filepath.IsAbs(sourceFile) {
-		t.Fatal("could not locate the test helper source as an absolute path")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
 }
 
 func useTestWorkingDirectory(t *testing.T, directory string) {

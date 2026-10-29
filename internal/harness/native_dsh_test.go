@@ -131,15 +131,6 @@ func TestMakeDSHPatch(t *testing.T) {
 	}
 }
 
-func canonicalString(t *testing.T, value string) string {
-	t.Helper()
-	encoded, err := CanonicalJSON(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(encoded)
-}
-
 func readTestFileBytes(t *testing.T, path string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(path)

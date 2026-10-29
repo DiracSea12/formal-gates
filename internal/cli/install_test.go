@@ -1317,12 +1317,3 @@ func assertInstalledScriptInventory(t *testing.T, source, root string, hostModul
 		t.Fatalf("native install copied undeclared script files: %v", unexpected)
 	}
 }
-
-func installTestRepoRoot(t *testing.T) string {
-	t.Helper()
-	_, sourceFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate CLI test source")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
-}

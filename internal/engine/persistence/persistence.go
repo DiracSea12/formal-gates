@@ -157,24 +157,6 @@ func ValidateEnvelope(observed Envelope, packageDigest string) error {
 	return validateEnvelope(observed, Config{PackageDigest: packageDigest})
 }
 
-// ValidateEnvelopeWithIdentity is the candidate-facing write barrier requiring
-// the package digest, definition source and installed-target identity.
-func ValidateEnvelopeWithIdentity(observed Envelope, packageDigest, definitionSource, installedTargetIdentity string) error {
-	if strings.TrimSpace(packageDigest) == "" {
-		return fmt.Errorf("persistence: package digest is required")
-	}
-	if strings.TrimSpace(definitionSource) == "" {
-		return &UnsupportedRunVersionError{Field: "definitionSource", Expected: definitionSource, Observed: observed.DefinitionSource}
-	}
-	if strings.TrimSpace(installedTargetIdentity) == "" {
-		return &UnsupportedRunVersionError{Field: "installedTargetIdentity", Expected: installedTargetIdentity, Observed: observed.InstalledTargetIdentity}
-	}
-	return validateEnvelope(observed, Config{
-		PackageDigest: packageDigest, DefinitionSource: definitionSource,
-		InstalledTargetIdentity: installedTargetIdentity,
-	})
-}
-
 // validateEnvelope 逐字段精确比对信封。缺失字段即零值，同样落入不精确
 // 匹配；调用方据此在写入前拒绝，本包不做迁移、修复或兼容读取。
 func validateEnvelope(observed Envelope, cfg Config) error {

@@ -140,39 +140,6 @@ func isFormalGatesExecutableToken(token string) bool {
 		base == "formal-gates.exe"
 }
 
-func switchValues(tokens []string, name string) []string {
-	wants := []string{"-" + strings.ToLower(name), "--" + strings.ToLower(name)}
-	var values []string
-	for i := 0; i < len(tokens); i++ {
-		token := tokens[i]
-		lowerToken := strings.ToLower(token)
-		for _, want := range wants {
-			if value, ok := switchInlineValue(token, lowerToken, want); ok {
-				values = append(values, value)
-				continue
-			}
-			if lowerToken == want {
-				if i == len(tokens)-1 || strings.HasPrefix(tokens[i+1], "-") {
-					values = append(values, "")
-					continue
-				}
-				values = append(values, tokens[i+1])
-			}
-		}
-	}
-	return values
-}
-
-func switchInlineValue(token, lowerToken, want string) (string, bool) {
-	for _, separator := range []string{":", "="} {
-		prefix := want + separator
-		if strings.HasPrefix(lowerToken, prefix) {
-			return token[len(prefix):], true
-		}
-	}
-	return "", false
-}
-
 func hookCommand(value any) string {
 	switch typed := value.(type) {
 	case map[string]any:
