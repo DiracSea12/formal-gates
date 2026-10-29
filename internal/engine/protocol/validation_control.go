@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/cost"
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 )
 
@@ -405,7 +406,7 @@ func (e *Engine) ensureRetryAsks(s *State, nextRevision uint64) bool {
 	for key, a := range s.EndedAttempts {
 		if s.endedWorkCurrent(a, e.cfg.Definition) && a.RetryExhausted && !a.AwaitingResult {
 			request := ValidationRequest{Kind: "RETRY", Target: key.String()}
-			if a.Work != nil && a.Work.WaveID == "" && (s.validationRole(key, e.cfg.Definition) == "engine.qa.design.v6" || s.validationRole(key, e.cfg.Definition) == "engine.qa.review.rationale.v2") {
+			if a.Work != nil && a.Work.WaveID == "" && (s.validationRole(key, e.cfg.Definition) == authoring.HandlerQADesign || s.validationRole(key, e.cfg.Definition) == authoring.HandlerQAReview) {
 				request.Mode = s.validationMode(key)
 			}
 			changed = s.ensureValidationAsk(request, nextRevision) || changed

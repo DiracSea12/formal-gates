@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/cost"
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/decision"
@@ -238,7 +239,7 @@ func (e *Engine) guardBasis(state *State) (guard.Basis, error) {
 		}
 	}
 	if input := state.validationObservationInput(); input != nil {
-		if _, registered := pipelineStep(e.cfg.Definition, "engine.validation.observation.v2"); registered {
+		if _, registered := pipelineStep(e.cfg.Definition, authoring.HandlerValidationObservation); registered {
 			if err := declare(observationTask(e.cfg.Definition, input)); err != nil {
 				return guard.Basis{}, err
 			}
@@ -268,7 +269,7 @@ func (e *Engine) guardBasis(state *State) (guard.Basis, error) {
 	}
 	if state.Validation != nil {
 		if p, ready := state.nextIntegrationParameters(e.cfg.Definition); ready && p.Integration.StartAction != "" && len(state.conflictInput(p.Integration.StartAction).Evidence.Conflicts) > 0 {
-			if err := declare(pipelineTask(e.cfg.Definition, "engine.merge.resolve.v3", p.Integration.StartAction)); err != nil {
+			if err := declare(pipelineTask(e.cfg.Definition, authoring.HandlerMergeResolve, p.Integration.StartAction)); err != nil {
 				return guard.Basis{}, err
 			}
 		}
@@ -320,7 +321,7 @@ func (e *Engine) guardBasis(state *State) (guard.Basis, error) {
 			set := state.Validation.Sets[mode]
 			if set == nil {
 				if mode == coverage.ReviewBlackbox || mode == coverage.ReviewMerge || state.Validation.AuthoringWorkspace != "" {
-					if err := declare(pipelineTask(e.cfg.Definition, "engine.qa.design.v6", state.nextDesignScope(mode, e.cfg.Definition))); err != nil {
+					if err := declare(pipelineTask(e.cfg.Definition, authoring.HandlerQADesign, state.nextDesignScope(mode, e.cfg.Definition))); err != nil {
 						return guard.Basis{}, err
 					}
 				}
@@ -328,11 +329,11 @@ func (e *Engine) guardBasis(state *State) (guard.Basis, error) {
 			}
 			switch set.Status {
 			case "DRAFT", "THAWED":
-				if err := declare(pipelineTask(e.cfg.Definition, "engine.qa.design.v6", state.nextDesignScope(mode, e.cfg.Definition))); err != nil {
+				if err := declare(pipelineTask(e.cfg.Definition, authoring.HandlerQADesign, state.nextDesignScope(mode, e.cfg.Definition))); err != nil {
 					return guard.Basis{}, err
 				}
 			case "REVIEW":
-				if err := declare(pipelineTask(e.cfg.Definition, "engine.qa.review.rationale.v2", state.reviewTask(mode, state.Validation.Generation, set.Version, e.cfg.Definition).Scope)); err != nil {
+				if err := declare(pipelineTask(e.cfg.Definition, authoring.HandlerQAReview, state.reviewTask(mode, state.Validation.Generation, set.Version, e.cfg.Definition).Scope)); err != nil {
 					return guard.Basis{}, err
 				}
 			}
@@ -465,15 +466,15 @@ func (s *State) originalGuardSource(task runtime.TaskKey, cd *compiler.CompiledD
 		}
 	}
 	role := s.validationRole(source, cd)
-	if known && binding.Task == task && role == "engine.development.batch.v6" {
+	if known && binding.Task == task && role == authoring.HandlerDevelopmentBatch {
 		if plan := s.decisionPlanProposal(s.Decisions[binding.PlanRequest]); plan != nil {
 			return guard.Provenance{Kind: guard.BatchSource, Identity: guard.Identity{ID: "development-plan", Revision: planContractDigest(plan)}}, true
 		}
 	}
-	if known && (role == "engine.validation.observation.v2" || role == "engine.merge.resolve.v3") && binding.RouteScope != "" {
+	if known && (role == authoring.HandlerValidationObservation || role == authoring.HandlerMergeResolve) && binding.RouteScope != "" {
 		return guard.Provenance{Kind: guard.RouteSource, Identity: guard.Identity{ID: "validation-route", Revision: binding.RouteScope}}, true
 	}
-	if role == "engine.qa.design.v6" || role == "engine.qa.review.rationale.v2" || role == "engine.qa.execution.v4" {
+	if role == authoring.HandlerQADesign || role == authoring.HandlerQAReview || role == authoring.HandlerQAExecution {
 		mode := taskScopeMode(source)
 		if known && binding.CaseVersion != "" {
 			return guard.Provenance{Kind: guard.QASource, Identity: guard.Identity{ID: string(mode), Revision: binding.CaseVersion}}, true
@@ -491,7 +492,7 @@ func (s *State) originalGuardSource(task runtime.TaskKey, cd *compiler.CompiledD
 			}
 		}
 	}
-	if role == "engine.gate.v3" && s.Validation != nil {
+	if role == authoring.HandlerGate && s.Validation != nil {
 		if wave, target := s.repairGateTarget(source); target != nil && wave.RouteDigest != "" {
 			return guard.Provenance{Kind: guard.GateSource, Identity: guard.Identity{ID: target.Gate, Revision: wave.RouteDigest}}, true
 		}
@@ -529,23 +530,23 @@ func (e *Engine) guardTaskProvenance(state *State, task runtime.TaskKey, compari
 		return original, maxAttempts, true
 	}
 	switch role {
-	case "engine.development.plan.v1":
+	case authoring.HandlerDevelopmentPlan:
 		if definitionDigest == "" {
 			return guard.Provenance{}, 0, false
 		}
 		return guard.Provenance{Kind: guard.DefinitionSource, Identity: guard.Identity{ID: definitionDigest, Revision: string(e.cfg.Definition.Version)}}, maxAttempts, true
-	case "engine.validation.observation.v2":
+	case authoring.HandlerValidationObservation:
 		if input := state.validationObservationInput(); input != nil && source == observationTask(e.cfg.Definition, input) {
 			return guard.Provenance{Kind: guard.RouteSource, Identity: guard.Identity{ID: "validation-route", Revision: state.validationRouteDigest()}}, maxAttempts, true
 		}
 		return guard.Provenance{}, 0, false
-	case "engine.merge.resolve.v3":
+	case authoring.HandlerMergeResolve:
 		input := state.conflictInput(source.Scope)
 		if input == nil || len(input.Evidence.Conflicts) == 0 {
 			return guard.Provenance{}, 0, false
 		}
 		return guard.Provenance{Kind: guard.RouteSource, Identity: guard.Identity{ID: "validation-route", Revision: state.validationRouteDigest()}}, maxAttempts, true
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		_, plan, _ := state.confirmedDevelopmentPlan()
 		if plan == nil {
 			return guard.Provenance{}, 0, false
@@ -560,7 +561,7 @@ func (e *Engine) guardTaskProvenance(state *State, task runtime.TaskKey, compari
 		}
 		digest := planContractDigest(plan)
 		return guard.Provenance{Kind: guard.BatchSource, Identity: guard.Identity{ID: "development-plan", Revision: digest}}, maxAttempts, true
-	case "engine.qa.design.v6", "engine.qa.review.rationale.v2", "engine.qa.execution.v4":
+	case authoring.HandlerQADesign, authoring.HandlerQAReview, authoring.HandlerQAExecution:
 		if state.Validation == nil {
 			return guard.Provenance{}, 0, false
 		}
@@ -574,7 +575,7 @@ func (e *Engine) guardTaskProvenance(state *State, task runtime.TaskKey, compari
 		// mode 集）是其授权来源。
 		return guard.Provenance{Kind: guard.RouteSource, Identity: guard.Identity{ID: "validation-route", Revision: state.validationRouteDigest()}}, maxAttempts, true
 
-	case "engine.repair.verify.v2":
+	case authoring.HandlerRepairVerify:
 		if comparisons == nil {
 			comparisons = state.repairComparisonContexts(e.cfg.Definition)
 		}
@@ -600,7 +601,7 @@ func (e *Engine) guardTaskProvenance(state *State, task runtime.TaskKey, compari
 			return guard.Provenance{}, 0, false
 		}
 		return guard.Provenance{Kind: guard.RepairSource, Identity: guard.Identity{ID: context.wave.Repair.Task.String(), Revision: context.wave.ExpectedDigest}}, maxAttempts, true
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		if state.Validation == nil {
 			return guard.Provenance{}, 0, false
 		}
@@ -873,7 +874,7 @@ func (e *Engine) guardIssuanceGate(state *State) func(decision.IssuedSet) error 
 		var governed []decision.IssuedAction
 		for _, action := range issued {
 			role := state.validationRole(action.Task, e.cfg.Definition)
-			if role == "engine.development.plan.v1" {
+			if role == authoring.HandlerDevelopmentPlan {
 				if !slices.ContainsFunc(state.developmentPlanTasks(e.cfg.Definition), func(task decision.RequiredTask) bool { return task.Task == action.Task }) {
 					return &RejectedError{Code: CodeGuardAllowanceBlocked, Detail: "development preparation is outside the selected current obligation"}
 				}

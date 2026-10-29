@@ -66,7 +66,7 @@ func (s *State) settleFrontierSteps(compiled *compiler.CompiledDefinition, bindi
 			case compiler.CompiledAgentStep:
 				if node := flowStepNode(*step); node != "" && node != "repair" && !s.FlowNodeEnabled(node) {
 					settle = true
-				} else if payload.Handler == "engine.development.plan.v1" {
+				} else if payload.Handler == authoring.HandlerDevelopmentPlan {
 					settle = s.readinessPreparationReady()
 				} else if validationHandler(*step) != "" {
 					settle = s.DeliveryComplete(compiled)

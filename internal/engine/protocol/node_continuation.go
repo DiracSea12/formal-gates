@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/review"
@@ -275,21 +276,21 @@ func (s *State) nodeOwnsTask(node BusinessNode, task runtime.TaskKey, cd *compil
 	case "development":
 		batch, known := s.plannedBatchSource(task)
 		_, plan, _ := s.confirmedDevelopmentPlan()
-		if role == "engine.development.batch.v6" {
+		if role == authoring.HandlerDevelopmentBatch {
 			return node.Batch == "" || known && batchDependsOn(plan, batch.ID, node.Batch)
 		}
-		return role == "engine.qa.execution.v4" || role == "engine.gate.v3" || (role == "engine.qa.design.v6" || role == "engine.qa.review.rationale.v2") && s.validationMode(task) == coverage.ReviewWhitebox
+		return role == authoring.HandlerQAExecution || role == authoring.HandlerGate || (role == authoring.HandlerQADesign || role == authoring.HandlerQAReview) && s.validationMode(task) == coverage.ReviewWhitebox
 	case "qa-design":
-		return (role == "engine.qa.design.v6" || role == "engine.qa.review.rationale.v2" || role == "engine.qa.execution.v4") && s.validationMode(task) == node.Mode
+		return (role == authoring.HandlerQADesign || role == authoring.HandlerQAReview || role == authoring.HandlerQAExecution) && s.validationMode(task) == node.Mode
 	case "qa-review":
-		return (role == "engine.qa.review.rationale.v2" || role == "engine.qa.execution.v4") && s.validationMode(task) == node.Mode
+		return (role == authoring.HandlerQAReview || role == authoring.HandlerQAExecution) && s.validationMode(task) == node.Mode
 	case "qa-execution":
-		return role == "engine.qa.execution.v4" && s.validationMode(task) == node.Mode
+		return role == authoring.HandlerQAExecution && s.validationMode(task) == node.Mode
 	case "gate":
 		key := s.sourceValidationTask(task)
-		return role == "engine.gate.v3" && strings.HasSuffix(key.Scope, ":"+node.Gate)
+		return role == authoring.HandlerGate && strings.HasSuffix(key.Scope, ":"+node.Gate)
 	case "repair":
-		return role == "engine.repair.v7" && (node.Task == nil || *node.Task == task)
+		return role == authoring.HandlerRepair && (node.Task == nil || *node.Task == task)
 	}
 	return false
 }

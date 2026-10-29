@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/decision"
 )
 
@@ -14,7 +15,7 @@ func (e *Engine) admitDevelopmentHandoff(state *State, request *DevelopmentHando
 	action, reason := request.ActionID, request.Reason
 	pending, active := state.PendingActions[action]
 	spawn, started := state.SpawnReceipts[action]
-	if _, issued := state.WorkerInput(action, e.cfg.Definition); !issued || !active || !started || !inflightWitnessReceipt(spawn.Status) || spawn.agentIdentity() == "" || strings.TrimSpace(reason) == "" || state.validationRole(pending.Task, e.cfg.Definition) != "engine.development.batch.v6" {
+	if _, issued := state.WorkerInput(action, e.cfg.Definition); !issued || !active || !started || !inflightWitnessReceipt(spawn.Status) || spawn.agentIdentity() == "" || strings.TrimSpace(reason) == "" || state.validationRole(pending.Task, e.cfg.Definition) != authoring.HandlerDevelopmentBatch {
 		return "", fmt.Errorf("HANDOFF_BINDING: current unfinished developer and actual user reason required")
 	}
 	for _, previous := range state.RecoveryRecords {

@@ -425,7 +425,7 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 			if !checked["full-test-approval"] {
 				return fmt.Errorf("portable workflow omitted the isolated full test authorization")
 			}
-			for _, role := range []string{"engine.development.batch.v6", "design:BLACKBOX", "design:WHITEBOX", "review:BLACKBOX", "review:WHITEBOX", "execution:BLACKBOX", "execution:WHITEBOX"} {
+			for _, role := range []string{authoring.HandlerDevelopmentBatch, "design:BLACKBOX", "design:WHITEBOX", "review:BLACKBOX", "review:WHITEBOX", "execution:BLACKBOX", "execution:WHITEBOX"} {
 				if !checked[role] {
 					return fmt.Errorf("portable workflow omitted %s", role)
 				}
@@ -698,7 +698,7 @@ func portableWorkerResult(input protocol.WorkerInput, checked map[string]bool, f
 		workspace = in.Workspace.Path
 	}
 	switch in.Handler {
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		for _, check := range in.Development.Checks {
 			if check.ExitCode != 0 || check.Error != "" {
 				return payload, fmt.Errorf("portable development check failed: invocation=%s exit=%d error=%q stdout=%q stderr=%q", check.Invocation, check.ExitCode, check.Error, check.StdoutText, check.StderrText)
@@ -738,7 +738,7 @@ func portableWorkerResult(input protocol.WorkerInput, checked map[string]bool, f
 			payload.(map[string]any)["commands"] = commands
 		}
 		checked[in.Handler] = true
-	case "engine.qa.design.v6":
+	case authoring.HandlerQADesign:
 		mode := in.Manifest.Binding.ReviewKind
 		c := worker.DesignedCase{Scenario: "SUCCESS", PublicEntry: canaryBlackboxProcedure, Preconditions: "Committed candidate", Steps: canaryBlackboxProcedure, Oracle: canaryBlackboxOracle, Operations: []coverage.Operation{{Kind: coverage.OperationArgv, Argv: []string{"git", "show", "HEAD:delivery.txt"}}}}
 		missing := worker.DesignedCase{Scenario: "FAILURE", PublicEntry: "git show HEAD:absent-marker.txt", Preconditions: "Candidate has no absent-marker.txt", Steps: "git show HEAD:absent-marker.txt", Oracle: "git rejects the absent committed artifact", Operations: []coverage.Operation{{Kind: coverage.OperationArgv, Argv: []string{"git", "show", "HEAD:absent-marker.txt"}}}}
@@ -766,7 +766,7 @@ func portableWorkerResult(input protocol.WorkerInput, checked map[string]bool, f
 		}
 		payload = &worker.Design{DesignManifest: manifest}
 		checked["design:"+string(mode)] = true
-	case "engine.qa.review.rationale.v2":
+	case authoring.HandlerQAReview:
 		m := in.Manifest
 		r := worker.CaseReview{SourceDecisions: []*worker.Decision{}, PointDecisions: []*worker.Decision{}, CaseDecisions: []*worker.Decision{}}
 		for range m.Sources {
@@ -780,7 +780,7 @@ func portableWorkerResult(input protocol.WorkerInput, checked map[string]bool, f
 		}
 		payload = &r
 		checked["review:"+string(m.Binding.ReviewKind)] = true
-	case "engine.qa.execution.v4":
+	case authoring.HandlerQAExecution:
 		result := &worker.ExecutionJudgments{Execution: worker.Execution{Records: []*worker.Observation{}}}
 		payload = result
 		seen := []string{}
@@ -801,7 +801,7 @@ func portableWorkerResult(input protocol.WorkerInput, checked map[string]bool, f
 		}
 
 		checked["execution:"+string(in.Manifest.Binding.ReviewKind)] = true
-	case "engine.gate.v3":
+	case authoring.HandlerGate:
 		result := &worker.Gate{Findings: []worker.Finding{}, Requirements: []worker.RequirementDecision{}}
 		for _, point := range input.RequirementPoints {
 			result.Requirements = append(result.Requirements, worker.RequirementDecision{Status: "PASS", Evidence: point.ID + ": synthetic gate fixture independently compares " + point.Text + " with its committed delivery-marker contract; no model semantic validation is claimed"})

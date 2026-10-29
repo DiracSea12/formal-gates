@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
@@ -21,7 +22,7 @@ func materialEditChecks(material *worker.Material) ([]protocol.DevelopmentCheck,
 		return nil, nil
 	}
 	input := material.Input
-	if input.Handler != "engine.development.batch.v6" && input.Handler != "engine.repair.v7" {
+	if input.Handler != authoring.HandlerDevelopmentBatch && input.Handler != authoring.HandlerRepair {
 		return nil, nil
 	}
 	var checks []protocol.DevelopmentCheck
@@ -41,7 +42,7 @@ func materialEditChecks(material *worker.Material) ([]protocol.DevelopmentCheck,
 				break
 			}
 		}
-	} else if input.Handler == "engine.repair.v7" {
+	} else if input.Handler == authoring.HandlerRepair {
 		checks = input.ApprovedChecks
 	}
 	var edits []protocol.DevelopmentCheck

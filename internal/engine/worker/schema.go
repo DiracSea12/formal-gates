@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
@@ -31,7 +32,7 @@ func ResultSchema(input protocol.WorkerInput) (map[string]any, error) {
 		fields["findings"] = body["properties"].(map[string]any)["findings"]
 	}
 	alternatives := []any{body, interruption}
-	if _, preparing := role.(*DevelopmentContinuation); !preparing && input.Validation != nil && (input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7") {
+	if _, preparing := role.(*DevelopmentContinuation); !preparing && input.Validation != nil && (input.Handler == authoring.HandlerDevelopmentBatch || input.Handler == authoring.HandlerRepair) {
 		partial, err := resultTypeSchema(reflect.TypeOf(DevelopmentContinuation{}))
 		if err != nil {
 			return nil, err
@@ -46,7 +47,7 @@ func ResultSchema(input protocol.WorkerInput) (map[string]any, error) {
 		}
 		alternatives = append(alternatives, partial)
 	}
-	if input.Handler == "engine.repair.v7" && completionBatch(input) == nil && body["properties"].(map[string]any)["completion"] != nil {
+	if input.Handler == authoring.HandlerRepair && completionBatch(input) == nil && body["properties"].(map[string]any)["completion"] != nil {
 		fields := body["properties"].(map[string]any)
 		completed := maps.Clone(body)
 		completedFields := maps.Clone(fields)
@@ -94,13 +95,13 @@ func StableResultSchema(input protocol.WorkerInput) (map[string]any, error) {
 	}
 	roles := []any{role}
 	switch input.Handler {
-	case "engine.qa.execution.v4":
+	case authoring.HandlerQAExecution:
 		roles = []any{&CommandBindings{}, &ExecutionJudgments{}}
-	case "engine.qa.design.v6":
+	case authoring.HandlerQADesign:
 		roles = []any{&Design{}, &CaseRevisions{}}
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		roles = []any{&Development{}, &DevelopmentContinuation{}}
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		roles = []any{&Repair{}, &DevelopmentContinuation{}}
 	}
 	alternatives := []any{}
@@ -112,7 +113,7 @@ func StableResultSchema(input protocol.WorkerInput) (map[string]any, error) {
 		alternatives = append(alternatives, body)
 	}
 	interruption := any(&Interruption{})
-	if input.Handler == "engine.qa.execution.v4" {
+	if input.Handler == authoring.HandlerQAExecution {
 		interruption = &ExecutionInterruption{}
 	}
 	body, err := stableBodySchema(input, interruption)
@@ -170,7 +171,7 @@ func stableBodySchema(input protocol.WorkerInput, role any) (map[string]any, err
 	if input.Review != nil && (input.Review.Action != review.StartReadiness || input.DevelopmentDisabled) {
 		delete(fields, "granularityReview")
 	}
-	if input.Handler == "engine.qa.design.v6" && fields["cases"] != nil {
+	if input.Handler == authoring.HandlerQADesign && fields["cases"] != nil {
 		item := fields["cases"].(map[string]any)["items"].(map[string]any)
 		items := []any{item}
 		if _, design := role.(*Design); design {
@@ -225,7 +226,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		return nil, err
 	}
 	fields := body["properties"].(map[string]any)
-	if input.Handler == "engine.repair.v7" {
+	if input.Handler == authoring.HandlerRepair {
 		if completionBatch(input) == nil {
 			if points := standaloneRepairPoints(input); len(points) > 0 {
 				fields["requirements"] = requirementEvidenceSchema(points)
@@ -270,7 +271,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			}
 			alternatives = append(alternatives, fixedObject(map[string]any{"reuse": indexSchema(ids)}, []string{"reuse"}))
 			command["not"] = map[string]any{"enum": commands}
-			if input.Handler == "engine.repair.v7" {
+			if input.Handler == authoring.HandlerRepair {
 				purpose["enum"] = []string{""}
 			}
 		}
@@ -319,7 +320,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			array["minItems"] = 1
 			properties[name] = array
 		}
-		if input.Handler != "engine.repair.v7" || !slices.ContainsFunc(input.ApprovedChecks, func(check protocol.DevelopmentCheck) bool {
+		if input.Handler != authoring.HandlerRepair || !slices.ContainsFunc(input.ApprovedChecks, func(check protocol.DevelopmentCheck) bool {
 			return check.Purpose == protocol.CheckFullBuild || check.Purpose == protocol.CheckFullTests || check.Purpose == protocol.CheckEdit
 		}) {
 			checks := maps.Clone(properties["checks"].(map[string]any))
@@ -335,7 +336,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			map[string]any{"required": []string{"newArtifacts"}, "properties": map[string]any{"newArtifacts": map[string]any{"minItems": 1}}},
 		}
 	}
-	if input.Handler == "engine.development.batch.v6" {
+	if input.Handler == authoring.HandlerDevelopmentBatch {
 		pending, positions, commands := pendingDevelopmentCommands(input)
 		duties := []any{}
 		for index := range pending {
@@ -352,7 +353,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			delete(fields, "commands")
 		}
 	}
-	if input.Handler == "engine.gate.v3" {
+	if input.Handler == authoring.HandlerGate {
 		items := []any{}
 		for index := range input.RequirementPoints {
 			item := fixedObject(map[string]any{
@@ -391,7 +392,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 		return body, nil
 	}
-	if input.Handler == "engine.validation.observation.v2" {
+	if input.Handler == authoring.HandlerValidationObservation {
 		if input.Validation.Observation == nil {
 			return nil, fmt.Errorf("semantic worker lacks current issued duties")
 		}
@@ -479,7 +480,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 	}
 
 	if batch := completionBatch(input); batch != nil && fields["completion"] != nil {
-		if input.Handler == "engine.repair.v7" {
+		if input.Handler == authoring.HandlerRepair {
 			fields["summary"] = map[string]any{"type": "string", "minLength": 1}
 			body["required"] = append(body["required"].([]any), "summary")
 		}
@@ -494,17 +495,17 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 			object := fields["completion"].(map[string]any)
 			object["required"] = append(object["required"].([]any), "requirements")
 		}
-	} else if !(input.Handler == "engine.repair.v7" && input.Validation.Repair != nil && input.Validation.Repair.Plan == nil && input.Validation.Repair.FinalCandidate == nil) {
+	} else if !(input.Handler == authoring.HandlerRepair && input.Validation.Repair != nil && input.Validation.Repair.Plan == nil && input.Validation.Repair.FinalCandidate == nil) {
 		delete(fields, "completion")
 	}
-	if input.Handler == "engine.repair.verify.v2" {
+	if input.Handler == authoring.HandlerRepairVerify {
 		item, err := resultTypeSchema(reflect.TypeOf(Observation{}))
 		if err != nil {
 			return nil, err
 		}
 		fields["records"] = comparisonSchema(input.Validation.Repair.VerificationCases, item, false)
 	}
-	if input.Handler == "engine.qa.design.v6" {
+	if input.Handler == authoring.HandlerQADesign {
 		whitebox := input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
 		if len(input.Validation.AffectedCases) > 0 {
 			cases := []any{}
@@ -624,7 +625,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 		fields["coverage"] = orderedSchema(items)
 	}
-	if input.Handler == "engine.qa.review.rationale.v2" {
+	if input.Handler == authoring.HandlerQAReview {
 		sources, points, cases, shared := slices.Clone(input.Validation.Manifest.Sources), []string{}, []string{}, []string{}
 		for _, item := range input.Validation.Manifest.Points {
 			points = append(points, item.PointID)
@@ -644,7 +645,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		fields["caseDecisions"] = decisionSchema(cases, input.Validation.InheritableReviews, decision)
 		fields["sharedStepDecisions"] = decisionSchema(shared, input.Validation.InheritableSharedReviews, decision)
 	}
-	if input.Handler == "engine.qa.execution.v4" && len(input.Validation.CommandCases) > 0 {
+	if input.Handler == authoring.HandlerQAExecution && len(input.Validation.CommandCases) > 0 {
 		operation, err := newOperationSchema()
 		if err != nil {
 			return nil, err
@@ -663,7 +664,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		fields["commands"] = orderedSchema(items)
 		return body, nil
 	}
-	if input.Handler == "engine.qa.execution.v4" {
+	if input.Handler == authoring.HandlerQAExecution {
 		item, err := resultTypeSchema(reflect.TypeOf(Observation{}))
 		if err != nil {
 			return nil, err
@@ -820,7 +821,7 @@ func resultTypeSchema(value reflect.Type, stable ...bool) (map[string]any, error
 // Completion keys come only from the issued member batch. Final-candidate
 // verification and repair planning have different evidence duties.
 func completionBatch(input protocol.WorkerInput) *protocol.DevelopmentBatch {
-	if input.Validation == nil || input.Validation.Development == nil || input.Validation.Development.Batch.ID == "" || (input.Handler != "engine.development.batch.v6" && input.Handler != "engine.repair.v7") {
+	if input.Validation == nil || input.Validation.Development == nil || input.Validation.Development.Batch.ID == "" || (input.Handler != authoring.HandlerDevelopmentBatch && input.Handler != authoring.HandlerRepair) {
 		return nil
 	}
 	if input.Validation.Repair != nil && input.Validation.Repair.FinalCandidate != nil {

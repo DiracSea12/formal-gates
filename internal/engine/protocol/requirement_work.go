@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/runtime"
@@ -58,7 +59,7 @@ func (state *State) RequirementWork(cd *compiler.CompiledDefinition) []Requireme
 		// queued or stopped work whose PASS has not been accepted.
 		var work []RequirementWork
 		for _, item := range state.PendingAsks[d.RequestID].Reset.Work {
-			if state.validationRole(item.Task, cd) == "engine.development.batch.v6" {
+			if state.validationRole(item.Task, cd) == authoring.HandlerDevelopmentBatch {
 				work = append(work, item)
 			}
 		}
@@ -179,7 +180,7 @@ func (state *State) RequirementWorkCompleted(work RequirementWork, cd *compiler.
 	if !accepted || result.Outcome != OutcomePass {
 		return false
 	}
-	if cd != nil && state.validationRole(work.Task, cd) == "engine.development.batch.v6" {
+	if cd != nil && state.validationRole(work.Task, cd) == authoring.HandlerDevelopmentBatch {
 		return state.developmentResultRecord(work.Task) != nil
 	}
 	if result.Validation == nil {

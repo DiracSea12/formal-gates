@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/facade"
@@ -466,9 +467,9 @@ func hookDispatchTarget(statePath, dispatchID string) string {
 			return ""
 		}
 		switch string(agent.Handler) {
-		case "engine.development.batch.v6", "engine.repair.v7", "engine.merge.resolve.v3":
+		case authoring.HandlerDevelopmentBatch, authoring.HandlerRepair, authoring.HandlerMergeResolve:
 			return "development-worker"
-		case "engine.qa.design.v6":
+		case authoring.HandlerQADesign:
 			return "qa-design"
 		default:
 			return "gate-review"

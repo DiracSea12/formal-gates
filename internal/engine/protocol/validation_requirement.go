@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"formal-gates/internal/engine/authoring"
 )
 
 // sourceValidationTask follows the recorded work authorizations.
@@ -24,7 +26,7 @@ func (s *State) sourceValidationTask(key runtime.TaskKey) runtime.TaskKey {
 	return key
 }
 func (s *State) validationRequiredTask(key runtime.TaskKey, wave *ValidationWave, cd *compiler.CompiledDefinition) runtime.TaskKey {
-	if s.validationRole(key, cd) == "engine.development.batch.v6" {
+	if s.validationRole(key, cd) == authoring.HandlerDevelopmentBatch {
 		return key
 	}
 	for action, pending := range s.PendingActions {
@@ -86,11 +88,11 @@ func (s *State) sameValidationDuty(binding WorkBinding, current *ValidationWave)
 }
 func sameRequiredDuty(role string, source, current runtime.TaskKey) bool {
 	switch role {
-	case "engine.gate.v3":
+	case authoring.HandlerGate:
 		_, sourceScope, _ := strings.Cut(source.Scope, ":")
 		_, currentScope, _ := strings.Cut(current.Scope, ":")
 		return sourceScope == currentScope
-	case "engine.merge.resolve.v3":
+	case authoring.HandlerMergeResolve:
 		return source.Scope == current.Scope
 	}
 	return true
@@ -112,11 +114,11 @@ func (e *Engine) invalidateValidationWork(s *State, entry ConfirmedRevision) {
 			invalidated = true
 		}
 		switch s.validationRole(key, e.cfg.Definition) {
-		case "engine.development.batch.v6", "engine.repair.v7":
+		case authoring.HandlerDevelopmentBatch, authoring.HandlerRepair:
 			candidateChanged = true
 			v.DevelopmentSnapshot = ""
 			v.AuthoringWorkspace = ""
-		case "engine.qa.design.v6", "engine.qa.review.rationale.v2":
+		case authoring.HandlerQADesign, authoring.HandlerQAReview:
 			candidateChanged = true
 			if set := v.Sets[s.validationMode(key)]; set != nil {
 				var affected []string

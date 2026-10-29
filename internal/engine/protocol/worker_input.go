@@ -2,13 +2,14 @@ package protocol
 
 import (
 	"fmt"
-	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/requirement"
 	"maps"
+
+	"formal-gates/internal/engine/authoring"
 )
 
 // WorkerExecutionIdentity admits a current worker or its signed resume. Job
@@ -116,7 +117,7 @@ func (s *State) WorkerInput(id string, cd *compiler.CompiledDefinition) (WorkerI
 	if _, rejected := s.RejectedResults[id]; rejected {
 		return WorkerInput{}, false
 	}
-	if result, delivered := s.Results[id]; delivered && result.Validation != nil && (s.validationRole(pending.Task, cd) == "engine.development.batch.v6" || s.validationRole(pending.Task, cd) == "engine.repair.v7") && !s.developmentContinuation(id, cd) {
+	if result, delivered := s.Results[id]; delivered && result.Validation != nil && (s.validationRole(pending.Task, cd) == authoring.HandlerDevelopmentBatch || s.validationRole(pending.Task, cd) == authoring.HandlerRepair) && !s.developmentContinuation(id, cd) {
 		return WorkerInput{}, false
 	}
 	var step *compiler.CompiledStep
@@ -152,13 +153,13 @@ func (s *State) WorkerInput(id string, cd *compiler.CompiledDefinition) (WorkerI
 	} else {
 		return WorkerInput{}, false
 	}
-	if input.Handler == "engine.qa.execution.v4" {
+	if input.Handler == authoring.HandlerQAExecution {
 		wave := s.validationWave(input.Validation.Binding.WaveID)
 		if wave == nil || !s.qaComparisonReady(wave.Targets[pending.Task.String()], cd) {
 			return WorkerInput{}, false
 		}
 	}
-	if input.Handler == "engine.repair.v7" || input.Handler == "engine.development.plan.v1" || input.Review != nil && input.Review.Action == review.StartReadiness && !input.DevelopmentDisabled {
+	if input.Handler == authoring.HandlerRepair || input.Handler == authoring.HandlerDevelopmentPlan || input.Review != nil && input.Review.Action == review.StartReadiness && !input.DevelopmentDisabled {
 		for _, check := range s.fullProjectChecks() {
 			if check.Command != "" {
 				input.ApprovedChecks = append(input.ApprovedChecks, check)
@@ -178,9 +179,9 @@ func (s *State) WorkerInput(id string, cd *compiler.CompiledDefinition) (WorkerI
 		input.ApprovedPlan = plan
 	}
 	switch input.Handler {
-	case "engine.development.batch.v6", "engine.repair.v7", "engine.merge.resolve.v3", "engine.gate.v3":
+	case authoring.HandlerDevelopmentBatch, authoring.HandlerRepair, authoring.HandlerMergeResolve, authoring.HandlerGate:
 		input.ImplementationBase = s.BaseSnapshot
-	case "engine.qa.design.v6", "engine.qa.review.rationale.v2":
+	case authoring.HandlerQADesign, authoring.HandlerQAReview:
 		if input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
 			input.ImplementationBase = s.BaseSnapshot
 		}

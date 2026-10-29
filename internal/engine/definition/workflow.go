@@ -36,19 +36,19 @@ var (
 		{"engine.entry.registered", authoring.RunnerEngineLocal},
 		{"engine.children.prepare", authoring.RunnerEngineLocal},
 		{"engine.children.publish", authoring.RunnerEngineLocal},
-		{"engine.review.worker.v3", authoring.RunnerAgentWorker},
-		{"engine.readiness.plan.v6", authoring.RunnerAgentWorker},
-		{"engine.development.plan.v1", authoring.RunnerAgentWorker},
+		{authoring.HandlerReviewWorker, authoring.RunnerAgentWorker},
+		{authoring.HandlerReadinessPlan, authoring.RunnerAgentWorker},
+		{authoring.HandlerDevelopmentPlan, authoring.RunnerAgentWorker},
 
-		{"engine.development.batch.v6", authoring.RunnerAgentWorker},
-		{"engine.qa.design.v6", authoring.RunnerAgentWorker},
-		{"engine.qa.review.rationale.v2", authoring.RunnerAgentWorker},
-		{"engine.qa.execution.v4", authoring.RunnerAgentWorker},
-		{"engine.validation.observation.v2", authoring.RunnerAgentWorker},
-		{"engine.gate.v3", authoring.RunnerAgentWorker},
-		{"engine.repair.v7", authoring.RunnerAgentWorker},
-		{"engine.repair.verify.v2", authoring.RunnerAgentWorker},
-		{"engine.merge.resolve.v3", authoring.RunnerAgentWorker},
+		{authoring.HandlerDevelopmentBatch, authoring.RunnerAgentWorker},
+		{authoring.HandlerQADesign, authoring.RunnerAgentWorker},
+		{authoring.HandlerQAReview, authoring.RunnerAgentWorker},
+		{authoring.HandlerQAExecution, authoring.RunnerAgentWorker},
+		{authoring.HandlerValidationObservation, authoring.RunnerAgentWorker},
+		{authoring.HandlerGate, authoring.RunnerAgentWorker},
+		{authoring.HandlerRepair, authoring.RunnerAgentWorker},
+		{authoring.HandlerRepairVerify, authoring.RunnerAgentWorker},
+		{authoring.HandlerMergeResolve, authoring.RunnerAgentWorker},
 		{"engine.candidate.review-range", authoring.RunnerHostAdapter},
 		{"engine.workspace", authoring.RunnerHostAdapter},
 		{"engine.cleanup", authoring.RunnerHostAdapter},
@@ -89,19 +89,19 @@ func Workflow() *compiler.Definition {
 	must("entry.registered", err)
 	review, err := authoring.NewAgentStep(header("review.worker", "review", "entry.registered"),
 		reviewIO(), authoring.AgentSpec{
-			Handler: "engine.review.worker.v3", Reason: authoring.ReasonIndependentReview,
+			Handler: authoring.HandlerReviewWorker, Reason: authoring.ReasonIndependentReview,
 			ReviewSeries: authoring.ReviewSeriesProductReview, Timeout: 0,
 		})
 	must("review.worker", err)
 	// Readiness includes the structured granularity proposal for route confirmation.
 	readiness, err := authoring.NewAgentStep(header("review.readiness", "review", "review.worker"),
 		reviewIO(), authoring.AgentSpec{
-			Handler: "engine.readiness.plan.v6", Reason: authoring.ReasonIndependentReview,
+			Handler: authoring.HandlerReadinessPlan, Reason: authoring.ReasonIndependentReview,
 			ReviewSeries: authoring.ReviewSeriesStartReadiness, Timeout: 0,
 		})
 	must("review.readiness", err)
 	plan, err := authoring.NewAgentStep(header("development.plan", "development", "review.readiness"), reviewIO(), authoring.AgentSpec{
-		Handler: "engine.development.plan.v1", Reason: authoring.ReasonCreativeImplementation,
+		Handler: authoring.HandlerDevelopmentPlan, Reason: authoring.ReasonCreativeImplementation,
 		Timeout: 0, Retry: &authoring.RetryPolicy{MaxAttempts: 2},
 	})
 	must("development.plan", err)
@@ -116,15 +116,15 @@ func Workflow() *compiler.Definition {
 		id, handler string
 		reason      authoring.NonProgrammableReason
 	}{
-		{"development.worker", "engine.development.batch.v6", authoring.ReasonCreativeImplementation},
-		{"qa.design", "engine.qa.design.v6", authoring.ReasonSemanticJudgment},
-		{"qa.review", "engine.qa.review.rationale.v2", authoring.ReasonIndependentReview},
-		{"qa.execution", "engine.qa.execution.v4", authoring.ReasonSemanticJudgment},
-		{"validation.observation", "engine.validation.observation.v2", authoring.ReasonSemanticJudgment},
-		{"validation.gate", "engine.gate.v3", authoring.ReasonIndependentReview},
-		{"development.repair", "engine.repair.v7", authoring.ReasonCreativeImplementation},
-		{"repair.verification", "engine.repair.verify.v2", authoring.ReasonSemanticJudgment},
-		{"merge.resolve", "engine.merge.resolve.v3", authoring.ReasonCreativeImplementation},
+		{"development.worker", authoring.HandlerDevelopmentBatch, authoring.ReasonCreativeImplementation},
+		{"qa.design", authoring.HandlerQADesign, authoring.ReasonSemanticJudgment},
+		{"qa.review", authoring.HandlerQAReview, authoring.ReasonIndependentReview},
+		{"qa.execution", authoring.HandlerQAExecution, authoring.ReasonSemanticJudgment},
+		{"validation.observation", authoring.HandlerValidationObservation, authoring.ReasonSemanticJudgment},
+		{"validation.gate", authoring.HandlerGate, authoring.ReasonIndependentReview},
+		{"development.repair", authoring.HandlerRepair, authoring.ReasonCreativeImplementation},
+		{"repair.verification", authoring.HandlerRepairVerify, authoring.ReasonSemanticJudgment},
+		{"merge.resolve", authoring.HandlerMergeResolve, authoring.ReasonCreativeImplementation},
 	} {
 		payload := authoring.AgentSpec{Handler: authoring.HandlerID(spec.handler), Reason: spec.reason, Timeout: 0, Retry: &authoring.RetryPolicy{MaxAttempts: 2}}
 		if spec.reason == authoring.ReasonIndependentReview {

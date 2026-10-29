@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/decision"
@@ -360,7 +361,7 @@ func validationHandler(step compiler.CompiledStep) string {
 		return ""
 	}
 	switch p.Handler {
-	case "engine.development.plan.v1", "engine.development.batch.v6", "engine.merge.resolve.v3", "engine.qa.design.v6", "engine.qa.review.rationale.v2", "engine.qa.execution.v4", "engine.validation.observation.v2", "engine.gate.v3", "engine.repair.v7", "engine.repair.verify.v2":
+	case authoring.HandlerDevelopmentPlan, authoring.HandlerDevelopmentBatch, authoring.HandlerMergeResolve, authoring.HandlerQADesign, authoring.HandlerQAReview, authoring.HandlerQAExecution, authoring.HandlerValidationObservation, authoring.HandlerGate, authoring.HandlerRepair, authoring.HandlerRepairVerify:
 		return string(p.Handler)
 	}
 	return ""
@@ -374,7 +375,7 @@ func pipelineStep(cd *compiler.CompiledDefinition, handler string) (compiler.Com
 	return compiler.CompiledStep{}, false
 }
 func pipelineEnabled(s *State, cd *compiler.CompiledDefinition) bool {
-	_, ok := pipelineStep(cd, "engine.development.batch.v6")
+	_, ok := pipelineStep(cd, authoring.HandlerDevelopmentBatch)
 	return ok
 }
 func pipelineTask(cd *compiler.CompiledDefinition, handler, scope string) runtime.TaskKey {
@@ -442,12 +443,12 @@ func (s *State) prewaveBlocked(mode coverage.ReviewKind, role string, cd *compil
 		return false
 	}
 	for action, binding := range s.DispatchBindings {
-		if s.liveDispatch(action) && s.prewaveWorkCurrent(binding, cd) && s.validationRole(binding.Task, cd) == "engine.qa.review.rationale.v2" && s.validationMode(binding.Task) == mode {
+		if s.liveDispatch(action) && s.prewaveWorkCurrent(binding, cd) && s.validationRole(binding.Task, cd) == authoring.HandlerQAReview && s.validationMode(binding.Task) == mode {
 			return false
 		}
 	}
 	for task, attempt := range s.EndedAttempts {
-		if s.endedWorkCurrent(attempt, cd) && s.validationRole(task, cd) == "engine.qa.review.rationale.v2" && s.validationMode(task) == mode {
+		if s.endedWorkCurrent(attempt, cd) && s.validationRole(task, cd) == authoring.HandlerQAReview && s.validationMode(task) == mode {
 			return false
 		}
 	}
@@ -472,7 +473,7 @@ func qaDecisionAuthorizesRound(r *ValidationRequest, d RecordedDecision, mode co
 	}
 	switch r.Kind {
 	case "QA_REVIEW":
-		return r.Target == target && (d.Choice == "redesign" || d.Choice == "approve" && role == "engine.qa.review.rationale.v2")
+		return r.Target == target && (d.Choice == "redesign" || d.Choice == "approve" && role == authoring.HandlerQAReview)
 	case "RETRY":
 		return d.Choice == "redesign"
 	case "THAW", "QA_ARTIFACT_REPAIR":
@@ -498,11 +499,11 @@ func (s *State) validationBinding(key runtime.TaskKey, cd *compiler.CompiledDefi
 		}
 	}
 	role := s.validationRole(key, cd)
-	if role == "engine.development.plan.v1" {
+	if role == authoring.HandlerDevelopmentPlan {
 		b.RouteScope = ""
 		return b
 	}
-	if role == "engine.validation.observation.v2" {
+	if role == authoring.HandlerValidationObservation {
 		if input := s.validationObservationInput(); input != nil && s.sourceValidationTask(key) == observationTask(cd, input) {
 			b.WaveID, b.Candidate = input.WaveID, input.Candidate.Identity
 		}
@@ -511,17 +512,17 @@ func (s *State) validationBinding(key runtime.TaskKey, cd *compiler.CompiledDefi
 		}
 		return b
 	}
-	if role == "engine.repair.verify.v2" {
+	if role == authoring.HandlerRepairVerify {
 		if context, ok := s.repairComparisonContext(key, cd); ok {
 			return context.binding
 		}
 	}
-	if role == "engine.merge.resolve.v3" {
+	if role == authoring.HandlerMergeResolve {
 		if params, ready := s.nextIntegrationParameters(cd); ready && params.Integration != nil {
 			b.Candidate, b.CaseVersion = params.Base, params.Integration.StartAction
 		}
 	}
-	if role == "engine.development.batch.v6" {
+	if role == authoring.HandlerDevelopmentBatch {
 		if request, _, batch, ok := s.developmentBatch(key, cd); ok {
 			b.PlanRequest, b.BatchID = request, batch.ID
 			_, _, revision := s.confirmedDevelopmentPlan()
@@ -535,13 +536,13 @@ func (s *State) validationBinding(key runtime.TaskKey, cd *compiler.CompiledDefi
 	if set := v.Sets[mode]; set != nil {
 		b.CaseVersion = set.Version
 	}
-	if role != "engine.development.batch.v6" && role != "engine.merge.resolve.v3" && !(role == "engine.qa.design.v6" && (mode == coverage.ReviewBlackbox || mode == coverage.ReviewMerge)) {
+	if role != authoring.HandlerDevelopmentBatch && role != authoring.HandlerMergeResolve && !(role == authoring.HandlerQADesign && (mode == coverage.ReviewBlackbox || mode == coverage.ReviewMerge)) {
 		b.Candidate = v.DevelopmentSnapshot
 		if v.Candidate != nil {
 			b.Candidate = v.Candidate.Identity
 		}
 	}
-	if role == "engine.qa.review.rationale.v2" {
+	if role == authoring.HandlerQAReview {
 		if set := v.Sets[mode]; set != nil {
 			if source, carried := s.carriedReviewSource(mode); carried && key == s.reviewTask(mode, b.Generation, set.Version, cd) {
 				b.Generation = source.Generation
@@ -551,7 +552,7 @@ func (s *State) validationBinding(key runtime.TaskKey, cd *compiler.CompiledDefi
 			}
 		}
 	}
-	if role == "engine.repair.v7" {
+	if role == authoring.HandlerRepair {
 		for _, work := range s.repairWork() {
 			if work.task == key {
 				b.PureP2 = work.wave.Repair.PureP2 || work.pureP2
@@ -572,7 +573,7 @@ func (s *State) validationBinding(key runtime.TaskKey, cd *compiler.CompiledDefi
 			}
 		}
 	}
-	if wave := s.currentValidationWave(); wave != nil && (role == "engine.qa.execution.v4" || role == "engine.gate.v3") {
+	if wave := s.currentValidationWave(); wave != nil && (role == authoring.HandlerQAExecution || role == authoring.HandlerGate) {
 		b.WaveID = wave.ID
 		b.Candidate = wave.Candidate.Identity
 		if target := wave.Targets[key.String()]; target != nil && target.BatchID != "" {
@@ -596,7 +597,7 @@ func (s *State) nextDesignScope(mode coverage.ReviewKind, cd *compiler.CompiledD
 			continue
 		}
 		key := result.Validation.Binding.Task
-		if s.validationRole(key, cd) == "engine.qa.design.v6" && s.validationMode(key) == mode {
+		if s.validationRole(key, cd) == authoring.HandlerQADesign && s.validationMode(key) == mode {
 			completed++
 		}
 	}
@@ -630,15 +631,15 @@ func (s *State) projectValidationTasks(view *decision.State, cd *compiler.Compil
 		view.RequiredTasks[key.Step] = append(view.RequiredTasks[key.Step], decision.RequiredTask{Task: key, BlockedBy: reason})
 	}
 	if input := s.validationObservationInput(); input != nil {
-		if _, registered := pipelineStep(cd, "engine.validation.observation.v2"); registered {
-			add("engine.validation.observation.v2", observationTask(cd, input).Scope, false)
+		if _, registered := pipelineStep(cd, authoring.HandlerValidationObservation); registered {
+			add(authoring.HandlerValidationObservation, observationTask(cd, input).Scope, false)
 		}
 	}
 	s.projectDevelopmentTasks(view, cd)
 	s.projectRepairGates(view, cd)
 	s.projectRepairComparisons(view, cd)
 	if p, ready := s.nextIntegrationParameters(cd); ready && p.Integration.StartAction != "" && len(s.conflictInput(p.Integration.StartAction).Evidence.Conflicts) > 0 && s.integrationResolution(p.Integration.StartAction) == nil {
-		add("engine.merge.resolve.v3", p.Integration.StartAction, false)
+		add(authoring.HandlerMergeResolve, p.Integration.StartAction, false)
 	}
 	for _, mode := range s.validationKinds() {
 		set := v.Sets[mode]
@@ -647,15 +648,15 @@ func (s *State) projectValidationTasks(view *decision.State, cd *compiler.Compil
 		}
 		if set == nil {
 			if mode == coverage.ReviewBlackbox || mode == coverage.ReviewMerge || v.AuthoringWorkspace != "" {
-				add("engine.qa.design.v6", s.nextDesignScope(mode, cd), false)
+				add(authoring.HandlerQADesign, s.nextDesignScope(mode, cd), false)
 			}
 			continue
 		}
 		switch set.Status {
 		case "DRAFT", "THAWED":
-			add("engine.qa.design.v6", s.nextDesignScope(mode, cd), s.prewaveBlocked(mode, "engine.qa.design.v6", cd) || mode == coverage.ReviewWhitebox && v.AuthoringWorkspace == "")
+			add(authoring.HandlerQADesign, s.nextDesignScope(mode, cd), s.prewaveBlocked(mode, authoring.HandlerQADesign, cd) || mode == coverage.ReviewWhitebox && v.AuthoringWorkspace == "")
 		case "REVIEW":
-			add("engine.qa.review.rationale.v2", s.reviewTask(mode, v.Generation, set.Version, cd).Scope, s.prewaveBlocked(mode, "engine.qa.review.rationale.v2", cd) || (mode == coverage.ReviewWhitebox && set.Candidate == ""))
+			add(authoring.HandlerQAReview, s.reviewTask(mode, v.Generation, set.Version, cd).Scope, s.prewaveBlocked(mode, authoring.HandlerQAReview, cd) || (mode == coverage.ReviewWhitebox && set.Candidate == ""))
 		}
 	}
 	wave := s.currentValidationWave()
@@ -665,9 +666,9 @@ func (s *State) projectValidationTasks(view *decision.State, cd *compiler.Compil
 	if wave.Status == "COLLECTING" && (developmentGateWave(wave) || s.validateCoverageRelations() == nil) {
 		for _, target := range wave.Targets {
 			if target.Status == "PENDING" || target.Status == "RUNTIME_ERROR" || target.Status == "RETRY_EXHAUSTED" {
-				handler := "engine.gate.v3"
+				handler := authoring.HandlerGate
 				if target.Kind == "QA" {
-					handler = "engine.qa.execution.v4"
+					handler = authoring.HandlerQAExecution
 				}
 				add(handler, target.Task.Scope, (target.Kind == "QA" && !s.qaComparisonReady(target, cd)) || (target.Kind == "QA" && wave.Scope == coverage.ScopeAffected && len(target.RequiredCases) == 0) || target.GateImpact != nil && target.GateImpact.Decision == "")
 			}

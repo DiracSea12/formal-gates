@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/requirement"
 )
@@ -124,7 +125,7 @@ func assembleRequirementDecisions(points []requirement.Point, values []Requireme
 	return result, nil
 }
 func proposesVerificationGoals(input protocol.WorkerInput) bool {
-	return input.Review != nil || input.Handler == "engine.development.plan.v1"
+	return input.Review != nil || input.Handler == authoring.HandlerDevelopmentPlan
 }
 
 func DecodeGranularity(input protocol.WorkerInput, value *Granularity, paths []string, facts []LocationFact, completed bool) (*protocol.GranularityReview, error) {
@@ -313,7 +314,7 @@ func DecodeGranularity(input protocol.WorkerInput, value *Granularity, paths []s
 		}
 		if !reused || item.changes.Checks != nil {
 			batch.Checks = nil
-			if input.Handler == "engine.repair.v7" {
+			if input.Handler == authoring.HandlerRepair {
 				for _, check := range input.ApprovedChecks {
 					if check.Purpose == protocol.CheckFullBuild || check.Purpose == protocol.CheckFullTests || check.Purpose == protocol.CheckEdit {
 						batch.Checks = append(batch.Checks, check)
@@ -340,7 +341,7 @@ func DecodeGranularity(input protocol.WorkerInput, value *Granularity, paths []s
 							return nil, fmt.Errorf("approved command requires its original check selection")
 						}
 					}
-					if selected.Command == "" || input.Handler == "engine.repair.v7" && len(input.ApprovedChecks) > 0 && check.Purpose != "" {
+					if selected.Command == "" || input.Handler == authoring.HandlerRepair && len(input.ApprovedChecks) > 0 && check.Purpose != "" {
 						return nil, fmt.Errorf("repair full checks come from the confirmed plan; author only new local commands")
 					}
 				}

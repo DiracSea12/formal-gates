@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/review"
@@ -333,10 +334,10 @@ func (s *State) developmentPlanTasks(cd *compiler.CompiledDefinition) []decision
 	if _, plan := s.readinessProposal(); plan != nil {
 		return nil
 	}
-	if _, registered := pipelineStep(cd, "engine.development.plan.v1"); !registered {
+	if _, registered := pipelineStep(cd, authoring.HandlerDevelopmentPlan); !registered {
 		return nil
 	}
-	key := pipelineTask(cd, "engine.development.plan.v1", s.developmentPlanPreparationScope())
+	key := pipelineTask(cd, authoring.HandlerDevelopmentPlan, s.developmentPlanPreparationScope())
 	reason := decision.WaitReason("")
 	if retry, ok := s.EndedAttempts[key]; ok && retry.RetryExhausted {
 		reason = decision.WaitCapacity
@@ -345,7 +346,7 @@ func (s *State) developmentPlanTasks(cd *compiler.CompiledDefinition) []decision
 }
 
 func (s *State) projectDevelopmentPlanTasks(view *decision.State, cd *compiler.CompiledDefinition) {
-	if step, registered := pipelineStep(cd, "engine.development.plan.v1"); registered {
+	if step, registered := pipelineStep(cd, authoring.HandlerDevelopmentPlan); registered {
 		view.RequiredTasks[step.Header.ID] = s.developmentPlanTasks(cd)
 	}
 }
@@ -356,7 +357,7 @@ func (s *State) ReadinessProposal() *GranularityReview {
 	return proposal
 }
 func planTask(cd *compiler.CompiledDefinition, p *GranularityReview, id string) runtime.TaskKey {
-	return pipelineTask(cd, "engine.development.batch.v6", planTaskScope(p, id))
+	return pipelineTask(cd, authoring.HandlerDevelopmentBatch, planTaskScope(p, id))
 }
 func planTaskScope(plan *GranularityReview, id string) string {
 	return "plan:" + strings.TrimPrefix(planContractDigest(plan), "sha256:") + ":" + id
@@ -685,7 +686,7 @@ func (s *State) plannedBatchSource(task runtime.TaskKey) (DevelopmentBatch, bool
 	return DevelopmentBatch{}, false
 }
 func (s *State) currentPlanTask(cd *compiler.CompiledDefinition, p *GranularityReview, id string) runtime.TaskKey {
-	return s.currentPlanTaskFrom(pipelineTask(cd, "engine.development.batch.v6", ""), p, id)
+	return s.currentPlanTaskFrom(pipelineTask(cd, authoring.HandlerDevelopmentBatch, ""), p, id)
 }
 func (s *State) currentPlanTaskFrom(task runtime.TaskKey, p *GranularityReview, id string) runtime.TaskKey {
 	task.Scope = planTaskScope(p, id)

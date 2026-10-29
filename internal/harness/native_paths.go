@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 )
@@ -108,7 +109,7 @@ func nativePathEvidence(directory, raw string, capture bool) (*nativePathFacts, 
 	}
 	resource := input.Validation.Workspace
 	native := vcs.NewNative(resource.Path, input.VCS, nil).At(resource.Path, resource.Handle)
-	if input.Handler == "engine.qa.design.v6" {
+	if input.Handler == authoring.HandlerQADesign {
 		expected.Paths, err = native.ChangedPathsFrom(input.Validation.ReviewBase)
 	} else {
 		expected.Paths, err = native.ChangedPaths()

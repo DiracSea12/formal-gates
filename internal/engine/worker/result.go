@@ -342,7 +342,7 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 	} else if value.Validation != nil {
 		proposed = value.Validation.GranularityReview
 	}
-	completed := input.Handler == "engine.repair.v7" && value.Validation != nil && value.Validation.Development != nil && value.Validation.Development.Completion != nil
+	completed := input.Handler == authoring.HandlerRepair && value.Validation != nil && value.Validation.Development != nil && value.Validation.Development.Completion != nil
 	value.Granularity, err = DecodeGranularity(input, proposed, paths, locationFacts, completed)
 	if err != nil {
 		return protocol.Event{}, err
@@ -376,7 +376,7 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 		issued := input.Validation
 		v := value.Validation
 		if v.Development != nil {
-			if paths == nil && (input.Handler != "engine.development.batch.v6" || !missingEditCalls(input)) {
+			if paths == nil && (input.Handler != authoring.HandlerDevelopmentBatch || !missingEditCalls(input)) {
 				return protocol.Event{}, fmt.Errorf("development requires original native terminal path facts")
 			}
 			v.Development.paths = slices.Clone(paths)
@@ -391,7 +391,7 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 		body := protocol.ValidationResult{Status: v.Status, GranularityReview: value.Granularity, Resolution: v.Resolution, Development: development(v.Development), Checkpoint: v.Checkpoint, Findings: items}
 		body.Binding = issued.Binding
 		body.QACommands = v.QACommands
-		if input.Handler == "engine.gate.v3" {
+		if input.Handler == authoring.HandlerGate {
 			body.RequirementResults, err = assembleRequirementDecisions(input.RequirementPoints, v.Requirements, len(items))
 			if err != nil {
 				return protocol.Event{}, err
@@ -401,7 +401,7 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 			if body.GranularityReview != nil && len(v.RequirementEvidence) > 0 {
 				return protocol.Event{}, fmt.Errorf("batch repair evidence belongs to its completion")
 			}
-			if input.Handler == "engine.repair.v7" && completionBatch(input) == nil && body.GranularityReview == nil && v.Status != "CONTINUE" {
+			if input.Handler == authoring.HandlerRepair && completionBatch(input) == nil && body.GranularityReview == nil && v.Status != "CONTINUE" {
 				body.Development.RequirementResults, err = assemblePointEvidence(requirement.PointIDs(standaloneRepairPoints(input)), v.RequirementEvidence)
 				if err != nil {
 					return protocol.Event{}, err
@@ -531,7 +531,7 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 				return protocol.Event{}, err
 			}
 			body.Manifest, body.DesignChange = &manifest, &change
-			if input.Handler == "engine.qa.design.v6" && manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
+			if input.Handler == authoring.HandlerQADesign && manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
 				if paths == nil {
 					return protocol.Event{}, fmt.Errorf("whitebox design requires original native terminal path facts")
 				}
@@ -587,7 +587,7 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 			body.Review = &result
 		}
 		if v.RepairVerification != nil {
-			if input.Handler != "engine.repair.verify.v2" || issued.Repair == nil || issued.Repair.FinalCandidate == nil {
+			if input.Handler != authoring.HandlerRepairVerify || issued.Repair == nil || issued.Repair.FinalCandidate == nil {
 				return protocol.Event{}, fmt.Errorf("repair comparison lacks its issued native responsibility")
 			}
 			repairRecords, err := observations(v.RepairVerification.Records, issued.Repair.VerificationCases)
@@ -744,34 +744,34 @@ func semanticRole(input protocol.WorkerInput) (any, error) {
 		return nil, fmt.Errorf("worker result schema lacks typed role")
 	}
 	switch input.Handler {
-	case "engine.development.plan.v1":
+	case authoring.HandlerDevelopmentPlan:
 		return &DevelopmentPlan{}, nil
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		if missingEditCalls(input) {
 			return &DevelopmentContinuation{}, nil
 		}
 		return &Development{}, nil
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		return &Repair{}, nil
-	case "engine.merge.resolve.v3":
+	case authoring.HandlerMergeResolve:
 		return &ConflictResolution{}, nil
-	case "engine.qa.design.v6":
+	case authoring.HandlerQADesign:
 		if len(input.Validation.AffectedCases) > 0 {
 			return &CaseRevisions{}, nil
 		}
 		return &Design{}, nil
-	case "engine.qa.review.rationale.v2":
+	case authoring.HandlerQAReview:
 		return &CaseReview{}, nil
-	case "engine.qa.execution.v4":
+	case authoring.HandlerQAExecution:
 		if len(input.Validation.CommandCases) > 0 {
 			return &CommandBindings{}, nil
 		}
 		return &ExecutionJudgments{}, nil
-	case "engine.validation.observation.v2":
+	case authoring.HandlerValidationObservation:
 		return &ObservationJudgments{}, nil
-	case "engine.repair.verify.v2":
+	case authoring.HandlerRepairVerify:
 		return &Execution{}, nil
-	case "engine.gate.v3":
+	case authoring.HandlerGate:
 		return &Gate{}, nil
 	default:
 		return nil, fmt.Errorf("worker result schema has no role %s", input.Handler)
@@ -796,7 +796,7 @@ func decodeRoleBody(input protocol.WorkerInput, raw []byte, locationFacts ...[]L
 		return decodedResult{}, "", err
 	}
 	if _, present := fields["remainingWork"]; present {
-		if input.Validation == nil || input.Handler != "engine.development.batch.v6" && input.Handler != "engine.repair.v7" {
+		if input.Validation == nil || input.Handler != authoring.HandlerDevelopmentBatch && input.Handler != authoring.HandlerRepair {
 			return decodedResult{}, "", fmt.Errorf("only development and repair can continue unfinished work")
 		}
 		var partial DevelopmentContinuation
@@ -923,7 +923,7 @@ func decodeRoleBody(input protocol.WorkerInput, raw []byte, locationFacts ...[]L
 	} else {
 		return result, "", fmt.Errorf("worker result lacks issued typed role")
 	}
-	if input.Handler == "engine.repair.v7" && fields["completion"] != nil && fields["granularityReview"] != nil {
+	if input.Handler == authoring.HandlerRepair && fields["completion"] != nil && fields["granularityReview"] != nil {
 		var plan struct {
 			Batches []map[string]json.RawMessage `json:"batches"`
 		}
@@ -1065,10 +1065,10 @@ func developmentSource(input protocol.WorkerInput) *protocol.WorkerResult {
 	if input.Validation == nil {
 		return nil
 	}
-	if input.Handler == "engine.development.batch.v6" && input.Validation.Development != nil {
+	if input.Handler == authoring.HandlerDevelopmentBatch && input.Validation.Development != nil {
 		return input.Validation.Development.Result
 	}
-	if input.Handler == "engine.repair.v7" && input.Validation.Repair != nil {
+	if input.Handler == authoring.HandlerRepair && input.Validation.Repair != nil {
 		return input.Validation.Repair.Result
 	}
 	return nil

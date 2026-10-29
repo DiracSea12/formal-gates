@@ -22,6 +22,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"formal-gates/internal/engine/authoring"
 )
 
 // Codex reads session hooks from its original config overrides. The thread's
@@ -119,7 +121,7 @@ func codexWorkspaceReply(tools *nativeWorkspaceTools, params any, thread, turn s
 func codexToolSchemas(tools *nativeWorkspaceTools) ([]any, error) {
 	schemas := tools.schemas()
 	if tools.material != nil {
-		if tools.material.Input.Handler == "engine.development.batch.v6" {
+		if tools.material.Input.Handler == authoring.HandlerDevelopmentBatch {
 			schemas[0] = nativeWorkspaceToolSchema(false, tools.material)
 		}
 		schema, err := worker.StableResultSchema(tools.material.Input)

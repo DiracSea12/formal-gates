@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/runtime"
@@ -1017,7 +1018,7 @@ func (f *Facade) workerMaterials(s *protocol.State, write bool) (map[string]Work
 		if !current {
 			continue
 		}
-		if input.Handler == "engine.gate.v3" {
+		if input.Handler == authoring.HandlerGate {
 			if gateSource == nil {
 				loaded, err := gateCatalog(f.admission.Target, f.root)
 				if err != nil {
@@ -1072,7 +1073,7 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 		return WorkerMaterial{}, err
 	}
 	var gate *prompts.Gate
-	if input.Handler == "engine.gate.v3" {
+	if input.Handler == authoring.HandlerGate {
 		selected, err := f.workerGate(input, catalog, originals)
 		if err != nil {
 			return WorkerMaterial{}, err
@@ -1177,7 +1178,7 @@ func (f *Facade) workerGate(input protocol.WorkerInput, catalog prompts.PromptCa
 	var selected *prompts.Gate
 	if input.Pending.Task.Valid() {
 		for ref, material := range materials {
-			if material.Input.Pending.Task != input.Pending.Task || material.Input.RunID != input.RunID || material.Input.Handler != "engine.gate.v3" {
+			if material.Input.Pending.Task != input.Pending.Task || material.Input.RunID != input.RunID || material.Input.Handler != authoring.HandlerGate {
 				continue
 			}
 			invocations, err := claimedWorkerInvocations(f.root, f.runID, ref.ActionID, ref.AttemptID)
@@ -1338,7 +1339,7 @@ func PopulateWorkerFiles(input protocol.WorkerInput, native *vcs.Provider) (prot
 		return input, nil
 	}
 	v := input.Validation
-	allowed := input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7" || input.Handler == "engine.merge.resolve.v3" || input.Handler == "engine.gate.v3" || (input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.review.rationale.v2") && v.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
+	allowed := input.Handler == authoring.HandlerDevelopmentBatch || input.Handler == authoring.HandlerRepair || input.Handler == authoring.HandlerMergeResolve || input.Handler == authoring.HandlerGate || (input.Handler == authoring.HandlerQADesign || input.Handler == authoring.HandlerQAReview) && v.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
 	if !allowed {
 		return input, nil
 	}
@@ -1346,10 +1347,10 @@ func PopulateWorkerFiles(input protocol.WorkerInput, native *vcs.Provider) (prot
 	if v.Workspace != nil && v.Workspace.Source != "" {
 		head = v.Workspace.Source
 	}
-	if input.Handler == "engine.qa.review.rationale.v2" && v.ReviewArtifact != nil {
+	if input.Handler == authoring.HandlerQAReview && v.ReviewArtifact != nil {
 		head = v.ReviewArtifact.Identity
 	}
-	if input.Handler == "engine.gate.v3" && v.Gate != nil {
+	if input.Handler == authoring.HandlerGate && v.Gate != nil {
 		base, head = v.Gate.BaseSnapshot, v.Gate.Candidate.Identity
 	}
 	if head == "" {

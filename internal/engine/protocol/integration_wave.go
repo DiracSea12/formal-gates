@@ -3,6 +3,8 @@ package protocol
 import (
 	"formal-gates/internal/engine/compiler"
 	"slices"
+
+	"formal-gates/internal/engine/authoring"
 )
 
 // ValidationReuse maps an original child PASS to this wave's final candidate.
@@ -28,7 +30,7 @@ func (s *State) addChildValidationTargets(w *ValidationWave, cd *compiler.Compil
 				continue
 			}
 			target := &ValidationTarget{SliceID: sliceID, Kind: "GATE", Gate: gate, Status: "PENDING"}
-			target.Task = pipelineTask(cd, "engine.gate.v3", w.ID+":slice:"+sliceID+":"+gate)
+			target.Task = pipelineTask(cd, authoring.HandlerGate, w.ID+":slice:"+sliceID+":"+gate)
 			gateView := view.Gates[gate]
 			if view.ReceiptDigest == receipt.Digest && view.BaseSnapshot == s.BaseSnapshot && gateView.SourceDigest != "" && gateView.SourceDigest == gateView.CandidateDigest && gateView.Equal {
 				target.Status = "PASS"

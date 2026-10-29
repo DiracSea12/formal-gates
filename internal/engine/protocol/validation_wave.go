@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 
 	"formal-gates/internal/engine/coverage"
@@ -199,7 +200,7 @@ func (e *Engine) advanceValidation(s *State, nextRevision uint64) (changed bool,
 			s.QAWorktree = ""
 			changed = true
 		}
-		if s.caseSetWaiver(mode) == "" && (set.Status == "DRAFT" || set.Status == "THAWED" || set.Status == "REVIEW") && s.prewaveBlocked(mode, "engine.qa.review.rationale.v2", e.cfg.Definition) {
+		if s.caseSetWaiver(mode) == "" && (set.Status == "DRAFT" || set.Status == "THAWED" || set.Status == "REVIEW") && s.prewaveBlocked(mode, authoring.HandlerQAReview, e.cfg.Definition) {
 			changed = s.ensureValidationAsk(ValidationRequest{Kind: "QA_REVIEW", Mode: mode, Target: s.qaReviewTarget(mode)}, nextRevision) || changed
 		}
 	}
@@ -577,7 +578,7 @@ func (e *Engine) freezeValidationWaveAt(s *State, scope coverage.ScopeMode, auth
 				continue
 			}
 			for _, gate := range s.developmentGates() {
-				key := s.validationRequiredTask(pipelineTask(e.cfg.Definition, "engine.gate.v3", developmentGateScope(w.ID, task, gate)), &w, e.cfg.Definition)
+				key := s.validationRequiredTask(pipelineTask(e.cfg.Definition, authoring.HandlerGate, developmentGateScope(w.ID, task, gate)), &w, e.cfg.Definition)
 				target := &ValidationTarget{Task: key, Kind: "GATE", Gate: gate, BatchID: batch.ID, Status: "PENDING"}
 				if prior != nil {
 					s.carryGateResult(target, prior, &w, e.cfg.Definition)
@@ -607,10 +608,10 @@ func (e *Engine) freezeValidationWaveAt(s *State, scope coverage.ScopeMode, auth
 			continue
 		}
 		target := &ValidationTarget{Status: "PENDING", Gate: gate, Kind: "GATE"}
-		handler := "engine.gate.v3"
+		handler := authoring.HandlerGate
 		part := gate
 		if mode != "" {
-			handler = "engine.qa.execution.v4"
+			handler = authoring.HandlerQAExecution
 			part = string(mode)
 			target.Mode = mode
 			target.Kind = "QA"
@@ -864,7 +865,7 @@ func (e *Engine) settleValidationWave(s *State, w *ValidationWave) (bool, error)
 		return changed, nil
 	}
 
-	task := pipelineTask(e.cfg.Definition, "engine.repair.v7", w.Candidate.Identity)
+	task := pipelineTask(e.cfg.Definition, authoring.HandlerRepair, w.Candidate.Identity)
 	// Native identities may contain separators; the logical snapshot key uses
 	// its content digest, never a platform path embedded in TaskKey syntax.
 	task.Scope = strings.TrimPrefix(digestOfCanonical(w.Candidate), "sha256:")

@@ -435,7 +435,7 @@ func (s *State) developmentContinuation(action string, cd *compiler.CompiledDefi
 		return false
 	}
 	role := s.validationRole(pending.Task, cd)
-	return (role == "engine.development.batch.v6" || role == "engine.repair.v7") && (result.Validation.Status == "CONTINUE" || s.developmentChecksFailed(result))
+	return (role == authoring.HandlerDevelopmentBatch || role == authoring.HandlerRepair) && (result.Validation.Status == "CONTINUE" || s.developmentChecksFailed(result))
 }
 
 func (s *State) nextCheckParameters(action string) (CheckParameters, bool) {
@@ -526,7 +526,7 @@ func (e *Engine) advanceDevelopmentChecks(s *State, revision uint64) (bool, erro
 		if len(s.editChecks(r)) == 0 {
 			continue
 		}
-		if role := s.validationRole(r.Validation.Binding.Task, e.cfg.Definition); s.developmentChecksPassed(r) && (role == "engine.development.batch.v6" || role == "engine.repair.v7") {
+		if role := s.validationRole(r.Validation.Binding.Task, e.cfg.Definition); s.developmentChecksPassed(r) && (role == authoring.HandlerDevelopmentBatch || role == authoring.HandlerRepair) {
 			if _, outstanding := s.PendingActions[action]; outstanding {
 				if err := s.terminalizeTask(r.Validation.Binding.Task); err != nil {
 					return false, err

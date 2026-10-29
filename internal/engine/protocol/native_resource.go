@@ -165,7 +165,7 @@ func (s *State) taskResource(key runtime.TaskKey, cd *compiler.CompiledDefinitio
 	source := s.BaseSnapshot
 	scope := s.Validation.RequirementRevision
 	switch role {
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		if s.mergeMaster() {
 			return s.integrationResource()
 		}
@@ -184,19 +184,19 @@ func (s *State) taskResource(key runtime.TaskKey, cd *compiler.CompiledDefinitio
 			source = w.Candidate.Identity
 		}
 		role = "development"
-	case "engine.merge.resolve.v3":
+	case authoring.HandlerMergeResolve:
 		if intent, ok := s.hostIntent(key.Scope); ok {
 			if p, err := candidateParameters(intent); err == nil {
 				return s.NativeResources[p.WorkspaceID]
 			}
 		}
 		return NativeResource{}
-	case "engine.repair.verify.v2":
+	case authoring.HandlerRepairVerify:
 		if context, ok := s.repairComparisonContext(key, cd); ok {
 			return context.resource
 		}
 		return NativeResource{}
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		for _, work := range s.repairWork() {
 			if work.task == key {
 				source = work.wave.Candidate.Identity
@@ -213,7 +213,7 @@ func (s *State) taskResource(key runtime.TaskKey, cd *compiler.CompiledDefinitio
 			}
 		}
 		role = "development"
-	case "engine.qa.design.v6":
+	case authoring.HandlerQADesign:
 		if s.validationMode(key) == coverage.ReviewMerge {
 			source = s.AcceptedNativeSnapshot()
 		}
@@ -228,13 +228,13 @@ func (s *State) taskResource(key runtime.TaskKey, cd *compiler.CompiledDefinitio
 			scope += ":" + strconv.FormatUint(s.Validation.Generation, 10)
 			role = strings.ToLower(string(s.validationMode(key))) + "-design"
 		}
-	case "engine.qa.review.rationale.v2":
+	case authoring.HandlerQAReview:
 		set := s.Validation.Sets[s.validationMode(key)]
 		if set == nil {
 			return NativeResource{}
 		}
 		return s.taskResource(set.DesignTask, cd)
-	case "engine.validation.observation.v2":
+	case authoring.HandlerValidationObservation:
 		if input := s.validationObservationInput(); input != nil {
 			if len(input.Suggestions) > 0 {
 				return s.taskResource(s.Validation.Sets[input.Suggestions[0].Mode].DesignTask, cd)
@@ -255,7 +255,7 @@ func (s *State) taskResource(key runtime.TaskKey, cd *compiler.CompiledDefinitio
 		} else {
 			return NativeResource{}
 		}
-	case "engine.qa.execution.v4", "engine.gate.v3":
+	case authoring.HandlerQAExecution, authoring.HandlerGate:
 		if _, target := s.repairGateTarget(key); target != nil {
 			if binding, ok := s.repairGateBinding(key, s.repairWork()); ok {
 				source, scope, role = binding.Candidate, key.String(), "gate"
@@ -268,7 +268,7 @@ func (s *State) taskResource(key runtime.TaskKey, cd *compiler.CompiledDefinitio
 		}
 		source = wave.Candidate.Identity
 		scope = wave.ID
-		if role == "engine.qa.execution.v4" {
+		if role == authoring.HandlerQAExecution {
 			role = strings.ToLower(string(s.validationMode(key))) + "-execution"
 		} else {
 			role = "gate"
@@ -290,7 +290,7 @@ func (s *State) workspaceReady(key runtime.TaskKey, cd *compiler.CompiledDefinit
 		return true
 	}
 	r := s.taskResource(key, cd)
-	return s.resourceUsable(r.ID) && r.Status == "READY" && (s.validationRole(key, cd) != "engine.qa.review.rationale.v2" || s.validationMode(key) != coverage.ReviewBlackbox || r.MirrorDigest == BlackboxCasesDigest(s.RunID, s.Validation.Sets[coverage.ReviewBlackbox].Manifest))
+	return s.resourceUsable(r.ID) && r.Status == "READY" && (s.validationRole(key, cd) != authoring.HandlerQAReview || s.validationMode(key) != coverage.ReviewBlackbox || r.MirrorDigest == BlackboxCasesDigest(s.RunID, s.Validation.Sets[coverage.ReviewBlackbox].Manifest))
 }
 func (s *State) candidateResource(p CandidateParameters, cd *compiler.CompiledDefinition) NativeResource {
 	if p.Stage == "CHECK_SOURCE" {
@@ -338,7 +338,7 @@ func (s *State) candidateResource(p CandidateParameters, cd *compiler.CompiledDe
 		}
 		return chosen
 	case "AUTHORING":
-		task := s.validationRequiredTask(pipelineTask(cd, "engine.qa.design.v6", s.nextDesignScope(coverage.ReviewWhitebox, cd)), s.currentValidationWave(), cd)
+		task := s.validationRequiredTask(pipelineTask(cd, authoring.HandlerQADesign, s.nextDesignScope(coverage.ReviewWhitebox, cd)), s.currentValidationWave(), cd)
 		return s.taskResource(task, cd)
 	case "QA_ARTIFACT":
 		return s.taskResource(p.DesignTasks[coverage.ReviewWhitebox], cd)

@@ -3,6 +3,7 @@ package protocol
 import (
 	"slices"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/requirement"
@@ -111,13 +112,13 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 			break
 		}
 	}
-	if role == "engine.development.plan.v1" {
+	if role == authoring.HandlerDevelopmentPlan {
 		return input
 	}
-	if role == "engine.qa.design.v6" && mode == coverage.ReviewWhitebox {
+	if role == authoring.HandlerQADesign && mode == coverage.ReviewWhitebox {
 		input.ReviewBase = s.Validation.DevelopmentSnapshot
 	}
-	if role == "engine.qa.review.rationale.v2" && mode == coverage.ReviewWhitebox {
+	if role == authoring.HandlerQAReview && mode == coverage.ReviewWhitebox {
 		input.ReviewBase = s.Validation.DevelopmentSnapshot
 		if set := s.Validation.Sets[mode]; set != nil && set.Candidate != "" {
 			for _, receipt := range s.HostActionReceipts {
@@ -137,10 +138,10 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 			}
 		}
 	}
-	if role == "engine.merge.resolve.v3" {
+	if role == authoring.HandlerMergeResolve {
 		input.Conflict = s.conflictInput(pending.Task.Scope)
 	}
-	if role == "engine.validation.observation.v2" {
+	if role == authoring.HandlerValidationObservation {
 		input.Observation = s.validationObservationInput()
 		if input.Observation != nil {
 			for i := range input.Observation.Suggestions {
@@ -151,15 +152,15 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 		}
 		return input
 	}
-	if role == "engine.gate.v3" {
+	if role == authoring.HandlerGate {
 		input.Gate = s.gateInput(binding, pending.Task)
 	}
-	if role == "engine.development.batch.v6" {
+	if role == authoring.HandlerDevelopmentBatch {
 		input.Development = s.developmentInput(pending.Task, cd)
 	}
 	c := s.coverageContract(s.Validation.Candidate)
 	switch role {
-	case "engine.qa.design.v6", "engine.qa.review.rationale.v2":
+	case authoring.HandlerQADesign, authoring.HandlerQAReview:
 		source, current := s.issuedPrewaveSources(binding, cd)
 		if !current {
 			return input
@@ -168,13 +169,13 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 		contract := modeCoverageContract(c, mode)
 		contract.Candidate = nil
 		input.Contract = &contract
-	case "engine.repair.verify.v2":
+	case authoring.HandlerRepairVerify:
 		input.Contract = &c
 		if context, ok := s.repairComparisonContext(pending.Task, cd); ok {
 			input.Repair = s.repairComparisonInput(context)
 			input.ExecutionFacts = s.repairComparisonFacts(context, cd)
 		}
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		input.Contract = &c
 		input.Repair = s.repairInput(pending.Task)
 		if work := s.repairMember(pending.Task); work != nil {
@@ -190,7 +191,7 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 	}
 	if set := s.Validation.Sets[mode]; set != nil {
 		input.Manifest = set.Manifest
-		if (role == "engine.qa.design.v6" || role == "engine.qa.review.rationale.v2") && len(set.AffectedCases) > 0 {
+		if (role == authoring.HandlerQADesign || role == authoring.HandlerQAReview) && len(set.AffectedCases) > 0 {
 			input.AffectedCases = slices.Clone(set.AffectedCases)
 			if s.prewaveDispatchCurrent(pending.ActionID, cd) {
 				input.RevisionInstruction = s.qaRevisionInstruction(mode, binding)
@@ -201,7 +202,7 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 				}
 			}
 		}
-		if role == "engine.qa.review.rationale.v2" {
+		if role == authoring.HandlerQAReview {
 			input.ReviewScope = coverage.ScopeFull
 			for _, prior := range set.ReviewHistory {
 				if prior.Review.Scope == coverage.ScopeFull && prior.Manifest.Binding.ReviewKind == mode {
@@ -213,7 +214,7 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 		input.InheritableReviews = s.inheritableReviews(set)
 		input.InheritableSharedReviews = s.inheritableSharedReviews(set)
 	}
-	if role == "engine.qa.design.v6" || role == "engine.qa.review.rationale.v2" {
+	if role == authoring.HandlerQADesign || role == authoring.HandlerQAReview {
 		input.Manifest.Binding.SourceBinding = c.RequiredSources.Binding
 		if binding.RouteScope != "" {
 			input.Manifest = manifestAtRoute(input.Manifest, binding.RouteScope)
@@ -225,7 +226,7 @@ func (s *State) validationInput(pending PendingAction, cd *compiler.CompiledDefi
 			}
 		}
 	}
-	if role == "engine.qa.execution.v4" {
+	if role == authoring.HandlerQAExecution {
 		wave := s.validationWave(binding.WaveID)
 		if wave == nil {
 			return input

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/decision"
@@ -72,7 +73,7 @@ func (s *State) repairComparisonContextsForWork(cd *compiler.CompiledDefinition,
 	}
 
 	for action, binding := range s.DispatchBindings {
-		if binding.VerificationSource == "" || s.validationRole(binding.Task, cd) != "engine.repair.verify.v2" || !s.validationWorkCarryAuthorized(action, binding.Task) || slices.ContainsFunc(contexts, func(c repairComparison) bool { return c.binding.Task == binding.Task }) {
+		if binding.VerificationSource == "" || s.validationRole(binding.Task, cd) != authoring.HandlerRepairVerify || !s.validationWorkCarryAuthorized(action, binding.Task) || slices.ContainsFunc(contexts, func(c repairComparison) bool { return c.binding.Task == binding.Task }) {
 			continue
 		}
 		wave := s.validationWave(binding.WaveID)
@@ -145,7 +146,7 @@ func (s *State) newRepairComparison(w *ValidationWave, originals []WorkerResult,
 		Source, Cases string
 		Final         bool
 	}{actions, source.Digest, digestOfCanonical(context.affected), final}), "sha256:")
-	task := s.replacementFold(pipelineTask(cd, "engine.repair.verify.v2", scope))
+	task := s.replacementFold(pipelineTask(cd, authoring.HandlerRepairVerify, scope))
 	if verification != nil {
 		task = verification.task
 	}

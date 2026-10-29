@@ -1,11 +1,12 @@
 package protocol
 
 import (
-	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/runtime"
 	"slices"
+
+	"formal-gates/internal/engine/authoring"
 )
 
 // ResetPreview is the exact destructive scope owned by the pending Reset Ask.
@@ -357,12 +358,12 @@ func (e *Engine) advanceReset(s *State, nextRevision uint64) (bool, error) {
 	}
 	for id := range s.Results {
 		binding := s.DispatchBindings[id]
-		if id != planSource && s.validationRole(binding.Task, e.cfg.Definition) != "engine.development.batch.v6" {
+		if id != planSource && s.validationRole(binding.Task, e.cfg.Definition) != authoring.HandlerDevelopmentBatch {
 			s.archiveDispatchResults(id)
 		}
 	}
 	for id, receipt := range s.SpawnReceipts {
-		if s.validationRole(receipt.Task, e.cfg.Definition) != "engine.development.batch.v6" {
+		if s.validationRole(receipt.Task, e.cfg.Definition) != authoring.HandlerDevelopmentBatch {
 			s.retireAction(id, "", "Reset authorized by "+d.RequestID)
 		}
 	}
@@ -409,7 +410,7 @@ func (e *Engine) advanceReset(s *State, nextRevision uint64) (bool, error) {
 	pkg := &RequirementDecisionPackage{Intake: preview.Intake, Coverage: s.confirmedCoverage(), CandidateRevision: preview.RequirementRevision, DeltaDigest: preview.Digest, ImpactDigest: preview.Digest, Source: RequirementSourceReset, Classification: RequirementClassificationPreserved, RedoProductReview: s.SliceChild == nil && s.FlowNodeEnabled(string(review.ProductReview)), RedoStartReadiness: s.SliceChild == nil && s.FlowNodeEnabled(string(review.StartReadiness)), ResetRequestID: d.RequestID}
 	for _, work := range s.RequirementWork(e.cfg.Definition) {
 		disposition := RequirementWorkRedo
-		if result, ok := s.Results[work.ActionID]; ok && result.Outcome == OutcomePass && (result.Validation == nil || result.Validation.Status != "CONTINUE") && s.validationRole(work.Task, e.cfg.Definition) == "engine.development.batch.v6" {
+		if result, ok := s.Results[work.ActionID]; ok && result.Outcome == OutcomePass && (result.Validation == nil || result.Validation.Status != "CONTINUE") && s.validationRole(work.Task, e.cfg.Definition) == authoring.HandlerDevelopmentBatch {
 			disposition = RequirementWorkCarry
 		}
 		pkg.WorkDecisions = append(pkg.WorkDecisions, RequirementWorkDecision{Work: work, Disposition: disposition, Reason: d.Reset.Reason})

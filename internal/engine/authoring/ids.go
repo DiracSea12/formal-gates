@@ -39,3 +39,19 @@ type (
 	// human 变体逐条解析（缺失走 MISSING_ENGINE_ADAPTER 路由）。
 	AskKindID string
 )
+
+// 内置职责的执行合同 ID。版本号属于合同本身，其余代码只按名引用。
+const (
+	HandlerReviewWorker          = "engine.review.worker.v3"
+	HandlerReadinessPlan         = "engine.readiness.plan.v6"
+	HandlerDevelopmentPlan       = "engine.development.plan.v1"
+	HandlerDevelopmentBatch      = "engine.development.batch.v6"
+	HandlerQADesign              = "engine.qa.design.v6"
+	HandlerQAReview              = "engine.qa.review.rationale.v2"
+	HandlerQAExecution           = "engine.qa.execution.v4"
+	HandlerValidationObservation = "engine.validation.observation.v2"
+	HandlerGate                  = "engine.gate.v3"
+	HandlerRepair                = "engine.repair.v7"
+	HandlerRepairVerify          = "engine.repair.verify.v2"
+	HandlerMergeResolve          = "engine.merge.resolve.v3"
+)

@@ -78,7 +78,7 @@ func (s *State) endedWorkCurrent(a Attempt, cd *compiler.CompiledDefinition) boo
 	}
 	if result, ok := s.Results[a.ActionID]; ok && s.RejectedResults[a.ActionID].ActionID == "" && result.Outcome == OutcomePass && (result.Validation == nil || result.Validation.Status != "CONTINUE") {
 		role := s.validationRole(a.Task, cd)
-		checksRequired := (role == "engine.development.batch.v6" || role == "engine.repair.v7") && s.editResultCurrent(result)
+		checksRequired := (role == authoring.HandlerDevelopmentBatch || role == authoring.HandlerRepair) && s.editResultCurrent(result)
 		if !checksRequired || s.developmentChecksPassed(result) {
 			return false
 		}

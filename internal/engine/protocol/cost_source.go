@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"formal-gates/internal/cost"
+	"formal-gates/internal/engine/authoring"
 )
 
 // CostSourceState 是 typed source 引用的三值解析结果。
@@ -90,7 +91,7 @@ func (e *Engine) recordDispatchCost(state *State, actionID string, resolved Reso
 		Source: cost.SourceUnavailable,
 		Reason: resolved.Reason,
 	}
-	if state.validationRole(pending.Task, e.cfg.Definition) == "engine.gate.v3" {
+	if state.validationRole(pending.Task, e.cfg.Definition) == authoring.HandlerGate {
 		entry.Kind = "gate"
 	}
 	if resolved.State == CostSourceReady {

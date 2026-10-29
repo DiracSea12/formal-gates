@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
@@ -28,12 +29,12 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 			sections["settled"] = append(sections["settled"], map[string]any{"finding": findingContext(settled.Finding), "decision": settled.Decision, "effectiveSeverity": settled.EffectiveSeverity, "reason": settled.Reason})
 		}
 	}
-	planning := input.Handler == "engine.development.plan.v1" || input.Handler == "engine.repair.v7" || input.Handler == "engine.readiness.plan.v6"
+	planning := input.Handler == authoring.HandlerDevelopmentPlan || input.Handler == authoring.HandlerRepair || input.Handler == authoring.HandlerReadinessPlan
 	plan := (*protocol.GranularityReview)(nil)
 	if planning {
 		plan = input.ApprovedPlan
 	}
-	if plan == nil && (input.Review != nil || input.Handler == "engine.development.plan.v1") {
+	if plan == nil && (input.Review != nil || input.Handler == authoring.HandlerDevelopmentPlan) {
 		var err error
 		plan, err = protocol.ParseDevelopmentPlan(input.RequirementDocument.Content)
 		if err != nil {
@@ -62,7 +63,7 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 	if v.Interruption != nil {
 		sections["recovery"] = []any{map[string]any{"class": v.Interruption.Class, "reason": v.Interruption.InterruptionReason, "detail": v.Interruption.Detail}}
 	}
-	if d := v.Development; d != nil && (input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7") {
+	if d := v.Development; d != nil && (input.Handler == authoring.HandlerDevelopmentBatch || input.Handler == authoring.HandlerRepair) {
 		sections["development"] = []any{batchContext(d.Batch)}
 		for _, check := range d.Batch.Checks {
 			sections["batchChecks"] = append(sections["batchChecks"], checkContext(check))
@@ -80,14 +81,14 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 			addProgressContext(sections, "dependencies", &result)
 		}
 		addProgressContext(sections, "progress", d.Result)
-		if input.Handler == "engine.development.batch.v6" {
+		if input.Handler == authoring.HandlerDevelopmentBatch {
 			pending, _, _ := pendingDevelopmentCommands(input)
 			for _, check := range pending {
 				sections["calls"] = append(sections["calls"], checkContext(check))
 			}
 		}
 	}
-	if input.Handler == "engine.repair.v7" {
+	if input.Handler == authoring.HandlerRepair {
 		if r := v.Repair; r != nil {
 			sections["repair"] = []any{map[string]any{"requiredPoints": len(r.RequiredPoints), "verificationPaths": r.VerificationPaths, "verificationCases": len(r.VerificationCases), "pureP2": r.Obligation.PureP2, "approvedGates": r.Route.Gates}}
 			for _, point := range r.RequiredPoints {
@@ -124,35 +125,35 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 			}
 		}
 	}
-	if c := v.Conflict; c != nil && input.Handler == "engine.merge.resolve.v3" {
+	if c := v.Conflict; c != nil && input.Handler == authoring.HandlerMergeResolve {
 		for _, item := range c.Evidence.Conflicts {
 			sections["conflict"] = append(sections["conflict"], map[string]any{"path": item.Path, "content": string(item.Content), "text": item.Text, "mode": item.Mode, "entries": item.Entries})
 		}
 	}
-	if g := v.Gate; g != nil && input.Handler == "engine.gate.v3" {
+	if g := v.Gate; g != nil && input.Handler == authoring.HandlerGate {
 		sections["gate"] = []any{map[string]any{"gate": g.Gate, "independentQAPaths": g.TestOwnedPaths, "sliceComparisons": len(g.Slices)}}
 		for _, batch := range g.Batches {
 			sections["batches"] = append(sections["batches"], batchContext(batch))
 		}
 	}
-	if o := v.Observation; o != nil && input.Handler == "engine.validation.observation.v2" {
+	if o := v.Observation; o != nil && input.Handler == authoring.HandlerValidationObservation {
 		addObservationContext(sections, o)
 	}
-	qa := input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.review.rationale.v2" || input.Handler == "engine.qa.execution.v4"
+	qa := input.Handler == authoring.HandlerQADesign || input.Handler == authoring.HandlerQAReview || input.Handler == authoring.HandlerQAExecution
 	if qa {
 		addCaseContext(sections, input, v.Manifest)
 	}
-	if (input.Handler == "engine.repair.verify.v2" || input.Handler == "engine.repair.v7") && v.Contract != nil {
+	if (input.Handler == authoring.HandlerRepairVerify || input.Handler == authoring.HandlerRepair) && v.Contract != nil {
 		for _, manifest := range v.Contract.Manifests {
 			addCaseContext(sections, input, manifest)
 		}
 	}
-	if input.Handler == "engine.repair.v7" {
+	if input.Handler == authoring.HandlerRepair {
 		for i, id := range repairCaseIDs(v) {
 			sections["caseChoices"] = append(sections["caseChoices"], map[string]any{"selection": i + 1, "cases": contractCaseSelections(input, id)})
 		}
 	}
-	if v.RevisionInstruction != nil && (input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.review.rationale.v2") {
+	if v.RevisionInstruction != nil && (input.Handler == authoring.HandlerQADesign || input.Handler == authoring.HandlerQAReview) {
 		r := v.RevisionInstruction
 		value := map[string]any{"category": r.Request.Category, "kind": r.Request.Kind, "affectedCases": casePositions(v.Manifest, v.AffectedCases), "obligations": r.Request.Obligations, "remedies": r.Request.Remedies}
 		if r.Decision.Validation != nil {
@@ -172,10 +173,10 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 		value["sharedSteps"] = shared
 		sections["revision"] = []any{value}
 	}
-	if qa || input.Handler == "engine.repair.verify.v2" {
+	if qa || input.Handler == authoring.HandlerRepairVerify {
 		for _, fact := range v.ExecutionFacts {
 			allowed := executionCaseIDs(v)
-			if input.Handler == "engine.repair.verify.v2" && v.Repair != nil {
+			if input.Handler == authoring.HandlerRepairVerify && v.Repair != nil {
 				allowed = v.Repair.VerificationCases
 			}
 			if !slices.Contains(allowed, fact.CaseID) || len(v.CommandCases) > 0 {
@@ -196,8 +197,8 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 			sections["calls"] = append(sections["calls"], map[string]any{"case": casePosition(v.Manifest, id), "sharedStep": sharedCallPosition(v.Manifest, v.CommandSources, i), "source": source})
 		}
 	}
-	blackbox := (input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.review.rationale.v2") && v.Manifest.Binding.ReviewKind != coverage.ReviewWhitebox
-	if !blackbox && (input.Handler == "engine.development.batch.v6" || input.Handler == "engine.repair.v7" || input.Handler == "engine.merge.resolve.v3" || input.Handler == "engine.gate.v3" || input.Handler == "engine.qa.design.v6" || input.Handler == "engine.qa.review.rationale.v2") {
+	blackbox := (input.Handler == authoring.HandlerQADesign || input.Handler == authoring.HandlerQAReview) && v.Manifest.Binding.ReviewKind != coverage.ReviewWhitebox
+	if !blackbox && (input.Handler == authoring.HandlerDevelopmentBatch || input.Handler == authoring.HandlerRepair || input.Handler == authoring.HandlerMergeResolve || input.Handler == authoring.HandlerGate || input.Handler == authoring.HandlerQADesign || input.Handler == authoring.HandlerQAReview) {
 		for _, change := range input.ImplementationChanges {
 			sections["changes"] = append(sections["changes"], map[string]any{"path": change.Path, "kind": change.Kind})
 		}
@@ -337,13 +338,13 @@ func addCaseContext(sections map[string][]any, input protocol.WorkerInput, m cov
 		sections["sources"] = append(sections["sources"], map[string]any{"source": source, "mode": m.Binding.ReviewKind})
 	}
 	selected := []string(nil)
-	if input.Handler == "engine.qa.execution.v4" {
+	if input.Handler == authoring.HandlerQAExecution {
 		selected = executionCaseIDs(v)
 		if len(v.CommandCases) > 0 {
 			selected = v.CommandCases
 		}
 	}
-	if input.Handler == "engine.repair.verify.v2" && v.Repair != nil {
+	if input.Handler == authoring.HandlerRepairVerify && v.Repair != nil {
 		selected = v.Repair.VerificationCases
 	}
 	shared := map[string]bool{}
@@ -436,7 +437,7 @@ func addObservationContext(sections map[string][]any, o *protocol.ObservationInp
 
 func addRelatedCases(sections map[string][]any, prefix string, owner int, m coverage.AcceptanceManifest) map[string]any {
 	temporary := map[string][]any{}
-	addCaseContext(temporary, protocol.WorkerInput{Handler: "engine.qa.design.v6", Validation: &protocol.ValidationInput{Manifest: m}}, m)
+	addCaseContext(temporary, protocol.WorkerInput{Handler: authoring.HandlerQADesign, Validation: &protocol.ValidationInput{Manifest: m}}, m)
 	refs := map[string]any{}
 	for _, pair := range []struct{ local, name string }{{"cases", prefix + "Cases"}, {"sharedSteps", prefix + "SharedSteps"}, {"coverage", prefix + "Coverage"}} {
 		indices := []int{}

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/review"
@@ -110,9 +111,9 @@ func (s *State) repairRoundBlocked(work *repairWork) bool {
 
 func (s *State) roundExecution(keyRole string, mode coverage.ReviewKind, issued uint64) review.RoundExecution {
 	switch keyRole {
-	case "engine.qa.review.rationale.v2":
+	case authoring.HandlerQAReview:
 		return review.RoundExecution{Revision: issued, Completed: qaFailureStreak(s.Validation.Sets[mode])}
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		return review.RoundExecution{Revision: issued, Completed: s.completedValidationWaves()}
 	}
 	return review.RoundExecution{}
@@ -156,7 +157,7 @@ func (s *State) verifyQAReviewRound(action string, binding WorkBinding) error {
 		// A carried task may retain its source generation. The original Ask
 		// identifies the generation of the decision, independently of that task.
 		target := fmt.Sprintf("%d:%s:%d", r.Binding.Generation, mode, ordinal-1)
-		if qaDecisionAuthorizesRound(r, d, mode, "engine.qa.review.rationale.v2", ordinal-1, target) {
+		if qaDecisionAuthorizesRound(r, d, mode, authoring.HandlerQAReview, ordinal-1, target) {
 			return nil
 		}
 	}
@@ -184,13 +185,13 @@ func (s *State) verifyValidationRoundLimits(cd *compiler.CompiledDefinition) err
 			return fmt.Errorf("dispatch %s has a negative round count", action)
 		}
 		role := s.validationRole(binding.Task, cd)
-		if role == "engine.qa.review.rationale.v2" {
+		if role == authoring.HandlerQAReview {
 			if err := s.verifyQAReviewRound(action, binding); err != nil {
 				return err
 			}
 			continue
 		}
-		if role != "engine.repair.v7" {
+		if role != authoring.HandlerRepair {
 			continue
 		}
 		revision := binding.RoundExecution.Revision

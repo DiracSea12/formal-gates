@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/runtime"
@@ -175,7 +176,7 @@ func (s *State) observationFinding(f *ValidationFinding) ObservationFinding {
 }
 
 func observationTask(cd *compiler.CompiledDefinition, input *ObservationInput) runtime.TaskKey {
-	return pipelineTask(cd, "engine.validation.observation.v2", input.WaveID+":"+strings.TrimPrefix(digestOfCanonical(input), "sha256:"))
+	return pipelineTask(cd, authoring.HandlerValidationObservation, input.WaveID+":"+strings.TrimPrefix(digestOfCanonical(input), "sha256:"))
 }
 
 func (e *Engine) acceptWorkerObservations(s *State, record WorkerResult, nextRevision uint64) error {

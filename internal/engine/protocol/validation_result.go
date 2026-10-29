@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/review"
@@ -294,29 +295,29 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 		p = &projected
 	}
 	role := s.validationRole(b.Task, e.cfg.Definition)
-	if p.Development != nil && len(p.Development.RequirementResults) > 0 && role != "engine.repair.v7" {
+	if p.Development != nil && len(p.Development.RequirementResults) > 0 && role != authoring.HandlerRepair {
 		return validationError("direct point evidence belongs to standalone repair")
 	}
-	if p.Status == "CONTINUE" && role != "engine.development.batch.v6" && role != "engine.repair.v7" {
+	if p.Status == "CONTINUE" && role != authoring.HandlerDevelopmentBatch && role != authoring.HandlerRepair {
 		return validationError("only development and repair can continue unfinished work")
 	}
-	if p.GranularityReview != nil && role != "engine.repair.v7" && role != "engine.development.plan.v1" {
+	if p.GranularityReview != nil && role != authoring.HandlerRepair && role != authoring.HandlerDevelopmentPlan {
 		return validationError("development proposals belong to plan preparation or repair")
 	}
-	if p.DesignChange != nil && role != "engine.qa.design.v6" {
+	if p.DesignChange != nil && role != authoring.HandlerQADesign {
 		return validationError("only QA design can change its manifest")
 	}
-	if len(p.QACommands) > 0 && role != "engine.qa.execution.v4" {
+	if len(p.QACommands) > 0 && role != authoring.HandlerQAExecution {
 		return validationError("only QA execution can bind a missing invocation")
 	}
-	if p.Checkpoint && role != "engine.qa.design.v6" && role != "engine.qa.execution.v4" {
+	if p.Checkpoint && role != authoring.HandlerQADesign && role != authoring.HandlerQAExecution {
 		return validationError("only QA design and execution can record a checkpoint")
 	}
-	if len(p.RequirementResults) > 0 && role != "engine.gate.v3" {
+	if len(p.RequirementResults) > 0 && role != authoring.HandlerGate {
 		return validationError("independent requirement judgments belong to the gate")
 	}
 	mode := s.validationMode(b.Task)
-	if record.Outcome != OutcomePass && !(record.Outcome == OutcomeRuntimeError && role == "engine.qa.execution.v4" && p.Checkpoint && p.Execution != nil) {
+	if record.Outcome != OutcomePass && !(record.Outcome == OutcomeRuntimeError && role == authoring.HandlerQAExecution && p.Checkpoint && p.Execution != nil) {
 		return validationError("semantic result requires a completed worker transport")
 	}
 	count := 0
@@ -325,11 +326,11 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 			count++
 		}
 	}
-	if len(p.Observations) > 0 && role != "engine.validation.observation.v2" {
+	if len(p.Observations) > 0 && role != authoring.HandlerValidationObservation {
 		return validationError("observation duties belong to the semantic observation worker")
 	}
 	switch role {
-	case "engine.development.plan.v1":
+	case authoring.HandlerDevelopmentPlan:
 		if count != 0 || p.Status != OutcomePass || p.GranularityReview == nil || len(p.Findings) != 0 || !s.FlowNodeEnabled("development") || s.FlowNodeEnabled("start-readiness") || s.SliceChild != nil || b.Task != pipelineTask(e.cfg.Definition, role, s.developmentPlanPreparationScope()) || !s.validationRequirementCurrent() {
 			return validationError("development plan preparation requires only its current proposed execution contract")
 		}
@@ -340,12 +341,12 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 			return err
 		}
 		return ValidateProjectChecks(p.GranularityReview)
-	case "engine.validation.observation.v2":
+	case authoring.HandlerValidationObservation:
 		if count != 1 || p.Status != "PASS" || p.Observations == nil {
 			return validationError("semantic observation requires only its complete issued judgments")
 		}
 		return e.acceptWorkerObservations(s, record, nextRevision)
-	case "engine.merge.resolve.v3":
+	case authoring.HandlerMergeResolve:
 		input := s.conflictInput(b.Task.Scope)
 		if count != 1 || p.Status != "PASS" || p.Resolution == nil || input == nil || p.Resolution.Summary == "" {
 			return validationError("conflict resolution requires the original conflict input and complete manifest")
@@ -360,15 +361,15 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 		if len(expected) == 0 || !slices.Equal(actual, expected) {
 			return validationError("resolution manifest must cover exactly the original conflict paths")
 		}
-	case "engine.repair.verify.v2":
+	case authoring.HandlerRepairVerify:
 		return s.acceptRepairComparison(record, e.cfg.Definition)
-	case "engine.repair.v7":
+	case authoring.HandlerRepair:
 		return s.acceptRepairResult(record)
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		if count != 1 || p.Development == nil || (p.Status != "PASS" && p.Status != "CONTINUE") || strings.TrimSpace(p.Development.Summary) == "" {
 			return validationError("development requires actual work and summary")
 		}
-		if role == "engine.development.batch.v6" {
+		if role == authoring.HandlerDevelopmentBatch {
 			_, _, batch, ok := s.developmentBatch(p.Binding.Task, e.cfg.Definition)
 			if !ok {
 				return validationError("development task is not a confirmed batch")
@@ -409,7 +410,7 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 			}
 
 		}
-	case "engine.qa.design.v6":
+	case authoring.HandlerQADesign:
 		if (count != 1 && !(count == 2 && mode == coverage.ReviewWhitebox && p.Development != nil)) || p.Manifest == nil || p.Status != "PASS" {
 			return validationError("QA design requires one manifest")
 		}
@@ -456,7 +457,7 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 			}
 		}
 		s.Validation.Sets[mode] = set
-	case "engine.qa.review.rationale.v2":
+	case authoring.HandlerQAReview:
 		set := s.Validation.Sets[mode]
 		if set == nil || count != 1 || p.Review == nil || set.Status != "REVIEW" || b.CaseVersion != set.Version {
 			return validationError("review does not bind an open case-set version")
@@ -487,7 +488,7 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 		if p.Review.Verdict() == coverage.StatusFail {
 			set.reopen(nil)
 		}
-	case "engine.qa.execution.v4", "engine.gate.v3":
+	case authoring.HandlerQAExecution, authoring.HandlerGate:
 		w := s.validationWave(b.WaveID)
 		_, repairTarget := s.repairGateTarget(b.Task)
 		if w == nil || w.Status != "COLLECTING" && repairTarget == nil && !(w.Status == "INVALIDATED" && s.validationCarryAuthorized(record.ActionID)) {
@@ -497,7 +498,7 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 		if target == nil || target.Status == "DISPOSED" || target.Status == "PASS" || target.Status == "FAIL" {
 			return validationError("validation target is already settled or unknown")
 		}
-		if role == "engine.qa.execution.v4" {
+		if role == authoring.HandlerQAExecution {
 			if len(p.QACommands) > 0 {
 				if count != 1 || !p.Checkpoint || p.Status != "PASS" || len(p.Findings) != 0 {
 					return validationError("QA command binding records only a checkpoint, not a verdict")
@@ -533,7 +534,7 @@ func (e *Engine) acceptValidationResult(s *State, record WorkerResult, nextRevis
 			id := validationFindingID(w.ID, b.Task.String(), i, raw)
 			s.Validation.Findings[id] = &ValidationFinding{ID: id, WaveID: w.ID, Target: b.Task.String(), Raw: &raw}
 		}
-		if role == "engine.qa.execution.v4" {
+		if role == authoring.HandlerQAExecution {
 			for _, row := range target.Execution.Records {
 				if row.Result != coverage.ExecutedFail {
 					continue

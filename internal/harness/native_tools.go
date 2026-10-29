@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
@@ -329,7 +330,7 @@ func (t *nativeWorkspaceTools) fact(number int, kind string) (nativeToolFact, er
 }
 
 func (t *nativeWorkspaceTools) testOwned(relative string) bool {
-	if t.material == nil || t.material.Input.Handler != "engine.gate.v3" || t.material.Input.Validation == nil || t.material.Input.Validation.Gate == nil {
+	if t.material == nil || t.material.Input.Handler != authoring.HandlerGate || t.material.Input.Validation == nil || t.material.Input.Validation.Gate == nil {
 		return false
 	}
 	return testOwnedPath(relative, t.material.Input.Validation.Gate.TestOwnedPaths)
@@ -547,7 +548,7 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 		validation := input.Validation
 		gate := validation.Gate
 		previous, base, head := "", "", ""
-		if input.Handler == "engine.validation.observation.v2" && validation.Observation != nil {
+		if input.Handler == authoring.HandlerValidationObservation && validation.Observation != nil {
 			observation := validation.Observation
 			switch a.Section {
 			case "scopes":
@@ -577,7 +578,7 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 		}
 		if gate != nil {
 			base, head = gate.BaseSnapshot, gate.Candidate.Identity
-		} else if input.Handler != "engine.validation.observation.v2" && validation.ReviewArtifact != nil {
+		} else if input.Handler != authoring.HandlerValidationObservation && validation.ReviewArtifact != nil {
 			base, head = validation.ReviewBase, validation.ReviewArtifact.Identity
 		}
 		if base == "" || head == "" {
@@ -1161,7 +1162,7 @@ func nativeWorkspaceToolSchema(readOnly bool, materials ...*worker.Material) map
 		add("comparison", nil, nil)
 		description += " Comparison reads issued native versions."
 	}
-	if material != nil && material.Input.Handler == "engine.validation.observation.v2" && material.Input.Validation != nil && material.Input.Validation.Observation != nil {
+	if material != nil && material.Input.Handler == authoring.HandlerValidationObservation && material.Input.Validation != nil && material.Input.Validation.Observation != nil {
 		observation := material.Input.Validation.Observation
 		if len(observation.GateImpacts) > 0 {
 			add("comparison", []string{"entry"}, []string{"entry"})

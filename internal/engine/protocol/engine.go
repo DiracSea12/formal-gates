@@ -2020,7 +2020,7 @@ func (e *Engine) admitWorkerResultRecord(state *State, actionID string, result *
 	payloadDigest := resultPayloadDigest(result)
 	if existing, seen := state.Results[actionID]; seen {
 		if existing.Digest != payloadDigest {
-			if existing.Validation != nil && (state.validationRole(existing.Validation.Binding.Task, e.cfg.Definition) == "engine.development.batch.v6" || state.validationRole(existing.Validation.Binding.Task, e.cfg.Definition) == "engine.repair.v7") {
+			if existing.Validation != nil && (state.validationRole(existing.Validation.Binding.Task, e.cfg.Definition) == authoring.HandlerDevelopmentBatch || state.validationRole(existing.Validation.Binding.Task, e.cfg.Definition) == authoring.HandlerRepair) {
 				for _, prior := range state.RecoverableResults[actionID] {
 					if prior.Digest == payloadDigest {
 						return Acceptance{EventID: eventID, Kind: string(KindWorkerResult), Status: "DUPLICATE", Revision: revision, ActionID: actionID}, false, nil
@@ -2338,7 +2338,7 @@ func (e *Engine) prepareResult(state *State, record WorkerResult, key runtime.Ta
 				if record.Validation == nil {
 					return nil, nil
 				}
-				if state.validationRole(key, e.cfg.Definition) != "engine.qa.execution.v4" || !record.Validation.Checkpoint || record.Validation.Execution == nil {
+				if state.validationRole(key, e.cfg.Definition) != authoring.HandlerQAExecution || !record.Validation.Checkpoint || record.Validation.Execution == nil {
 					return nil, validationError("runtime progress requires a QA execution checkpoint")
 				}
 				next, err := e.prepareValidationResult(state, record, nextRevision)
@@ -2404,7 +2404,7 @@ func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision 
 		if record.Validation != nil && record.Validation.Checkpoint {
 			return nil, nil
 		}
-		if role := state.validationRole(key, e.cfg.Definition); role == "engine.development.batch.v6" || role == "engine.repair.v7" && record.Validation.Development != nil || record.Validation != nil && record.Validation.Status == "CONTINUE" {
+		if role := state.validationRole(key, e.cfg.Definition); role == authoring.HandlerDevelopmentBatch || role == authoring.HandlerRepair && record.Validation.Development != nil || record.Validation != nil && record.Validation.Status == "CONTINUE" {
 			if previous, ok := state.Results[record.ActionID]; ok {
 				state.RecoverableResults[record.ActionID] = append(state.RecoverableResults[record.ActionID], previous)
 			}

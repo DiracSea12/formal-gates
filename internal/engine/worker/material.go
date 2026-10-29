@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
@@ -26,7 +27,7 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 	if input.Pending.ActionID == "" || input.Pending.AttemptID == "" || input.Provider == "" || input.RequirementDocument.Content == "" {
 		return Material{}, fmt.Errorf("worker material requires issued identity and confirmed requirement context")
 	}
-	if len(input.AvailableRouteCandidates) == 0 && (input.Review != nil && input.Review.Action == review.StartReadiness && !input.DevelopmentDisabled || input.Handler == "engine.development.plan.v1" || input.Handler == "engine.repair.v7") {
+	if len(input.AvailableRouteCandidates) == 0 && (input.Review != nil && input.Review.Action == review.StartReadiness && !input.DevelopmentDisabled || input.Handler == authoring.HandlerDevelopmentPlan || input.Handler == authoring.HandlerRepair) {
 		input.AvailableRouteCandidates = catalog.RouteCandidates()
 		input.AvailableRouteCandidates = slices.DeleteFunc(input.AvailableRouteCandidates, func(id string) bool { return id == "blackbox" || id == "whitebox" })
 	}
@@ -36,9 +37,9 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 	}
 	value := Material{Input: input, ReadOnly: !editable}
 	switch input.Handler {
-	case "engine.development.batch.v6":
+	case authoring.HandlerDevelopmentBatch:
 		value.ReadOnly = missingEditCalls(input)
-	case "engine.qa.design.v6", "engine.qa.review.rationale.v2", "engine.qa.execution.v4":
+	case authoring.HandlerQADesign, authoring.HandlerQAReview, authoring.HandlerQAExecution:
 		if input.Validation == nil {
 			return Material{}, fmt.Errorf("worker material has no typed QA input")
 		}
@@ -47,12 +48,12 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 			mode = "whitebox"
 		}
 		switch input.Handler {
-		case "engine.qa.design.v6":
+		case authoring.HandlerQADesign:
 			actionID = "qa-design-" + mode
 			value.ReadOnly = mode != "whitebox"
-		case "engine.qa.review.rationale.v2":
+		case authoring.HandlerQAReview:
 			actionID = "qa-review-" + mode
-		case "engine.qa.execution.v4":
+		case authoring.HandlerQAExecution:
 			actionID = "qa-execution-" + mode
 		}
 	}
@@ -79,7 +80,7 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 			blocks = append(blocks, "[公共审查契约]\n"+catalog.Base)
 		}
 	}
-	if input.Handler == "engine.gate.v3" {
+	if input.Handler == authoring.HandlerGate {
 		if input.Validation.Gate == nil {
 			return Material{}, fmt.Errorf("gate material lacks exact gate duty")
 		}
@@ -117,10 +118,10 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 	} else {
 		task.WriteString("工作区允许本职责范围内的编辑。\n")
 	}
-	if input.Handler == "engine.readiness.plan.v6" && input.DevelopmentDisabled {
+	if input.Handler == authoring.HandlerReadinessPlan && input.DevelopmentDisabled {
 		task.WriteString("本次开发已关闭，只完成技术审查。\n")
 	}
-	if input.Handler == "engine.development.batch.v6" && value.ReadOnly {
+	if input.Handler == authoring.HandlerDevelopmentBatch && value.ReadOnly {
 		task.WriteString("当前仅准备缺少的编辑检查调用；尚未取得生产编辑资格。\n")
 	}
 	if input.Scope != nil {

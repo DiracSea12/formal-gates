@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/runtime"
@@ -23,7 +24,7 @@ func (e *Engine) retireSupersededObservations(s *State, nextRevision uint64) (bo
 	for _, id := range ids {
 		pending := s.PendingActions[id]
 		attempt := s.Attempts[pending.Task]
-		if attempt.Work == nil || s.validationRole(pending.Task, e.cfg.Definition) != "engine.validation.observation.v2" || s.validationWorkOwed(*attempt.Work, e.cfg.Definition) {
+		if attempt.Work == nil || s.validationRole(pending.Task, e.cfg.Definition) != authoring.HandlerValidationObservation || s.validationWorkOwed(*attempt.Work, e.cfg.Definition) {
 			continue
 		}
 		_, spawned := s.SpawnReceipts[id]
@@ -107,7 +108,7 @@ func (s *State) reviewTask(mode coverage.ReviewKind, generation uint64, version 
 	if source, carried := s.carriedReviewSource(mode); carried {
 		generation = source.Generation
 	}
-	return pipelineTask(cd, "engine.qa.review.rationale.v2", fmt.Sprintf("%d:%s:%s:%s:%d", generation, mode, version, strings.TrimPrefix(digestOfCanonical(set.DesignTask), "sha256:"), len(set.ReviewHistory)+1))
+	return pipelineTask(cd, authoring.HandlerQAReview, fmt.Sprintf("%d:%s:%s:%s:%d", generation, mode, version, strings.TrimPrefix(digestOfCanonical(set.DesignTask), "sha256:"), len(set.ReviewHistory)+1))
 }
 
 // A carried design retains the source epoch of its unchanged review chain.
@@ -127,7 +128,7 @@ func (s *State) prewaveCarryAuthorized(task runtime.TaskKey, cd *compiler.Compil
 	if _, decided := s.requirementWorkReplacement(task); decided {
 		return s.validationWorkCarryAuthorized("", task)
 	}
-	if s.validationRole(task, cd) != "engine.qa.review.rationale.v2" {
+	if s.validationRole(task, cd) != authoring.HandlerQAReview {
 		return false
 	}
 	mode := s.validationMode(task)
@@ -157,14 +158,14 @@ func (s *State) issuedPrewaveSources(b WorkBinding, cd *compiler.CompiledDefinit
 // inapplicable dispatch keeps its receipt/identity bookkeeping until observed.
 func (s *State) prewaveWorkCurrent(b WorkBinding, cd *compiler.CompiledDefinition) bool {
 	role := s.validationRole(b.Task, cd)
-	if role == "engine.development.plan.v1" {
+	if role == authoring.HandlerDevelopmentPlan {
 		return !s.FlowNodeEnabled("start-readiness") && s.FlowNodeEnabled("development") && s.SliceChild == nil && b.Task == pipelineTask(cd, role, s.developmentPlanPreparationScope()) && b.RequirementRevision == s.RequirementRevision() && b.Generation == s.requirementGeneration()
 	}
-	if role == "engine.validation.observation.v2" {
+	if role == authoring.HandlerValidationObservation {
 		input := s.validationObservationInput()
 		return input != nil && s.sourceValidationTask(b.Task) == observationTask(cd, input)
 	}
-	if role != "engine.qa.design.v6" && role != "engine.qa.review.rationale.v2" {
+	if role != authoring.HandlerQADesign && role != authoring.HandlerQAReview {
 		return true
 	}
 	if s.Validation == nil {
@@ -177,7 +178,7 @@ func (s *State) prewaveWorkCurrent(b WorkBinding, cd *compiler.CompiledDefinitio
 	mode := s.validationMode(b.Task)
 	set := s.Validation.Sets[mode]
 	source := s.sourceValidationTask(b.Task)
-	if role == "engine.qa.design.v6" {
+	if role == authoring.HandlerQADesign {
 		if set != nil && set.Status != "DRAFT" && set.Status != "THAWED" {
 			return false
 		}
@@ -265,19 +266,19 @@ func (s *State) validationWorkOwed(b WorkBinding, cd *compiler.CompiledDefinitio
 	if s.Validation == nil || b.Generation != s.Validation.Generation && !s.prewaveCarryAuthorized(b.Task, cd) {
 		return false
 	}
-	if s.validationRole(b.Task, cd) == "engine.validation.observation.v2" {
+	if s.validationRole(b.Task, cd) == authoring.HandlerValidationObservation {
 		input := s.validationObservationInput()
 		return input != nil && s.sourceValidationTask(b.Task) == observationTask(cd, input)
 	}
-	if s.validationRole(b.Task, cd) == "engine.repair.verify.v2" {
+	if s.validationRole(b.Task, cd) == authoring.HandlerRepairVerify {
 		context, current := s.repairComparisonContext(b.Task, cd)
 		return current && context.binding == b && s.repairComparisonResult(b.Task) == nil
 	}
-	if s.validationRole(b.Task, cd) == "engine.development.batch.v6" {
+	if s.validationRole(b.Task, cd) == authoring.HandlerDevelopmentBatch {
 		_, _, _, current := s.developmentBatch(b.Task, cd)
 		return current && s.developmentResult(b.Task) == nil
 	}
-	if s.validationRole(b.Task, cd) == "engine.development.plan.v1" {
+	if s.validationRole(b.Task, cd) == authoring.HandlerDevelopmentPlan {
 		_, plan := s.preparedDevelopmentPlan()
 		return s.prewaveWorkCurrent(b, cd) && plan == nil
 	}
@@ -288,7 +289,7 @@ func (s *State) validationWorkOwed(b WorkBinding, cd *compiler.CompiledDefinitio
 		_, current := s.repairGateBinding(b.Task, s.repairWork())
 		return current && (target.Status == "PENDING" || target.Status == "RUNTIME_ERROR" || target.Status == "RETRY_EXHAUSTED")
 	}
-	if s.validationRole(b.Task, cd) == "engine.repair.v7" {
+	if s.validationRole(b.Task, cd) == authoring.HandlerRepair {
 		for _, work := range s.repairWork() {
 			if work.task == b.Task && work.wave.ID == b.WaveID {
 				return work.result == nil
