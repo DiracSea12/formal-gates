@@ -272,6 +272,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 	}
 	ref := host.Invocation{Provider: descriptor.ID, Session: session, Parent: parent, Transcript: transcript, InputDigest: host.InputDigest(prompt), UsageTranscript: filepath.Join(directory, "native-events.jsonl")}
 	if children.UsageInHostRecord {
+		// The host's record also holds the turns already counted.
 		ref.UsageTranscript, ref.AfterTurn = "", previousSource.Turn
 	}
 	request["host"] = ref

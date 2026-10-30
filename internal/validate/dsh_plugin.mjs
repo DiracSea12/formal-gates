@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { writeFileSync, renameSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'formal-gates-dsh'
 
@@ -106,6 +107,13 @@ function parseDecision(result) {
   } catch (error) {
     return undefined
   }
+}
+
+// packageRoot is the installed skill directory holding this plugin. The control
+// service is started with it, as Claude and Codex start theirs, because DSH
+// marks only the commands its agents run, not its plugins' processes.
+function packageRoot() {
+  return dirname(dirname(fileURLToPath(import.meta.url)))
 }
 
 function stableLauncherPath() {
@@ -351,7 +359,7 @@ async function nativeControls(exec) {
 }
 
 function controlClient(binary, dshHome, nativeChild, nativeForm, nativeControl) {
-  const child = spawn(binary, ['workflow', 'serve'], {
+  const child = spawn(binary, ['workflow', 'serve', '--package-root', packageRoot()], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: dshHome ? { ...process.env, DSH_HOME: dshHome } : process.env,

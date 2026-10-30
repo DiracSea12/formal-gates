@@ -1,14 +1,24 @@
 package testkit
 
 import (
+	"os"
 	"strings"
 
 	"formal-gates/internal/lifecycle"
 )
 
-// HostFilteredEnvironment removes every host identity variable owned by the
-// platform layer from base, so a subprocess under test observes the default
-// provider; extra entries are appended after filtering.
+// IsolateHostEnvironment keeps a test process independent of the host and the
+// user that run it; a fixture that needs a calling host or a host
+// configuration sets it itself.
+func IsolateHostEnvironment() {
+	for _, key := range lifecycle.ProviderEnvironmentKeys() {
+		os.Unsetenv(key)
+	}
+}
+
+// HostFilteredEnvironment removes every host identity and configuration variable
+// owned by the platform layer from base, so a subprocess under test observes the
+// default provider; extra entries are appended after filtering.
 func HostFilteredEnvironment(base []string, extra ...string) []string {
 	hostKeys := map[string]bool{}
 	for _, key := range lifecycle.ProviderEnvironmentKeys() {

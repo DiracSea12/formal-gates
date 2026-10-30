@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 		os.Exit(workflowHostBoundaryPeer())
 	}
 	if os.Getenv("WINDOWS_NATIVE_CANCELLATION_PEER") != "1" {
-		isolateHostEnvironment()
+		testkit.IsolateHostEnvironment()
 		os.Exit(m.Run())
 	}
 	facade.NativeStartVerifier = harness.NativeStartEvidence

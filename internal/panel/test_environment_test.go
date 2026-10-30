@@ -1,12 +1,11 @@
 package panel
 
 import (
+	"formal-gates/internal/engine/testkit"
 	"os"
 	"slices"
 	"strings"
 	"testing"
-
-	"formal-gates/internal/lifecycle"
 )
 
 // userProfileKeys locate the user's own directories. Tests point them at
@@ -17,12 +16,8 @@ var userProfileKeys = []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
 // userProfile holds the real values of userProfileKeys before any test runs.
 var userProfile = map[string]string{}
 
-// TestMain keeps tests independent of the host that runs them; a fixture that
-// needs a calling host sets that host's markers itself.
 func TestMain(m *testing.M) {
-	for _, key := range lifecycle.ProviderEnvironmentKeys() {
-		os.Unsetenv(key)
-	}
+	testkit.IsolateHostEnvironment()
 	for _, key := range userProfileKeys {
 		if value, ok := os.LookupEnv(key); ok {
 			userProfile[key] = value

@@ -192,8 +192,14 @@ func submitWorkflowUserControl(streams IO, f *facade.Facade, original facade.Con
 	if err != nil {
 		return acceptance, run, err
 	}
-	if material && (decision.Run.Revision != run.Revision || !reflect.DeepEqual(workflowRequirementPackage(original), workflowRequirementPackage(decision))) {
-		return acceptance, run, fmt.Errorf("修订请求已保留，但材料或待办已变化；请查看更新内容后重试")
+	// The decision is prepared after the user answered, so it must still be the
+	// operation the user saw.
+	if material {
+		if decision.Run.Revision != run.Revision || !reflect.DeepEqual(workflowRequirementPackage(original), workflowRequirementPackage(decision)) {
+			return acceptance, run, fmt.Errorf("修订请求已保留，但材料或待办已变化；请查看更新内容后重试")
+		}
+	} else if err := workflowControlCandidateCurrent(original, decision); err != nil {
+		return acceptance, run, err
 	}
 	// The native response authorizes only this exact package and current Ask.
 	// No nested submission occurs inside the request's confirmation callback.

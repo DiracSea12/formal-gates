@@ -20,6 +20,10 @@ git diff --cached --check
 
 测量全量执行耗时时，在测试命令中加 `-count=1`，确保实际执行全部用例。
 
+测试进程会自动设置 `FORMAL_GATES_UNSAFE_NO_FSYNC=1`，它和它启动的 formal-gates
+子进程因此跳过 fsync：测试文件都在用完即弃的临时目录里，不需要崩溃后恢复。这个
+变量只供测试使用，正式运行不要设置，否则崩溃时可能丢失状态。
+
 `internal/engine/facade` 中驱动真实 VCS 与原生 shell 进程的端到端用例带 `e2e`
 构建标签：默认 `go test` 跳过它们并注明原因，只运行进程内用例；需要端到端覆盖
 时显式加标签，例如：

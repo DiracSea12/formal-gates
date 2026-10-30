@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -64,10 +65,34 @@ func TestDSHPluginConfigureClientLifecycle(t *testing.T) {
 	)
 	out, err := cmd.CombinedOutput()
 	t.Logf("plugin client test output:\n%s", out)
+	log, _ := os.ReadFile(logFile)
 	if err != nil {
-		log, _ := os.ReadFile(logFile)
 		t.Logf("control protocol:\n%s", log)
 		t.Fatalf("plugin client test failed: %v", err)
+	}
+	// The service is started with the skill directory holding the plugin, the
+	// only installation the calling DSH can mean when several hosts are installed.
+	root, err := os.Stat("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawned := 0
+	for _, line := range strings.Split(string(log), "\n") {
+		encoded, found := strings.CutPrefix(line, "ARGS ")
+		if !found {
+			continue
+		}
+		spawned++
+		var args []string
+		if err := json.Unmarshal([]byte(encoded), &args); err != nil || len(args) != 4 || args[0] != "workflow" || args[1] != "serve" || args[2] != "--package-root" {
+			t.Fatalf("control service arguments = %s", encoded)
+		}
+		if actual, err := os.Stat(args[3]); err != nil || !os.SameFile(root, actual) {
+			t.Fatalf("control service package root = %q, want the plugin's skill directory", args[3])
+		}
+	}
+	if spawned == 0 {
+		t.Fatalf("control service was never started:\n%s", log)
 	}
 }
 
@@ -84,6 +109,8 @@ func fakeMCPService() {
 		f.Close()
 	}
 	log(fmt.Sprintf("SPAWN %d", os.Getpid()))
+	args, _ := json.Marshal(os.Args[1:])
+	log("ARGS " + string(args))
 	send := func(value any) {
 		body, _ := json.Marshal(value)
 		fmt.Println(string(body))

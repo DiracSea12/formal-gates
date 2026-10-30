@@ -18,7 +18,9 @@ type ChildWorkers struct {
 	// child; nil means the prompt arrives unchanged.
 	ContinuedInput func(prompt string) string
 	// UsageInHostRecord means usage is read from the host's conversation
-	// record instead of an event file in the execution directory.
+	// record, which keeps every turn of a continued child, so an execution
+	// counts only the turns after the one it continues. Otherwise each
+	// execution has its own event file in its directory.
 	UsageInHostRecord bool
 	// ReportsWorkspace and ReportsEffort name the facts a child turn records.
 	ReportsWorkspace, ReportsEffort bool

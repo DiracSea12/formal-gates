@@ -6,14 +6,10 @@ import (
 
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/lifecycle"
 )
 
 func TestMain(m *testing.M) {
-	// Isolate workflow and canary fixtures from the driving host identity environment.
-	for _, key := range lifecycle.ProviderEnvironmentKeys() {
-		os.Setenv(key, "")
-	}
+	testkit.IsolateHostEnvironment()
 	os.Exit(m.Run())
 }
 

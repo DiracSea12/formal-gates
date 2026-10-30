@@ -26,7 +26,7 @@ import (
 )
 
 // IO carries one command's streams. When a host serves the command it also
-// carries that host's connection, and the state of the user's current answer.
+// carries that host's connection and the direct exchange with the user.
 type IO struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
@@ -54,8 +54,10 @@ type IO struct {
 	nativeTurn          string
 	nativeMetadata      json.RawMessage
 
-	// The user's current answer. userReply is shared by pointer so the answer
-	// captured deep in a call reaches the result that call returns.
+	// Direct exchange with the user: the terminal, streamed review output, and
+	// delivery of the user's replies. userReply is shared by pointer so the
+	// answer captured deep in a call reaches the result that call returns;
+	// presentation lists the replies the caller has already shown.
 	terminal     *workflowTerminal
 	terminalHeld bool
 	reviewOutput func(string) error
@@ -915,7 +917,7 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		if streams.nativeForm != nil && (material || !eligible && saved.Event.Decide != nil && saved.Event.Decide.Review == nil) {
+		if streams.nativeForm != nil && (material || !eligible && ordinaryDecision) {
 			acceptance, run, err = submitWorkflowUserControl(streams, f, *saved, confirmUser)
 		} else {
 			acceptance, run, err = f.SubmitUserControl(*saved, confirmUser)

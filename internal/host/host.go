@@ -90,7 +90,10 @@ type Descriptor struct {
 	// EnvironmentKeys are variables the host itself sets for the processes it
 	// runs. User configuration such as a config directory never identifies the
 	// calling host: it is commonly set globally for every terminal.
-	EnvironmentKeys   []string `json:"-"`
+	EnvironmentKeys []string `json:"-"`
+	// ConfigurationKeys are user configuration variables the host reads, such as
+	// its config directory. Runs isolated from the user clear them as well.
+	ConfigurationKeys []string `json:"-"`
 	LifecycleRequired bool
 	// Confirmation selects the verified ordinary-operation permission contract.
 	// Business form support alone is not permission-policy support. HostPermission
@@ -105,7 +108,7 @@ type Descriptor struct {
 
 var descriptors = []*Descriptor{
 	{
-		ID: Claude, ReadUsage: parseClaudeTranscript, EnvironmentKeys: []string{"CLAUDE_CODE_ENTRYPOINT"},
+		ID: Claude, ReadUsage: parseClaudeTranscript, EnvironmentKeys: []string{"CLAUDE_CODE_ENTRYPOINT"}, ConfigurationKeys: []string{"CLAUDE_CONFIG_DIR"},
 		Configuration: []ConfigField{StringConfig("claudeExecutable", "claude"), StringConfig("claudeHome", "")},
 		InstallName:   "claude",
 		ManifestName:  "Claude Code",
@@ -127,7 +130,7 @@ var descriptors = []*Descriptor{
 		},
 	},
 	{
-		ID: Codex, ReadUsage: parseCodexTranscript, EnvironmentKeys: []string{"CODEX_THREAD_ID"},
+		ID: Codex, ReadUsage: parseCodexTranscript, EnvironmentKeys: []string{"CODEX_THREAD_ID"}, ConfigurationKeys: []string{"CODEX_HOME"},
 		Configuration: []ConfigField{StringConfig("codexExecutable", "codex"), StringConfig("codexHome", "")},
 		InstallName:   "codex",
 		ManifestName:  "Codex",
@@ -163,7 +166,7 @@ var descriptors = []*Descriptor{
 		Confirmation:      ConfirmationHostPermission,
 	},
 	{
-		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_SESSION_ID"},
+		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_SESSION_ID"}, ConfigurationKeys: []string{"DSH_HOME"},
 		Configuration:     []ConfigField{StringConfig("dshExecutable", "dsh")},
 		InstallName:       "dsh",
 		ManifestName:      "DeepSeek Harness",

@@ -1200,9 +1200,6 @@ async function fetchOptions(provider, model, refresh, run, configuration) {
 	if (refresh) q.set("refresh", "1");
 	return api.get("/api/execution-options?" + q);
 }
-function optionPlatform(key) {
-	return key.slice(0, key.lastIndexOf(",") + 1);
-}
 // The platform an option key resolves to: its explicit platform, or the one an
 // answer in the same context reports as inherited.
 function resolvedPlatform(key) {
@@ -1214,24 +1211,25 @@ function resolvedPlatform(key) {
 	}
 	return "";
 }
+// Remembered or pending keys in the same context that resolve to the same
+// platform, whether it was chosen explicitly or inherited.
+function samePlatformKeys(key) {
+	const [context, run] = JSON.parse(key), platform = resolvedPlatform(key);
+	return [...Object.keys(optCache), ...Object.keys(optInflight)].filter(cached => {
+		const [c, r] = JSON.parse(cached);
+		return c === context && r === run && resolvedPlatform(cached) === platform;
+	});
+}
 // Another answer for the same resolved platform renders the form while the
 // current model's own answer is still loading.
 function platformOptions(key = sigOptKey()) {
 	if (optCache[key] !== undefined) return optCache[key];
-	const [context, run] = JSON.parse(key), platform = resolvedPlatform(key);
-	if (!platform) return undefined;
-	for (const cached in optCache) {
-		const value = optCache[cached], [c, r] = JSON.parse(cached);
-		if (c === context && r === run && value && (value.catalogue || value.unavailable) && resolvedPlatform(cached) === platform) return value;
-	}
-	return undefined;
+	if (!resolvedPlatform(key)) return undefined;
+	return samePlatformKeys(key).map(cached => optCache[cached]).find(value => value && (value.catalogue || value.unavailable));
 }
 async function queryOptions(key, run, configuration, force) {
 	if (force) {
-		const platform = optionPlatform(key);
-		for (const cached of [...Object.keys(optCache), ...Object.keys(optInflight)]) {
-			if (cached.startsWith(platform)) { delete optCache[cached]; delete optInflight[cached]; }
-		}
+		for (const cached of samePlatformKeys(key)) { delete optCache[cached]; delete optInflight[cached]; }
 	}
 	if (optCache[key] !== undefined) return optCache[key];
 	if (!optInflight[key]) {

@@ -3,11 +3,12 @@
 package cli
 
 import (
+	"formal-gates/internal/engine/testkit"
 	"os"
 	"testing"
 )
 
 func TestMain(m *testing.M) {
-	isolateHostEnvironment()
+	testkit.IsolateHostEnvironment()
 	os.Exit(m.Run())
 }

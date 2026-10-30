@@ -2,10 +2,9 @@ package facade
 
 import (
 	"fmt"
+	"formal-gates/internal/engine/testkit"
 	"os"
 	"testing"
-
-	"formal-gates/internal/lifecycle"
 )
 
 func TestMain(m *testing.M) {
@@ -21,11 +20,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	// Tests stay independent of the host that runs them; a fixture that needs
-	// a calling host sets that host's markers itself.
-	for _, key := range lifecycle.ProviderEnvironmentKeys() {
-		os.Unsetenv(key)
-	}
+	testkit.IsolateHostEnvironment()
 	code := m.Run()
 	if err := os.RemoveAll(home); err != nil {
 		fmt.Fprintln(os.Stderr, err)

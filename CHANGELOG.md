@@ -10,8 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 调用宿主识别与测试隔离（2026-10-30）
 
 - 修复：识别调用宿主只看宿主为自身进程设置的变量（Codex 的 `CODEX_THREAD_ID`、DSH 的 `DSH_SESSION_ID`）。`CODEX_HOME`、`CODEX_CLI_PATH`、`DSH_HOME` 是常被全局设置的用户配置，此前在普通终端运行会被当成 Codex/DSH 调用，未安装该宿主时报 `UNREGISTERED_INSTALL`。
-- 测试：cli、panel、facade 测试清空全部宿主标识变量后运行，结果不再取决于运行它们的宿主；DOM 探针与浏览器启动结束整个进程树并删除临时 profile，不再残留渲染进程。
-- 面板：执行选项按 key 记忆，跨模型复用与目录新鲜度由服务端负责；同一实际平台的其他模型答复仍先渲染表单。
+- 修复：DSH 插件像 Claude、Codex 一样以自身所在的 skill 目录作为 `--package-root` 启动控制服务。DSH 只为其代理执行的命令设置 `DSH_SESSION_ID`，插件进程没有该标识；同时安装多个宿主时，DSH 中的启动确认与面板因此不再报 `UNREGISTERED_INSTALL`。
+- 测试：宿主描述新增 `ConfigurationKeys`（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`DSH_HOME`）。测试与 portable canary 隔离环境时同时清空宿主标识变量和这些用户配置目录，统一由 `testkit.IsolateHostEnvironment` 完成，结果不再取决于运行它们的宿主或用户配置；DOM 探针与浏览器启动结束整个进程树并删除临时 profile，不再残留渲染进程。
+- 性能：测试进程自动设置 `FORMAL_GATES_UNSAFE_NO_FSYNC=1`，测试及其启动的 formal-gates 子进程跳过 fsync（见 `references/local-validation.md`；仅供测试，正式运行不要设置）。面板测试各自在独立进程中并行运行，浏览器用例最多同时 4 个。
+- 改动：保存配置的核对覆盖所有授权方式，包括宿主权限通道的 `workflow submit`；保存候选后若配置已改，提交会被拒绝，需按当前配置重新准备。
+- 面板：执行选项按 key 记忆，跨模型复用与目录新鲜度由服务端负责；同一实际平台的其他模型答复仍先渲染表单，强制刷新按实际平台（显式选择或继承）清除同一上下文的全部答复。
+- 门提示词：复杂度门与实现质量门要求对实现方案和具体代码分别审核。复杂度门新增“简单事情复杂化”一节，并把过度设计、过度防御、过度抽象与冗余分开报告；实现质量门由五个维度增至七个，新增可读性与可维护性、性能，过拟合一项同时覆盖硬编码。worker 实际收到的门提示词随之改变。
 - 简化：节点完成判断移至 protocol `State.NodeCompleted`；子代理输入摘要统一由 `host.InputDigest` 生成和核对；可选参数改为显式参数。
 
 ### 原生回复送达改为待确认提示（2026-10-29）
