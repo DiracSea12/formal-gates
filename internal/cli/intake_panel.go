@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,55 +32,37 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 	if err != nil {
 		return 1, err
 	}
-	ctx := streams.Context
-	if ctx == nil {
-		ctx = context.Background()
+	ctx, cancel := serveContext(streams, false)
+	defer cancel()
+	canonical, err := panel.CanonicalRoot(root)
+	if err != nil {
+		return 1, err
 	}
-	var instance panel.Instance
-	var window panel.WindowDescriptor
-	var openErr error
+	handle, err := panel.PrepareService(ctx, home)
+	if err != nil {
+		return 1, err
+	}
+	defer handle.Release()
 	var serving chan error
-	if streams.panelCtl != nil {
-		instance, window, openErr = streams.panelCtl.openWindow(ctx, root, candidate, "", packageRoot)
-	} else {
-		var cancel context.CancelFunc
-		ctx, cancel = serveContext(streams, false)
-		defer cancel()
-		canonical, err := panel.CanonicalRoot(root)
-		if err != nil {
-			return 1, err
-		}
-		handle, err := panel.PrepareService(ctx, home)
-		if err != nil {
-			return 1, err
-		}
-		defer handle.Release()
-		instance = handle.Instance
-		if handle.Owned() {
-			serving = make(chan error, 1)
-			go func() { serving <- handle.Serve(ctx) }()
-			defer func() {
-				if serving != nil {
-					cancel()
-					<-serving
-				}
-			}()
-		}
-		window, openErr = handle.OpenWindow(ctx, canonical, candidate, "", packageRoot)
-		if openErr != nil && serving != nil {
-			cancel()
-			<-serving
-			serving = nil
-		}
+	if handle.Owned() {
+		serving = make(chan error, 1)
+		go func() { serving <- handle.Serve(ctx) }()
+		defer func() {
+			if serving != nil {
+				cancel()
+				<-serving
+			}
+		}()
 	}
+	window, openErr := handle.OpenWindow(ctx, canonical, candidate, "", packageRoot)
 	if openErr != nil && streams.Stderr != nil {
 		fmt.Fprintf(streams.Stderr, "配置选择面板暂不可用：%v。可回到对话选择本次配置；当前尚未批准配置选择或启动流程。\n", openErr)
 	}
 	code, err := printPayloadValue(streams.Stdout, preview, "intake", position)
-	if err != nil || code != 0 || openErr != nil || streams.panelCtl != nil {
+	if err != nil || code != 0 || openErr != nil {
 		return code, err
 	}
-	_, result, err := panel.WaitWindowOn(ctx, instance, window.Window)
+	_, result, err := panel.WaitWindowOn(ctx, handle.Instance, window.Window)
 	if err != nil {
 		return 1, err
 	}

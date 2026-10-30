@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -136,7 +135,7 @@ func interruptWorkflowHostWorker(ctx context.Context, streams IO, f *facade.Faca
 				if turn.State != "running" {
 					continue
 				}
-				called, err := claudeInterruptionObserved(ref, intent)
+				called, err := host.ClaudeStopObserved(ref, intent.ActionID, intent.PayloadDigest)
 				if err != nil {
 					return err
 				}
@@ -182,55 +181,4 @@ func interruptWorkflowHostWorker(ctx context.Context, streams IO, f *facade.Faca
 			}
 		}
 	}
-}
-
-func claudeInterruptionObserved(ref host.Invocation, intent protocol.HostActionIntent) (bool, error) {
-	body, err := os.ReadFile(ref.UsageTranscript)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	for _, line := range bytes.Split(body, []byte{'\n'}) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var entry struct {
-			Type  string
-			Event struct {
-				AgentID, TurnID, ActionID, PayloadDigest string
-				Source                                   struct{ Session, Agent string }
-				Input                                    struct {
-					Tool   string
-					TaskID string `json:"task_id"`
-				}
-				Result struct {
-					Deny    string
-					IsError bool
-					Result  struct {
-						TaskID   string `json:"task_id"`
-						TaskType string `json:"task_type"`
-					}
-				}
-			}
-		}
-		if json.Unmarshal(line, &entry) != nil {
-			return false, host.ErrInvocationPending
-		}
-		event := entry.Event
-		if entry.Type != "tool.call" || event.AgentID != ref.Session || event.TurnID != ref.Turn {
-			continue
-		}
-		if event.Source.Session != ref.Parent || event.Source.Agent != "" || event.ActionID != intent.ActionID || event.PayloadDigest != intent.PayloadDigest {
-			continue
-		}
-		if event.Input.Tool != "TaskStop" || event.Input.TaskID != ref.Session {
-			continue
-		}
-		if event.Result.Deny == "" && !event.Result.IsError && event.Result.Result.TaskID == ref.Session && event.Result.Result.TaskType == "local_agent" {
-			return true, nil
-		}
-	}
-	return false, nil
 }

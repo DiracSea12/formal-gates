@@ -363,7 +363,6 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 		if err != nil {
 			return nil, err
 		}
-		invocation.panelCtl = streams.panelCtl
 		args = []string{"--root", root, "--intake", strconv.Itoa(input.Intake), "--configuration", input.Configuration}
 		execute = runWorkflowSelect
 	case "configure_conversation":

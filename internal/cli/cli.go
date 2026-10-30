@@ -421,7 +421,6 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 		if *listMaterials {
 			return printIntakeMaterials(*root, streams.Stdout)
 		}
-		structured := false
 		selected, err := selectIntakeDocuments(*root, requirementPath, *document, solutionPath, *solutionDocument, &artifacts, artifactDocuments, streams.Stdout)
 		if err != nil {
 			return 1, err
@@ -429,7 +428,7 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 		if !selected {
 			return 0, nil
 		}
-		preview, err := facade.PrepareIntake(*root, *requirementPath, *solutionPath, artifacts, structured)
+		preview, err := facade.PrepareIntake(*root, *requirementPath, *solutionPath, artifacts, false)
 		if err != nil {
 			return 1, err
 		}

@@ -383,3 +383,56 @@ func VerifyClaudeTool(ref Invocation, callID, name string, arguments json.RawMes
 	}
 	return ErrInvocationPending
 }
+
+// ClaudeStopObserved reports whether the calling conversation's TaskStop for
+// the child ref, issued for one action and payload, is recorded as stopping it.
+func ClaudeStopObserved(ref Invocation, actionID, payloadDigest string) (bool, error) {
+	body, err := os.ReadFile(ref.UsageTranscript)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, line := range bytes.Split(body, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var entry struct {
+			Type  string
+			Event struct {
+				AgentID, TurnID, ActionID, PayloadDigest string
+				Source                                   struct{ Session, Agent string }
+				Input                                    struct {
+					Tool   string
+					TaskID string `json:"task_id"`
+				}
+				Result struct {
+					Deny    string
+					IsError bool
+					Result  struct {
+						TaskID   string `json:"task_id"`
+						TaskType string `json:"task_type"`
+					}
+				}
+			}
+		}
+		if json.Unmarshal(line, &entry) != nil {
+			return false, ErrInvocationPending
+		}
+		event := entry.Event
+		if entry.Type != "tool.call" || event.AgentID != ref.Session || event.TurnID != ref.Turn {
+			continue
+		}
+		if event.Source.Session != ref.Parent || event.Source.Agent != "" || event.ActionID != actionID || event.PayloadDigest != payloadDigest {
+			continue
+		}
+		if event.Input.Tool != "TaskStop" || event.Input.TaskID != ref.Session {
+			continue
+		}
+		if event.Result.Deny == "" && !event.Result.IsError && event.Result.Result.TaskID == ref.Session && event.Result.Result.TaskType == "local_agent" {
+			return true, nil
+		}
+	}
+	return false, nil
+}

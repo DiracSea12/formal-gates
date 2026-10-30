@@ -98,7 +98,7 @@ func TestClaudeInterruptionWaitsForOriginalTerminalAcrossReentry(t *testing.T) {
 		original := control[changed.Field]
 		control[changed.Field] = changed.Value
 		write(eventPath, append(events, controlRow)...)
-		if observed, err := claudeInterruptionObserved(ref, intent); observed || err != nil {
+		if observed, err := host.ClaudeStopObserved(ref, intent.ActionID, intent.PayloadDigest); observed || err != nil {
 			t.Fatal("another original turn/intent supplied this control fact", changed, observed, err)
 		}
 		control[changed.Field] = original
@@ -107,7 +107,7 @@ func TestClaudeInterruptionWaitsForOriginalTerminalAcrossReentry(t *testing.T) {
 		original := control["result"]
 		control["result"] = result
 		write(eventPath, append(events, controlRow)...)
-		if observed, err := claudeInterruptionObserved(ref, intent); observed || err != nil {
+		if observed, err := host.ClaudeStopObserved(ref, intent.ActionID, intent.PayloadDigest); observed || err != nil {
 			t.Fatal("native refusal was treated as a successful call", observed, err)
 		}
 		if handled, stopped, err := f.HostWorkerTermination(intent); !handled || stopped || err != nil {

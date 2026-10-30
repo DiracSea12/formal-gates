@@ -28,30 +28,15 @@ func (required *workflowReviewFeedbackRequired) Error() string {
 }
 
 func requireWorkflowReviewFeedback(streams IO, run facade.Run) error {
-	_, reports := workflowReviewDecisionText(run)
-	if !slices.ContainsFunc(reports, func(report workflowReviewReport) bool { return report.NeedsPresentation }) {
-		return nil
-	}
-	feedback := workflowReviewFeedback(run.Review)
-	if feedback == "" {
+	feedback, reports := workflowReviewDecisionText(run)
+	if feedback == "" || !slices.ContainsFunc(reports, func(report workflowReviewReport) bool { return report.NeedsPresentation }) {
 		return nil
 	}
 	if streams.nativeForm == nil && streams.nativeConfirmation == nil && !workflowCodeModeConfirmation(streams) {
-		original, _ := workflowReviewDecisionText(run)
-		parts := []string{original}
-		for _, text := range parts {
-			if text == "" {
-				continue
-			}
-			if streams.reviewOutput != nil {
-				if err := streams.reviewOutput(text); err != nil {
-					return err
-				}
-			} else if err := writeWorkflowReviewText(streams.Stderr, text); err != nil {
-				return err
-			}
+		if streams.reviewOutput != nil {
+			return streams.reviewOutput(feedback)
 		}
-		return nil
+		return writeWorkflowReviewText(streams.Stderr, feedback)
 	}
 	var sources []map[string]string
 	for _, report := range reports {
@@ -153,15 +138,6 @@ func workflowReviewDecisionText(run facade.Run) (string, []workflowReviewReport)
 	return strings.Join(parts, "\n\n"), reports
 }
 
-func workflowReviewFeedbackSources(run facade.Run) []map[string]string {
-	_, reports := workflowReviewDecisionText(run)
-	var sources []map[string]string
-	for _, report := range reports {
-		sources = append(sources, report.Source)
-	}
-	return sources
-}
-
 func workflowReviewActionTitle(action string) string {
 	switch action {
 	case "product-review":
@@ -189,10 +165,7 @@ func writeWorkflowReviewText(out io.Writer, text string) error {
 	if out == nil {
 		return &workflowReviewFeedbackRequired{feedback: text}
 	}
-	n, err := io.WriteString(out, text+"\n")
-	if err == nil && n != len(text)+1 {
-		err = io.ErrShortWrite
-	}
+	_, err := io.WriteString(out, text+"\n")
 	return err
 }
 

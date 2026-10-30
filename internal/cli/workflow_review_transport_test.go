@@ -20,7 +20,7 @@ func TestReviewOutputUsesCallerWriterAndRetainsFailedWrites(t *testing.T) {
 	failing := true
 	streams := workflowReviewOutput(IO{Stderr: reviewConfirmationWriter(func(body []byte) (int, error) {
 		if failing {
-			return len(body) - 1, nil
+			return len(body) - 1, io.ErrShortWrite
 		}
 		return out.Write(body)
 	})})
@@ -90,7 +90,7 @@ func TestReviewOutputSerializesConcurrentConsumers(t *testing.T) {
 				if retry {
 					switch attempts {
 					case 1:
-						return len(body) - 1, nil
+						return len(body) - 1, io.ErrShortWrite
 					case 2:
 						return 0, io.ErrClosedPipe
 					}

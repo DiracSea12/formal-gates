@@ -82,7 +82,7 @@ func confirmTerminalReviewFindings(streams IO, f *facade.Facade, run facade.Run)
 func readTerminalReviewDisposition(streams IO, reader *workflowTerminal) (string, string, error) {
 	out := streams.Stderr
 	for {
-		if _, err := fmt.Fprint(out, "1 采纳（修订仍需确认） / 2 驳回 / 3 搁置 / 0 取消，保留待决定\n请选择： "); err != nil {
+		if _, err := fmt.Fprint(out, "1 采纳（修订仍需确认） / 2 驳回 / 3 暂缓处理 / 0 取消，保留待决定\n请选择： "); err != nil {
 			return "", "", err
 		}
 		line, err := readWorkflowTerminalLine(streams, reader)
@@ -99,7 +99,7 @@ func readTerminalReviewDisposition(streams IO, reader *workflowTerminal) (string
 		if choice == "" {
 			continue
 		}
-		if _, err := fmt.Fprint(out, "补充说明（采纳可留空；驳回或搁置需说明）： "); err != nil {
+		if _, err := fmt.Fprint(out, "补充说明（采纳可留空；驳回或暂缓处理需说明）： "); err != nil {
 			return "", "", err
 		}
 		var reason string
@@ -114,7 +114,7 @@ func readTerminalReviewDisposition(streams IO, reader *workflowTerminal) (string
 			reason = strings.TrimSpace(reason)
 			if reason == "" {
 				if choice != "CONFIRM" {
-					if _, err := fmt.Fprint(out, "本次处置尚未提交：驳回或搁置必须填写理由。请补填理由，或输入 0 取消并保留待办： "); err != nil {
+					if _, err := fmt.Fprint(out, "本次处置尚未提交：驳回或暂缓处理必须填写理由。请补填理由，或输入 0 取消并保留待办： "); err != nil {
 						return "", "", err
 					}
 					continue

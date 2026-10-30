@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -246,39 +245,16 @@ func workflowHostRunPosition(root string, master facade.Run) (string, int, error
 			return "", 0, err
 		}
 	}
-	var choices bytes.Buffer
-	selected := ""
-	_, done, err := selectWorkflowRun(root, &selected, 0, &choices)
+	runs, err := workflowRunChoices(root)
 	if err != nil {
 		return "", 0, err
 	}
-	position := 1
-	if done {
-		if selected != master.RunID {
-			return "", 0, fmt.Errorf("原流程已不在当前可选择范围，请重新查看流程列表")
-		}
-	} else {
-		var projection struct {
-			Runs []struct {
-				RunID string `json:"runId"`
-				Run   int    `json:"run"`
-			} `json:"runs"`
-		}
-		if err := json.Unmarshal(choices.Bytes(), &projection); err != nil {
-			return "", 0, err
-		}
-		position = 0
-		for _, choice := range projection.Runs {
-			if choice.RunID == master.RunID {
-				position = choice.Run
-				break
-			}
-		}
-		if position == 0 {
-			return "", 0, fmt.Errorf("原流程已不在当前可选择范围，请重新查看流程列表")
+	for index, run := range runs {
+		if run.id == master.RunID {
+			return master.RunID, index + 1, nil
 		}
 	}
-	return master.RunID, position, nil
+	return "", 0, fmt.Errorf("原流程已不在当前可选择范围，请重新查看流程列表")
 }
 
 func workflowFullTestMessage(invocation facade.CheckInvocationFace) string {
@@ -602,15 +578,8 @@ func readWorkflowTerminalFields(streams IO, reader *workflowTerminal, form *harn
 		if _, err := fmt.Fprint(streams.Stderr, ": "); err != nil {
 			return err
 		}
-		required := false
-		switch fields := form.RequestedSchema["required"].(type) {
-		case []string:
-			required = slices.Contains(fields, key)
-		case []any:
-			for _, name := range fields {
-				required = required || name == key
-			}
-		}
+		fields, _ := form.RequestedSchema["required"].([]string)
+		required := slices.Contains(fields, key)
 		choices, enumerated := field["enum"].([]string)
 		var line string
 		retry := false

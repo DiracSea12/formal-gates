@@ -226,3 +226,7 @@ func readWorkflowTerminalLine(streams IO, reader *workflowTerminal) (string, err
 	}
 	return line + "\n", nil
 }
+
+func userTerminal(file *os.File) bool {
+	return term.IsTerminal(int(file.Fd()))
+}

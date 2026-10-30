@@ -87,7 +87,7 @@ func TestMain(m *testing.M) {
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			err = terminateWorkflowWorker(ctx, f, operation.Intent)
+			err = terminateWorkflowWorker(ctx, f, operation.Intent, IO{})
 		}
 	}
 	if err != nil {

@@ -701,3 +701,13 @@ func TestTechnicalReviewPresentsAdmittedFindingsOnceAcrossVerificationAndRecover
 	}
 	t.Logf("Original technical source preserved: dispatch=%s revision=%s; forms=%d; decisions=%s/%s; no repeated display", final.DispatchID, final.RequirementRevision, forms, final.Findings[0].EffectiveDecision, final.Findings[1].EffectiveDecision)
 }
+
+// workflowReviewFeedbackSources lists the sources of every review report in run.
+func workflowReviewFeedbackSources(run facade.Run) []map[string]string {
+	_, reports := workflowReviewDecisionText(run)
+	var sources []map[string]string
+	for _, report := range reports {
+		sources = append(sources, report.Source)
+	}
+	return sources
+}

@@ -85,8 +85,17 @@ func DefaultConfiguration() Configuration {
 	return Configuration{QAModes: []string{}}
 }
 
+// FlowNodeEnabled reports whether a flow node runs: it is not disabled, and
+// QA has at least one selected mode.
+func (configuration Configuration) FlowNodeEnabled(node string) bool {
+	if configuration.FlowSelection != nil && slices.Contains(configuration.FlowSelection.Disabled, node) {
+		return false
+	}
+	return node != "qa" || len(configuration.QAModes) != 0
+}
+
 func (configuration Configuration) QAModeEnabled(mode string) bool {
-	return (configuration.FlowSelection == nil || !slices.Contains(configuration.FlowSelection.Disabled, "qa")) && slices.Contains(configuration.QAModes, mode)
+	return configuration.FlowNodeEnabled("qa") && slices.Contains(configuration.QAModes, mode)
 }
 
 // SetQAMode changes the effective QA selection and keeps its two persisted

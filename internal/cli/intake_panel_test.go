@@ -84,7 +84,7 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	for _, mode := range []string{"numbered", "exact", "close then select", "existing controller"} {
+	for _, mode := range []string{"numbered", "exact", "close then select"} {
 		t.Run(mode, func(t *testing.T) {
 			root, home := t.TempDir(), t.TempDir()
 			t.Setenv("HOME", home)
@@ -115,13 +115,6 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 			http.DefaultClient.Transport = peer
 			defer func() { http.DefaultClient.Transport = base }()
 			streams := IO{Context: ctx, Stdout: &output, Stderr: &stderr}
-			if mode == "existing controller" {
-				streams.panelCtl, err = newPanelController("")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer streams.panelCtl.Close()
-			}
 			arguments := []string{"--root", root, "--package-root", selected, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}
 			candidate := ""
 			if mode == "exact" {
@@ -180,7 +173,7 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 			if code, err := runWorkflowSelect(selectArgs, IO{nativeForm: acceptIntakeForm, Context: ctx, Stdout: &selection, Stderr: &selectionErr}); err != nil || code != 0 {
 				t.Fatal("conversation choice did not use the original intake", code, err, selectionErr.String())
 			}
-			if mode != "existing controller" && mode != "close then select" {
+			if mode != "close then select" {
 				if err := <-finished; err != nil {
 					t.Fatal(err)
 				}

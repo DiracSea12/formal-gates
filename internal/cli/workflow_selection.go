@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"formal-gates/internal/engine/definition"
@@ -15,7 +16,6 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
-	"slices"
 )
 
 // selectWorkflowRun resolves a public reentry from existing engine authority.
@@ -28,73 +28,9 @@ func selectWorkflowRun(root string, runID *string, position int, out io.Writer) 
 		f, _, err := openEngineIfPresent(root, *runID)
 		return f, true, err
 	}
-	entries, err := os.ReadDir(filepath.Join(root, facade.EngineNamespace))
-	if os.IsNotExist(err) {
-		if position != 0 {
-			return nil, true, fmt.Errorf("run number is not in the current choices")
-		}
-		return nil, true, nil
-	}
+	runs, err := workflowRunChoices(root)
 	if err != nil {
 		return nil, true, err
-	}
-	type runChoice struct {
-		id      string
-		view    map[string]any
-		facade  *facade.Facade
-		openErr error
-	}
-	var runs []runChoice
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		directory := filepath.Join(root, facade.EngineNamespace, entry.Name())
-		statePath := filepath.Join(directory, "state.json")
-		if _, err := os.Stat(statePath); os.IsNotExist(err) {
-			statePath = filepath.Join(directory, "terminal-summary.json")
-			if _, err := os.Stat(statePath); os.IsNotExist(err) {
-				continue
-			} else if err != nil {
-				return nil, true, err
-			}
-		} else if err != nil {
-			return nil, true, err
-		}
-		f, _, openErr := openEngineIfPresent(root, entry.Name())
-		err := openErr
-		var run facade.Run
-		if err == nil {
-			run, err = f.Show()
-		}
-		choice := map[string]any{"runId": entry.Name()}
-		if err != nil {
-			// An unavailable run remains a visible choice. Its immutable request
-			// identifies children; only raw Diagnose may inspect its old envelope.
-			body, readErr := os.ReadFile(filepath.Join(directory, "request.json"))
-			var request facade.StartRequest
-			if readErr != nil || json.Unmarshal(body, &request) != nil {
-				return nil, true, err
-			}
-			if request.MasterRunID != "" {
-				continue
-			}
-			diagnostic, diagnosticErr := facade.Diagnose(statePath, "", "")
-			if diagnosticErr != nil {
-				return nil, true, err
-			}
-			choice["status"] = diagnostic.Summary["status"]
-			choice["available"], choice["error"] = false, err.Error()
-		} else {
-			if run.MasterRunID != "" {
-				continue
-			}
-			choice["status"] = run.Status
-			if run.IntakeConfirmationReceipt != nil {
-				choice["requirement"] = run.IntakeConfirmationReceipt.RequirementSource
-			}
-		}
-		runs = append(runs, runChoice{id: entry.Name(), view: choice, facade: f, openErr: openErr})
 	}
 	if position > len(runs) {
 		return nil, true, fmt.Errorf("run number is not in the current choices")
@@ -117,6 +53,79 @@ func selectWorkflowRun(root string, runID *string, position int, out io.Writer) 
 	selected := runs[position-1]
 	*runID = selected.id
 	return selected.facade, true, selected.openErr
+}
+
+// workflowRunChoice is one top-level run as users select it by number.
+type workflowRunChoice struct {
+	id      string
+	view    map[string]any
+	facade  *facade.Facade
+	openErr error
+}
+
+// workflowRunChoices lists the top-level runs in their selection order. A run
+// that cannot be opened stays a visible choice.
+func workflowRunChoices(root string) ([]workflowRunChoice, error) {
+	entries, err := os.ReadDir(filepath.Join(root, facade.EngineNamespace))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var runs []workflowRunChoice
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		directory := filepath.Join(root, facade.EngineNamespace, entry.Name())
+		statePath := filepath.Join(directory, "state.json")
+		if _, err := os.Stat(statePath); os.IsNotExist(err) {
+			statePath = filepath.Join(directory, "terminal-summary.json")
+			if _, err := os.Stat(statePath); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+		} else if err != nil {
+			return nil, err
+		}
+		f, _, openErr := openEngineIfPresent(root, entry.Name())
+		err := openErr
+		var run facade.Run
+		if err == nil {
+			run, err = f.Show()
+		}
+		choice := map[string]any{"runId": entry.Name()}
+		if err != nil {
+			// An unavailable run remains a visible choice. Its immutable request
+			// identifies children; only raw Diagnose may inspect its old envelope.
+			body, readErr := os.ReadFile(filepath.Join(directory, "request.json"))
+			var request facade.StartRequest
+			if readErr != nil || json.Unmarshal(body, &request) != nil {
+				return nil, err
+			}
+			if request.MasterRunID != "" {
+				continue
+			}
+			diagnostic, diagnosticErr := facade.Diagnose(statePath, "", "")
+			if diagnosticErr != nil {
+				return nil, err
+			}
+			choice["status"] = diagnostic.Summary["status"]
+			choice["available"], choice["error"] = false, err.Error()
+		} else {
+			if run.MasterRunID != "" {
+				continue
+			}
+			choice["status"] = run.Status
+			if run.IntakeConfirmationReceipt != nil {
+				choice["requirement"] = run.IntakeConfirmationReceipt.RequirementSource
+			}
+		}
+		runs = append(runs, workflowRunChoice{id: entry.Name(), view: choice, facade: f, openErr: openErr})
+	}
+	return runs, nil
 }
 
 func runWorkflowSelect(args []string, streams IO) (int, error) {
@@ -172,8 +181,7 @@ func runWorkflowSelect(args []string, streams IO) (int, error) {
 func confirmIntakeSelection(streams IO, choice facade.IntakeSelection, configured settings.Configuration) error {
 	var nodes []string
 	for _, node := range definition.MainFlowNodes() {
-		enabled := configured.FlowSelection == nil || !slices.Contains(configured.FlowSelection.Disabled, node.ID)
-		if enabled && (node.ID != "qa" || len(configured.QAModes) != 0) {
+		if configured.FlowNodeEnabled(node.ID) {
 			nodes = append(nodes, node.Description)
 		}
 	}

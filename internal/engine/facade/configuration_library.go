@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"slices"
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/protocol"
@@ -17,15 +16,12 @@ import (
 // QA, gates or repair without an enabled development node, or no enabled
 // flow node at all.
 func ValidateStartConfiguration(configuration settings.Configuration) error {
-	enabled := func(node string) bool {
-		return configuration.FlowSelection == nil || !slices.Contains(configuration.FlowSelection.Disabled, node)
-	}
-	qa := enabled("qa") && len(configuration.QAModes) != 0
-	if !enabled("development") && (qa || enabled("gate") || enabled("repair")) {
+	enabled := configuration.FlowNodeEnabled
+	if !enabled("development") && (enabled("qa") || enabled("gate") || enabled("repair")) {
 		return fmt.Errorf("QA, gates and repair require an enabled development node")
 	}
 	for _, node := range definition.MainFlowNodes() {
-		if enabled(node.ID) && (node.ID != "qa" || qa) {
+		if enabled(node.ID) {
 			return nil
 		}
 	}
