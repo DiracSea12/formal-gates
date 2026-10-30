@@ -168,7 +168,7 @@ func nativeCostSourcePaths(root string, ref protocol.CostSourceRef, identity str
 				path = request.Host.UsageTranscript
 			}
 			metered, err := cost.ParseTranscript(ref.Provider, path)
-			if err == nil && (request.Host.Platform() == host.DeepSeek || request.Host.Platform() == host.Claude) && (!turn.UsageAvailable || metered != turn.Usage) {
+			if err == nil && usageInExecution(*request.Host) && (!turn.UsageAvailable || metered != turn.Usage) {
 				err = fmt.Errorf("native metering projection differs from its original turn")
 			}
 			if err != nil {

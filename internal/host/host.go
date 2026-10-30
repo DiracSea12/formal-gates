@@ -98,6 +98,9 @@ type Descriptor struct {
 	// native execution or request-specific callback. Elicitation is used only
 	// where the host applies its native permission policy to the empty form.
 	Confirmation ConfirmationChannel
+	// Children describes the host's program-callable native child agents;
+	// nil when formal-gates cannot dispatch children to the host.
+	Children *ChildWorkers `json:"-"`
 }
 
 var descriptors = []*Descriptor{
@@ -115,6 +118,13 @@ var descriptors = []*Descriptor{
 		Hook:              HookSpec{Kind: HookNested, Protocol: ProtocolGeneric, GateEvent: "PreToolUse", GateMatcher: "*", BindProvider: true},
 		LifecycleRequired: true,
 		Confirmation:      ConfirmationHostPermission,
+		Children: &ChildWorkers{
+			ConfigRootKey:    "claudeConfigRoot",
+			FindInvocation:   findClaudeChild,
+			ContinuedInput:   func(prompt string) string { return ClaudeInput(prompt, true) },
+			ReportsWorkspace: true,
+			ModelMatches:     ClaudeModelMatches,
+		},
 	},
 	{
 		ID: Codex, ReadUsage: parseCodexTranscript, EnvironmentKeys: []string{"CODEX_THREAD_ID"},
@@ -129,6 +139,13 @@ var descriptors = []*Descriptor{
 		},
 		Hook:              HookSpec{Kind: HookNested, Protocol: ProtocolCodex, GateEvent: "PreToolUse", GateMatcher: ".*", GateTimeout: true, BindProvider: true},
 		LifecycleRequired: true,
+		Children: &ChildWorkers{
+			ConfigRootKey:     "codexConfigRoot",
+			FindInvocation:    findCodexChild,
+			Caller:            codexCaller,
+			UsageInHostRecord: true,
+			ReportsEffort:     true,
+		},
 	},
 	{
 		ID: Cursor, EnvironmentKeys: []string{"CURSOR_TRACE_ID", "CURSOR_RUNTIME"},
@@ -156,6 +173,7 @@ var descriptors = []*Descriptor{
 		Hook:              HookSpec{Kind: HookDSH, Protocol: ProtocolGeneric, GateEvent: "PreToolUse", GateMatcher: "*", BindProvider: true},
 		LifecycleRequired: true,
 		Confirmation:      ConfirmationHostPermission,
+		Children:          &ChildWorkers{ReportsWorkspace: true},
 	},
 	{
 		ID: ZCode, ReadUsage: parseZCodeTranscript, EnvironmentKeys: []string{"ZCODE_PLUGIN_ROOT", "ZCODE_PLUGIN_ID", "ZCODE_PLUGIN_NAME"},

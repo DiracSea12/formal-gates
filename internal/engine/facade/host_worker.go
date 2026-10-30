@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/worker"
@@ -106,6 +107,8 @@ func (f *Facade) RecordHostWorkerDispatchError(root string, report HostWorkerDis
 	if err != nil {
 		return err
 	}
+	// Only the Codex Code Mode driver reports dispatch errors; it is checked
+	// against the calling item in the parent Codex thread.
 	if ref.Platform() != host.Codex || ref.Parent != parent || controller != parent || parent == "" || turn == "" || call.ItemID == "" || call.CallID == "" || report.AfterTurn != ref.AfterTurn || report.Error == "" {
 		return fmt.Errorf("native dispatch error differs from its original parent, call or continuation")
 	}
@@ -231,9 +234,10 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 		return ref, host.InvocationTurn{}, err
 	}
 	descriptor, lookupErr := host.Lookup(fmt.Sprint(request["provider"]))
-	if lookupErr != nil || descriptor.ID != host.Codex && descriptor.ID != host.DeepSeek && descriptor.ID != host.Claude || ref.Platform() != descriptor.ID {
+	if lookupErr != nil || descriptor.Children == nil || ref.Platform() != descriptor.ID {
 		return ref, host.InvocationTurn{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: native host worker facts are unavailable for %v", request["provider"])
 	}
+	children := descriptor.Children
 	var issued struct {
 		Material WorkerMaterial `json:"workerMaterial"`
 		Resume   string         `json:"resumeActionId"`
@@ -247,9 +251,8 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 	}
 	directory := WorkerExecutionDirectory(issued.Material, issued.Resume)
 	prompt := HostWorkerDispatchPrompt(issued.Material, issued.Resume)
-	expected := host.InputDigest(prompt)
-	continued := host.InputDigest(host.ClaudeInput(prompt, true))
-	if ref.InputDigest != expected && (descriptor.ID != host.Claude || ref.InputDigest != continued) || descriptor.ID == host.DeepSeek && !sameExecutionPath(ref.Transcript, filepath.Join(directory, "native-session.jsonl")) || descriptor.ID != host.Codex && !sameExecutionPath(ref.UsageTranscript, filepath.Join(directory, "native-events.jsonl")) {
+	delivered := slices.ContainsFunc(children.DeliveredInputs(prompt), func(input string) bool { return ref.InputDigest == host.InputDigest(input) })
+	if !delivered || children.ProgramSession() && !sameExecutionPath(ref.Transcript, filepath.Join(directory, "native-session.jsonl")) || !children.UsageInHostRecord && !sameExecutionPath(ref.UsageTranscript, filepath.Join(directory, "native-events.jsonl")) {
 		return ref, host.InvocationTurn{}, fmt.Errorf("native original input/evidence reservation differs from its issued material")
 	}
 	snap, err := f.engine.Load()
@@ -274,18 +277,14 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 	if err != nil {
 		return ref, turn, err
 	}
-	if (descriptor.ID == host.DeepSeek || descriptor.ID == host.Claude) && !sameExecutionPath(thread.Workspace, fmt.Sprint(request["workspace"])) {
+	if children.ReportsWorkspace && !sameExecutionPath(thread.Workspace, fmt.Sprint(request["workspace"])) {
 		return ref, turn, fmt.Errorf("native child workspace differs from its original request")
 	}
 	choice := material.Input.Execution
 	if len(choice.Options) != 0 {
 		return ref, turn, fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: native host child API cannot transmit the selected model options")
 	}
-	modelMatches := choice.Model == "" || choice.Model == turn.Model
-	if descriptor.ID == host.Claude {
-		modelMatches = host.ClaudeModelMatches(choice.Model, turn.Model)
-	}
-	if turn.Model == "" || descriptor.ID == host.Codex && turn.Effort == "" || !modelMatches || choice.ReasoningEffort != "" && choice.ReasoningEffort != turn.Effort {
+	if turn.Model == "" || children.ReportsEffort && turn.Effort == "" || !children.SameModel(choice.Model, turn.Model) || choice.ReasoningEffort != "" && choice.ReasoningEffort != turn.Effort {
 		return ref, turn, fmt.Errorf("host worker native model/effort differs or is unavailable: observed %s/%s, issued %s/%s", turn.Model, turn.Effort, choice.Model, choice.ReasoningEffort)
 	}
 	return ref, turn, nil
@@ -343,6 +342,8 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if err != nil {
 		return "", err
 	}
+	// A Codex child transcript is its thread file, so it must be the one the
+	// session resolves to.
 	if bound.Platform() == host.Codex {
 		native, err := host.FindCodexThread(nativeHome, session)
 		if err != nil {
@@ -355,7 +356,7 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if !thread.SourceSubagent || len(thread.Turns) == 0 || bound.Session != session || observed.ID != thread.Turns[len(thread.Turns)-1].ID {
 		return "", fmt.Errorf("worker is already bound to another native child")
 	}
-	if bound.Platform() == host.Codex && callerTurn != "" && observed.ID != callerTurn {
+	if children := childWorkers(bound); children != nil && children.Caller != nil && callerTurn != "" && observed.ID != callerTurn {
 		return "", fmt.Errorf("host worker calling turn differs from its original native invocation")
 	}
 	value, err := readWorkerMaterial(material)
@@ -389,8 +390,12 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 // recovery share this write; neither caller creates an execution identity.
 func (f *Facade) bindHostWorker(request map[string]any, directory, session, nativeHome, callerTurn string) error {
 	bound, err := hostInvocation(request)
-	if err != nil || bound.Platform() != host.Claude && bound.Platform() != host.Codex || bound.Turn != "" {
+	if err != nil || bound.Turn != "" {
 		return err
+	}
+	children := childWorkers(bound)
+	if children == nil || children.ProgramSession() {
+		return nil
 	}
 	if nativeHome == "" {
 		snap, err := f.engine.Load()
@@ -398,11 +403,7 @@ func (f *Facade) bindHostWorker(request map[string]any, directory, session, nati
 			return err
 		}
 		if snap.State.Settings != nil {
-			key := "claudeConfigRoot"
-			if bound.Platform() == host.Codex {
-				key = "codexConfigRoot"
-			}
-			nativeHome = snap.State.Settings.Values.Native[key]
+			nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
 		}
 	}
 	if nativeHome == "" {
@@ -412,31 +413,14 @@ func (f *Facade) bindHostWorker(request map[string]any, directory, session, nati
 	if err != nil {
 		return err
 	}
-	var actual host.Invocation
-	if bound.Platform() == host.Claude {
-		actual, err = host.FindClaudeInvocation(nativeHome, bound)
-	} else {
-		agentPath := ""
-		if bound.Session == "" {
-			parent, parentErr := host.FindCodexThread(nativeHome, bound.Parent)
-			if parentErr != nil {
-				return parentErr
-			}
-			agentPath = parent.AgentPath
-			if agentPath == "" {
-				agentPath = "/root"
-			}
-			agentPath += "/" + HostWorkerTaskName(*invocation.binding.WorkerMaterial)
-		}
-		actual, err = host.FindCodexInvocation(nativeHome, bound, agentPath)
-	}
+	actual, err := children.FindInvocation(nativeHome, bound, HostWorkerTaskName(*invocation.binding.WorkerMaterial))
 	if err != nil {
 		return err
 	}
 	if session != "" && actual.Session != session {
 		return fmt.Errorf("worker is already bound to another native child")
 	}
-	if actual.Platform() == host.Codex && callerTurn != "" && actual.Turn != callerTurn {
+	if children.Caller != nil && callerTurn != "" && actual.Turn != callerTurn {
 		return fmt.Errorf("host worker calling turn differs from its original native invocation")
 	}
 	candidate := make(map[string]any, len(request))
@@ -638,7 +622,7 @@ func (f *Facade) publishHostWorkerReference(session, directory, resumeActionID s
 				return fmt.Errorf("host reference child identity differs")
 			}
 			thread, candidateTurn, err := candidate.Observe()
-			pending := errors.Is(err, host.ErrInvocationPending) && candidate.Platform() == host.DeepSeek
+			pending := errors.Is(err, host.ErrInvocationPending) && programSession(candidate)
 			if err != nil && !pending {
 				return err
 			}
@@ -867,4 +851,28 @@ func (f *Facade) observeHostWorkerTermination(intent protocol.HostActionIntent) 
 	}
 	_, err = f.engine.Submit(event, protocol.Observation{})
 	return true, err == nil, err
+}
+
+// childWorkers returns how the invocation's host runs native children; nil
+// when formal-gates cannot dispatch children to that host.
+func childWorkers(invocation host.Invocation) *host.ChildWorkers {
+	descriptor, err := host.Lookup(invocation.Platform())
+	if err != nil {
+		return nil
+	}
+	return descriptor.Children
+}
+
+// programSession reports whether formal-gates names and records the child
+// session of the invocation itself.
+func programSession(invocation host.Invocation) bool {
+	children := childWorkers(invocation)
+	return children != nil && children.ProgramSession()
+}
+
+// usageInExecution reports whether the invocation's usage is recorded in its
+// execution directory rather than the host's own conversation record.
+func usageInExecution(invocation host.Invocation) bool {
+	children := childWorkers(invocation)
+	return children != nil && !children.UsageInHostRecord
 }

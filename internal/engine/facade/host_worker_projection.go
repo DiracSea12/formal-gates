@@ -88,6 +88,7 @@ func hostWorkerInterruptedController(request map[string]any) error {
 	if err := json.Unmarshal(body, &controller); err != nil {
 		return err
 	}
+	// Only a Codex Code Mode controller turn can be interrupted mid-dispatch.
 	if controller.Platform() != host.Codex {
 		return nil
 	}

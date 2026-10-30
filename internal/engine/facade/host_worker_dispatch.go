@@ -70,9 +70,10 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 	}
 	projection := HostWorkerProjection{Request: request, Directory: directory, Material: original, State: "pending"}
 	descriptor, err := host.Lookup(fmt.Sprint(request["provider"]))
-	if err != nil || descriptor.ID != host.DeepSeek && descriptor.ID != host.Claude && descriptor.ID != host.Codex {
+	if err != nil || descriptor.Children == nil {
 		return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: native child dispatch is unavailable for %v", request["provider"])
 	}
+	children := descriptor.Children
 	if len(nativeRequestOptions(request)) != 0 {
 		return projection, fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: %s native child options are unavailable", descriptor.InstallName)
 	}
@@ -97,15 +98,15 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 			return projection, fmt.Errorf("host child reservation differs from its original parent/provider")
 		}
 		if ref.Parent != parent {
-			if descriptor.ID != host.Codex || len(metadata) == 0 {
+			if children.Caller == nil || len(metadata) == 0 {
 				return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified")
 			}
 			nativeHome := ""
 			if snap.State.Settings != nil {
-				nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
+				nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
 			}
 			read := func() (decision.Observation, error) {
-				controller, err := hostWorkerCodexController(parent, nativeHome, metadata)
+				controller, err := children.Caller(nativeHome, parent, metadata)
 				if err != nil {
 					return decision.Observation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified: %w", err)
 				}
@@ -131,7 +132,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 					return projection, err
 				}
 			}
-			if ref.Platform() == host.Codex && ref.Turn == "" {
+			if !children.ProgramSession() && ref.Turn == "" {
 				err = f.bindHostWorker(request, directory, "", "", "")
 				if err == nil {
 					ref, err = hostInvocation(request)
@@ -202,14 +203,14 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 	if session != "" && previousSource.Parent != parent {
 		return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the original native child cannot be continued from this conversation")
 	}
-	if descriptor.ID == host.Codex && owner == parent {
+	if children.Caller != nil && owner == parent {
 		delete(request, "controller")
 		if len(metadata) != 0 && string(metadata) != "null" {
 			nativeHome := ""
 			if snap.State.Settings != nil {
-				nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
+				nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
 			}
-			controller, err := hostWorkerCodexController(parent, nativeHome, metadata)
+			controller, err := children.Caller(nativeHome, parent, metadata)
 			if err != nil {
 				return projection, err
 			}
@@ -217,7 +218,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 		}
 	}
 	if owner != parent {
-		if descriptor.ID != host.Codex || len(metadata) == 0 {
+		if children.Caller == nil || len(metadata) == 0 {
 			return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified")
 		}
 		if _, started := snap.State.SpawnReceipts[original.ActionID]; started && session == "" {
@@ -230,15 +231,15 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 		}
 		nativeHome := ""
 		if snap.State.Settings != nil {
-			nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
+			nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
 		}
-		controller, err := hostWorkerCodexController(parent, nativeHome, metadata)
+		controller, err := children.Caller(nativeHome, parent, metadata)
 		if err != nil {
 			return projection, err
 		}
 		request["controller"] = controller
 	}
-	if session == "" && descriptor.ID == host.DeepSeek {
+	if session == "" && children.ProgramSession() {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			return projection, err
@@ -249,11 +250,17 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 	}
 	prompt := HostWorkerDispatchPrompt(original, resumeActionID)
 	transcript := filepath.Join(directory, "native-session.jsonl")
-	var history []byte
-	if descriptor.ID == host.Claude {
+	if !children.ProgramSession() {
 		transcript = previousSource.Transcript
-		prompt = host.ClaudeInput(prompt, session != "")
-		if session != "" {
+	}
+	var history []byte
+	if session != "" {
+		if children.ContinuedInput != nil {
+			prompt = children.ContinuedInput(prompt)
+		}
+		// A continued host-started child keeps its usage history next to its
+		// new execution when the host does not record usage itself.
+		if !children.ProgramSession() && !children.UsageInHostRecord {
 			if _, _, err := previousSource.Observe(); err != nil {
 				return projection, err
 			}
@@ -264,8 +271,8 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 		}
 	}
 	ref := host.Invocation{Provider: descriptor.ID, Session: session, Parent: parent, Transcript: transcript, InputDigest: host.InputDigest(prompt), UsageTranscript: filepath.Join(directory, "native-events.jsonl")}
-	if descriptor.ID == host.Codex {
-		ref.Transcript, ref.UsageTranscript, ref.AfterTurn = previousSource.Transcript, "", previousSource.Turn
+	if children.UsageInHostRecord {
+		ref.UsageTranscript, ref.AfterTurn = "", previousSource.Turn
 	}
 	request["host"] = ref
 	err = f.admission.write(func() error {
@@ -288,48 +295,10 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 		return projection, err
 	}
 	projection.Operation = "start"
-	if descriptor.ID == host.Claude || descriptor.ID == host.Codex {
+	if !children.ProgramSession() {
 		return projection, nil
 	}
 	return projection, f.publishHostWorkerReference(session, directory, resumeActionID)
-}
-
-// hostWorkerCodexController binds new dispatches to the actual calling turn.
-func hostWorkerCodexController(parent, nativeHome string, metadata json.RawMessage) (host.Invocation, error) {
-	var controller host.Invocation
-	session, err := host.ConversationSession(metadata)
-	if err != nil {
-		return controller, err
-	}
-	turn, err := host.ConversationTurn(metadata)
-	if err != nil {
-		return controller, err
-	}
-	var call struct{ ItemID, CallID string }
-	if err := json.Unmarshal(metadata, &call); err != nil {
-		return controller, err
-	}
-	if parent == "" || session != parent || turn == "" || call.ItemID == "" || call.CallID == "" {
-		return controller, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller metadata is incomplete")
-	}
-	thread, err := host.FindCodexThread(nativeHome, parent)
-	if err != nil {
-		return controller, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: current native controller is unavailable: %w", err)
-	}
-	controller = host.Invocation{Provider: host.Codex, Transcript: thread.Path, Session: parent, Parent: thread.ParentThreadID, Turn: turn}
-	_, actual, err := controller.Observe()
-	if err != nil {
-		return host.Invocation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: current native controller cannot be observed: %w", err)
-	}
-	if actual.State != "running" {
-		return host.Invocation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller turn is not running")
-	}
-	for _, tool := range actual.Tools {
-		if tool.Type == "custom_tool_call" && tool.ItemID == call.ItemID {
-			return controller, nil
-		}
-	}
-	return host.Invocation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller call is unavailable")
 }
 
 // HostWorkerCaller verifies the original native reservation for a hook caller.
