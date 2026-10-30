@@ -1079,7 +1079,7 @@ async function renderInspector(force) {
 		const sameKey = displayed.optKey[0] === wanted.optKey[0];
 		// A current tuple's reply fills its dependencies even while an upstream
 		// select is focused. External native-context changes wait for that edit.
-		if (target && (from || !uncommitted && directoryChanged && sameKey && !pendingOptions(wanted.optKey[0]))) {
+		if (target && (from || !uncommitted && directoryChanged && sameKey && !optInflight[wanted.optKey[0]])) {
 			const meta = RESP.find(n => n.id === sel);
 			const applied = renderExecFields(i, meta, wanted.locked, editing, inspGen, { wrap: target, from: from || "effort" });
 			if (applied) inspSig = JSON.stringify({ ...rendered, content: { ...displayed, ...applied } });
@@ -1113,7 +1113,7 @@ async function renderInspector(force) {
 			rendered.gates = inputs.gates;
 		}
 		inspSig = JSON.stringify(rendered);
-		if (sameKey && pendingOptions(wanted.optKey[0]) && displayed.optKey[1] !== "none" && !from) return;
+		if (sameKey && optInflight[wanted.optKey[0]] && displayed.optKey[1] !== "none" && !from) return;
 	}
 	if (i.classList.contains("open") && JSON.stringify(wanted) === JSON.stringify(displayed) && !force) return;
 	if (focused && sameNode && !force && (!draftChanged || uncommitted)) {
@@ -1188,8 +1188,10 @@ async function renderInspector(force) {
 	}
 }
 
-// Late replies remain in their own revision/provider/model cache entry;
-// inspector generations decide whether the reply still owns the rendered form.
+// Execution options are remembered per [context, run, platform, model] key.
+// The service owns catalogue freshness and shares native reads across models;
+// the panel only avoids asking twice for one key. Late replies stay in their
+// own entry; inspector generations decide whether a reply still owns the form.
 const optCache = {};
 const optInflight = {};
 async function fetchOptions(provider, model, refresh, run, configuration) {
@@ -1198,74 +1200,51 @@ async function fetchOptions(provider, model, refresh, run, configuration) {
 	if (refresh) q.set("refresh", "1");
 	return api.get("/api/execution-options?" + q);
 }
-// Catalogue answers retain global defaults and each model's native metadata.
-function providerOptions(key = sigOptKey(), complete = false) {
-	const prefix = JSON.stringify(JSON.parse(key).slice(0, 3)).slice(0, -1) + ",";
+function optionPlatform(key) {
+	return key.slice(0, key.lastIndexOf(",") + 1);
+}
+// The platform an option key resolves to: its explicit platform, or the one an
+// answer in the same context reports as inherited.
+function resolvedPlatform(key) {
+	const [context, run, provider] = JSON.parse(key);
+	if (provider) return provider;
 	for (const cached in optCache) {
-		const value = optCache[cached];
-		if (cached.startsWith(prefix) && value && (value.catalogue || value.unavailable) && (!complete || reportsModel(value, key))) return value;
+		const [c, r] = JSON.parse(cached), inherited = optCache[cached]?.effective?.provider;
+		if (c === context && r === run && inherited) return inherited;
 	}
-	return undefined;
+	return "";
 }
-function reportsModel(options, key) {
-	if (options.unavailable) return true;
-	const [, , provider, requested] = JSON.parse(key), cat = options.catalogue || {};
-	const model = requested || effectiveChoice(options, { provider }).model || (cat.current || {}).model || (cat.default || {}).model || "";
-	return (cat.models || []).some(value => value.value === model && value.efforts != null);
-}
-function cachedOptions(key) {
+// Another answer for the same resolved platform renders the form while the
+// current model's own answer is still loading.
+function platformOptions(key = sigOptKey()) {
 	if (optCache[key] !== undefined) return optCache[key];
-	const answer = providerOptions(key, true);
-	if (answer) return optCache[key] = answer;
-	return undefined;
-}
-function sameOptionPlatform(key, candidate, ambiguous = false) {
-	const parts = JSON.parse(key), other = JSON.parse(candidate);
-	if (parts[0] !== other[0] || parts[1] !== other[1]) return false;
-	let inherited = "";
+	const [context, run] = JSON.parse(key), platform = resolvedPlatform(key);
+	if (!platform) return undefined;
 	for (const cached in optCache) {
-		const tuple = JSON.parse(cached);
-		if (parts[0] === tuple[0] && parts[1] === tuple[1]) {
-			inherited = (optCache[cached].effective || {}).provider || "";
-			if (inherited) break;
-		}
+		const value = optCache[cached], [c, r] = JSON.parse(cached);
+		if (c === context && r === run && value && (value.catalogue || value.unavailable) && resolvedPlatform(cached) === platform) return value;
 	}
-	return (parts[2] || inherited) === (other[2] || inherited) || ambiguous && !inherited && (!parts[2] || !other[2]);
-}
-function pendingOptions(key) {
-	for (const candidate in optInflight) if (sameOptionPlatform(key, candidate, true)) return optInflight[candidate];
 	return undefined;
 }
 async function queryOptions(key, run, configuration, force) {
 	if (force) {
-		const obsolete = [...new Set([...Object.keys(optCache), ...Object.keys(optInflight)])].filter(candidate => sameOptionPlatform(key, candidate));
-		for (const candidate of obsolete) { delete optCache[candidate]; delete optInflight[candidate]; }
+		const platform = optionPlatform(key);
+		for (const cached of [...Object.keys(optCache), ...Object.keys(optInflight)]) {
+			if (cached.startsWith(platform)) { delete optCache[cached]; delete optInflight[cached]; }
+		}
 	}
-	for (;;) {
-		const cached = cachedOptions(key);
-		if (cached !== undefined) return cached;
-		const inflight = pendingOptions(key);
-		if (inflight) { await inflight; continue; }
+	if (optCache[key] !== undefined) return optCache[key];
+	if (!optInflight[key]) {
 		const [, , provider, model] = JSON.parse(key);
-		const pending = (async () => {
-			let result;
-			try { result = await fetchOptions(provider, model, !!force, run, configuration); }
-			catch (e) { result = { error: e.message }; }
-			if (optInflight[key] === pending) {
-				optCache[key] = result;
-				delete optInflight[key];
-				if (result.catalogue && result.platform && result.effective && result.platform === result.effective.provider && (!provider || provider === result.platform)) {
-					const equivalent = JSON.parse(key);
-					equivalent[2] = provider ? "" : result.platform;
-					const alias = JSON.stringify(equivalent);
-					if (optCache[alias] === undefined && !optInflight[alias]) optCache[alias] = result;
-				}
-			}
-			return result;
-		})();
+		const pending = fetchOptions(provider, model, !!force, run, configuration)
+			.catch(e => ({ error: e.message }))
+			.then(result => {
+				if (optInflight[key] === pending) { optCache[key] = result; delete optInflight[key]; }
+				return result;
+			});
 		optInflight[key] = pending;
-		return pending;
 	}
+	return optInflight[key];
 }
 async function optionsFor(force) {
 	const key = sigOptKey(), editingName = editing, node = sel, run = optionRun();
@@ -1363,7 +1342,7 @@ function renderExecutionProgramSetting(parent) {
 			const value = path.value.trim();
 			if (!value) { path.setCustomValidity("请输入执行程序完整路径"); path.reportValidity(); return; }
 			path.setCustomValidity(""); save.disabled = true; save.setAttribute("aria-busy", "true"); save.textContent = "正在验证并保存…";
-			const execution = execOf(work, sel), options = providerOptions();
+			const execution = execOf(work, sel), options = platformOptions();
 			const defaults = optionRun() ? null : state?.executionDefaults;
 			const effective = options?.effective || defaults;
 			const provider = execution.provider || defaults?.provider || options?.platform || effective?.provider || "";
@@ -1389,7 +1368,7 @@ function renderExecFields(i, meta, locked, editingName, gen, update) {
 	const refresh = (update && i.querySelector('[data-f="refresh-options"]')) || el("button", "iconbtn", "刷新平台/模型");
 	refresh.type = "button"; refresh.dataset.f = "refresh-options";
 	const syncRefresh = () => {
-		refresh.disabled = !!pendingOptions(sigOptKey());
+		refresh.disabled = !!optInflight[sigOptKey()];
 		refresh.textContent = refresh.disabled ? "正在获取…" : "刷新平台/模型";
 	};
 	syncRefresh();
@@ -1468,16 +1447,10 @@ function renderExecFields(i, meta, locked, editingName, gen, update) {
 		setExec(work, sel, patch); change();
 	};
 	// The catalogue query can take seconds; a cached answer renders at once.
-	// The placeholder only marks a provider/model cache miss without a
-	// same-provider answer, while a sibling model's
-	// shared catalogue renders the form and only the effort row waits for the
-	// current model's own answer.
-	let options = cachedOptions(key);
-	let pending = false;
-	if (options === undefined) {
-		options = providerOptions();
-		pending = options !== undefined;
-	}
+	// Without one, another model's answer for the same platform renders the
+	// form and only the effort row waits for the current model's own answer.
+	const options = platformOptions(key);
+	const pending = options !== undefined && optCache[key] === undefined;
 	if (options === undefined) {
 		wrap.appendChild(el("div", "lockmsg load", "正在获取平台/模型选项…"));
 		const applied = attach();

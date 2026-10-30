@@ -260,7 +260,7 @@ const executionProgramProbe = `
   await poll();
   ok("poll preserves location input and caret",q('[data-program="cursor"] [data-f="program-path"]')===path&&path.value==='uncommitted path'&&path.selectionStart===3&&path.selectionEnd===8);
   await fetch("/__catalogue",{method:"POST"});
-  await optionsFor(!!cachedOptions(sigOptKey())?.error);
+  await optionsFor(!!optCache[sigOptKey()]?.error);
   await renderInspector();
   ok("catalogue reply preserves path input and caret",q('[data-program="cursor"] [data-f="program-path"]')===path&&path.value==='uncommitted path'&&path.selectionStart===3&&path.selectionEnd===8);
   ok("typing does not write settings",state.effective.values.cursorExecutable==='missing-cursor-cli');
@@ -273,7 +273,7 @@ const executionProgramProbe = `
   await wait(()=>!q('[data-program="cursor"]'));
   ok("recognized saved program removes its targeted row",state.installed.cursor===true&&!q('[data-program="cursor"]'));
   await optionsFor();await renderInspector(true);
-  const cached=cachedOptions(sigOptKey());if(cached)cached.installed={codex:false,cursor:false};await renderInspector(true);
+  const cached=optCache[sigOptKey()];if(cached)cached.installed={codex:false,cursor:false};await renderInspector(true);
   const cursorOption=[...q('[data-f="provider"]').options].find(option=>option.value==='cursor');
   ok("platform marks and location rows share scope availability",!!cursorOption&&!cursorOption.disabled&&!cursorOption.textContent.includes('未识别')&&!q('[data-program="cursor"]'));
   const live=state.installed;state.installed=undefined;await renderInspector(true);

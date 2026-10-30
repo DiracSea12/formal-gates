@@ -2,10 +2,7 @@ package facade
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"slices"
-	"strconv"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -53,21 +50,14 @@ func newCatalogueReads() *catalogueReads {
 	return &catalogueReads{entries: map[catalogueKey]catalogueRead{}, inflight: map[string]*catalogueCall{}}
 }
 
-// catalogueReadKey names every input that shapes the answer.
+// catalogueReadKey names every input that shapes the answer. JSON orders the
+// native map's keys, so equal inputs give equal keys.
 func catalogueReadKey(root, runtimeTarget string, native map[string]string, provider, model string) catalogueKey {
-	keys := make([]string, 0, len(native))
-	for key := range native {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	digest := sha256.New()
-	for _, part := range []string{root, runtimeTarget, provider} {
-		digest.Write([]byte(strconv.Itoa(len(part)) + ":" + part))
-	}
-	for _, key := range keys {
-		digest.Write([]byte(strconv.Itoa(len(key)) + ":" + key + strconv.Itoa(len(native[key])) + ":" + native[key]))
-	}
-	return catalogueKey{context: provider + "/" + hex.EncodeToString(digest.Sum(nil)), model: model}
+	inputs, _ := json.Marshal(struct {
+		Root, Target, Provider string
+		Native                 map[string]string
+	}{root, runtimeTarget, provider, native})
+	return catalogueKey{context: string(inputs), model: model}
 }
 
 // catalogueReportsModel distinguishes known model metadata from an unreported

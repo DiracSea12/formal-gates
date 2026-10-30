@@ -78,7 +78,7 @@ func TestPanelDOMCompleteCatalogueSharedDuringModelAndNodeChanges(t *testing.T) 
 	dump := cdpDOM(t, browser, window.URL, 1440, 900)
 	t.Log(dump)
 	domResults(t, dump)
-	if reads.Load() != 3 || platform.reads.Load() != 2 || other.reads.Load() != 1 {
+	if reads.Load() != 4 || platform.reads.Load() != 2 || other.reads.Load() != 1 {
 		t.Fatalf("directory reads http=%d native=%d/%d", reads.Load(), platform.reads.Load(), other.reads.Load())
 	}
 }
@@ -93,16 +93,16 @@ const completeCatalogueProbe = `
  const loading=()=>q('#insp').textContent.includes("正在获取平台/模型选项");
  try{
   await wait(()=>q('.node[data-resp="product-review"]'));closeDrawer();choose("product-review");await wait(async()=>(await counts()).http===1);
-  choose("development");ok("explicit same platform model shares pending default directory",loading()&&(await counts()).http===1);
+  choose("development");await wait(async()=>(await counts()).http===2);ok("explicit platform model waits for its own answer",loading());
   await fetch("/__release_directory");await wait(ready);let c=await counts();
-  ok("complete metadata answers different model with one HTTP and native call",c.http===1&&c.native===1);
+  ok("complete metadata answers a different model with one native call",c.http===2&&c.native===1);
   ok("requested model keeps its own effort and native option",q('#insp select[data-f="model"]').value==="other-model"&&q('#insp button[data-e="high"]')&&q('#insp [data-f="option:speed"]')&&q('#insp [data-f="option:window"]'));
   for(const id of ["repair","product-review","development"]){choose(id);ok("loaded "+id+" renders without directory or effort wait",!loading()&&!q('#insp').textContent.includes("正在获取强度档")&&ready());}
   const context=state.executionContext;await save("project","SavedCopy",false);await poll();choose("repair");
-  c=await counts();ok("save and poll retain directory key and answer",context===state.executionContext&&c.http===1&&c.native===1&&!loading());
-  choose("gate");await wait(ready);c=await counts();ok("another platform owns one separate directory",c.http===2&&c.native===2);
+  c=await counts();ok("save and poll retain directory key and answer",context===state.executionContext&&c.http===2&&c.native===1&&!loading());
+  choose("gate");await wait(ready);c=await counts();ok("another platform owns one separate directory",c.http===3&&c.native===2);
   choose("development");const draft=JSON.stringify(work);q('#insp [data-f="refresh-options"]').click();await wait(ready);choose("gate");
-  c=await counts();ok("refresh replaces only its platform and preserves other directory",c.http===3&&c.native===3&&!loading()&&ready());
+  c=await counts();ok("refresh replaces only its platform and preserves other directory",c.http===4&&c.native===3&&!loading()&&ready());
   ok("directory reads and refresh preserve all draft choices",draft===JSON.stringify(work));
  }catch(error){ok(error.stack,false);await fetch("/__release_directory");}
  const out=document.createElement("pre");out.id="domresult";out.style.display="none";out.textContent="RESULT\n"+results.join("\n")+"\nEND";document.body.appendChild(out);
