@@ -278,7 +278,7 @@ func TestRequirementChangePreservesSelectedMaterials(t *testing.T) {
 			}
 			for _, material := range change.Intake.Materials {
 				data, err := os.ReadFile(filepath.Join(root, material.Path))
-				if err != nil || string(data) != material.Content || requirementContentRevision(data) != material.Revision {
+				if err != nil || string(data) != material.Content || RequirementContentRevision(data) != material.Revision {
 					t.Fatal("preview changed original material bytes", err)
 				}
 			}

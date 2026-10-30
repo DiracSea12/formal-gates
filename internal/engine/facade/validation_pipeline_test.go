@@ -1499,7 +1499,7 @@ func verifyReviewFixture(t *testing.T, d *validationDriver, event protocol.Event
 	} else if context.Intake != nil {
 		document = context.Intake.Content
 	}
-	if document == "" || strings.TrimPrefix(requirementContentRevision([]byte(document)), "sha256:") != strings.TrimPrefix(original.Review.RequirementRevision, "sha256:") {
+	if document == "" || strings.TrimPrefix(RequirementContentRevision([]byte(document)), "sha256:") != strings.TrimPrefix(original.Review.RequirementRevision, "sha256:") {
 		t.Fatal("independent fixture lacks the complete original confirmed requirement")
 	}
 	if err := review.ValidateResult(original.Review.Action, review.Result{Status: original.Review.Status, Message: original.Review.Message, Findings: original.Review.Findings}); err != nil {

@@ -109,7 +109,7 @@ func PrepareIntake(root, requirementPath, solutionPath string, artifacts []strin
 			return IntakePreview{}, err
 		}
 		content := strings.ReplaceAll(string(data), "\r\n", "\n")
-		revision := requirementContentRevision(data)
+		revision := RequirementContentRevision(data)
 		preview.Materials = append(preview.Materials, IntakeMaterial{Path: path, Content: content, Revision: revision})
 		preview.IntakeCandidate.Artifacts = append(preview.IntakeCandidate.Artifacts, IntakeArtifact{Path: path, Revision: revision})
 		if path == requirementPath {
@@ -257,7 +257,7 @@ func validateIntakeEvidence(preview IntakePreview, receipt IntakeConfirmationRec
 	requirementFound := false
 	for i, material := range preview.Materials {
 		artifact := receipt.Artifacts[i]
-		if material.Path != artifact.Path || material.Revision != artifact.Revision || requirementContentRevision([]byte(material.Content)) != artifact.Revision {
+		if material.Path != artifact.Path || material.Revision != artifact.Revision || RequirementContentRevision([]byte(material.Content)) != artifact.Revision {
 			return fmt.Errorf("original material content differs from its accepted revision: %s", artifact.Path)
 		}
 		if material.Path == receipt.RequirementSource {

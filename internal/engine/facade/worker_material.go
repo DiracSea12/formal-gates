@@ -915,7 +915,7 @@ func (f *Facade) admitCheckExecution(s *protocol.State, actionID, directory stri
 	if err != nil {
 		return err
 	}
-	if filepath.Clean(directory) != filepath.Join(f.stateDir, "checks", strings.ReplaceAll(actionID, ":", "-")) || !jsonValuesEqual(request, expected) {
+	if filepath.Clean(directory) != f.checkDirectory(actionID) || !jsonValuesEqual(request, expected) {
 		return fmt.Errorf("check execution differs from its original approved operation")
 	}
 	return nil
@@ -1122,7 +1122,7 @@ func (f *Facade) workerMaterial(input protocol.WorkerInput, catalog prompts.Prom
 					return WorkerMaterial{}, err
 				}
 			}
-			if requirementContentRevision(data) != artifact.Revision {
+			if RequirementContentRevision(data) != artifact.Revision {
 				return WorkerMaterial{}, fmt.Errorf("confirmed material %s differs from its original revision", artifact.Path)
 			}
 			input.Materials = append(input.Materials, protocol.IntakeMaterial{Path: artifact.Path, Content: strings.ReplaceAll(string(data), "\r\n", "\n"), Revision: artifact.Revision})
@@ -1232,7 +1232,7 @@ func (f *Facade) registerIntakeRequirement() error {
 		return err
 	}
 	event := protocol.Event{ID: protocol.EventID("intake.requirement:" + revision), Kind: protocol.KindOperatorObservation, Observation: &protocol.OperatorObservationPayload{Subject: revision, Validation: &protocol.ValidationObservation{Kind: "REQUIREMENT", RequirementRevision: revision, Document: string(data)}}}
-	_, err = f.engine.Submit(event, intakeObservation(f.root, []IntakeMaterial{{Path: receipt.RequirementSource, Revision: requirementContentRevision(data)}}))
+	_, err = f.engine.Submit(event, intakeObservation(f.root, []IntakeMaterial{{Path: receipt.RequirementSource, Revision: RequirementContentRevision(data)}}))
 	return err
 }
 

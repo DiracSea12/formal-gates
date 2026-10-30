@@ -113,9 +113,8 @@ type Server struct {
 	// emptyTimeout bounds a service with no windows so a spawned serve-only
 	// owner cannot orphan when its caller disappears before opening one.
 	emptyTimeout time.Duration
-	// backendFor resolves one project's backend projection for sweeps; the
-	// service itself carries no project identity.
-	backendFor func(root string) (Backend, error)
+	// home locates the user's configuration for the projects windows serve.
+	home string
 }
 
 // NewServer binds a loopback listener on an ephemeral port and mints a
@@ -136,9 +135,9 @@ func NewServer(home string) (*Server, error) {
 		windows:  map[string]*windowSession{},
 		now:      time.Now,
 		started:  time.Now(),
+		home:     home,
 	}
 	h := &handler{home: home, host: listener.Addr().String(), token: s.token, server: s}
-	s.backendFor = func(root string) (Backend, error) { return h.backendFor(root) }
 	mux := http.NewServeMux()
 	h.registerRoutes(mux)
 	h.registerWindowRoutes(mux)
@@ -186,7 +185,7 @@ func (s *Server) openWindow(root, intakePath, runID, packageRoot string) (Window
 			return Window{}, false, err
 		}
 	}
-	if _, err := s.backendFor(root); err != nil {
+	if _, err := projectBackend(s.home, root); err != nil {
 		return Window{}, false, err
 	}
 	if intakePath != "" {
@@ -200,7 +199,7 @@ func (s *Server) openWindow(root, intakePath, runID, packageRoot string) (Window
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if w := s.matchingWindowLocked(root, selected, intakePath, runID); w != nil {
+	if w := s.matchingWindowLocked(root, intakePath, runID); w != nil {
 		return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, true, nil
 	}
 	id := make([]byte, 8)
@@ -230,12 +229,20 @@ func (s *Server) openWindow(root, intakePath, runID, packageRoot string) (Window
 	return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, false, nil
 }
 
-// matchingWindowLocked finds the live window for one business identity served
-// from one installed package; the caller holds s.mu. Library windows have no
-// shared business identity.
-func (s *Server) matchingWindowLocked(root, packageRoot, intakePath, runID string) *windowSession {
+// backend resolves the backend of the project and installed package the
+// window serves.
+func (w *windowSession) backend(home string) (Backend, error) {
+	backend, err := projectBackend(home, w.root)
+	backend.PackageRoot = w.packageRoot
+	return backend, err
+}
+
+// matchingWindowLocked finds the live window for one business identity; the
+// caller holds s.mu. Library windows have no shared business identity, and a
+// reused window keeps the installed package it was opened with.
+func (s *Server) matchingWindowLocked(root, intakePath, runID string) *windowSession {
 	for _, w := range s.windows {
-		if !w.open || w.root != root || w.packageRoot != packageRoot {
+		if !w.open || w.root != root {
 			continue
 		}
 		if runID != "" && w.runID == runID || runID == "" && w.runID == "" && intakePath != "" && w.intakePath == intakePath {
@@ -414,11 +421,10 @@ func (s *Server) sweep() {
 		s.closeWindow(w, s.endResult(w, "cancelled", ReasonHeartbeatLost))
 	}
 	for _, w := range supersedeCheck {
-		backend, backendErr := s.backendFor(w.root)
+		backend, backendErr := w.backend(s.home)
 		if backendErr != nil {
 			continue
 		}
-		backend.PackageRoot = w.packageRoot
 		check, err := backend.CheckIntakeFreshness(w.intakePath)
 		if err == nil && check.Superseded {
 			s.mu.Lock()

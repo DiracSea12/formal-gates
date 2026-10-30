@@ -284,14 +284,10 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if claimed {
 		return "", fmt.Errorf("worker already has an independent native invocation; observe that original source")
 	}
-	bound, err := hostInvocation(request)
-	if err != nil {
-		return "", err
-	}
 	if err := f.bindHostWorker(request, directory, session, nativeHome, callerTurn); err != nil {
 		return "", err
 	}
-	bound, err = hostInvocation(request)
+	bound, err := hostInvocation(request)
 	if err != nil {
 		return "", err
 	}

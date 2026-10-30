@@ -79,10 +79,9 @@ func NewHandler(home, host, token string) http.Handler {
 	return mux
 }
 
-// backendFor resolves one project's backend projection. The panel service is
-// machine-wide. A window request binds its root and installed package to the
-// original session; independent requests retain automatic admission.
-func (h *handler) backendFor(root string, requests ...*http.Request) (Backend, error) {
+// projectBackend resolves one project's backend projection; the panel
+// service itself is machine-wide.
+func projectBackend(home, root string) (Backend, error) {
 	if strings.TrimSpace(root) == "" {
 		return Backend{}, fmt.Errorf("project root is required")
 	}
@@ -97,34 +96,34 @@ func (h *handler) backendFor(root string, requests ...*http.Request) (Backend, e
 	if !info.IsDir() {
 		return Backend{}, fmt.Errorf("project root is not a directory")
 	}
-	backend := Backend{Root: canonical, Home: h.home}
-	if len(requests) != 0 {
-		id := requests[0].Header.Get("X-Formal-Gates-Window")
-		if id != "" {
-			if h.server == nil {
-				return Backend{}, fmt.Errorf("unknown window")
-			}
-			h.server.mu.Lock()
-			window, known := h.server.windows[id]
-			if known && window.open && window.root == canonical {
-				backend.PackageRoot = window.packageRoot
-			} else {
-				known = false
-			}
-			h.server.mu.Unlock()
-			if !known {
-				return Backend{}, fmt.Errorf("unknown window or project root does not match window")
-			}
-		}
+	return Backend{Root: canonical, Home: home}, nil
+}
+
+// backendFor resolves the backend a request addresses. A window request binds
+// its root and installed package to the original session; independent
+// requests retain automatic admission.
+func (h *handler) backendFor(root string, r *http.Request) (Backend, error) {
+	backend, err := projectBackend(h.home, root)
+	id := r.Header.Get("X-Formal-Gates-Window")
+	if err != nil || id == "" {
+		return backend, err
 	}
+	if h.server == nil {
+		return Backend{}, fmt.Errorf("unknown window")
+	}
+	h.server.mu.Lock()
+	defer h.server.mu.Unlock()
+	window, known := h.server.windows[id]
+	if !known || !window.open || window.root != backend.Root {
+		return Backend{}, fmt.Errorf("unknown window or project root does not match window")
+	}
+	backend.PackageRoot = window.packageRoot
 	return backend, nil
 }
 
 // windowBackend resolves the backend of the project a window belongs to.
 func (h *handler) windowBackend(w *windowSession) (Backend, error) {
-	backend, err := h.backendFor(w.root)
-	backend.PackageRoot = w.packageRoot
-	return backend, err
+	return w.backend(h.home)
 }
 
 func (h *handler) registerRoutes(mux *http.ServeMux) {
@@ -269,7 +268,11 @@ func (h *handler) gateEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "deletion": deletion, "revision": gateRevision([]byte(request.Content)), "path": path})
+	if request.Operation == "delete" {
+		writeJSON(w, map[string]any{"ok": true, "deletion": deletion})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "revision": gateRevision([]byte(request.Content)), "path": path})
 }
 
 func (h *handler) executionOptions(w http.ResponseWriter, r *http.Request) {
@@ -282,13 +285,13 @@ func (h *handler) executionOptions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	options, err := backend.ExecutionOptions(query.Get("configuration"), query.Get("runId"), facade.ExecutionSelectionInput{
+	options, err := backend.ExecutionDefaults(query.Get("runId"), facade.ExecutionSelectionInput{
 		Node:     query.Get("node"),
 		Platform: query.Get("platform"),
 		Model:    query.Get("model"),
 		Effort:   query.Get("effort"),
 		Refresh:  query.Get("refresh") == "1",
-	}, query.Get("defaults") == "1")
+	})
 	if err != nil {
 		fail(w, err)
 		return
@@ -365,7 +368,7 @@ func (h *handler) settingsEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	effective, err := backend.editPanelSetting(r.Context(), request.Name, request.Value, request.Model, request.Expected)
+	effective, err := backend.EditPanelSetting(r.Context(), request.Name, request.Value, request.Model, request.Expected)
 	if err != nil {
 		fail(w, err)
 		return
@@ -486,7 +489,7 @@ func (h *handler) windowOpen(w http.ResponseWriter, r *http.Request) {
 	// keeps the browser it already has.
 	if !reused {
 		if err := h.server.launchBrowser(window); err != nil {
-			h.server.closeWindow(window.session, Result{Status: "closed"})
+			h.server.closeWindow(window.session, Result{Status: "closed", Reason: ReasonBrowserFailed})
 			writeError(w, http.StatusServiceUnavailable, openWindowErrorText(err))
 			return
 		}
@@ -612,7 +615,7 @@ func (h *handler) windowRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "intake window cannot select a run")
 		return
 	}
-	if other := h.server.matchingWindowLocked(session.root, session.packageRoot, "", request.RunID); other != nil && other != session {
+	if other := h.server.matchingWindowLocked(session.root, "", request.RunID); other != nil && other != session {
 		writeError(w, http.StatusConflict, "该 run 已在其他面板窗口打开")
 		return
 	}
@@ -707,11 +710,7 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		selection, err = facade.SelectIntake(r.Context(), backend.Root, session.intakePath, request.Configuration, func(choice facade.IntakeSelection, configured settings.Configuration) error {
-			disabled := []string{}
-			if configured.FlowSelection != nil {
-				disabled = configured.FlowSelection.Disabled
-			}
-			result = Result{Status: "selected", Configuration: choice.Configuration, Disabled: disabled}
+			result = selectedResult(choice.Configuration, configured)
 			return nil
 		}, func(write func() error) error {
 			// The owner holds configuration and selection locks; the window mutex
@@ -757,14 +756,19 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		disabled := []string{}
-		if configured.Configuration.FlowSelection != nil {
-			disabled = configured.Configuration.FlowSelection.Disabled
-		}
-		result = Result{Status: "selected", Configuration: selection.Configuration, Disabled: disabled}
+		result = selectedResult(selection.Configuration, configured.Configuration)
 	}
 	h.server.closeWindow(session, result)
 	writeJSON(w, map[string]any{"ok": true, "result": result})
+}
+
+// selectedResult reports a selected configuration and the nodes it disables.
+func selectedResult(name string, configuration settings.Configuration) Result {
+	disabled := []string{}
+	if configuration.FlowSelection != nil {
+		disabled = configuration.FlowSelection.Disabled
+	}
+	return Result{Status: "selected", Configuration: name, Disabled: disabled}
 }
 
 func (h *handler) windowClose(w http.ResponseWriter, r *http.Request) {

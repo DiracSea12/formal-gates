@@ -201,7 +201,7 @@ func (f *Facade) reusePreparation(s *protocol.State, intent protocol.HostActionI
 		if original.ActionID == intent.ActionID {
 			continue
 		}
-		directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(original.ActionID, ":", "-"))
+		directory := f.checkDirectory(original.ActionID)
 		var request map[string]any
 		if err := readCheckDocument(filepath.Join(directory, "request.json"), &request); os.IsNotExist(err) {
 			continue

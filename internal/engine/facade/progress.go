@@ -234,7 +234,7 @@ func (f *Facade) ProgressSince(after uint64, observe func(string) bool) (Progres
 		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
 			continue
 		}
-		directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(id, ":", "-"))
+		directory := f.checkDirectory(id)
 		view := OperationProgress{ActionID: id, Stage: "command", Status: "NOT_STARTED", Evidence: directory, TimeSource: "unavailable: command timing source missing"}
 		process, exists, e := progressProcess(directory, "process.json")
 		if e != nil {

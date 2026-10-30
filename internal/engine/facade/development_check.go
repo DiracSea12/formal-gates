@@ -38,7 +38,7 @@ func (f *Facade) checkEvidence(s *protocol.State, intent protocol.HostActionInte
 	if err := decodeNativeParams(intent, &p); err != nil {
 		return nativeResult{}, false, err
 	}
-	directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
+	directory := f.checkDirectory(intent.ActionID)
 	request, err := f.checkRequest(s, intent, p)
 	if err != nil {
 		return nativeResult{}, false, err
@@ -439,4 +439,9 @@ func (f *Facade) fullTestInvocation(candidate ControlCandidate) (*CheckInvocatio
 		return nil, fmt.Errorf("full test invocation lacks its original executable")
 	}
 	return &CheckInvocationFace{Command: parameters.Check.Command, Tool: argv[0], Arguments: argv[1:], WorkingDirectory: request["cwd"].(string), Environment: request["environment"].(map[string]any), SourceIdentity: parameters.SourceIdentity, SourceDigest: parameters.SourceDigest}, nil
+}
+
+// checkDirectory is the execution directory of a check action.
+func (f *Facade) checkDirectory(actionID string) string {
+	return filepath.Join(f.stateDir, "checks", strings.ReplaceAll(actionID, ":", "-"))
 }

@@ -13,11 +13,9 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"formal-gates/internal/engine/decision"
-	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/host"
@@ -147,7 +145,7 @@ func (b Backend) Requirement(intakePath, runID string) (RequirementDocument, err
 		return RequirementDocument{}, fmt.Errorf("无法读取需求文件 %s：%w", receipt.RequirementSource, err)
 	}
 	return RequirementDocument{Source: receipt.RequirementSource, Content: string(data),
-		Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(string(data), "\r\n", "\n")))), BoundRevision: receipt.RequirementRevision, Intake: runID == ""}, nil
+		Revision: facade.RequirementContentRevision(data), BoundRevision: receipt.RequirementRevision, Intake: runID == ""}, nil
 }
 
 // State reads the merged library, overlay revisions, bindings, and every
@@ -173,16 +171,16 @@ func (b Backend) State() (State, error) {
 	}
 	// Only native query inputs identify a reusable library answer; configuration
 	// names, overlay revisions and workflow progress do not shape that answer.
-	context := []any{b.Root, effective.Values.Native, effective.Values.Model, effective.Values.ReasoningEffort}
+	inputs := []any{b.Root, effective.Values.Native, effective.Values.Model, effective.Values.ReasoningEffort}
 	if admission, admissionErr := validate.ResolveEngineAdmission(b.Root, b.PackageRoot); admissionErr == nil {
-		context = append(context, admission.Target, admission.Provider)
+		inputs = append(inputs, admission.Target, admission.Provider)
 		if descriptor, lookupErr := host.Lookup(admission.Provider); lookupErr == nil {
 			state.ExecutionDefaults = &settings.ExecutionChoice{Provider: descriptor.ID, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort}
 		}
 	}
-	data, contextErr := json.Marshal(context)
-	if contextErr != nil {
-		return State{}, contextErr
+	data, err := json.Marshal(inputs)
+	if err != nil {
+		return State{}, err
 	}
 	state.ExecutionContext = fmt.Sprintf("%x", sha256.Sum256(data))
 	bindings, bindErr := facade.BoundConfigurations(b.Root)
@@ -282,7 +280,8 @@ func unfinished(run facade.Run) bool {
 // Save stores a complete draft in one locked transaction through
 // settings.WriteConfiguration. When runID selects an unfinished run bound to
 // name, the candidate must preserve the responsibilities of completed,
-// claimed, and bypassed nodes and keep the run dispatchable.
+// claimed, and bypassed nodes and keep the run dispatchable. Panel writes are
+// the user's own choices, so they apply without a further write guard.
 func (b Backend) Save(scope, name string, candidate settings.Configuration, overwrite bool, expected map[string]string, runID string) (settings.Effective, error) {
 	candidate, err := settings.CanonicalConfiguration(candidate)
 	if err != nil {
@@ -307,7 +306,7 @@ func (b Backend) Save(scope, name string, candidate settings.Configuration, over
 			}
 		}
 	}
-	return settings.WriteConfiguration(b.Root, b.Home, scope, name, candidate, overwrite, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
+	return settings.WriteConfiguration(b.Root, b.Home, scope, name, candidate, overwrite, expected)
 }
 
 // configurationValue loads the bound name's current merged library value; the
@@ -417,21 +416,21 @@ func flowDisabled(configuration settings.Configuration, node string) bool {
 
 // Copy delegates to the locked automatic naming in settings.SaveConfiguration.
 func (b Backend) Copy(scope, source string, expected map[string]string) (string, error) {
-	return settings.SaveConfiguration(b.Root, b.Home, scope, "", source, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
+	return settings.SaveConfiguration(b.Root, b.Home, scope, "", source, expected)
 }
 
 // Rename delegates to the settings owner with live run bindings.
 func (b Backend) Rename(scope, name, newName string, expected map[string]string) (settings.Effective, error) {
 	return settings.RenameConfiguration(b.Root, b.Home, scope, name, newName, func() (map[string][]string, error) {
 		return facade.BoundConfigurations(b.Root)
-	}, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
+	}, expected)
 }
 
 // Delete delegates to the settings owner with live run bindings.
 func (b Backend) Delete(scope, name string, expected map[string]string) (settings.Effective, error) {
 	return settings.DeleteConfiguration(b.Root, b.Home, scope, name, func() (map[string][]string, error) {
 		return facade.BoundConfigurations(b.Root)
-	}, expected, facade.ConfigurationWriteGuard(b.Root, func(facade.ConfigurationChange) error { return nil }))
+	}, expected)
 }
 
 // Use delegates to the settings owner; the active pointer writes through the
@@ -446,13 +445,10 @@ var panelEditableSettings = map[string]bool{
 	"panelSelection": true,
 }
 
-// EditPanelSetting changes one editable setting in its own overlay
-// layer through the existing field-edit owner.
-func (b Backend) EditPanelSetting(ctx context.Context, name, value string, expected map[string]string) (settings.Effective, error) {
-	return b.editPanelSetting(ctx, name, value, "", expected)
-}
-
-func (b Backend) editPanelSetting(ctx context.Context, name, value, model string, expected map[string]string) (settings.Effective, error) {
+// EditPanelSetting changes one editable setting in its own overlay layer
+// through the existing field-edit owner; model selects the catalogue a
+// program candidate is validated against.
+func (b Backend) EditPanelSetting(ctx context.Context, name, value, model string, expected map[string]string) (settings.Effective, error) {
 	if !panelEditableSettings[name] && !slices.ContainsFunc(executionPrograms(), func(program ExecutionProgram) bool { return program.Field == name }) {
 		return settings.Effective{}, fmt.Errorf("setting %q is not editable from the panel", name)
 	}
@@ -480,24 +476,10 @@ func (b Backend) editPanelSetting(ctx context.Context, name, value, model string
 	return settings.Effective{}, fmt.Errorf("unknown setting %q", name)
 }
 
-// ExecutionOptions reads the native choices for one node of the selected
-// configuration exactly as the settings CLI does. A missing registered native
-// runtime is an ordinary error for this endpoint, not a library failure.
-func (b Backend) ExecutionOptions(configurationName, runID string, input facade.ExecutionSelectionInput, defaultsOnly bool) (facade.ExecutionOptions, error) {
-	effective, options, err := settings.LoadConfigurations(b.Root, b.Home)
-	if err != nil {
-		return facade.ExecutionOptions{}, err
-	}
-	var selected *settings.ConfigurationOption
-	for i := range options {
-		if options[i].Name == configurationName {
-			selected = &options[i]
-			break
-		}
-	}
-	if selected == nil && !defaultsOnly {
-		return facade.ExecutionOptions{}, fmt.Errorf("unknown configuration %q", configurationName)
-	}
+// ExecutionDefaults reads the native choices for a platform and model from
+// the defaults a configuration starts with: a run's frozen base, or the
+// installation's own values. Node overrides never apply to defaults.
+func (b Backend) ExecutionDefaults(runID string, input facade.ExecutionSelectionInput) (facade.ExecutionOptions, error) {
 	if runID != "" {
 		f, err := facade.Open(b.Root, runID)
 		if err != nil {
@@ -507,15 +489,7 @@ func (b Backend) ExecutionOptions(configurationName, runID string, input facade.
 		if err != nil {
 			return facade.ExecutionOptions{}, err
 		}
-		if run.Configuration.Name != configurationName {
-			return facade.ExecutionOptions{}, fmt.Errorf("run is bound to a different configuration")
-		}
-		var result facade.ExecutionOptions
-		if defaultsOnly {
-			result, err = f.QueryExecutionDefaults(input)
-		} else {
-			result, err = f.QueryExecutionOptions(input)
-		}
+		result, err := f.QueryExecutionDefaults(input)
 		if err != nil {
 			return result, err
 		}
@@ -526,40 +500,21 @@ func (b Backend) ExecutionOptions(configurationName, runID string, input facade.
 		result.Installed = installedExecutables(native, result.Platforms)
 		return result, nil
 	}
+	effective, _, err := settings.LoadConfigurations(b.Root, b.Home)
+	if err != nil {
+		return facade.ExecutionOptions{}, err
+	}
 	admission, err := validate.ResolveEngineAdmission(b.Root, b.PackageRoot)
 	if err != nil {
 		return facade.ExecutionOptions{}, err
 	}
-	node := executionNodeID(input.Node)
-	current := settings.ExecutionChoice{
-		Provider:        admission.Provider,
-		Model:           effective.Values.Model,
-		ReasoningEffort: effective.Values.ReasoningEffort,
-	}
-	if !defaultsOnly {
-		current = selected.Configuration.EffectiveExecutionChoice(node, current)
-	}
+	current := settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort}
 	result, err := facade.QueryExecutionOptions(b.Root, admission.Target, effective.Values.Native, current, input)
 	if err != nil {
 		return result, err
 	}
 	result.Installed = installedExecutables(effective.Values.Native, result.Platforms)
 	return result, nil
-}
-
-// executionNodeID resolves a panel node selection (id, description, or
-// position) to the canonical execution node id used as the execution key.
-func executionNodeID(value string) string {
-	nodes := definition.ExecutionNodes()
-	if n, err := strconv.Atoi(value); err == nil && n >= 1 && n <= len(nodes) {
-		return nodes[n-1].ID
-	}
-	for _, node := range nodes {
-		if value == node.ID || value == node.Description {
-			return node.ID
-		}
-	}
-	return value
 }
 
 // CheckIntake revalidates an earlier confirmation candidate through the same

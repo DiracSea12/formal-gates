@@ -1194,8 +1194,8 @@ async function renderInspector(force) {
 // own entry; inspector generations decide whether a reply still owns the form.
 const optCache = {};
 const optInflight = {};
-async function fetchOptions(provider, model, refresh, run, configuration) {
-	const q = new URLSearchParams({ root: BOOT.root, configuration: run ? configuration : BUILTIN, node: "development", defaults: "1", platform: provider || "", model: model || "", effort: "" });
+async function fetchOptions(provider, model, refresh, run) {
+	const q = new URLSearchParams({ root: BOOT.root, node: "development", platform: provider || "", model: model || "", effort: "" });
 	if (run) q.set("runId", run.runId);
 	if (refresh) q.set("refresh", "1");
 	return api.get("/api/execution-options?" + q);
@@ -1227,14 +1227,14 @@ function platformOptions(key = sigOptKey()) {
 	if (!resolvedPlatform(key)) return undefined;
 	return samePlatformKeys(key).map(cached => optCache[cached]).find(value => value && (value.catalogue || value.unavailable));
 }
-async function queryOptions(key, run, configuration, force) {
+async function queryOptions(key, run, force) {
 	if (force) {
 		for (const cached of samePlatformKeys(key)) { delete optCache[cached]; delete optInflight[cached]; }
 	}
 	if (optCache[key] !== undefined) return optCache[key];
 	if (!optInflight[key]) {
 		const [, , provider, model] = JSON.parse(key);
-		const pending = fetchOptions(provider, model, !!force, run, configuration)
+		const pending = fetchOptions(provider, model, !!force, run)
 			.catch(e => ({ error: e.message }))
 			.then(result => {
 				if (optInflight[key] === pending) { optCache[key] = result; delete optInflight[key]; }
@@ -1247,7 +1247,7 @@ async function queryOptions(key, run, configuration, force) {
 async function optionsFor(force) {
 	const key = sigOptKey(), editingName = editing, node = sel, run = optionRun();
 	const seq = ++optSeq;
-	const result = await queryOptions(key, run, editingName, force);
+	const result = await queryOptions(key, run, force);
 	if (seq !== optSeq || sel !== node || editing !== editingName || sigOptKey() !== key) return optCache[sigOptKey()];
 	return result;
 }

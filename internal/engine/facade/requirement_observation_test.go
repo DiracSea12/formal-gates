@@ -234,7 +234,7 @@ func TestControlMaterialObservationRechecksSelectedSolution(t *testing.T) {
 				switch boundary {
 				case "reset-request":
 					preview := after.State.PendingAsks[accepted.RequestID].Reset
-					if preview == nil || preview.Intake.SolutionRevision != requirementContentRevision(original) {
+					if preview == nil || preview.Intake.SolutionRevision != RequirementContentRevision(original) {
 						t.Fatal("reset request lost its original selected solution")
 					}
 				case "reset-decision":

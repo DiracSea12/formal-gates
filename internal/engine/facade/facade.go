@@ -607,28 +607,10 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	if err != nil {
 		return nil, Run{}, err
 	}
+	// The selection is checked before any startup work and again under the
+	// configuration lock at commit.
 	if sliceStart == nil {
-		check := func() error {
-			path, err := intakeSelectionPath(root, req.IntakeConfirmationReceipt.IntakeID)
-			if err != nil {
-				return err
-			}
-			if _, err := os.Stat(path); err != nil {
-				return fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
-			}
-			unlock, err := coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			current, err := StartConfiguration(root, effective.ConfigurationName)
-			if err != nil {
-				return fmt.Errorf("%s: %w", IntakeSelectionRequired, err)
-			}
-			var selection IntakeSelection
-			return validateIntakeSelection(root, req.IntakeConfirmationReceipt, current, &selection)
-		}
-		if err := check(); err != nil {
+		if err := checkIntakeSelection(root, req.IntakeConfirmationReceipt, effective.ConfigurationName); err != nil {
 			return nil, Run{}, err
 		}
 	}
@@ -805,19 +787,12 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 	defer releaseConfigurations()
 	// Confirmation carries the selected name, not a library lease.
 	// Keep the exact name resolvable through the binding's durable commit.
-	if strings.TrimSpace(frozen.ConfigurationName) == "" {
-		return nil, Run{}, fmt.Errorf("engine start: configuration binding name is required")
-	}
 	currentConfiguration, err := configurationLibrary(root)(frozen.ConfigurationName)
 	if err != nil {
 		return nil, Run{}, fmt.Errorf("engine start: %w", err)
 	}
 	if sliceStart == nil {
-		path, err := intakeSelectionPath(root, req.IntakeConfirmationReceipt.IntakeID)
-		if err != nil {
-			return nil, Run{}, err
-		}
-		unlock, err := coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
+		unlock, err := lockIntakeSelection(root, req.IntakeConfirmationReceipt.IntakeID)
 		if err != nil {
 			return nil, Run{}, err
 		}
@@ -1853,7 +1828,7 @@ func (f *Facade) project(snapshot *protocol.Snapshot) (Run, error) {
 		if snap.State.FullTestsApproved(intent, f.definition) {
 			continue
 		}
-		directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
+		directory := f.checkDirectory(intent.ActionID)
 		owned := false
 		for _, name := range []string{"owner", "exit.json"} {
 			if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
@@ -2462,7 +2437,7 @@ func validateArtifactBindings(root string, receipt IntakeConfirmationReceipt) er
 		if readErr != nil {
 			return fmt.Errorf("%s: artifact %s is unavailable: %w", InvalidIntakeConfirmation, artifact.Path, readErr)
 		}
-		observed := requirementContentRevision(data)
+		observed := RequirementContentRevision(data)
 		if observed != artifact.Revision {
 			return fmt.Errorf("%s: artifact %s revision mismatch (receipt %s, current %s)", InvalidIntakeConfirmation, artifact.Path, artifact.Revision, observed)
 		}

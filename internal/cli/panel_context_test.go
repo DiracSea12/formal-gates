@@ -96,11 +96,14 @@ func TestWorkflowServeCarriesInstalledPackageToSharedWindows(t *testing.T) {
 			done <- err
 		}()
 		fmt.Fprint(feed, `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}`+"\n")
-		body, _ := json.Marshal(map[string]any{"id": 2, "method": "tools/call", "params": map[string]any{"name": "configure", "arguments": map[string]any{"root": root, "runId": "shared-run-window", "force": true}}})
+		// Each caller opens its own run; one run keeps one window (see panel's
+		// TestPanelWindowsKeepInstalledHostContext).
+		runID := fmt.Sprintf("shared-run-window-%d", i)
+		body, _ := json.Marshal(map[string]any{"id": 2, "method": "tools/call", "params": map[string]any{"name": "configure", "arguments": map[string]any{"root": root, "runId": runID, "force": true}}})
 		fmt.Fprintf(feed, "%s\n", body)
 		select {
 		case window := <-transport.opened:
-			same, err := service.Server.NewWindow(root, "", "shared-run-window", selected)
+			same, err := service.Server.NewWindow(root, "", runID, selected)
 			if err != nil || same.ID != window.ID {
 				t.Fatal("serve did not carry its installed package", same, window, err)
 			}
@@ -110,7 +113,7 @@ func TestWorkflowServeCarriesInstalledPackageToSharedWindows(t *testing.T) {
 		}
 	}
 	if callers[0].window.ID == callers[1].window.ID {
-		t.Fatal("shared service rebound a window to another installed host")
+		t.Fatal("shared service gave two runs one window")
 	}
 	for _, current := range callers {
 		if err := service.CloseWindow(ctx, current.window.ID); err != nil {

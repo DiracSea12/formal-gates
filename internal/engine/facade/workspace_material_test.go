@@ -230,7 +230,7 @@ func TestBlackboxWorkspaceReceiptPreservesConfirmedContext(t *testing.T) {
 			}
 			want := document
 			body, err := os.ReadFile(filepath.Join(resource.Path, "requirements.md"))
-			if err != nil || string(body) != want || requirementContentRevision(body) != requirementContentRevision([]byte(want)) {
+			if err != nil || string(body) != want || RequirementContentRevision(body) != RequirementContentRevision([]byte(want)) {
 				t.Fatal("native design material differs from its exact protected bytes", err)
 			}
 			if head, err := d.f.vcs.At(resource.Path, resource.Handle).Resolve(); err != nil || head != resource.Source {

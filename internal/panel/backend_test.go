@@ -861,27 +861,27 @@ func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
 	b := Backend{Root: root, Home: home}
 	putJSON(t, projectConfigPath(root), `{"panelSelection":false}`)
 	revisions := panelRevisions(t, b)
-	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "true", revisions); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "true", "", revisions); err != nil {
 		t.Fatal(err)
 	}
 	effective, err := settings.Load(root, home)
 	if err != nil || !effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "false", panelRevisions(t, b)); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "false", "", panelRevisions(t, b)); err != nil {
 		t.Fatal(err)
 	}
 	effective, err = settings.Load(root, home)
 	if err != nil || effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "panelIdleTimeout", "300", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelIdleTimeout", "300", "", panelRevisions(t, b)); err == nil {
 		t.Fatal("retired panel setting wrote")
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "capacity", "9", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "capacity", "9", "", panelRevisions(t, b)); err == nil {
 		t.Fatal("non-panel flag wrote")
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "bogus", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "bogus", "", panelRevisions(t, b)); err == nil {
 		t.Fatal("invalid boolean wrote")
 	}
 }
@@ -896,7 +896,7 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	if _, err := b.Gates(); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("gates without runtime = %v", err)
 	}
-	if _, err := b.ExecutionOptions("默认", "", facade.ExecutionSelectionInput{Node: "development"}, false); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
+	if _, err := b.ExecutionDefaults("", facade.ExecutionSelectionInput{Node: "development"}); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("options without runtime = %v", err)
 	}
 	state, err := b.State()

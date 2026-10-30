@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,7 +108,7 @@ func TestPanelExecutionOptionsReadPlatformCatalogueOnceAcrossNodesUntilRefreshed
 	handler := NewHandler(home, "127.0.0.1:1234", "token")
 	get := func(node string, refresh bool) {
 		t.Helper()
-		query := url.Values{"root": {root}, "configuration": {"默认"}, "node": {node}, "platform": {platform.descriptor.ID}}
+		query := url.Values{"root": {root}, "node": {node}, "platform": {platform.descriptor.ID}}
 		if refresh {
 			query.Set("refresh", "1")
 		}
@@ -158,37 +157,18 @@ func TestPanelExecutionDefaultsIgnoreConfigurationNodeOverrides(t *testing.T) {
 	installPanelRuntime(t, home, root, base.descriptor.ID)
 	putJSON(t, projectConfigPath(root), `{"model":"host-model","reasoningEffort":"high","configurations":{"默认":{"execution":{"development":{"provider":"paneldefaultsoverride","model":"override-model"}}},"副本":{}}}`)
 	handler := NewHandler(home, "127.0.0.1:1234", "token")
-	get := func(configuration, node string, defaults bool) facade.ExecutionOptions {
-		t.Helper()
-		query := url.Values{"root": {root}, "configuration": {configuration}, "node": {node}}
-		if defaults {
-			query.Set("defaults", "1")
-		}
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest("GET", "http://127.0.0.1:1234/api/execution-options?"+query.Encode(), nil))
-		var result facade.ExecutionOptions
-		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || recorder.Code != 200 {
-			t.Fatalf("options: %d %s %v", recorder.Code, recorder.Body.String(), err)
-		}
-		return result
+	query := url.Values{"root": {root}, "node": {"development"}}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest("GET", "http://127.0.0.1:1234/api/execution-options?"+query.Encode(), nil))
+	var defaults facade.ExecutionOptions
+	if err := json.Unmarshal(recorder.Body.Bytes(), &defaults); err != nil || recorder.Code != 200 {
+		t.Fatalf("options: %d %s %v", recorder.Code, recorder.Body.String(), err)
 	}
-	configured := get("默认", "development", false)
-	if configured.Effective.Provider != override.descriptor.ID || configured.Effective.Model != "override-model" || configured.Effective.ReasoningEffort != "" || configured.Platform != override.descriptor.ID {
-		t.Fatalf("configured node lost its override: %+v", configured)
-	}
-	defaults := get("默认", "development", true)
 	if defaults.Effective.Provider != base.descriptor.ID || defaults.Effective.Model != "host-model" || defaults.Effective.ReasoningEffort != "high" || defaults.Platform != base.descriptor.ID {
 		t.Fatalf("host defaults inherited the development override: %+v", defaults)
 	}
-	if len(configured.Catalogue.Models) != 1 || configured.Catalogue.Models[0].Value != override.descriptor.ID+"-model" || len(defaults.Catalogue.Models) != 1 || defaults.Catalogue.Models[0].Value != base.descriptor.ID+"-model" {
-		t.Fatal("native catalogues were resolved for the wrong platform")
-	}
-	inherited := get("副本", "gate", false)
-	if !reflect.DeepEqual(inherited.Effective, defaults.Effective) || inherited.Platform != defaults.Platform {
-		t.Fatalf("unconfigured node differs from host defaults: %+v vs %+v", inherited, defaults)
-	}
-	if base.reads.Load() != 1 || override.reads.Load() != 1 {
-		t.Fatalf("native catalogue reads base=%d override=%d", base.reads.Load(), override.reads.Load())
+	if len(defaults.Catalogue.Models) != 1 || defaults.Catalogue.Models[0].Value != base.descriptor.ID+"-model" || base.reads.Load() != 1 || override.reads.Load() != 0 {
+		t.Fatal("native catalogue was resolved for the overriding platform")
 	}
 }
 
@@ -245,9 +225,9 @@ func TestPanelExecutionDefaultsUseSelectedRunFrozenContext(t *testing.T) {
 	}
 	b := Backend{Root: root, Home: home}
 	query := facade.ExecutionSelectionInput{Node: "development"}
-	get := func(configuration, run string) facade.ExecutionOptions {
+	get := func(run string) facade.ExecutionOptions {
 		t.Helper()
-		got, err := b.ExecutionOptions(configuration, run, query, true)
+		got, err := b.ExecutionDefaults(run, query)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,15 +238,12 @@ func TestPanelExecutionDefaultsUseSelectedRunFrozenContext(t *testing.T) {
 		{second, "second-model", "high", "second-native"},
 		{"", "library-model", "xhigh", "library-native"},
 	} {
-		got := get("工作", test.run)
+		got := get(test.run)
 		if got.Effective.Provider != platform.descriptor.ID || got.Effective.Model != test.model || got.Effective.ReasoningEffort != test.effort || len(got.Catalogue.Models) != 1 || got.Catalogue.Models[0].Value != test.native+"-model" {
 			t.Fatalf("%s used wrong defaults or native catalogue: %+v", test.run, got)
 		}
 	}
-	if _, err := b.ExecutionOptions("其他", first, query, true); err == nil {
-		t.Fatal("unbound configuration borrowed another run's frozen context")
-	}
-	_ = get("工作", first)
+	_ = get(first)
 	if platform.reads.Load() != 3 {
 		t.Fatalf("native catalogue was not shared by the same frozen context: %d", platform.reads.Load())
 	}

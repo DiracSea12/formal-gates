@@ -345,7 +345,7 @@ func (f *Facade) completeNativeIntent(state *protocol.State, intent protocol.Hos
 	evidence, complete, err := f.nativeEvidence(state, intent, execute)
 	if err != nil {
 		if operation == "op.check" {
-			directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(id, ":", "-"))
+			directory := f.checkDirectory(id)
 			if _, owned := os.Stat(filepath.Join(directory, "owner")); owned == nil {
 				event, eventErr := protocol.NewAdapterHostActionReceiptEvent(protocol.EventID("native:UNKNOWN:"+id), id, operation, state.RunProvider, intent.Correlation, intent.PayloadDigest, protocol.HostActionStatusUnknown, "", map[string]any{})
 				if eventErr == nil {
@@ -377,7 +377,7 @@ func (f *Facade) completeNativeIntent(state *protocol.State, intent protocol.Hos
 					return false, err
 				}
 				if supersededCheck {
-					directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(id, ":", "-"))
+					directory := f.checkDirectory(id)
 					for _, name := range []string{"request.json", "owner", "process.json", "exit.json"} {
 						if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
 							return false, nil
@@ -842,7 +842,7 @@ func (f *Facade) injectRequirements(s *protocol.State, p protocol.WorkspaceParam
 		if err != nil && !os.IsNotExist(err) {
 			return false, err
 		}
-		if err == nil && requirementContentRevision(existing) == revision {
+		if err == nil && RequirementContentRevision(existing) == revision {
 			continue
 		}
 		if err == nil && !isRequirement {
@@ -871,7 +871,7 @@ func (f *Facade) injectRequirements(s *protocol.State, p protocol.WorkspaceParam
 				return false, err
 			}
 		}
-		if requirementContentRevision(data) != revision {
+		if RequirementContentRevision(data) != revision {
 			return false, fmt.Errorf("requirement artifact %s differs from its confirmed revision", artifact.Path)
 		}
 		if err := f.admission.write(func() error {
@@ -909,7 +909,7 @@ func (f *Facade) candidateEvidence(s *protocol.State, intent protocol.HostAction
 		if err != nil {
 			return nativeResult{}, false, err
 		}
-		if requirementContentRevision(body) != strings.TrimPrefix(p.RequirementRevision, "sha256:") {
+		if RequirementContentRevision(body) != strings.TrimPrefix(p.RequirementRevision, "sha256:") {
 			return nativeResult{}, false, fmt.Errorf("requirement assembly differs from its confirmed document")
 		}
 	}

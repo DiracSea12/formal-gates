@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"formal-gates/internal/engine/protocol"
@@ -214,7 +213,7 @@ func (f *Facade) progressCheckIntervals(state *protocol.State, now time.Time) ([
 	}
 	intervals := []progressInterval{}
 	for id := range ids {
-		directory := filepath.Join(f.stateDir, "checks", strings.ReplaceAll(id, ":", "-"))
+		directory := f.checkDirectory(id)
 		process, _, err := progressProcess(directory, "process.json")
 		if err != nil {
 			return nil, err

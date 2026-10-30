@@ -43,6 +43,33 @@ func intakeSelectionPath(root, identity string) (string, error) {
 	return filepath.Join(root, ".gates", "tmp", "intake-selection", identity), nil
 }
 
+// lockIntakeSelection locks the user's recorded choice for an intake.
+func lockIntakeSelection(root, identity string) (func(), error) {
+	path, err := intakeSelectionPath(root, identity)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
+	}
+	return coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
+}
+
+// checkIntakeSelection validates the user's recorded choice for an intake
+// against the named saved configuration.
+func checkIntakeSelection(root string, receipt IntakeConfirmationReceipt, configuration string) error {
+	unlock, err := lockIntakeSelection(root, receipt.IntakeID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := StartConfiguration(root, configuration)
+	if err != nil {
+		return fmt.Errorf("%s: %w", IntakeSelectionRequired, err)
+	}
+	return validateIntakeSelection(root, receipt, current, &IntakeSelection{})
+}
+
 // SelectIntake records a current interactive choice after rechecking its original
 // candidate, saved configuration and prior selection under their write locks.
 // commit may order the original write with the interaction owner's lifecycle;

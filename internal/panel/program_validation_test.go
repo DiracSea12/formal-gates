@@ -40,7 +40,7 @@ func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) 
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := b.EditPanelSetting(context.Background(), "cursorExecutable", test.path, revisions)
+			_, err := b.EditPanelSetting(context.Background(), "cursorExecutable", test.path, "", revisions)
 			if err == nil || test.reason != "" && !strings.Contains(err.Error(), test.reason) {
 				t.Fatal("candidate validation did not preserve the native reason", err)
 			}
@@ -55,7 +55,7 @@ func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) 
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	if _, err := b.EditPanelSetting(ctx, "cursorExecutable", original, revisions); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "验证超时") {
+	if _, err := b.EditPanelSetting(ctx, "cursorExecutable", original, "", revisions); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "验证超时") {
 		t.Fatal("deadline was not reported as unverifiable", err)
 	}
 	afterUser, afterProject := overlayBytes(t, b.Root, b.Home)
@@ -87,7 +87,7 @@ func TestProgramValidationCancelsBindingAndCatalogueProcesses(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			result := make(chan error, 1)
-			go func() { _, err := b.EditPanelSetting(ctx, entry.field, program, revisions); result <- err }()
+			go func() { _, err := b.EditPanelSetting(ctx, entry.field, program, "", revisions); result <- err }()
 			var invocation struct {
 				Executable string   `json:"executable"`
 				Args       []string `json:"args"`
@@ -163,7 +163,7 @@ func TestProgramValidationReusesCatalogueAfterSaving(t *testing.T) {
 				t.Fatal("valid candidate did not save", response.StatusCode)
 			}
 			for _, node := range []string{"development", "product-review"} {
-				if _, err := b.ExecutionOptions("默认", "", facade.ExecutionSelectionInput{Node: node, Platform: "cursor", Model: model}, false); err != nil {
+				if _, err := b.ExecutionDefaults("", facade.ExecutionSelectionInput{Node: node, Platform: "cursor", Model: model}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -208,7 +208,7 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 			if err != nil || len(catalogue.Models) != 0 || !strings.Contains(catalogue.Source, entry.reason) {
 				t.Fatal("native empty catalogue contract changed", catalogue, err)
 			}
-			if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, revisions); err == nil || !strings.Contains(err.Error(), entry.reason) || !strings.Contains(err.Error(), "无法验证") {
+			if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, "", revisions); err == nil || !strings.Contains(err.Error(), entry.reason) || !strings.Contains(err.Error(), "无法验证") {
 				t.Fatal("unverified catalogue accepted or lost its native reason", err)
 			}
 			afterUser, afterProject := overlayBytes(t, b.Root, b.Home)
@@ -218,7 +218,7 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 		})
 	}
 	program := programCLI(t, "devin-cli")
-	if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, revisions); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, "", revisions); err != nil {
 		t.Fatal("positive native catalogue rejected", err)
 	}
 	current, err := settings.Load(b.Root, b.Home)

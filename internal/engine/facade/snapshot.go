@@ -476,7 +476,8 @@ func (f *Facade) promotionEvidence(s *protocol.State, intent protocol.HostAction
 	return nativeResult{observation: f.promotionObservation(o, f.observePromotion), Candidate: &protocol.CandidateEvidence{ParametersDigest: intent.PayloadDigest, WorkspaceID: params.WorkspaceID, Identity: o.Head, Digest: o.Tree, Promotion: proof}}, true, nil
 }
 
-func requirementContentRevision(data []byte) string {
+// RequirementContentRevision identifies requirement text independent of line endings.
+func RequirementContentRevision(data []byte) string {
 	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
 	sum := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(sum[:])
@@ -635,7 +636,7 @@ func (f *Facade) confirmedRequirementTarget(s *protocol.State, source string) (b
 	if err != nil {
 		return false, err
 	}
-	return requirementContentRevision(body) == strings.TrimPrefix(current.RequirementRevision, "sha256:"), nil
+	return RequirementContentRevision(body) == strings.TrimPrefix(current.RequirementRevision, "sha256:"), nil
 }
 
 // promotionObservation binds the target prefix consumed by this intent or receipt.
@@ -664,7 +665,7 @@ func intakeObservation(root string, materials []IntakeMaterial) protocol.Observa
 			if err != nil {
 				return decision.Observation{}, err
 			}
-			fact.Value = requirementContentRevision(data)
+			fact.Value = RequirementContentRevision(data)
 			current.Facts = append(current.Facts, fact)
 		}
 		return current, nil

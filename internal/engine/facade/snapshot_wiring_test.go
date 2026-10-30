@@ -1772,8 +1772,8 @@ func TestPromotionReceiptsRetainEvidenceAfterSourceReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidateDocument, err := (vcs.ExecRunner{}).RunRaw(d.f.root, "git", nil, "show", source.Identity+":"+path)
-	if err != nil || requirementContentRevision(candidateDocument) != strings.TrimPrefix(snapshot.State.Validation.RequirementRevision, "sha256:") || string(candidateDocument) != string(document) {
-		t.Fatalf("current candidate %s requirement revision=%s bytes=%q, confirmed revision=%s bytes=%q: %v", source.Identity, requirementContentRevision(candidateDocument), candidateDocument, snapshot.State.Validation.RequirementRevision, document, err)
+	if err != nil || RequirementContentRevision(candidateDocument) != strings.TrimPrefix(snapshot.State.Validation.RequirementRevision, "sha256:") || string(candidateDocument) != string(document) {
+		t.Fatalf("current candidate %s requirement revision=%s bytes=%q, confirmed revision=%s bytes=%q: %v", source.Identity, RequirementContentRevision(candidateDocument), candidateDocument, snapshot.State.Validation.RequirementRevision, document, err)
 	}
 	originalApplication, err := os.ReadFile(filepath.Join(d.f.root, "app.go"))
 	if err != nil {

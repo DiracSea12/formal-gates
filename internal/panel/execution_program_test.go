@@ -122,10 +122,10 @@ func TestPanelExecutionProgramUsesSettingsOwner(t *testing.T) {
 			if string(beforeUser) != string(afterUser) || string(beforeProject) != string(afterProject) {
 				t.Fatal("stale program write touched overlays")
 			}
-			if _, err := b.EditPanelSetting(context.Background(), "cursorHome", "elsewhere", panelRevisions(t, b)); err == nil {
+			if _, err := b.EditPanelSetting(context.Background(), "cursorHome", "elsewhere", "", panelRevisions(t, b)); err == nil {
 				t.Fatal("unrelated native field accepted")
 			}
-			if _, err := b.EditPanelSetting(context.Background(), "cursorExecutable", "missing-cursor-cli", panelRevisions(t, b)); err == nil {
+			if _, err := b.EditPanelSetting(context.Background(), "cursorExecutable", "missing-cursor-cli", "", panelRevisions(t, b)); err == nil {
 				t.Fatal("unavailable program saved")
 			}
 			current, err := settings.Load(b.Root, b.Home)
