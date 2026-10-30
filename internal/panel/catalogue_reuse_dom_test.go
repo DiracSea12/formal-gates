@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
@@ -25,6 +26,9 @@ func (p *completeCataloguePlatform) SelectionOptions(root, target string, native
 }
 
 func TestPanelDOMCompleteCatalogueSharedDuringModelAndNodeChanges(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	platform := &completeCataloguePlatform{countedPanelPlatform{descriptor: host.Descriptor{ID: "panelcompletecatalogue", InstallName: "panelcompletecatalogue", Installable: true}}}
 	other := &completeCataloguePlatform{countedPanelPlatform{descriptor: host.Descriptor{ID: "panelothercatalogue", InstallName: "panelothercatalogue", Installable: true}}}
@@ -86,7 +90,7 @@ func TestPanelDOMCompleteCatalogueSharedDuringModelAndNodeChanges(t *testing.T) 
 const completeCatalogueProbe = `
 (async()=>{
  const results=[],q=s=>document.querySelector(s),ok=(n,c)=>results.push((c?"PASS ":"FAIL ")+n);
- const wait=async fn=>{for(let n=0;n<250;n++){if(await fn())return;await new Promise(r=>setTimeout(r,20));}throw Error("directory UI did not become ready");};
+ const wait=async fn=>{for(let n=0;n<1500;n++){if(await fn())return;await new Promise(r=>setTimeout(r,20));}throw Error("directory UI did not become ready");};
  const counts=async()=>await(await fetch("/__directory_counts")).json();
  const choose=id=>q('.node[data-resp="'+id+'"]').click();
  const ready=()=>q('#insp select[data-f="provider"]')&&!q('#insp [data-f="refresh-options"]').disabled;
@@ -110,6 +114,9 @@ const completeCatalogueProbe = `
 `
 
 func TestPanelDOMCatalogueReusedAcrossNodesAndSavedConfigurations(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: "panelcataloguereuse", InstallName: "panelcataloguereuse", Installable: true}}
 	if err := host.Register(platform); err != nil {
@@ -179,6 +186,9 @@ const catalogueReuseProbe = `
 `
 
 func TestPanelCatalogueContextTracksOnlyNativeQueryInputs(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	installPanelRuntime(t, home, root, "codex")
 	b := Backend{Root: root, Home: home}
@@ -237,6 +247,9 @@ func (p *nativeOptionPanelPlatform) SelectionOptions(root, target string, native
 }
 
 func TestPanelDOMRestoredCatalogueContextUpdatesOpenInspector(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	platform := &nativeOptionPanelPlatform{countedPanelPlatform{descriptor: host.Descriptor{ID: "panelrestoredcatalogue", InstallName: "panelrestoredcatalogue", Installable: true}, useNativeModel: true}}
 	if err := host.Register(platform); err != nil {
@@ -338,6 +351,9 @@ const restoredCatalogueContextProbe = `
 `
 
 func TestPanelDOMPendingCatalogueRefreshReflectsNodeLock(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	release := make(chan struct{})
 	var once sync.Once
@@ -394,6 +410,9 @@ const pendingCatalogueRefreshLockProbe = `
 `
 
 func TestPanelDOMNodeProgressPreservesFocusedDraft(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	directoryError := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -438,6 +457,9 @@ const nodeProgressFocusProbe = `
 // Gate discovery and execution selection load independently. Gate completion
 // must preserve both an in-progress input and the execution content applied meanwhile.
 func TestPanelDOMGateCataloguePreservesExecutionEdits(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	release := make(chan struct{})
 	var once sync.Once

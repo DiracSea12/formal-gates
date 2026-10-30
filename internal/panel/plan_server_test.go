@@ -8,9 +8,13 @@ import (
 
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestIntakeWindowProjectsOnlyItsCurrentRequirementPlan(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	root, home := t.TempDir(), panelHome(t)
 	plan := `{"reason":"One command boundary","batches":[{"id":"command","subtasks":[{"id":"input","description":"Validate input"}],"deliverable":"Validated command","publicEntry":"app run","artifacts":["app.go"],"interfaces":"Command arguments","stateBoundary":"No durable state","risk":"Invalid input","dod":[{"id":"contract","description":"Valid and invalid inputs satisfy their outcomes"}],"checks":[{"id":"tests","goal":"Verify the public command"}],"rollback":"Revert command","recovery":"Retry original source","handoff":"Record command outcomes","contextCost":"One command"}]}`
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement+"\n## 方案\n\n```formal-gates-plan\n"+plan+"\n```\n")

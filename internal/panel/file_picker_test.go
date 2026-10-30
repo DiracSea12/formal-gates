@@ -12,9 +12,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestProgramPickerRejectsInvalidWindowOrPlatform(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	server, err := NewServer(panelHome(t))
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +56,9 @@ func TestProgramPickerRejectsInvalidWindowOrPlatform(t *testing.T) {
 }
 
 func TestProgramPickerCancelledContextIsNotAUserSelection(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	path, err := pickProgramPath(ctx, "unused")
@@ -60,6 +68,9 @@ func TestProgramPickerCancelledContextIsNotAUserSelection(t *testing.T) {
 }
 
 func TestProgramPickerNativeDialog(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	expected := os.Getenv("PANEL_NATIVE_PICKER_FILE")
 	if expected == "" {
 		t.Skip("set PANEL_NATIVE_PICKER_FILE for isolated native dialog selection and cancellation")
@@ -79,6 +90,9 @@ func TestProgramPickerNativeDialog(t *testing.T) {
 }
 
 func TestPanelDOMProgramFileSelection(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	putJSON(t, projectConfigPath(b.Root), `{"cursorExecutable":"missing-cursor-cli","codexExecutable":"missing-codex-cli"}`)

@@ -4,10 +4,14 @@ import (
 	"reflect"
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
 func TestPanelSaveComparesLockedNodesToLibraryValue(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, _, run := panelRun(t, home)
 	if !nodeState(run.NodeStates, "repair").Completed {
@@ -43,6 +47,9 @@ func TestPanelSaveComparesLockedNodesToLibraryValue(t *testing.T) {
 }
 
 func TestPanelStateRevisionsDescribePublishedValuesDuringEdits(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	configuration := settings.DefaultConfiguration()

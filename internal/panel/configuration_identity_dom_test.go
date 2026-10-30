@@ -4,10 +4,14 @@ import (
 	"slices"
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
 func TestPanelDOMConfigurationRecognitionAndBuiltinSave(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home, root := panelHome(t), t.TempDir()
 	configuration := settings.Configuration{

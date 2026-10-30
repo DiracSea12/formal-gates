@@ -20,11 +20,23 @@ const nativeChildTimeout = "20m"
 // It returns false in the child process so the caller executes the test body.
 func RunNativePackageTest(t *testing.T) bool {
 	t.Helper()
+	return RunLimitedNativePackageTest(t, nil)
+}
+
+// RunLimitedNativePackageTest is RunNativePackageTest for tests that share a
+// scarce machine resource: the child starts only after taking a slot, so at
+// most cap(slots) such children run at once. A nil slots channel is unlimited.
+func RunLimitedNativePackageTest(t *testing.T, slots chan struct{}) bool {
+	t.Helper()
 	const marker = "FORMAL_GATES_NATIVE_TEST_CHILD"
 	if os.Getenv(marker) == t.Name() {
 		return false
 	}
 	t.Parallel()
+	if slots != nil {
+		slots <- struct{}{}
+		defer func() { <-slots }()
+	}
 	root := t.TempDir()
 	executable, err := os.Executable()
 	if err != nil {

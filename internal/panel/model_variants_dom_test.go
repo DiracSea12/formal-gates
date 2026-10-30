@@ -5,10 +5,14 @@ import (
 	"net/http"
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
 func TestPanelDOMNativeModelVariants(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser, home, root := panelBrowser(t), panelHome(t), t.TempDir()
 	configuration := settings.Configuration{Execution: map[string]settings.ExecutionChoice{"development": {Provider: "devin", Model: "a-high", ReasoningEffort: "obsolete"}}}
 	if _, err := settings.WriteConfiguration(root, home, "project", "variants", configuration, false, nil); err != nil {

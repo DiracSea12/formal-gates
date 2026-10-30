@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"formal-gates/internal/validate"
 )
@@ -96,6 +97,9 @@ func installPanelRuntime(t *testing.T, home, root, provider string) *facade.Admi
 }
 
 func TestPanelExecutionOptionsReadPlatformCatalogueOnceAcrossNodesUntilRefreshed(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: strings.ToLower(t.Name()), InstallName: strings.ToLower(t.Name()), Installable: true}}
 	if err := host.Register(platform); err != nil {
 		t.Fatal(err)
@@ -140,6 +144,9 @@ func TestPanelExecutionOptionsReadPlatformCatalogueOnceAcrossNodesUntilRefreshed
 }
 
 func TestPanelExecutionDefaultsIgnoreConfigurationNodeOverrides(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	base := &countedPanelPlatform{descriptor: host.Descriptor{ID: "paneldefaultshost", InstallName: "paneldefaultshost", Installable: true}}
 	override := &countedPanelPlatform{descriptor: host.Descriptor{ID: "paneldefaultsoverride", InstallName: "paneldefaultsoverride", Installable: true}}
 	for _, platform := range []*countedPanelPlatform{base, override} {
@@ -221,6 +228,9 @@ func panelFrozenExecutionRuns(t *testing.T, home, root string, platform *counted
 }
 
 func TestPanelExecutionDefaultsUseSelectedRunFrozenContext(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: "panelruncontext", InstallName: "panelruncontext", Installable: true}}
 	first, second := panelFrozenExecutionRuns(t, home, root, platform)

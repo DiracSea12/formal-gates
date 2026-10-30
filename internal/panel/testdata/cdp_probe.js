@@ -42,14 +42,17 @@ const bail = msg => {
 	process.exit(0);
 };
 
+// Startup waits up to 180s: when parallel tests saturate the machine a
+// headless browser can take minutes to publish its port, and only a browser
+// that never starts is a failure.
 async function devtoolsPort() {
 	const f = path.join(profile, "DevToolsActivePort");
-	for (let i = 0; i < 600; i++) {
+	for (let i = 0; i < 1800; i++) {
 		try { const t = fs.readFileSync(f, "utf8").split("\n"); if (t[0]) return parseInt(t[0]); } catch {}
 		if (childStatus) break;
 		await sleep(100);
 	}
-	throw new Error("no DevToolsActivePort file" + (childStatus ? "" : " (browser still running after 60s)"));
+	throw new Error("no DevToolsActivePort file" + (childStatus ? "" : " (browser still running after 180s)"));
 }
 
 (async () => {

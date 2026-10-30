@@ -3,8 +3,6 @@ package panel
 import (
 	"encoding/json"
 	"fmt"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/settings"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,9 +12,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/settings"
 )
 
 func TestPanelSelectionBindsDisplayedConfiguration(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
@@ -53,6 +58,9 @@ func TestPanelSelectionBindsDisplayedConfiguration(t *testing.T) {
 }
 
 func TestPanelCancellationWhileSelectionWaitsDoesNotRecordChoice(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
@@ -125,6 +133,9 @@ func TestPanelCancellationWhileSelectionWaitsDoesNotRecordChoice(t *testing.T) {
 }
 
 func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
@@ -169,6 +180,9 @@ func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
 }
 
 func TestPanelSelectSubmitsTheDisplayedConfigurationRevisions(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is unavailable for the embedded panel selection probe")

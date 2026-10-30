@@ -5,10 +5,14 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
 func TestPanelDOMFooterSaveAndSelection(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	for _, viewport := range []struct {
 		width, height, scale int

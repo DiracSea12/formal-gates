@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/lifecycle"
 )
 
@@ -113,6 +114,9 @@ func readPanelReviews(t *testing.T, endpoint, root, runID string) ReviewDocument
 }
 
 func TestPanelReviewBusinessControlsHaveNoRoutes(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, route := range []string{"/api/reviews/disposition", "/api/continuation/preview", "/api/continuation/confirm", "/api/requirement-change/keep"} {
 		t.Run(route, func(t *testing.T) {
 			b, f, run := panelReviewFixture(t)
@@ -209,6 +213,9 @@ func TestPanelReviewBusinessControlsHaveNoRoutes(t *testing.T) {
 }
 
 func TestPanelReviewReadsOriginalAcrossReopenAndChanges(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, f, run := panelReviewFixture(t)
 	server, _, _ := panelHTTPServer(t, b)
 	original := readPanelReviews(t, server.URL, b.Root, run.RunID)
@@ -236,6 +243,9 @@ func TestPanelReviewReadsOriginalAcrossReopenAndChanges(t *testing.T) {
 }
 
 func TestPanelDOMReviewIsReadOnly(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	for _, width := range []int{1440, 390} {
 		for _, pending := range []bool{false, true} {
@@ -292,6 +302,9 @@ const output=document.createElement("pre");output.id="domresult";output.style.di
 // TestPanelReviewPreviewServer serves a real isolated run for manual browser
 // verification. It never calls a business model or modifies the user's run.
 func TestPanelReviewPreviewServer(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	if os.Getenv("PANEL_REVIEW_PREVIEW") != "1" {
 		t.Skip("manual review preview")
 	}

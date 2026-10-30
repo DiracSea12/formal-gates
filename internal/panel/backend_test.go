@@ -284,6 +284,9 @@ func nodeState(states []protocol.ExecutionNodeState, node string) protocol.Execu
 }
 
 func TestRunSummaryRequirementUsesIntakeSourceBasename(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	got := runSummary(facade.Run{RunID: "r1", IntakeConfirmationReceipt: &facade.IntakeConfirmationReceipt{RequirementSource: "docs/需求说明.md"}})
 	if got.Requirement != "需求说明.md" {
 		t.Fatalf("nested requirement source = %q", got.Requirement)
@@ -297,6 +300,9 @@ func TestRunSummaryRequirementUsesIntakeSourceBasename(t *testing.T) {
 }
 
 func TestPanelStateReadsMergedLibraryBindingsAndRuns(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	putJSON(t, userConfigPath(home), `{"configurations":{"用户层":{"qaModes":["blackbox"]}}}`)
@@ -346,6 +352,9 @@ func TestPanelStateReadsMergedLibraryBindingsAndRuns(t *testing.T) {
 }
 
 func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, _, original := panelRun(t, home)
 	base := panelGit(t, root, "rev-parse", "HEAD")
@@ -378,6 +387,9 @@ func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
 }
 
 func TestPanelStateReportsEmptyProjectAndDanglingPointer(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}
@@ -402,6 +414,9 @@ func TestPanelStateReportsEmptyProjectAndDanglingPointer(t *testing.T) {
 }
 
 func TestPanelSaveWritesCompleteDraftAndRespectsOwners(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}
@@ -481,6 +496,9 @@ func TestPanelSaveWritesCompleteDraftAndRespectsOwners(t *testing.T) {
 }
 
 func TestPanelLibraryRejectsBoundRenameAndDelete(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, _, run := panelRun(t, home)
 	b := Backend{Root: root, Home: home}
@@ -504,6 +522,9 @@ func TestPanelLibraryRejectsBoundRenameAndDelete(t *testing.T) {
 }
 
 func TestPanelSaveGuardsBoundRunResponsibilities(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, f, run := panelRun(t, home)
 	b := Backend{Root: root, Home: home}
@@ -630,6 +651,9 @@ func TestPanelSaveGuardsBoundRunResponsibilities(t *testing.T) {
 }
 
 func TestPanelSaveCanonicalizesAliasesBeforeBoundRunGuard(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, _, run := panelRun(t, home)
 	b := Backend{Root: root, Home: home}
@@ -662,6 +686,9 @@ func TestPanelSaveCanonicalizesAliasesBeforeBoundRunGuard(t *testing.T) {
 }
 
 func TestPanelBuiltinOverwriteRemainsBoundAcrossReopen(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
 	base := panelGit(t, root, "rev-parse", "HEAD")
@@ -707,6 +734,9 @@ func TestPanelBuiltinOverwriteRemainsBoundAcrossReopen(t *testing.T) {
 }
 
 func TestGuardCandidateStatesRejectsClosedDevelopmentWithOwedTail(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	states := []protocol.ExecutionNodeState{
 		{Node: "development", Enabled: false},
 		{Node: "qa-blackbox", Enabled: true, Owed: true, Dispatchable: true},
@@ -725,6 +755,9 @@ func TestGuardCandidateStatesRejectsClosedDevelopmentWithOwedTail(t *testing.T) 
 }
 
 func TestPanelIntakeCheckReportsSupersededAndSelection(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
@@ -799,6 +832,9 @@ func TestPanelIntakeCheckReportsSupersededAndSelection(t *testing.T) {
 }
 
 func TestPanelIntakeCheckRejectsAllDisabledConfiguration(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	putJSON(t, filepath.Join(root, "requirements.md"), "# plain notes, no requirement structure\n")
@@ -817,6 +853,9 @@ func TestPanelIntakeCheckRejectsAllDisabledConfiguration(t *testing.T) {
 }
 
 func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}
@@ -848,6 +887,9 @@ func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
 }
 
 func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}

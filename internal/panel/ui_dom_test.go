@@ -22,6 +22,7 @@ import (
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
@@ -227,6 +228,9 @@ func keepDomWindowAlive(t *testing.T, server *Server, windowID string) {
 }
 
 func TestPanelDOMLibraryFlows(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -266,6 +270,9 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 }
 
 func TestPanelDOMSaveTarget(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -304,6 +311,9 @@ func TestPanelDOMSaveTarget(t *testing.T) {
 }
 
 func TestPanelDOMSupersededIntake(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -369,6 +379,9 @@ func recordSaves(l *saveLog) func(http.Handler) http.Handler {
 // An intake window opened beside an unfinished run must stay a pure
 // configuration editor: the run's locks, plan and binding never leak into it.
 func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root, f, _ := panelRun(t, home)
@@ -414,11 +427,13 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 
 // cdpDOM drives the panel through the test-only CDP probe so the page runs at
 // an exact CSS device viewport --window-size cannot guarantee.
-// browserCommand runs a browser, or the probe that launches one, so that a
-// deadline stops the whole process tree; stopping only the started process
-// leaves browser children running across test runs.
+// browserCommand runs a browser, or the probe that launches one, in the
+// user's real environment, and makes a deadline stop the whole process tree:
+// stopping only the started process leaves browser children running across
+// test runs.
 func browserCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = browserEnvironment()
 	if goruntime.GOOS == "windows" {
 		cmd.Cancel = func() error {
 			return exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run()
@@ -433,7 +448,8 @@ func cdpDOM(t *testing.T, browser, url string, width, height int, screenshots ..
 	if err != nil {
 		t.Skip("node not installed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	// The probe allows 180s for browser startup and 110s for the page run.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	args := append([]string{filepath.Join("testdata", "cdp_probe.js"), browser, url, fmt.Sprint(width), fmt.Sprint(height)}, screenshots...)
 	out, err := browserCommand(ctx, node, args...).CombinedOutput()
@@ -447,6 +463,9 @@ func cdpDOM(t *testing.T, browser, url string, width, height int, screenshots ..
 }
 
 func TestPanelDOMMobileBounds(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -461,6 +480,9 @@ func TestPanelDOMMobileBounds(t *testing.T) {
 }
 
 func TestPanelDOMDesktopScreenshot(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -496,6 +518,9 @@ func TestPanelDOMDesktopScreenshot(t *testing.T) {
 }
 
 func TestPanelDOMQAToggles(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -510,6 +535,9 @@ func TestPanelDOMQAToggles(t *testing.T) {
 }
 
 func TestPanelDOMGateSelection(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	for _, directory := range []string{"available", "empty", "failed"} {
 		t.Run(directory, func(t *testing.T) {
@@ -568,6 +596,9 @@ func TestPanelDOMGateSelection(t *testing.T) {
 }
 
 func TestPanelDOMGateSources(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	for _, viewport := range []struct {
 		name          string
@@ -590,6 +621,9 @@ func TestPanelDOMGateSources(t *testing.T) {
 }
 
 func TestPanelDOMGateDeletePreservesConcurrentDraftConflict(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	b, _, _ := gateFixture(t)
 	config := settings.DefaultConfiguration()
@@ -642,6 +676,9 @@ func TestPanelDOMGateDeletePreservesConcurrentDraftConflict(t *testing.T) {
 }
 
 func TestPanelDOMGateEditor(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	b, _, _ := gateFixture(t)
 	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
@@ -654,6 +691,9 @@ func TestPanelDOMGateEditor(t *testing.T) {
 }
 
 func TestPanelDOMGateEditorMobile(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	b, _, _ := gateFixture(t)
 	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
@@ -669,6 +709,9 @@ func TestPanelDOMGateEditorMobile(t *testing.T) {
 // configurations on the same root/admission fixture and checks the bound
 // configuration loads rather than only the selector label changing.
 func TestPanelDOMTwoRuns(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
@@ -684,6 +727,9 @@ func TestPanelDOMTwoRuns(t *testing.T) {
 }
 
 func TestPanelDOMOpensRequestedRun(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
@@ -699,6 +745,9 @@ func TestPanelDOMOpensRequestedRun(t *testing.T) {
 }
 
 func TestPanelDOMRunAlreadyOpenKeepsSelection(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
@@ -720,6 +769,9 @@ func TestPanelDOMRunAlreadyOpenKeepsSelection(t *testing.T) {
 // edit, then a panel flag edit and a config save must surface the conflict
 // instead of silently absorbing the external write.
 func TestPanelDOMRevisionConflict(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -770,6 +822,9 @@ func TestPanelDOMRevisionConflict(t *testing.T) {
 // TestPanelDOMSaveCancel: cancelling save mode via Esc or the scrim must drop
 // the pending continuation so a later unrelated save cannot run it.
 func TestPanelDOMSaveCancel(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -940,6 +995,9 @@ func withoutExecutables(t *testing.T, names ...string) {
 }
 
 func TestPanelDOMDynamicSelect(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	withoutExecutables(t, "devin", "devin-desktop")
@@ -1044,6 +1102,9 @@ func injectStateMiddleware(backend Backend, extra []RunSummary, bindings map[str
 // wheel minimum, fit must clamp at the minimum and keep the exact clicked
 // repeated node instance inside the canvas rather than centering overflow.
 func TestPanelDOMZoomFloorKeepsClickedNode(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -1080,6 +1141,9 @@ func TestPanelDOMZoomFloorKeepsClickedNode(t *testing.T) {
 // collapses the badge to a count that expands into a bounded list inside the
 // card rather than spilling every run label across it.
 func TestPanelDOMBoundRunsBadge(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -1102,6 +1166,9 @@ func TestPanelDOMBoundRunsBadge(t *testing.T) {
 // invalid JSON, checks the real error shows, restores the exact valid bytes,
 // and confirms the page loads the real configuration without reopening.
 func TestPanelDOMBadConfigRecovery(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -1435,6 +1502,9 @@ func domProbeMiddleware(t *testing.T, probe string) func(http.Handler) http.Hand
 // panel closes, the zoom control, and the render guard that keeps the graph DOM
 // across polls.
 func TestPanelDOMFlowCanvasRendering(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
@@ -1491,6 +1561,9 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 }
 
 func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()

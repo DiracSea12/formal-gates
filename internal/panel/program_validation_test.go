@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/host"
-	"formal-gates/internal/settings"
 	"maps"
 	"net/http"
 	"os"
@@ -15,9 +12,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/host"
+	"formal-gates/internal/settings"
 )
 
 func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	original := programCLI(t, "cursor-cli")
 	putJSON(t, projectConfigPath(b.Root), `{"cursorExecutable":`+mustJSON(t, original)+`}`)
@@ -61,6 +66,9 @@ func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) 
 }
 
 func TestProgramValidationCancelsBindingAndCatalogueProcesses(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, entry := range []struct{ platform, field, program, argument string }{
 		{"cursor", "cursorExecutable", "waiting-cli", "models"},
 		{"workbuddy", "workbuddyExecutable", "binding-waiting-cli", "--help"},
@@ -120,6 +128,9 @@ func TestProgramValidationCancelsBindingAndCatalogueProcesses(t *testing.T) {
 }
 
 func TestProgramValidationReusesCatalogueAfterSaving(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, model := range []string{"", "native-model"} {
 		t.Run("model="+model, func(t *testing.T) {
 			b := Backend{Root: t.TempDir(), Home: panelHome(t)}
@@ -172,6 +183,9 @@ func TestProgramValidationReusesCatalogueAfterSaving(t *testing.T) {
 }
 
 func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	putJSON(t, projectConfigPath(b.Root), `{"devinExecutable":"missing-devin-cli"}`)
 	admission := installPanelRuntime(t, b.Home, b.Root, "codex")
@@ -214,6 +228,9 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 }
 
 func TestPanelExecutionDefaultsUseCanonicalAdmissionIdentity(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	putJSON(t, projectConfigPath(b.Root), `{"model":"native-model"}`)
 	installPanelRuntime(t, b.Home, b.Root, "dsh")
@@ -228,6 +245,9 @@ func TestPanelExecutionDefaultsUseCanonicalAdmissionIdentity(t *testing.T) {
 }
 
 func TestPanelDOMInheritedProgramValidationReusesCatalogue(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	canonical, err := CanonicalRoot(b.Root)
 	if err != nil {

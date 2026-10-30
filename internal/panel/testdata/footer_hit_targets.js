@@ -10,7 +10,7 @@ module.exports = async function footerHitTargets(send, url) {
 		return value.result.value;
 	};
 	const until = async predicate => {
-		for (let attempt = 0; attempt < 120; attempt++) {
+		for (let attempt = 0; attempt < 300; attempt++) {
 			if (await evaluate(predicate)) return;
 			await sleep(50);
 		}
@@ -58,7 +58,7 @@ module.exports = async function footerHitTargets(send, url) {
 	await until(`!dirty && option('面板').configuration.roundLimits['product-review'] === 4`);
 	check("save reloads the exact persisted draft", await evaluate(`work.roundLimits['product-review'] === 4 && JSON.stringify(baselineRev) === JSON.stringify(state.revisions)`));
 	await click("#apply");
-	await until(`!!document.querySelector('.closed')`);
+	await until(`document.querySelector('.closed')?.textContent.includes('已选择「面板」')`);
 	check("selection receives a trusted edge click", await evaluate(`footerClicks.some(event => event.target === 'apply' && event.trusted)`));
 	check("selection confirms the saved configuration", await evaluate(`document.querySelector('.closed').textContent.includes('已选择「面板」')`));
 	return "RESULT\n" + lines.join("\n") + "\nEND";

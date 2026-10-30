@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"formal-gates/internal/coordination"
+	"formal-gates/internal/engine/testkit"
 )
 
 // serveHandle runs an owned handle's HTTP service until the test ends and
@@ -43,6 +44,9 @@ func panelRecordPath(t *testing.T) string {
 }
 
 func TestPanelServiceSingletonOwnership(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	// The window assertions below need a managed browser and a desktop
 	// session.
 	if _, err := FindBrowser(); err != nil {
@@ -137,6 +141,9 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 }
 
 func TestPanelServiceSharesProjects(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	owner, err := PrepareService(context.Background(), home)
 	if err != nil {
@@ -164,6 +171,9 @@ func TestPanelServiceSharesProjects(t *testing.T) {
 }
 
 func TestPanelServiceStaleRecordRecovery(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	record := panelRecordPath(t)
 	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
@@ -192,6 +202,9 @@ func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 }
 
 func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
@@ -225,6 +238,9 @@ func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 }
 
 func TestPanelServiceEmptyStartupGrace(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
@@ -245,6 +261,9 @@ func TestPanelServiceEmptyStartupGrace(t *testing.T) {
 }
 
 func TestPanelWindowOpenRequiresGuards(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	handle, err := PrepareService(context.Background(), home)
 	if err != nil {
@@ -280,6 +299,9 @@ func TestPanelWindowOpenRequiresGuards(t *testing.T) {
 // kernel lock before publishing its record must not strand waiting callers —
 // the waiter acquires the same lock and takes over as owner.
 func TestWaitOrAcquireTakesOverDeadStarter(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	panelHome(t)
 	lockPath, _, err := instancePaths()
 	if err != nil {
@@ -336,6 +358,9 @@ func TestWaitOrAcquireTakesOverDeadStarter(t *testing.T) {
 // guarded identity endpoint and opens windows while the UI reports the bad
 // configuration.
 func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	ctx := context.Background()

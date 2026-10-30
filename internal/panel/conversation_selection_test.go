@@ -10,10 +10,14 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
 func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	root, home := t.TempDir(), panelHome(t)
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "对话")
@@ -112,6 +116,9 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 }
 
 func TestConversationChoiceWithoutPanelDoesNotCreateService(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	panelHome(t)
 	root := t.TempDir()
 	if err := SelectOpenIntake(context.Background(), root, "intake.json", "对话"); err != nil {
@@ -126,6 +133,9 @@ func TestConversationChoiceWithoutPanelDoesNotCreateService(t *testing.T) {
 }
 
 func TestConversationStaleIntakeDoesNotResolveOtherWindow(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	root, home := t.TempDir(), panelHome(t)
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "对话")
@@ -168,6 +178,9 @@ func TestConversationStaleIntakeDoesNotResolveOtherWindow(t *testing.T) {
 }
 
 func TestPanelWaitCancellationLeavesWindowAndServiceShutdownReturnsResult(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	root, home := t.TempDir(), panelHome(t)
 	candidate := intakeFixture(t, root)
 	server, err := NewServer(home)

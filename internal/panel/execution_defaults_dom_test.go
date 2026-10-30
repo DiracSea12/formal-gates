@@ -3,10 +3,14 @@ package panel
 import (
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 )
 
 func TestPanelDOMInheritsHostDefaultsAcrossConfigurations(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser, home, root := panelBrowser(t), panelHome(t), t.TempDir()
 	base := &countedPanelPlatform{descriptor: host.Descriptor{ID: "domdefaultshost", InstallName: "domdefaultshost", Installable: true}}
 	override := &countedPanelPlatform{descriptor: host.Descriptor{ID: "domdefaultsoverride", InstallName: "domdefaultsoverride", Installable: true}}
@@ -30,6 +34,9 @@ func TestPanelDOMInheritsHostDefaultsAcrossConfigurations(t *testing.T) {
 }
 
 func TestPanelDOMShowsFrozenRunExecutionDefaults(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser, home, root := panelBrowser(t), panelHome(t), t.TempDir()
 	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: "domfrozenhost", InstallName: "domfrozenhost", Installable: true}}
 	panelFrozenExecutionRuns(t, home, root, platform)

@@ -8,11 +8,15 @@ import (
 
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
 )
 
 func TestGateDeletionWaitsForConfigurationBeforeLockingGate(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, target, _ := gateFixture(t)
 	gate := mustGate(t, b, "custom")
 	revisions := panelRevisions(t, b)

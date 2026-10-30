@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/testkit"
 )
 
 func requirementCandidate(t *testing.T, root, document string) string {
@@ -47,6 +48,9 @@ func readRequirementHTTP(t *testing.T, server *Server, window, runID string) (Re
 }
 
 func TestPanelRequirementReadsLiveIntakeWithoutChangingConfirmation(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	candidate := requirementCandidate(t, root, panelRequirement)
 	original, _ := os.ReadFile(candidate)
@@ -101,6 +105,9 @@ func TestPanelRequirementReadsLiveIntakeWithoutChangingConfirmation(t *testing.T
 }
 
 func TestPanelRequirementFollowsCurrentRunBinding(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root, f, run := panelRun(t, home)
 	run, err := f.Drive()
@@ -173,6 +180,9 @@ func TestPanelRequirementFollowsCurrentRunBinding(t *testing.T) {
 }
 
 func TestPanelDOMRequirementReader(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home, root := panelHome(t), t.TempDir()
 	document := panelRequirement + "\n## 技术方案\n\n" + strings.Repeat("方案细节与完整内容。\n", 160) + "\n```json\n{\"long\":\"" + strings.Repeat("value", 150) + "\"}\n```\n<div>原始HTML只作为文本</div>\n"
@@ -212,6 +222,9 @@ func TestPanelDOMRequirementReader(t *testing.T) {
 }
 
 func TestPanelDOMRequirementRunSelection(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)

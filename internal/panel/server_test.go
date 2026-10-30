@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
@@ -113,6 +114,9 @@ func selectionConfig(t *testing.T, root, home, name string) {
 }
 
 func TestServerServesPageAssetsAndBootstrapUnderHostGuard(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	window, err := server.NewWindow(b.Root, "", "", "")
@@ -156,6 +160,9 @@ func TestServerServesPageAssetsAndBootstrapUnderHostGuard(t *testing.T) {
 }
 
 func TestServerWindowWritesNeedOriginAndToken(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	window, err := server.NewWindow(b.Root, "", "", "")
@@ -182,6 +189,9 @@ func TestServerWindowWritesNeedOriginAndToken(t *testing.T) {
 }
 
 func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
@@ -219,6 +229,9 @@ func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
 }
 
 func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
@@ -246,6 +259,9 @@ func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
 }
 
 func TestServerWindowReuseAndDistinctPaths(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	first, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "", "")
@@ -265,6 +281,9 @@ func TestServerWindowReuseAndDistinctPaths(t *testing.T) {
 }
 
 func TestRunWindowIdentityAcrossProjectsAndSelection(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	root := t.TempDir()
 	otherRoot := t.TempDir()
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
@@ -308,6 +327,9 @@ func TestRunWindowIdentityAcrossProjectsAndSelection(t *testing.T) {
 }
 
 func TestWindowBusinessIdentityKeepsOriginalPackage(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, mode := range []string{"run", "intake"} {
 		t.Run(mode, func(t *testing.T) {
 			root, firstPackage, secondPackage := t.TempDir(), t.TempDir(), t.TempDir()
@@ -366,6 +388,9 @@ func TestWindowBusinessIdentityKeepsOriginalPackage(t *testing.T) {
 }
 
 func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
@@ -416,6 +441,9 @@ func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 }
 
 func TestServerLibraryHeartbeatLossClosesWindow(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	root := t.TempDir()
 	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
 	window, err := server.NewWindow(root, "", "", "")
@@ -440,6 +468,9 @@ func TestServerLibraryHeartbeatLossClosesWindow(t *testing.T) {
 }
 
 func TestServerCloseEndpointCancelsIntakeWaiter(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
@@ -453,6 +484,9 @@ func TestServerCloseEndpointCancelsIntakeWaiter(t *testing.T) {
 }
 
 func TestServerContextShutdownClosesWindowsAndListener(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, err := NewServer(b.Home)
 	if err != nil {
@@ -483,6 +517,9 @@ func TestServerContextShutdownClosesWindowsAndListener(t *testing.T) {
 // checks: PANEL_PREVIEW=1 go test ./internal/panel -run TestPanelPreviewServer
 // prints window URLs and blocks until the test is killed.
 func TestPanelPreviewServer(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	if os.Getenv("PANEL_PREVIEW") == "" {
 		t.Skip("preview launcher")
 	}
@@ -515,6 +552,9 @@ func TestPanelPreviewServer(t *testing.T) {
 }
 
 func TestServerClientAbortLeavesWindowOpen(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	window, _ := server.NewWindow(b.Root, "", "", "")
@@ -532,6 +572,9 @@ func TestServerClientAbortLeavesWindowOpen(t *testing.T) {
 }
 
 func TestResultNoticeNamesStatusReasonAndNextStep(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	if got := (Result{Status: "selected", Configuration: "x"}).Notice(); got != "" {
 		t.Fatalf("selected notice = %q", got)
 	}
@@ -556,6 +599,9 @@ func TestResultNoticeNamesStatusReasonAndNextStep(t *testing.T) {
 }
 
 func TestServerWindowEndsWithoutSelectionRecordReasons(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)

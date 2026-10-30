@@ -26,6 +26,9 @@ import (
 )
 
 func TestPanelDeleteGateCleansHiddenConfigurations(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, _ := gateFixture(t)
 	putJSON(t, userConfigPath(b.Home), `{"capacity":7,"configurations":{"Same":{"qaModes":["whitebox"],"gates":["custom","quality"],"roundLimits":{"repair":5}},"Hidden":{"qaModes":[],"gates":["custom"]}}}`)
 	putJSON(t, projectConfigPath(b.Root), `{"capacity":9,"configurations":{"Same":{"qaModes":[],"gates":["custom"]},"Hidden":{"qaModes":[]},"All":{"qaModes":[]}}}`)
@@ -97,6 +100,9 @@ func useGlobalGateFixture(t *testing.T, b Backend) {
 }
 
 func TestPanelConcurrentGateSavesRejectStaleRevision(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, _ := gateFixture(t)
 	useGlobalGateFixture(t, b)
 	otherPanel := Backend{Root: t.TempDir(), Home: b.Home}
@@ -145,6 +151,9 @@ func TestPanelConcurrentGateSavesRejectStaleRevision(t *testing.T) {
 }
 
 func TestPanelGateWritesRejectChangedEffectiveLayerWithIdenticalBytes(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	content := "# 同样的正文\n"
 	if _, err := b.CreateGate("layered", []string{"user"}, content); err != nil {
@@ -210,6 +219,9 @@ func readText(t *testing.T, path string) string {
 }
 
 func TestPanelGatesListMergedLayersWithFileRevisions(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	list, err := b.Gates()
 	if err != nil {
@@ -243,6 +255,9 @@ func TestPanelGatesListMergedLayersWithFileRevisions(t *testing.T) {
 }
 
 func TestPanelCreateGateWritesEachChosenLayer(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	if _, err := b.CreateGate("security-review", []string{"project"}, "# 安全审查\n\n检查输入。\n"); err != nil {
 		t.Fatal(err)
@@ -300,6 +315,9 @@ func TestPanelCreateGateWritesEachChosenLayer(t *testing.T) {
 }
 
 func TestPanelSaveGateWritesEffectiveLayerAgainstItsRevision(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	quality, _ := listedGate(t, b, "quality")
 	if err := b.SaveGate("quality", quality.Layer, quality.Path, "# 项目质量门\n\n改过的内容。\n", quality.Revision); err != nil {
@@ -357,6 +375,9 @@ func storedGates(t *testing.T, b Backend) map[string]*[]string {
 }
 
 func TestPanelDeleteGateFallsBackOrDropsItFromConfigurations(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	for scope, configurations := range map[string]map[string]settings.Configuration{
 		"user":    {"个人": {Gates: &[]string{"custom"}}},
@@ -442,6 +463,9 @@ func TestPanelDeleteGateFallsBackOrDropsItFromConfigurations(t *testing.T) {
 }
 
 func TestPanelHTTPGateWritesCarryRevisions(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	server, host, token := panelHTTPServer(t, b)
 	post := func(body string) int {
@@ -501,6 +525,9 @@ func TestPanelHTTPGateWritesCarryRevisions(t *testing.T) {
 }
 
 func TestPanelGateAPIRejectsReservedIDsWithoutWritingLayers(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, dirs := gateFixture(t)
 	server, host, token := panelHTTPServer(t, b)
 	list, err := b.Gates()
@@ -568,6 +595,9 @@ func registeredPanelInstall(t *testing.T, root, home string) *facade.Admission {
 // TestPanelGateHTTPUsesTheWindowProject exercises the real service protocol
 // with two roots sharing one registered installation and one user directory.
 func TestPanelGateHTTPUsesTheWindowProject(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b, _, _ := gateFixture(t)
 	useGlobalGateFixture(t, b)
 	other := Backend{Root: t.TempDir(), Home: b.Home}
@@ -606,6 +636,9 @@ func TestPanelGateHTTPUsesTheWindowProject(t *testing.T) {
 }
 
 func TestPanelGateEditOnNativeInstalledRuntime(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	source, err := filepath.Abs("../..")
@@ -651,6 +684,9 @@ func TestPanelGateEditOnNativeInstalledRuntime(t *testing.T) {
 }
 
 func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	if _, err := host.Lookup(facade.DefaultProvider); err != nil {
 		descriptor, lookupErr := host.Lookup(host.Default)
@@ -805,6 +841,9 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 
 // Metadata errors must leave both layers and configuration selections usable.
 func TestPanelGateMetadataRejectedBeforePublishing(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, content := range []string{
 		"---\ndescription: [\n---\n# Gate\n",
 		" \n\t---\ndescription: [\n---\n# Gate\n",

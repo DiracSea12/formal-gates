@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 )
 
@@ -37,6 +38,9 @@ func nativeFixtureValues(t *testing.T, provider string, fixture host.NativeFixtu
 }
 
 func TestInstalledExecutablesFollowPATHVerdicts(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	platforms := executionPlatformNames()
 	if len(platforms) == 0 {
 		t.Fatal("no execution platforms registered")
@@ -65,6 +69,9 @@ func TestInstalledExecutablesFollowPATHVerdicts(t *testing.T) {
 // the node binary to the app-server script, so its verdict still follows its
 // dispatch resolution rather than a bare PATH lookup.
 func TestZCodeInstallationFollowsItsDispatchResolution(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	platforms := executionPlatformNames()
 	// The platform materializes the script its dispatch resolution requires,
 	// and an absolute stand-in executable keeps the test independent of the

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/harness"
 )
 
@@ -22,6 +23,9 @@ import (
 // windows on separate profiles, kills the first, and proves the second is
 // untouched — the per-window profile and per-window owned process contract.
 func TestManagedBrowserWindowsAreIndependent(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	visualPanelAvailable(t)
 	browser, err := FindBrowser()
 	if err != nil {
@@ -86,6 +90,9 @@ func processAlive(pid int) bool {
 // TestManagedBrowserHeartbeatKeepsWindowOpen exercises the served page's
 // actual heartbeats and owned browser cleanup after an explicit close.
 func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	visualPanelAvailable(t)
 	if _, err := FindBrowser(); err != nil {
 		t.Skipf("no managed browser on this host: %v", err)

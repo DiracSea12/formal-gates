@@ -19,12 +19,16 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
 func TestPanelExecutionProgramMetadataUsesRegisteredFields(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	state, err := b.State()
 	if err != nil {
@@ -59,6 +63,9 @@ func TestPanelExecutionProgramMetadataUsesRegisteredFields(t *testing.T) {
 }
 
 func TestPanelExecutionProgramUsesSettingsOwner(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	for _, scope := range []string{"project", "user"} {
 		t.Run(scope, func(t *testing.T) {
 			b := Backend{Root: t.TempDir(), Home: panelHome(t)}
@@ -137,6 +144,9 @@ func TestPanelExecutionProgramUsesSettingsOwner(t *testing.T) {
 }
 
 func TestPanelDOMExecutionProgramAvailableBeforeCatalogue(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
 	browser := panelBrowser(t)
 	for _, mode := range []string{"pending", "error", "ready", "placement"} {
 		t.Run(mode, func(t *testing.T) {
@@ -298,6 +308,9 @@ func (p *programAvailabilityPlatform) ResolveNativePaths(native, sources map[str
 }
 
 func TestPanelStateProgramAvailabilityDoesNotQueryCatalogue(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	platform := &programAvailabilityPlatform{countedPanelPlatform: countedPanelPlatform{descriptor: host.Descriptor{ID: strings.ToLower(t.Name()), Configuration: []host.ConfigField{host.StringConfig("availabilityExecutable", "native-program")}}}}
 	if err := host.Register(platform); err != nil {
 		t.Fatal(err)
@@ -327,6 +340,9 @@ func TestPanelStateProgramAvailabilityDoesNotQueryCatalogue(t *testing.T) {
 }
 
 func TestPanelRunProgramAvailabilityUsesFrozenNative(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

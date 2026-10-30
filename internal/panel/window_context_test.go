@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 	"formal-gates/internal/validate"
@@ -18,6 +19,9 @@ import (
 
 // Shared-service windows retain the installed host selected by their own caller.
 func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home, root := panelHome(t), t.TempDir()
 	for _, descriptor := range host.All() {
 		for _, key := range descriptor.EnvironmentKeys {

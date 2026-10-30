@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
 
@@ -44,6 +45,9 @@ func panelPost(t *testing.T, server *httptest.Server, host, token, path, body st
 }
 
 func TestPanelHTTPRejectsWrongHostOriginAndToken(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}
@@ -133,6 +137,9 @@ func TestPanelHTTPRejectsWrongHostOriginAndToken(t *testing.T) {
 }
 
 func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	putJSON(t, projectConfigPath(root), `{"configurations":{"甲":{"qaModes":["blackbox"]}}}`)
@@ -235,6 +242,9 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 }
 
 func TestPanelHTTPProjectWritesAreIsolated(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	first, second := t.TempDir(), t.TempDir()
 	b := Backend{Root: first, Home: home}
@@ -270,6 +280,9 @@ func TestPanelHTTPProjectWritesAreIsolated(t *testing.T) {
 // settings path to the window-open failure; other launch failures keep their
 // own text.
 func TestOpenWindowErrorText(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	var unavailable error = &ErrBrowserUnavailable{Reason: "no desktop session"}
 	for _, err := range []error{unavailable, fmt.Errorf("launch: %w", unavailable)} {
 		text := openWindowErrorText(err)
@@ -286,6 +299,9 @@ func TestOpenWindowErrorText(t *testing.T) {
 }
 
 func TestPanelHTTPRejectsTrailingJSONDocument(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
 	home := panelHome(t)
 	root := t.TempDir()
 	b := Backend{Root: root, Home: home}
