@@ -31,6 +31,17 @@ type ChildWorkers struct {
 	// a dispatch. Nil means the caller cannot be verified, so a child is only
 	// continued from the conversation that started it.
 	Caller func(nativeHome, parent string, metadata json.RawMessage) (Invocation, error)
+	// DispatchCall verifies, from the host's records, that a reported
+	// dispatch error came from a tool call of the calling turn, and returns
+	// the native operation and input that dispatch projected. Nil means the
+	// host does not report dispatch errors.
+	DispatchCall func(nativeHome string, child Invocation, metadata json.RawMessage, dispatch ChildDispatch) (operation string, input map[string]any, err error)
+}
+
+// ChildDispatch is the native dispatch formal-gates asks the calling
+// conversation to make for one child.
+type ChildDispatch struct {
+	TaskName, Prompt, Model, Effort string
 }
 
 // ProgramSession reports whether formal-gates names and records the child

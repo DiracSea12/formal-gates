@@ -3,7 +3,6 @@ package facade
 import (
 	"fmt"
 
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/vcs"
 )
 
@@ -56,10 +55,4 @@ func sameInstallationBinding(a, b Admission) bool {
 	return a.InstalledTargetIdentity == b.InstalledTargetIdentity &&
 		vcs.SamePath(a.RegistryPath, b.RegistryPath) && vcs.SamePath(a.Target, b.Target) &&
 		vcs.SamePath(a.Root, b.Root) && admissionProviderMatches(a.Provider, b.Provider)
-}
-
-func compatibleEnvelopes(a, b persistence.Envelope) bool {
-	return a.Writer == b.Writer && a.StateSchemaVersion == b.StateSchemaVersion &&
-		a.WorkflowDefinitionVersion == b.WorkflowDefinitionVersion && a.DefinitionSource == b.DefinitionSource &&
-		a.DefinitionDigest == b.DefinitionDigest && a.PackageDigest == b.PackageDigest && a.InstalledTargetIdentity == b.InstalledTargetIdentity
 }

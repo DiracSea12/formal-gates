@@ -147,6 +147,7 @@ var descriptors = []*Descriptor{
 			ConfigRootKey:     "codexConfigRoot",
 			FindInvocation:    findCodexChild,
 			Caller:            codexCaller,
+			DispatchCall:      codexDispatchCall,
 			UsageInHostRecord: true,
 			ReportsEffort:     true,
 		},

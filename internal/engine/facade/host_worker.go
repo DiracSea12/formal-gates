@@ -87,18 +87,6 @@ func (f *Facade) RecordHostWorkerDispatchError(root string, report HostWorkerDis
 	if err != nil {
 		return err
 	}
-	parent, err := host.ConversationSession(metadata)
-	if err != nil {
-		return err
-	}
-	turn, err := host.ConversationTurn(metadata)
-	if err != nil {
-		return err
-	}
-	var call struct{ ItemID, CallID string }
-	if err := json.Unmarshal(metadata, &call); err != nil {
-		return err
-	}
 	owner, err := f.hostWorkerOwningSession()
 	if err != nil {
 		return err
@@ -107,56 +95,25 @@ func (f *Facade) RecordHostWorkerDispatchError(root string, report HostWorkerDis
 	if err != nil {
 		return err
 	}
-	// Only the Codex Code Mode driver reports dispatch errors; it is checked
-	// against the calling item in the parent Codex thread.
-	if ref.Platform() != host.Codex || ref.Parent != parent || controller != parent || parent == "" || turn == "" || call.ItemID == "" || call.CallID == "" || report.AfterTurn != ref.AfterTurn || report.Error == "" {
+	// Only hosts whose drivers report dispatch errors can check one against
+	// the calling turn in their own records.
+	children := childWorkers(ref)
+	if children == nil || children.DispatchCall == nil || ref.Parent == "" || controller != ref.Parent || report.AfterTurn != ref.AfterTurn || report.Error == "" {
 		return fmt.Errorf("native dispatch error differs from its original parent, call or continuation")
 	}
 	snap, err := f.engine.Load()
 	if err != nil {
 		return err
 	}
-	nativeHome := ""
-	if snap.State.Settings != nil {
-		nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
-	}
-	thread, err := host.FindCodexThread(nativeHome, parent)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, actual := range thread.Turns {
-		if actual.ID == turn {
-			for _, tool := range actual.Tools {
-				found = found || tool.Type == "custom_tool_call" && tool.ItemID == call.ItemID
-			}
-		}
-	}
-	if !found {
-		return fmt.Errorf("native dispatch error calling item is absent from its original parent turn")
-	}
 	prompt := HostWorkerDispatchPrompt(original, report.ResumeActionID)
 	if ref.InputDigest != host.InputDigest(prompt) {
 		return fmt.Errorf("native dispatch error original input digest differs")
 	}
-	operation := "spawn_agent"
-	input := map[string]any{"task_name": HostWorkerTaskName(original), "message": prompt, "fork_turns": "none"}
-	if model, _ := request["model"].(string); model != "" {
-		input["model"] = model
-	}
-	if effort, _ := request["reasoning_effort"].(string); effort != "" {
-		input["reasoning_effort"] = effort
-	}
-	if ref.AfterTurn != "" {
-		operation = "followup_task"
-		child, err := host.ReadCodexThread(ref.Transcript)
-		if err != nil {
-			return err
-		}
-		if err := child.ValidateIdentity(ref.Session, parent); err != nil {
-			return err
-		}
-		input = map[string]any{"target": child.AgentPath, "message": prompt}
+	model, _ := request["model"].(string)
+	effort, _ := request["reasoning_effort"].(string)
+	operation, input, err := children.DispatchCall(nativeConfigRoot(snap, children), ref, metadata, host.ChildDispatch{TaskName: HostWorkerTaskName(original), Prompt: prompt, Model: model, Effort: effort})
+	if err != nil {
+		return err
 	}
 	var actual any
 	if err := json.Unmarshal(report.Input, &actual); err != nil {
@@ -402,9 +359,7 @@ func (f *Facade) bindHostWorker(request map[string]any, directory, session, nati
 		if err != nil {
 			return err
 		}
-		if snap.State.Settings != nil {
-			nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
-		}
+		nativeHome = nativeConfigRoot(snap, children)
 	}
 	if nativeHome == "" {
 		return fmt.Errorf("HOST_CONFIG: frozen native config root is unavailable for %s", bound.Platform())
@@ -855,6 +810,14 @@ func (f *Facade) observeHostWorkerTermination(intent protocol.HostActionIntent) 
 
 // childWorkers returns how the invocation's host runs native children; nil
 // when formal-gates cannot dispatch children to that host.
+// nativeConfigRoot is the frozen configuration root of the host running children.
+func nativeConfigRoot(snap protocol.Snapshot, children *host.ChildWorkers) string {
+	if snap.State.Settings == nil {
+		return ""
+	}
+	return snap.State.Settings.Values.Native[children.ConfigRootKey]
+}
+
 func childWorkers(invocation host.Invocation) *host.ChildWorkers {
 	descriptor, err := host.Lookup(invocation.Platform())
 	if err != nil {

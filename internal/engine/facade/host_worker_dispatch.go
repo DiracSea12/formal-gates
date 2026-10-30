@@ -1,7 +1,6 @@
 package facade
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,12 +100,8 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 			if children.Caller == nil || len(metadata) == 0 {
 				return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified")
 			}
-			nativeHome := ""
-			if snap.State.Settings != nil {
-				nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
-			}
 			read := func() (decision.Observation, error) {
-				controller, err := children.Caller(nativeHome, parent, metadata)
+				controller, err := children.Caller(nativeConfigRoot(snap, children), parent, metadata)
 				if err != nil {
 					return decision.Observation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified: %w", err)
 				}
@@ -206,11 +201,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 	if children.Caller != nil && owner == parent {
 		delete(request, "controller")
 		if len(metadata) != 0 && string(metadata) != "null" {
-			nativeHome := ""
-			if snap.State.Settings != nil {
-				nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
-			}
-			controller, err := children.Caller(nativeHome, parent, metadata)
+			controller, err := children.Caller(nativeConfigRoot(snap, children), parent, metadata)
 			if err != nil {
 				return projection, err
 			}
@@ -229,24 +220,16 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 				return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: original worker messages require their bound native execution")
 			}
 		}
-		nativeHome := ""
-		if snap.State.Settings != nil {
-			nativeHome = snap.State.Settings.Values.Native[children.ConfigRootKey]
-		}
-		controller, err := children.Caller(nativeHome, parent, metadata)
+		controller, err := children.Caller(nativeConfigRoot(snap, children), parent, metadata)
 		if err != nil {
 			return projection, err
 		}
 		request["controller"] = controller
 	}
 	if session == "" && children.ProgramSession() {
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
+		if session, err = host.NewSessionID(); err != nil {
 			return projection, err
 		}
-		id[6] = (id[6] & 15) | 64
-		id[8] = (id[8] & 63) | 128
-		session = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 	}
 	prompt := HostWorkerDispatchPrompt(original, resumeActionID)
 	transcript := filepath.Join(directory, "native-session.jsonl")

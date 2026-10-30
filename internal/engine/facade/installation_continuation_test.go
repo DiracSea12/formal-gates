@@ -185,7 +185,7 @@ func TestSameInstallationPreservesChildSourcesThroughJoinAndCleanup(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if child.admission != master.f.admission || !compatibleEnvelopes(child.envelope, master.f.envelope) {
+		if child.admission != master.f.admission || child.envelope != master.f.envelope {
 			t.Fatal("child lost common adopted graph/current authority")
 		}
 		expected := current.PackageDigest

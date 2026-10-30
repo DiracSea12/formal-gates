@@ -1,6 +1,7 @@
 package host
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -109,4 +110,16 @@ func (ref Invocation) Observe() (InvocationThread, InvocationTurn, error) {
 		return observed, turn, nil
 	}
 	return InvocationThread{}, InvocationTurn{}, fmt.Errorf("original Codex worker turn %s is unavailable", ref.Turn)
+}
+
+// NewSessionID names a native session formal-gates starts itself, as the
+// random UUID hosts expect.
+func NewSessionID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	id[6] = (id[6] & 15) | 64
+	id[8] = (id[8] & 63) | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
 }

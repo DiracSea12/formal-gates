@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bufio"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"maps"
@@ -321,13 +320,9 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 		}
 	}
 	if !resume {
-		var uuid [16]byte
-		if _, err := rand.Read(uuid[:]); err != nil {
+		if identity, err = host.NewSessionID(); err != nil {
 			return nil, "", err
 		}
-		uuid[6] = (uuid[6] & 15) | 64
-		uuid[8] = (uuid[8] & 63) | 128
-		identity = fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
 	}
 	if filepath.Base(identity) != identity {
 		return nil, "", &blockedError{message: "WORKBUDDY_BINDING: invalid native session identity"}

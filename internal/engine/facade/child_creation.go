@@ -65,7 +65,7 @@ func (f *Facade) prepareChild(parent *protocol.State, plan protocol.ChildPrepara
 			return nil, err
 		}
 	}
-	if !compatibleEnvelopes(child.envelope, f.envelope) || child.admission != f.admission {
+	if child.envelope != f.envelope || child.admission != f.admission {
 		return nil, fmt.Errorf("child installation and version identity differ from the parent")
 	}
 	child.vcsRunner = f.vcsRunner
@@ -315,7 +315,7 @@ func (f *Facade) driveChildren(window *heldWindow) error {
 			return fmt.Errorf("child join has no exact workspace proof")
 		}
 		r := proof.Resource
-		if !compatibleEnvelopes(child.envelope, f.envelope) || child.admission != f.admission || !reflect.DeepEqual(actual.State.Topology, &snap.State.ChildCreation.Topology) {
+		if child.envelope != f.envelope || child.admission != f.admission || !reflect.DeepEqual(actual.State.Topology, &snap.State.ChildCreation.Topology) {
 			return fmt.Errorf("child join identity differs from its parent")
 		}
 		exists, err := f.observeWorktree(r.Path, r.Identity, r.Handle)
