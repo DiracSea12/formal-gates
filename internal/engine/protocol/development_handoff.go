@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"formal-gates/internal/engine/authoring"
@@ -36,7 +35,7 @@ func (e *Engine) admitDevelopmentHandoff(state *State, request *DevelopmentHando
 	}
 	record := RecoveryRecord{Handoff: true, ActionID: action, Task: pending.Task, AttemptID: pending.AttemptID, Action: RecoveryAsk, Detail: reason, Revision: nextRevision}
 	if pendingResume {
-		record.RequestID = "recover:" + action + ":" + strconv.FormatUint(nextRevision, 10)
+		record.RequestID = recoveryRequestID(action, nextRevision)
 		state.PendingAsks[record.RequestID] = PendingAsk{RequestID: record.RequestID, Control: ControlRecovery}
 	} else if !state.registerRecoveryAsk(&record, nextRevision) {
 		return "", fmt.Errorf("HANDOFF_BINDING: current recovery must settle first")

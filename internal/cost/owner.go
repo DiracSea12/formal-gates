@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // OwnerCost belongs only to this run. SourceUnavailable marks an incomplete
@@ -24,6 +25,12 @@ type OwnerCost struct {
 	Reason               string `json:"reason,omitempty"`
 	UnmeteredSession     string `json:"unmeteredSession,omitempty"`
 	RecheckTranscript    bool   `json:"recheckTranscript,omitempty"`
+}
+
+// Unmeasured reports an owner cost that records only why no usage could be
+// measured: it carries a reason and no token counts.
+func (c OwnerCost) Unmeasured() bool {
+	return c.Source == SourceUnavailable && c.TotalInputTokens == 0 && c.InputCacheHitTokens == 0 && c.InputCacheMissTokens == 0 && c.OutputTokens == 0 && strings.TrimSpace(c.Reason) != ""
 }
 
 // TranscriptSnapshot fixes the parsed start baseline and the bytes it covers.

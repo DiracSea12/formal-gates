@@ -86,13 +86,13 @@ func (e *Engine) RecordOwnerCost(entry cost.OwnerCost, input Observation) error 
 	if state == nil {
 		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
 	}
-	if state.OwnerTranscript == "" && (entry.Source != cost.SourceUnavailable || entry.TotalInputTokens != 0 || entry.InputCacheHitTokens != 0 || entry.InputCacheMissTokens != 0 || entry.OutputTokens != 0 || strings.TrimSpace(entry.Reason) == "") {
+	if state.OwnerTranscript == "" && !entry.Unmeasured() {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "run has no measured owner cost binding"}
 	}
 	var previous *cost.OwnerCost
 	if state.Cost != nil && state.Cost.Owner != nil {
-		copy := *state.Cost.Owner
-		previous = &copy
+		prior := *state.Cost.Owner
+		previous = &prior
 	}
 	cost.RecordOwnerCumulative(state.costLedger(), entry)
 	if previous != nil && *previous == *state.Cost.Owner {

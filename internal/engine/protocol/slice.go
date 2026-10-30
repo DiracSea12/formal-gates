@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"formal-gates/internal/cost"
@@ -206,7 +205,7 @@ func (e *Engine) CheckpointSlice(snapshot, tree string, owner *cost.OwnerCost, e
 		}
 		cost.RecordOwnerCumulative(state.costLedger(), *owner)
 	} else if owner != nil {
-		if endedAt != "" || owner.Source != cost.SourceUnavailable || owner.TotalInputTokens != 0 || owner.InputCacheHitTokens != 0 || owner.InputCacheMissTokens != 0 || owner.OutputTokens != 0 || strings.TrimSpace(owner.Reason) == "" {
+		if endedAt != "" || !owner.Unmeasured() {
 			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "slice checkpoint has no measured owner binding"}
 		}
 		cost.RecordOwnerCumulative(state.costLedger(), *owner)

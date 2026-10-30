@@ -548,14 +548,10 @@ func (e *Engine) admitReviewDecision(state *State, ask PendingAsk, requestID str
 		if !sameGateSet(payload.Route.Gates, ask.RouteGates) {
 			return reviewReject(fmt.Errorf("route candidate gates %v do not match the gate list pinned on ask %s (%v); the decide must repeat exactly the list the user approved", payload.Route.Gates, requestID, ask.RouteGates))
 		}
-		if e.cfg.RouteGates != nil {
-			gates, _, err := e.configurationContext(state)
-			if err != nil {
-				return err
-			}
-			if !sameGateSet(gates, ask.RouteGates) {
-				return reviewReject(fmt.Errorf("route candidate gates changed; request a fresh route confirmation"))
-			}
+		if current, err := e.routeGatesCurrent(state, ask.RouteGates); err != nil {
+			return err
+		} else if !current {
+			return reviewReject(fmt.Errorf("route candidate gates changed; request a fresh route confirmation"))
 		}
 		// A child selects only ordinary gates; merge QA belongs to the master.
 		if state.SliceChild != nil {
@@ -1055,4 +1051,14 @@ func (s *State) pendingReviewCorrections() []review.Finding {
 		}
 	}
 	return findings
+}
+
+// routeGatesCurrent reports whether gates are the complete gate catalogue of
+// the run's current configuration; without a catalogue every list is current.
+func (e *Engine) routeGatesCurrent(state *State, gates []string) (bool, error) {
+	if e.cfg.RouteGates == nil {
+		return true, nil
+	}
+	current, _, err := e.configurationContext(state)
+	return err == nil && sameGateSet(current, gates), err
 }

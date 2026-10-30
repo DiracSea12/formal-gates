@@ -1406,14 +1406,10 @@ func (e *Engine) admitEvent(ev Event, digest string, state *State, revision, nex
 			if err := validateRouteGateCandidates(ev.Request.RouteGates); err != nil {
 				return Acceptance{}, nil, false, err
 			}
-			if e.cfg.RouteGates != nil {
-				gates, _, err := e.configurationContext(state)
-				if err != nil {
-					return Acceptance{}, nil, false, err
-				}
-				if !sameGateSet(gates, ev.Request.RouteGates) {
-					return Acceptance{}, nil, false, validationError("initial route requires the current complete gate catalogue")
-				}
+			if current, err := e.routeGatesCurrent(state, ev.Request.RouteGates); err != nil {
+				return Acceptance{}, nil, false, err
+			} else if !current {
+				return Acceptance{}, nil, false, validationError("initial route requires the current complete gate catalogue")
 			}
 			if state.mergeMaster() {
 				return Acceptance{}, nil, false, &RejectedError{Code: CodeReviewDecisionRejected, Detail: "route is locked to merge verification by the split topology binding; it is not selected (change goes through requirement change, reset, or abort)"}
