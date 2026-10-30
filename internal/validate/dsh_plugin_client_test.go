@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/host"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,25 +71,17 @@ func TestDSHPluginConfigureClientLifecycle(t *testing.T) {
 		t.Logf("control protocol:\n%s", log)
 		t.Fatalf("plugin client test failed: %v", err)
 	}
-	// The service is started with the skill directory holding the plugin, the
-	// only installation the calling DSH can mean when several hosts are installed.
-	root, err := os.Stat("..")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The service knows it serves DSH, which selects DSH's installation when
+	// several hosts are installed.
 	spawned := 0
 	for _, line := range strings.Split(string(log), "\n") {
-		encoded, found := strings.CutPrefix(line, "ARGS ")
+		caller, found := strings.CutPrefix(line, "HOST ")
 		if !found {
 			continue
 		}
 		spawned++
-		var args []string
-		if err := json.Unmarshal([]byte(encoded), &args); err != nil || len(args) != 4 || args[0] != "workflow" || args[1] != "serve" || args[2] != "--package-root" {
-			t.Fatalf("control service arguments = %s", encoded)
-		}
-		if actual, err := os.Stat(args[3]); err != nil || !os.SameFile(root, actual) {
-			t.Fatalf("control service package root = %q, want the plugin's skill directory", args[3])
+		if caller != host.DeepSeek {
+			t.Fatalf("control service calling host = %q, want %s", caller, host.DeepSeek)
 		}
 	}
 	if spawned == 0 {
@@ -109,8 +102,8 @@ func fakeMCPService() {
 		f.Close()
 	}
 	log(fmt.Sprintf("SPAWN %d", os.Getpid()))
-	args, _ := json.Marshal(os.Args[1:])
-	log("ARGS " + string(args))
+	caller, _ := host.FromEnvironment()
+	log("HOST " + caller)
 	send := func(value any) {
 		body, _ := json.Marshal(value)
 		fmt.Println(string(body))

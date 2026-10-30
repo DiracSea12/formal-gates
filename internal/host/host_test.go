@@ -154,10 +154,11 @@ func TestFromEnvironmentIgnoresUserConfiguration(t *testing.T) {
 		for _, key := range descriptor.EnvironmentKeys {
 			t.Setenv(key, "")
 		}
+		for _, key := range descriptor.ConfigurationKeys {
+			t.Setenv(key, t.TempDir())
+		}
 	}
-	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("CODEX_CLI_PATH", "codex")
-	t.Setenv("DSH_HOME", t.TempDir())
 	if current, known := FromEnvironment(); known {
 		t.Fatalf("user configuration identified calling host %q", current)
 	}

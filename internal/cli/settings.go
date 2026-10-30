@@ -32,7 +32,6 @@ func runSettings(args []string, streams IO) (int, error) {
 		}
 		return nil
 	}, nil)
-
 }
 
 func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error, wrap func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {

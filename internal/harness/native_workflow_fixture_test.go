@@ -500,8 +500,7 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		zcodeBuiltinCatalogueEnv:                     paths["catalogue"],
 		"ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE": bundled,
 		zcodePersonalConfigEnv:                       paths["personal"], zcodeCredentialHelperEnv: paths["credentials"],
-		"PATH":     searchPath,
-		"AI_AGENT": "", "CODEX_HOME": "", "DSH_HOME": "",
+		"PATH": searchPath,
 	}
 	for _, key := range lifecycle.ProviderEnvironmentKeys() {
 		environment[key] = ""

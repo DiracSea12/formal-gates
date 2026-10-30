@@ -87,9 +87,10 @@ type Descriptor struct {
 	Installable   bool
 	Paths         PathLayout
 	Hook          HookSpec
-	// EnvironmentKeys are variables the host itself sets for the processes it
-	// runs. User configuration such as a config directory never identifies the
-	// calling host: it is commonly set globally for every terminal.
+	// EnvironmentKeys are variables the host, or the formal-gates plugin running
+	// inside it, sets for the processes it starts. User configuration such as a
+	// config directory never identifies the calling host: it is commonly set
+	// globally for every terminal.
 	EnvironmentKeys []string `json:"-"`
 	// ConfigurationKeys are user configuration variables the host reads, such as
 	// its config directory. Runs isolated from the user clear them as well.
@@ -166,7 +167,7 @@ var descriptors = []*Descriptor{
 		Confirmation:      ConfirmationHostPermission,
 	},
 	{
-		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_SESSION_ID"}, ConfigurationKeys: []string{"DSH_HOME"},
+		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_SESSION_ID", "FORMAL_GATES_DSH_PLUGIN"}, ConfigurationKeys: []string{"DSH_HOME"},
 		Configuration:     []ConfigField{StringConfig("dshExecutable", "dsh")},
 		InstallName:       "dsh",
 		ManifestName:      "DeepSeek Harness",
@@ -194,7 +195,7 @@ var descriptors = []*Descriptor{
 		Confirmation:      ConfirmationHostPermission,
 	},
 	{
-		ID: WorkBuddy, ReadUsage: parseWorkBuddyTranscript, EnvironmentKeys: []string{"WORKBUDDY_CONFIG_DIR"}, InstallName: "workbuddy", ManifestName: "WorkBuddy",
+		ID: WorkBuddy, ReadUsage: parseWorkBuddyTranscript, EnvironmentKeys: []string{"WORKBUDDY_APP_PATH"}, ConfigurationKeys: []string{"WORKBUDDY_CONFIG_DIR"}, InstallName: "workbuddy", ManifestName: "WorkBuddy",
 		Aliases: []string{"workbuddy", "codebuddy", "cbc"}, Installable: true,
 		Paths:             PathLayout{GlobalBase: ".codebuddy/skills", GlobalManaged: ".codebuddy/CODEBUDDY.md", ProjectBase: ".codebuddy/skills", ProjectManaged: "CODEBUDDY.md"},
 		LifecycleRequired: true,

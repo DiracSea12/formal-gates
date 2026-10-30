@@ -425,8 +425,6 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 	}
 }
 
-// cdpDOM drives the panel through the test-only CDP probe so the page runs at
-// an exact CSS device viewport --window-size cannot guarantee.
 // browserCommand runs a browser, or the probe that launches one, in the
 // user's real environment, and makes a deadline stop the whole process tree:
 // stopping only the started process leaves browser children running across
@@ -442,6 +440,8 @@ func browserCommand(ctx context.Context, name string, args ...string) *exec.Cmd 
 	return cmd
 }
 
+// cdpDOM drives the panel through the test-only CDP probe so the page runs at
+// an exact CSS device viewport --window-size cannot guarantee.
 func cdpDOM(t *testing.T, browser, url string, width, height int, screenshots ...string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")

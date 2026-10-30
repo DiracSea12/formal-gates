@@ -1,11 +1,10 @@
 import { spawn } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { writeFileSync, renameSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
 
 export const name = 'formal-gates-dsh'
 
@@ -67,6 +66,12 @@ function denyReason(decision) {
     'blocked by formal-gates hook'
 }
 
+// childEnvironment marks the formal-gates processes this plugin starts as DSH
+// calls: DSH itself marks only the commands its agents run.
+function childEnvironment(dshHome) {
+  return { ...process.env, FORMAL_GATES_DSH_PLUGIN: '1', ...(dshHome ? { DSH_HOME: dshHome } : {}) }
+}
+
 function runBinary(binary, args, payload, signal, timeoutMs, dshHome) {
   return new Promise((resolve) => {
     let settled = false
@@ -75,7 +80,7 @@ function runBinary(binary, args, payload, signal, timeoutMs, dshHome) {
     const child = spawn(binary, args, {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: typeof dshHome === 'string' && dshHome !== '' ? { ...process.env, DSH_HOME: dshHome } : process.env,
+      env: childEnvironment(dshHome),
     })
     const finish = (result) => {
       if (settled) return
@@ -107,13 +112,6 @@ function parseDecision(result) {
   } catch (error) {
     return undefined
   }
-}
-
-// packageRoot is the installed skill directory holding this plugin. The control
-// service is started with it, as Claude and Codex start theirs, because DSH
-// marks only the commands its agents run, not its plugins' processes.
-function packageRoot() {
-  return dirname(dirname(fileURLToPath(import.meta.url)))
 }
 
 function stableLauncherPath() {
@@ -359,10 +357,10 @@ async function nativeControls(exec) {
 }
 
 function controlClient(binary, dshHome, nativeChild, nativeForm, nativeControl) {
-  const child = spawn(binary, ['workflow', 'serve', '--package-root', packageRoot()], {
+  const child = spawn(binary, ['workflow', 'serve'], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: dshHome ? { ...process.env, DSH_HOME: dshHome } : process.env,
+    env: childEnvironment(dshHome),
   })
   const pending = new Map()
   const reverse = new Map()

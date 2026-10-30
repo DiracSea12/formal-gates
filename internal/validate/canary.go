@@ -179,8 +179,8 @@ func InstallFaultMatrix(options InstallFaultMatrixOptions) (InstallFaultMatrixRe
 	return report, result
 }
 
-// withoutHostEnv clears the host identity environment keys declared by the
-// lifecycle registry and returns a restore function.
+// withoutHostEnv clears the host identity and configuration environment keys
+// declared by the host registry and returns a restore function.
 func withoutHostEnv() func() {
 	prior := map[string]string{}
 	for _, key := range lifecycle.ProviderEnvironmentKeys() {

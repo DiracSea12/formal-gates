@@ -114,7 +114,7 @@ func TestUserControlConfigurationChangeDuringConfirmationNeedsFreshCandidate(t *
 		})
 		return err
 	})
-	if err == nil || err.Error() != "saved configuration changed; review the current run before continuing" {
+	if err == nil || err.Error() != "保存配置已变化，本次决定未提交；请先执行 workflow drive 同步当前配置，再重新准备" {
 		t.Fatalf("configuration changed during confirmation: %v", err)
 	}
 	after, err := d.f.engine.Load()

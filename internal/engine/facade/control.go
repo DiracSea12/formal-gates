@@ -307,7 +307,8 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 		return candidate, fmt.Errorf("per-run gate subsets are not supported; edit the bound configuration")
 	}
 	if input.ReviewVerification != nil {
-		return candidate, prepareReviewVerification(&candidate)
+		err := prepareReviewVerification(&candidate)
+		return candidate, err
 	}
 	prepare := f.prepareControlDecision
 	if input.Request != "" {
@@ -929,7 +930,7 @@ func (f *Facade) validateControlConfiguration(candidate ControlCandidate) error 
 		return err
 	}
 	if !reflect.DeepEqual(configuration.Configuration, candidate.Run.Configuration.Configuration) {
-		return fmt.Errorf("saved configuration changed; review the current run before continuing")
+		return fmt.Errorf("保存配置已变化，本次决定未提交；请先执行 workflow drive 同步当前配置，再重新准备")
 	}
 	return nil
 }
@@ -980,8 +981,9 @@ func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuth
 	}
 	source := ""
 	if !recorded {
-		// A host or the user confirms first; the saved configuration is then
-		// checked under its lock, which stays held through the commit.
+		// A host or the user confirms first. A user decision is then checked
+		// against the saved configuration under its lock, held through the
+		// commit; the host carries on with the configuration the run applies.
 		if authority != controlConversation && (candidate.Event.Decide != nil || protected) {
 			if confirmation == nil {
 				return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: a user decision requires confirmation from the current host")
@@ -991,11 +993,13 @@ func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuth
 			}
 			source = candidate.Confirmation
 		}
-		release, err := f.lockCurrentConfiguration(candidate)
-		if err != nil {
-			return protocol.Acceptance{}, Run{}, err
+		if authority != controlHost {
+			release, err := f.lockCurrentConfiguration(candidate)
+			if err != nil {
+				return protocol.Acceptance{}, Run{}, err
+			}
+			defer release()
 		}
-		defer release()
 	}
 	if authority == controlConversation {
 		source = "conversation"
