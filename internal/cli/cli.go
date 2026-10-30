@@ -25,11 +25,16 @@ import (
 	"formal-gates/internal/validate"
 )
 
+// IO carries one command's streams. When a host serves the command it also
+// carries that host's connection, and the state of the user's current answer.
 type IO struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	Context        context.Context
-	confirmation   func(any) error
+
+	// The serving host's connection: how the program asks the user and the
+	// host for decisions, and who is calling.
+	confirmation func(any) error
 	// Native business forms retain the requesting connection independently of
 	// ordinary host permission auto-approval.
 	nativeForm func(any) error
@@ -41,8 +46,6 @@ type IO struct {
 	nativeChild          func(context.Context, any) (json.RawMessage, error)
 	nativeChildAvailable func(string) bool
 	nativeControl        func(context.Context, any) (json.RawMessage, error)
-	terminal             *workflowTerminal
-	terminalHeld         bool
 	// confirmationChannel records conversational startup or the serving host's
 	// channel for control decisions and native answers.
 	confirmationChannel host.ConfirmationChannel
@@ -50,11 +53,17 @@ type IO struct {
 	nativeSource        *workflowNativeSource
 	nativeTurn          string
 	nativeMetadata      json.RawMessage
-	reviewOutput        func(string) error
-	userReply           *workflowUserReply
-	replyRoot           string
-	presentation        []workflowPresentation
-	panelCtl            *panelController
+
+	// The user's current answer. userReply is shared by pointer so the answer
+	// captured deep in a call reaches the result that call returns.
+	terminal     *workflowTerminal
+	terminalHeld bool
+	reviewOutput func(string) error
+	userReply    *workflowUserReply
+	replyRoot    string
+	presentation []workflowPresentation
+
+	panelCtl *panelController
 }
 
 func Run(program string, args []string, streams IO) int {
