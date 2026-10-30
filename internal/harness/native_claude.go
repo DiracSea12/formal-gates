@@ -142,6 +142,9 @@ func claudeSelection(request, event any) map[string]any {
 	return streamSelection(request, event)
 }
 
+// Claude accepts an auto-compact window of "auto" or tokens in this range.
+const claudeAutoCompactMin, claudeAutoCompactMax = 100000, 1000000
+
 func claudeValidateOptions(request any) error {
 	for key, value := range objectOrEmpty(getOf(request, "options")) {
 		text, ok := value.(string)
@@ -150,7 +153,7 @@ func claudeValidateOptions(request any) error {
 				continue
 			}
 			number, err := strconv.ParseInt(text, 10, 64)
-			if err == nil && number >= 100000 && number <= 1000000 {
+			if err == nil && number >= claudeAutoCompactMin && number <= claudeAutoCompactMax {
 				continue
 			}
 		}
@@ -173,7 +176,7 @@ func claudeCheckFastMode(request, response any) error {
 	return &blockedError{message: fmt.Sprintf("CLAUDE_CONFIG: fast mode %s was not applied (state=%s, reason=%s)", mode, state, nativeSelectionString(getOf(response, "fast_mode_disabled_reason")))}
 }
 
-func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, _ string) (host.SelectionCatalogue, error) {
+func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "Claude SDK initialize and get_settings"}
 	client, err := nativeSelectionControl(launch, workspace, directory, environment, "--safe-mode")
 	if err != nil {
@@ -246,7 +249,7 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 	}
 	catalogue.Default.Model = catalogue.Current.Model
 	catalogue.Default.Effort = catalogue.Current.Effort
-	catalogue.Options = []host.SelectionOption{{ID: "autoCompactWindow", Label: "自动压缩阈值（auto 或 100000–1000000）", Kind: "text"}}
+	catalogue.Options = []host.SelectionOption{{ID: "autoCompactWindow", Label: fmt.Sprintf("自动压缩阈值（auto 或 %d–%d）", claudeAutoCompactMin, claudeAutoCompactMax), Kind: "text"}}
 	if window := getOf(effective, "autoCompactWindow"); window != nil {
 		value := textOf(window)
 		catalogue.Options[0].Current = value
@@ -262,34 +265,37 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 	return catalogue, nil
 }
 
+// claudeExecute runs after the common execution checked the request's options.
 func claudeExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
-	if err := claudeValidateOptions(request); err != nil {
-		return nil, err
-	}
 	if !probe && nativeSelectionString(getOf(getOf(request, "options"), "fast_mode")) != "" {
-		binding, err := nativeExecutionBinding(request, claudeCaptureBinding)
-		if err != nil {
+		if err := claudePrecheckFastMode(request, directory); err != nil {
 			return nil, err
 		}
-		args := []string{"--safe-mode", "--fast-mode", nativeSelectionString(getOf(getOf(request, "options"), "fast_mode"))}
-		if model := nativeSelectionString(getOf(request, "model")); model != "" {
-			args = append(args, "--model", model)
-		}
-		client, err := nativeSelectionControl(objectOrEmpty(getOf(binding, "launch")), nativeSelectionString(getOf(request, "workspace")), directory, nativeBindingEnvironment(binding), args...)
-		if err != nil {
-			return nil, err
-		}
-		defer client.close()
-		initialized, err := nativeControlRequest(client, "initialize")
-		if err != nil {
-			return nil, err
-		}
-		if err := claudeCheckFastMode(request, initialized); err != nil {
-			return nil, err
-		}
-		client.close()
 	}
 	return streamExecute(claudeStream, request, directory, probe)
+}
+
+// claudePrecheckFastMode asks Claude whether the requested speed is available
+// before the run spends a model call on it.
+func claudePrecheckFastMode(request any, directory string) error {
+	binding, err := nativeExecutionBinding(request, claudeCaptureBinding)
+	if err != nil {
+		return err
+	}
+	args := []string{"--safe-mode", "--fast-mode", nativeSelectionString(getOf(getOf(request, "options"), "fast_mode"))}
+	if model := nativeSelectionString(getOf(request, "model")); model != "" {
+		args = append(args, "--model", model)
+	}
+	client, err := nativeSelectionControl(objectOrEmpty(getOf(binding, "launch")), nativeSelectionString(getOf(request, "workspace")), directory, nativeBindingEnvironment(binding), args...)
+	if err != nil {
+		return err
+	}
+	defer client.close()
+	initialized, err := nativeControlRequest(client, "initialize")
+	if err != nil {
+		return err
+	}
+	return claudeCheckFastMode(request, initialized)
 }
 func claudeReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
 	return streamReconcile(claudeStream, directory, process)
@@ -310,9 +316,6 @@ func claudeProbe(launch map[string]any, workspace string, environment map[string
 	return map[string]any{"provider": "claude", "executable": executable, "version": strings.TrimSpace(string(version)), "capabilities": map[string]any{"source": "cli-version", "selection_observed": false}, "selection": map[string]any{}, "model_calls": 0}, nil
 }
 func claudeArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, _ string) ([]string, string, error) {
-	if err := claudeValidateOptions(request); err != nil {
-		return nil, "", err
-	}
 	argv := nativeArgv(launch, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--permission-prompt-tool", "stdio")
 	server, err := nativeToolServer(directory)
 	if err != nil {

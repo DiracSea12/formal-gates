@@ -263,8 +263,7 @@ func TestSavedExecutionRefreshesReadyAndPreservesClaim(t *testing.T) {
 	originalOptions := platform.options
 	platform.options = func(root, target string, native map[string]string, model string) (host.SelectionCatalogue, error) {
 		catalogue, err := originalOptions(root, target, native, model)
-		min, max := int64(10), int64(10000)
-		catalogue.Models[1].Options = []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer", Min: &min, Max: &max}}
+		catalogue.Models[1].Options = []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer"}}
 		return catalogue, err
 	}
 
@@ -404,8 +403,7 @@ func TestQAExecutionGroupsSelectAndRetainTheirWholePipeline(t *testing.T) {
 }
 
 func TestNativeExecutionOptionsValidateAdvertisedValues(t *testing.T) {
-	min, max := int64(10), int64(100)
-	catalogue := host.SelectionCatalogue{Current: host.ModelSelection{Model: "m"}, Models: []host.ModelOption{{Value: "m", Options: []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer", Min: &min, Max: &max}, {ID: "observed", Kind: "display", Current: "native"}, {ID: "window", Kind: "text"}}}}}
+	catalogue := host.SelectionCatalogue{Current: host.ModelSelection{Model: "m"}, Models: []host.ModelOption{{Value: "m", Options: []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer"}, {ID: "observed", Kind: "display", Current: "native"}, {ID: "window", Kind: "text"}}}}}
 	for _, test := range []struct {
 		name    string
 		options map[string]string
@@ -418,8 +416,6 @@ func TestNativeExecutionOptionsValidateAdvertisedValues(t *testing.T) {
 		{"unknown", map[string]string{"imaginary": "yes"}, false},
 		{"enum", map[string]string{"speed": "impossible"}, false},
 		{"integer", map[string]string{"context": "10.5"}, false},
-		{"below", map[string]string{"context": "9"}, false},
-		{"above", map[string]string{"context": "101"}, false},
 		{"readonly", map[string]string{"observed": "changed"}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

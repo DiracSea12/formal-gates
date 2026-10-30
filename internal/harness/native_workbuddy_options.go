@@ -148,38 +148,34 @@ func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt 
 	if err := client.send(map[string]any{"type": "control_request", "request_id": "workbuddy-options", "request": control}); err != nil {
 		return err
 	}
-	for {
-		frame, err := client.receive(nil)
-		if err != nil {
-			return err
-		}
-		response := getOf(frame, "response")
-		if getOf(frame, "type") != "control_response" || getOf(response, "request_id") != "workbuddy-options" {
-			return fmt.Errorf("WORKBUDDY_CONFIG: unexpected native message before configuration acknowledgement")
-		}
-		body, err := CanonicalJSON(frame)
-		if err != nil {
-			return err
-		}
-		events, err := os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			return err
-		}
-		_, err = events.Write(append(body, '\n'))
-		closeErr := events.Close()
-		if err != nil {
-			return err
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if getOf(getOf(response, "response"), "session_id") != identity {
-			return fmt.Errorf("WORKBUDDY_CONFIG: configuration acknowledgement has another session identity")
-		}
-		if err := workbuddyCheckOptionAcknowledgement(config, response); err != nil {
-			return err
-		}
-		break
+	frame, err := client.receive(nil)
+	if err != nil {
+		return err
+	}
+	response := getOf(frame, "response")
+	if getOf(frame, "type") != "control_response" || getOf(response, "request_id") != "workbuddy-options" {
+		return fmt.Errorf("WORKBUDDY_CONFIG: unexpected native message before configuration acknowledgement")
+	}
+	body, err := CanonicalJSON(frame)
+	if err != nil {
+		return err
+	}
+	events, err := os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = events.Write(append(body, '\n'))
+	if closeErr := events.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if getOf(getOf(response, "response"), "session_id") != identity {
+		return fmt.Errorf("WORKBUDDY_CONFIG: configuration acknowledgement has another session identity")
+	}
+	if err := workbuddyCheckOptionAcknowledgement(config, response); err != nil {
+		return err
 	}
 	return workbuddySendPrompt(client, prompt)
 }

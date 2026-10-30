@@ -152,7 +152,7 @@ exec '`+strings.ReplaceAll(executable, "'", `'"'"'`)+`' "$@"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	catalogue, err := workbuddySelectionOptions(map[string]any{"executable": wrapper}, root, t.TempDir(), map[string]string{}, "selected")
+	catalogue, err := workbuddySelectionOptions(map[string]any{"executable": wrapper}, root, t.TempDir(), map[string]string{})
 	if err != nil {
 		t.Fatal(err)
 	}

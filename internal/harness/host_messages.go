@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/engine/encoder"
+	"formal-gates/internal/engine/protocol"
 )
 
 func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (any, error) {
@@ -38,19 +39,10 @@ func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (a
 		if err != nil {
 			return nil, err
 		}
-		lines := strings.SplitAfter(string(body), "\n")
-		if lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		from, to := a.From, a.To
-		if from == 0 {
-			from = 1
-		}
-		if to == 0 {
-			to = min(from+119, len(lines))
-		}
-		empty := len(lines) == 0 && from == 1 && to == 0
-		if !empty && (from < 1 || to < from || to > len(lines)) {
+		lines := textLines(string(body))
+		from, to, ok := linePage(lines, a.From, a.To)
+		// An empty payload reads as its one empty page.
+		if !ok && !(len(lines) == 0 && from == 1 && to == 0) {
 			return nil, fmt.Errorf("payload line range is outside the original text")
 		}
 		return map[string]any{"messageRead": a.Read, "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to], "contentDigest": encoder.Digest(body)}, nil
@@ -105,7 +97,7 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 			if len(fact.Paths) != 1 || fact.Paths[0] != message.ID {
 				continue
 			}
-			if (message.Status == "ACCEPTED" || message.Status == "UNKNOWN" || message.Status == "FAILED") && t.action != "" && message.ActionID != t.action {
+			if t.historical(message) {
 				return nil, fmt.Errorf("MESSAGE_BINDING: earlier delivery is read-only context, not a new acknowledgement")
 			}
 			if message.Status != "SENDING" && message.Status != "ACCEPTED" {
@@ -123,10 +115,7 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 	if a.Entry == 0 {
 		entries := []map[string]any{}
 		for index, message := range messages {
-			lines := strings.SplitAfter(message.Text, "\n")
-			if lines[len(lines)-1] == "" {
-				lines = lines[:len(lines)-1]
-			}
+			lines := textLines(message.Text)
 			summary := []rune(strings.TrimSpace(strings.SplitN(message.Text, "\n", 2)[0]))
 			if len(summary) > 160 {
 				summary = append(summary[:160], '…')
@@ -135,7 +124,7 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 				summary = []rune("Withdrawn by the user; retained in the original message record.")
 			}
 			entry := map[string]any{"entry": index + 1, "summary": string(summary), "status": message.Status, "lines": len(lines)}
-			if (message.Status == "ACCEPTED" || message.Status == "UNKNOWN" || message.Status == "FAILED") && t.action != "" && message.ActionID != t.action {
+			if t.historical(message) {
 				entry["historical"] = true
 			}
 			entries = append(entries, entry)
@@ -146,18 +135,9 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 		return nil, fmt.Errorf("select an original message entry")
 	}
 	message := messages[a.Entry-1]
-	lines := strings.SplitAfter(message.Text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	from, to := a.From, a.To
-	if from == 0 {
-		from = 1
-	}
-	if to == 0 {
-		to = min(from+119, len(lines))
-	}
-	if from < 1 || to < from || to > len(lines) {
+	lines := textLines(message.Text)
+	from, to, ok := linePage(lines, a.From, a.To)
+	if !ok {
 		return nil, fmt.Errorf("message line range is outside the original text")
 	}
 	claimed, err := t.services[0].Messages(t.directory, ref.Session, a.Entry)
@@ -184,7 +164,7 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 		number, err = t.publish(nativeToolFact{Kind: "message", Paths: []string{message.ID}})
 	}
 	result := map[string]any{"read": number, "entry": a.Entry, "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to], "instruction": "Acknowledge this API delivery with workspace action=message and this read number. Read further pages as needed; acknowledgement does not assert full reading."}
-	if (message.Status == "ACCEPTED" || message.Status == "UNKNOWN" || message.Status == "FAILED") && t.action != "" && message.ActionID != t.action {
+	if t.historical(message) {
 		result["historical"] = true
 		result["instruction"] = "This is read-only context from an earlier worker. Its original delivery outcome is shown by status; there is no new delivery acknowledgement. Read further pages as needed."
 		result["status"] = message.Status
@@ -193,4 +173,31 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 		}
 	}
 	return result, err
+}
+
+// historical reports whether a message was delivered to an earlier worker:
+// it is read-only context for this one, with no new acknowledgement.
+func (t *nativeWorkspaceTools) historical(message protocol.TaskMessage) bool {
+	return (message.Status == "ACCEPTED" || message.Status == "UNKNOWN" || message.Status == "FAILED") && t.action != "" && message.ActionID != t.action
+}
+
+// textLines splits text into lines that keep their line endings.
+func textLines(text string) []string {
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+// linePage resolves a 1-based inclusive page of lines: an omitted start is the
+// first line and an omitted end covers up to 120 lines.
+func linePage(lines []string, from, to int) (int, int, bool) {
+	if from == 0 {
+		from = 1
+	}
+	if to == 0 {
+		to = min(from+119, len(lines))
+	}
+	return from, to, from >= 1 && to >= from && to <= len(lines)
 }

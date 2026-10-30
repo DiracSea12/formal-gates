@@ -40,7 +40,7 @@ func TestClaudeCatalogueRetainsAllNativeEffortsAndDefaults(t *testing.T) {
 		{On: `"subtype":"initialize"`, Send: `{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"models":[{"value":"original","supportedEffortLevels":["high"]},{"value":"other","supportedEffortLevels":["low"],"supportsFastMode":true},{"value":"unsupported","supportsEffort":false},{"value":"unreported"}]}}}`},
 		{On: `"subtype":"get_settings"`, Send: `{"type":"control_response","response":{"subtype":"success","request_id":"models-2","response":{"effective":{"autoCompactWindow":123456},"applied":{"model":"original","effort":"high"}}}}`},
 	}})
-	cat, err := claudeSelectionOptions(map[string]any{"executable": executable}, root, t.TempDir(), nil, "other")
+	cat, err := claudeSelectionOptions(map[string]any{"executable": executable}, root, t.TempDir(), nil)
 	if err != nil || len(cat.Models) != 4 || !reflect.DeepEqual(cat.Models[0].Efforts, []string{"high"}) || !reflect.DeepEqual(cat.Models[1].Efforts, []string{"low"}) || cat.Models[1].Options[0].ID != "fast_mode" || cat.Models[2].Efforts == nil || cat.Models[3].Efforts != nil || cat.Default.Effort != "high" || cat.Default.Options["autoCompactWindow"] != "123456" {
 		t.Fatalf("full native catalogue: %+v %v", cat, err)
 	}
@@ -68,7 +68,7 @@ else {require('readline').createInterface({input:process.stdin}).on('line',s=>{c
 	if err := os.WriteFile(script, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cat, err := workbuddySelectionOptions(map[string]any{"executable": node, "script": script}, root, t.TempDir(), map[string]string{"CATALOGUE_CALLS": echo}, "other")
+	cat, err := workbuddySelectionOptions(map[string]any{"executable": node, "script": script}, root, t.TempDir(), map[string]string{"CATALOGUE_CALLS": echo})
 	if err != nil || len(cat.Models) != 2 || !reflect.DeepEqual(cat.Models[0].Efforts, []string{"low", "high"}) || !reflect.DeepEqual(cat.Models[1].Efforts, []string{"low", "high"}) || cat.Models[0].Options[0].Current != "100" || cat.Models[1].Options[0].Current != "300" || cat.Models[1].DefaultEffort != "high" || cat.Options[0].Current != "345678" || cat.Current.Options["context_window"] != "100" {
 		t.Fatalf("full native catalogue: %+v %v", cat, err)
 	}

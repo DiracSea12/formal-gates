@@ -17,7 +17,7 @@ import (
 
 var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyCaptureBinding, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyArguments, selection: streamSelection, checkSelection: workbuddyCheckSelection, sessionUnavailable: streamSessionUnavailable, prepareInput: workbuddyPrepareInput, hooks: workbuddyStreamHooks, interaction: workbuddyHoldPermission, cleanup: workbuddyCleanup, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, repeatedInit: workbuddyRepeatedInit, usageTranscript: workbuddyUsageTranscript}
 
-func workbuddySelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string, _ string) (host.SelectionCatalogue, error) {
+func workbuddySelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "WorkBuddy initialize and get_available_models"}
 	runtimeLaunch, err := workbuddyRuntimeLaunch(launch)
 	if err != nil {
@@ -302,9 +302,6 @@ func workbuddyReconcile(directory string, process any, services ...ExecutionServ
 func workbuddyArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, prompt string) ([]string, string, error) {
 	runtimeLaunch, err := workbuddyRuntimeLaunch(launch)
 	if err != nil {
-		return nil, "", err
-	}
-	if _, err := workbuddyOptionConfig(request); err != nil {
 		return nil, "", err
 	}
 	effort, _ := getOf(request, "reasoning_effort").(string)

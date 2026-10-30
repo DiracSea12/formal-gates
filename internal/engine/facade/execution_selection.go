@@ -358,9 +358,8 @@ func validateExecutionChoice(choice protocol.ExecutionChoice, catalogue host.Sel
 				return fmt.Errorf("native option %q requires a non-empty string", id)
 			}
 		case "integer":
-			n, err := strconv.ParseInt(value, 10, 64)
-			if err != nil || option.Min != nil && n < *option.Min || option.Max != nil && n > *option.Max {
-				return fmt.Errorf("native option %q is outside its integer bounds", id)
+			if _, err := strconv.ParseInt(value, 10, 64); err != nil {
+				return fmt.Errorf("native option %q requires an integer", id)
 			}
 		default:
 			return fmt.Errorf("native option %q is not writable", id)

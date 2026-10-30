@@ -27,8 +27,8 @@ func TestWorkBuddyContextCatalogueKeepsEachNativeBudget(t *testing.T) {
 	if !reflect.DeepEqual(workbuddyContextLengths(listOf(getOf(raw, "rawModels"))[0]), []string{"321000", "654000"}) {
 		t.Fatal("native integer filtering, max constraint or ordering changed")
 	}
-	if len(catalogue.Options) != 1 || catalogue.Options[0].ID != "autoCompactWindow" || catalogue.Options[0].Kind != "integer" || catalogue.Options[0].Min != nil || catalogue.Options[0].Max != nil {
-		t.Fatalf("compression is separate and has no invented range: %+v", catalogue.Options)
+	if len(catalogue.Options) != 1 || catalogue.Options[0].ID != "autoCompactWindow" || catalogue.Options[0].Kind != "integer" {
+		t.Fatalf("compression is a separate integer option: %+v", catalogue.Options)
 	}
 }
 

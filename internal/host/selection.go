@@ -17,8 +17,6 @@ type SelectionOption struct {
 	Kind    string                 `json:"kind"`
 	Choices []SelectionOptionValue `json:"choices,omitempty"`
 	Current string                 `json:"current,omitempty"`
-	Min     *int64                 `json:"min,omitempty"`
-	Max     *int64                 `json:"max,omitempty"`
 }
 
 type ModelOption struct {

@@ -17,7 +17,7 @@ func TestClaudeMetadataUsesSafeModeWithoutSettingsOverride(t *testing.T) {
 			{On: `"subtype":"initialize"`, Send: `{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"models":[{"value":"native","resolvedModel":"native-model","displayName":"Native model","supportedEffortLevels":["low","high"]}]}}}`},
 			{On: `"subtype":"get_settings"`, Send: `{"type":"control_response","response":{"subtype":"success","request_id":"models-2","response":{"effective":{},"applied":{"model":"native","effort":"high"}}}}`},
 		}})
-	catalogue, err := claudeSelectionOptions(map[string]any{"executable": executable}, root, directory, nil, "native-model")
+	catalogue, err := claudeSelectionOptions(map[string]any{"executable": executable}, root, directory, nil)
 	if err != nil || len(catalogue.Models) != 1 || catalogue.Current.Model != "native-model" || catalogue.Current.Effort != "high" || !reflect.DeepEqual(catalogue.Models[0].Efforts, []string{"low", "high"}) {
 		t.Fatalf("native catalogue: %+v, %v", catalogue, err)
 	}

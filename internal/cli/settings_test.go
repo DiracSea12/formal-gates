@@ -533,8 +533,7 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	}
 	home := t.TempDir()
 	platform := &settingsSelectionPlatform{descriptor: host.Descriptor{ID: "settings-native-options"}, root: root, target: admission.Target}
-	min, max := int64(10), int64(10000)
-	platform.options = []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer", Min: &min, Max: &max}}
+	platform.options = []host.SelectionOption{{ID: "speed", Kind: "select", Choices: []host.SelectionOptionValue{{Value: "fast"}, {Value: "normal"}}}, {ID: "context", Kind: "integer"}}
 
 	if err := host.Register(platform); err != nil {
 		t.Fatal(err)

@@ -1049,15 +1049,9 @@ func (t *nativeWorkspaceTools) readContext(a nativeWorkspaceArguments) (any, err
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.SplitAfter(string(body), "\n")
-	from, to := a.From, a.To
-	if from == 0 {
-		from = 1
-	}
-	if to == 0 {
-		to = min(len(lines), from+119)
-	}
-	if from < 1 || to < from || to > len(lines) {
+	lines := textLines(string(body))
+	from, to, ok := linePage(lines, a.From, a.To)
+	if !ok {
 		return nil, fmt.Errorf("context line range is outside the original entry")
 	}
 	number, err := t.publish(nativeToolFact{Kind: "context", Content: body})

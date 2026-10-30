@@ -104,7 +104,7 @@ if (JSON.stringify(args) === JSON.stringify(["config", "get", "autoCompactWindow
 	environment := nativeBindingEnvironment(binding)
 	environment["CODEBUDDY_FORCE_LITE_WB_BUNDLE"] = "1"
 	for _, target := range []string{"", "native-selected"} {
-		catalogue, err := workbuddySelectionOptions(launch, home, t.TempDir(), environment, target)
+		catalogue, err := workbuddySelectionOptions(launch, home, t.TempDir(), environment)
 		if err != nil {
 			t.Fatal(err)
 		}

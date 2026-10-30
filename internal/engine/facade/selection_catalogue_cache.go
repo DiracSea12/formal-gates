@@ -188,14 +188,6 @@ func cloneSelectionOptions(in []host.SelectionOption) []host.SelectionOption {
 		if option.Choices != nil {
 			option.Choices = append([]host.SelectionOptionValue{}, option.Choices...)
 		}
-		if option.Min != nil {
-			v := *option.Min
-			option.Min = &v
-		}
-		if option.Max != nil {
-			v := *option.Max
-			option.Max = &v
-		}
 		out[i] = option
 	}
 	return out

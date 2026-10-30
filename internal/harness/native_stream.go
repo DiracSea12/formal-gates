@@ -22,7 +22,7 @@ type streamAdapter struct {
 	provider, prefix   string
 	capture            func() (map[string]any, error)
 	probe              func(map[string]any, string, map[string]string) (map[string]any, error)
-	selectionOptions   func(map[string]any, string, string, map[string]string, string) (host.SelectionCatalogue, error)
+	selectionOptions   func(map[string]any, string, string, map[string]string) (host.SelectionCatalogue, error)
 	arguments          func(any, string, map[string]any, string, map[string]string, string) ([]string, string, error)
 	selection          func(any, any) map[string]any
 	checkSelection     func(any, map[string]any) error
@@ -46,7 +46,7 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 	workspace, _ := getOf(request, "workspace").(string)
 	if probe {
 		if getOf(request, "selection_options") == true && adapter.selectionOptions != nil {
-			catalogue, err := adapter.selectionOptions(launch, workspace, directory, environment, nativeSelectionString(getOf(request, "selection_model")))
+			catalogue, err := adapter.selectionOptions(launch, workspace, directory, environment)
 			return map[string]any{"selection_options": catalogue, "model_calls": 0}, err
 		}
 		return adapter.probe(launch, workspace, environment)
