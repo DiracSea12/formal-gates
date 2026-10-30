@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -118,7 +120,7 @@ func runDOM(t *testing.T, browser, url string, args ...string) string {
 	// a loaded runner; a genuinely stuck browser still fails at the deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, browser, cmdArgs...).CombinedOutput()
+	out, err := browserCommand(ctx, browser, cmdArgs...).CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("browser timed out; partial dump is not evidence:\n%.20000s", out)
 	}
@@ -412,6 +414,19 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 
 // cdpDOM drives the panel through the test-only CDP probe so the page runs at
 // an exact CSS device viewport --window-size cannot guarantee.
+// browserCommand runs a browser, or the probe that launches one, so that a
+// deadline stops the whole process tree; stopping only the started process
+// leaves browser children running across test runs.
+func browserCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if goruntime.GOOS == "windows" {
+		cmd.Cancel = func() error {
+			return exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run()
+		}
+	}
+	return cmd
+}
+
 func cdpDOM(t *testing.T, browser, url string, width, height int, screenshots ...string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -421,7 +436,7 @@ func cdpDOM(t *testing.T, browser, url string, width, height int, screenshots ..
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	args := append([]string{filepath.Join("testdata", "cdp_probe.js"), browser, url, fmt.Sprint(width), fmt.Sprint(height)}, screenshots...)
-	out, err := exec.CommandContext(ctx, node, args...).CombinedOutput()
+	out, err := browserCommand(ctx, node, args...).CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("cdp probe timed out:\n%.2000s", out)
 	}
@@ -464,7 +479,7 @@ func TestPanelDOMDesktopScreenshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// Same headless-browser constraint as runDOM.
-	cmd := exec.CommandContext(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir="+profile,
+	cmd := browserCommand(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir="+profile,
 		"--window-size=1440,900", "--virtual-time-budget=15000", "--screenshot="+shot, window.URL)
 	if body, err := cmd.CombinedOutput(); err != nil {
 		// The rendered file is the evidence: a browser that wrote it but could
@@ -905,9 +920,29 @@ func execselMiddleware(log *tupleLog) func(http.Handler) http.Handler {
 // same-node response must never append into the newer form, an unsaved draft
 // still queries the catalogue through the builtin base, and a duplicate new
 // name is refused without touching the draft or library.
+// withoutExecutables drops PATH entries that provide any of names, so a
+// fixture can rely on a platform being absent whatever the machine installs.
+func withoutExecutables(t *testing.T, names ...string) {
+	t.Helper()
+	var kept []string
+	for _, directory := range filepath.SplitList(os.Getenv("PATH")) {
+		provides := false
+		for _, name := range names {
+			if _, err := exec.LookPath(filepath.Join(directory, name)); err == nil {
+				provides = true
+			}
+		}
+		if !provides {
+			kept = append(kept, directory)
+		}
+	}
+	t.Setenv("PATH", strings.Join(kept, string(os.PathListSeparator)))
+}
+
 func TestPanelDOMDynamicSelect(t *testing.T) {
 	browser := panelBrowser(t)
 	home := panelHome(t)
+	withoutExecutables(t, "devin", "devin-desktop")
 	root := t.TempDir()
 	if _, err := settings.SaveConfiguration(root, home, "project", "工作", "", nil); err != nil {
 		t.Fatal(err)
@@ -959,10 +994,12 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 			t.Fatalf("catalogue query did not use its library or bound run context: %q", entry)
 		}
 	}
-	// Nodes and configurations share provider/model answers, including the
-	// same native catalogue reached through different saved overrides.
+	// Nodes and configurations share each provider/model answer; an explicit
+	// platform asks once for its own key, and a refresh invalidates only its
+	// platform's entries.
 	want := []string{
 		"默认|development|||",
+		"默认|development|codex||",
 		"默认|development|zcode||",
 		"默认|development|zcode|model-B2|",
 		"默认|development|zcode|model-B|",
@@ -973,7 +1010,6 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 		"默认|development|codex|model-A|",
 		"默认|development|codex|model-A|",
 		"宿主配置|development|zcode||options-lock",
-		"默认|development|zcode||",
 	}
 	if got := log.all(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("option queries = %v, want exactly %v", got, want)

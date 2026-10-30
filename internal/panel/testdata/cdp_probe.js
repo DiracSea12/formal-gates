@@ -4,7 +4,7 @@
 // the in-page script finishes. No production code knows about this file.
 // Usage: node cdp_probe.js <browserPath> <url> <width> <height> [shotPath]
 "use strict";
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const fs = require("fs"), path = require("path"), os = require("os");
 
 const [bin, url, w = "390", h = "844", shotPath = ""] = process.argv.slice(2);
@@ -16,7 +16,17 @@ const proc = spawn(bin, [
 	"--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-extensions",
 	"--window-size=" + width + "," + height,
 	"--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank",
-], { stdio: ["ignore", "ignore", "pipe"] });
+], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
+// Killing only the launched process leaves its renderer and utility
+// processes running; they accumulate across runs and slow later launches.
+// Every exit stops the whole browser tree and removes its profile.
+function stopBrowser() {
+	try {
+		if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+		else process.kill(-proc.pid, "SIGKILL");
+	} catch {}
+	try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A browser that never starts is diagnosed from its own exit status and
 // stderr tail; a loaded runner can take far longer than a few seconds to
@@ -28,7 +38,7 @@ proc.stderr.on("data", d => { stderrTail = (stderrTail + d).slice(-2000); });
 const bail = msg => {
 	const detail = [childStatus, stderrTail.replace(/\s+/g, " ").trim().slice(-600)].filter(Boolean);
 	console.log("RESULT\nFAIL cdp-probe " + msg + (detail.length ? " (" + detail.join("; ") + ")" : ""));
-	try { proc.kill(); } catch {}
+	stopBrowser();
 	process.exit(0);
 };
 
@@ -68,7 +78,7 @@ async function devtoolsPort() {
 	if (footer) {
 		console.log(await require("./footer_hit_targets.js")(send, url));
 		ws.close();
-		proc.kill();
+		stopBrowser();
 		return;
 	}
 	// Wait until #domresult reports END or a driver crash.
@@ -86,6 +96,6 @@ async function devtoolsPort() {
 		fs.writeFileSync(shotPath, Buffer.from(shot.data, "base64"));
 	}
 	try { ws.close(); } catch {}
-	proc.kill();
+	stopBrowser();
 	process.exit(0);
 })().catch(e => bail(e && e.message));
