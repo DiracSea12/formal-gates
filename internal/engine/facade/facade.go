@@ -20,7 +20,6 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/cost"
-	"formal-gates/internal/engine/compatibility"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/definition"
@@ -2329,7 +2328,7 @@ func Diagnose(path string, packageDigest, targetIdentity string) (DiagnosticRepo
 			} else if value, ok := raw["termination"]; ok {
 				content, _ = json.Marshal(value)
 			}
-			checkErr = compatibility.CheckState(observed.StateSchemaVersion, content, map[string]func([]byte) error{encoder.StateSchemaVersion: func(data []byte) error { var state protocol.State; return state.UnmarshalJSON(data) }})
+			checkErr = checkStateFormat(observed.StateSchemaVersion, content, func(data []byte) error { var state protocol.State; return state.UnmarshalJSON(data) })
 		}
 		if checkErr != nil {
 			report.Integrity = "unsupported"
@@ -2542,7 +2541,7 @@ func runDirectoryEstablished(stateDir string) (bool, error) {
 // （request.json 只是 StartRequest 的纯投影——无 state 即无 run，「request
 // 先于 state」的不变量不受影响），stateDir 内容与 intent 一并清除，让同
 // 一 bootstrap 路径重建。
-func recoverStartIntent(root, runID string, confirmation IntakeConfirmationReceipt) (*compatibility.Resolved, error) {
+func recoverStartIntent(root, runID string, confirmation IntakeConfirmationReceipt) (*ruleDefinition, error) {
 	path := startIntentPath(root, runID)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -2566,7 +2565,7 @@ func recoverStartIntent(root, runID string, confirmation IntakeConfirmationRecei
 	if !intent.Admission.matchesRoot(root) {
 		return nil, fmt.Errorf("UNREGISTERED_INSTALL: start intent root does not match its admitted root")
 	}
-	var recovered *compatibility.Resolved
+	var recovered *ruleDefinition
 	if ResolveInstallation != nil || intent.DefinitionDigest != "" || intent.DefinitionSource != "" {
 		version := intent.DefinitionVersion
 		if version == "" {

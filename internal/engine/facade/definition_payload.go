@@ -4,18 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 
 	"formal-gates/internal/atomicfile"
-	"formal-gates/internal/engine/compatibility"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/worker"
 )
 
 func (f *Facade) ensureDefinitionPayload() error {
@@ -92,28 +90,47 @@ func originalEnvelope(stateDir string) (Envelope, error) {
 	return Envelope{}, err
 }
 
-func resolveDefinitionPayload(stateDir string, env Envelope) (compatibility.Resolved, error) {
+// ruleDefinition is a run's workflow rules and their encoded bytes.
+type ruleDefinition struct {
+	Definition *compiler.CompiledDefinition
+	Payload    []byte
+}
+
+// resolveDefinitionPayload binds a run to the built-in definition, the only
+// one this binary implements: its envelope and any stored rules must match it
+// exactly. Contract tests prove the built-in definition is fully implemented.
+func resolveDefinitionPayload(stateDir string, env Envelope) (ruleDefinition, error) {
 	if env.Writer != persistence.Writer {
-		return compatibility.Resolved{}, unsupported("writer", persistence.Writer, env.Writer)
+		return ruleDefinition{}, unsupported("writer", persistence.Writer, env.Writer)
 	}
 	if env.WorkflowDefinitionVersion != definition.WorkflowDefinitionVersion {
-		return compatibility.Resolved{}, unsupported("workflowDefinitionVersion", definition.WorkflowDefinitionVersion, env.WorkflowDefinitionVersion)
-	}
-	if env.DefinitionDigest != definition.WorkflowDefinitionDigest {
-		return compatibility.Resolved{}, unsupported("definitionDigest", definition.WorkflowDefinitionDigest, env.DefinitionDigest)
+		return ruleDefinition{}, unsupported("workflowDefinitionVersion", definition.WorkflowDefinitionVersion, env.WorkflowDefinitionVersion)
 	}
 	current, err := currentDefinitionPayload()
 	if err != nil {
-		return compatibility.Resolved{}, err
+		return ruleDefinition{}, err
 	}
-	payload, err := os.ReadFile(filepath.Join(stateDir, "workflow.json"))
+	if digest := encoder.Digest(current); env.DefinitionDigest != definition.WorkflowDefinitionDigest || env.DefinitionDigest != digest {
+		return ruleDefinition{}, unsupported("definitionDigest", digest, env.DefinitionDigest)
+	}
+	stored, err := os.ReadFile(filepath.Join(stateDir, "workflow.json"))
+	if err == nil && !bytes.Equal(stored, current) {
+		return ruleDefinition{}, unsupported("definition payload", env.DefinitionDigest, encoder.Digest(stored))
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return compatibility.Resolved{}, err
+		return ruleDefinition{}, err
 	}
-	return compatibility.Resolve(compatibility.Definition{Version: env.WorkflowDefinitionVersion, Digest: env.DefinitionDigest, Payload: payload, Current: current}, definition.Registry(), func(cd *compiler.CompiledDefinition) error {
-		if err := protocol.ValidateRuntimeDefinition(cd, definition.Registry()); err != nil {
-			return err
-		}
-		return worker.ValidateDefinition(cd)
-	})
+	compiled, err := encoder.Decode(current)
+	return ruleDefinition{Definition: compiled, Payload: current}, err
+}
+
+// checkStateFormat reads a run's state content with its format's reader.
+func checkStateFormat(schema string, content []byte, read func([]byte) error) error {
+	if schema != encoder.StateSchemaVersion {
+		return unsupported("stateSchemaVersion", encoder.StateSchemaVersion, schema)
+	}
+	if err := read(content); err != nil {
+		return fmt.Errorf("UNSUPPORTED_RUN_VERSION: state format %q: %w", schema, err)
+	}
+	return nil
 }

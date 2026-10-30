@@ -9,9 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"formal-gates/internal/engine/compatibility"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/protocol"
 )
@@ -20,7 +18,7 @@ type originalRun struct {
 	root, dir string
 	request   StartRequest
 	envelope  Envelope
-	rules     compatibility.Resolved
+	rules     ruleDefinition
 }
 
 func loadOriginalRun(root, runID string) (originalRun, error) {
@@ -127,7 +125,7 @@ func (original originalRun) loadState(cfg protocol.Config, acquire func() (func(
 	if err != nil {
 		return result, err
 	}
-	if err := compatibility.CheckState(env.StateSchemaVersion, content, map[string]func([]byte) error{encoder.StateSchemaVersion: result.engine.ValidateStateContent}); err != nil {
+	if err := checkStateFormat(env.StateSchemaVersion, content, result.engine.ValidateStateContent); err != nil {
 		return result, err
 	}
 	return result, nil
