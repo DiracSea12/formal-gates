@@ -26,7 +26,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	serviceStopped := make(chan struct{})
 	go func() { defer close(serviceStopped); service.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
-	window, err := service.Server.NewWindow(root, candidate, "")
+	window, err := service.Server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	if err := os.WriteFile(otherPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	other, err := service.Server.NewWindow(root, otherPath, "")
+	other, err := service.Server.NewWindow(root, otherPath, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,11 @@ func TestConversationStaleIntakeDoesNotResolveOtherWindow(t *testing.T) {
 	serviceStopped := make(chan struct{})
 	go func() { defer close(serviceStopped); service.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
-	window, err := service.Server.NewWindow(root, candidate, "")
+	window, err := service.Server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := service.Server.NewWindow(root, "", "")
+	other, err := service.Server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestPanelWaitCancellationLeavesWindowAndServiceShutdownReturnsResult(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

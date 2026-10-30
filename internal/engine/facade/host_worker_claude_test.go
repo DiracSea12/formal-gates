@@ -43,10 +43,10 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 	for _, issued := range run.WorkerMaterials {
 		material = issued
 	}
-	if _, err := f.PrepareHostWorker(material, "", "another-parent"); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
+	if _, err := f.PrepareHostWorker(material, "", "another-parent", nil); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
 		t.Fatal("unverified Claude controller dispatched a worker", err)
 	}
-	reserved, err := f.PrepareHostWorker(material, "", "native-parent")
+	reserved, err := f.PrepareHostWorker(material, "", "native-parent", nil)
 	if err != nil || reserved.Operation != "start" || reserved.Identity != "" {
 		t.Fatal("original reservation did not issue exactly one native start", reserved, err)
 	}
@@ -54,7 +54,7 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := reopened.PrepareHostWorker(material, "", "native-parent")
+	repeated, err := reopened.PrepareHostWorker(material, "", "native-parent", nil)
 	if err != nil || repeated.Operation != "" || repeated.Identity != "" {
 		t.Fatal("reentry dispatched an unknown native execution", repeated, err)
 	}
@@ -112,7 +112,7 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 			t.Fatal("unverified Claude controller changed workflow or cost state", err)
 		}
 	}
-	if _, err := reopened.ClaimHostWorker(material, "", "another-child", nativeHome); err == nil {
+	if _, err := reopened.ClaimHostWorker(material, "", "another-child", nativeHome, ""); err == nil {
 		t.Fatal("another caller claimed the native child")
 	}
 	projection, err := reopened.ProjectHostWorker(material, "")
@@ -127,7 +127,7 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.PrepareHostWorker(material, "", "another-parent"); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
+	if _, err := reopened.PrepareHostWorker(material, "", "another-parent", nil); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
 		t.Fatal("unverified Claude controller observed the bound child", err)
 	}
 	if after, err := os.ReadFile(requestPath); err != nil || !bytes.Equal(after, bound) {
@@ -137,7 +137,7 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 		t.Fatal("unverified Claude controller changed bound workflow or cost state", err)
 	}
 	for range 2 {
-		if _, err := reopened.ClaimHostWorker(material, "", "native-child", nativeHome); err != nil {
+		if _, err := reopened.ClaimHostWorker(material, "", "native-child", nativeHome, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -195,7 +195,7 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 		if progress, err := current.observeWorkerExecutions(snap.State); err != nil || progress {
 			t.Fatal("incomplete original terminal evidence advanced recovery", progress, err)
 		}
-		repeated, err := current.PrepareHostWorker(material, "", "native-parent")
+		repeated, err := current.PrepareHostWorker(material, "", "native-parent", nil)
 		if err != nil || repeated.Operation != "" || repeated.Identity != "native-child" || repeated.Material != material || repeated.Directory != reserved.Directory {
 			t.Fatal("pending reentry replaced the original native child", repeated, err)
 		}
@@ -283,7 +283,7 @@ func TestClaudeHostWorkerTerminationWaitsForOriginalEvidence(t *testing.T) {
 	for _, issued := range run.WorkerMaterials {
 		material = issued
 	}
-	reserved, err := f.PrepareHostWorker(material, "", "native-parent")
+	reserved, err := f.PrepareHostWorker(material, "", "native-parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestClaudeHostWorkerTerminationWaitsForOriginalEvidence(t *testing.T) {
 	eventsPath := filepath.Join(reserved.Directory, "native-events.jsonl")
 	appendRecord(eventsPath, map[string]any{"type": "session.append", "event": map[string]any{"uuid": "native-input", "agentId": "native-child", "message": map[string]any{"type": "user", "content": []any{map[string]any{"type": "text", "text": input}}}}})
 	appendRecord(eventsPath, map[string]any{"type": "turn.step", "event": map[string]any{"turnId": "native-turn", "agentId": "native-child", "index": 0, "model": "claude-opus-model", "effort": "max"}})
-	if _, err := f.ClaimHostWorker(material, "", "native-child", nativeHome); err != nil {
+	if _, err := f.ClaimHostWorker(material, "", "native-child", nativeHome, ""); err != nil {
 		t.Fatal(err)
 	}
 	bound, err := os.ReadFile(filepath.Join(reserved.Directory, "native-request.json"))

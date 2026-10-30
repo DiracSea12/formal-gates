@@ -1183,7 +1183,7 @@ func (c *nativeClient) receive(wait *time.Duration) (any, error) {
 			// The connection the pending requests belonged to is gone: they
 			// are invalidated before the closure propagates, so the old
 			// option ids stop being authorized answers.
-			c.invalidatePendings()
+			c.invalidatePendings("")
 			return nil, c.blocked(reason)
 		}
 		if c.hooks.received != nil {
@@ -1483,15 +1483,15 @@ func (c *nativeClient) observePendings(message map[string]any, arrival int64) {
 	}
 }
 
-// invalidatePendings withdraws the specified original request, or every pending
-// interaction when the connection is gone. Delivered and observed records keep
+// invalidatePendings withdraws the original request named by requestID, or
+// every pending interaction when requestID is empty because the connection is gone. Delivered and observed records keep
 // their status because those responses reached their original connection.
-func (c *nativeClient) invalidatePendings(requestID ...string) {
+func (c *nativeClient) invalidatePendings(requestID string) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	changed := false
 	for _, hold := range c.holdings {
-		if len(requestID) != 0 && hold.requestID != requestID[0] {
+		if requestID != "" && hold.requestID != requestID {
 			continue
 		}
 		if hold.status == "pending" {
@@ -1711,7 +1711,7 @@ func (c *nativeClient) timeoutError(method string) error {
 func (c *nativeClient) close() error {
 	c.closeOnce.Do(func() {
 		close(c.answerStop)
-		c.invalidatePendings()
+		c.invalidatePendings("")
 		c.stdin.Close()
 		waited := make(chan error, 1)
 		go func() { waited <- c.cmd.Wait() }()

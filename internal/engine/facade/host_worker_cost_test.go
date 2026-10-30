@@ -112,7 +112,7 @@ func TestCrossConversationUserInputMarksOwnerCostUnavailable(t *testing.T) {
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, child, original, "original-turn", "worker-model", "high")
 	recordedHostWorker(t, f, material, "", child, home)
-	if _, err := f.ClaimHostWorker(material, "", child, home); err != nil {
+	if _, err := f.ClaimHostWorker(material, "", child, home, ""); err != nil {
 		t.Fatal(err)
 	}
 	if additional, err := f.unmeteredController(); err != nil || additional {
@@ -155,14 +155,14 @@ func TestCrossConversationObservationRecordsUnavailableOwnerCost(t *testing.T) {
 	nativeHome := run.Settings.Values.Native["codexConfigRoot"]
 	writeHostWorkerRollout(t, nativeHome, child, original, "original-turn", "worker-model", "high")
 	recordedHostWorker(t, f, material, "", child, nativeHome)
-	if _, err := f.ClaimHostWorker(material, "", child, nativeHome); err != nil {
+	if _, err := f.ClaimHostWorker(material, "", child, nativeHome, ""); err != nil {
 		t.Fatal(err)
 	}
 	before, err := f.engine.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.PrepareHostWorker(material, "", current); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
+	if _, err := f.PrepareHostWorker(material, "", current, nil); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
 		t.Fatal("an unverified controller observed the original worker", err)
 	}
 	unchanged, err := f.engine.Load()

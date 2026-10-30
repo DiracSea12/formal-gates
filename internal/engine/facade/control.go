@@ -669,8 +669,8 @@ func (f *Facade) prepareControlDecision(candidate *ControlCandidate) (protocol.E
 
 // SubmitControl binds the saved original event to its project and run, then
 // delegates replay, freshness and authorization to the original Submit owner.
-func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
-	return f.submitControl(candidate, controlHost, confirmation...)
+func (f *Facade) SubmitControl(candidate ControlCandidate, confirmation func(any) error) (protocol.Acceptance, Run, error) {
+	return f.submitControl(candidate, controlHost, confirmation)
 }
 
 // RecordedControl reads the original event receipt after a host executes the
@@ -716,7 +716,7 @@ func (f *Facade) SubmitUserControl(candidate ControlCandidate, confirm func(any)
 // made the corresponding decision in chat. Like conversational startup, the
 // program does not inspect the conversation.
 func (f *Facade) SubmitConversationControl(candidate ControlCandidate) (protocol.Acceptance, Run, error) {
-	return f.submitControl(candidate, controlConversation)
+	return f.submitControl(candidate, controlConversation, nil)
 }
 
 // RequirementConversationEligible projects the current Ask's effects from its
@@ -850,27 +850,7 @@ func (f *Facade) validateConversationControl(state *protocol.State, event protoc
 			if ask.Continuation == nil || decision.Continuation == nil {
 				return fmt.Errorf("节点继续缺少原影响预览")
 			}
-			to := ask.Continuation.To
-			completed := completedRequirementWork(state, f.definition, decision.Continuation.Work)
-			switch to.Kind {
-			case "intake":
-				completed = completed || state.IntakeReceipt != nil
-			case "product-review":
-				completed = completed || state.ReviewSeries.ProductReview.FirstPass
-			case "start-readiness":
-				completed = completed || state.ReviewSeries.StartReadiness.FirstPass
-			case "topology":
-				completed = completed || state.Topology != nil
-			case "route":
-				completed = completed || state.RouteConfirmed
-			case "candidate":
-				completed = completed || state.Validation != nil && state.Validation.Candidate != nil
-			case "qa-review":
-				completed = completed || state.Validation != nil && state.Validation.Sets[to.Mode] != nil && state.Validation.Sets[to.Mode].Status == "FROZEN"
-			case "slice-ready":
-				completed = completed || state.SliceReceipt != nil
-			}
-			if completed {
+			if completedRequirementWork(state, f.definition, decision.Continuation.Work) || state.NodeCompleted(ask.Continuation.To) {
 				return &UserWindowRequired{Detail: "回到已完成节点须使用原用户确认窗口"}
 			}
 		}
@@ -954,7 +934,7 @@ func (f *Facade) validateControlConfiguration(candidate ControlCandidate) error 
 	return nil
 }
 
-func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuthority, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
+func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuthority, confirmation func(any) error) (protocol.Acceptance, Run, error) {
 	if candidate.Run.RunID != f.runID || !vcs.SamePath(candidate.Root, f.root) {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("confirmation belongs to a different project or run")
 	}
@@ -1003,10 +983,10 @@ func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuth
 		// A host or the user confirms first; the saved configuration is then
 		// checked under its lock, which stays held through the commit.
 		if authority != controlConversation && (candidate.Event.Decide != nil || protected) {
-			if len(confirmation) != 1 || confirmation[0] == nil {
+			if confirmation == nil {
 				return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: a user decision requires confirmation from the current host")
 			}
-			if err := confirmation[0](candidate); err != nil {
+			if err := confirmation(candidate); err != nil {
 				return protocol.Acceptance{}, Run{}, err
 			}
 			source = candidate.Confirmation
@@ -1021,7 +1001,7 @@ func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuth
 		source = "conversation"
 	}
 	if !protected || authority == controlHost {
-		return f.submit(candidate.Event, source)
+		return f.submit(candidate.Event, source, nil)
 	}
 	if authority == controlUser {
 		source = "USER_INTERACTION"

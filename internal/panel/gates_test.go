@@ -754,7 +754,7 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if accepted, next, err := f.SubmitControl(candidate); err != nil || accepted.Status != "ACCEPTED" {
+	if accepted, next, err := f.SubmitControl(candidate, nil); err != nil || accepted.Status != "ACCEPTED" {
 		t.Fatalf("route request: %+v %v", accepted, err)
 	} else {
 		run = next

@@ -3,7 +3,6 @@ package host
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -161,7 +160,7 @@ func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) 
 		var text string
 		if row.Type == "user" && json.Unmarshal(row.Message.Content, &text) == nil {
 			inputs[row.UUID] = index
-			if fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))) == ref.InputDigest {
+			if InputDigest(text) == ref.InputDigest {
 				if selectedInput != "" {
 					return thread, InvocationTurn{}, fmt.Errorf("Claude original input was accepted more than once")
 				}
@@ -338,7 +337,7 @@ func FindClaudeInvocation(home string, ref Invocation) (Invocation, error) {
 		}
 		for _, row := range rows {
 			var text string
-			if row.Type != "user" || json.Unmarshal(row.Message.Content, &text) != nil || fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))) != ref.InputDigest {
+			if row.Type != "user" || json.Unmarshal(row.Message.Content, &text) != nil || InputDigest(text) != ref.InputDigest {
 				continue
 			}
 			candidate := ref

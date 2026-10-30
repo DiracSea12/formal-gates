@@ -60,7 +60,7 @@ func TestRelayNativePermissionPreservesOriginalOptionAndSingleAnswer(t *testing.
 				calls++
 				return nil
 			}
-			changed, err := RelayNativeInteractions(run, "same-host-permission", permission, func(any) error { t.Fatal("host permission was turned into semantic input"); return nil })
+			changed, err := RelayNativeInteractions(run, "same-host-permission", permission, func(any) error { t.Fatal("host permission was turned into semantic input"); return nil }, nil)
 			if err != nil || !changed || calls != 1 {
 				t.Fatal(changed, calls, err)
 			}
@@ -76,7 +76,7 @@ func TestRelayNativePermissionPreservesOriginalOptionAndSingleAnswer(t *testing.
 				t.Fatal("actual provider protocol reply changed", payload, err)
 			}
 			original := readCLIFile(t, nativeAnswerPath(directory))
-			changed, err = RelayNativeInteractions(run, "same-host-permission", permission, nil)
+			changed, err = RelayNativeInteractions(run, "same-host-permission", permission, nil, nil)
 			if err != nil || changed || calls != 1 || original != readCLIFile(t, nativeAnswerPath(directory)) || before != readCLIFile(t, nativePendingPath(directory)) {
 				t.Fatal("unconsumed answer re-prompted, overwrote the slot or changed pending evidence", changed, calls, err)
 			}
@@ -94,7 +94,8 @@ func TestRelayNativePermissionPreservesOriginalOptionAndSingleAnswer(t *testing.
 					t.Fatal("expanded permission or picked the first option")
 				}
 				return nil
-			}, nil)
+			}, nil, nil)
+
 			if err != nil || !changed {
 				t.Fatal(changed, err)
 			}
@@ -121,7 +122,8 @@ func TestRelayNativePermissionWithoutOnceOptionKeepsOriginalPending(t *testing.T
 	}, func(any) error {
 		forms++
 		return nil
-	})
+	}, nil)
+
 	if changed || err == nil || !strings.Contains(err.Error(), "HOST_PERMISSION_UNAVAILABLE") || permissionCalls != 0 || forms != 0 || original != readCLIFile(t, nativePendingPath(directory)) {
 		t.Fatal("expanded permission became an automatic selection or semantic form", changed, permissionCalls, forms, err)
 	}
@@ -148,7 +150,8 @@ func TestRelayNativeWorkBuddyPermissionKeepsOriginalBooleanChoice(t *testing.T) 
 			t.Fatal("changed native request", candidate)
 		}
 		return nil
-	}, func(any) error { t.Fatal("ordinary request became semantic input"); return nil })
+	}, func(any) error { t.Fatal("ordinary request became semantic input"); return nil }, nil)
+
 	answer, readErr := readJSONFile(nativeAnswerPath(directory))
 	if err != nil || readErr != nil || !changed || calls != 1 || getOf(answer, "option") != "true" {
 		t.Fatal(changed, calls, answer, err, readErr)
@@ -172,7 +175,8 @@ func TestRelayNativeInputsPreserveCompleteValues(t *testing.T) {
 		}
 		count++
 		return nil
-	})
+	}, nil)
+
 	if err != nil || !changed || count != 2 {
 		t.Fatal(changed, count, err)
 	}
@@ -196,7 +200,8 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 	changed, err := RelayNativeInteractions(run, "native-input", nil, func(value any) error {
 		value.(*Form).Content = json.RawMessage(`{"option_1":true,"option_2":true}`)
 		return nil
-	})
+	}, nil)
+
 	if err != nil || !changed {
 		t.Fatal(changed, err)
 	}
@@ -214,7 +219,8 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 		form.Content = json.RawMessage(replies[calls])
 		calls++
 		return nil
-	})
+	}, nil)
+
 	if err != nil || !changed || calls != len(replies) {
 		t.Fatal(changed, calls, err)
 	}
@@ -277,7 +283,7 @@ func TestRelayNativeCancellationFreshnessAndUnsupportedLeavePending(t *testing.T
 			if mode == "no-once" {
 				permission = func(any) error { t.Fatal("only expanded permission was silently selected"); return nil }
 			}
-			changed, err := RelayNativeInteractions(run, "original-host", permission, form)
+			changed, err := RelayNativeInteractions(run, "original-host", permission, form, nil)
 			skipped := mode == "exit" || mode == "missing-process"
 			if changed || (!skipped && err == nil) || (skipped && err != nil) {
 				t.Fatal(changed, err)
@@ -315,7 +321,8 @@ func TestRelayNativeMultipleChoiceKeepsShortFormsAndOriginalValues(t *testing.T)
 		form.Content, _ = json.Marshal(answer)
 		calls++
 		return nil
-	})
+	}, nil)
+
 	if err != nil || !changed || calls != 3 {
 		t.Fatal(changed, calls, err)
 	}
@@ -329,7 +336,7 @@ func TestRelayNativePermissionWithoutHostCapabilityKeepsOriginalPending(t *testi
 	run, directory := nativeRelayFixture(t, decodeTestJSON(t, cliPendingPermission).(map[string]any))
 	original := readCLIFile(t, nativePendingPath(directory))
 	forms := 0
-	changed, err := RelayNativeInteractions(run, "host-permission", nil, func(any) error { forms++; return nil })
+	changed, err := RelayNativeInteractions(run, "host-permission", nil, func(any) error { forms++; return nil }, nil)
 	if changed || err == nil || !strings.Contains(err.Error(), "HOST_PERMISSION_UNAVAILABLE") || forms != 0 || original != readCLIFile(t, nativePendingPath(directory)) {
 		t.Fatal("missing permission capability became a business form", changed, forms, err)
 	}
@@ -345,7 +352,8 @@ func TestRelayNativePermissionHostRefusalKeepsOriginalPending(t *testing.T) {
 	changed, err := RelayNativeInteractions(run, "same-host", func(any) error { return refusal }, func(any) error {
 		t.Fatal("host refusal was replaced by a second form")
 		return nil
-	})
+	}, nil)
+
 	if changed || !errors.Is(err, refusal) || original != readCLIFile(t, nativePendingPath(directory)) {
 		t.Fatal("host refusal altered the original pending question", changed, err)
 	}

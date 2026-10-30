@@ -225,7 +225,7 @@ func TestSavedTextPayloadReferenceKeepsSameOwnerAcrossSignedResumeAndParallelCal
 		t.Fatal(err)
 	}
 	recordedHostWorker(t, f, current, resume, messageChild, home)
-	if _, err := f.ClaimHostWorker(current, resume, messageChild, home); err != nil {
+	if _, err := f.ClaimHostWorker(current, resume, messageChild, home, ""); err != nil {
 		t.Fatal(err)
 	}
 	var group sync.WaitGroup

@@ -2,7 +2,6 @@ package facade
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,7 +58,7 @@ func HostWorkerTaskName(material WorkerMaterial) string {
 
 // PrepareHostWorker reserves a native child in the original invocation payload
 // before dispatch. Reentry observes this same reservation; it cannot replace it.
-func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, parent string, metadata ...json.RawMessage) (HostWorkerProjection, error) {
+func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, parent string, metadata json.RawMessage) (HostWorkerProjection, error) {
 	release, err := f.acquireWriteWindow()
 	if err != nil {
 		return HostWorkerProjection{}, err
@@ -98,7 +97,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 			return projection, fmt.Errorf("host child reservation differs from its original parent/provider")
 		}
 		if ref.Parent != parent {
-			if descriptor.ID != host.Codex || len(metadata) != 1 {
+			if descriptor.ID != host.Codex || len(metadata) == 0 {
 				return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified")
 			}
 			nativeHome := ""
@@ -106,7 +105,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 				nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
 			}
 			read := func() (decision.Observation, error) {
-				controller, err := hostWorkerCodexController(parent, nativeHome, metadata[0])
+				controller, err := hostWorkerCodexController(parent, nativeHome, metadata)
 				if err != nil {
 					return decision.Observation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified: %w", err)
 				}
@@ -133,7 +132,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 				}
 			}
 			if ref.Platform() == host.Codex && ref.Turn == "" {
-				err = f.bindHostWorker(request, directory, "", "")
+				err = f.bindHostWorker(request, directory, "", "", "")
 				if err == nil {
 					ref, err = hostInvocation(request)
 					projection.Identity = ref.Session
@@ -205,12 +204,12 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 	}
 	if descriptor.ID == host.Codex && owner == parent {
 		delete(request, "controller")
-		if len(metadata) == 1 && len(metadata[0]) != 0 && string(metadata[0]) != "null" {
+		if len(metadata) != 0 && string(metadata) != "null" {
 			nativeHome := ""
 			if snap.State.Settings != nil {
 				nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
 			}
-			controller, err := hostWorkerCodexController(parent, nativeHome, metadata[0])
+			controller, err := hostWorkerCodexController(parent, nativeHome, metadata)
 			if err != nil {
 				return projection, err
 			}
@@ -218,7 +217,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 		}
 	}
 	if owner != parent {
-		if descriptor.ID != host.Codex || len(metadata) != 1 {
+		if descriptor.ID != host.Codex || len(metadata) == 0 {
 			return projection, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller cannot be verified")
 		}
 		if _, started := snap.State.SpawnReceipts[original.ActionID]; started && session == "" {
@@ -233,7 +232,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 		if snap.State.Settings != nil {
 			nativeHome = snap.State.Settings.Values.Native["codexConfigRoot"]
 		}
-		controller, err := hostWorkerCodexController(parent, nativeHome, metadata[0])
+		controller, err := hostWorkerCodexController(parent, nativeHome, metadata)
 		if err != nil {
 			return projection, err
 		}
@@ -264,7 +263,7 @@ func (f *Facade) PrepareHostWorker(material WorkerMaterial, resumeActionID, pare
 			}
 		}
 	}
-	ref := host.Invocation{Provider: descriptor.ID, Session: session, Parent: parent, Transcript: transcript, InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(prompt))), UsageTranscript: filepath.Join(directory, "native-events.jsonl")}
+	ref := host.Invocation{Provider: descriptor.ID, Session: session, Parent: parent, Transcript: transcript, InputDigest: host.InputDigest(prompt), UsageTranscript: filepath.Join(directory, "native-events.jsonl")}
 	if descriptor.ID == host.Codex {
 		ref.Transcript, ref.UsageTranscript, ref.AfterTurn = previousSource.Transcript, "", previousSource.Turn
 	}

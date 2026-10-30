@@ -319,7 +319,7 @@ func submitNativeAnswer(candidate nativeAnswerCandidate, confirmationSource stri
 // NativeRespondFlags shares the native argument owner with the semantic entry.
 // onPosition receives the original input or form position selected during parsing.
 // confirmationSource records which channel confirmed the delivered answer.
-func NativeRespondFlags(errout io.Writer, onPosition func(string, int), confirmationSource string, confirmation ...func(any) error) (*flag.FlagSet, func() int) {
+func NativeRespondFlags(errout io.Writer, onPosition func(string, int), confirmationSource string, confirmation func(any) error) (*flag.FlagSet, func() int) {
 	flags := flag.NewFlagSet("native-respond", flag.ContinueOnError)
 	flags.SetOutput(errout)
 	run := flags.String("run", "", "original run directory")
@@ -422,9 +422,9 @@ func NativeRespondFlags(errout io.Writer, onPosition func(string, int), confirma
 				var candidate nativeAnswerCandidate
 				err = StrictDecode(body, &candidate)
 				if err == nil {
-					if len(confirmation) != 1 || confirmation[0] == nil {
+					if confirmation == nil {
 						err = fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: request confirm_native through the current host's formal-gates MCP service")
-					} else if err = confirmation[0](candidate); err == nil {
+					} else if err = confirmation(candidate); err == nil {
 						var current []byte
 						current, err = os.ReadFile(*confirmed)
 						if err == nil && !bytes.Equal(body, current) {

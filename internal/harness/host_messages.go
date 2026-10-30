@@ -1,9 +1,10 @@
 package harness
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"strings"
+
+	"formal-gates/internal/engine/encoder"
 )
 
 func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (any, error) {
@@ -52,7 +53,7 @@ func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (a
 		if !empty && (from < 1 || to < from || to > len(lines)) {
 			return nil, fmt.Errorf("payload line range is outside the original text")
 		}
-		return map[string]any{"messageRead": a.Read, "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to], "contentDigest": fmt.Sprintf("sha256:%x", sha256.Sum256(body))}, nil
+		return map[string]any{"messageRead": a.Read, "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to], "contentDigest": encoder.Digest(body)}, nil
 	}
 	return nil, fmt.Errorf("payload read differs from this original action, attempt or identity")
 }

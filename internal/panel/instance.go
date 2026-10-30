@@ -198,8 +198,8 @@ func WaitOrAcquire(ctx context.Context) (Instance, func(), error) {
 
 // OpenWindowOn opens or reuses a window on an instance this process does not
 // own, using the descriptor's loopback address and token.
-func OpenWindowOn(ctx context.Context, instance Instance, root, intakePath, runID string, packageRoot ...string) (WindowDescriptor, error) {
-	return (&ServiceHandle{Instance: instance}).OpenWindow(ctx, root, intakePath, runID, packageRoot...)
+func OpenWindowOn(ctx context.Context, instance Instance, root, intakePath, runID, packageRoot string) (WindowDescriptor, error) {
+	return (&ServiceHandle{Instance: instance}).OpenWindow(ctx, root, intakePath, runID, packageRoot)
 }
 
 // instanceReady confirms the recorded process actually serves on its own
@@ -238,11 +238,8 @@ func (h *ServiceHandle) Serve(ctx context.Context) error {
 // endpoint. The window is bound to its project root: the same run (or intake
 // candidate) returns its existing window with Reused set, while library
 // windows without either stay one-per-open.
-func (h *ServiceHandle) OpenWindow(ctx context.Context, root, intakePath, runID string, packageRoot ...string) (WindowDescriptor, error) {
-	selected := ""
-	if len(packageRoot) != 0 {
-		selected = packageRoot[0]
-	}
+func (h *ServiceHandle) OpenWindow(ctx context.Context, root, intakePath, runID, packageRoot string) (WindowDescriptor, error) {
+	selected := packageRoot
 	if selected != "" {
 		var err error
 		selected, err = CanonicalRoot(selected)

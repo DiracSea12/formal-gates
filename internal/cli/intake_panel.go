@@ -14,7 +14,7 @@ import (
 // A ready intake opens its initial selection before publishing its receipt.
 // A standalone service owner retains all its original windows until resolved;
 // an existing MCP controller retains its own lifetime independently.
-func printInitialIntakePreview(streams IO, root, candidate string, preview facade.IntakePreview, position int, complete bool, packageRoot ...string) (int, error) {
+func printInitialIntakePreview(streams IO, root, candidate string, preview facade.IntakePreview, position int, complete bool, packageRoot string) (int, error) {
 	if !complete {
 		return printPayloadValue(streams.Stdout, preview, "intake", position)
 	}
@@ -42,7 +42,7 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 	var openErr error
 	var serving chan error
 	if streams.panelCtl != nil {
-		instance, window, openErr = streams.panelCtl.openWindow(ctx, root, candidate, "", packageRoot...)
+		instance, window, openErr = streams.panelCtl.openWindow(ctx, root, candidate, "", packageRoot)
 	} else {
 		var cancel context.CancelFunc
 		ctx, cancel = serveContext(streams, false)
@@ -67,7 +67,7 @@ func printInitialIntakePreview(streams IO, root, candidate string, preview facad
 				}
 			}()
 		}
-		window, openErr = handle.OpenWindow(ctx, canonical, candidate, "", packageRoot...)
+		window, openErr = handle.OpenWindow(ctx, canonical, candidate, "", packageRoot)
 		if openErr != nil && serving != nil {
 			cancel()
 			<-serving

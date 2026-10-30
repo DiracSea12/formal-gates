@@ -47,7 +47,7 @@ func intakeSelectionPath(root, identity string) (string, error) {
 // candidate, saved configuration and prior selection under their write locks.
 // commit may order the original write with the interaction owner's lifecycle;
 // it runs after validation while configuration and selection locks are held.
-func SelectIntake(ctx context.Context, root, candidate, configuration string, confirm func(IntakeSelection, settings.Configuration) error, commit func(func() error) error, homes ...string) (IntakeSelection, error) {
+func SelectIntake(ctx context.Context, root, candidate, configuration string, confirm func(IntakeSelection, settings.Configuration) error, commit func(func() error) error, home string) (IntakeSelection, error) {
 	var selection IntakeSelection
 	if err := ctx.Err(); err != nil {
 		return selection, err
@@ -69,12 +69,11 @@ func SelectIntake(ctx context.Context, root, candidate, configuration string, co
 	if err != nil {
 		return selection, err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return selection, err
-	}
-	if len(homes) != 0 {
-		home = homes[0]
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return selection, err
+		}
 	}
 	prepare := func() (IntakeSelection, settings.Configuration, error) {
 		body, err := os.ReadFile(candidate)

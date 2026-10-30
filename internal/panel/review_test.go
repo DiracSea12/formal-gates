@@ -247,7 +247,7 @@ func TestPanelDOMReviewIsReadOnly(t *testing.T) {
 				path := filepath.Join(b.Root, facade.EngineNamespace, run.RunID, "state.json")
 				before := readText(t, path)
 				server, _ := startDomServer(t, b, nil, domProbeMiddleware(t, reviewReadOnlyProbe))
-				window, err := server.NewWindow(b.Root, "", "")
+				window, err := server.NewWindow(b.Root, "", "", "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -300,7 +300,7 @@ func TestPanelReviewPreviewServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1063,13 +1063,13 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				t.Fatal(err)
 			}
 			cancelled := errors.New("fixture user cancelled")
-			if _, err := runSettingsCommand(args, IO{}, func(facade.ConfigurationChange) error { return cancelled }); !errors.Is(err, cancelled) {
+			if _, err := runSettingsCommand(args, IO{}, func(facade.ConfigurationChange) error { return cancelled }, nil); !errors.Is(err, cancelled) {
 				t.Fatal("shared configuration cancellation was not preserved", err)
 			}
 			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeCancel) {
 				t.Fatal("cancelled shared change wrote bytes", err)
 			}
-			_, err = runSettingsCommand(args, IO{}, nil)
+			_, err = runSettingsCommand(args, IO{}, nil, nil)
 			var required *facade.ConfigurationUserControlRequired
 			if !errors.As(err, &required) {
 				t.Fatal("shared source did not produce its exact original preview", err)
@@ -1092,7 +1092,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 					return changed
 				}
 				return nil
-			}); !errors.Is(err, changed) {
+			}, nil); !errors.Is(err, changed) {
 				t.Fatal("shared scope retry accepted a changed original source", err)
 			}
 			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeRetry) {
@@ -1105,7 +1105,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 					return fmt.Errorf("shared preview falsely narrowed the global write scope")
 				}
 				return nil
-			}); err != nil || confirmations != 1 {
+			}, nil); err != nil || confirmations != 1 {
 				t.Fatal("actual user could not save the shared route once", err, confirmations)
 			}
 			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error { c.SetFlowNodeEnabled("gate", true); return nil }, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
@@ -1164,7 +1164,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				}
 				renameDigest = change.Digest
 				return nil
-			}); err != nil || renameDigest == "" {
+			}, nil); err != nil || renameDigest == "" {
 				t.Fatal("user-approved shared rename could not complete as one source write", err)
 			}
 

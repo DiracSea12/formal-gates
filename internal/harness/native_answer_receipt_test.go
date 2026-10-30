@@ -323,7 +323,7 @@ func TestNativeAnswerReceiptSeparatesReconnectedTransport(t *testing.T) {
 	}
 	// Execute the same pending invalidation owner that closes the original transport.
 	oldClient := f.client
-	oldClient.invalidatePendings()
+	oldClient.invalidatePendings("")
 	f.client = &nativeClient{directory: f.job, generation: oldClient.generation + 1, messages: newNativeQueue(), stdin: immediateReplyWriter{write: f.sent.Write}, hooks: nativeHooks{observes: acpObservesDelivered}}
 	f.client.answerPoller.Do(func() {})
 	// holdInteraction reads old records itself; no synthetic pending file is written.

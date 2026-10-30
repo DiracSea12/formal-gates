@@ -27,7 +27,7 @@ func TestPanelDOMFooterSaveAndSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
-			window, err := server.NewWindow(root, candidate, "")
+			window, err := server.NewWindow(root, candidate, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

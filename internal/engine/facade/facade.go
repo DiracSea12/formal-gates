@@ -1512,12 +1512,12 @@ func (f *Facade) publishSliceReceipt(receipt *protocol.SliceReceipt) error {
 // Submit serializes new typed events with native execution. Exact accepted
 // replay stays read-only; waiting callers consult the current ledger again.
 func (f *Facade) Submit(event protocol.Event) (protocol.Acceptance, Run, error) {
-	return f.submit(event, "")
+	return f.submit(event, "", nil)
 }
 
 // submit 落账展示事件；confirmationSource 是本次决定事件经宿主确认的通道
 // （空值=交互表单或未确认），只随确认链进入 DECIDE 的接纳回执。
-func (f *Facade) submit(event protocol.Event, confirmationSource string, userControl ...func(protocol.Event) error) (protocol.Acceptance, Run, error) {
+func (f *Facade) submit(event protocol.Event, confirmationSource string, userControl func(protocol.Event) error) (protocol.Acceptance, Run, error) {
 	if f == nil || f.engine == nil {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("engine submit: nil façade")
 	}
@@ -1533,7 +1533,7 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string, userCon
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
 	}
-	if controlState.State.UserControlRequired(event) && (len(userControl) != 1 || userControl[0] == nil) {
+	if controlState.State.UserControlRequired(event) && userControl == nil {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: use the panel or interactive terminal")
 	}
 	unlock, err := f.acquireWriteWindow()
@@ -1665,9 +1665,7 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string, userCon
 		}
 	}
 	observation.Confirmation = confirmationSource
-	if len(userControl) == 1 {
-		observation.UserControl = userControl[0]
-	}
+	observation.UserControl = userControl
 	acceptance, err := f.engine.Submit(event, observation)
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
@@ -2814,7 +2812,7 @@ func publishFileAtomic(path string, data []byte, mode os.FileMode, exclusive boo
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := atomicfile.Sync(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

@@ -969,7 +969,7 @@ func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, f
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := facade.SelectIntake(context.Background(), options.Root, paths[position-1], configuration.ConfigurationName, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), options.Root, paths[position-1], configuration.ConfigurationName, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	options.ArtifactRoot = options.Root

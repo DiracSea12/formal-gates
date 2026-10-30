@@ -83,7 +83,7 @@ func testWorkflowDSHNativeReply(t *testing.T, mode string) {
 		}
 		return started
 	})
-	_, before, err := f.SubmitControl(verification)
+	_, before, err := f.SubmitControl(verification, nil)
 	if err != nil || len(before.PendingAsks) != 1 {
 		t.Fatal("original review question is unavailable", err)
 	}

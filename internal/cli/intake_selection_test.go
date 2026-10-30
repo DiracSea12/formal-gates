@@ -42,7 +42,7 @@ func chooseCLIIntake(t *testing.T, root string, receipt *facade.IntakeConfirmati
 		}
 		configuration = effective.ConfigurationName
 	}
-	if _, err := facade.SelectIntake(context.Background(), root, candidate, configuration, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), root, candidate, configuration, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -168,7 +168,7 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 	if err != nil || len(after) != len(before) {
 		t.Fatalf("unselected MCP/CLI changed runs: %v %v", after, err)
 	}
-	controller, err := newPanelController()
+	controller, err := newPanelController("")
 	if err != nil {
 		t.Fatal(err)
 	}

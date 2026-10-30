@@ -1,7 +1,6 @@
 package facade
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,7 +133,7 @@ func (f *Facade) RecordHostWorkerDispatchError(root string, report HostWorkerDis
 		return fmt.Errorf("native dispatch error calling item is absent from its original parent turn")
 	}
 	prompt := HostWorkerDispatchPrompt(original, report.ResumeActionID)
-	if ref.InputDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(prompt))) {
+	if ref.InputDigest != host.InputDigest(prompt) {
 		return fmt.Errorf("native dispatch error original input digest differs")
 	}
 	operation := "spawn_agent"
@@ -163,7 +162,7 @@ func (f *Facade) RecordHostWorkerDispatchError(root string, report HostWorkerDis
 	if report.Operation != operation || !reflect.DeepEqual(actual, input) {
 		return fmt.Errorf("native dispatch error tool or input differs from its original projection")
 	}
-	if err := f.bindHostWorker(request, directory, "", ""); err != nil && !errors.Is(err, host.ErrInvocationPending) {
+	if err := f.bindHostWorker(request, directory, "", "", ""); err != nil && !errors.Is(err, host.ErrInvocationPending) {
 		return err
 	}
 	path := filepath.Join(directory, "native-dispatch-error.json")
@@ -248,8 +247,8 @@ func (f *Facade) verifyHostWorker(request map[string]any, material worker.Materi
 	}
 	directory := WorkerExecutionDirectory(issued.Material, issued.Resume)
 	prompt := HostWorkerDispatchPrompt(issued.Material, issued.Resume)
-	expected := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(prompt)))
-	continued := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(host.ClaudeInput(prompt, true))))
+	expected := host.InputDigest(prompt)
+	continued := host.InputDigest(host.ClaudeInput(prompt, true))
 	if ref.InputDigest != expected && (descriptor.ID != host.Claude || ref.InputDigest != continued) || descriptor.ID == host.DeepSeek && !sameExecutionPath(ref.Transcript, filepath.Join(directory, "native-session.jsonl")) || descriptor.ID != host.Codex && !sameExecutionPath(ref.UsageTranscript, filepath.Join(directory, "native-events.jsonl")) {
 		return ref, host.InvocationTurn{}, fmt.Errorf("native original input/evidence reservation differs from its issued material")
 	}
@@ -306,7 +305,7 @@ func requireHostWorkerExecution(request map[string]any) error {
 
 // ClaimHostWorker observes an original binding from its actual calling child.
 // The native rollout supplies parent, turn and model facts.
-func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, session, nativeHome string, callerTurn ...string) (string, error) {
+func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, session, nativeHome, callerTurn string) (string, error) {
 	release, err := f.acquireWriteWindow()
 	if err != nil {
 		return "", err
@@ -333,7 +332,7 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if err != nil {
 		return "", err
 	}
-	if err := f.bindHostWorker(request, directory, session, nativeHome, callerTurn...); err != nil {
+	if err := f.bindHostWorker(request, directory, session, nativeHome, callerTurn); err != nil {
 		return "", err
 	}
 	bound, err = hostInvocation(request)
@@ -356,7 +355,7 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 	if !thread.SourceSubagent || len(thread.Turns) == 0 || bound.Session != session || observed.ID != thread.Turns[len(thread.Turns)-1].ID {
 		return "", fmt.Errorf("worker is already bound to another native child")
 	}
-	if bound.Platform() == host.Codex && len(callerTurn) != 0 && callerTurn[0] != "" && observed.ID != callerTurn[0] {
+	if bound.Platform() == host.Codex && callerTurn != "" && observed.ID != callerTurn {
 		return "", fmt.Errorf("host worker calling turn differs from its original native invocation")
 	}
 	value, err := readWorkerMaterial(material)
@@ -388,7 +387,7 @@ func (f *Facade) ClaimHostWorker(material WorkerMaterial, resumeActionID, sessio
 
 // bindHostWorker joins the reservation to original native facts. Claim and
 // recovery share this write; neither caller creates an execution identity.
-func (f *Facade) bindHostWorker(request map[string]any, directory, session, nativeHome string, callerTurn ...string) error {
+func (f *Facade) bindHostWorker(request map[string]any, directory, session, nativeHome, callerTurn string) error {
 	bound, err := hostInvocation(request)
 	if err != nil || bound.Platform() != host.Claude && bound.Platform() != host.Codex || bound.Turn != "" {
 		return err
@@ -437,7 +436,7 @@ func (f *Facade) bindHostWorker(request map[string]any, directory, session, nati
 	if session != "" && actual.Session != session {
 		return fmt.Errorf("worker is already bound to another native child")
 	}
-	if actual.Platform() == host.Codex && len(callerTurn) != 0 && callerTurn[0] != "" && actual.Turn != callerTurn[0] {
+	if actual.Platform() == host.Codex && callerTurn != "" && actual.Turn != callerTurn {
 		return fmt.Errorf("host worker calling turn differs from its original native invocation")
 	}
 	candidate := make(map[string]any, len(request))

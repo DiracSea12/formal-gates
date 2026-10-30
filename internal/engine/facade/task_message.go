@@ -103,7 +103,7 @@ func PendingNativeMessage(directory, identity string, begin bool) (*protocol.Tas
 		return nil, err
 	}
 	defer release()
-	return f.engine.ClaimTaskMessage(ref.ActionID, ref.AttemptID, identity, protocol.Observation{}, begin)
+	return f.engine.ClaimTaskMessage(ref.ActionID, ref.AttemptID, identity, protocol.Observation{}, begin, "")
 }
 func RecordNativeMessage(directory string, message protocol.TaskMessage) error {
 	f, ref, err := nativeMessageOwner(directory, message.Identity)

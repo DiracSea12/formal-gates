@@ -85,7 +85,7 @@ func (b Backend) gateCatalog() (prompts.PromptCatalog, map[string]string, error)
 	if err != nil {
 		return prompts.PromptCatalog{}, nil, err
 	}
-	catalog, err := prompts.LoadGateCatalog(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home)
+	catalog, err := prompts.LoadGateCatalog(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home, nil)
 	return catalog, dirs, err
 }
 

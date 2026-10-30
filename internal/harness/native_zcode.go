@@ -413,7 +413,7 @@ func zcodeCredentialHelperPath() (string, error) {
 // evidence -- answers go through the reply loop, which records the method and
 // the status only -- and is never logged, written or reported by this
 // transport.
-func zcodeRequestAuth(node, provider, accountType string, environment map[string]string, script ...string) string {
+func zcodeRequestAuth(node, provider, accountType string, environment map[string]string, helperArgs ...string) string {
 	if provider == "" || environment[zcodeCredentialHelperEnv] == "" {
 		return ""
 	}
@@ -423,7 +423,7 @@ func zcodeRequestAuth(node, provider, accountType string, environment map[string
 	}
 	var stdout bytes.Buffer
 	args := []string{helper, provider, environment[zcodeCredentialHelperEnv], accountType}
-	args = append(args, script...)
+	args = append(args, helperArgs...)
 	cmd := exec.Command(node, args...)
 	cmd.Env = nativeChildEnvironment(environment)
 	cmd.Stdout = &stdout

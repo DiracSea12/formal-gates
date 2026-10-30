@@ -21,7 +21,7 @@ func TestPanelSelectionBindsDisplayedConfiguration(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestPanelCancellationWhileSelectionWaitsDoesNotRecordChoice(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

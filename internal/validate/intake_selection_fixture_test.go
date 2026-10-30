@@ -8,7 +8,7 @@ import (
 	"formal-gates/internal/engine/facade"
 )
 
-func chooseValidationIntake(root string, receipt *facade.IntakeConfirmationReceipt, configuration string, home ...string) error {
+func chooseValidationIntake(root string, receipt *facade.IntakeConfirmationReceipt, configuration, home string) error {
 	if err := facade.CompleteIntakeClarification(receipt); err != nil {
 		return err
 	}
@@ -31,6 +31,6 @@ func chooseValidationIntake(root string, receipt *facade.IntakeConfirmationRecei
 		}
 		configuration = effective.ConfigurationName
 	}
-	_, err = facade.SelectIntake(context.Background(), root, paths[position-1], configuration, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home...)
+	_, err = facade.SelectIntake(context.Background(), root, paths[position-1], configuration, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home)
 	return err
 }

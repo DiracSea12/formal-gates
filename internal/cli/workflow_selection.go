@@ -158,7 +158,8 @@ func runWorkflowSelect(args []string, streams IO) (int, error) {
 	}
 	selection, err := facade.SelectIntake(ctx, *root, path, *configuration, func(choice facade.IntakeSelection, configured settings.Configuration) error {
 		return confirmIntakeSelection(streams, choice, configured)
-	}, nil)
+	}, nil, "")
+
 	if err != nil {
 		return 1, err
 	}

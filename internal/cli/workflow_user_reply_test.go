@@ -381,7 +381,7 @@ func TestWorkflowFeedbackAllowsOwnExplanationWithOriginalSource(t *testing.T) {
 		return
 	}
 	_, f, _, verification := terminalReviewSourceFixture(t, false, false, startReviewCodeModeRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

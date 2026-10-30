@@ -51,7 +51,7 @@ func TestPanelRequirementReadsLiveIntakeWithoutChangingConfirmation(t *testing.T
 	candidate := requirementCandidate(t, root, panelRequirement)
 	original, _ := os.ReadFile(candidate)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestPanelRequirementReadsLiveIntakeWithoutChangingConfirmation(t *testing.T
 	if _, status := readRequirementHTTP(t, server, "unknown-window", ""); status != 404 {
 		t.Fatalf("unknown window = %d", status)
 	}
-	library, err := server.NewWindow(root, "", "")
+	library, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestPanelRequirementFollowsCurrentRunBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestPanelDOMRequirementReader(t *testing.T) {
 	for _, width := range []int{1440, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			putJSON(t, filepath.Join(root, "requirements.md"), document)
-			window, err := server.NewWindow(root, candidate, "")
+			window, err := server.NewWindow(root, candidate, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +224,7 @@ func TestPanelDOMRequirementRunSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, requirementRunSelectionProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -87,25 +87,25 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 	}
 
 	// Same intake reuses its window; a different intake opens a second one.
-	first, err := delegate.OpenWindow(ctx, root, firstIntake, "")
+	first, err := delegate.OpenWindow(ctx, root, firstIntake, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := delegate.OpenWindow(ctx, root, firstIntake, "")
+	again, err := delegate.OpenWindow(ctx, root, firstIntake, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !again.Reused || again.Window != first.Window {
 		t.Fatalf("same intake did not reuse its window: %+v then %+v", first, again)
 	}
-	second, err := delegate.OpenWindow(ctx, root, otherIntake, "")
+	second, err := delegate.OpenWindow(ctx, root, otherIntake, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Reused || second.Window == first.Window {
 		t.Fatalf("different intake did not open a distinct window: %+v", second)
 	}
-	library, err := delegate.OpenWindow(ctx, root, "", "")
+	library, err := delegate.OpenWindow(ctx, root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,11 +153,11 @@ func TestPanelServiceSharesProjects(t *testing.T) {
 	if delegate.Owned() || delegate.Instance != owner.Instance {
 		t.Fatal("second project did not share service")
 	}
-	first, err := owner.Server.NewWindow(t.TempDir(), "", "same-run")
+	first, err := owner.Server.NewWindow(t.TempDir(), "", "same-run", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := owner.Server.NewWindow(t.TempDir(), "", "same-run")
+	second, err := owner.Server.NewWindow(t.TempDir(), "", "same-run", "")
 	if err != nil || first.ID == second.ID {
 		t.Fatalf("project windows not isolated: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
 	if _, err := FindBrowser(); err != nil {
 		t.Skipf("no managed browser on this host: %v", err)
 	}
-	window, err := delegate.OpenWindow(ctx, root, "", "")
+	window, err := delegate.OpenWindow(ctx, root, "", "", "")
 	if err != nil {
 		t.Fatalf("bad config service could not open a window: %v", err)
 	}

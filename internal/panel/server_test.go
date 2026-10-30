@@ -115,7 +115,7 @@ func selectionConfig(t *testing.T, root, home, name string) {
 func TestServerServesPageAssetsAndBootstrapUnderHostGuard(t *testing.T) {
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestServerServesPageAssetsAndBootstrapUnderHostGuard(t *testing.T) {
 func TestServerWindowWritesNeedOriginAndToken(t *testing.T) {
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,17 +248,17 @@ func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
 func TestServerWindowReuseAndDistinctPaths(t *testing.T) {
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
-	first, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "")
-	again, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "")
+	first, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "", "")
+	again, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "", "")
 	if again.ID != first.ID {
 		t.Fatal("same intake path did not reuse the live window")
 	}
-	other, _ := server.NewWindow(b.Root, "/abs/intake-b.json", "")
+	other, _ := server.NewWindow(b.Root, "/abs/intake-b.json", "", "")
 	if other.ID == first.ID {
 		t.Fatal("different intake path reused the window")
 	}
-	free, _ := server.NewWindow(b.Root, "", "")
-	free2, _ := server.NewWindow(b.Root, "", "")
+	free, _ := server.NewWindow(b.Root, "", "", "")
+	free2, _ := server.NewWindow(b.Root, "", "", "")
 	if free.ID == first.ID || free.ID == other.ID || free2.ID == free.ID {
 		t.Fatal("empty intake path did not create distinct library windows")
 	}
@@ -268,19 +268,19 @@ func TestRunWindowIdentityAcrossProjectsAndSelection(t *testing.T) {
 	root := t.TempDir()
 	otherRoot := t.TempDir()
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
-	first, err := server.NewWindow(root, "", "same-run")
+	first, err := server.NewWindow(root, "", "same-run", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := server.NewWindow(root, "", "same-run")
+	again, err := server.NewWindow(root, "", "same-run", "")
 	if err != nil || first.ID != again.ID {
 		t.Fatalf("same run not reused: %v", err)
 	}
-	other, err := server.NewWindow(otherRoot, "", "same-run")
+	other, err := server.NewWindow(otherRoot, "", "same-run", "")
 	if err != nil || first.ID == other.ID {
 		t.Fatalf("projects shared a window: %v", err)
 	}
-	library, err := server.NewWindow(root, "", "")
+	library, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestRunWindowIdentityAcrossProjectsAndSelection(t *testing.T) {
 	if got := switchRun(library.ID, "same-run"); got != http.StatusOK {
 		t.Fatalf("select run: %d", got)
 	}
-	again, err = server.NewWindow(root, "", "same-run")
+	again, err = server.NewWindow(root, "", "same-run", "")
 	if err != nil || again.ID != library.ID {
 		t.Fatalf("selected run not reused: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 func TestServerLibraryHeartbeatLossClosesWindow(t *testing.T) {
 	root := t.TempDir()
 	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestServerCloseEndpointCancelsIntakeWaiter(t *testing.T) {
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
 	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, _ := server.NewWindow(root, candidate, "")
+	window, _ := server.NewWindow(root, candidate, "", "")
 	serverPost(t, server, "/api/window/close", fmt.Sprintf(`{"window":%q}`, window.ID)).Body.Close()
 	<-window.Done
 	if r := window.Result(); r.Status != "cancelled" {
@@ -460,7 +460,7 @@ func TestServerContextShutdownClosesWindowsAndListener(t *testing.T) {
 	}
 	clock := &fakeClock{t: time.Now()}
 	server.now = clock.now
-	window, _ := server.NewWindow(b.Root, "", "")
+	window, _ := server.NewWindow(b.Root, "", "", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ctx) }()
@@ -496,11 +496,11 @@ func TestPanelPreviewServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	library, err := server.NewWindow(root, "", "")
+	library, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	intake, err := server.NewWindow(root, candidate, "")
+	intake, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +517,7 @@ func TestPanelPreviewServer(t *testing.T) {
 func TestServerClientAbortLeavesWindowOpen(t *testing.T) {
 	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
-	window, _ := server.NewWindow(b.Root, "", "")
+	window, _ := server.NewWindow(b.Root, "", "", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	request, _ := http.NewRequestWithContext(ctx, "GET", window.URL, nil)
 	cancel()
@@ -560,7 +560,7 @@ func TestServerWindowEndsWithoutSelectionRecordReasons(t *testing.T) {
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
 	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: home})
-	window, _ := server.NewWindow(root, candidate, "")
+	window, _ := server.NewWindow(root, candidate, "", "")
 	serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q}`, window.ID)).Body.Close()
 	clock.advance(heartbeatExpiry + time.Second)
 	server.sweep()
@@ -568,7 +568,7 @@ func TestServerWindowEndsWithoutSelectionRecordReasons(t *testing.T) {
 	if r := window.Result(); r.Status != "cancelled" || r.Reason != ReasonHeartbeatLost {
 		t.Fatalf("heartbeat loss = %+v", r)
 	}
-	library, _ := server.NewWindow(root, "", "")
+	library, _ := server.NewWindow(root, "", "", "")
 	serverPost(t, server, "/api/window/close", fmt.Sprintf(`{"window":%q}`, library.ID)).Body.Close()
 	<-library.Done
 	if r := library.Result(); r.Status != "closed" || r.Reason != ReasonWindowClosed {

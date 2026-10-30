@@ -91,7 +91,7 @@ func runConfigServe(home string, owned bool, streams IO) (int, error) {
 // repeated invocation delegates to the live instance and opens a fresh
 // library/run window on it. The panelSelection switch does not apply here —
 // running `config` is itself the explicit request.
-func runConfigPanel(root, runID, home string, streams IO, packageRoot ...string) (int, error) {
+func runConfigPanel(root, runID, home string, streams IO, packageRoot string) (int, error) {
 	ctx, cancel := serveContext(streams, false)
 	defer cancel()
 	canonical, err := panel.CanonicalRoot(root)
@@ -104,12 +104,12 @@ func runConfigPanel(root, runID, home string, streams IO, packageRoot ...string)
 	}
 	defer handle.Release()
 	if !handle.Owned() {
-		return delegatePanelWindow(ctx, handle, canonical, runID, streams, packageRoot...)
+		return delegatePanelWindow(ctx, handle, canonical, runID, streams, packageRoot)
 	}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- handle.Serve(ctx) }()
 	// The service owns the managed browser launched by the open endpoint.
-	if _, err := handle.OpenWindow(ctx, canonical, "", runID, packageRoot...); err != nil {
+	if _, err := handle.OpenWindow(ctx, canonical, "", runID, packageRoot); err != nil {
 		cancel()
 		<-serveDone
 		return 1, err
@@ -123,8 +123,8 @@ func runConfigPanel(root, runID, home string, streams IO, packageRoot ...string)
 
 // delegatePanelWindow opens a new window on an existing service, waits for
 // its result, and prints it; the delegate never owns or stops the service.
-func delegatePanelWindow(ctx context.Context, handle *panel.ServiceHandle, root, runID string, streams IO, packageRoot ...string) (int, error) {
-	desc, err := handle.OpenWindow(ctx, root, "", runID, packageRoot...)
+func delegatePanelWindow(ctx context.Context, handle *panel.ServiceHandle, root, runID string, streams IO, packageRoot string) (int, error) {
+	desc, err := handle.OpenWindow(ctx, root, "", runID, packageRoot)
 	if err != nil {
 		return 1, err
 	}

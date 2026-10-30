@@ -61,7 +61,7 @@ func TestClaudeConsumerAdmitsNativeFailure(t *testing.T) {
 					eventPath := filepath.Join(issued.directory, "native-events.jsonl")
 					write(eventPath, events...)
 					if submitted {
-						if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome); err != nil {
+						if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome, ""); err != nil {
 							t.Fatal(err)
 						}
 						if _, err := harness.InvokeHostWorkerTool(issued.directory, "submit", "native-child", json.RawMessage(`{"findings":[]}`), harness.ExecutionServices{Admit: facade.AdmitExecution}); err != nil {

@@ -43,10 +43,10 @@ func TestDSHHostWorkerReservationClaimAndResultSurviveReopen(t *testing.T) {
 	if material.Path == "" {
 		t.Fatal("missing issued product review")
 	}
-	if _, err := f.PrepareHostWorker(material, "", "another-parent"); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
+	if _, err := f.PrepareHostWorker(material, "", "another-parent", nil); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
 		t.Fatal("unverified DSH controller dispatched a worker", err)
 	}
-	reserved, err := f.PrepareHostWorker(material, "", parent)
+	reserved, err := f.PrepareHostWorker(material, "", parent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,14 +64,14 @@ func TestDSHHostWorkerReservationClaimAndResultSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := reopened.PrepareHostWorker(material, "", parent)
+	repeated, err := reopened.PrepareHostWorker(material, "", parent, nil)
 	if err != nil || repeated.Identity != reserved.Identity {
 		t.Fatal("reopen replaced native reservation", err)
 	}
-	if _, err := reopened.PrepareHostWorker(material, "", "another-parent"); err == nil {
+	if _, err := reopened.PrepareHostWorker(material, "", "another-parent", nil); err == nil {
 		t.Fatal("foreign parent replaced native reservation")
 	}
-	if _, err := reopened.ClaimHostWorker(material, "", reserved.Identity, ""); err == nil {
+	if _, err := reopened.ClaimHostWorker(material, "", reserved.Identity, "", ""); err == nil {
 		t.Fatal("reservation alone claimed a native execution")
 	}
 	var ref host.Invocation
@@ -127,7 +127,7 @@ func TestDSHHostWorkerReservationClaimAndResultSurviveReopen(t *testing.T) {
 	if err := os.WriteFile(ref.Transcript, wrongNative, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.ClaimHostWorker(material, "", ref.Session, ""); err == nil || !strings.Contains(err.Error(), "model/effort differs") {
+	if _, err := reopened.ClaimHostWorker(material, "", ref.Session, "", ""); err == nil || !strings.Contains(err.Error(), "model/effort differs") {
 		t.Fatal("different actual native selection acquired original work", err)
 	}
 	stateAfter, err := os.ReadFile(filepath.Join(root, EngineNamespace, f.runID, "state.json"))
@@ -135,7 +135,7 @@ func TestDSHHostWorkerReservationClaimAndResultSurviveReopen(t *testing.T) {
 		t.Fatal("rejected native selection changed workflow authority", err)
 	}
 	publish()
-	directory, err := reopened.ClaimHostWorker(material, "", ref.Session, "")
+	directory, err := reopened.ClaimHostWorker(material, "", ref.Session, "", "")
 	if err != nil || directory != reserved.Directory {
 		t.Fatal("actual DSH source did not claim original material", err)
 	}
@@ -147,7 +147,7 @@ func TestDSHHostWorkerReservationClaimAndResultSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.PrepareHostWorker(material, "", "another-parent"); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
+	if _, err := reopened.PrepareHostWorker(material, "", "another-parent", nil); err == nil || !strings.Contains(err.Error(), "current native controller cannot be verified") {
 		t.Fatal("unverified DSH controller observed the claimed child", err)
 	}
 	if after, err := os.ReadFile(filepath.Join(directory, "native-request.json")); err != nil || !bytes.Equal(after, claimedRequest) {

@@ -238,7 +238,7 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 	}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestPanelDOMSaveTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestPanelDOMSupersededIntake(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 	saved := &saveLog{}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready, recordSaves(saved))
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestPanelDOMMobileBounds(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func TestPanelDOMDesktopScreenshot(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestPanelDOMQAToggles(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +547,7 @@ func TestPanelDOMGateSelection(t *testing.T) {
 				return mux
 			}
 			server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(&tupleLog{}), gateDirectory)
-			window, err := server.NewWindow(root, "", "")
+			window, err := server.NewWindow(root, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -579,7 +579,7 @@ func TestPanelDOMGateSources(t *testing.T) {
 			putJSON(t, filepath.Join(dirs["project"], "quality.md"), "---\n简介: 项目 YAML 简介。\n---\n# 项目门\n\n项目正文摘要 <b>文本</b>。\n")
 			putJSON(t, filepath.Join(dirs["project"], "heading-only.md"), "# 只有标题\n")
 			server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
-			window, err := server.NewWindow(b.Root, "", "")
+			window, err := server.NewWindow(b.Root, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -633,7 +633,7 @@ func TestPanelDOMGateDeletePreservesConcurrentDraftConflict(t *testing.T) {
 		return mux
 	}
 	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}), wrap)
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +645,7 @@ func TestPanelDOMGateEditor(t *testing.T) {
 	browser := panelBrowser(t)
 	b, _, _ := gateFixture(t)
 	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +657,7 @@ func TestPanelDOMGateEditorMobile(t *testing.T) {
 	browser := panelBrowser(t)
 	b, _, _ := gateFixture(t)
 	server, _ := startDomServer(t, b, make(chan struct{}, 4), execselMiddleware(&tupleLog{}))
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +674,7 @@ func TestPanelDOMTwoRuns(t *testing.T) {
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,7 +689,7 @@ func TestPanelDOMOpensRequestedRun(t *testing.T) {
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow(root, "", "panel-run-2")
+	window, err := server.NewWindow(root, "", "panel-run-2", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -704,10 +704,10 @@ func TestPanelDOMRunAlreadyOpenKeepsSelection(t *testing.T) {
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	if _, err := server.NewWindow(root, "", "panel-run"); err != nil {
+	if _, err := server.NewWindow(root, "", "panel-run", ""); err != nil {
 		t.Fatal(err)
 	}
-	window, err := server.NewWindow(root, "", "panel-run-2")
+	window, err := server.NewWindow(root, "", "panel-run-2", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,7 @@ func TestPanelDOMRevisionConflict(t *testing.T) {
 	}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +780,7 @@ func TestPanelDOMSaveCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -963,7 +963,7 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 	}
 	log := &tupleLog{}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(log))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1067,7 +1067,7 @@ func TestPanelDOMZoomFloorKeepsClickedNode(t *testing.T) {
 		},
 	}
 	server, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{injected}, nil))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1089,7 +1089,7 @@ func TestPanelDOMBoundRunsBadge(t *testing.T) {
 	backend := Backend{Root: root, Home: home}
 	bindings := map[string][]string{"别的": {"ghost-1", "ghost-2", "ghost-3"}}
 	server, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, nil, bindings))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1121,7 +1121,7 @@ func TestPanelDOMBadConfigRecovery(t *testing.T) {
 	}
 	ready := make(chan struct{}, 4)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1474,7 +1474,7 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 	server, _ := startDomServer(t, backend, nil,
 		injectStateMiddleware(backend, []RunSummary{injected}, nil),
 		domProbeMiddleware(t, flowCanvasProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1482,7 +1482,7 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 	dump := runDOM(t, browser, window.URL+"&probe=flowcanvas", "--window-size=1440,900")
 	domResults(t, dump)
 	mobileServer, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{injected}, nil))
-	mobileWindow, err := mobileServer.NewWindow(root, "", "")
+	mobileWindow, err := mobileServer.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1538,7 +1538,7 @@ func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
 	candidate := filepath.Join(root, "intake.json")
 	putJSON(t, candidate, string(data))
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, intakeDevelopmentPlanProbe))
-	window, err := server.NewWindow(root, candidate, "")
+	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

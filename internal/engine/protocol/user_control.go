@@ -43,3 +43,28 @@ func (s *State) UserControlRequired(event Event) bool {
 	}
 	return false
 }
+
+// NodeCompleted reports whether the business node has already produced its
+// accepted result, so returning to it discards completed work. A node kind
+// without a recorded result here is never completed.
+func (s *State) NodeCompleted(node BusinessNode) bool {
+	switch node.Kind {
+	case "intake":
+		return s.IntakeReceipt != nil
+	case "product-review":
+		return s.ReviewSeries.ProductReview.FirstPass
+	case "start-readiness":
+		return s.ReviewSeries.StartReadiness.FirstPass
+	case "topology":
+		return s.Topology != nil
+	case "route":
+		return s.RouteConfirmed
+	case "candidate":
+		return s.Validation != nil && s.Validation.Candidate != nil
+	case "qa-review":
+		return s.Validation != nil && s.Validation.Sets[node.Mode] != nil && s.Validation.Sets[node.Mode].Status == "FROZEN"
+	case "slice-ready":
+		return s.SliceReceipt != nil
+	}
+	return false
+}

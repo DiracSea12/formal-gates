@@ -57,7 +57,7 @@ func TestWorkflowDSHChoiceTextUsesOriginalCandidate(t *testing.T) {
 				}
 				return started
 			})
-			_, before, err := f.SubmitControl(verification)
+			_, before, err := f.SubmitControl(verification, nil)
 			if err != nil || len(before.PendingAsks) != 1 {
 				t.Fatal(before.PendingAsks, err)
 			}

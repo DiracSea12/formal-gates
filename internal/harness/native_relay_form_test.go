@@ -37,7 +37,8 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 					t.Error("original raw response changed", f.Action, string(f.RawContent), string(originalWire))
 				}
 				return err
-			})
+			}, nil)
+
 			callErr = err
 			return map[string]any{"changed": changed}, err
 		}, nil)
@@ -222,7 +223,7 @@ func TestRelayNativeQuestionKeepsChoiceAndTextOnOnePage(t *testing.T) {
 				t.Fatal("original response changed", answer, want)
 			}
 			original := readCLIFile(t, nativeAnswerPath(dir))
-			changed, err := RelayNativeInteractions(run, "original-host", nil, func(any) error { t.Error("answered original request reasked"); return nil })
+			changed, err := RelayNativeInteractions(run, "original-host", nil, func(any) error { t.Error("answered original request reasked"); return nil }, nil)
 			if err != nil || changed || readCLIFile(t, nativeAnswerPath(dir)) != original {
 				t.Fatal("repeat changed original response", changed, err)
 			}

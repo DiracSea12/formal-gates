@@ -84,7 +84,7 @@ func TestUserControlCancellationRetryAndReplayPreserveOriginalDecision(t *testin
 		t.Fatal("confirmed decline did not preserve the workflow", accepted, run.Status, err)
 	}
 	before, _ = d.f.engine.Load()
-	replay, _, err := d.f.SubmitControl(decision)
+	replay, _, err := d.f.SubmitControl(decision, nil)
 	after, _ = d.f.engine.Load()
 	if err != nil || !reflect.DeepEqual(accepted, replay) || !reflect.DeepEqual(before, after) {
 		t.Fatal("exact replay required fresh approval or changed state", err)

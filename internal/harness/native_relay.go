@@ -14,7 +14,7 @@ import (
 
 // RelayNativeInteractions delivers responses from the requesting host directly
 // to the original native jobs. A written answer still awaits job consumption.
-func RelayNativeInteractions(run, confirmationSource string, permission, nativeForm func(any) error, nativeOperation ...func(NativeAnswerCandidate) (NativeAnswerReceipt, error)) (bool, error) {
+func RelayNativeInteractions(run, confirmationSource string, permission, nativeForm func(any) error, nativeOperation func(NativeAnswerCandidate) (NativeAnswerReceipt, error)) (bool, error) {
 	questions, err := nativeRunQuestions(run)
 	if err != nil {
 		return false, err
@@ -45,10 +45,10 @@ func RelayNativeInteractions(run, confirmationSource string, permission, nativeF
 				return changed, err
 			}
 			if permission == nil {
-				if len(nativeOperation) == 0 || nativeOperation[0] == nil {
+				if nativeOperation == nil {
 					return changed, fmt.Errorf("HOST_PERMISSION_UNAVAILABLE: the current host has no request-specific permission channel; the original native question remains pending")
 				}
-				receipt, callErr := nativeOperation[0](candidate)
+				receipt, callErr := nativeOperation(candidate)
 				if callErr != nil {
 					return changed, callErr
 				}

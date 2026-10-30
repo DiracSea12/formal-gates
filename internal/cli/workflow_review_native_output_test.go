@@ -56,7 +56,7 @@ func TestReviewNativeFeedbackContinuesWithoutOutputReceipt(t *testing.T) {
 		}
 		return f
 	})
-	_, original, err := f.SubmitControl(verification)
+	_, original, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

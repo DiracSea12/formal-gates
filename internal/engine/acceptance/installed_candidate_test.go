@@ -293,7 +293,7 @@ func (d *candidateDriver) replayAccepted(record candidateAcceptance) (protocol.A
 	var acceptance protocol.Acceptance
 	var run facade.Run
 	if record.confirmation != 0 {
-		acceptance, run, err = opened.SubmitControl(record.candidate)
+		acceptance, run, err = opened.SubmitControl(record.candidate, nil)
 	} else {
 		acceptance, run, err = opened.Submit(record.event)
 	}

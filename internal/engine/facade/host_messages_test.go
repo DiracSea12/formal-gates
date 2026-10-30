@@ -31,7 +31,7 @@ func messageHostWorker(t *testing.T) (*Facade, WorkerMaterial, string, string, s
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, messageChild, messageParent, messageTurn, "worker-model", "high")
 	recordedHostWorker(t, f, material, "", messageChild, home)
-	directory, err := f.ClaimHostWorker(material, "", messageChild, home)
+	directory, err := f.ClaimHostWorker(material, "", messageChild, home, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestHostMessagesUseOriginalSignedContinuationAndRetainUnknownDelivery(t *te
 		t.Fatal(err)
 	}
 	recordedHostWorker(t, f, current, resume, messageChild, home)
-	if _, err := f.ClaimHostWorker(current, resume, messageChild, home); err != nil {
+	if _, err := f.ClaimHostWorker(current, resume, messageChild, home, ""); err != nil {
 		t.Fatal(err)
 	}
 	callHostMessage(t, nextDirectory, map[string]any{"action": "message"})
@@ -612,7 +612,7 @@ func exerciseSupplementarySourceCandidate(t *testing.T, referenced bool) {
 	}
 	path := writeHostWorkerRollout(t, home, messageChild, messageParent, messageTurn, model, effort)
 	recordedHostWorker(t, f, ref, "", messageChild, home)
-	directory, err := f.ClaimHostWorker(ref, "", messageChild, home)
+	directory, err := f.ClaimHostWorker(ref, "", messageChild, home, "")
 	if err != nil {
 		t.Fatal(err)
 	}

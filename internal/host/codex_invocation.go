@@ -1,7 +1,6 @@
 package host
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,7 +29,7 @@ func (thread CodexThread) VerifyTaskInput(turn, digest string) error {
 			continue
 		}
 		input, ok := strings.CutPrefix(message.Text, prefix)
-		if !ok || fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(input))) != digest {
+		if !ok || InputDigest(input) != digest {
 			continue
 		}
 		seen[message.ID] = true

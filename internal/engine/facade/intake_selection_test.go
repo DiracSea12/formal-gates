@@ -64,7 +64,7 @@ func TestStartRequiresSeparateSelectionForPublishedIntake(t *testing.T) {
 	assertUnselected(options)
 	options.Settings = &configuration
 	assertUnselected(options)
-	selection, err := SelectIntake(context.Background(), root, candidate, configuration.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil)
+	selection, err := SelectIntake(context.Background(), root, candidate, configuration.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestIntakeSelectionRejectsDifferentConfigurationAndOriginalCandidate(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SelectIntake(context.Background(), root, candidate, configuration.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+	if _, err := SelectIntake(context.Background(), root, candidate, configuration.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	configuration.ConfigurationName = "different"
@@ -160,7 +160,7 @@ func TestIntakeSelectionRequiresCurrentInteractionAndConfiguration(t *testing.T)
 					if err != nil {
 						return err
 					}
-					winner, err = SelectIntake(context.Background(), root, candidate, "other", func(IntakeSelection, settings.Configuration) error { return nil }, nil)
+					winner, err = SelectIntake(context.Background(), root, candidate, "other", func(IntakeSelection, settings.Configuration) error { return nil }, nil, "")
 					return err
 				}
 				return nil
@@ -168,7 +168,7 @@ func TestIntakeSelectionRequiresCurrentInteractionAndConfiguration(t *testing.T)
 			if operation == "no-interaction" {
 				confirm = nil
 			}
-			if _, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, confirm, nil); err == nil {
+			if _, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, confirm, nil, ""); err == nil {
 				t.Fatal("uncompleted or stale interaction recorded a selection")
 			}
 			body, err := os.ReadFile(path)
@@ -196,7 +196,7 @@ func TestStartRejectsMaterialOnlyAndChangedConfigurationSelections(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			chosen, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil)
+			chosen, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +227,7 @@ func TestStartRejectsMaterialOnlyAndChangedConfigurationSelections(t *testing.T)
 					t.Fatal("invalid selection reached run side effect", path, err)
 				}
 			}
-			if _, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+			if _, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := CheckIntakeSelection(root, candidate, effective.ConfigurationName); err != nil {
@@ -263,7 +263,8 @@ func TestIntakeSelectionCancellationDuringCommitPreservesPriorChoice(t *testing.
 		cancel()
 		unlock()
 		return nil
-	}, nil)
+	}, nil, "")
+
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled selection committed", err)
 	}
@@ -289,11 +290,11 @@ func TestParallelIntakeInteractionsPreserveCompletedSelection(t *testing.T) {
 	opened, release := make(chan struct{}), make(chan struct{})
 	finished := make(chan error, 1)
 	go func() {
-		_, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { close(opened); <-release; return nil }, nil)
+		_, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { close(opened); <-release; return nil }, nil, "")
 		finished <- err
 	}()
 	<-opened
-	winner, err := SelectIntake(context.Background(), root, candidate, "other", func(IntakeSelection, settings.Configuration) error { return nil }, nil)
+	winner, err := SelectIntake(context.Background(), root, candidate, "other", func(IntakeSelection, settings.Configuration) error { return nil }, nil, "")
 	if err != nil {
 		close(release)
 		t.Fatal(err)
@@ -320,7 +321,7 @@ func TestStartRejectsChangedSelectionMaterialWithoutArtifactOverride(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+	if _, err := SelectIntake(context.Background(), root, candidate, effective.ConfigurationName, func(IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte(validationDocument+"\nchanged requirements"), 0600); err != nil {

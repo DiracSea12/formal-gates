@@ -3,7 +3,6 @@ package host
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -126,7 +125,7 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 			if err := json.Unmarshal(raw.Event.Data, &value); err != nil {
 				return thread, InvocationTurn{}, err
 			}
-			if current != nil && len(value.Content) == 1 && value.Content[0].Type == "text" && fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value.Content[0].Text))) == ref.InputDigest {
+			if current != nil && len(value.Content) == 1 && value.Content[0].Type == "text" && InputDigest(value.Content[0].Text) == ref.InputDigest {
 				if matched {
 					return thread, InvocationTurn{}, fmt.Errorf("DSH original input was accepted more than once")
 				}

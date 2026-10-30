@@ -221,7 +221,7 @@ func readWorkflowRequirementEvidence(streams IO, f *facade.Facade, root string, 
 		} else if !recorded {
 			return facade.ControlInput{}, false, fmt.Errorf("该候选文件不属于原来已接纳的请求，材料证据未恢复；请检查文件路径")
 		}
-		if _, _, err := f.SubmitControl(original); err != nil {
+		if _, _, err := f.SubmitControl(original, nil); err != nil {
 			return facade.ControlInput{}, false, err
 		}
 		preview, err = f.PendingRequirementPreview()

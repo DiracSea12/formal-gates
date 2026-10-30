@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/engine/coverage"
 	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/protocol"
@@ -459,7 +460,7 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 			if err != nil {
 				return err
 			}
-			accepted, next, err := f.SubmitControl(candidate)
+			accepted, next, err := f.SubmitControl(candidate, nil)
 			if err != nil {
 				return err
 			}
@@ -571,7 +572,7 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 					paths = []string{}
 				}
 			}
-			event, err := worker.DecodeResultWithFacts(material.Input, eventID(), raw, fmt.Sprintf("sha256:%x", sha256.Sum256(raw)), paths, locationFacts)
+			event, err := worker.DecodeResultWithFacts(material.Input, eventID(), raw, encoder.Digest(raw), paths, locationFacts)
 			if err != nil {
 				return err
 			}

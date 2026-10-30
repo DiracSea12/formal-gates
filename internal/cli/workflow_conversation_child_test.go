@@ -121,7 +121,7 @@ func assertWorkflowConversationNativeChild(t *testing.T, pendingBeforeStart bool
 	appendRow(&events, map[string]any{"type": "turn.step", "event": map[string]any{"turnId": "native-turn", "agentId": "native-child", "index": 0, "model": "claude-opus-model", "effort": "max"}})
 	mustWriteCLI(t, path, transcript.String())
 	mustWriteCLI(t, filepath.Join(issued.Directory, "native-events.jsonl"), events.String())
-	if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome); err != nil {
+	if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome, ""); err != nil {
 		t.Fatal(err)
 	}
 	send(map[string]any{"id": json.RawMessage(start["id"]), "result": map[string]any{"accepted": true, "child": "native-child"}})

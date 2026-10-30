@@ -20,7 +20,7 @@ func TestCodexInterruptionWaitsForOriginalTerminalAcrossReentry(t *testing.T) {
 		return
 	}
 	root, f, _, verification := terminalReviewSourceFixture(t, true, false, startReviewCodeModeRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

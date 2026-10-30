@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 调用宿主识别与测试隔离（2026-10-30）
+
+- 修复：识别调用宿主只看宿主为自身进程设置的变量（Codex 的 `CODEX_THREAD_ID`、DSH 的 `DSH_SESSION_ID`）。`CODEX_HOME`、`CODEX_CLI_PATH`、`DSH_HOME` 是常被全局设置的用户配置，此前在普通终端运行会被当成 Codex/DSH 调用，未安装该宿主时报 `UNREGISTERED_INSTALL`。
+- 测试：cli、panel、facade 测试清空全部宿主标识变量后运行，结果不再取决于运行它们的宿主；DOM 探针与浏览器启动结束整个进程树并删除临时 profile，不再残留渲染进程。
+- 面板：执行选项按 key 记忆，跨模型复用与目录新鲜度由服务端负责；同一实际平台的其他模型答复仍先渲染表单。
+- 简化：节点完成判断移至 protocol `State.NodeCompleted`；子代理输入摘要统一由 `host.InputDigest` 生成和核对；可选参数改为显式参数。
+
 ### 原生回复送达改为待确认提示（2026-10-29）
 
 - 改动：原生表单回复在提交决定前存入 run 的 `payloads/native-replies`；`drive` 与原控制确认在调用方以 `presentation` 交回该回复的 `feedbackSources` 之前，先返回 `USER_REPLY`。中断后的补送因此不再读取 Codex、Claude 或 DSH 会话记录。
 - 移除：`replyRecoveryOnly` 参数、按会话与 call-id 核对回复证据、按调用记步骤的展示状态，以及 DSH 插件的 `formal-gates/reply-observation` 元数据。
-- 简化：控制确认只在用户作答后核对一次 revision 与保存配置。
+- 简化：控制确认在用户作答后按当前 run 复核候选；保存配置由提交在配置锁内统一核对，CLI 不再重复检查。
 - 边界：跳过、回到已完成节点及意见处置仍由 engine 要求专用确认窗口，不受本次改动影响。
 
 ### 职责提示词公共块（2026-10-25）

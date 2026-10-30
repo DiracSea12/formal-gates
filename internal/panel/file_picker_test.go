@@ -20,7 +20,7 @@ func TestProgramPickerRejectsInvalidWindowOrPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { server.closeAll(); server.listener.Close() })
-	window, err := server.NewWindow(t.TempDir(), "", "")
+	window, err := server.NewWindow(t.TempDir(), "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestPanelDOMProgramFileSelection(t *testing.T) {
 	}
 	probe := strings.NewReplacer("CURSOR_JSON", mustJSON(t, cursor), "CODEX_JSON", mustJSON(t, codex)).Replace(programFileSelectionProbe)
 	server, _ := startDomServer(t, b, nil, middleware, domProbeMiddleware(t, probe))
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

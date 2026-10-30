@@ -207,17 +207,16 @@ func TestReservedSpawnObservesOriginalChildFromAnotherConversation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, source := range map[string][]json.RawMessage{
-		"absent":         nil,
-		"null":           {json.RawMessage("null")},
-		"malformed":      {json.RawMessage("{")},
-		"wrong session":  {bytes.ReplaceAll(metadata[0], []byte(parents[0]), []byte(parents[1]))},
-		"wrong turn":     {bytes.ReplaceAll(metadata[0], []byte("current-turn"), []byte("different-turn"))},
-		"wrong item":     {bytes.ReplaceAll(metadata[0], []byte("controller-item"), []byte("different-item"))},
-		"missing call":   {bytes.ReplaceAll(metadata[0], []byte("controller-nested-call"), nil)},
-		"extra metadata": {metadata[0], metadata[0]},
+	for name, source := range map[string]json.RawMessage{
+		"absent":        nil,
+		"null":          json.RawMessage("null"),
+		"malformed":     json.RawMessage("{"),
+		"wrong session": bytes.ReplaceAll(metadata[0], []byte(parents[0]), []byte(parents[1])),
+		"wrong turn":    bytes.ReplaceAll(metadata[0], []byte("current-turn"), []byte("different-turn")),
+		"wrong item":    bytes.ReplaceAll(metadata[0], []byte("controller-item"), []byte("different-item")),
+		"missing call":  bytes.ReplaceAll(metadata[0], []byte("controller-nested-call"), nil),
 	} {
-		if _, err := f.PrepareHostWorker(material, "", parents[0], source...); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
+		if _, err := f.PrepareHostWorker(material, "", parents[0], source); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
 			t.Fatal("unverified controller could observe an unbound child", name, err)
 		}
 		if actual, err := os.ReadFile(requestPath); err != nil || !bytes.Equal(actual, before) {
@@ -255,7 +254,7 @@ func TestReservedSpawnObservesOriginalChildFromAnotherConversation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.PrepareHostWorker(material, "", parents[0]); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
+	if _, err := reopened.PrepareHostWorker(material, "", parents[0], nil); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
 		t.Fatal("unverified controller observed an already bound child", err)
 	}
 	if actual, err := os.ReadFile(requestPath); err != nil || !bytes.Equal(actual, boundRequest) {

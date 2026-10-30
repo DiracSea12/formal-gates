@@ -1,12 +1,13 @@
 package vcs
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+
+	"formal-gates/internal/engine/encoder"
 )
 
 // WorkingTreeDigest binds the immutable tree, native metadata and actual working
@@ -76,7 +77,7 @@ func (p *Provider) WorkingTreeDigest(base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(body)), nil
+	return encoder.Digest(body), nil
 }
 
 func (p *Provider) TreeEntries(identity string) (map[string]string, error) {

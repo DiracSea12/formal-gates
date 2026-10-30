@@ -51,7 +51,7 @@ func messageDevelopmentWorker(t *testing.T) (*Facade, WorkerMaterial, string, st
 	}
 	path := writeHostWorkerRollout(t, home, messageChild, messageParent, messageTurn, model, effort)
 	recordedHostWorker(t, f, ref, "", messageChild, home)
-	directory, err := f.ClaimHostWorker(ref, "", messageChild, home)
+	directory, err := f.ClaimHostWorker(ref, "", messageChild, home, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestHostWorkerCompletedOperationRetainsResultWhenMessageIndexFails(t *testi
 						t.Fatal(err)
 					}
 					recordedHostWorker(t, f, current, resume, messageChild, home)
-					if _, err := f.ClaimHostWorker(current, resume, messageChild, home); err != nil {
+					if _, err := f.ClaimHostWorker(current, resume, messageChild, home, ""); err != nil {
 						t.Fatal(err)
 					}
 					before, err := f.engine.Load()

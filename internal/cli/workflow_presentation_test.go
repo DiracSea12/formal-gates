@@ -119,7 +119,7 @@ func TestWorkflowReviewEmptyPassDoesNotPauseIndependentVerification(t *testing.T
 	if err != nil || current.Review.Actions[0].RawResults != 0 || len(current.Review.Actions[0].Unadmitted) != 1 || !reflect.DeepEqual(current.ReviewVerifications, raw.ReviewVerifications) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, raw.RunID)) {
 		t.Fatal("skipping presentation admitted or changed the original raw PASS", err)
 	}
-	_, admitted, err := f.SubmitControl(verification)
+	_, admitted, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestWorkflowReviewRetainsActualEmptyFailedResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, run, err = f.SubmitControl(verification); err != nil {
+	if _, run, err = f.SubmitControl(verification, nil); err != nil {
 		t.Fatal(err)
 	}
 	if run.Review.Actions[0].RawResults != 1 || len(run.Review.Actions[0].Unadmitted) != 0 || run.Review.Actions[0].Candidates[0].RawStatus != "FAIL" {

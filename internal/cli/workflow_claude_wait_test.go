@@ -124,7 +124,7 @@ func TestClaudeConsumerAdmitsCompletionAfterLongNativeTurn(t *testing.T) {
 	appendRow(&events, map[string]any{"type": "turn.step", "event": map[string]any{"turnId": "native-turn", "agentId": "native-child", "index": 0, "model": "claude-opus-model", "effort": "max"}})
 	mustWriteCLI(t, path, source.String())
 	mustWriteCLI(t, filepath.Join(issued.directory, "native-events.jsonl"), events.String())
-	if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome); err != nil {
+	if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := harness.InvokeHostWorkerTool(issued.directory, "submit", "native-child", json.RawMessage(`{"findings":[]}`), harness.ExecutionServices{Admit: facade.AdmitExecution}); err != nil {

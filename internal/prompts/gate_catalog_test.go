@@ -54,7 +54,7 @@ func TestGateCatalogLayerPrecedenceAndExactSource(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	catalog, err = LoadGateCatalog(packageRoot, project, home)
+	catalog, err = LoadGateCatalog(packageRoot, project, home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestGateCatalogLayerPrecedenceAndExactSource(t *testing.T) {
 	if err := os.Remove(filepath.Join(user, "complexity-gate.md")); err != nil {
 		t.Fatal(err)
 	}
-	catalog, err = LoadGateCatalog(packageRoot, project, home)
+	catalog, err = LoadGateCatalog(packageRoot, project, home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestGateCatalogReportsInvalidLayerSource(t *testing.T) {
 				user, local := settings.GateDirs(project, home)
 				dir := map[string]string{UserLayer: user, ProjectLayer: local}[layer]
 				writeGate(t, dir, invalid.id, invalid.body)
-				_, err := LoadGateCatalog(packageRoot, project, home)
+				_, err := LoadGateCatalog(packageRoot, project, home, nil)
 				if err == nil || !strings.Contains(err.Error(), layer+" gates "+dir) || !strings.Contains(err.Error(), invalid.id) {
 					t.Fatalf("error = %v", err)
 				}

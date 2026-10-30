@@ -55,7 +55,7 @@ func verifiedStartFixture(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := facade.SelectIntake(context.Background(), root, paths[position-1], "记录", func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+	if _, err := facade.SelectIntake(context.Background(), root, paths[position-1], "记录", func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -137,7 +137,7 @@ func TestWorkflowConsumerDispatchesOriginalNativeResultToReviewVerification(t *t
 		if err := publish(input.Reference.Transcript, source.Bytes()); err != nil {
 			return nil, err
 		}
-		if _, err := f.ClaimHostWorker(original.Engine.Material, "", input.Reference.Session, ""); err != nil {
+		if _, err := f.ClaimHostWorker(original.Engine.Material, "", input.Reference.Session, "", ""); err != nil {
 			return nil, err
 		}
 		if _, err := harness.InvokeHostWorkerTool(input.Directory, "submit", input.Reference.Session, json.RawMessage(`{"findings":[]}`), harness.ExecutionServices{Admit: facade.AdmitExecution}); err != nil {

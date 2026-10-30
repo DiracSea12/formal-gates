@@ -50,15 +50,15 @@ func TestSupplementaryMessageKeepsOriginalActionAndUncertainDeliveryAcrossReopen
 			if message.ActionID != action || message.AttemptID != before.State.PendingActions[action].AttemptID || message.Identity != identity || message.Text != text || message.Status != "PENDING" || !reflect.DeepEqual(snap.State.TaskMessages[message.ID], message) || !reflect.DeepEqual(before.State.Attempts, snap.State.Attempts) || !reflect.DeepEqual(before.State.PendingActions, snap.State.PendingActions) || before.State.Guard.UsedRequests != snap.State.Guard.UsedRequests || before.State.Guard.UsedRetries != snap.State.Guard.UsedRetries {
 				t.Fatal("message changed execution identity or budget")
 			}
-			if _, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, "wrong-native", protocol.Observation{}, false); err == nil {
+			if _, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, "wrong-native", protocol.Observation{}, false, ""); err == nil {
 				t.Fatal("another identity claimed user text")
 			}
 			if status == protocol.SpawnStatusAttached {
-				if _, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, before.State.SpawnReceipts[action].Correlation, protocol.Observation{}, false); err == nil {
+				if _, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, before.State.SpawnReceipts[action].Correlation, protocol.Observation{}, false, ""); err == nil {
 					t.Fatal("transport correlation claimed text intended for the observed native identity")
 				}
 			}
-			claimed, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, identity, protocol.Observation{}, false)
+			claimed, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, identity, protocol.Observation{}, false, "")
 			if err != nil || claimed == nil || claimed.Status != "SENDING" || claimed.ActionID != action || claimed.Identity != identity || claimed.AttemptID != message.AttemptID || claimed.Text != text {
 				t.Fatalf("claim=%+v err=%v", claimed, err)
 			}
@@ -66,7 +66,7 @@ func TestSupplementaryMessageKeepsOriginalActionAndUncertainDeliveryAcrossReopen
 			if err != nil {
 				t.Fatal(err)
 			}
-			pending, err := reopened.engine.ClaimTaskMessage(action, message.AttemptID, identity, protocol.Observation{}, true)
+			pending, err := reopened.engine.ClaimTaskMessage(action, message.AttemptID, identity, protocol.Observation{}, true, "")
 			if err != nil || pending != nil {
 				t.Fatalf("uncertain delivery resent: %+v %v", pending, err)
 			}
@@ -82,7 +82,7 @@ func TestSupplementaryMessageKeepsOriginalActionAndUncertainDeliveryAcrossReopen
 			if err != nil {
 				t.Fatal(err)
 			}
-			sent, err := reopened.engine.ClaimTaskMessage(action, second.AttemptID, identity, protocol.Observation{}, false)
+			sent, err := reopened.engine.ClaimTaskMessage(action, second.AttemptID, identity, protocol.Observation{}, false, "")
 			if err != nil || sent == nil || sent.Identity != identity || sent.ActionID != action || sent.AttemptID != message.AttemptID || sent.Text != second.Text {
 				t.Fatalf("second original identity delivery=%+v err=%v", sent, err)
 			}
@@ -132,7 +132,7 @@ func TestCancellationKeepsInFlightMessageDeliveryOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			claimed, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, action, protocol.Observation{}, false)
+			claimed, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, action, protocol.Observation{}, false, "")
 			if err != nil || claimed == nil || claimed.Status != "SENDING" {
 				t.Fatalf("claim=%+v err=%v", claimed, err)
 			}
@@ -167,11 +167,11 @@ func TestCancellationKeepsInFlightMessageDeliveryOwner(t *testing.T) {
 			if _, active := snapshot.State.PendingActions[action]; active || snapshot.State.TaskMessages[message.ID] != *claimed || snapshot.State.TaskMessages[queued.ID].Status != "FAILED" {
 				t.Fatal("cancellation lost the in-flight owner or kept queued text deliverable")
 			}
-			if remaining, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, action, protocol.Observation{}, false); err != nil || remaining != nil {
+			if remaining, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, action, protocol.Observation{}, false, ""); err != nil || remaining != nil {
 				t.Fatalf("closed action consumed queued or in-flight text: %+v %v", remaining, err)
 			}
 			if outcome == "interrupted" {
-				if remaining, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, action, protocol.Observation{}, true); err != nil || remaining != nil {
+				if remaining, err := d.f.engine.ClaimTaskMessage(action, message.AttemptID, action, protocol.Observation{}, true, ""); err != nil || remaining != nil {
 					t.Fatalf("uncertain delivery was resent: %+v %v", remaining, err)
 				}
 				snapshot, err = d.f.engine.Load()

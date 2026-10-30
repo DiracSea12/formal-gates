@@ -241,7 +241,7 @@ func TestPanelDOMInheritedProgramValidationReusesCatalogue(t *testing.T) {
 	program := programCLI(t, "cursor-cli")
 	probe := strings.ReplaceAll(inheritedProgramLocationProbe, "PROGRAM_JSON", mustJSON(t, program))
 	server, _ := startDomServer(t, b, nil, domProbeMiddleware(t, probe))
-	window, err := server.NewWindow(b.Root, "", "")
+	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

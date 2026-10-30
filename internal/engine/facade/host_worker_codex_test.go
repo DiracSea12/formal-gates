@@ -37,7 +37,7 @@ func TestCodexHostWorkerReservationClaimAndManagedResultSurviveReopen(t *testing
 	appendHostWorkerRecord(t, parentPath, "event_msg", map[string]any{"type": "task_started", "turn_id": "parent-turn"})
 	appendHostWorkerRecord(t, parentPath, "turn_context", map[string]any{"turn_id": "parent-turn", "model": "controller-model", "effort": "high", "cwd": root})
 	appendHostWorkerRecord(t, parentPath, "response_item", map[string]any{"type": "custom_tool_call", "id": "actual-parent-item", "call_id": "original-wrapper-call", "name": "exec", "input": "original driver cell", "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": "parent-turn"}})
-	prepared, err := f.PrepareHostWorker(material, "", parent)
+	prepared, err := f.PrepareHostWorker(material, "", parent, nil)
 	if err != nil || prepared.Operation != "start" || prepared.Identity != "" {
 		t.Fatal("native start was not reserved once", prepared, err)
 	}
@@ -86,7 +86,7 @@ func TestCodexHostWorkerReservationClaimAndManagedResultSurviveReopen(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := reopened.PrepareHostWorker(material, "", parent)
+	repeated, err := reopened.PrepareHostWorker(material, "", parent, nil)
 	if err != nil || repeated.Operation != "" {
 		t.Fatal("reopen dispatched an unknown original execution", repeated, err)
 	}

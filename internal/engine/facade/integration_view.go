@@ -1,13 +1,12 @@
 package facade
 
 import (
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 
 	"formal-gates/internal/engine/coverage"
+	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
 )
@@ -122,7 +121,7 @@ func (f *Facade) childValidationViews(s *protocol.State, head string, currentOwn
 					Context     map[string]string
 					Changes     []vcs.Change
 				}{binding.RequirementRevision, result.Target.Gate, child.Validation.Scope, binding.RouteScope, child.Envelope.DefinitionDigest, child.Envelope.PackageDigest, s.BaseSnapshot, context, changes})
-				return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+				return encoder.Digest(raw)
 			}
 			gateView.SourceDigest, gateView.CandidateDigest = digest(sourceContext, sourceRange), digest(candidateContext, candidateRange)
 			gateView.Equal = maps.Equal(sourceContext, candidateContext) && slices.Equal(sourceRange, candidateRange)

@@ -34,7 +34,7 @@ func TestPromptDescriptionUsesOnlyExplicitFrontmatter(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(directory, "example.md"), []byte(test.content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			definitions, err := discoverPromptDirectory(directory)
+			definitions, err := discoverPromptDirectory(directory, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestPromptDescriptionReportsInvalidFrontmatter(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(directory, "example.md"), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := discoverPromptDirectory(directory); err == nil || !strings.Contains(err.Error(), "example.md: frontmatter") {
+		if _, err := discoverPromptDirectory(directory, nil); err == nil || !strings.Contains(err.Error(), "example.md: frontmatter") {
 			t.Fatalf("invalid frontmatter was not attributed to its prompt: %v", err)
 		}
 	}

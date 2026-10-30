@@ -64,7 +64,7 @@ func nativeReviewCallWithForm(t *testing.T, root, name string, arguments map[str
 		if candidate.Event.Observation == nil || candidate.Event.Observation.Review == nil {
 			t.Fatal("fixture may only admit original reviewer facts before output")
 		}
-		_, current, err = f.SubmitControl(candidate)
+		_, current, err = f.SubmitControl(candidate, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +329,7 @@ func nativeReviewCancellationAndResume(t *testing.T, modern bool) {
 	}
 	nativeReviewHome(t)
 	root, f, original, verification := terminalReviewSourceFixture(t, false, true, startNativeReviewRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestNativeReviewRejectsInvalidHostContentAndUnavailableCapability(t *testin
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, f, _, verification := terminalReviewSourceFixture(t, false, true, startNativeReviewRun)
-			_, before, err := f.SubmitControl(verification)
+			_, before, err := f.SubmitControl(verification, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -445,7 +445,7 @@ func nativeReviewStaleResponseAndEmptyPass(t *testing.T, modern bool) {
 	nativeReviewHome(t)
 	t.Run("concurrent disposition", func(t *testing.T) {
 		root, f, _, verification := terminalReviewSourceFixture(t, false, true, startNativeReviewRun)
-		if _, _, err := f.SubmitControl(verification); err != nil {
+		if _, _, err := f.SubmitControl(verification, nil); err != nil {
 			t.Fatal(err)
 		}
 		var concurrent facade.Run

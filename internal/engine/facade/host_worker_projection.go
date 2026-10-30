@@ -46,7 +46,7 @@ func (f *Facade) ProjectHostWorker(material WorkerMaterial, resumeActionID strin
 	if err != nil {
 		return projection, err
 	}
-	if err := f.bindHostWorker(invocation.request, directory, "", ""); err != nil && !errors.Is(err, host.ErrInvocationPending) {
+	if err := f.bindHostWorker(invocation.request, directory, "", "", ""); err != nil && !errors.Is(err, host.ErrInvocationPending) {
 		return projection, err
 	}
 	source, turn, err := f.verifyHostWorker(invocation.request, invocation.material)

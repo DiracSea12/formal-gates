@@ -163,14 +163,14 @@ func (s *Server) SetEmptyTimeout(d time.Duration) {
 // NewWindow reuses a live window for the same project and run or intake
 // candidate, preserving its installed context. An empty pair opens a fresh
 // library window.
-func (s *Server) NewWindow(root, intakePath, runID string, packageRoot ...string) (Window, error) {
-	w, _, err := s.openWindow(root, intakePath, runID, packageRoot...)
+func (s *Server) NewWindow(root, intakePath, runID, packageRoot string) (Window, error) {
+	w, _, err := s.openWindow(root, intakePath, runID, packageRoot)
 	return w, err
 }
 
 // openWindow registers or reuses a window and reports whether an existing
 // live window answered the request.
-func (s *Server) openWindow(root, intakePath, runID string, packageRoot ...string) (Window, bool, error) {
+func (s *Server) openWindow(root, intakePath, runID, packageRoot string) (Window, bool, error) {
 	if strings.TrimSpace(root) == "" {
 		return Window{}, false, fmt.Errorf("panel window requires a project root")
 	}
@@ -180,8 +180,8 @@ func (s *Server) openWindow(root, intakePath, runID string, packageRoot ...strin
 	}
 	root = canonical
 	selected := ""
-	if len(packageRoot) != 0 && packageRoot[0] != "" {
-		selected, err = CanonicalRoot(packageRoot[0])
+	if packageRoot != "" {
+		selected, err = CanonicalRoot(packageRoot)
 		if err != nil {
 			return Window{}, false, err
 		}

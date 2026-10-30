@@ -142,7 +142,7 @@ func TestControllerReportsDisabledSelection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".gates", "config.json"), []byte(`{"panelSelection":false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	controller, err := newPanelController()
+	controller, err := newPanelController("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestConfigCommandReusesRequestedRunWindow(t *testing.T) {
 	if err != nil || !owner.Owned() {
 		t.Fatalf("service: %v", err)
 	}
-	window, err := owner.Server.NewWindow(root, "", "requested")
+	window, err := owner.Server.NewWindow(root, "", "requested", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	t.Setenv("FORMAL_GATES_CLI_HELPER", "1")
 
-	controller, err := newPanelController()
+	controller, err := newPanelController("")
 	if err != nil {
 		t.Fatal(err)
 	}

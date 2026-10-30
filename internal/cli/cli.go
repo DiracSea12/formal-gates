@@ -1050,7 +1050,7 @@ func runGate(program string, args []string, streams IO) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		catalog, err := prompts.LoadGateCatalog(*pkg, *root, home)
+		catalog, err := prompts.LoadGateCatalog(*pkg, *root, home, nil)
 		if err != nil {
 			return 1, err
 		}

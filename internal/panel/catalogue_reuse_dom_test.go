@@ -70,7 +70,7 @@ func TestPanelDOMCompleteCatalogueSharedDuringModelAndNodeChanges(t *testing.T) 
 		})
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, middleware, domProbeMiddleware(t, completeCatalogueProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestPanelDOMCatalogueReusedAcrossNodesAndSavedConfigurations(t *testing.T) 
 		})
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, counting, domProbeMiddleware(t, catalogueReuseProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestPanelDOMRestoredCatalogueContextUpdatesOpenInspector(t *testing.T) {
 		})
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, nativeContext, domProbeMiddleware(t, restoredCatalogueContextProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestPanelDOMPendingCatalogueRefreshReflectsNodeLock(t *testing.T) {
 		})
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, execselMiddleware(&tupleLog{}), waitRefresh, domProbeMiddleware(t, pendingCatalogueRefreshLockProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestPanelDOMNodeProgressPreservesFocusedDraft(t *testing.T) {
 		})
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, directoryError, domProbeMiddleware(t, nodeProgressFocusProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +471,7 @@ func TestPanelDOMGateCataloguePreservesExecutionEdits(t *testing.T) {
 		})
 	}
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, middleware, domProbeMiddleware(t, independentGateCatalogueProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

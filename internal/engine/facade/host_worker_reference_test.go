@@ -70,7 +70,7 @@ func TestClaudeHostWorkerReferenceRetainsCurrentContinuationOnRecovery(t *testin
 	d.drive()
 	action, _ := d.action("engine.development.batch.v6")
 	material := d.run.WorkerMaterials[action]
-	reserved, err := f.PrepareHostWorker(material, "", "native-parent")
+	reserved, err := f.PrepareHostWorker(material, "", "native-parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestClaudeHostWorkerReferenceRetainsCurrentContinuationOnRecovery(t *testin
 		appendRecord(filepath.Join(directory, "native-events.jsonl"), map[string]any{"type": "turn.complete", "event": map[string]any{"turnId": turnID, "agentId": "native-child", "reason": "answer", "isAborted": false, "usage": map[string]any{"model": "claude-opus-model", "input_tokens": 11, "output_tokens": 3, "cache_read_input_tokens": 2}}})
 	}
 	startTurn(reserved.Directory, "input-preparation", "turn-preparation", HostWorkerDispatchPrompt(material, ""))
-	if _, err := f.ClaimHostWorker(material, "", "native-child", nativeHome); err != nil {
+	if _, err := f.ClaimHostWorker(material, "", "native-child", nativeHome, ""); err != nil {
 		t.Fatal(err)
 	}
 	if selected, err := f.HostWorkerMaterial("native-child"); err != nil || selected != material {
@@ -150,19 +150,19 @@ func TestClaudeHostWorkerReferenceRetainsCurrentContinuationOnRecovery(t *testin
 	if _, err := f.HostWorkerContinuation(material); err == nil || !strings.Contains(err.Error(), "host continuation input changed") {
 		t.Fatal("stale original input bypassed the continuation guard", err)
 	}
-	if _, err := f.ClaimHostWorker(current, "", "native-child", nativeHome); err == nil {
+	if _, err := f.ClaimHostWorker(current, "", "native-child", nativeHome, ""); err == nil {
 		t.Fatal("accepted original turn was claimed as a new invocation")
 	}
-	continued, err := f.PrepareHostWorker(current, "", "native-parent")
+	continued, err := f.PrepareHostWorker(current, "", "native-parent", nil)
 	if err != nil || continued.Directory != nextDirectory || continued.Identity != "native-child" || continued.Operation != "start" {
 		t.Fatal("original child did not receive its next material", continued, err)
 	}
 	startTurn(nextDirectory, "input-implementation", "turn-implementation", host.ClaudeInput(HostWorkerDispatchPrompt(current, ""), true))
-	if _, err := f.ClaimHostWorker(current, "", "other-child", nativeHome); err == nil || !strings.Contains(err.Error(), "another native child") {
+	if _, err := f.ClaimHostWorker(current, "", "other-child", nativeHome, ""); err == nil || !strings.Contains(err.Error(), "another native child") {
 		t.Fatal("another child claimed the original continuation", err)
 	}
 	for range 2 {
-		if directory, err := f.ClaimHostWorker(current, "", "native-child", nativeHome); err != nil || directory != nextDirectory {
+		if directory, err := f.ClaimHostWorker(current, "", "native-child", nativeHome, ""); err != nil || directory != nextDirectory {
 			t.Fatal("new native turn did not advance the original reference", directory, err)
 		}
 	}

@@ -26,7 +26,7 @@ func TestGateCatalogRejectsMergeIdentifierInEveryLayer(t *testing.T) {
 				dir = filepath.Join(packaged, "gates")
 			}
 			path := writeGate(t, dir, "merge", "# Reserved merge\n")
-			_, err := LoadGateCatalog(packaged, project, home)
+			_, err := LoadGateCatalog(packaged, project, home, nil)
 			if err == nil || !strings.Contains(err.Error(), layer+" gates "+filepath.Dir(path)) || !strings.Contains(err.Error(), `"merge" is reserved`) {
 				t.Fatalf("reserved file diagnostic = %v", err)
 			}

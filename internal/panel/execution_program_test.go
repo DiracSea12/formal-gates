@@ -201,7 +201,7 @@ func TestPanelDOMExecutionProgramAvailableBeforeCatalogue(t *testing.T) {
 				probe = probe[:strings.Index(probe, "  let path=")] + probe[strings.Index(probe, " }catch(error)"):]
 			}
 			server, _ := startDomServer(t, b, nil, middleware, domProbeMiddleware(t, probe))
-			window, err := server.NewWindow(b.Root, "", "")
+			window, err := server.NewWindow(b.Root, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

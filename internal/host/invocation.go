@@ -1,6 +1,8 @@
 package host
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +60,13 @@ type InvocationToolCall struct {
 	Arguments string
 	Input     string
 	Output    json.RawMessage
+}
+
+// InputDigest names the exact input sent to a native child. Dispatch records
+// it and the platform readers compare it, so both sides share one format.
+func InputDigest(input string) string {
+	sum := sha256.Sum256([]byte(input))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func (ref Invocation) Platform() string {

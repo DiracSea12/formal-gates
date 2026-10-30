@@ -156,7 +156,7 @@ func TestWorkflowReviewRequiresOriginalOutputBeforeNativeForm(t *testing.T) {
 		return
 	}
 	root, f, _, verification := terminalReviewSourceFixture(t, false, false, startReviewCodeModeRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestWorkflowReviewRoutingDoesNotDependOnCallerTranscript(t *testing.T) {
 		return
 	}
 	_, f, _, verification := terminalReviewSourceFixture(t, false, false, startReviewCodeModeRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestWorkflowReviewPassContinuesWithoutReadConfirmation(t *testing.T) {
 		return
 	}
 	root, f, _, verification := terminalReviewSourceFixture(t, true, false, startReviewCodeModeRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestWorkflowReviewRechecksEachOriginalFindingAndRetainsUserChoices(t *testi
 	}
 	findings := []review.Finding{{Severity: "P3", Message: "Document the first command", NormalPath: "documented invocation", ActualError: "missing command detail", DeferralImpact: "first command needs explanation", Locations: []string{"requirements.md"}}, {Severity: "P3", Message: "Document the second command", NormalPath: "documented invocation", ActualError: "missing command detail", DeferralImpact: "second command needs explanation", Locations: []string{"requirements.md"}}}
 	root, f, _, verification := terminalReviewSource(t, false, false, startReviewCodeModeRun, findings)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestWorkflowReviewOriginalMCPFormFollowsCompleteOutput(t *testing.T) {
 	root, f, _, verification := terminalReviewSource(t, false, false, func(t *testing.T, root string) *facade.Facade {
 		return startAdmittedEngineRunWithProviders(t, root, []string{"codex"})
 	}, findings)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestWorkflowSignedNativeInterruptionPrecedesReviewAcrossReentry(t *testing.
 		return
 	}
 	root, f, _, verification := terminalReviewSourceFixture(t, true, false, startReviewCodeModeRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestTechnicalReviewPresentsAdmittedFindingsOnceAcrossVerificationAndRecover
 	if err := requireWorkflowReviewFeedback(streams, pending); err != nil {
 		t.Fatal("unverified technical findings requested a chat presentation before admission", err)
 	}
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@ func TestPanelDOMInheritsHostDefaultsAcrossConfigurations(t *testing.T) {
 	installPanelRuntime(t, home, root, base.descriptor.ID)
 	putJSON(t, projectConfigPath(root), `{"configurations":{"默认":{"execution":{"development":{"provider":"domdefaultsoverride"}}},"副本":{}}}`)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, executionDefaultsProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestPanelDOMShowsFrozenRunExecutionDefaults(t *testing.T) {
 	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: "domfrozenhost", InstallName: "domfrozenhost", Installable: true}}
 	panelFrozenExecutionRuns(t, home, root, platform)
 	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, frozenExecutionProbe))
-	window, err := server.NewWindow(root, "", "")
+	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

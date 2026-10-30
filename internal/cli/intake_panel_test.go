@@ -116,7 +116,7 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 			defer func() { http.DefaultClient.Transport = base }()
 			streams := IO{Context: ctx, Stdout: &output, Stderr: &stderr}
 			if mode == "existing controller" {
-				streams.panelCtl, err = newPanelController()
+				streams.panelCtl, err = newPanelController("")
 				if err != nil {
 					t.Fatal(err)
 				}

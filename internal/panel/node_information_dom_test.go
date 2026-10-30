@@ -49,7 +49,7 @@ func TestPanelDOMEveryGraphNodeOpensOwnInformation(t *testing.T) {
 				})
 			}
 			server, _ := startDomServer(t, b, nil, execselMiddleware(&tupleLog{}), injectStateMiddleware(b, []RunSummary{run}, nil), recordWrites, domProbeMiddleware(t, everyGraphNodeProbe))
-			window, err := server.NewWindow(b.Root, "", "")
+			window, err := server.NewWindow(b.Root, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

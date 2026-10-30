@@ -1,7 +1,6 @@
 package validate
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -707,7 +706,7 @@ func hostWorkerEvidenceMatches(job string, thread host.CodexThread, turnID strin
 		return false
 	}
 	body, err = os.ReadFile(materialRef.Path)
-	if err != nil || fmt.Sprintf("sha256:%x", sha256.Sum256(body)) != materialRef.Digest {
+	if err != nil || encoder.Digest(body) != materialRef.Digest {
 		return false
 	}
 	var material worker.Material

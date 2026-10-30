@@ -58,14 +58,14 @@ func (b *lockedBuffer) String() string {
 	return string(b.buf)
 }
 
-func newPanelController(packageRoot ...string) (*panelController, error) {
+func newPanelController(packageRoot string) (*panelController, error) {
 	binary, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
 	selected := ""
-	if len(packageRoot) != 0 && packageRoot[0] != "" {
-		selected, err = panel.CanonicalRoot(packageRoot[0])
+	if packageRoot != "" {
+		selected, err = panel.CanonicalRoot(packageRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -238,7 +238,7 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 		}
 		intakePath = selected
 	}
-	instance, desc, err := c.openWindow(ctx, canonical, intakePath, runID)
+	instance, desc, err := c.openWindow(ctx, canonical, intakePath, runID, "")
 	if err != nil {
 		return panel.Result{Status: "unavailable", Reason: err.Error()}, nil
 	}
@@ -262,7 +262,7 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 // openWindow opens or reuses one project's window on the shared service. The
 // service owns each browser and reuses the live window for the same run or
 // intake candidate.
-func (c *panelController) openWindow(ctx context.Context, root, intakePath, runID string, packageRoot ...string) (panel.Instance, panel.WindowDescriptor, error) {
+func (c *panelController) openWindow(ctx context.Context, root, intakePath, runID, packageRoot string) (panel.Instance, panel.WindowDescriptor, error) {
 	canonical, err := panel.CanonicalRoot(root)
 	if err != nil {
 		return panel.Instance{}, panel.WindowDescriptor{}, err
@@ -272,8 +272,8 @@ func (c *panelController) openWindow(ctx context.Context, root, intakePath, runI
 		return instance, panel.WindowDescriptor{}, err
 	}
 	selected := c.packageRoot
-	if len(packageRoot) != 0 && packageRoot[0] != "" {
-		selected = packageRoot[0]
+	if packageRoot != "" {
+		selected = packageRoot
 	}
 	descriptor, err := panel.OpenWindowOn(ctx, instance, canonical, intakePath, runID, selected)
 	return instance, descriptor, err

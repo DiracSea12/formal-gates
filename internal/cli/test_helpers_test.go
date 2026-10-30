@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"formal-gates/internal/panel"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/panel"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +66,7 @@ func submitCLIControlWithHost(t *testing.T, f *facade.Facade, candidate facade.C
 		})
 	}
 	if candidate.Event.Decide == nil {
-		return f.SubmitControl(candidate)
+		return f.SubmitControl(candidate, nil)
 	}
 	var accepted protocol.Acceptance
 	var run facade.Run

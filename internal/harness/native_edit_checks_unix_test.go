@@ -111,7 +111,7 @@ func TestNativeEditCheckAllowsSiblingResultsAndControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.SubmitControl(control); err != nil {
+	if _, _, err := f.SubmitControl(control, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {

@@ -132,7 +132,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	var serviceErr error
 	go func() { defer close(serviceStopped); serviceErr = service.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
-	window, err := service.Server.NewWindow(root, candidate, "")
+	window, err := service.Server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

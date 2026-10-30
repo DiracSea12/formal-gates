@@ -270,7 +270,7 @@ func settingsCommandUserConfirmed(t *testing.T, root, home string, args ...strin
 	t.Helper()
 	var out, stderr bytes.Buffer
 	command := append([]string{args[0], "--root", root, "--home", home}, args[1:]...)
-	if _, err := runSettingsCommand(command, IO{Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, nil); err != nil {
+	if _, err := runSettingsCommand(command, IO{Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, nil, nil); err != nil {
 		var required *facade.ConfigurationUserControlRequired
 		if !errors.As(err, &required) || required.Change.Scope != "user" {
 			t.Fatalf("settings %v: %v %s", args, err, stderr.String())
@@ -281,7 +281,7 @@ func settingsCommandUserConfirmed(t *testing.T, root, home string, args ...strin
 				return errors.New("confirmed change differs from the previewed change")
 			}
 			return nil
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("settings %v after user confirmation: %v %s", args, err, stderr.String())
 		}
 	}

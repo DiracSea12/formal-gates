@@ -153,7 +153,7 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			writeHostWorkerRollout(t, nativeHome, test.session, test.parent, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", test.model, test.effort)
-			if _, err := f.ClaimHostWorker(material, "", test.session, nativeHome); err == nil {
+			if _, err := f.ClaimHostWorker(material, "", test.session, nativeHome, ""); err == nil {
 				t.Fatal("unrelated native facts claimed original work")
 			}
 			if _, err := os.Stat(filepath.Join(WorkerExecutionDirectory(material, ""), "native-request.json")); !os.IsNotExist(err) {
@@ -174,14 +174,14 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	if err := os.WriteFile(oldPath, withHistory, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ClaimHostWorker(material, "", oldChild, nativeHome); err == nil {
+	if _, err := f.ClaimHostWorker(material, "", oldChild, nativeHome, ""); err == nil {
 		t.Fatal("forked parent history became a fresh worker")
 	}
 	oldPath = writeHostWorkerRollout(t, nativeHome, oldChild, parent, oldTurn, "worker-model", "high")
 	appendHostWorkerRecord(t, oldPath, "event_msg", map[string]any{"type": "task_complete", "turn_id": oldTurn})
 	appendHostWorkerRecord(t, oldPath, "event_msg", map[string]any{"type": "task_started", "turn_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"})
 	appendHostWorkerRecord(t, oldPath, "turn_context", map[string]any{"turn_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "model": "worker-model", "effort": "high"})
-	if _, err := f.ClaimHostWorker(material, "", oldChild, nativeHome); err == nil {
+	if _, err := f.ClaimHostWorker(material, "", oldChild, nativeHome, ""); err == nil {
 		t.Fatal("previous unrelated local work became a fresh worker")
 	}
 	children := []string{"22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"}
@@ -191,7 +191,7 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 		paths[i] = writeHostWorkerRollout(t, nativeHome, children[i], parent, turns[i], "worker-model", "high")
 	}
 	for _, session := range children {
-		if _, err := f.ClaimHostWorker(material, "", session, nativeHome); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
+		if _, err := f.ClaimHostWorker(material, "", session, nativeHome, ""); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
 			t.Fatal("unissued child claim bypassed missing program capability", err)
 		}
 	}
@@ -211,7 +211,7 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 		go func(session string) {
 			defer group.Done()
 			<-start
-			directory, err := f.ClaimHostWorker(material, "", session, nativeHome)
+			directory, err := f.ClaimHostWorker(material, "", session, nativeHome, "")
 			results <- claim{session, directory, err}
 		}(session)
 	}
@@ -251,7 +251,7 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	}
 	for _, session := range children {
 		if session != winner.session {
-			if _, err := f.ClaimHostWorker(material, "", session, nativeHome); err == nil {
+			if _, err := f.ClaimHostWorker(material, "", session, nativeHome, ""); err == nil {
 				t.Fatal("different child replaced original winner")
 			}
 		}
@@ -278,7 +278,7 @@ func hostWorkerClaimCompetition(t *testing.T, f *Facade, root string, material W
 	if err != nil {
 		t.Fatal(err)
 	}
-	if directory, err := reopened.ClaimHostWorker(material, "", winner.session, nativeHome); err != nil || directory != winner.directory {
+	if directory, err := reopened.ClaimHostWorker(material, "", winner.session, nativeHome, ""); err != nil || directory != winner.directory {
 		t.Fatal("same-child recovery did not reuse original execution", directory, err)
 	}
 	if after, err := os.ReadFile(filepath.Join(winner.directory, "native-request.json")); err != nil || !bytes.Equal(original, after) {
@@ -401,7 +401,7 @@ func TestHostWorkerRecordedControllerPreservesEmptyOwnerAndCLIInlineArguments(t 
 		t.Fatal("stable original material lost scope", stable, err)
 	}
 	recordedHostWorker(t, opened, stable, "", child, nativeHome)
-	directory, err = opened.ClaimHostWorker(stable, "", child, nativeHome)
+	directory, err = opened.ClaimHostWorker(stable, "", child, nativeHome, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,10 +521,10 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, child, parent, firstTurn, "worker-model", "high")
 	recordedHostWorker(t, f, material, "", child, home)
-	if _, err := f.ClaimHostWorker(material, "", child, home); err != nil {
+	if _, err := f.ClaimHostWorker(material, "", child, home, ""); err != nil {
 		t.Fatal(err)
 	}
-	if observed, err := f.PrepareHostWorker(material, "", parent); err != nil || observed.Identity != child || observed.Operation != "" {
+	if observed, err := f.PrepareHostWorker(material, "", parent, nil); err != nil || observed.Identity != child || observed.Operation != "" {
 		t.Fatal("existing Codex reservation lost its original source on reentry", observed, err)
 	}
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "turn_aborted", "turn_id": firstTurn, "reason": "interrupted"})
@@ -589,7 +589,7 @@ func TestHostWorkerInterruptionUsesOriginalRecoveryAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordedHostWorker(t, f, ref, resume, child, home)
-	claimed, err := f.ClaimHostWorker(ref, resume, child, home)
+	claimed, err := f.ClaimHostWorker(ref, resume, child, home, "")
 	if err != nil || claimed != directory {
 		t.Fatal("same-child resume changed source", claimed, err)
 	}
@@ -635,7 +635,7 @@ func TestHostWorkerTerminationRequiresNativeTerminalFact(t *testing.T) {
 	home := t.TempDir()
 	path := writeHostWorkerRollout(t, home, child, parent, turn, "worker-model", "high")
 	recordedHostWorker(t, f, material, "", child, home)
-	if _, err := f.ClaimHostWorker(material, "", child, home); err != nil {
+	if _, err := f.ClaimHostWorker(material, "", child, home, ""); err != nil {
 		t.Fatal(err)
 	}
 	request, err := f.PrepareControl(ControlInput{Request: protocol.ControlAbort})
@@ -786,7 +786,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 		t.Fatal("capability failure prepared a new native request", err)
 	}
 	recordedHostWorker(t, f, material, "", child, home)
-	directory, err := f.ClaimHostWorker(material, "", child, home)
+	directory, err := f.ClaimHostWorker(material, "", child, home, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,12 +817,12 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	if current == material || current.ActionID != material.ActionID || current.AttemptID != material.AttemptID {
 		t.Fatal("normal preparation changed action/attempt or did not advance")
 	}
-	if _, err := f.ClaimHostWorker(current, "", child, home); err == nil {
+	if _, err := f.ClaimHostWorker(current, "", child, home, ""); err == nil {
 		t.Fatal("accepted prior turn was reused as another invocation")
 	}
 	const other = "55555555-5555-4555-8555-555555555555"
 	writeHostWorkerRollout(t, home, other, parent, "66666666-6666-4666-8666-666666666666", model, effort)
-	if _, err := f.ClaimHostWorker(current, "", other, home); err == nil {
+	if _, err := f.ClaimHostWorker(current, "", other, home, ""); err == nil {
 		t.Fatal("another child claimed a continuation")
 	}
 	identity, err := f.HostWorkerContinuation(current)
@@ -837,7 +837,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	if _, err := f.ProjectHostWorker(current, ""); err == nil || !strings.Contains(err.Error(), "HOST_SUBAGENT_UNAVAILABLE") {
 		t.Fatal("new continuation was delegated without a native program API", err)
 	}
-	reserved, err := f.PrepareHostWorker(current, "", parent)
+	reserved, err := f.PrepareHostWorker(current, "", parent, nil)
 	if err != nil || reserved.Identity != child || reserved.Operation != "start" {
 		t.Fatal("continuation did not retain the original child", reserved, err)
 	}
@@ -892,7 +892,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	go func() {
 		defer waits.Done()
 		<-startProjection
-		claimed, err := f.ClaimHostWorker(current, "", child, home)
+		claimed, err := f.ClaimHostWorker(current, "", child, home, "")
 		if err == nil && claimed != nextDirectory {
 			err = fmt.Errorf("claim changed original job: %s", claimed)
 		}
@@ -938,7 +938,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	if err != nil || selected != nextDirectory || turn.ID != next {
 		t.Fatal("tools did not bind current invocation", selected, turn, err)
 	}
-	if repeated, err := f.ClaimHostWorker(current, "", child, home); err != nil || repeated != claimed {
+	if repeated, err := f.ClaimHostWorker(current, "", child, home, ""); err != nil || repeated != claimed {
 		t.Fatal("duplicate current claim changed invocation", repeated, err)
 	}
 	if _, err := harness.InvokeHostWorkerTool(claimed, "submit", child, json.RawMessage(`{"summary":"Continued implementation","remainingWork":"Complete the command"}`), harness.ExecutionServices{Admit: AdmitExecution}); err != nil {
@@ -982,7 +982,7 @@ func TestHostWorkerContinuesAcceptedPreparationInOriginalChild(t *testing.T) {
 	appendHostWorkerRecord(t, path, "event_msg", map[string]any{"type": "task_started", "turn_id": lastTurn})
 	appendHostWorkerRecord(t, path, "turn_context", map[string]any{"turn_id": lastTurn, "model": model, "effort": effort})
 	recordedHostWorker(t, f, last, "", child, home)
-	if repeated, err := f.ClaimHostWorker(last, "", child, home); err != nil || repeated != lastDirectory {
+	if repeated, err := f.ClaimHostWorker(last, "", child, home, ""); err != nil || repeated != lastDirectory {
 		t.Fatal("second normal continuation", repeated, err)
 	}
 

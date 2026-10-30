@@ -193,7 +193,7 @@ func TestCodexConsumerReportsUnknownLegacyReservationWithoutController(t *testin
 	for _, original := range run.WorkerMaterials {
 		material = original
 	}
-	reserved, err := f.PrepareHostWorker(material, "", parent)
+	reserved, err := f.PrepareHostWorker(material, "", parent, nil)
 	if err != nil || reserved.Operation != "start" {
 		t.Fatal("legacy-style original reservation was not issued", err)
 	}

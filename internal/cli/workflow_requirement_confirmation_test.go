@@ -22,7 +22,7 @@ import (
 func reviewRequirementCandidate(t *testing.T) (string, *facade.Facade, facade.ControlCandidate) {
 	t.Helper()
 	root, f, _, verification := terminalReviewSourceFixture(t, false, true, startNativeReviewRun)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

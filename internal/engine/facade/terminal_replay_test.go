@@ -68,7 +68,9 @@ func TestTerminalControlReplayPreservesAcceptedEvents(t *testing.T) {
 		receipt   protocol.Acceptance
 	}{{request, requestReceipt}, {decision, decisionReceipt}} {
 		for i := 0; i < 2; i++ {
-			for _, submit := range []func(ControlCandidate) (protocol.Acceptance, Run, error){func(candidate ControlCandidate) (protocol.Acceptance, Run, error) { return f.SubmitControl(candidate) }, func(candidate ControlCandidate) (protocol.Acceptance, Run, error) {
+			for _, submit := range []func(ControlCandidate) (protocol.Acceptance, Run, error){func(candidate ControlCandidate) (protocol.Acceptance, Run, error) {
+				return f.SubmitControl(candidate, nil)
+			}, func(candidate ControlCandidate) (protocol.Acceptance, Run, error) {
 				return f.SubmitUserControl(candidate, func(any) error { t.Fatal("replay requested another decision"); return nil })
 			}, f.SubmitConversationControl} {
 				receipt, terminal, err := submit(item.candidate)
@@ -82,17 +84,17 @@ func TestTerminalControlReplayPreservesAcceptedEvents(t *testing.T) {
 	changedDecision := *decision.Event.Decide
 	changedDecision.Choice = "different"
 	changed.Event.Decide = &changedDecision
-	if _, _, err := f.SubmitControl(changed); err == nil || !strings.Contains(err.Error(), string(protocol.CodeDuplicateEventMismatch)) {
+	if _, _, err := f.SubmitControl(changed, nil); err == nil || !strings.Contains(err.Error(), string(protocol.CodeDuplicateEventMismatch)) {
 		t.Fatalf("changed event replay: %v", err)
 	}
 	unknown := decision
 	unknown.Event.ID = "never-accepted"
-	if _, _, err := f.SubmitControl(unknown); err == nil || !strings.Contains(err.Error(), string(protocol.CodeNotInitialized)) {
+	if _, _, err := f.SubmitControl(unknown, nil); err == nil || !strings.Contains(err.Error(), string(protocol.CodeNotInitialized)) {
 		t.Fatalf("unaccepted terminal event: %v", err)
 	}
 	foreign := decision
 	foreign.Root = t.TempDir()
-	if _, _, err := f.SubmitControl(foreign); err == nil {
+	if _, _, err := f.SubmitControl(foreign, nil); err == nil {
 		t.Fatal("foreign control candidate was accepted")
 	}
 	after, err := os.ReadFile(terminalSummaryPath(f.stateDir))

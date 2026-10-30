@@ -20,7 +20,7 @@ import (
 func terminalReviewFixture(t *testing.T) (string, *facade.Facade, facade.Run) {
 	t.Helper()
 	root, f, _, verification := terminalReviewSourceFixture(t, false, false)
-	_, run, err := f.SubmitControl(verification)
+	_, run, err := f.SubmitControl(verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

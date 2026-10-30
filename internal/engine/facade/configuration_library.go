@@ -78,7 +78,7 @@ func gateCatalog(target, root string) (prompts.PromptCatalog, error) {
 	if err != nil {
 		return prompts.PromptCatalog{}, err
 	}
-	return prompts.LoadGateCatalog(target, root, home)
+	return prompts.LoadGateCatalog(target, root, home, nil)
 }
 
 func configurationGates(target, root string) func() ([]string, error) {

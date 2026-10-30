@@ -181,7 +181,7 @@ func (e *Engine) WithdrawTaskMessages(action, attempt string, ids []string, reas
 	return err
 }
 
-func (e *Engine) ClaimTaskMessage(action, attempt, identity string, fingerprint Observation, begin bool, selected ...string) (*TaskMessage, error) {
+func (e *Engine) ClaimTaskMessage(action, attempt, identity string, fingerprint Observation, begin bool, selected string) (*TaskMessage, error) {
 	e = e.observing(fingerprint)
 	revision, state, err := e.load()
 	if err != nil {
@@ -218,7 +218,7 @@ func (e *Engine) ClaimTaskMessage(action, attempt, identity string, fingerprint 
 	messages := []TaskMessage{}
 	for _, message := range state.TaskMessages {
 		if message.ActionID == action && message.AttemptID == attempt && (message.Identity == identity || message.Identity == "" && message.OriginalActionID != "" && message.OriginalAttemptID != "") && message.Status == "PENDING" {
-			if len(selected) != 0 && message.ID != selected[0] {
+			if selected != "" && message.ID != selected {
 				continue
 			}
 			if _, _, err := state.TaskMessageOrigin(message); err != nil {

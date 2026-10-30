@@ -88,7 +88,7 @@ func workflowConfigurationConversation(streams IO, choice workflowConfigurationC
 		if choice.Digest != "" {
 			return nil, fmt.Errorf("configuration effects changed; review the current choices")
 		}
-		if _, err := runSettingsCommand(args, streams, nil); err != nil {
+		if _, err := runSettingsCommand(args, streams, nil, nil); err != nil {
 			return nil, err
 		}
 		return map[string]any{"status": "applied"}, nil

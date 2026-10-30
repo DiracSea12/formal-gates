@@ -18,7 +18,7 @@ import (
 )
 
 func runSettings(args []string, streams IO) (int, error) {
-	code, err := runSettingsCommand(args, streams, nil)
+	code, err := runSettingsCommand(args, streams, nil, nil)
 	var required *facade.ConfigurationUserControlRequired
 	if !errors.As(err, &required) {
 		return code, err
@@ -31,10 +31,11 @@ func runSettings(args []string, streams IO) (int, error) {
 			return fmt.Errorf("configuration effects changed after user confirmation; reload and retry")
 		}
 		return nil
-	})
+	}, nil)
+
 }
 
-func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error, wrap ...func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {
+func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error, wrap func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {
 	command := "show"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
@@ -139,8 +140,8 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 	profileEdit := *flowNode != "" || *qaMode != "" || execution.Node != "" || *roundLimit != "" || *allGates || *noGates || len(gates) != 0
 	guard := func(root string) settings.ConfigurationWriteGuard {
 		check := facade.ConfigurationWriteGuard(root, approve)
-		for _, transform := range wrap {
-			check = transform(check)
+		if wrap != nil {
+			check = wrap(check)
 		}
 		return check
 	}
@@ -390,7 +391,7 @@ func settingsGates(root, home string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := prompts.LoadGateCatalog(admission.Target, root, home)
+	catalog, err := prompts.LoadGateCatalog(admission.Target, root, home, nil)
 	if err != nil {
 		return nil, err
 	}

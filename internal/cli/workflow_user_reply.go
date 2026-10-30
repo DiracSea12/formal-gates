@@ -1,11 +1,11 @@
 package cli
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 
+	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/harness"
@@ -143,7 +143,7 @@ func workflowNativeUserInput(streams IO) (*protocol.ControlUserInput, error) {
 func workflowReplySource(reply workflowUserReply) map[string]string {
 	reply.EventID, reply.Decision, reply.Accepted = "", "", false
 	body, _ := json.Marshal(reply)
-	return map[string]string{"kind": "native-reply", "runId": reply.RunID, "requestId": reply.RequestID, "replyDigest": fmt.Sprintf("sha256:%x", sha256.Sum256(body))}
+	return map[string]string{"kind": "native-reply", "runId": reply.RunID, "requestId": reply.RequestID, "replyDigest": encoder.Digest(body)}
 }
 
 // presentWorkflowUserReplies records the native replies whose sources the

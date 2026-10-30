@@ -94,7 +94,7 @@ func loadPromptCatalog(root string, observe func(string, string, []byte), withGa
 			gates[index].Layers = []string{PackageLayer}
 		}
 	}
-	actions, err := discoverPromptDirectory(filepath.Join(root, "prompts", "actions"))
+	actions, err := discoverPromptDirectory(filepath.Join(root, "prompts", "actions"), nil)
 	if err != nil {
 		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
 	}
@@ -114,12 +114,8 @@ func loadPromptCatalog(root string, observe func(string, string, []byte), withGa
 
 // LoadGateCatalog resolves each gate from project, user, then installed package.
 // observe receives each validated source's exact bytes during the same read.
-func LoadGateCatalog(packageRoot, projectRoot, home string, observe ...func(string, string, []byte)) (PromptCatalog, error) {
-	var visitor func(string, string, []byte)
-	if len(observe) != 0 {
-		visitor = observe[0]
-	}
-	catalog, err := loadPromptCatalog(packageRoot, visitor, true)
+func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string, string, []byte)) (PromptCatalog, error) {
+	catalog, err := loadPromptCatalog(packageRoot, observe, true)
 	if err != nil {
 		return PromptCatalog{}, err
 	}
@@ -135,8 +131,8 @@ func LoadGateCatalog(packageRoot, projectRoot, home string, observe ...func(stri
 			return PromptCatalog{}, err
 		}
 		gates, err := discoverPromptDirectory(dir, func(path string, data []byte) {
-			if visitor != nil {
-				visitor(layer.name, path, data)
+			if observe != nil {
+				observe(layer.name, path, data)
 			}
 		})
 		if err != nil {
@@ -222,7 +218,7 @@ func (catalog PromptCatalog) RouteCandidates() []string {
 	return ids
 }
 
-func discoverPromptDirectory(dir string, observers ...func(string, []byte)) ([]PromptDefinition, error) {
+func discoverPromptDirectory(dir string, observe func(string, []byte)) ([]PromptDefinition, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -259,10 +255,8 @@ func discoverPromptDirectory(dir string, observers ...func(string, []byte)) ([]P
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		for _, observe := range observers {
-			if observe != nil {
-				observe(path, data)
-			}
+		if observe != nil {
+			observe(path, data)
 		}
 		definitions = append(definitions, PromptDefinition{ID: id, Content: content, Description: description})
 	}

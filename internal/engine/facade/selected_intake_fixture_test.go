@@ -41,7 +41,7 @@ func selectOriginalIntake(t *testing.T, options StartOptions) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SelectIntake(context.Background(), options.Root, paths[position-1], configuration, func(IntakeSelection, settings.Configuration) error { return nil }, nil); err != nil {
+	if _, err := SelectIntake(context.Background(), options.Root, paths[position-1], configuration, func(IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
 		t.Fatalf("fixture intake choice: %v", err)
 	}
 }

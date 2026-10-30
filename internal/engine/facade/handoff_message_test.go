@@ -173,7 +173,7 @@ func TestHandoffPreservesOriginalMessagesAndPayload(t *testing.T) {
 	}
 	failedReceipt := failedEntries[0]
 	resume := signedDeveloperResume(t, fixture)
-	if _, err := d.f.PrepareHostWorker(material, resume, "22222222-2222-4222-8222-222222222222"); err == nil || !strings.Contains(err.Error(), "original native child cannot be continued") {
+	if _, err := d.f.PrepareHostWorker(material, resume, "22222222-2222-4222-8222-222222222222", nil); err == nil || !strings.Contains(err.Error(), "original native child cannot be continued") {
 		t.Fatal("foreign conversation silently continued the original child", err)
 	}
 	if d.run, err = d.f.RequestWorkerHandoff(worker, "Transfer unfinished work"); err != nil {

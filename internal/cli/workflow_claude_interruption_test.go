@@ -46,7 +46,7 @@ func TestClaudeInterruptionWaitsForOriginalTerminalAcrossReentry(t *testing.T) {
 	}
 	eventPath := filepath.Join(issued.directory, "native-events.jsonl")
 	write(eventPath, events...)
-	if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome); err != nil {
+	if _, err := f.ClaimHostWorker(issued.Material, "", "native-child", nativeHome, ""); err != nil {
 		t.Fatal(err)
 	}
 	request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
