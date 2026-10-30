@@ -6,7 +6,6 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -96,9 +95,8 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 	if err := json.Unmarshal(output.Bytes(), &intake); err != nil {
 		t.Fatal(err)
 	}
-	if code := Run("formal-gates", []string{"workflow", "select", "--root", project, "--intake", strconv.Itoa(intake.Intake), "--configuration", settings.DefaultConfigurationName}, IO{Stderr: &failures}); code != 0 {
-		t.Fatal(code, &failures)
-	}
+	// A selection is the user's own interaction; the fixture records it directly.
+	chooseCLIIntake(t, project, &intake.IntakeCandidate, settings.DefaultConfigurationName)
 	f, run, err := facade.Start(facade.StartOptions{Root: project, ArtifactRoot: project, RuntimeFiles: admission.RuntimeFiles, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}, Request: facade.StartRequest{RunID: "inventory", VCS: "git", Provider: admission.Provider, BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: intake.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)

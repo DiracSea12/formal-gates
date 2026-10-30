@@ -200,7 +200,7 @@ func (s *Server) openWindow(root, intakePath, runID, packageRoot string) (Window
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if w := s.matchingWindowLocked(root, intakePath, runID); w != nil {
+	if w := s.matchingWindowLocked(root, selected, intakePath, runID); w != nil {
 		return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, true, nil
 	}
 	id := make([]byte, 8)
@@ -230,11 +230,12 @@ func (s *Server) openWindow(root, intakePath, runID, packageRoot string) (Window
 	return Window{ID: w.id, URL: s.windowURL(w.id), Done: w.done, session: w}, false, nil
 }
 
-// matchingWindowLocked finds the live window for one business identity; the
-// caller holds s.mu. Library windows have no shared business identity.
-func (s *Server) matchingWindowLocked(root, intakePath, runID string) *windowSession {
+// matchingWindowLocked finds the live window for one business identity served
+// from one installed package; the caller holds s.mu. Library windows have no
+// shared business identity.
+func (s *Server) matchingWindowLocked(root, packageRoot, intakePath, runID string) *windowSession {
 	for _, w := range s.windows {
-		if !w.open || w.root != root {
+		if !w.open || w.root != root || w.packageRoot != packageRoot {
 			continue
 		}
 		if runID != "" && w.runID == runID || runID == "" && w.runID == "" && intakePath != "" && w.intakePath == intakePath {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -50,6 +51,33 @@ type InstallReport struct {
 	BootstrapReceiptPath string                `json:"bootstrapReceiptPath,omitempty"`
 	VCSIdentity          string                `json:"vcsIdentity,omitempty"`
 	PackageDigest        string                `json:"packageDigest,omitempty"`
+}
+
+// retainedReceiptTargets keeps the receipt entries of other targets that are
+// still registered: each target's published prompt baseline must survive
+// installing another host or scope into the same registry.
+func retainedReceiptTargets(report InstallReport, records []RegistryRecord) []InstallTargetReport {
+	var previous InstallReport
+	if data, err := os.ReadFile(filepath.FromSlash(report.ReceiptPath)); err != nil || json.Unmarshal(data, &previous) != nil {
+		return nil
+	}
+	registered := func(target string) bool {
+		return slices.ContainsFunc(records, func(record RegistryRecord) bool {
+			return canonicalRegistryPath(record.Target) == canonicalRegistryPath(target)
+		})
+	}
+	installed := func(target string) bool {
+		return slices.ContainsFunc(report.Targets, func(current InstallTargetReport) bool {
+			return canonicalRegistryPath(current.TargetPath) == canonicalRegistryPath(target)
+		})
+	}
+	var retained []InstallTargetReport
+	for _, target := range previous.Targets {
+		if !installed(target.TargetPath) && registered(target.TargetPath) {
+			retained = append(retained, target)
+		}
+	}
+	return retained
 }
 
 type InstallTargetReport struct {
@@ -694,7 +722,9 @@ func Install(options InstallOptions) (_ InstallReport, resultErr error) {
 		return InstallReport{}, rollbackAll(err)
 	}
 	if report.ReceiptPath != "" {
-		if writeErr := writeJSONAtomically(filepath.FromSlash(report.ReceiptPath), report); writeErr != nil {
+		receipt := report
+		receipt.Targets = append(slices.Clone(report.Targets), retainedReceiptTargets(report, committed.Records)...)
+		if writeErr := writeJSONAtomically(filepath.FromSlash(report.ReceiptPath), receipt); writeErr != nil {
 			return InstallReport{}, rollbackAll(fmt.Errorf("failed to persist install receipt: %w", writeErr))
 		}
 	}

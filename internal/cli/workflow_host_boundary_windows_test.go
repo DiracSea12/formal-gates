@@ -1017,10 +1017,16 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatal("rejected cross-project edit changed the shared user source", err)
 			}
+			// Deleting or renaming selects the value's source scope, which project
+			// B's override owns when it shadows the shared name.
+			removalRefusal := "USER_CONTROL_REQUIRED"
+			if shadow {
+				removalRefusal = "select its source scope"
+			}
 			for _, command := range [][]string{{"delete"}, {"rename", "--name", "shared-renamed"}} {
 				operation := append([]string{command[0], "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name}, command[1:]...)
 				var out, errout bytes.Buffer
-				if code := Run("formal-gates", append([]string{"settings"}, operation...), IO{Stdout: &out, Stderr: &errout}); code == 0 || !strings.Contains(errout.String(), "USER_CONTROL_REQUIRED") {
+				if code := Run("formal-gates", append([]string{"settings"}, operation...), IO{Stdout: &out, Stderr: &errout}); code == 0 || !strings.Contains(errout.String(), removalRefusal) {
 					t.Fatal("shared removal escaped the user-only source write boundary", operation, errout.String())
 				}
 				if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(before, current) {
@@ -1121,8 +1127,18 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			}
 			shared.Configuration.SetFlowNodeEnabled("gate", false)
 			backend := panel.Backend{Root: rootB, Home: os.Getenv("HOME")}
-			if _, err := backend.Save("user", run.Configuration.Name, shared.Configuration, true, nil, ""); err != nil {
-				t.Fatal("actual panel could not save the shared user source behind a project override", err)
+			_, err = backend.Save("user", run.Configuration.Name, shared.Configuration, true, nil, "")
+			if shadow {
+				// The panel overwrites a named value only in its source scope; the
+				// user closes the shared route through the scoped edit instead.
+				if err == nil || !strings.Contains(err.Error(), "not the user scope") {
+					t.Fatal("panel overwrote the user value behind a project override", err)
+				}
+				if _, err := runSettingsCommand(args, IO{Stdout: &stdout, Stderr: &stderr}, func(facade.ConfigurationChange) error { return nil }, nil); err != nil {
+					t.Fatal("actual user could not close the shared route behind a project override", err)
+				}
+			} else if err != nil {
+				t.Fatal("actual panel could not save the shared user source", err)
 			}
 			owner, err := facade.Open(rootA, run.RunID)
 			if err != nil {
@@ -1154,8 +1170,15 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 					t.Fatal("shared save changed the unrelated project override", chosen, err)
 				}
 			}
+			rename := []string{"rename", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--name", "shared-renamed"}
+			if shadow {
+				if _, err := runSettingsCommand(rename, IO{Stdout: &stdout, Stderr: &stderr}, func(facade.ConfigurationChange) error { return nil }, nil); err == nil || !strings.Contains(err.Error(), "select its source scope") {
+					t.Fatal("rename reached the user value behind a project override", err)
+				}
+				return
+			}
 			var renameDigest string
-			if _, err := runSettingsCommand([]string{"rename", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--name", "shared-renamed"}, IO{Stdout: &stdout, Stderr: &stderr}, func(change facade.ConfigurationChange) error {
+			if _, err := runSettingsCommand(rename, IO{Stdout: &stdout, Stderr: &stderr}, func(change facade.ConfigurationChange) error {
 				if !slices.Equal(change.Configurations, []string{run.Configuration.Name, "shared-renamed"}) {
 					return fmt.Errorf("rename preview lost its complete source transition")
 				}

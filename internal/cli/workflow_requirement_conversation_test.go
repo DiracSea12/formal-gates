@@ -217,7 +217,7 @@ func TestConversationPlanWaitsForConcurrentConfigurationSave(t *testing.T) {
 	}
 	select {
 	case err := <-result:
-		if err == nil || !strings.Contains(err.Error(), "configuration changed") {
+		if err == nil || !strings.Contains(err.Error(), "保存配置已变化") {
 			t.Fatal("old plan was accepted after the configuration changed", err)
 		}
 	case <-time.After(5 * time.Second):
@@ -257,7 +257,7 @@ func TestUserWindowRejectsConfigurationChangedDuringConfirmation(t *testing.T) {
 		})
 		return err
 	})
-	if err == nil || !strings.Contains(err.Error(), "configuration changed") {
+	if err == nil || !strings.Contains(err.Error(), "保存配置已变化") {
 		t.Fatal("the original user confirmation accepted a changed configuration", err)
 	}
 	if after := snapshotEngineRunTree(t, root, pending.RunID); !reflect.DeepEqual(before, after) {

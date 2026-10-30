@@ -612,7 +612,7 @@ func (h *handler) windowRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "intake window cannot select a run")
 		return
 	}
-	if other := h.server.matchingWindowLocked(session.root, "", request.RunID); other != nil && other != session {
+	if other := h.server.matchingWindowLocked(session.root, session.packageRoot, "", request.RunID); other != nil && other != session {
 		writeError(w, http.StatusConflict, "该 run 已在其他面板窗口打开")
 		return
 	}

@@ -238,8 +238,12 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 	if _, err := ResolveEngineAdmission(options.Project, target, options.RegistryPath); err != nil {
 		t.Fatalf("another host's latest install receipt broke runtime admission: %v", err)
 	}
-	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "baseline is unavailable") {
-		t.Fatalf("overwritten prompt baseline did not report its conflict: %v", err)
+	// Another host's installation keeps this target's published baseline.
+	if _, err := Install(options); err != nil {
+		t.Fatalf("another host's installation dropped this target's prompt baseline: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(target, rel)); !bytes.Equal(got, local) {
+		t.Fatal("reinstall after another host replaced the local prompt")
 	}
 	if err := os.Remove(options.RegistryPath + ".install.json"); err != nil {
 		t.Fatal(err)
@@ -535,5 +539,42 @@ func TestGateLayerPersistsEditsAdditionsAndDeletionsAcrossUpgrade(t *testing.T) 
 		if _, err := ResolveEngineAdmission(options.Project, target, options.RegistryPath); err != nil {
 			t.Fatalf("upgraded gate layer rejected admission: %v", err)
 		}
+	}
+}
+
+// An unedited target adopts the published prompt even after another host was
+// installed into the same registry.
+func TestPromptUpgradeAfterAnotherHostAdoptsPublishedPrompt(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	source := copyPackageFixture(t)
+	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", nativeBinaryName()), Force: true, SkipHooks: true}
+	report, err := Install(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := report.Targets[0].TargetPath
+	restore := fixtureRegisteredInvocation(options.RegistryPath, target, "")
+	defer restore()
+	other := options
+	other.Host = "codex"
+	if _, err := Install(other); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join("prompts", "actions", "qa-design-whitebox.md")
+	published, err := os.ReadFile(filepath.Join(source, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	published = append(published, []byte("\n发布版更新。\n")...)
+	if err := os.WriteFile(filepath.Join(source, rel), published, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(options); err != nil {
+		t.Fatalf("unedited target upgrade was blocked: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(target, rel)); !bytes.Equal(got, published) {
+		t.Fatal("unedited target did not adopt the published prompt")
 	}
 }

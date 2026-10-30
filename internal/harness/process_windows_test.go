@@ -293,12 +293,11 @@ func TestSuperviseWindowsSettlesOwnedDescendants(t *testing.T) {
 			if diagnostic := string(readBytes(t, filepath.Join(directory, "stderr.log"))); diagnostic != "original diagnostic" {
 				t.Fatalf("original diagnostic changed: %q", diagnostic)
 			}
-			output := "completed"
-			if mode == "cancelled" {
-				output = ""
-			}
-			if actual := string(readBytes(t, filepath.Join(directory, "stdout.log"))); actual != output {
-				t.Fatalf("original output changed: %q want %q", actual, output)
+			// A cancelled shell may report the break before it is stopped, but it
+			// never reaches its completion.
+			output := string(readBytes(t, filepath.Join(directory, "stdout.log")))
+			if mode == "cancelled" && strings.Contains(output, "completed") || mode != "cancelled" && output != "completed" {
+				t.Fatalf("original output changed in %s mode: %q", mode, output)
 			}
 			status, err := windows.WaitForSingleObject(child, 0)
 			expected := uint32(windows.WAIT_OBJECT_0)
