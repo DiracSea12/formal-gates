@@ -197,9 +197,9 @@ func TestProjectRuntimeFilesCollectsInstalledHosts(t *testing.T) {
 	}
 	for name, identity := range map[string]struct{ key, value, provider string }{
 		"claude": {"CLAUDE_CODE_ENTRYPOINT", "cli", host.Claude},
-		"codex":  {"CODEX_HOME", filepath.Join(home, ".codex"), host.Codex},
+		"codex":  {"CODEX_THREAD_ID", "01900000-0000-7000-8000-000000000001", host.Codex},
 	} {
-		for _, other := range []string{"CLAUDE_CODE_ENTRYPOINT", "CODEX_HOME", "CODEX_CLI_PATH"} {
+		for _, other := range []string{"CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"} {
 			t.Setenv(other, "")
 		}
 		t.Setenv(identity.key, identity.value)
@@ -210,13 +210,13 @@ func TestProjectRuntimeFilesCollectsInstalledHosts(t *testing.T) {
 	}
 	// Two hosts identifying themselves are still ambiguous.
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
-	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("CODEX_THREAD_ID", "01900000-0000-7000-8000-000000000001")
 	if _, err := ResolveEngineAdmission(home, ""); err == nil || !strings.Contains(err.Error(), "conflicting active registry records") {
 		t.Fatal("two identifying hosts selected an installed record", err)
 	}
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "")
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("DSH_SESSION_ID", "original-dsh-session")
 	for attempt := 0; attempt < 2; attempt++ {
 		if _, err := ResolveEngineAdmission(home, ""); err == nil || !strings.Contains(err.Error(), "no active registry record matches calling host "+host.DeepSeek) {
 			t.Fatal("uninstalled calling host selected another host's record", err)

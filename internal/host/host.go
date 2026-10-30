@@ -78,15 +78,18 @@ type HookSpec struct {
 }
 
 type Descriptor struct {
-	ReadUsage         func(io.Reader) (Usage, error) `json:"-"`
-	Configuration     []ConfigField
-	ID                string
-	InstallName       string
-	ManifestName      string
-	Aliases           []string
-	Installable       bool
-	Paths             PathLayout
-	Hook              HookSpec
+	ReadUsage     func(io.Reader) (Usage, error) `json:"-"`
+	Configuration []ConfigField
+	ID            string
+	InstallName   string
+	ManifestName  string
+	Aliases       []string
+	Installable   bool
+	Paths         PathLayout
+	Hook          HookSpec
+	// EnvironmentKeys are variables the host itself sets for the processes it
+	// runs. User configuration such as a config directory never identifies the
+	// calling host: it is commonly set globally for every terminal.
 	EnvironmentKeys   []string `json:"-"`
 	LifecycleRequired bool
 	// Confirmation selects the verified ordinary-operation permission contract.
@@ -114,7 +117,7 @@ var descriptors = []*Descriptor{
 		Confirmation:      ConfirmationHostPermission,
 	},
 	{
-		ID: Codex, ReadUsage: parseCodexTranscript, EnvironmentKeys: []string{"CODEX_HOME", "CODEX_CLI_PATH"},
+		ID: Codex, ReadUsage: parseCodexTranscript, EnvironmentKeys: []string{"CODEX_THREAD_ID"},
 		Configuration: []ConfigField{StringConfig("codexExecutable", "codex"), StringConfig("codexHome", "")},
 		InstallName:   "codex",
 		ManifestName:  "Codex",
@@ -143,7 +146,7 @@ var descriptors = []*Descriptor{
 		Confirmation:      ConfirmationHostPermission,
 	},
 	{
-		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_HOME", "DSH_PROJECT_DIR"},
+		ID: DeepSeek, ReadUsage: parseDSHTranscript, EnvironmentKeys: []string{"DSH_SESSION_ID"},
 		Configuration:     []ConfigField{StringConfig("dshExecutable", "dsh")},
 		InstallName:       "dsh",
 		ManifestName:      "DeepSeek Harness",

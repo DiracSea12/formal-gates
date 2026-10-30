@@ -201,7 +201,7 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 		s.save(e.t)
 	case "dsh":
 		peerEnvironment := map[string]string{}
-		for _, key := range []string{"HOME", "DSH_HOME", "DSH_PROJECT_DIR"} {
+		for _, key := range []string{"HOME", "DSH_HOME"} {
 			peerEnvironment[key] = environment[key].(string)
 		}
 		events := peerEvent(identity, "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": len(textOf(request["prompt"])), "outputTokens": len(answerJSON)}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": answerJSON}}}}) + "\n" + peerEvent(identity, "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"

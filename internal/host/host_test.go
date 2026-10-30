@@ -146,3 +146,28 @@ func TestConversationSessionReadsNativeToolMetadata(t *testing.T) {
 		}
 	}
 }
+
+// User configuration is commonly set globally for every terminal, so only the
+// markers a host sets for its own processes identify the calling host.
+func TestFromEnvironmentIgnoresUserConfiguration(t *testing.T) {
+	for _, descriptor := range All() {
+		for _, key := range descriptor.EnvironmentKeys {
+			t.Setenv(key, "")
+		}
+	}
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("CODEX_CLI_PATH", "codex")
+	t.Setenv("DSH_HOME", t.TempDir())
+	if current, known := FromEnvironment(); known {
+		t.Fatalf("user configuration identified calling host %q", current)
+	}
+	t.Setenv("CODEX_THREAD_ID", "01900000-0000-7000-8000-000000000001")
+	if current, known := FromEnvironment(); !known || current != Codex {
+		t.Fatalf("Codex thread marker identified %q, %v", current, known)
+	}
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("DSH_SESSION_ID", "original-dsh-session")
+	if current, known := FromEnvironment(); !known || current != DeepSeek {
+		t.Fatalf("DSH session marker identified %q, %v", current, known)
+	}
+}

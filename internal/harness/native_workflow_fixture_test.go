@@ -462,7 +462,7 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		case host.Cursor:
 			environment["CURSOR_CONFIG_DIR"], environment["CURSOR_DATA_DIR"], environment["NODE_COMPILE_CACHE"] = paths["config"], paths["data"], paths["cache"]
 		case host.DeepSeek:
-			environment["DSH_HOME"], environment["DSH_PROJECT_DIR"] = paths["host"], c.project
+			environment["DSH_HOME"] = paths["host"]
 		}
 		return environment
 	}
@@ -501,7 +501,7 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		"ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE": bundled,
 		zcodePersonalConfigEnv:                       paths["personal"], zcodeCredentialHelperEnv: paths["credentials"],
 		"PATH":     searchPath,
-		"AI_AGENT": "", "CODEX_HOME": "", "DSH_HOME": "", "DSH_PROJECT_DIR": "",
+		"AI_AGENT": "", "CODEX_HOME": "", "DSH_HOME": "",
 	}
 	for _, key := range lifecycle.ProviderEnvironmentKeys() {
 		environment[key] = ""

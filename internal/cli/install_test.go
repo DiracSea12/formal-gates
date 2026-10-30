@@ -353,7 +353,6 @@ func TestRunInstallDshGlobalWritesCordisPatchAndUninstallPreservesOtherRows(t *t
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("DSH_HOME", "")
-	t.Setenv("DSH_PROJECT_DIR", "")
 	patchPath := filepath.Join(home, ".dsh", "cordis.patch.yml")
 	mustWriteCLI(t, patchPath, `# user-owned rows survive
 - insert:
@@ -767,7 +766,6 @@ func TestRunInstallConvergesManagedMarkerBlocksAcrossHostsAndScopes(t *testing.T
 					t.Setenv("HOME", root)
 					t.Setenv("USERPROFILE", root)
 					t.Setenv("DSH_HOME", "")
-					t.Setenv("DSH_PROJECT_DIR", "")
 				} else {
 					args = append(args, "--project", root)
 				}
