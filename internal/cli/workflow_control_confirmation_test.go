@@ -310,15 +310,15 @@ func TestWorkflowRecoveryKeepsItsOriginalConversationChoice(t *testing.T) {
 
 func TestWorkflowFullTestPromptRetainsCompleteInvocation(t *testing.T) {
 	invocation := facade.CheckInvocationFace{Tool: "command-shell", Arguments: []string{"-c", "echo 'sample input'"}, Command: "echo 'sample input'", WorkingDirectory: "project workspace", Environment: map[string]any{"LANG": "en UTF-8", "MODE": "explicit value"}, SourceIdentity: "original source", SourceDigest: "original source digest"}
-	message, err := workflowFullTestMessage(invocation)
-	if err != nil || !strings.Contains(message, `"-c" "echo 'sample input'"`) || !strings.Contains(message, "命令："+invocation.Command) || !strings.Contains(message, "执行工具："+invocation.Tool) || !strings.Contains(message, "工作目录："+invocation.WorkingDirectory) || strings.Contains(message, invocation.SourceIdentity) || strings.Contains(message, invocation.SourceDigest) || !strings.Contains(message, `LANG="en UTF-8"`) || !strings.Contains(message, `MODE="explicit value"`) || strings.Index(message, "LANG=") > strings.Index(message, "MODE=") || strings.Contains(message, "…") {
-		t.Fatal("full-test prompt did not show its exact original executable request", message, err)
+	message := workflowFullTestMessage(invocation)
+	if !strings.Contains(message, `"-c" "echo 'sample input'"`) || !strings.Contains(message, "命令："+invocation.Command) || !strings.Contains(message, "执行工具："+invocation.Tool) || !strings.Contains(message, "工作目录："+invocation.WorkingDirectory) || strings.Contains(message, invocation.SourceIdentity) || strings.Contains(message, invocation.SourceDigest) || !strings.Contains(message, `LANG="en UTF-8"`) || !strings.Contains(message, `MODE="explicit value"`) || strings.Index(message, "LANG=") > strings.Index(message, "MODE=") || strings.Contains(message, "…") {
+		t.Fatal("full-test prompt did not show its exact original executable request", message)
 	}
 	for _, command := range []string{strings.Repeat("complete command argument", 100), strings.Repeat("echo part\n", 20)} {
 		invocation.Command = command
-		message, err = workflowFullTestMessage(invocation)
-		if err != nil || !strings.Contains(message, command) || strings.Contains(message, "…") {
-			t.Fatal("chat presentation truncated the original full-test invocation", message, err)
+		message = workflowFullTestMessage(invocation)
+		if !strings.Contains(message, command) || strings.Contains(message, "…") {
+			t.Fatal("chat presentation truncated the original full-test invocation", message)
 		}
 	}
 }

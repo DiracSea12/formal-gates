@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
@@ -875,26 +874,20 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	material := workflowReviewRequirementPackage(saved.Run, workflowRequirementPackage(*saved))
+	ordinaryDecision := saved.Event.Decide != nil && saved.Event.Decide.Review == nil && !material
 	// A user-exclusive candidate either may be decided in conversation or needs
-	// the user's own window; classify it once for both routes below.
-	conversationEligible := sync.OnceValues(func() (bool, error) { return f.ConversationControlEligible(*saved) })
-	if *conversation && userControl && streams.nativeForm != nil {
-		eligible, err := conversationEligible()
-		if err != nil {
+	// the user's own window.
+	eligible := false
+	if userControl && streams.nativeForm != nil && (*conversation || ordinaryDecision) {
+		if eligible, err = f.ConversationControlEligible(*saved); err != nil {
 			return 1, err
 		}
-		*conversation = eligible
+		*conversation = *conversation && eligible
 	}
 	if *conversation {
 		acceptance, run, err = f.SubmitConversationControl(*saved)
 	} else if userControl {
-		material := workflowReviewRequirementPackage(saved.Run, workflowRequirementPackage(*saved))
-		eligible := false
-		if streams.nativeForm != nil && saved.Event.Decide != nil && saved.Event.Decide.Review == nil && !material {
-			if eligible, err = conversationEligible(); err != nil {
-				return 1, err
-			}
-		}
 		confirmUser, interactionErr := workflowUserControlConfirmation(streams, f, *saved)
 		if interactionErr != nil {
 			if decision := saved.Event.Decide; decision != nil && decision.Review != nil && decision.Review.Correction != nil {

@@ -45,6 +45,9 @@ func workflowPresentationContinues(streams IO, sources []map[string]string) bool
 	return true
 }
 
+// codexCodeModeTransport selects the Codex Code Mode driver for the controlling drive call.
+const codexCodeModeTransport = "codex-code-mode"
+
 // The source envelope carries native scope; the original MCP metadata and
 // transcript remain the tool-call evidence.
 type workflowNativeSource struct {
@@ -73,7 +76,7 @@ func workflowClaudeSource(name string, raw, metadata json.RawMessage) (json.RawM
 		return nil, nil, nil, err
 	}
 	if source.Transport != "" {
-		if source.Transport != "codex-code-mode" || name != "drive" || source.Session != "" || source.Agent != "" {
+		if source.Transport != codexCodeModeTransport || name != "drive" || source.Session != "" || source.Agent != "" {
 			return nil, nil, nil, fmt.Errorf("select the Codex Code Mode transport only for the controlling drive call; native identity comes from host metadata")
 		}
 		source.Session, err = host.ConversationSession(metadata)

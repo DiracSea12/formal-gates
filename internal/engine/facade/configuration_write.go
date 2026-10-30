@@ -89,15 +89,16 @@ func ConfigurationWriteGuard(root string, approve func(ConfigurationChange) erro
 		authorize := func(change ConfigurationChange) error {
 			change.Configurations = changedNames
 			slices.SortFunc(change.Effects, func(a, b ConfigurationRunChange) int { return strings.Compare(a.RunID, b.RunID) })
-			change.Digest = controlDigest(struct {
-				Change        ConfigurationChange
-				Before, After []settings.ConfigurationOption
-			}{change, before, after})
 			if scope == "user" {
 				change.Digest = controlDigest(struct {
 					Scope         string
 					Before, After []settings.ConfigurationOption
 				}{scope, before, after})
+			} else {
+				change.Digest = controlDigest(struct {
+					Change        ConfigurationChange
+					Before, After []settings.ConfigurationOption
+				}{change, before, after})
 			}
 			if approve == nil {
 				return &ConfigurationUserControlRequired{Change: change}

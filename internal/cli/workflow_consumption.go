@@ -679,7 +679,7 @@ func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume p
 		return nil, nil
 	}
 	var prepared facade.HostWorkerProjection
-	program := len(connections) != 0 && connections[0].nativeSource != nil && connections[0].nativeSource.Agent == "" && (provider.ID == host.Claude && connections[0].nativeSource.Transport == "" || provider.ID == host.Codex && connections[0].nativeSource.Transport == "codex-code-mode")
+	program := len(connections) != 0 && connections[0].nativeSource != nil && connections[0].nativeSource.Agent == "" && (provider.ID == host.Claude && connections[0].nativeSource.Transport == "" || provider.ID == host.Codex && connections[0].nativeSource.Transport == codexCodeModeTransport)
 	if len(connections) != 0 && (connections[0].supportsNativeChild(provider.ID) || program) {
 		parent := ""
 		if connections[0].owner != nil {

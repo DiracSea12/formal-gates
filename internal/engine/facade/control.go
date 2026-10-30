@@ -307,13 +307,13 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 		return candidate, fmt.Errorf("per-run gate subsets are not supported; edit the bound configuration")
 	}
 	if input.ReviewVerification != nil {
-		return prepareReviewVerification(candidate, input, run)
+		return candidate, prepareReviewVerification(&candidate)
 	}
 	prepare := f.prepareControlDecision
 	if input.Request != "" {
 		prepare = f.prepareControlRequest
 	}
-	event, err := prepare(&candidate, input, run)
+	event, err := prepare(&candidate)
 	if err != nil {
 		return candidate, err
 	}
@@ -342,25 +342,26 @@ func (f *Facade) prepareControl(input ControlInput, run Run) (ControlCandidate, 
 }
 
 // prepareReviewVerification turns an independent review verification into its observation event.
-func prepareReviewVerification(candidate ControlCandidate, input ControlInput, run Run) (ControlCandidate, error) {
+func prepareReviewVerification(candidate *ControlCandidate) error {
+	input, run := candidate.Input, candidate.Run
 	if input.Request != "" || input.Ask != 0 {
-		return candidate, fmt.Errorf("review verification cannot submit a user decision")
+		return fmt.Errorf("review verification cannot submit a user decision")
 	}
 	value := input.ReviewVerification
 	result, err := position(run.ReviewVerifications, value.Result, "review verification")
 	if err != nil {
-		return candidate, err
+		return err
 	}
 	checks := review.RequiredVerificationChecks()
 	if value.InvalidReason == "" && len(value.Verification) != len(checks) {
-		return candidate, fmt.Errorf("independent review verification requires evidence for each of %d checks", len(checks))
+		return fmt.Errorf("independent review verification requires evidence for each of %d checks", len(checks))
 	}
 	judgment := protocol.ReviewVerificationObservation{ResultDigest: result.Digest, Findings: value.Findings, InvalidReason: value.InvalidReason}
 	if value.InvalidReason == "" {
 		evidence := []string{}
 		for i, check := range checks {
 			if strings.TrimSpace(value.Verification[i]) == "" {
-				return candidate, fmt.Errorf("independent review verification evidence is empty: %s", check)
+				return fmt.Errorf("independent review verification evidence is empty: %s", check)
 			}
 			evidence = append(evidence, check+": "+value.Verification[i])
 		}
@@ -370,14 +371,13 @@ func prepareReviewVerification(candidate ControlCandidate, input ControlInput, r
 		Revision         uint64
 		Result, Judgment any
 	}{run.Revision, result.Digest, judgment})), Kind: protocol.KindOperatorObservation, Observation: &protocol.OperatorObservationPayload{Subject: result.ActionID, Review: &judgment}}
-	return candidate, candidate.Event.Validate()
+	return candidate.Event.Validate()
 }
 
 // prepareControlRequest builds an operator request and records its previews on candidate.
-func (f *Facade) prepareControlRequest(candidate *ControlCandidate, input ControlInput, run Run) (protocol.Event, error) {
-	event := protocol.Event{Kind: protocol.KindDecide}
-	event.Kind = protocol.KindRequestControl
-	event.Request = &protocol.RequestPayload{Control: input.Request}
+func (f *Facade) prepareControlRequest(candidate *ControlCandidate) (protocol.Event, error) {
+	input, run := candidate.Input, candidate.Run
+	event := protocol.Event{Kind: protocol.KindRequestControl, Request: &protocol.RequestPayload{Control: input.Request}}
 	switch input.Request {
 	case protocol.ControlAbort:
 		event.Request.Options = []protocol.AskOption{{ID: "abort", Label: "Abort the run"}, {ID: "decline", Label: "Keep the run"}}
@@ -456,7 +456,8 @@ func (f *Facade) prepareControlRequest(candidate *ControlCandidate, input Contro
 }
 
 // prepareControlDecision answers a pending Ask and records its previews on candidate.
-func (f *Facade) prepareControlDecision(candidate *ControlCandidate, input ControlInput, run Run) (protocol.Event, error) {
+func (f *Facade) prepareControlDecision(candidate *ControlCandidate) (protocol.Event, error) {
+	input, run := candidate.Input, candidate.Run
 	event := protocol.Event{Kind: protocol.KindDecide}
 	ask, e := position(run.PendingAsks, input.Ask, "Ask")
 	if e != nil {
@@ -954,17 +955,6 @@ func (f *Facade) validateControlConfiguration(candidate ControlCandidate) error 
 }
 
 func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuthority, confirmation ...func(any) error) (protocol.Acceptance, Run, error) {
-	if authority == controlConversation {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
-		release, err := settings.LockConfigurations(f.root, home)
-		if err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
-		defer release()
-	}
 	if candidate.Run.RunID != f.runID || !vcs.SamePath(candidate.Root, f.root) {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("confirmation belongs to a different project or run")
 	}
@@ -983,109 +973,120 @@ func (f *Facade) submitControl(candidate ControlCandidate, authority controlAuth
 			run, err := f.Show()
 			return accepted, run, err
 		}
-	}
-	if !recorded && authority != controlConversation && candidate.Event.Decide != nil && candidate.Event.Decide.UserInput != nil && (candidate.nativeInput == nil || *candidate.nativeInput != *candidate.Event.Decide.UserInput) {
+	} else if authority != controlConversation && candidate.Event.Decide != nil && candidate.Event.Decide.UserInput != nil && (candidate.nativeInput == nil || *candidate.nativeInput != *candidate.Event.Decide.UserInput) {
 		return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_INPUT_REQUIRED: 原生输入只能来自当前真实表单，保存候选或普通输入不能提供宿主回复")
 	}
 	snapshot, err := f.controlState(recorded)
 	if err != nil {
 		return protocol.Acceptance{}, Run{}, err
 	}
-	if !recorded && authority == controlConversation {
-		if err := f.validateConversationControl(snapshot.State, candidate.Event); err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
-	}
 	protected := snapshot.State.UserControlRequired(candidate.Event)
-	if !recorded && protected && authority == controlHost {
-		return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: initiate and confirm this operation in the panel or interactive terminal; an agent cannot request its confirmation")
-	}
-	if !recorded && authority == controlConversation {
-		if snapshot.Revision != candidate.Run.Revision {
-			return protocol.Acceptance{}, Run{}, fmt.Errorf("control candidate is stale; review the current run before continuing")
-		}
-		if err := f.validateControlConfiguration(candidate); err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
-	}
 	if !recorded {
-		preview, err := f.fullTestInvocation(candidate)
-		if err != nil {
-			return protocol.Acceptance{}, Run{}, err
+		if protected && authority == controlHost {
+			return protocol.Acceptance{}, Run{}, fmt.Errorf("USER_CONTROL_REQUIRED: initiate and confirm this operation in the panel or interactive terminal; an agent cannot request its confirmation")
 		}
-		if controlDigest(preview) != controlDigest(candidate.FullTestInvocation) {
+		if authority == controlConversation {
+			if err := f.conversationControlCurrent(snapshot, candidate, candidate.Event); err != nil {
+				return protocol.Acceptance{}, Run{}, err
+			}
+		} else if preview, err := f.fullTestInvocation(candidate); err != nil {
+			return protocol.Acceptance{}, Run{}, err
+		} else if controlDigest(preview) != controlDigest(candidate.FullTestInvocation) {
 			return protocol.Acceptance{}, Run{}, fmt.Errorf("full test confirmation differs from its original executable request")
 		}
 	}
 	if err := f.verifyRequirementControl(&candidate, recorded); err != nil {
 		return protocol.Acceptance{}, Run{}, err
 	}
-	confirmed := ""
-	if authority == controlConversation {
-		confirmed = "conversation"
-	}
-	if !recorded && (candidate.Event.Decide != nil || protected) && authority != controlConversation {
-		if len(confirmation) != 1 || confirmation[0] == nil {
-			return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: a user decision requires confirmation from the current host")
+	source := ""
+	if !recorded {
+		// A host or the user confirms first; the saved configuration is then
+		// checked under its lock, which stays held through the commit.
+		if authority != controlConversation && (candidate.Event.Decide != nil || protected) {
+			if len(confirmation) != 1 || confirmation[0] == nil {
+				return protocol.Acceptance{}, Run{}, fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: a user decision requires confirmation from the current host")
+			}
+			if err := confirmation[0](candidate); err != nil {
+				return protocol.Acceptance{}, Run{}, err
+			}
+			source = candidate.Confirmation
 		}
-		if err := confirmation[0](candidate); err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
-		confirmed = candidate.Confirmation
-	}
-	if !recorded && authority == controlUser {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
-		release, err := settings.LockConfigurations(f.root, home)
+		release, err := f.lockCurrentConfiguration(candidate)
 		if err != nil {
 			return protocol.Acceptance{}, Run{}, err
 		}
 		defer release()
-		if err := f.validateControlConfiguration(candidate); err != nil {
-			return protocol.Acceptance{}, Run{}, err
-		}
 	}
-	if protected && authority != controlHost {
-		expected, err := candidate.Event.Digest()
-		if err != nil {
-			return protocol.Acceptance{}, Run{}, err
+	if authority == controlConversation {
+		source = "conversation"
+	}
+	if !protected || authority == controlHost {
+		return f.submit(candidate.Event, source)
+	}
+	if authority == controlUser {
+		source = "USER_INTERACTION"
+	}
+	expected, err := candidate.Event.Digest()
+	if err != nil {
+		return protocol.Acceptance{}, Run{}, err
+	}
+	return f.submit(candidate.Event, source, func(event protocol.Event) error {
+		actual, err := event.Digest()
+		if err != nil || actual != expected {
+			return fmt.Errorf("user confirmation differs from its original control event")
 		}
-		source := "USER_INTERACTION"
 		if authority == controlConversation {
-			source = "conversation"
+			// Checked again inside the commit so no other commit can intervene.
+			current, err := f.engine.Load()
+			if err != nil {
+				return err
+			}
+			if err := f.conversationControlCurrent(current, candidate, event); err != nil {
+				return err
+			}
 		}
-		return f.submit(candidate.Event, source, func(event protocol.Event) error {
-			actual, err := event.Digest()
-			if err != nil || actual != expected {
-				return fmt.Errorf("user confirmation differs from its original control event")
-			}
-			if authority == controlConversation {
-				current, err := f.engine.Load()
-				if err != nil {
-					return err
-				}
-				if current.Revision != candidate.Run.Revision {
-					return fmt.Errorf("requirement candidate is stale; review the current run before continuing")
-				}
-				if err := f.validateConversationControl(current.State, event); err != nil {
-					return err
-				}
-				if candidate.FullTestInvocation != nil {
-					currentInvocation, err := f.fullTestInvocation(candidate)
-					if err != nil || controlDigest(currentInvocation) != controlDigest(candidate.FullTestInvocation) {
-						return fmt.Errorf("full test invocation changed before authorization: %v", err)
-					}
-				}
-			}
-			if event.Request != nil && event.Request.Control == protocol.ControlRequestRequirementChange && event.Request.Package != nil && candidate.Intake != nil {
-				return f.retainRequirementControlEvidence(candidate)
-			}
-			return nil
-		})
+		if event.Request != nil && event.Request.Control == protocol.ControlRequestRequirementChange && event.Request.Package != nil && candidate.Intake != nil {
+			return f.retainRequirementControlEvidence(candidate)
+		}
+		return nil
+	})
+}
+
+// conversationControlCurrent requires that a conversation decision still
+// applies to the run state the user saw and may be decided in conversation.
+func (f *Facade) conversationControlCurrent(snapshot protocol.Snapshot, candidate ControlCandidate, event protocol.Event) error {
+	if err := f.validateConversationControl(snapshot.State, event); err != nil {
+		return err
 	}
-	return f.submit(candidate.Event, confirmed)
+	if snapshot.Revision != candidate.Run.Revision {
+		return fmt.Errorf("control candidate is stale; review the current run before continuing")
+	}
+	current, err := f.fullTestInvocation(candidate)
+	if err != nil {
+		return err
+	}
+	if controlDigest(current) != controlDigest(candidate.FullTestInvocation) {
+		return fmt.Errorf("full test confirmation differs from its original executable request")
+	}
+	return nil
+}
+
+// lockCurrentConfiguration holds the configuration library while the saved
+// configuration still matches the one the candidate was prepared with.
+func (f *Facade) lockCurrentConfiguration(candidate ControlCandidate) (func(), error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	release, err := settings.LockConfigurations(f.root, home)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.validateControlConfiguration(candidate); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // controlState loads the run state; a recorded event may belong to a run that has since terminated.

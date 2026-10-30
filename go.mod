@@ -4,8 +4,8 @@ go 1.24.2
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/godbus/dbus/v5 v5.2.4
 	github.com/charmbracelet/ultraviolet v0.0.0-20260303162955-0b88c25f3fff
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/muesli/cancelreader v0.2.2
 	github.com/nyaosorg/go-readline-ny v1.16.2
 	golang.org/x/sys v0.41.0

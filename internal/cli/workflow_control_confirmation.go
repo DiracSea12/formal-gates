@@ -32,7 +32,7 @@ func (pending *workflowHostConfirmation) Error() string {
 }
 
 func workflowCodeModeConfirmation(streams IO) bool {
-	return streams.nativeSource != nil && streams.nativeSource.Transport == "codex-code-mode"
+	return streams.nativeSource != nil && streams.nativeSource.Transport == codexCodeModeTransport
 }
 
 func callWorkflowHostConfirmation(streams IO, ctx context.Context, tool string, arguments map[string]any) error {
@@ -76,10 +76,8 @@ func confirmWorkflowPendingAsk(streams IO, f *facade.Facade, root string, run fa
 	if !userRequested {
 		return false, nil
 	}
-	if streams.nativeForm == nil {
-		if _, err := terminalControlInput(streams); err != nil {
-			return false, nil
-		}
+	if streams.nativeForm == nil && !interactiveTerminal(streams) {
+		return false, nil
 	}
 	input := facade.ControlInput{Ask: 1}
 	selected := false
@@ -111,9 +109,6 @@ func confirmWorkflowPendingAsk(streams IO, f *facade.Facade, root string, run fa
 	// change while the user was answering.
 	if candidate.Run.Revision != run.Revision || !reflect.DeepEqual(candidate.Run.Configuration, run.Configuration) || candidate.Event.Decide == nil || string(candidate.Event.Decide.Request) != ask.RequestID {
 		return false, fmt.Errorf("待办已变化，本次决定未提交；请重新查看当前待办")
-	}
-	if err := workflowUserConfigurationCurrent(candidate); err != nil {
-		return false, err
 	}
 	protected, err := f.UserControlRequired(candidate)
 	if err != nil {
@@ -286,7 +281,7 @@ func workflowHostRunPosition(root string, master facade.Run) (string, int, error
 	return master.RunID, position, nil
 }
 
-func workflowFullTestMessage(invocation facade.CheckInvocationFace) (string, error) {
+func workflowFullTestMessage(invocation facade.CheckInvocationFace) string {
 	message := fmt.Sprintf("本次完整测试需要单独授权。\n\n- 命令：%s\n- 执行工具：%s\n- 完整参数：%q\n- 工作目录：%s", invocation.Command, invocation.Tool, invocation.Arguments, invocation.WorkingDirectory)
 	keys := []string{}
 	for key := range invocation.Environment {
@@ -296,7 +291,7 @@ func workflowFullTestMessage(invocation facade.CheckInvocationFace) (string, err
 	for _, key := range keys {
 		message += fmt.Sprintf("\n- %s=%q", key, invocation.Environment[key])
 	}
-	return message, nil
+	return message
 }
 
 func relayWorkflowNativeInteractions(streams IO, root string, run facade.Run) (changed bool, err error) {
@@ -475,14 +470,10 @@ func readWorkflowControlChoice(streams IO, run facade.Run, ask facade.PendingAsk
 	if err := captureWorkflowFormResponse(streams, candidate, &form); err != nil {
 		return input, err
 	}
+	// Both readers already validated the fields and the offered choice.
 	var answer map[string]json.RawMessage
 	if err := json.Unmarshal(form.Content, &answer); err != nil {
 		return input, err
-	}
-	for key := range answer {
-		if _, ok := properties[key]; !ok {
-			return input, fmt.Errorf("本次响应含表单未提供的字段 %q，决定未提交", key)
-		}
 	}
 	read := func(key string, target any) error {
 		if len(answer[key]) == 0 {
@@ -495,9 +486,6 @@ func readWorkflowControlChoice(streams IO, run facade.Run, ask facade.PendingAsk
 	}
 	if err := read("reason", &input.Reason); err != nil {
 		return input, err
-	}
-	if !slices.Contains(choices, input.Choice) {
-		return input, fmt.Errorf("本次决定未提交：请选择实际提供的操作")
 	}
 	if workflowControlReasonRequired(ask, input.Choice, optionalComment) && strings.TrimSpace(input.Reason) == "" {
 		return input, form.Reject("本次决定未提交：请在同一表单的补充说明中填写此操作需要的理由")

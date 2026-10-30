@@ -126,9 +126,6 @@ func workflowUserControlConfirmation(streams IO, f *facade.Facade, candidate fac
 		if err := workflowControlCandidateCurrent(original, current); err != nil {
 			return err
 		}
-		if err := workflowUserConfigurationCurrent(original); err != nil {
-			return err
-		}
 		if material && original.Event.Decide != nil && original.Event.Decide.Choice != "proceed" && strings.TrimSpace(answer.Reason) == "" {
 			return form.Reject("本次决定未提交：保留原需求必须说明理由")
 		}
@@ -157,14 +154,8 @@ func submitWorkflowUserControl(streams IO, f *facade.Facade, original facade.Con
 		requestAccepted = err == nil
 	} else {
 		// A saved decision describes the original operation. Its optional user
-		// text is collected before preparing the event that carries that text.
-		current, prepareErr := f.PrepareControl(original.Input)
-		if prepareErr != nil {
-			return acceptance, run, prepareErr
-		}
-		if current.Run.Revision != original.Run.Revision {
-			return acceptance, run, fmt.Errorf("待决定材料已变化，本次决定未提交；请查看当前待办")
-		}
+		// text is collected, and the candidate rechecked, before preparing the
+		// event that carries that text.
 		err = confirm(original)
 		run = original.Run
 	}
@@ -201,21 +192,12 @@ func submitWorkflowUserControl(streams IO, f *facade.Facade, original facade.Con
 	if err != nil {
 		return acceptance, run, err
 	}
-	if material {
-		if decision.Run.Revision != run.Revision || !reflect.DeepEqual(workflowRequirementPackage(original), workflowRequirementPackage(decision)) {
-			return acceptance, run, fmt.Errorf("修订请求已保留，但材料或待办已变化；请查看更新内容后重试")
-		}
-	} else if err := workflowControlCandidateCurrent(original, decision); err != nil {
-		return acceptance, run, err
+	if material && (decision.Run.Revision != run.Revision || !reflect.DeepEqual(workflowRequirementPackage(original), workflowRequirementPackage(decision))) {
+		return acceptance, run, fmt.Errorf("修订请求已保留，但材料或待办已变化；请查看更新内容后重试")
 	}
 	// The native response authorizes only this exact package and current Ask.
 	// No nested submission occurs inside the request's confirmation callback.
-	acceptance, run, err = f.SubmitUserControl(decision, func(any) error {
-		if err := workflowUserConfigurationCurrent(original); err != nil {
-			return err
-		}
-		return workflowInteractionContextError(streams)
-	})
+	acceptance, run, err = f.SubmitUserControl(decision, func(any) error { return workflowInteractionContextError(streams) })
 	if err == nil {
 		recordWorkflowUserReply(streams, decision, answer.Choice, answer.Reason)
 	}
@@ -250,17 +232,6 @@ func workflowUserFormResponse(streams IO, original facade.ControlCandidate, form
 		return errors.Join(err, captureErr)
 	}
 	return err
-}
-
-func workflowUserConfigurationCurrent(original facade.ControlCandidate) error {
-	configuration, err := facade.StartConfiguration(original.Root, original.Run.Configuration.Name)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(configuration.Configuration, original.Run.Configuration.Configuration) {
-		return fmt.Errorf("保存配置在确认期间发生变化，本次决定未提交；请查看更新内容后重试")
-	}
-	return nil
 }
 
 func workflowInteractionContextError(streams IO) error {
@@ -305,6 +276,12 @@ func terminalControlConfirmation(streams IO) (func(any) error, error) {
 		}
 		return confirmTerminalChoice(streams, preview.String())
 	}, nil
+}
+
+// interactiveTerminal reports whether the user can answer on this terminal.
+func interactiveTerminal(streams IO) bool {
+	_, err := terminalControlInput(streams)
+	return err == nil
 }
 
 func terminalControlInput(streams IO) (*os.File, error) {

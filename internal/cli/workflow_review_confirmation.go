@@ -60,7 +60,7 @@ func confirmWorkflowReviewFindings(streams IO, f *facade.Facade, run facade.Run)
 		return false, err
 	}
 	if streams.nativeForm == nil {
-		if _, err := terminalControlInput(streams); err == nil {
+		if interactiveTerminal(streams) {
 			return confirmTerminalReviewFindings(streams, f, run)
 		}
 		return false, fmt.Errorf("USER_CONTROL_REQUIRED: 当前宿主的审查意见表单暂不可用，本次决定未提交；原待办保留，恢复当前宿主的交互能力后可重试")

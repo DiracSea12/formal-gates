@@ -117,7 +117,7 @@ func interruptWorkflowHostWorker(ctx context.Context, streams IO, f *facade.Faca
 			return fmt.Errorf("native interruption differs from its signed child identity")
 		}
 		if !streams.supportsNativeChild(ref.Platform()) {
-			if ref.Platform() == host.Codex && streams.nativeSource != nil && streams.nativeSource.Transport == "codex-code-mode" && streams.nativeSource.Session == ref.Parent {
+			if ref.Platform() == host.Codex && workflowCodeModeConfirmation(streams) && streams.nativeSource.Session == ref.Parent {
 				_, turn, err := ref.Observe()
 				if err != nil {
 					return err

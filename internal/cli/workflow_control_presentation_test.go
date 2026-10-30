@@ -102,10 +102,7 @@ func TestWorkflowControlExplainsCurrentPlanAndDependencies(t *testing.T) {
 
 func TestWorkflowFullTestFeedbackPrecedesUserDecision(t *testing.T) {
 	candidate := facade.ControlCandidate{Root: "original-root", Run: facade.Run{RunID: "original-run", Revision: 4}, Event: protocol.Event{ID: "original-test-request"}, FullTestInvocation: &facade.CheckInvocationFace{Tool: "shell", Arguments: []string{"-c", "echo suite"}, Command: "echo suite", WorkingDirectory: "original-workspace", Environment: map[string]any{"MODE": "suite"}, SourceIdentity: "original-version", SourceDigest: "original-digest"}}
-	message, err := workflowFullTestMessage(*candidate.FullTestInvocation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	message := workflowFullTestMessage(*candidate.FullTestInvocation)
 	forms := 0
 	streams := IO{nativeForm: func(any) error { forms++; return nil }}
 	var feedback *workflowControlFeedbackRequired

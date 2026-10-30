@@ -137,7 +137,7 @@ func confirmationTools() []any {
 		if name == "drive" || name == "confirm_control" || name == "confirm_conversation" {
 			properties["presentation"] = map[string]any{"type": "array", "description": "After explaining feedback in chat, pass its original feedbackSources to select the next interaction. After a USER_REPLY, pass its returned feedbackSources to acknowledge the reply. These sources route the interaction only; they do not prove a user decision, permission, or host identity.", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "problem": map[string]any{"type": "string"}, "fix": map[string]any{"type": "string"}}, "additionalProperties": false}}
 		}
-		properties["source"] = map[string]any{"type": "object", "description": "Native host integration envelope. Codex Code Mode selects transport and may request exact interruption observation on drive; conversation and turn come from original host metadata.", "properties": map[string]any{"session": map[string]any{"type": "string"}, "agent": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string", "enum": []string{"codex-code-mode"}}}, "additionalProperties": false}
+		properties["source"] = map[string]any{"type": "object", "description": "Native host integration envelope. Codex Code Mode selects transport and may request exact interruption observation on drive; conversation and turn come from original host metadata.", "properties": map[string]any{"session": map[string]any{"type": "string"}, "agent": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string", "enum": []string{codexCodeModeTransport}}}, "additionalProperties": false}
 		if name == "drive" {
 			properties["source"].(map[string]any)["properties"].(map[string]any)["observeInterruptions"] = map[string]any{"type": "array", "description": "Continue the existing observer for exact signed interruptions. This selects a cancellable wait; it does not prove a call was made, authorize an interruption, or establish that a child stopped.", "items": map[string]any{"type": "object", "properties": map[string]any{"actionId": map[string]any{"type": "string"}, "payloadDigest": map[string]any{"type": "string"}, "reference": map[string]any{"type": "object"}}, "required": []string{"actionId", "payloadDigest", "reference"}, "additionalProperties": false}}
 		}
@@ -286,7 +286,7 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 			return nil, err
 		}
 		for _, report := range input.DispatchErrors {
-			if streams.nativeSource == nil || streams.nativeSource.Transport != "codex-code-mode" {
+			if !workflowCodeModeConfirmation(streams) {
 				return nil, fmt.Errorf("native dispatch errors require the original controlling Code Mode transport")
 			}
 			f, original, err := facade.OpenWorkerMaterial(report.Material.Path)

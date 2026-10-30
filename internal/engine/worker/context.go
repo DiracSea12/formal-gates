@@ -44,17 +44,13 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 	if plan != nil {
 		addPlanContext(sections, plan, input)
 	}
-	for _, check := range input.ApprovedChecks {
-		if !planning {
-			continue
+	if planning {
+		for _, check := range input.ApprovedChecks {
+			sections["checks"] = append(sections["checks"], checkContext(check))
 		}
-		sections["checks"] = append(sections["checks"], checkContext(check))
-	}
-	for _, route := range input.AvailableRouteCandidates {
-		if !planning {
-			continue
+		for _, route := range input.AvailableRouteCandidates {
+			sections["routes"] = append(sections["routes"], map[string]any{"gate": route})
 		}
-		sections["routes"] = append(sections["routes"], map[string]any{"gate": route})
 	}
 	v := input.Validation
 	if v == nil {

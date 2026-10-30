@@ -12,7 +12,7 @@ import (
 
 func workflowControlFeedbackText(candidate facade.ControlCandidate, recovery bool) string {
 	if candidate.FullTestInvocation != nil {
-		text, _ := workflowFullTestMessage(*candidate.FullTestInvocation)
+		text := workflowFullTestMessage(*candidate.FullTestInvocation)
 		return text
 	}
 	if workflowRequirementPackage(candidate) == nil && candidate.Run.PendingRequirementAsk == nil {
