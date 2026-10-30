@@ -96,7 +96,7 @@ func writeGenerated(path string, data []byte) error {
 		tmp.Close()
 		return fmt.Errorf("gen-definition: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := atomicfile.Sync(tmp); err != nil {
 		tmp.Close()
 		return fmt.Errorf("gen-definition: %w", err)
 	}

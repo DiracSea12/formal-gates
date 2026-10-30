@@ -569,7 +569,7 @@ func (s *Store) writeTempDocument(doc *document) (string, error) {
 		}
 		return "", err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := atomicfile.Sync(tmp); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(name)
 		return "", err
@@ -604,7 +604,7 @@ func (s *Store) writeIntent(intent intentRecord) error {
 		_ = file.Close()
 		return err
 	}
-	if err := file.Sync(); err != nil {
+	if err := atomicfile.Sync(file); err != nil {
 		_ = file.Close()
 		return err
 	}

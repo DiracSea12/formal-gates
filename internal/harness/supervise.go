@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"formal-gates/internal/coordination"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -14,6 +13,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/coordination"
 )
 
 // strerrorText holds the error receipt’s exact OS message capitalisation.
@@ -250,8 +252,8 @@ func runChild(dir string, candidates []string, argv []string, cwd, stdin string,
 		return 127, spawnErr("OSError", 0, argv[0])
 	}
 	defer func() {
-		outF.Sync()
-		errF.Sync()
+		atomicfile.Sync(outF)
+		atomicfile.Sync(errF)
 		outF.Close()
 		errF.Close()
 	}()
@@ -541,7 +543,7 @@ func writeAtomicJSON(path string, value any) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := atomicfile.Sync(tmp); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -556,7 +558,7 @@ func ensureEmptyStream(path string) {
 	if err != nil {
 		return
 	}
-	f.Sync()
+	atomicfile.Sync(f)
 	f.Close()
 }
 

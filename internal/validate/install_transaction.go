@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
 )
 
@@ -443,7 +444,7 @@ func publishOuterBinary(journalPath string, journal *outerInstallJournal, source
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := atomicfile.Sync(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

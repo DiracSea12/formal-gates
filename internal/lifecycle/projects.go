@@ -64,7 +64,7 @@ func RegisterProjectLocation(directory, root string) error {
 	}
 	defer os.Remove(file.Name())
 	_, writeErr := file.Write(append(data, '\n'))
-	err = errors.Join(writeErr, file.Sync(), file.Close())
+	err = errors.Join(writeErr, atomicfile.Sync(file), file.Close())
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/authoring"
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/decision"
@@ -2075,7 +2076,7 @@ func writeHarnessJSON(path string, value any) error {
 		_ = temp.Close()
 		return err
 	}
-	if err := temp.Sync(); err != nil {
+	if err := atomicfile.Sync(temp); err != nil {
 		_ = temp.Close()
 		return err
 	}

@@ -196,7 +196,7 @@ func (t *nativeWorkspaceTools) recordCall(request json.RawMessage, result any) e
 	}
 	_, err = file.Write(append(body, '\n'))
 	if err == nil {
-		err = file.Sync()
+		err = atomicfile.Sync(file)
 	}
 	closeErr := file.Close()
 	if err != nil {
@@ -290,7 +290,7 @@ func (t *nativeWorkspaceTools) publish(f nativeToolFact) (int, error) {
 	}
 	_, err = file.Write(append(body, '\n'))
 	if err == nil {
-		err = file.Sync()
+		err = atomicfile.Sync(file)
 	}
 	closeErr := file.Close()
 	if err != nil {

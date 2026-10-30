@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/host"
 )
 
@@ -101,7 +102,7 @@ func writeBinding(root string, record bindingRecord) error {
 		file.Close()
 		return err
 	}
-	if err := file.Sync(); err != nil {
+	if err := atomicfile.Sync(file); err != nil {
 		file.Close()
 		return err
 	}
@@ -177,7 +178,7 @@ func writeEventAt(path string, record eventRecord) error {
 		file.Close()
 		return err
 	}
-	if err := file.Sync(); err != nil {
+	if err := atomicfile.Sync(file); err != nil {
 		file.Close()
 		return err
 	}

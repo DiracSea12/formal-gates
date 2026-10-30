@@ -2,7 +2,11 @@
 
 package persistence
 
-import "os"
+import (
+	"os"
+
+	"formal-gates/internal/atomicfile"
+)
 
 func syncDirectory(path string) error {
 	dir, err := os.Open(path)
@@ -10,5 +14,5 @@ func syncDirectory(path string) error {
 		return err
 	}
 	defer dir.Close()
-	return dir.Sync()
+	return atomicfile.Sync(dir)
 }
