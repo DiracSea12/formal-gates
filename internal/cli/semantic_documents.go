@@ -233,7 +233,7 @@ func intakeMaterials(root string) ([]requirementDocumentChoice, error) {
 // publishedIntakeMaterialsFile holds the one project material list the program last published;
 // positions in --document, --solution-document and --artifact-document select from it.
 func publishedIntakeMaterialsFile(root string) string {
-	return filepath.Join(root, ".gates", "tmp", "intake-materials", "payload-000000001")
+	return filepath.Join(root, ".gates", "tmp", "intake-materials", "published.json")
 }
 
 func publishIntakeMaterials(root string) ([]requirementDocumentChoice, error) {

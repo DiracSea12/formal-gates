@@ -69,6 +69,12 @@ type IO struct {
 	panelCtl *panelController
 }
 
+// feedbackInChat reports a host connection that answers in its conversation,
+// so feedback goes to the caller to present there instead of to a terminal.
+func (streams IO) feedbackInChat() bool {
+	return streams.nativeForm != nil || streams.nativeConfirmation != nil || workflowCodeModeConfirmation(streams)
+}
+
 func Run(program string, args []string, streams IO) int {
 	if streams.Stdin == nil {
 		streams.Stdin = strings.NewReader("")

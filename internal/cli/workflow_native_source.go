@@ -58,7 +58,10 @@ type workflowNativeSource struct {
 	home                 string
 }
 
-func workflowClaudeSource(name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *facade.OwnerBinding, error) {
+// workflowCallSource takes the native source envelope out of a tool call's
+// arguments: the Codex Code Mode transport of the controlling drive call, or
+// a Claude conversation or managed subagent proved by its transcript.
+func workflowCallSource(name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *facade.OwnerBinding, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, nil, nil, err

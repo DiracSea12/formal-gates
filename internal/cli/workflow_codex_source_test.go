@@ -21,7 +21,7 @@ import (
 
 func TestCodexProgramTransportUsesActualMCPIdentity(t *testing.T) {
 	metadata := json.RawMessage(`{"itemId":"native-item","callId":"exec-native-call","x-codex-turn-metadata":{"thread_id":"actual-parent","turn_id":"actual-turn"}}`)
-	body, source, owner, err := workflowClaudeSource("drive", json.RawMessage(`{"root":"original","source":{"transport":"codex-code-mode"}}`), metadata)
+	body, source, owner, err := workflowCallSource("drive", json.RawMessage(`{"root":"original","source":{"transport":"codex-code-mode"}}`), metadata)
 	if err != nil || source.Session != "actual-parent" || source.Transport != "codex-code-mode" || owner.Session != "actual-parent" || owner.Provider != host.Codex || string(body) != `{"root":"original"}` {
 		t.Fatal("transport changed original host scope", string(body), source, owner, err)
 	}
@@ -33,7 +33,7 @@ func TestCodexProgramTransportUsesActualMCPIdentity(t *testing.T) {
 		{"drive", `{"source":{"transport":"codex-code-mode"}}`, nil},
 		{"worker", `{"source":{"transport":"codex-code-mode"}}`, metadata},
 	} {
-		if _, _, _, err := workflowClaudeSource(test.name, json.RawMessage(test.input), test.meta); err == nil {
+		if _, _, _, err := workflowCallSource(test.name, json.RawMessage(test.input), test.meta); err == nil {
 			t.Fatal("transport admitted model-supplied identity or missing original context", test)
 		}
 	}

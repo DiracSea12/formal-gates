@@ -74,6 +74,21 @@ func workflowConfigurationConversation(streams IO, choice workflowConfigurationC
 	}
 	var output, diagnostics bytes.Buffer
 	streams.Stdout, streams.Stderr = &output, &diagnostics
+	var required *facade.ConfigurationUserControlRequired
+	// A first choice applies at once unless its effects need the user; the
+	// write guard refuses those before anything is written.
+	if choice.Digest == "" {
+		_, err := runSettingsCommand(args, streams, nil, nil)
+		if errors.As(err, &required) {
+			return map[string]any{"status": "confirmation_required", "change": required.Change, "feedback": required.Change.Preview()}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"status": "applied"}, nil
+	}
+	// A choice confirmed earlier is previewed again without writing: its
+	// effects must still be the ones the user saw.
 	previewOnly := func(check settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard {
 		return func(scope string, before, after []settings.ConfigurationOption) error {
 			if err := check(scope, before, after); err != nil {
@@ -83,21 +98,11 @@ func workflowConfigurationConversation(streams IO, choice workflowConfigurationC
 		}
 	}
 	_, err = runSettingsCommand(args, streams, nil, previewOnly)
-	var required *facade.ConfigurationUserControlRequired
 	if errors.Is(err, errConfigurationPreview) {
-		if choice.Digest != "" {
-			return nil, fmt.Errorf("configuration effects changed; review the current choices")
-		}
-		if _, err := runSettingsCommand(args, streams, nil, nil); err != nil {
-			return nil, err
-		}
-		return map[string]any{"status": "applied"}, nil
+		return nil, fmt.Errorf("configuration effects changed; review the current choices")
 	}
 	if !errors.As(err, &required) {
 		return nil, err
-	}
-	if choice.Digest == "" {
-		return map[string]any{"status": "confirmation_required", "change": required.Change, "feedback": required.Change.Preview()}, nil
 	}
 	if choice.Digest != required.Change.Digest {
 		return nil, fmt.Errorf("configuration effects changed; review the current choices")

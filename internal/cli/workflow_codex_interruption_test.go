@@ -213,12 +213,12 @@ func TestCodexInterruptionObservationRequiresControllingDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, source, owner, err := workflowClaudeSource("drive", raw, metadata)
+	body, source, owner, err := workflowCallSource("drive", raw, metadata)
 	if err != nil || source.Session != "original-parent" || source.Transport != "codex-code-mode" || len(source.ObserveInterruptions) != 1 || source.ObserveInterruptions[0] != observation || owner.Session != "original-parent" || owner.Provider != host.Codex || string(body) != `{"root":"original-root"}` {
 		t.Fatal("original drive source lost the exact observation or actual caller", string(body), source, owner, err)
 	}
 	for _, name := range []string{"confirm_control", "confirm_native", "worker", "program_source"} {
-		if _, _, _, err := workflowClaudeSource(name, raw, metadata); err == nil {
+		if _, _, _, err := workflowCallSource(name, raw, metadata); err == nil {
 			t.Fatal("observation admitted outside the controlling drive", name)
 		}
 	}
@@ -227,7 +227,7 @@ func TestCodexInterruptionObservationRequiresControllingDrive(t *testing.T) {
 		`{"source":{"session":"claude-parent","observeInterruptions":[{"actionId":"signed-stop"}]}}`,
 		`{"source":{"transport":"codex-code-mode","session":"filled-parent","observeInterruptions":[{"actionId":"signed-stop"}]}}`,
 	} {
-		if _, _, _, err := workflowClaudeSource("drive", json.RawMessage(input), metadata); err == nil {
+		if _, _, _, err := workflowCallSource("drive", json.RawMessage(input), metadata); err == nil {
 			t.Fatal("observation admitted with a foreign transport or caller", input)
 		}
 	}

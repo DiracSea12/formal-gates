@@ -59,7 +59,7 @@ func workflowReviewRequirementPackage(run facade.Run, pkg *protocol.RequirementD
 }
 
 func requireWorkflowControlFeedback(streams IO, candidate facade.ControlCandidate, recovery bool) error {
-	if streams.nativeForm == nil && streams.nativeConfirmation == nil && !workflowCodeModeConfirmation(streams) {
+	if !streams.feedbackInChat() {
 		return nil
 	}
 	source := workflowControlFeedbackSource(candidate, recovery)

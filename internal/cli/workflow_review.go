@@ -32,7 +32,7 @@ func requireWorkflowReviewFeedback(streams IO, run facade.Run) error {
 	if feedback == "" || !slices.ContainsFunc(reports, func(report workflowReviewReport) bool { return report.NeedsPresentation }) {
 		return nil
 	}
-	if streams.nativeForm == nil && streams.nativeConfirmation == nil && !workflowCodeModeConfirmation(streams) {
+	if !streams.feedbackInChat() {
 		if streams.reviewOutput != nil {
 			return streams.reviewOutput(feedback)
 		}

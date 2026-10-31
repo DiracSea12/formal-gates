@@ -63,11 +63,10 @@ func TestWithdrawPendingMessagesPreservesOriginalPayloadsAcrossHandoff(t *testin
 	if err != nil || after.Revision != before.Revision || after.State.TaskMessages[messages[2].ID] != messages[2] {
 		t.Fatal("rejected withdrawal changed the current source", err)
 	}
-	index, err := harness.HostWorkerMessageIndex(fixture.directory, fixture.identity, messageServices())
+	entries, err := harness.HostWorkerMessageIndex(fixture.directory, fixture.identity, messageServices())
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries := index.(map[string]any)["messages"].([]map[string]any)
 	if len(entries) != 3 || entries[0]["status"] != "WITHDRAWN" || entries[1]["status"] != "WITHDRAWN" || strings.Contains(entries[0]["summary"].(string), "原补充正文引用") || entries[2]["status"] != "PENDING" {
 		t.Fatal("worker index exposed a withdrawn source as deliverable", entries)
 	}
@@ -132,8 +131,8 @@ func TestWithdrawPendingMessagesPreservesOriginalPayloadsAcrossHandoff(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	index, err = harness.HostWorkerMessageIndex(directory, child, messageServices())
-	if err != nil || len(index.(map[string]any)["messages"].([]map[string]any)) != 1 {
+	entries, err = harness.HostWorkerMessageIndex(directory, child, messageServices())
+	if err != nil || len(entries) != 1 {
 		t.Fatal("replacement received withdrawn source references", err)
 	}
 	page, err := harness.InvokeHostWorkerTool(directory, "workspace", child, json.RawMessage(`{"action":"message","entry":1}`), messageServices())

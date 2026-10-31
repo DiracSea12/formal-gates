@@ -408,11 +408,10 @@ func TestHandoffPreservesOriginalMessagesAndPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal("second replacement could not claim its issued work", err)
 	}
-	index, err := harness.HostWorkerMessageIndex(directory, finalIdentity, messageServices())
+	entries, err := harness.HostWorkerMessageIndex(directory, finalIdentity, messageServices())
 	if err != nil {
 		t.Fatal("replacement could not see the original message index at claim", err)
 	}
-	entries := index.(map[string]any)["messages"].([]map[string]any)
 	if len(entries) != 9 || entries[2]["status"] != "UNKNOWN" || entries[2]["historical"] != true || entries[3]["summary"] != accepted.Text || entries[3]["historical"] != true || entries[4]["historical"] != true || entries[5]["summary"] != older.Text || entries[5]["historical"] != true || entries[6]["summary"] != correction.Text || entries[7]["summary"] != newest.Text || entries[8]["status"] != "FAILED" || entries[8]["historical"] != true {
 		t.Fatal("claim index did not expose the later correction alongside both source references", entries)
 	}

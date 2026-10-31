@@ -107,11 +107,7 @@ func interruptWorkflowHostWorker(ctx context.Context, streams IO, f *facade.Faca
 		if err != nil {
 			return err
 		}
-		body, _ := json.Marshal(request["reference"])
-		var ref host.Invocation
-		if err := json.Unmarshal(body, &ref); err != nil {
-			return err
-		}
+		ref := request["reference"].(host.Invocation)
 		if ref.Session != intent.Terminate.Identity {
 			return fmt.Errorf("native interruption differs from its signed child identity")
 		}

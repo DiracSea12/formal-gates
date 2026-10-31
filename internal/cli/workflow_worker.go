@@ -141,8 +141,8 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 			return nil, err
 		}
 		value := map[string]any{"claimed": true, "material": ref, "prompt": prompt, "tools": schemas, "instruction": "Read the returned prompt completely. Before editing files or running commands, read all supplementary messages, including later corrections. When a message explicitly supersedes earlier source material, do not apply that material; read the current referenced payload instead. Workspace action=context lists available business sections; select section/entry and optional from/to lines to read their original contents. Workspace action=message lists supplementary user text for this original action; select entry/from/to to read it, then acknowledge the returned read number with action=message. Check supplementary indexes returned by managed calls for new messages; an index is not delivery. Use this exact material path for every call. Call worker operation=workspace with original workspace arguments or operation=submit with direct submit_semantics. CLI: workflow worker --material <original path> --operation workspace|submit --arguments '<JSON>'. Business workspace reads, edits and commands must use the returned managed workspace tools; direct native access is not permitted."}
-		if len(messages.(map[string]any)["messages"].([]map[string]any)) != 0 {
-			value["supplementary"] = messages
+		if len(messages) != 0 {
+			value["supplementary"] = map[string]any{"messages": messages}
 		}
 		return value, nil
 	}

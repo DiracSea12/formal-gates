@@ -50,9 +50,10 @@ func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (a
 	return nil, fmt.Errorf("payload read differs from this original action, attempt or identity")
 }
 
-// HostWorkerMessageIndex adds read-only delivery metadata to the original claim
-// without executing pending business checks or publishing a read receipt.
-func HostWorkerMessageIndex(directory, session string, services ...ExecutionServices) (any, error) {
+// HostWorkerMessageIndex lists the supplementary messages of the original
+// claim, read-only, without executing pending business checks or publishing
+// a read receipt.
+func HostWorkerMessageIndex(directory, session string, services ...ExecutionServices) ([]map[string]any, error) {
 	ref, turn, err := hostWorkerInvocation(directory)
 	if err != nil {
 		return nil, err
@@ -64,7 +65,11 @@ func HostWorkerMessageIndex(directory, session string, services ...ExecutionServ
 	if err != nil {
 		return nil, err
 	}
-	return tools.readMessage(nativeWorkspaceArguments{Action: "message"})
+	index, err := tools.readMessage(nativeWorkspaceArguments{Action: "message"})
+	if err != nil {
+		return nil, err
+	}
+	return index.(map[string]any)["messages"].([]map[string]any), nil
 }
 
 func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, error) {

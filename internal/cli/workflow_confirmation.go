@@ -116,7 +116,7 @@ func awaitWorkflowClaudeSource(ctx context.Context, name string, raw, metadata j
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
-		body, source, owner, err := workflowClaudeSource(name, raw, metadata)
+		body, source, owner, err := workflowCallSource(name, raw, metadata)
 		if !errors.Is(err, host.ErrInvocationPending) {
 			return body, source, owner, err
 		}
@@ -133,24 +133,31 @@ func confirmationTools() []any {
 	position := func(description string) any {
 		return map[string]any{"type": "integer", "minimum": 1, "description": description}
 	}
-	tool := func(name, description string, properties map[string]any, required ...string) any {
-		if name == "drive" || name == "confirm_control" || name == "confirm_conversation" {
-			properties["presentation"] = map[string]any{"type": "array", "description": "After explaining feedback in chat, pass its original feedbackSources to select the next interaction. After a USER_REPLY, pass its returned feedbackSources to acknowledge the reply. These sources route the interaction only; they do not prove a user decision, permission, or host identity.", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "problem": map[string]any{"type": "string"}, "fix": map[string]any{"type": "string"}}, "additionalProperties": false}}
+	presentation := map[string]any{"type": "array", "description": "After explaining feedback in chat, pass its original feedbackSources to select the next interaction. After a USER_REPLY, pass its returned feedbackSources to acknowledge the reply. These sources route the interaction only; they do not prove a user decision, permission, or host identity.", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "problem": map[string]any{"type": "string"}, "fix": map[string]any{"type": "string"}}, "additionalProperties": false}}
+	// source is the native host envelope; only the controlling drive call can
+	// ask to keep observing interruptions.
+	source := func(observeInterruptions bool) any {
+		envelope := map[string]any{"type": "object", "description": "Native host integration envelope. Codex Code Mode selects transport and may request exact interruption observation on drive; conversation and turn come from original host metadata.", "properties": map[string]any{"session": map[string]any{"type": "string"}, "agent": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string", "enum": []string{codexCodeModeTransport}}}, "additionalProperties": false}
+		if observeInterruptions {
+			envelope["properties"].(map[string]any)["observeInterruptions"] = map[string]any{"type": "array", "description": "Continue the existing observer for exact signed interruptions. This selects a cancellable wait; it does not prove a call was made, authorize an interruption, or establish that a child stopped.", "items": map[string]any{"type": "object", "properties": map[string]any{"actionId": map[string]any{"type": "string"}, "payloadDigest": map[string]any{"type": "string"}, "reference": map[string]any{"type": "object"}}, "required": []string{"actionId", "payloadDigest", "reference"}, "additionalProperties": false}}
 		}
-		properties["source"] = map[string]any{"type": "object", "description": "Native host integration envelope. Codex Code Mode selects transport and may request exact interruption observation on drive; conversation and turn come from original host metadata.", "properties": map[string]any{"session": map[string]any{"type": "string"}, "agent": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string", "enum": []string{codexCodeModeTransport}}}, "additionalProperties": false}
-		if name == "drive" {
-			properties["source"].(map[string]any)["properties"].(map[string]any)["observeInterruptions"] = map[string]any{"type": "array", "description": "Continue the existing observer for exact signed interruptions. This selects a cancellable wait; it does not prove a call was made, authorize an interruption, or establish that a child stopped.", "items": map[string]any{"type": "object", "properties": map[string]any{"actionId": map[string]any{"type": "string"}, "payloadDigest": map[string]any{"type": "string"}, "reference": map[string]any{"type": "object"}}, "required": []string{"actionId", "payloadDigest", "reference"}, "additionalProperties": false}}
+		return envelope
+	}
+	tool := func(name, description string, properties map[string]any, required ...string) map[string]any {
+		if _, set := properties["source"]; !set {
+			properties["source"] = source(false)
 		}
-		entry := map[string]any{"name": name, "description": description, "inputSchema": map[string]any{"type": "object", "properties": properties, "required": append([]string{}, required...), "additionalProperties": false}}
-		if name == "program_source" {
-			entry["annotations"] = map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
-		}
+		return map[string]any{"name": name, "description": description, "inputSchema": map[string]any{"type": "object", "properties": properties, "required": append([]string{}, required...), "additionalProperties": false}}
+	}
+	readOnly := func(entry map[string]any) map[string]any {
+		entry["annotations"] = map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
 		return entry
 	}
 	return []any{
-		tool("program_source", "Read the installed Codex Code Mode driver. Run it with the original root/run selection and sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call it again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then pass its feedbackSources when continuing; an unpresented reply is returned again. Source positions only select the interaction and never establish identity, permission, or a user decision. Preserve the returned MCP response and do not invent child identities.", map[string]any{}),
+		readOnly(tool("program_source", "Read the installed Codex Code Mode driver. Run it with the original root/run selection and sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call it again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then pass its feedbackSources when continuing; an unpresented reply is returned again. Source positions only select the interaction and never establish identity, permission, or a user decision. Preserve the returned MCP response and do not invent child identities.", map[string]any{})),
 		tool("drive", "Continue the original selected workflow through its existing consumer. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call drive again with the returned feedbackSources as presentation source values. At USER_REPLY, read the user's original input, then pass its feedbackSources as presentation when continuing; an unpresented reply is returned again. These sources select the interaction only and never establish permission or a user decision. Issued work, native forms, and full-test authorization retain their original owners.", map[string]any{
 			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
+			"presentation": presentation, "source": source(true),
 			"dispatchErrors": map[string]any{"type": "array", "description": "Fixed native driver reports actual failed calls as effect-unknown evidence; this never grants retry or completes a worker.", "items": map[string]any{"type": "object"}},
 		}),
 		tool("worker", "Execute only an original issued host worker: claim binds the real calling subagent and returns its complete prompt and managed tools. Read that prompt completely; workspace action=context reads the issued role's original business sections on demand. Workspace and submit use those original managed tools, observe admits completed native facts. The consumer owns dispatch and recovery; a missing program-callable native child API is HOST_SUBAGENT_UNAVAILABLE, not permission for the controlling model to create or continue workers. Never start an independent same-platform session.", map[string]any{
@@ -168,12 +175,14 @@ func confirmationTools() []any {
 		}, "intake"),
 		tool("confirm_control", "Request native confirmation of an original saved control candidate. The host directly submits that exact candidate; no approval is returned for the agent to submit.", map[string]any{
 			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
-			"summary":   map[string]any{"type": "string", "description": "One-sentence human-readable description of the operation being confirmed; hosts may show it in their permission prompt."},
-			"candidate": position("Original confirmationCandidate position published by workflow next or replan"),
+			"summary":      map[string]any{"type": "string", "description": "One-sentence human-readable description of the operation being confirmed; hosts may show it in their permission prompt."},
+			"candidate":    position("Original confirmationCandidate position published by workflow next or replan"),
+			"presentation": presentation,
 		}, "candidate"),
 		tool("confirm_conversation", "Submit an original saved control candidate only after the user makes the corresponding decision in chat. For a requirement change, first freeze affected work, then edit and bind the complete revised material to the same Ask. For full tests, explain the exact original command, arguments, directory, environment and source and obtain separate authorization for that specific call; a plan approval or other decision is not authorization. A user's explicit cancellation can stop the run. The program validates the original candidate, current run, configuration, revisions and invocation but does not read or authenticate chat messages. Skipping selected nodes, returning to completed nodes and review-finding dispositions remain on the real user confirmation window. No native-form response is fabricated.", map[string]any{
 			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
-			"candidate": position("Original confirmationCandidate position published by workflow next"),
+			"candidate":    position("Original confirmationCandidate position published by workflow next"),
+			"presentation": presentation,
 		}, "candidate"),
 		tool("configure_conversation", "Apply the user's explicit chat choice to the existing saved configuration. Select one workflow node, QA mode or gate set. If the result requires confirmation, explain its returned feedback in chat and call again with the same choice and original digest; the user then decides in the native window. The exact scope, candidate and current effects are rechecked before writing. A direct choice saved in the actual configuration panel follows the panel's own path.", map[string]any{
 			"root": root, "scope": map[string]any{"type": "string", "enum": []string{"project", "user"}},

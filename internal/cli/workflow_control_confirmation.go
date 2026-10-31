@@ -165,69 +165,71 @@ func readWorkflowRequirementEvidence(streams IO, f *facade.Facade, root string, 
 	if err != nil {
 		return facade.ControlInput{}, false, err
 	}
-	if missing {
-		choices := []string{"restore"}
-		for _, option := range ask.Options {
-			if option.ID == "abort" {
-				choices = append(choices, string(option.ID))
-			}
-		}
-		labels := []string{"恢复原候选文件中的材料证据"}
-		if len(choices) > 1 {
-			labels = append(labels, "保留原来已确认的需求")
-		}
-		form := harness.Form{ChoiceText: &harness.FormChoiceText{Choice: "action", Text: "reason"}, Message: "恢复修订材料", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
-			"action": map[string]any{"type": "string", "title": "本次操作", "enum": choices, "enumNames": labels},
-			"file":   map[string]any{"type": "string", "title": "原来保存的候选文件", "description": "选择恢复时必填，请填写原文件路径；提供文件不代表批准修订。"},
-			"reason": map[string]any{"type": "string", "title": "保留原需求的理由", "description": "选择保留原需求时必填；只恢复证据时可留空。"},
-		}, "required": []string{"action"}}}
-		candidate := facade.ControlCandidate{Root: root, Run: run, Event: protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID)}}}
-		if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
-			return facade.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交；待办仍保留，可修改后重试：%w", errors.Join(err, captureWorkflowFormResponse(streams, candidate, &form)))
-		}
-		if err := captureWorkflowFormResponse(streams, candidate, &form); err != nil {
-			return facade.ControlInput{}, false, err
-		}
-		var answer struct {
-			Action string `json:"action"`
-			File   string `json:"file"`
-			Reason string `json:"reason"`
-		}
-		if err := harness.StrictDecode(form.Content, &answer); err != nil {
-			return facade.ControlInput{}, false, err
-		}
-		if !slices.Contains(choices, answer.Action) {
-			return facade.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交：请选择本次表单实际提供的操作")
-		}
-		if answer.Action == "abort" {
-			if strings.TrimSpace(answer.Reason) == "" {
-				return facade.ControlInput{}, false, form.Reject("保留原需求的决定未提交：请填写理由后重试")
-			}
-			if streams.userReply != nil {
-				streams.userReply.Choice, streams.userReply.Reason = answer.Action, answer.Reason
-			}
-			return facade.ControlInput{Ask: 1, Choice: answer.Action, Reason: answer.Reason}, true, nil
-		}
-		if strings.TrimSpace(answer.File) == "" {
-			return facade.ControlInput{}, false, fmt.Errorf("材料证据尚未恢复：请提供原来保存的候选文件路径后重试")
-		}
-		var original facade.ControlCandidate
-		if err := readJSONFileInto(answer.File, &original); err != nil {
-			return facade.ControlInput{}, false, err
-		}
-		if _, recorded, err := f.RecordedControl(original); err != nil {
-			return facade.ControlInput{}, false, err
-		} else if !recorded {
-			return facade.ControlInput{}, false, fmt.Errorf("该候选文件不属于原来已接纳的请求，材料证据未恢复；请检查文件路径")
-		}
-		if _, _, err := f.SubmitControl(original, nil); err != nil {
-			return facade.ControlInput{}, false, err
-		}
-		preview, err = f.PendingRequirementPreview()
-		if err != nil {
-			return facade.ControlInput{}, false, err
+	if !missing {
+		return facade.ControlInput{}, false, nil
+	}
+	choices := []string{"restore"}
+	for _, option := range ask.Options {
+		if option.ID == "abort" {
+			choices = append(choices, string(option.ID))
 		}
 	}
+	labels := []string{"恢复原候选文件中的材料证据"}
+	if len(choices) > 1 {
+		labels = append(labels, "保留原来已确认的需求")
+	}
+	form := harness.Form{ChoiceText: &harness.FormChoiceText{Choice: "action", Text: "reason"}, Message: "恢复修订材料", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"action": map[string]any{"type": "string", "title": "本次操作", "enum": choices, "enumNames": labels},
+		"file":   map[string]any{"type": "string", "title": "原来保存的候选文件", "description": "选择恢复时必填，请填写原文件路径；提供文件不代表批准修订。"},
+		"reason": map[string]any{"type": "string", "title": "保留原需求的理由", "description": "选择保留原需求时必填；只恢复证据时可留空。"},
+	}, "required": []string{"action"}}}
+	candidate := facade.ControlCandidate{Root: root, Run: run, Event: protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID)}}}
+	if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
+		return facade.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交；待办仍保留，可修改后重试：%w", errors.Join(err, captureWorkflowFormResponse(streams, candidate, &form)))
+	}
+	if err := captureWorkflowFormResponse(streams, candidate, &form); err != nil {
+		return facade.ControlInput{}, false, err
+	}
+	var answer struct {
+		Action string `json:"action"`
+		File   string `json:"file"`
+		Reason string `json:"reason"`
+	}
+	if err := harness.StrictDecode(form.Content, &answer); err != nil {
+		return facade.ControlInput{}, false, err
+	}
+	if !slices.Contains(choices, answer.Action) {
+		return facade.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交：请选择本次表单实际提供的操作")
+	}
+	if answer.Action == "abort" {
+		if strings.TrimSpace(answer.Reason) == "" {
+			return facade.ControlInput{}, false, form.Reject("保留原需求的决定未提交：请填写理由后重试")
+		}
+		if streams.userReply != nil {
+			streams.userReply.Choice, streams.userReply.Reason = answer.Action, answer.Reason
+		}
+		return facade.ControlInput{Ask: 1, Choice: answer.Action, Reason: answer.Reason}, true, nil
+	}
+	if strings.TrimSpace(answer.File) == "" {
+		return facade.ControlInput{}, false, fmt.Errorf("材料证据尚未恢复：请提供原来保存的候选文件路径后重试")
+	}
+	var original facade.ControlCandidate
+	if err := readJSONFileInto(answer.File, &original); err != nil {
+		return facade.ControlInput{}, false, err
+	}
+	if _, recorded, err := f.RecordedControl(original); err != nil {
+		return facade.ControlInput{}, false, err
+	} else if !recorded {
+		return facade.ControlInput{}, false, fmt.Errorf("该候选文件不属于原来已接纳的请求，材料证据未恢复；请检查文件路径")
+	}
+	if _, _, err := f.SubmitControl(original, nil); err != nil {
+		return facade.ControlInput{}, false, err
+	}
+	preview, err = f.PendingRequirementPreview()
+	if err != nil {
+		return facade.ControlInput{}, false, err
+	}
+	// The restored evidence is presented before the user decides on it.
 	if preview.Run.Revision != run.Revision {
 		return facade.ControlInput{}, false, fmt.Errorf("待决定材料已变化；请先阅读当前原材料，再重新选择")
 	}
