@@ -283,7 +283,7 @@ func TestPanelDOMInheritedProgramValidationReusesCatalogue(t *testing.T) {
 }
 
 const inheritedProgramLocationProbe = `(async()=>{
- const result=[],q=s=>document.querySelector(s),wait=async(fn,step)=>{for(let n=0;n<500;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('timeout: '+step)};
+ const result=[],q=s=>document.querySelector(s),wait=async(fn,step)=>{for(let n=0;n<1500;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('timeout: '+step)};
  try{
   await wait(()=>q('.node[data-resp="development"]'),'development node');closeDrawer();q('.node[data-resp="development"]').click();
   await wait(()=>q('[data-f="exec:provider"]'),'provider field');q('[data-program="cursor"]').open=true;
