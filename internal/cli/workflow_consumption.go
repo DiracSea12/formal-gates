@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -127,446 +126,554 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 		}
 	}
 	result.Blocked = map[string]string{}
-	type completion struct {
-		key, action string
-		err         error
-		child       *workflowConsumption
-	}
-	done := make(chan completion, 16)
-	var waits sync.WaitGroup
-	active := map[string]bool{}
-	advance := true
-	recordCompletion := func(finished completion) {
-		delete(active, finished.key)
-		advance = true
-		if finished.child != nil {
-			result.Children[finished.action] = *finished.child
-		}
-		if finished.err != nil && !errors.Is(finished.err, context.Canceled) {
-			result.Blocked[finished.action] = finished.err.Error()
-		}
-	}
+	c := &workflowConsumer{streams: streams, f: f, root: root, runID: runID, executionContext: executionContext, ctx: ctx, stop: stop, result: &result, done: make(chan workflowCompletion, 16), active: map[string]bool{}, advance: true}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	defer func() {
-		stop()
-		for len(active) != 0 {
-			recordCompletion(<-done)
-		}
-		waits.Wait()
-		if streams.userReply.RunID != "" {
-			result.UserReply = streams.userReply
-		}
-		var confirmation *workflowHostConfirmation
-		if errors.As(err, &confirmation) {
-			result.HostConfirmations = append(result.HostConfirmations, confirmation)
-			result.Boundary, err = "HOST_CONFIRMATION", nil
-		}
-		var feedback *workflowReviewFeedbackRequired
-		if errors.As(err, &feedback) {
-			result.Blocked["reviewFeedback"] = feedback.reason()
-			result.Feedback, result.FeedbackSources = feedback.feedback, feedback.sources
-			result.Boundary, err = "REVIEW_FEEDBACK", nil
-		}
-		var controlFeedback *workflowControlFeedbackRequired
-		if errors.As(err, &controlFeedback) {
-			result.Feedback, result.FeedbackSources = controlFeedback.feedback, controlFeedback.sources
-			result.Boundary, err = "HOST_FEEDBACK", nil
-		}
-		var replyRequired *harness.FormReplyRequired
-		if errors.As(err, &replyRequired) && result.UserReply != nil {
-			result.Boundary, result.Feedback, err = "USER_REPLY", replyRequired.Error(), nil
-		}
-		if latest, showErr := f.Show(); showErr == nil {
-			result.Run = latest
-		}
-		if refreshErr := refreshWorkflowChildren(root, &result); err == nil {
-			err = refreshErr
-		}
-		if result.Boundary == "HOST_WORKER" || result.Boundary == "HOST_ACTION" {
-			if len(result.Run.PendingAsks) != 0 {
-				result.Boundary = string(decision.KindAsk)
-			}
-			for _, child := range result.Children {
-				if len(child.Run.PendingAsks) != 0 {
-					result.Boundary = string(decision.KindAsk)
-				}
-			}
-		}
-		result.Progress.Issued = len(result.Run.PendingActions)
-		result.Progress.Running = len(active)
-		result.Progress.Decisions = len(result.Run.PendingAsks)
-		if err != nil && result.Boundary == "" {
-			result.Boundary = "BLOCKED"
-		}
-		attachWorkflowReplySources(&result)
-	}()
+	defer func() { err = c.settle(err) }()
 	pendingReply, err := resumeWorkflowUserReply(streams, f, root, runID)
 	if err != nil {
 		return result, err
 	}
 	for {
-		if pendingReply || acceptedWorkflowUserReply(streams) != nil {
-			result.Boundary = "USER_REPLY"
-			return result, nil
+		if reply, err := c.replyBoundary(pendingReply); reply {
+			return result, err
 		}
-		for id, child := range result.Children {
-			if workflowConsumptionUserReply(child) {
-				result.Boundary = "USER_REPLY"
-				if failure := result.Blocked[id]; failure != "" {
-					result.Boundary = "BLOCKED"
-					return result, errors.New(failure)
-				}
-				return result, nil
-			}
+		run, err := c.observe()
+		if err != nil {
+			return result, err
 		}
-		var run facade.Run
-		var driveErr error
-		if advance {
-			run, driveErr = f.Drive()
-			advance = false
-		} else {
-			run, driveErr = f.Show()
+		pending, inProgress, err := c.terminations(run)
+		if err != nil {
+			return result, err
 		}
-		if driveErr != nil {
-			return result, driveErr
-		}
-		result.Run = run
-		result.HostWorkers = nil
-		result.HostActions = nil
-		terminationPending, changed := consumeWorkflowTerminations(ctx, streams, f, &result)
-		terminationInProgress := false
-		advance = changed
-		if len(run.SliceChildren) != 0 {
-			controlled, controlErr := f.ControlRuns()
-			if controlErr != nil {
-				return result, controlErr
-			}
-			for _, current := range controlled {
-				if current.RunID == run.RunID {
-					continue
-				}
-				hasTermination := false
-				for _, intent := range current.AdapterIntents {
-					hasTermination = hasTermination || intent.Terminate != nil
-				}
-				if !hasTermination {
-					continue
-				}
-				terminationPending = true
-				if active["child:"+current.RunID] {
-					terminationInProgress = true
-					continue
-				}
-				child, childErr := facade.Open(root, current.RunID)
-				if childErr != nil {
-					return result, childErr
-				}
-				unlock, childErr := coordination.AcquirePath(filepath.Join(root, facade.EngineNamespace, current.RunID, "executor.lock"), "workflow consumer")
-				if childErr != nil {
-					return result, childErr
-				}
-				current, childErr = child.Show()
-				observed := workflowConsumption{Run: current, Blocked: map[string]string{}}
-				if childErr == nil {
-					_, changed = consumeWorkflowTerminations(ctx, streams, child, &observed)
-					advance = advance || changed
-				}
-				unlock()
-				if childErr != nil {
-					return result, childErr
-				}
-				if result.Children == nil {
-					result.Children = map[string]workflowConsumption{}
-				}
-				result.Children[current.RunID] = observed
-			}
-		}
-		if advance {
+		if c.advance {
 			continue
 		}
-		if terminationPending {
-			result.Boundary = "BLOCKED"
-			if len(result.HostActions) != 0 {
-				result.Boundary = "HOST_ACTION"
+		if pending {
+			if !c.terminationBoundary(inProgress) {
+				return result, nil
 			}
-			for _, child := range result.Children {
-				if len(child.HostActions) != 0 {
-					result.Boundary = "HOST_ACTION"
-				}
+			if err := c.awaitCompletion(); err != nil {
+				return result, err
 			}
-			if terminationInProgress && result.Boundary != "HOST_ACTION" {
-				select {
-				case finished := <-done:
-					recordCompletion(finished)
-					continue
-				case <-ctx.Done():
-					return result, ctx.Err()
-				}
-			}
-			return result, nil
+			continue
 		}
 		if err := requireWorkflowReviewFeedback(streams, run); err != nil {
 			return result, err
 		}
-		if run.Status != "COMPLETE" && run.Status != "ABORTED" && run.Status != "SLICE_READY" {
-			if changed, interactionErr := relayWorkflowNativeInteractions(streams, root, run); interactionErr != nil {
-				return result, interactionErr
-			} else if changed {
-				advance = true
-				continue
-			}
-		}
-		if changed, confirmationErr := confirmWorkflowReviewFindings(streams, f, run); confirmationErr != nil {
-			return result, confirmationErr
+		if changed, err := c.interact(run); err != nil {
+			return result, err
 		} else if changed {
-			advance = true
+			c.advance = true
 			continue
 		}
-		if changed, confirmationErr := confirmWorkflowPendingAsk(streams, f, root, run); confirmationErr != nil {
-			return result, confirmationErr
-		} else if changed {
-			advance = true
-			continue
-		}
-		if run.Status == "COMPLETE" || run.Status == "ABORTED" || run.Status == "SLICE_READY" {
-			if len(active) == 0 {
+		if workflowFinished(run.Status) {
+			if len(c.active) == 0 {
 				result.Boundary = run.Status
 				return result, nil
 			}
 		} else {
-			childIDs := make([]string, 0, len(run.SliceChildren))
-			for _, id := range run.SliceChildren {
-				childIDs = append(childIDs, id)
+			childIDs, err := c.refreshChildren(run)
+			if err != nil {
+				return result, err
 			}
-			sort.Strings(childIDs)
-			for _, id := range childIDs {
-				child, err := facade.Open(root, id)
-				if err != nil {
-					return result, err
-				}
-				current, err := child.Show()
-				if err != nil {
-					return result, err
-				}
-				if result.Children == nil {
-					result.Children = map[string]workflowConsumption{}
-				}
-				observed := result.Children[id]
-				if observed.Run.Revision != current.Revision && workflowWaiting(observed.Boundary) {
-					observed.Boundary = ""
-					observed.HostWorkers = nil
-					observed.HostActions = nil
-					observed.HostConfirmations = nil
-				}
-				observed.Run = current
-				result.Children[id] = observed
-			}
-			for _, id := range childIDs {
-				key := "child:" + id
-				observed := result.Children[id]
-				current := observed.Run
-				if active[key] || current.Status == "COMPLETE" || current.Status == "ABORTED" || current.Status == "SLICE_READY" || workflowWaiting(observed.Boundary) {
-					continue
-				}
-				active[key] = true
-				waits.Add(1)
-				go func() {
-					defer waits.Done()
-					childStreams := streams
-					childStreams.userReply = nil
-					childStreams.Context = ctx
-					child, err := facade.Open(root, id)
-					var consumed workflowConsumption
-					if err == nil {
-						consumed, err = consumeWorkflowContext(childStreams, child, root, id, executionContext)
-					}
-					done <- completion{key: key, action: id, err: err, child: &consumed}
-				}()
-			}
-			resumes := map[string]protocol.HostActionIntent{}
-			checksPending := false
-			for _, intent := range run.AdapterIntents {
-				checksPending = checksPending || intent.Adapter != nil && intent.Adapter.Operation == "op.check" && !slices.Contains(run.FullTestApprovalRequired, intent.ActionID)
-				if intent.Resume != nil {
-					resumes[intent.Resume.WorkerActionID] = intent
-				}
-			}
-			hostUnavailable, hostRunning := false, false
-			ids := make([]string, 0, len(run.WorkerMaterials))
-			for id := range run.WorkerMaterials {
-				ids = append(ids, id)
-			}
-			sort.Strings(ids)
-			for index, id := range ids {
-				ref, resume := run.WorkerMaterials[id], resumes[id]
-				waiting := false
-				for _, record := range run.RecoveryRecords {
-					if record.ActionID == id && record.AttemptID == ref.AttemptID {
-						for _, ask := range run.PendingAsks {
-							if ask.RequestID == record.RequestID {
-								waiting = true
-							}
-						}
-					}
-				}
-				if waiting {
-					continue
-				}
-				key := ref.ActionID + ":" + ref.AttemptID
-				if active[key] || result.Blocked[id] != "" {
-					continue
-				}
-				hostWorker, err := workflowWorkerForHost(f, ref, resume, streams)
-				if err != nil {
-					result.Blocked[id] = err.Error()
-					hostUnavailable = true
-					continue
-				}
-				if hostWorker != nil {
-					hostWorker.Worker = index + 1
-					if streams.supportsNativeChild(hostWorker.Provider) && hostWorker.operation == "start" {
-						active[key] = true
-						waits.Add(1)
-						go func() {
-							defer waits.Done()
-							executionErr := executeWorkflowHostWorker(ctx, executionContext, streams, f, *hostWorker)
-							done <- completion{key: key, action: id, err: executionErr}
-						}()
-						continue
-					}
-					if hostWorker.State == "completed" || hostWorker.State == "failed" {
-						err := acceptWorkflowHostWorker(f, hostWorker.Material, hostWorker.directory)
-						if err != nil {
-							result.Blocked[id] = err.Error()
-						} else {
-							advance = true
-						}
-						continue
-					}
-					observing := hostWorker.Native != nil && hostWorker.Native["operation"] == "observe"
-					if hostWorker.State == "running" && hostWorker.Native == nil || observing && (hostWorker.State == "pending" || hostWorker.State == "running") || streams.supportsNativeChild(hostWorker.Provider) && hostWorker.operation == "" && hostWorker.State == "pending" {
-						hostRunning = true
-						continue
-					}
-					if result.HostWorkers == nil {
-						result.HostWorkers = map[string]workflowHostWorker{}
-					}
-					result.HostWorkers[id] = *hostWorker
-					if hostWorker.Native == nil {
-						result.Blocked[id] = "HOST_SUBAGENT_UNAVAILABLE: the controlling host exposes no program-callable native child creation or continuation API; original execution remains recoverable"
-					}
-					continue
-				}
-				active[key] = true
-				waits.Add(1)
-				go func() {
-					defer waits.Done()
-					executionErr := executeWorkflowWorker(ctx, executionContext, f, ref, resume)
-					done <- completion{key: key, action: id, err: executionErr}
-				}()
-			}
+			c.startChildren(childIDs)
+			hostUnavailable, hostRunning, checksPending := c.dispatchWorkers(run)
 			if hostUnavailable {
 				result.Boundary = "BLOCKED"
 				return result, nil
 			}
-			if advance {
+			if c.advance {
 				continue
 			}
-			if len(run.PendingAsks) != 0 || run.Next.Kind == decision.KindAsk {
-				result.Boundary = string(decision.KindAsk)
+			if c.waitingBoundary(run) {
 				return result, nil
-			}
-			for id, child := range result.Children {
-				if len(child.Run.PendingAsks) != 0 && !active["child:"+id] {
-					result.Boundary = string(decision.KindAsk)
-					return result, nil
-				}
-			}
-			if len(result.HostActions) != 0 {
-				result.Boundary = "HOST_ACTION"
-				return result, nil
-			}
-			if len(result.HostWorkers) != 0 {
-				result.Boundary = "BLOCKED"
-				if len(result.Blocked) == 0 {
-					result.Boundary = "HOST_WORKER"
-				}
-				stop()
-				return result, nil
-			}
-			for _, child := range result.Children {
-				if child.Boundary == "REVIEW_FEEDBACK" || child.Boundary == "HOST_FEEDBACK" {
-					result.Boundary = "HOST_FEEDBACK"
-					return result, nil
-				}
-				if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" || child.Boundary == "HOST_CONFIRMATION" || child.Boundary == "BLOCKED" {
-					result.Boundary = child.Boundary
-					return result, nil
-				}
 			}
 			if hostRunning {
-				advance = true
+				c.advance = true
 			}
-			if len(active) == 0 && !hostRunning {
-				if len(result.Blocked) > 0 {
-					result.Boundary = "BLOCKED"
-					return result, nil
-				}
-				for _, child := range result.Children {
-					if child.Boundary == "BLOCKED" {
-						result.Boundary = "BLOCKED"
-						return result, nil
-					}
-				}
-				if !checksPending && len(run.FullTestApprovalRequired) > 0 {
-					result.Boundary = "USER_CONTROL_REQUIRED"
-					return result, nil
-				}
-				for _, child := range result.Children {
-					if child.Boundary == "USER_CONTROL_REQUIRED" {
-						result.Boundary = "USER_CONTROL_REQUIRED"
-						return result, nil
-					}
-				}
-				if requested, err := f.RequestWorkflowChoice(); err != nil {
+			if len(c.active) == 0 && !hostRunning {
+				settled, requested, err := c.idleBoundary(run, checksPending)
+				if settled || err != nil {
 					return result, err
-				} else if requested {
-					advance = true
+				}
+				if requested {
 					continue
 				}
-				if run.Next.Kind == decision.KindOperator && !checksPending {
-					result.Boundary = "BLOCKED"
-					return result, nil
-				}
-				if len(run.AdapterIntents) == 0 {
-					result.Boundary = string(run.Next.Kind)
-					return result, nil
-				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			result.Boundary = "INTERRUPTED"
-			return result, ctx.Err()
-		case <-ticker.C:
-			latest, showErr := f.Show()
-			if showErr != nil {
-				return result, showErr
-			}
-			advance = latest.Revision != run.Revision
-			for _, intent := range run.AdapterIntents {
-				if intent.Adapter != nil && intent.Adapter.Operation == "op.check" {
-					directory := filepath.Join(root, facade.EngineNamespace, runID, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
-					if _, err := os.Stat(filepath.Join(directory, "exit.json")); err == nil || !harness.NativeJobAlive(directory) {
-						advance = true
-					}
-				}
-			}
-		case finished := <-done:
-			recordCompletion(finished)
+		if err := c.wait(ticker, run); err != nil {
+			return result, err
 		}
 	}
+}
+
+// workflowConsumer drives one run: it advances the engine, starts workers and
+// child runs concurrently and reports the boundary where it has to stop.
+type workflowConsumer struct {
+	streams          IO
+	f                *facade.Facade
+	root, runID      string
+	executionContext context.Context
+	ctx              context.Context
+	stop             context.CancelFunc
+	result           *workflowConsumption
+	done             chan workflowCompletion
+	waits            sync.WaitGroup
+	active           map[string]bool
+	advance          bool
+}
+
+// workflowCompletion is the end of one worker or child run started by the consumer.
+type workflowCompletion struct {
+	key, action string
+	err         error
+	child       *workflowConsumption
+}
+
+// workflowFinished reports a run status no consumer advances further.
+func workflowFinished(status string) bool {
+	return status == "COMPLETE" || status == "ABORTED" || status == "SLICE_READY"
+}
+
+func (c *workflowConsumer) record(finished workflowCompletion) {
+	delete(c.active, finished.key)
+	c.advance = true
+	if finished.child != nil {
+		c.result.Children[finished.action] = *finished.child
+	}
+	if finished.err != nil && !errors.Is(finished.err, context.Canceled) {
+		c.result.Blocked[finished.action] = finished.err.Error()
+	}
+}
+
+// start runs work concurrently; its completion arrives on done.
+func (c *workflowConsumer) start(key, action string, work func() (*workflowConsumption, error)) {
+	c.active[key] = true
+	c.waits.Add(1)
+	go func() {
+		defer c.waits.Done()
+		child, err := work()
+		c.done <- workflowCompletion{key: key, action: action, err: err, child: child}
+	}()
+}
+
+// settle stops the started work, waits for it and turns err into the
+// boundary the caller acts on.
+func (c *workflowConsumer) settle(err error) error {
+	result := c.result
+	c.stop()
+	for len(c.active) != 0 {
+		c.record(<-c.done)
+	}
+	c.waits.Wait()
+	if c.streams.userReply.RunID != "" {
+		result.UserReply = c.streams.userReply
+	}
+	var confirmation *workflowHostConfirmation
+	if errors.As(err, &confirmation) {
+		result.HostConfirmations = append(result.HostConfirmations, confirmation)
+		result.Boundary, err = "HOST_CONFIRMATION", nil
+	}
+	var feedback *workflowReviewFeedbackRequired
+	if errors.As(err, &feedback) {
+		result.Blocked["reviewFeedback"] = feedback.reason()
+		result.Feedback, result.FeedbackSources = feedback.feedback, feedback.sources
+		result.Boundary, err = "REVIEW_FEEDBACK", nil
+	}
+	var controlFeedback *workflowControlFeedbackRequired
+	if errors.As(err, &controlFeedback) {
+		result.Feedback, result.FeedbackSources = controlFeedback.feedback, controlFeedback.sources
+		result.Boundary, err = "HOST_FEEDBACK", nil
+	}
+	var replyRequired *harness.FormReplyRequired
+	if errors.As(err, &replyRequired) && result.UserReply != nil {
+		result.Boundary, result.Feedback, err = "USER_REPLY", replyRequired.Error(), nil
+	}
+	if latest, showErr := c.f.Show(); showErr == nil {
+		result.Run = latest
+	}
+	if refreshErr := refreshWorkflowChildren(c.root, result); err == nil {
+		err = refreshErr
+	}
+	if result.Boundary == "HOST_WORKER" || result.Boundary == "HOST_ACTION" {
+		if len(result.Run.PendingAsks) != 0 {
+			result.Boundary = string(decision.KindAsk)
+		}
+		for _, child := range result.Children {
+			if len(child.Run.PendingAsks) != 0 {
+				result.Boundary = string(decision.KindAsk)
+			}
+		}
+	}
+	result.Progress.Issued = len(result.Run.PendingActions)
+	result.Progress.Running = len(c.active)
+	result.Progress.Decisions = len(result.Run.PendingAsks)
+	if err != nil && result.Boundary == "" {
+		result.Boundary = "BLOCKED"
+	}
+	attachWorkflowReplySources(result)
+	return err
+}
+
+// replyBoundary stops at a user reply this run or one of its children holds.
+func (c *workflowConsumer) replyBoundary(pendingReply bool) (bool, error) {
+	if pendingReply || acceptedWorkflowUserReply(c.streams) != nil {
+		c.result.Boundary = "USER_REPLY"
+		return true, nil
+	}
+	for id, child := range c.result.Children {
+		if workflowConsumptionUserReply(child) {
+			c.result.Boundary = "USER_REPLY"
+			if failure := c.result.Blocked[id]; failure != "" {
+				c.result.Boundary = "BLOCKED"
+				return true, errors.New(failure)
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// observe advances the engine when something changed, otherwise reads it.
+func (c *workflowConsumer) observe() (facade.Run, error) {
+	var run facade.Run
+	var err error
+	if c.advance {
+		run, err = c.f.Drive()
+		c.advance = false
+	} else {
+		run, err = c.f.Show()
+	}
+	if err != nil {
+		return run, err
+	}
+	c.result.Run = run
+	c.result.HostWorkers = nil
+	c.result.HostActions = nil
+	return run, nil
+}
+
+// terminations settles signed terminations of this run and of child runs no
+// consumer is driving; inProgress reports a child this consumer still drives.
+func (c *workflowConsumer) terminations(run facade.Run) (pending, inProgress bool, err error) {
+	pending, c.advance = consumeWorkflowTerminations(c.ctx, c.streams, c.f, c.result)
+	if len(run.SliceChildren) == 0 {
+		return pending, false, nil
+	}
+	controlled, err := c.f.ControlRuns()
+	if err != nil {
+		return pending, false, err
+	}
+	for _, current := range controlled {
+		terminating := false
+		for _, intent := range current.AdapterIntents {
+			terminating = terminating || intent.Terminate != nil
+		}
+		if current.RunID == run.RunID || !terminating {
+			continue
+		}
+		pending = true
+		if c.active["child:"+current.RunID] {
+			inProgress = true
+			continue
+		}
+		child, err := facade.Open(c.root, current.RunID)
+		if err != nil {
+			return pending, inProgress, err
+		}
+		unlock, err := coordination.AcquirePath(filepath.Join(c.root, facade.EngineNamespace, current.RunID, "executor.lock"), "workflow consumer")
+		if err != nil {
+			return pending, inProgress, err
+		}
+		current, err = child.Show()
+		observed := workflowConsumption{Run: current, Blocked: map[string]string{}}
+		if err == nil {
+			_, changed := consumeWorkflowTerminations(c.ctx, c.streams, child, &observed)
+			c.advance = c.advance || changed
+		}
+		unlock()
+		if err != nil {
+			return pending, inProgress, err
+		}
+		if c.result.Children == nil {
+			c.result.Children = map[string]workflowConsumption{}
+		}
+		c.result.Children[current.RunID] = observed
+	}
+	return pending, inProgress, nil
+}
+
+// terminationBoundary reports where pending terminations stop the consumer;
+// it reports true when a child this consumer drives should be awaited instead.
+func (c *workflowConsumer) terminationBoundary(inProgress bool) bool {
+	c.result.Boundary = "BLOCKED"
+	if len(c.result.HostActions) != 0 {
+		c.result.Boundary = "HOST_ACTION"
+	}
+	for _, child := range c.result.Children {
+		if len(child.HostActions) != 0 {
+			c.result.Boundary = "HOST_ACTION"
+		}
+	}
+	return inProgress && c.result.Boundary != "HOST_ACTION"
+}
+
+func (c *workflowConsumer) awaitCompletion() error {
+	select {
+	case finished := <-c.done:
+		c.record(finished)
+		return nil
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	}
+}
+
+// interact relays native questions and settles review findings and pending
+// Asks with the user; it reports whether any of them changed the run.
+func (c *workflowConsumer) interact(run facade.Run) (bool, error) {
+	if !workflowFinished(run.Status) {
+		if changed, err := relayWorkflowNativeInteractions(c.streams, c.root, run); err != nil || changed {
+			return changed, err
+		}
+	}
+	if changed, err := confirmWorkflowReviewFindings(c.streams, c.f, run); err != nil || changed {
+		return changed, err
+	}
+	return confirmWorkflowPendingAsk(c.streams, c.f, c.root, run)
+}
+
+// refreshChildren reads every slice child, dropping a waiting boundary the
+// child has since moved past.
+func (c *workflowConsumer) refreshChildren(run facade.Run) ([]string, error) {
+	childIDs := slices.Sorted(maps.Values(run.SliceChildren))
+	for _, id := range childIDs {
+		child, err := facade.Open(c.root, id)
+		if err != nil {
+			return nil, err
+		}
+		current, err := child.Show()
+		if err != nil {
+			return nil, err
+		}
+		if c.result.Children == nil {
+			c.result.Children = map[string]workflowConsumption{}
+		}
+		observed := c.result.Children[id]
+		if observed.Run.Revision != current.Revision && workflowWaiting(observed.Boundary) {
+			observed.Boundary = ""
+			observed.HostWorkers = nil
+			observed.HostActions = nil
+			observed.HostConfirmations = nil
+		}
+		observed.Run = current
+		c.result.Children[id] = observed
+	}
+	return childIDs, nil
+}
+
+// startChildren drives every child that is neither finished nor waiting.
+func (c *workflowConsumer) startChildren(childIDs []string) {
+	for _, id := range childIDs {
+		key := "child:" + id
+		observed := c.result.Children[id]
+		if c.active[key] || workflowFinished(observed.Run.Status) || workflowWaiting(observed.Boundary) {
+			continue
+		}
+		c.start(key, id, func() (*workflowConsumption, error) {
+			childStreams := c.streams
+			childStreams.userReply = nil
+			childStreams.Context = c.ctx
+			child, err := facade.Open(c.root, id)
+			var consumed workflowConsumption
+			if err == nil {
+				consumed, err = consumeWorkflowContext(childStreams, child, c.root, id, c.executionContext)
+			}
+			return &consumed, err
+		})
+	}
+}
+
+// dispatchWorkers starts or observes every issued worker. hostUnavailable
+// reports a host worker the host cannot run, hostRunning one still running in
+// the host, and checksPending a check that runs without further approval.
+func (c *workflowConsumer) dispatchWorkers(run facade.Run) (hostUnavailable, hostRunning, checksPending bool) {
+	resumes := map[string]protocol.HostActionIntent{}
+	for _, intent := range run.AdapterIntents {
+		checksPending = checksPending || intent.Adapter != nil && intent.Adapter.Operation == "op.check" && !slices.Contains(run.FullTestApprovalRequired, intent.ActionID)
+		if intent.Resume != nil {
+			resumes[intent.Resume.WorkerActionID] = intent
+		}
+	}
+	for index, id := range slices.Sorted(maps.Keys(run.WorkerMaterials)) {
+		ref, resume := run.WorkerMaterials[id], resumes[id]
+		if workflowRecoveryPending(run, id, ref.AttemptID) {
+			continue
+		}
+		key := ref.ActionID + ":" + ref.AttemptID
+		if c.active[key] || c.result.Blocked[id] != "" {
+			continue
+		}
+		hostWorker, err := workflowWorkerForHost(c.f, ref, resume, c.streams)
+		if err != nil {
+			c.result.Blocked[id] = err.Error()
+			hostUnavailable = true
+			continue
+		}
+		if hostWorker == nil {
+			c.start(key, id, func() (*workflowConsumption, error) {
+				return nil, executeWorkflowWorker(c.ctx, c.executionContext, c.f, ref, resume)
+			})
+			continue
+		}
+		hostWorker.Worker = index + 1
+		hostRunning = c.dispatchHostWorker(id, key, *hostWorker) || hostRunning
+	}
+	return hostUnavailable, hostRunning, checksPending
+}
+
+// workflowRecoveryPending reports a worker attempt whose recovery Ask awaits the user.
+func workflowRecoveryPending(run facade.Run, action, attempt string) bool {
+	for _, record := range run.RecoveryRecords {
+		if record.ActionID == action && record.AttemptID == attempt && slices.ContainsFunc(run.PendingAsks, func(ask facade.PendingAskFace) bool { return ask.RequestID == record.RequestID }) {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatchHostWorker starts, accepts or reports one worker that runs in the
+// host; it reports whether the worker is still running there.
+func (c *workflowConsumer) dispatchHostWorker(id, key string, hostWorker workflowHostWorker) bool {
+	if c.streams.supportsNativeChild(hostWorker.Provider) && hostWorker.operation == "start" {
+		c.start(key, id, func() (*workflowConsumption, error) {
+			return nil, executeWorkflowHostWorker(c.ctx, c.executionContext, c.streams, c.f, hostWorker)
+		})
+		return false
+	}
+	if hostWorker.State == "completed" || hostWorker.State == "failed" {
+		if err := acceptWorkflowHostWorker(c.f, hostWorker.Material, hostWorker.directory); err != nil {
+			c.result.Blocked[id] = err.Error()
+		} else {
+			c.advance = true
+		}
+		return false
+	}
+	observing := hostWorker.Native != nil && hostWorker.Native["operation"] == "observe"
+	if hostWorker.State == "running" && hostWorker.Native == nil || observing && (hostWorker.State == "pending" || hostWorker.State == "running") || c.streams.supportsNativeChild(hostWorker.Provider) && hostWorker.operation == "" && hostWorker.State == "pending" {
+		return true
+	}
+	if c.result.HostWorkers == nil {
+		c.result.HostWorkers = map[string]workflowHostWorker{}
+	}
+	c.result.HostWorkers[id] = hostWorker
+	if hostWorker.Native == nil {
+		c.result.Blocked[id] = "HOST_SUBAGENT_UNAVAILABLE: the controlling host exposes no program-callable native child creation or continuation API; original execution remains recoverable"
+	}
+	return false
+}
+
+// waitingBoundary stops at a decision, host action, host worker or a waiting
+// child once dispatch changed nothing.
+func (c *workflowConsumer) waitingBoundary(run facade.Run) bool {
+	result := c.result
+	if len(run.PendingAsks) != 0 || run.Next.Kind == decision.KindAsk {
+		result.Boundary = string(decision.KindAsk)
+		return true
+	}
+	for id, child := range result.Children {
+		if len(child.Run.PendingAsks) != 0 && !c.active["child:"+id] {
+			result.Boundary = string(decision.KindAsk)
+			return true
+		}
+	}
+	if len(result.HostActions) != 0 {
+		result.Boundary = "HOST_ACTION"
+		return true
+	}
+	if len(result.HostWorkers) != 0 {
+		result.Boundary = "BLOCKED"
+		if len(result.Blocked) == 0 {
+			result.Boundary = "HOST_WORKER"
+		}
+		c.stop()
+		return true
+	}
+	for _, child := range result.Children {
+		if child.Boundary == "REVIEW_FEEDBACK" || child.Boundary == "HOST_FEEDBACK" {
+			result.Boundary = "HOST_FEEDBACK"
+			return true
+		}
+		if child.Boundary == "HOST_WORKER" || child.Boundary == "HOST_ACTION" || child.Boundary == "HOST_CONFIRMATION" || child.Boundary == "BLOCKED" {
+			result.Boundary = child.Boundary
+			return true
+		}
+	}
+	return false
+}
+
+// idleBoundary decides where a consumer with nothing running stops; requested
+// reports a workflow choice it just asked for.
+func (c *workflowConsumer) idleBoundary(run facade.Run, checksPending bool) (settled, requested bool, err error) {
+	result := c.result
+	stopAt := func(boundary string) (bool, bool, error) {
+		result.Boundary = boundary
+		return true, false, nil
+	}
+	if len(result.Blocked) > 0 {
+		return stopAt("BLOCKED")
+	}
+	for _, child := range result.Children {
+		if child.Boundary == "BLOCKED" {
+			return stopAt("BLOCKED")
+		}
+	}
+	if !checksPending && len(run.FullTestApprovalRequired) > 0 {
+		return stopAt("USER_CONTROL_REQUIRED")
+	}
+	for _, child := range result.Children {
+		if child.Boundary == "USER_CONTROL_REQUIRED" {
+			return stopAt("USER_CONTROL_REQUIRED")
+		}
+	}
+	if requested, err := c.f.RequestWorkflowChoice(); err != nil || requested {
+		c.advance = c.advance || requested
+		return false, requested, err
+	}
+	if run.Next.Kind == decision.KindOperator && !checksPending {
+		return stopAt("BLOCKED")
+	}
+	if len(run.AdapterIntents) == 0 {
+		return stopAt(string(run.Next.Kind))
+	}
+	return false, false, nil
+}
+
+// wait sleeps until a started unit completes, the run changes, a check exits
+// or the consumer is interrupted.
+func (c *workflowConsumer) wait(ticker *time.Ticker, run facade.Run) error {
+	select {
+	case <-c.ctx.Done():
+		c.result.Boundary = "INTERRUPTED"
+		return c.ctx.Err()
+	case <-ticker.C:
+		latest, err := c.f.Show()
+		if err != nil {
+			return err
+		}
+		c.advance = latest.Revision != run.Revision
+		for _, intent := range run.AdapterIntents {
+			if intent.Adapter != nil && intent.Adapter.Operation == "op.check" {
+				directory := filepath.Join(c.root, facade.EngineNamespace, c.runID, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
+				if _, err := os.Stat(filepath.Join(directory, "exit.json")); err == nil || !harness.NativeJobAlive(directory) {
+					c.advance = true
+				}
+			}
+		}
+	case finished := <-c.done:
+		c.record(finished)
+	}
+	return nil
 }
 
 // refreshWorkflowChildren refreshes active child projections while retaining
