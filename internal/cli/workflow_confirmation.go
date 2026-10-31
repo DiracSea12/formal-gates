@@ -200,34 +200,85 @@ func confirmationTools() []any {
 	}
 }
 
+// toolCall is one serve tool call: the command's own streams, which
+// collect its output and diagnostics, bound to the serving host connection.
+type toolCall struct {
+	IO
+	output, diagnostics bytes.Buffer
+	serveRoot           string
+}
+
+// confirmationCommand is a CLI command a tool call runs on the user's behalf.
+type confirmationCommand struct {
+	args    []string
+	execute func([]string, IO) (int, error)
+}
+
 func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm func(any) error, serveRoot, packageRoot string) (any, error) {
-	var output, diagnostics bytes.Buffer
-	invocation := IO{Stdin: bytes.NewReader(nil), Stdout: &output, Stderr: &diagnostics, Context: streams.Context, confirmation: confirm, nativeForm: confirm, nativePermission: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
-	invocation.userReply = &workflowUserReply{}
+	call, raw, err := newToolCall(name, raw, streams, confirm, serveRoot, packageRoot)
+	if err != nil {
+		return nil, err
+	}
+	var command confirmationCommand
+	switch name {
+	case "program_source":
+		return programSourceResult(raw)
+	case "worker":
+		return call.worker(raw)
+	case "configure":
+		return call.configure(raw, streams.panelCtl)
+	case "configure_conversation":
+		return call.configureConversation(raw)
+	case "drive":
+		command, err = call.driveCommand(raw, streams)
+	case "select_intake":
+		command, err = call.selectIntakeCommand(raw)
+	case "confirm_start":
+		command, err = call.startCommand(raw, packageRoot)
+	case "confirm_control":
+		command, err = call.controlCommand(raw, false)
+	case "confirm_conversation":
+		command, err = call.controlCommand(raw, true)
+	case "confirm_native":
+		command, err = call.nativeAnswerCommand(raw)
+	default:
+		return nil, fmt.Errorf("unknown confirmation tool %q", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return call.run(command)
+}
+
+// newToolCall binds a tool call to the serving host connection and
+// takes the caller's presentation out of its arguments.
+func newToolCall(name string, raw json.RawMessage, streams IO, confirm func(any) error, serveRoot, packageRoot string) (*toolCall, json.RawMessage, error) {
+	call := &toolCall{serveRoot: serveRoot}
+	call.IO = IO{Stdin: bytes.NewReader(nil), Stdout: &call.output, Stderr: &call.diagnostics, Context: streams.Context, confirmation: confirm, nativeForm: confirm, nativePermission: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
+	call.userReply = &workflowUserReply{}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if declaration, exists := fields["presentation"]; exists {
 		if name != "drive" && name != "confirm_control" && name != "confirm_conversation" {
-			return nil, fmt.Errorf("presentation belongs to the controlling drive or original control confirmation")
+			return nil, nil, fmt.Errorf("presentation belongs to the controlling drive or original control confirmation")
 		}
-		if err := harness.StrictDecode(declaration, &invocation.presentation); err != nil {
-			return nil, err
+		if err := harness.StrictDecode(declaration, &call.presentation); err != nil {
+			return nil, nil, err
 		}
 		delete(fields, "presentation")
 		var err error
-		raw, err = json.Marshal(fields)
-		if err != nil {
-			return nil, err
+		if raw, err = json.Marshal(fields); err != nil {
+			return nil, nil, err
 		}
 	}
-	invocation.nativeChild, invocation.nativeChildAvailable = streams.nativeChild, streams.nativeChildAvailable
-	invocation.nativeControl = streams.nativeControl
-	invocation.nativeSource = streams.nativeSource
-	invocation.nativeTurn = streams.nativeTurn
-	invocation.nativeMetadata = streams.nativeMetadata
-	invocation.nativeConfirmation = func(ctx context.Context) func(any) error {
+	call.nativeChild, call.nativeChildAvailable = streams.nativeChild, streams.nativeChildAvailable
+	call.nativeControl = streams.nativeControl
+	call.nativeSource = streams.nativeSource
+	call.nativeTurn = streams.nativeTurn
+	call.nativeMetadata = streams.nativeMetadata
+	call.nativeConfirmation = func(ctx context.Context) func(any) error {
 		return harness.ConfirmationWithContext(ctx, confirm)
 	}
 	// Native controls and answers use the serving host's channel. Startup and
@@ -235,326 +286,331 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 	if name != "confirm_start" && name != "confirm_conversation" {
 		if admission, err := validate.ResolveEngineAdmission(serveRoot, packageRoot); err == nil {
 			if descriptor, derr := host.Lookup(admission.Provider); derr == nil {
-				invocation.confirmationChannel = descriptor.Confirmation
+				call.confirmationChannel = descriptor.Confirmation
 			}
 		}
-		if invocation.confirmationChannel == host.ConfirmationHostPermission {
-			invocation.confirmation = nil
+		if call.confirmationChannel == host.ConfirmationHostPermission {
+			call.confirmation = nil
 			if name == "confirm_control" || name == "confirm_native" {
-				invocation.confirmation = workflowInteractionConfirmation(invocation, func(any) error { return nil })
+				call.confirmation = workflowInteractionConfirmation(call.IO, func(any) error { return nil })
 			}
-			invocation.nativePermission = nil
+			call.nativePermission = nil
 		}
 	}
-	// The serve's -root is the service's project directory: an omitted call
-	// root means it, and relative call roots resolve against it.
-	rootPath := func(root string) (string, error) {
-		base := serveRoot
-		if base == "" {
-			base = "."
-		}
-		if root == "" {
-			root = base
-		} else if !filepath.IsAbs(root) {
-			root = filepath.Join(base, root)
-		}
-		return filepath.Abs(root)
+	return call, raw, nil
+}
+
+// root resolves a call root against the serve's project directory: an omitted
+// root means that directory, and a relative root lies within it.
+func (call *toolCall) root(root string) (string, error) {
+	base := call.serveRoot
+	if base == "" {
+		base = "."
 	}
-	var args []string
-	var execute func([]string, IO) (int, error)
-	switch name {
-	case "program_source":
-		var input struct{}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		return map[string]any{"source": validate.CodexWorkerProgram(), "instruction": "Load this source in one allowed Code Mode cell using AsyncFunction(tools, ALL_TOOLS, input), passing the actual tools and original root/run selection plus sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call the program again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then carry its feedbackSources when continuing; an unpresented reply is returned again. Sources select the interaction only and never establish identity, permission, or a user decision. Return the original MCP response unchanged; do not invent child identities."}, nil
-	case "drive":
-		var input struct {
-			Root           string                           `json:"root"`
-			Run            int                              `json:"run"`
-			DispatchErrors []facade.HostWorkerDispatchError `json:"dispatchErrors"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		if input.Run < 0 {
-			return nil, fmt.Errorf("select an original top-level run position")
-		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		for _, report := range input.DispatchErrors {
-			if !workflowCodeModeConfirmation(streams) {
-				return nil, fmt.Errorf("native dispatch errors require the original controlling Code Mode transport")
-			}
-			f, original, err := facade.OpenWorkerMaterial(report.Material.Path)
-			if err != nil {
-				return nil, err
-			}
-			if original != report.Material {
-				return nil, fmt.Errorf("native dispatch error differs from its original material")
-			}
-			if err := f.RecordHostWorkerDispatchError(root, report, streams.nativeMetadata); err != nil {
-				return nil, err
-			}
-		}
-		args = []string{"--root", root, "--run", strconv.Itoa(input.Run)}
-		execute = runWorkflowDrive
-	case "worker":
-		var input workflowWorkerInput
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		if input.Material == "" || input.Root != "" {
-			root, err := rootPath(input.Root)
-			if err != nil {
-				return nil, err
-			}
-			input.Root = root
-		}
-		return callWorkflowWorker(input, invocation)
-	case "configure":
-		var input struct {
-			Root   string `json:"root"`
-			Intake *int   `json:"intake"`
-			RunID  string `json:"runId"`
-			Force  bool   `json:"force"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		intake := 0
-		if input.Intake != nil {
-			// Positions are 1-based; an explicit zero is an invalid selection,
-			// not an omitted library open.
-			if *input.Intake < 1 {
-				return nil, fmt.Errorf("select an original intake position")
-			}
-			intake = *input.Intake
-		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		if streams.panelCtl == nil {
-			return nil, fmt.Errorf("panel controller unavailable")
-		}
-		callCtx := invocation.Context
-		if callCtx == nil {
-			callCtx = context.Background()
-		}
-		result, err := streams.panelCtl.configure(callCtx, root, intake, input.RunID, input.Force)
-		if err != nil {
-			return nil, err
-		}
-		return result, nil
-	case "select_intake":
-		var input struct {
-			Root          string `json:"root"`
-			Intake        int    `json:"intake"`
-			Configuration string `json:"configuration"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		args = []string{"--root", root, "--intake", strconv.Itoa(input.Intake), "--configuration", input.Configuration}
-		execute = runWorkflowSelect
-	case "configure_conversation":
-		var input workflowConfigurationChoice
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		root, err := rootPath(input.Root)
+	if root == "" {
+		root = base
+	} else if !filepath.IsAbs(root) {
+		root = filepath.Join(base, root)
+	}
+	return filepath.Abs(root)
+}
+
+func programSourceResult(raw json.RawMessage) (any, error) {
+	var input struct{}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return nil, err
+	}
+	return map[string]any{"source": validate.CodexWorkerProgram(), "instruction": "Load this source in one allowed Code Mode cell using AsyncFunction(tools, ALL_TOOLS, input), passing the actual tools and original root/run selection plus sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call the program again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then carry its feedbackSources when continuing; an unpresented reply is returned again. Sources select the interaction only and never establish identity, permission, or a user decision. Return the original MCP response unchanged; do not invent child identities."}, nil
+}
+
+func (call *toolCall) worker(raw json.RawMessage) (any, error) {
+	var input workflowWorkerInput
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return nil, err
+	}
+	if input.Material == "" || input.Root != "" {
+		root, err := call.root(input.Root)
 		if err != nil {
 			return nil, err
 		}
 		input.Root = root
-		return workflowConfigurationConversation(invocation, input)
-	case "confirm_start":
-		var input struct {
-			Root          string `json:"root"`
-			Intake        int    `json:"intake"`
-			Summary       string `json:"summary"`
-			BaseSnapshot  string `json:"baseSnapshot"`
-			VCS           string `json:"vcs"`
-			Configuration string `json:"configuration"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		if input.Intake < 1 {
+	}
+	return callWorkflowWorker(input, call.IO)
+}
+
+func (call *toolCall) configure(raw json.RawMessage, panelCtl *panelController) (any, error) {
+	var input struct {
+		Root   string `json:"root"`
+		Intake *int   `json:"intake"`
+		RunID  string `json:"runId"`
+		Force  bool   `json:"force"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return nil, err
+	}
+	intake := 0
+	if input.Intake != nil {
+		// Positions are 1-based; an explicit zero is an invalid selection,
+		// not an omitted library open.
+		if *input.Intake < 1 {
 			return nil, fmt.Errorf("select an original intake position")
 		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		var identity [16]byte
-		if _, err := rand.Read(identity[:]); err != nil {
-			return nil, err
-		}
-		args = []string{"--root", root, "--run-id", fmt.Sprintf("run-%x", identity), "--intake", strconv.Itoa(input.Intake)}
-		if input.BaseSnapshot != "" {
-			args = append(args, "--base-snapshot", input.BaseSnapshot)
-		}
-		if input.VCS != "" {
-			args = append(args, "--vcs", input.VCS)
-		}
-		configuration, err := facade.StartConfiguration(root, input.Configuration)
-		if err != nil {
-			return nil, err
-		}
-
-		args = append(args, "--configuration", configuration.ConfigurationName)
-		if packageRoot != "" {
-			args = append(args, "--package-root", packageRoot)
-		}
-		execute = runWorkflowStart
-	case "confirm_control":
-		var input struct {
-			Root      string `json:"root"`
-			Run       int    `json:"run"`
-			Summary   string `json:"summary"`
-			Candidate int    `json:"candidate"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		if input.Candidate < 1 {
-			return nil, fmt.Errorf("select an original control candidate position")
-		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		args = []string{"--root", root, "--run", strconv.Itoa(input.Run), "--confirmation-candidate", strconv.Itoa(input.Candidate), "--single-step"}
-		execute = runWorkflowSubmit
-	case "confirm_conversation":
-		var input struct {
-			Root      string `json:"root"`
-			Run       int    `json:"run"`
-			Candidate int    `json:"candidate"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		if input.Candidate < 1 {
-			return nil, fmt.Errorf("select an original control candidate position")
-		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		args = []string{"--root", root, "--run", strconv.Itoa(input.Run), "--confirmation-candidate", strconv.Itoa(input.Candidate), "--conversation", "--single-step"}
-		execute = runWorkflowSubmit
-	case "confirm_native":
-		var input struct {
-			Root     string `json:"root"`
-			Run      int    `json:"run"`
-			Summary  string `json:"summary"`
-			Child    int    `json:"child"`
-			Question int    `json:"question"`
-			Decision int    `json:"decision"`
-			Material string `json:"material"`
-		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
-			return nil, err
-		}
-		if input.Material == "" && (input.Question < 1 || input.Decision < 1 || input.Child < 0) {
-			return nil, fmt.Errorf("select original native question, decision and child positions")
-		}
-		root, err := rootPath(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		if input.Material != "" {
-			if input.Question != 0 || input.Decision != 0 || input.Child != 0 {
-				return nil, fmt.Errorf("select an exact native decision material or displayed positions")
-			}
-			candidate, err := harness.ReadNativeAnswerCandidate(input.Material)
-			if err != nil {
-				return nil, err
-			}
-			id := ""
-			owner, selected, err := selectWorkflowRun(root, &id, input.Run, &output)
-			if err != nil {
-				return nil, err
-			}
-			if !selected || owner == nil {
-				return nil, fmt.Errorf("select the original native decision's top-level run")
-			}
-			runs, err := owner.ControlRuns()
-			if err != nil {
-				return nil, err
-			}
-			bound := false
-			for _, run := range runs {
-				matched, err := harness.NativeAnswerBelongsToRun(filepath.Join(root, facade.EngineNamespace, run.RunID), candidate)
-				if err != nil {
-					return nil, err
-				}
-				bound = bound || matched
-			}
-			if !bound {
-				return nil, fmt.Errorf("native decision does not belong to the selected run's original pending request")
-			}
-			args = []string{"--decision-file", input.Material}
-			execute = func(args []string, streams IO) (int, error) {
-				return harness.NativeRespondWithConfirmation(args, streams.Stderr, string(streams.confirmationChannel), streams.confirmation), nil
-			}
-			break
-		}
-		args = []string{"respond", "--root", root, "--question", strconv.Itoa(input.Question), "--decision", strconv.Itoa(input.Decision)}
-		if input.Child == 0 {
-			args = append(args, "--run", strconv.Itoa(input.Run))
-		} else {
-			id := ""
-			owner, selected, err := selectWorkflowRun(root, &id, input.Run, &output)
-			if err != nil {
-				return nil, err
-			}
-			if !selected || owner == nil {
-				return nil, fmt.Errorf("select a current top-level run")
-			}
-			runs, err := owner.ControlRuns()
-			if err != nil {
-				return nil, err
-			}
-			if input.Child >= len(runs) {
-				return nil, fmt.Errorf("select a current child position")
-			}
-			args = append(args, "--run-id", runs[input.Child].RunID)
-		}
-		execute = runNativeInteraction
-	default:
-		return nil, fmt.Errorf("unknown confirmation tool %q", name)
+		intake = *input.Intake
 	}
-	code, err := execute(args, invocation)
+	root, err := call.root(input.Root)
+	if err != nil {
+		return nil, err
+	}
+	if panelCtl == nil {
+		return nil, fmt.Errorf("panel controller unavailable")
+	}
+	ctx := call.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return panelCtl.configure(ctx, root, intake, input.RunID, input.Force)
+}
+
+func (call *toolCall) configureConversation(raw json.RawMessage) (any, error) {
+	var input workflowConfigurationChoice
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return nil, err
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return nil, err
+	}
+	input.Root = root
+	return workflowConfigurationConversation(call.IO, input)
+}
+
+func (call *toolCall) driveCommand(raw json.RawMessage, streams IO) (confirmationCommand, error) {
+	var input struct {
+		Root           string                           `json:"root"`
+		Run            int                              `json:"run"`
+		DispatchErrors []facade.HostWorkerDispatchError `json:"dispatchErrors"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	if input.Run < 0 {
+		return confirmationCommand{}, fmt.Errorf("select an original top-level run position")
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	for _, report := range input.DispatchErrors {
+		if !workflowCodeModeConfirmation(streams) {
+			return confirmationCommand{}, fmt.Errorf("native dispatch errors require the original controlling Code Mode transport")
+		}
+		f, original, err := facade.OpenWorkerMaterial(report.Material.Path)
+		if err != nil {
+			return confirmationCommand{}, err
+		}
+		if original != report.Material {
+			return confirmationCommand{}, fmt.Errorf("native dispatch error differs from its original material")
+		}
+		if err := f.RecordHostWorkerDispatchError(root, report, streams.nativeMetadata); err != nil {
+			return confirmationCommand{}, err
+		}
+	}
+	return confirmationCommand{[]string{"--root", root, "--run", strconv.Itoa(input.Run)}, runWorkflowDrive}, nil
+}
+
+func (call *toolCall) selectIntakeCommand(raw json.RawMessage) (confirmationCommand, error) {
+	var input struct {
+		Root          string `json:"root"`
+		Intake        int    `json:"intake"`
+		Configuration string `json:"configuration"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	return confirmationCommand{[]string{"--root", root, "--intake", strconv.Itoa(input.Intake), "--configuration", input.Configuration}, runWorkflowSelect}, nil
+}
+
+func (call *toolCall) startCommand(raw json.RawMessage, packageRoot string) (confirmationCommand, error) {
+	var input struct {
+		Root          string `json:"root"`
+		Intake        int    `json:"intake"`
+		Summary       string `json:"summary"`
+		BaseSnapshot  string `json:"baseSnapshot"`
+		VCS           string `json:"vcs"`
+		Configuration string `json:"configuration"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	if input.Intake < 1 {
+		return confirmationCommand{}, fmt.Errorf("select an original intake position")
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	var identity [16]byte
+	if _, err := rand.Read(identity[:]); err != nil {
+		return confirmationCommand{}, err
+	}
+	args := []string{"--root", root, "--run-id", fmt.Sprintf("run-%x", identity), "--intake", strconv.Itoa(input.Intake)}
+	if input.BaseSnapshot != "" {
+		args = append(args, "--base-snapshot", input.BaseSnapshot)
+	}
+	if input.VCS != "" {
+		args = append(args, "--vcs", input.VCS)
+	}
+	configuration, err := facade.StartConfiguration(root, input.Configuration)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	args = append(args, "--configuration", configuration.ConfigurationName)
+	if packageRoot != "" {
+		args = append(args, "--package-root", packageRoot)
+	}
+	return confirmationCommand{args, runWorkflowStart}, nil
+}
+
+// controlCommand submits a saved control candidate, either through the
+// serving host's confirmation or as the user's decision in conversation, which
+// carries no host summary.
+func (call *toolCall) controlCommand(raw json.RawMessage, conversation bool) (confirmationCommand, error) {
+	var input struct {
+		Root      string  `json:"root"`
+		Run       int     `json:"run"`
+		Summary   *string `json:"summary"`
+		Candidate int     `json:"candidate"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	if conversation && input.Summary != nil {
+		return confirmationCommand{}, fmt.Errorf("a conversation decision carries no host summary")
+	}
+	if input.Candidate < 1 {
+		return confirmationCommand{}, fmt.Errorf("select an original control candidate position")
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	args := []string{"--root", root, "--run", strconv.Itoa(input.Run), "--confirmation-candidate", strconv.Itoa(input.Candidate)}
+	if conversation {
+		args = append(args, "--conversation")
+	}
+	return confirmationCommand{append(args, "--single-step"), runWorkflowSubmit}, nil
+}
+
+func (call *toolCall) nativeAnswerCommand(raw json.RawMessage) (confirmationCommand, error) {
+	var input struct {
+		Root     string `json:"root"`
+		Run      int    `json:"run"`
+		Summary  string `json:"summary"`
+		Child    int    `json:"child"`
+		Question int    `json:"question"`
+		Decision int    `json:"decision"`
+		Material string `json:"material"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	if input.Material == "" && (input.Question < 1 || input.Decision < 1 || input.Child < 0) {
+		return confirmationCommand{}, fmt.Errorf("select original native question, decision and child positions")
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	if input.Material != "" {
+		if input.Question != 0 || input.Decision != 0 || input.Child != 0 {
+			return confirmationCommand{}, fmt.Errorf("select an exact native decision material or displayed positions")
+		}
+		return call.nativeMaterialCommand(root, input.Run, input.Material)
+	}
+	args := []string{"respond", "--root", root, "--question", strconv.Itoa(input.Question), "--decision", strconv.Itoa(input.Decision)}
+	if input.Child == 0 {
+		args = append(args, "--run", strconv.Itoa(input.Run))
+	} else {
+		runs, err := call.controlRuns(root, input.Run, "select a current top-level run")
+		if err != nil {
+			return confirmationCommand{}, err
+		}
+		if input.Child >= len(runs) {
+			return confirmationCommand{}, fmt.Errorf("select a current child position")
+		}
+		args = append(args, "--run-id", runs[input.Child].RunID)
+	}
+	return confirmationCommand{args, runNativeInteraction}, nil
+}
+
+// nativeMaterialCommand answers with an exact saved decision, which must
+// belong to a pending request of the selected run.
+func (call *toolCall) nativeMaterialCommand(root string, run int, material string) (confirmationCommand, error) {
+	candidate, err := harness.ReadNativeAnswerCandidate(material)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	runs, err := call.controlRuns(root, run, "select the original native decision's top-level run")
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	bound := false
+	for _, run := range runs {
+		matched, err := harness.NativeAnswerBelongsToRun(filepath.Join(root, facade.EngineNamespace, run.RunID), candidate)
+		if err != nil {
+			return confirmationCommand{}, err
+		}
+		bound = bound || matched
+	}
+	if !bound {
+		return confirmationCommand{}, fmt.Errorf("native decision does not belong to the selected run's original pending request")
+	}
+	return confirmationCommand{[]string{"--decision-file", material}, func(args []string, streams IO) (int, error) {
+		return harness.NativeRespondWithConfirmation(args, streams.Stderr, string(streams.confirmationChannel), streams.confirmation), nil
+	}}, nil
+}
+
+// controlRuns lists the selected top-level run and its children; the run
+// choices print to the call's output when the selection is ambiguous.
+func (call *toolCall) controlRuns(root string, run int, unselected string) ([]facade.Run, error) {
+	id := ""
+	owner, selected, err := selectWorkflowRun(root, &id, run, &call.output)
+	if err != nil {
+		return nil, err
+	}
+	if !selected || owner == nil {
+		return nil, errors.New(unselected)
+	}
+	return owner.ControlRuns()
+}
+
+// run executes the command and turns its result, a user reply it collected
+// or the feedback it requires into the tool response.
+func (call *toolCall) run(command confirmationCommand) (any, error) {
+	code, err := command.execute(command.args, call.IO)
 	if err != nil || code != 0 {
 		view := map[string]any{}
-		_ = json.Unmarshal(output.Bytes(), &view)
+		_ = json.Unmarshal(call.output.Bytes(), &view)
 		if view == nil {
 			view = map[string]any{}
 		}
-		if _, reported := view["userReply"]; !reported && invocation.userReply.RunID != "" {
+		if _, reported := view["userReply"]; !reported && call.userReply.RunID != "" {
 			sources, _ := view["feedbackSources"].([]any)
-			view["userReply"], view["feedbackSources"] = invocation.userReply, append(sources, workflowReplySource(*invocation.userReply))
+			view["userReply"], view["feedbackSources"] = call.userReply, append(sources, workflowReplySource(*call.userReply))
 		}
 		var replyRequired *harness.FormReplyRequired
-		if errors.As(err, &replyRequired) && invocation.userReply.RunID != "" {
+		if errors.As(err, &replyRequired) && call.userReply.RunID != "" {
 			view["boundary"], view["feedback"] = "USER_REPLY", replyRequired.Error()
 			return view, nil
 		}
 		if workflowResultUserReply(view) {
 			failure := err
 			if failure == nil {
-				failure = fmt.Errorf("confirmation was not executed: %s", diagnostics.String())
+				failure = fmt.Errorf("confirmation was not executed: %s", call.diagnostics.String())
 			}
 			view["boundary"], view["error"] = "BLOCKED", failure.Error()
 			return view, failure
@@ -572,10 +628,10 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 		return nil, err
 	}
 	if code != 0 {
-		return nil, fmt.Errorf("confirmation was not executed: %s", diagnostics.String())
+		return nil, fmt.Errorf("confirmation was not executed: %s", call.diagnostics.String())
 	}
-	if json.Valid(output.Bytes()) {
-		return json.RawMessage(output.Bytes()), nil
+	if json.Valid(call.output.Bytes()) {
+		return json.RawMessage(call.output.Bytes()), nil
 	}
-	return map[string]any{"output": output.String()}, nil
+	return map[string]any{"output": call.output.String()}, nil
 }
