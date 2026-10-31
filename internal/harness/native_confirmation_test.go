@@ -390,13 +390,13 @@ func TestServeToolsWithContextHostPingRoundTrip(t *testing.T) {
 	input, feed := io.Pipe()
 	outR, outW := io.Pipe()
 	var errors bytes.Buffer
-	pinger := &ServePinger{}
+	channel := &HostChannel{}
 	done := make(chan int, 1)
 	go func() {
 		done <- ServeToolsWithContext(context.Background(), input, outW, &errors, nil,
 			func(_ context.Context, name string, arguments json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 				return nil, fmt.Errorf("unexpected call %s", name)
-			}, nil, pinger)
+			}, nil, channel)
 	}()
 	frames := json.NewDecoder(outR)
 	fmt.Fprint(feed, `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}`+"\n")
@@ -405,7 +405,7 @@ func TestServeToolsWithContextHostPingRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinged := make(chan error, 1)
-	go func() { pinged <- pinger.Ping(context.Background()) }()
+	go func() { pinged <- channel.Ping(context.Background()) }()
 	var outbound map[string]any
 	if err := frames.Decode(&outbound); err != nil {
 		t.Fatal(err)

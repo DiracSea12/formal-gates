@@ -20,9 +20,9 @@ func init() {
 	if os.Getenv("FORMAL_GATES_NATIVE_CHILD_PEER") != "1" {
 		return
 	}
-	pinger := &harness.ServePinger{}
+	channel := &harness.HostChannel{}
 	code := harness.ServeToolsWithContext(context.Background(), os.Stdin, os.Stdout, os.Stderr, []any{map[string]any{"name": "drive", "description": "Original native-child protocol request", "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
-		if name != "drive" || !pinger.SupportsNativeChild(host.DeepSeek) {
+		if name != "drive" || !channel.SupportsNativeChild(host.DeepSeek) {
 			return nil, fmt.Errorf("native dispatch capability missing")
 		}
 		var owner struct {
@@ -37,8 +37,8 @@ func init() {
 		if err := json.Unmarshal(raw, &request); err != nil {
 			return nil, err
 		}
-		return pinger.NativeChild(ctx, request)
-	}, nil, pinger)
+		return channel.NativeChild(ctx, request)
+	}, nil, channel)
 	os.Exit(code)
 }
 

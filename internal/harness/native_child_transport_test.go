@@ -20,7 +20,7 @@ func TestNativeChildCancellationKeepsOriginalRequestAndLaterForm(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
 	var stderr bytes.Buffer
-	channel := &ServePinger{}
+	channel := &HostChannel{}
 	done := make(chan int, 1)
 	go func() {
 		done <- ServeToolsWithContext(ctx, input, writer, &stderr, nil, func(_ context.Context, name string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
@@ -97,7 +97,7 @@ func TestNativeAdvertisementUsesRegisteredProvider(t *testing.T) {
 				t.Cleanup(func() { stop(); _ = feed.Close(); _ = input.Close(); _ = output.Close(); _ = writer.Close() })
 				go func() { <-ctx.Done(); _ = feed.Close(); _ = output.Close() }()
 				var stderr bytes.Buffer
-				channel := &ServePinger{}
+				channel := &HostChannel{}
 				done := make(chan int, 1)
 				go func() {
 					done <- ServeToolsWithContext(ctx, input, writer, &stderr, nil, func(_ context.Context, name string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
@@ -232,7 +232,7 @@ func TestNativeAdvertisementRejectsUnregisteredCapabilities(t *testing.T) {
 			// The callback sees the post-initialize binding before EOF clears it.
 			_ = encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"capabilities": capabilities}})
 			_ = encoder.Encode(map[string]any{"id": 2, "method": "tools/call", "params": map[string]any{"name": "probe", "arguments": map[string]any{}}})
-			channel := &ServePinger{}
+			channel := &HostChannel{}
 			executed := false
 			code := ServeToolsWithContext(context.Background(), &wire, &out, &stderr, nil, func(ctx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 				executed = true

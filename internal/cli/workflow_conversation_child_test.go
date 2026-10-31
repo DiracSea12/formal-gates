@@ -37,12 +37,12 @@ func assertWorkflowConversationNativeChild(t *testing.T, pendingBeforeStart bool
 	output, writer := io.Pipe()
 	t.Cleanup(func() { _ = feed.Close(); _ = input.Close(); _ = output.Close(); _ = writer.Close() })
 	var diagnostics bytes.Buffer
-	pinger := &harness.ServePinger{}
+	channel := &harness.HostChannel{}
 	served := make(chan int, 1)
 	go func() {
 		served <- harness.ServeToolsWithContext(ctx, input, writer, &diagnostics, nil, func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("the child peer cannot accept workflow controls")
-		}, nil, pinger)
+		}, nil, channel)
 	}()
 	encoder, decoder := json.NewEncoder(feed), json.NewDecoder(output)
 	send := func(value any) {
@@ -62,8 +62,8 @@ func assertWorkflowConversationNativeChild(t *testing.T, pendingBeforeStart bool
 	send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"experimental": map[string]any{"formal-gates/nativeChild": map[string]any{"provider": host.Claude, "version": 1}}}}})
 	read()
 	streams.Context = ctx
-	streams.nativeChild = pinger.NativeChild
-	streams.nativeChildAvailable = pinger.SupportsNativeChild
+	streams.nativeChild = channel.NativeChild
+	streams.nativeChildAvailable = channel.SupportsNativeChild
 	streams.nativeForm = func(any) error { return fmt.Errorf("a pending chat decision opened a native form") }
 	requestAbort := func() facade.Run {
 		t.Helper()

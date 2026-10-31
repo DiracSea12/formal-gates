@@ -61,8 +61,8 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 	defer cancel()
 	// The liveness guard cancels the serve when the host is gone: a dead
 	// parent process or consecutive unanswered pings.
-	pinger := &harness.ServePinger{}
-	guard := newServeLivenessGuard(serveLivenessDeps{ping: pinger.Ping, onDead: cancel})
+	channel := &harness.HostChannel{}
+	guard := newServeLivenessGuard(serveLivenessDeps{ping: channel.Ping, onDead: cancel})
 	guard.Start()
 	defer guard.Stop()
 	return harness.ServeToolsWithContext(ctx, streams.Stdin, streams.Stdout, streams.Stderr, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
@@ -100,13 +100,13 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 		current.nativeMetadata = metadata
 		current.nativeSource = source
 		current.Context = callCtx
-		current.nativeChild = pinger.NativeChild
-		current.nativeChildAvailable = pinger.SupportsNativeChild
-		current.nativeControl = pinger.NativeControl
+		current.nativeChild = channel.NativeChild
+		current.nativeChildAvailable = channel.SupportsNativeChild
+		current.nativeControl = channel.NativeControl
 		current.panelCtl = controller
 		value, err := callConfirmationTool(name, raw, current, confirm, *root, *packageRoot)
 		return workflowToolPresentation(value), err
-	}, nil, pinger), nil
+	}, nil, channel), nil
 }
 
 func awaitWorkflowClaudeSource(ctx context.Context, name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *facade.OwnerBinding, error) {

@@ -1316,11 +1316,6 @@ func ConfirmationWithContext(ctx context.Context, confirm func(any) error) func(
 	}
 }
 
-// confirmWaiter is one outstanding elicitation request routed by its form ID.
-type confirmWaiter struct {
-	reply chan mcpFrame
-}
-
 // toolCall keeps cancellation and completion tied to the original request.
 type toolCall struct {
 	id          json.RawMessage
@@ -1334,46 +1329,48 @@ type toolCallResult struct {
 	err     error
 }
 
-// ServePinger is the serve's server-initiated ping channel: a supervisor
-// probes the host through it while the serve blocks. Ping fails when no
-// serve holds the channel, the transport is closed, or the context expires.
-type ServePinger struct {
-	impl            atomic.Pointer[func(context.Context) error]
+// HostChannel carries the serve's server-initiated requests to its host: a
+// supervisor pings the host through it while the serve blocks, and workflow
+// calls dispatch native children and native controls the host advertised.
+// Ping fails when no serve holds the channel, the transport is closed, or the
+// context expires.
+type HostChannel struct {
+	ping            atomic.Pointer[func(context.Context) error]
 	child           atomic.Pointer[func(context.Context, any) (json.RawMessage, error)]
 	childProvider   atomic.Pointer[string]
 	control         atomic.Pointer[func(context.Context, any) (json.RawMessage, error)]
 	controlProvider atomic.Pointer[string]
 }
 
-func (p *ServePinger) NativeControl(ctx context.Context, request any) (json.RawMessage, error) {
+func (p *HostChannel) NativeControl(ctx context.Context, request any) (json.RawMessage, error) {
 	if impl := p.control.Load(); impl != nil && p.controlProvider.Load() != nil {
 		return (*impl)(ctx, request)
 	}
 	return nil, fmt.Errorf("HOST_PERMISSION_UNAVAILABLE: this host connection has not advertised native control execution; the original Ask remains pending")
 }
 
-func (p *ServePinger) SupportsNativeChild(provider string) bool {
+func (p *HostChannel) SupportsNativeChild(provider string) bool {
 	actual := p.childProvider.Load()
 	return actual != nil && *actual == provider
 }
 
-func (p *ServePinger) NativeChild(ctx context.Context, request any) (json.RawMessage, error) {
+func (p *HostChannel) NativeChild(ctx context.Context, request any) (json.RawMessage, error) {
 	if impl := p.child.Load(); impl != nil && p.childProvider.Load() != nil {
 		return (*impl)(ctx, request)
 	}
 	return nil, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: this host connection has not advertised native child dispatch")
 }
 
-func (p *ServePinger) Ping(ctx context.Context) error {
-	if impl := p.impl.Load(); impl != nil {
+func (p *HostChannel) Ping(ctx context.Context) error {
+	if impl := p.ping.Load(); impl != nil {
 		return (*impl)(ctx)
 	}
 	return fmt.Errorf("the serve transport is not running")
 }
 
-func (p *ServePinger) bind(impl func(context.Context) error) { p.impl.Store(&impl) }
-func (p *ServePinger) unbind() {
-	p.impl.Store(nil)
+func (p *HostChannel) bind(ping func(context.Context) error) { p.ping.Store(&ping) }
+func (p *HostChannel) unbind() {
+	p.ping.Store(nil)
 	p.child.Store(nil)
 	p.childProvider.Store(nil)
 	p.control.Store(nil)
@@ -1386,31 +1383,31 @@ func (p *ServePinger) unbind() {
 // exact original request ID, and replies busy to other tool requests instead
 // of queueing workflow control calls behind a long configure. A request
 // cancellation cancels only that callback's context; closing stdin (EOF)
-// cancels the active call so the owner-facing cleanup runs. A non-nil pinger
+// cancels the active call so the owner-facing cleanup runs. A non-nil channel
 // stays bound for the serve's lifetime so the caller can probe the host.
-func ServeToolsWithContext(ctx context.Context, in io.Reader, out, errout io.Writer, schemas []any, call func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error, pinger *ServePinger) int {
-	return serveTools(ctx, in, out, errout, schemas, call, record, false, pinger)
+func ServeToolsWithContext(ctx context.Context, in io.Reader, out, errout io.Writer, schemas []any, call func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error, channel *HostChannel) int {
+	return serveTools(ctx, in, out, errout, schemas, call, record, false, channel)
 }
 
-func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schemas []any, call func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error, queueOrdinary bool, pinger *ServePinger) int {
+func serveTools(ctx context.Context, in io.Reader, out, errout io.Writer, schemas []any, call func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error, queueOrdinary bool, channel *HostChannel) int {
 	s := &mcpServer{
-		ctx: ctx, errout: errout, schemas: schemas, call: call, record: record, queueOrdinary: queueOrdinary, pinger: pinger,
+		ctx: ctx, errout: errout, schemas: schemas, call: call, record: record, queueOrdinary: queueOrdinary, channel: channel,
 		frames: make(chan mcpFrame, 64), decodeDone: make(chan error, 1), encoder: json.NewEncoder(out),
-		pendingConfirm: map[string]*confirmWaiter{}, earlyReplies: map[string]mcpFrame{}, independentCalls: map[string]*toolCall{},
+		pendingConfirm: map[string]chan mcpFrame{}, earlyReplies: map[string]mcpFrame{}, independentCalls: map[string]*toolCall{},
 		pendingOutbound: map[string]chan mcpFrame{}, callDone: make(chan toolCallResult, 1),
 	}
 	go s.readFrames(in)
-	if pinger != nil {
-		pinger.bind(func(ctx context.Context) error { _, err := s.outboundRequest(ctx, "ping", nil); return err })
+	if channel != nil {
+		channel.bind(func(ctx context.Context) error { _, err := s.outboundRequest(ctx, "ping", nil); return err })
 		dispatchChild := func(ctx context.Context, request any) (json.RawMessage, error) {
 			return s.outboundRequest(ctx, "formal-gates/nativeChild", request)
 		}
-		pinger.child.Store(&dispatchChild)
+		channel.child.Store(&dispatchChild)
 		dispatchControl := func(ctx context.Context, request any) (json.RawMessage, error) {
 			return s.outboundRequest(ctx, "formal-gates/nativeControl", request)
 		}
-		pinger.control.Store(&dispatchControl)
-		defer pinger.unbind()
+		channel.control.Store(&dispatchControl)
+		defer channel.unbind()
 	}
 	return s.serve()
 }
@@ -1425,7 +1422,7 @@ type mcpServer struct {
 	call          func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error)
 	record        func(json.RawMessage, any) error
 	queueOrdinary bool
-	pinger        *ServePinger
+	channel       *HostChannel
 
 	frames     chan mcpFrame
 	decodeDone chan error
@@ -1439,7 +1436,7 @@ type mcpServer struct {
 
 	// confirmMu guards the routing state below.
 	confirmMu      sync.Mutex
-	pendingConfirm map[string]*confirmWaiter
+	pendingConfirm map[string]chan mcpFrame
 	// Replies arriving before their waiter registers are held here so an
 	// already-buffered answer is consumed instead of being dropped. The map
 	// is scoped to the active call: stale or never-issued form replies are
@@ -1709,7 +1706,7 @@ func (s *mcpServer) confirmation(callCtx context.Context) func(any) error {
 			}
 		}
 		id := confirmationIDPrefix + strconv.Itoa(int(s.confirmationID.Add(1)))
-		waiter := &confirmWaiter{reply: make(chan mcpFrame, 1)}
+		waiter := make(chan mcpFrame, 1)
 		sent, resolved := false, false
 		s.confirmMu.Lock()
 		s.pendingConfirm[id] = waiter
@@ -1749,7 +1746,7 @@ func (s *mcpServer) confirmation(callCtx context.Context) func(any) error {
 		}
 		if early, ok := s.earlyReplies[id]; ok {
 			delete(s.earlyReplies, id)
-			waiter.reply <- early
+			waiter <- early
 			delete(s.pendingConfirm, id)
 		} else if s.foreignReply {
 			s.confirmMu.Unlock()
@@ -1763,14 +1760,14 @@ func (s *mcpServer) confirmation(callCtx context.Context) func(any) error {
 		// user's input but never executes the operation.
 		retainLate := func() {
 			select {
-			case response := <-waiter.reply:
+			case response := <-waiter:
 				resolved = true
 				s.retainUnaccepted(response, form)
 			default:
 			}
 		}
 		select {
-		case response := <-waiter.reply:
+		case response := <-waiter:
 			resolved = true
 			if cancelled() {
 				s.retainUnaccepted(response, form)
@@ -1783,7 +1780,7 @@ func (s *mcpServer) confirmation(callCtx context.Context) func(any) error {
 			// honours a late approval.
 			if errors.Is(context.Cause(confirmationCtx), io.EOF) {
 				select {
-				case response := <-waiter.reply:
+				case response := <-waiter:
 					resolved = true
 					return s.confirmAnswer(response, form)
 				default:
@@ -1862,9 +1859,9 @@ func (s *mcpServer) initialize(raw json.RawMessage) (any, error) {
 		Capabilities    map[string]json.RawMessage `json:"capabilities"`
 	}
 	err := json.Unmarshal(raw, &params)
-	if s.pinger != nil {
-		s.pinger.childProvider.Store(nil)
-		s.pinger.controlProvider.Store(nil)
+	if s.channel != nil {
+		s.channel.childProvider.Store(nil)
+		s.channel.controlProvider.Store(nil)
 		var experimental map[string]struct {
 			Provider string `json:"provider"`
 			Version  int    `json:"version"`
@@ -1872,11 +1869,11 @@ func (s *mcpServer) initialize(raw json.RawMessage) (any, error) {
 		if json.Unmarshal(params.Capabilities["experimental"], &experimental) == nil {
 			capability := experimental["formal-gates/nativeChild"]
 			if descriptor, err := host.Lookup(capability.Provider); err == nil && descriptor.Installable && descriptor.ID == capability.Provider && capability.Version == 1 {
-				s.pinger.childProvider.Store(&capability.Provider)
+				s.channel.childProvider.Store(&capability.Provider)
 			}
 			control := experimental["formal-gates/nativeControl"]
 			if descriptor, err := host.Lookup(control.Provider); err == nil && descriptor.Installable && descriptor.ID == control.Provider && control.Version == 1 {
-				s.pinger.controlProvider.Store(&control.Provider)
+				s.channel.controlProvider.Store(&control.Provider)
 			}
 		}
 	}
@@ -1969,7 +1966,7 @@ func (s *mcpServer) closeTransport() bool {
 	s.transportEOF = true
 	for id, waiter := range s.pendingConfirm {
 		delete(s.pendingConfirm, id)
-		waiter.reply <- mcpFrame{Error: json.RawMessage(strconv.Quote("native confirmation was not received: transport closed"))}
+		waiter <- mcpFrame{Error: json.RawMessage(strconv.Quote("native confirmation was not received: transport closed"))}
 	}
 	for id, waiter := range s.pendingOutbound {
 		delete(s.pendingOutbound, id)
@@ -2003,7 +2000,7 @@ func (s *mcpServer) routeResponse(frame mcpFrame) {
 		n, _ := confirmNumber(frame.ID)
 		if waiter, ok := s.pendingConfirm[id]; ok {
 			delete(s.pendingConfirm, id)
-			waiter.reply <- frame
+			waiter <- frame
 		} else if s.active != nil && int64(s.active.confirmBase) < n && n <= int64(s.confirmationID.Load())+1 {
 			// Issued by the current call but not yet awaited. Stale or
 			// impossible form replies are never stockpiled for a later call.
@@ -2019,7 +2016,7 @@ func (s *mcpServer) routeResponse(frame mcpFrame) {
 		hadPending := len(s.pendingConfirm) > 0
 		for waitingID, waiter := range s.pendingConfirm {
 			delete(s.pendingConfirm, waitingID)
-			waiter.reply <- mcpFrame{Error: json.RawMessage(strconv.Quote("native confirmation response belongs to another request"))}
+			waiter <- mcpFrame{Error: json.RawMessage(strconv.Quote("native confirmation response belongs to another request"))}
 		}
 		if !hadPending && s.active != nil {
 			s.foreignReply = true
@@ -2042,7 +2039,7 @@ func (s *mcpServer) cancelRequest(frame mcpFrame) {
 	for id, waiter := range s.pendingConfirm {
 		if formID && cancelled == id || callCancelled {
 			delete(s.pendingConfirm, id)
-			waiter.reply <- mcpFrame{Error: json.RawMessage(strconv.Quote("native confirmation cancelled; operation was not executed"))}
+			waiter <- mcpFrame{Error: json.RawMessage(strconv.Quote("native confirmation cancelled; operation was not executed"))}
 		}
 	}
 	s.confirmMu.Unlock()

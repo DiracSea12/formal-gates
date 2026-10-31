@@ -67,7 +67,8 @@ func checkIntakeSelection(root string, receipt IntakeConfirmationReceipt, config
 	if err != nil {
 		return fmt.Errorf("%s: %w", IntakeSelectionRequired, err)
 	}
-	return validateIntakeSelection(root, receipt, current, &IntakeSelection{})
+	_, err = validateIntakeSelection(root, receipt, current)
+	return err
 }
 
 // SelectIntake records a current interactive choice after rechecking its original
@@ -207,50 +208,49 @@ func intakeSelectionDigest(receipt IntakeConfirmationReceipt, name string, confi
 	return encoder.Digest(body), nil
 }
 
-func validateIntakeSelection(root string, receipt IntakeConfirmationReceipt, effective settings.Effective, selected *IntakeSelection) error {
+func validateIntakeSelection(root string, receipt IntakeConfirmationReceipt, effective settings.Effective) (IntakeSelection, error) {
 	path, err := intakeSelectionPath(root, receipt.IntakeID)
 	if err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("%s: explicitly select this intake's configuration before startup: %w", IntakeSelectionRequired, err)
+		return IntakeSelection{}, fmt.Errorf("%s: explicitly select this intake's configuration before startup: %w", IntakeSelectionRequired, err)
 	}
 	var selection IntakeSelection
 	if err := json.Unmarshal(body, &selection); err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	digest, err := intakeSelectionDigest(receipt, effective.ConfigurationName, effective.Configuration)
 	if err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	if selection.IntakeID != receipt.IntakeID || selection.Digest != digest || selection.Configuration != effective.ConfigurationName {
-		return fmt.Errorf("%s: intake or configuration changed; explicitly select the current candidate", IntakeSelectionRequired)
+		return IntakeSelection{}, fmt.Errorf("%s: intake or configuration changed; explicitly select the current candidate", IntakeSelectionRequired)
 	}
 	body, err = os.ReadFile(selection.Candidate)
 	if err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	var original IntakeConfirmationReceipt
 	if err := json.Unmarshal(body, &original); err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	originalDigest, err := IntakeDigest(original)
 	if err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	materialDigest, err := IntakeDigest(receipt)
 	if err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
 	if original.IntakeID != receipt.IntakeID || originalDigest != materialDigest {
-		return fmt.Errorf("%s: original intake candidate changed", IntakeSelectionRequired)
+		return IntakeSelection{}, fmt.Errorf("%s: original intake candidate changed", IntakeSelectionRequired)
 	}
 	if _, err := CheckIntakeCandidate(root, original, true); err != nil {
-		return err
+		return IntakeSelection{}, err
 	}
-	*selected = selection
-	return nil
+	return selection, nil
 }
 
 // CheckIntakeSelection reads the recorded choice without making a selection.
@@ -277,18 +277,10 @@ func CheckIntakeSelection(root, candidate, configuration string) (IntakeSelectio
 	if err != nil {
 		return selection, err
 	}
-	path, err := intakeSelectionPath(root, receipt.IntakeID)
-	if err != nil {
-		return selection, err
-	}
-	if _, err := os.Stat(path); err != nil {
-		return selection, fmt.Errorf("%s: explicitly select this intake before startup", IntakeSelectionRequired)
-	}
-	unlock, err := coordination.AcquireExistingPathWaiting(path+".lock", "intake configuration choice")
+	unlock, err := lockIntakeSelection(root, receipt.IntakeID)
 	if err != nil {
 		return selection, err
 	}
 	defer unlock()
-	err = validateIntakeSelection(root, receipt, effective, &selection)
-	return selection, err
+	return validateIntakeSelection(root, receipt, effective)
 }

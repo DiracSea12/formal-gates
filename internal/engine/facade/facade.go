@@ -798,8 +798,8 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 		defer unlock()
 		current := frozen
 		current.Configuration = currentConfiguration
-		var selection IntakeSelection
-		if err := validateIntakeSelection(root, req.IntakeConfirmationReceipt, current, &selection); err != nil {
+		selection, err := validateIntakeSelection(root, req.IntakeConfirmationReceipt, current)
+		if err != nil {
 			return nil, Run{}, err
 		}
 		req.IntakeSelection = &selection
@@ -1536,10 +1536,7 @@ func (f *Facade) submit(event protocol.Event, confirmationSource string, userCon
 		}
 		preview.Intake = &intake.IntakeCandidate
 		observation = intakeObservation(f.root, intake.Materials)
-		preview.RequirementRevision = intake.Revision
-		if strings.HasPrefix(snap.State.RequirementRevision(), "sha256:") {
-			preview.RequirementRevision = "sha256:" + preview.RequirementRevision
-		}
+		preview.RequirementRevision = revisionLike(snap.State.RequirementRevision(), intake.Revision)
 		if err := f.resetChildrenPreview(&preview); err != nil {
 			return protocol.Acceptance{}, Run{}, err
 		}

@@ -203,8 +203,7 @@ func (f *Facade) originalRequirementControlEvidence(run Run) (ControlCandidate, 
 		if err := json.Unmarshal(body, &candidate); err != nil {
 			return ControlCandidate{}, false, err
 		}
-		request := candidate.Event.Request
-		if candidate.Run.RunID != run.RunID || request == nil || request.Control != protocol.ControlRequestRequirementChange || (string(candidate.Event.ID) != pending.RequestID && string(request.Request) != pending.RequestID) || controlDigest(request.Package) != controlDigest(pending.Package) {
+		if candidate.Run.RunID != run.RunID || !answersPendingRequirementAsk(candidate, pending) {
 			continue
 		}
 		if _, recorded, err := f.recordedEvent(candidate.Event); err != nil {
@@ -215,6 +214,24 @@ func (f *Facade) originalRequirementControlEvidence(run Run) (ControlCandidate, 
 		}
 	}
 	return ControlCandidate{}, false, nil
+}
+
+// revisionLike writes revision in the form of reference, which a run records
+// with or without the sha256: prefix.
+func revisionLike(reference, revision string) string {
+	if strings.HasPrefix(reference, "sha256:") {
+		return "sha256:" + revision
+	}
+	return revision
+}
+
+// answersPendingRequirementAsk reports whether candidate is the requirement
+// change request the pending ask names, carrying the same package.
+func answersPendingRequirementAsk(candidate ControlCandidate, pending *PendingRequirementAskFace) bool {
+	request := candidate.Event.Request
+	return pending != nil && request != nil && request.Control == protocol.ControlRequestRequirementChange &&
+		(string(candidate.Event.ID) == pending.RequestID || string(request.Request) == pending.RequestID) &&
+		controlDigest(request.Package) == controlDigest(pending.Package)
 }
 
 func (f *Facade) controlPayloadDirectory(run Run) string {
@@ -254,7 +271,7 @@ func (f *Facade) recoverRequirementControlEvidence(candidate ControlCandidate) e
 	if err != nil {
 		return err
 	}
-	if pending := current.PendingRequirementAsk; pending == nil || (string(candidate.Event.ID) != pending.RequestID && string(request.Request) != pending.RequestID) || controlDigest(request.Package) != controlDigest(pending.Package) {
+	if !answersPendingRequirementAsk(candidate, current.PendingRequirementAsk) {
 		return nil
 	}
 	if _, found, err := f.originalRequirementControlEvidence(current); err != nil {
@@ -271,8 +288,7 @@ func (f *Facade) recoverRequirementControlEvidence(candidate ControlCandidate) e
 	if err != nil {
 		return err
 	}
-	pending := run.PendingRequirementAsk
-	if pending == nil || (string(candidate.Event.ID) != pending.RequestID && string(request.Request) != pending.RequestID) || controlDigest(request.Package) != controlDigest(pending.Package) {
+	if !answersPendingRequirementAsk(candidate, run.PendingRequirementAsk) {
 		return nil
 	}
 	if _, found, err := f.originalRequirementControlEvidence(run); err != nil {
@@ -614,10 +630,7 @@ func (f *Facade) prepareControlDecision(candidate *ControlCandidate) (protocol.E
 			if e != nil {
 				return event, e
 			}
-			revision := intake.Revision
-			if strings.HasPrefix(p.CandidateRevision, "sha256:") {
-				revision = "sha256:" + revision
-			}
+			revision := revisionLike(p.CandidateRevision, intake.Revision)
 			if p.Intake == nil || intake.IntakeCandidate.Digest != p.Intake.Digest {
 				return event, fmt.Errorf("prepared intake materials differ from the pending confirmation package")
 			}
@@ -1195,10 +1208,7 @@ func (f *Facade) prepareRequirementChange(run Run, input RequirementChangeInput)
 	if e != nil {
 		return protocol.RequirementDecisionPackage{}, intake, nil, e
 	}
-	revision := intake.Revision
-	if strings.HasPrefix(run.Review.RequirementRevision, "sha256:") {
-		revision = "sha256:" + revision
-	}
+	revision := revisionLike(run.Review.RequirementRevision, intake.Revision)
 	p := protocol.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, Classification: input.Classification, Source: protocol.RequirementSourceUserInitiated, Impact: &input.Impact}
 	base, e := f.confirmedIntake(run)
 	if e != nil {
