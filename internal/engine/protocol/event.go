@@ -632,249 +632,297 @@ func (e Event) Validate() error {
 	}
 	switch e.Kind {
 	case KindRequestControl:
-		if !e.Request.Control.Valid() {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf(
-				"request control %q invalid (closed set: %s, %s, %s, %s, %s, %s, %s, %s)",
-				e.Request.Control, ControlReset, ControlAbort, ControlRecovery,
-				ControlReviewRoundGrant, ControlReviewFindingDecision, ControlConfirmTopology, ControlSelectRoute,
-				ControlRequestRequirementChange)}
-		}
-		if e.Request.Handoff != nil && (e.Request.Control != ControlRecovery || len(e.Request.Options) != 0) {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "development handoff uses a recovery request with engine-owned options"}
-		}
-		if len(e.Request.Options) == 0 && e.Request.Request == "" && e.Request.Handoff == nil {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "request options are empty"}
-		}
-		seen := make(map[AskOptionID]bool, len(e.Request.Options))
-		for _, option := range e.Request.Options {
-			if strings.TrimSpace(string(option.ID)) == "" {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "request option id is empty"}
-			}
-			if strings.TrimSpace(option.Label) == "" {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("request option %q label is empty", option.ID)}
-			}
-			if seen[option.ID] {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("request option %q duplicated", option.ID)}
-			}
-			seen[option.ID] = true
-		}
-		if e.Request.Control == ControlRequestRequirementChange {
-			if e.Request.Request != "" {
-				if e.Request.Token == "" || e.Request.Package == nil || len(e.Request.Options) != 0 {
-					return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "a requirement package update needs its request, token and full package; options belong to the existing Ask"}
-				}
-			} else if e.Request.Token != "" {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "a new request does not take an update token"}
-			}
-			if e.Request.Package != nil {
-				if err := validateRequirementPackage(e.Request.Package); err != nil {
-					return err
-				}
-			}
-		} else if e.Request.Package != nil || e.Request.Request != "" || e.Request.Token != "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("control %s does not carry a requirement package update", e.Request.Control)}
-		}
-		if e.Request.Control == ControlContinueNode {
-			if e.Request.Continuation == nil || e.Request.Continuation.Target == "" || e.Request.Continuation.PreviewDigest == "" {
-				return validationError("节点继续请求缺少原目标预览")
-			}
-		} else if e.Request.Continuation != nil {
-			return validationError("该请求不接受节点继续载荷")
-		}
+		return e.validateRequest()
 	case KindDecide:
-		if input := e.Decide.UserInput; input != nil && (strings.TrimSpace(input.Session) == "" || strings.TrimSpace(input.Choice) == "") {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "native control input requires its original session and choice"}
-		}
-		if strings.TrimSpace(string(e.Decide.Request)) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide request id is empty"}
-		}
-		if strings.TrimSpace(e.Decide.Token) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide freshness token is empty"}
-		}
-		if strings.TrimSpace(string(e.Decide.Choice)) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide choice is empty"}
-		}
-		if e.Decide.Review != nil && e.Decide.Requirement != nil {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide payload must carry at most one typed variant (review or requirement)"}
-		}
-		if e.Decide.Continuation != nil {
-			if e.Decide.Review != nil || e.Decide.Requirement != nil || e.Decide.Reset != nil || e.Decide.Validation != nil {
-				return validationError("节点继续决定只接受其 typed 载荷")
-			}
-			if err := validateWorkDecisionShape(e.Decide.Continuation.Work); err != nil {
-				return err
-			}
-		}
-		if e.Decide.Review != nil {
-			if err := validateReviewDecisionPayload(e.Decide.Review); err != nil {
-				return err
-			}
-		}
-		if e.Decide.Requirement != nil {
-			if err := validateRequirementDecisionPayload(e.Decide.Requirement); err != nil {
-				return err
-			}
-		}
+		return e.validateDecide()
 	case KindTaskProgress:
-		if !e.Task.Task.Valid() {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("task progress key %q invalid", e.Task.Task.String())}
-		}
-		if strings.TrimSpace(e.Task.Attempt) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "task progress attempt is empty"}
-		}
-		switch e.Task.Status {
-		case runtime.TaskRunning, runtime.TaskValidating, runtime.TaskTerminal:
-		default:
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("task progress status %q not reportable (closed set: RUNNING, VALIDATING, TERMINAL)", e.Task.Status)}
-		}
+		return e.validateTaskProgress()
 	case KindSpawnReceipt:
-		if strings.TrimSpace(e.Spawn.ActionID) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "spawn receipt action id is empty"}
-		}
-		if strings.TrimSpace(e.Spawn.Provider) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "spawn receipt provider is empty (no default downgrade)"}
-		}
-		if strings.TrimSpace(e.Spawn.Correlation) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "spawn receipt correlation is empty"}
-		}
-		switch e.Spawn.Status {
-		case SpawnStatusSpawned, SpawnStatusFailed, SpawnStatusUnknown:
-		default:
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf(
-				"spawn receipt status %q invalid (closed set: %s, %s, %s)",
-				e.Spawn.Status, SpawnStatusSpawned, SpawnStatusFailed, SpawnStatusUnknown)}
-		}
-		if e.Spawn.Status == SpawnStatusFailed {
-			if !e.Spawn.FailureClass.Valid() {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "FAILED spawn receipt requires a valid failure class"}
-			}
-		} else if e.Spawn.FailureClass != "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "non-FAILED spawn receipt cannot carry a failure class"}
-		}
+		return e.validateSpawn()
 	case KindWorkerResult:
-		if e.Result.InvalidReason != "" && (strings.TrimSpace(e.Result.InvalidReason) == "" || e.Result.Outcome != OutcomePass || e.Result.FailureClass != "" || e.Result.Review != nil || e.Result.Validation != nil || e.Result.InterruptionReason != "") {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "invalid semantic result requires successful transport, a real reason and no completed evidence"}
-		}
-		if e.Result.InterruptionReason != "" && e.Result.Outcome != OutcomeRuntimeError {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "interruption reason requires a runtime error"}
-		}
-		if strings.TrimSpace(e.Result.ActionID) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "worker result action id is empty"}
-		}
-		if strings.TrimSpace(e.Result.Provider) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "worker result provider is empty (no default downgrade)"}
-		}
-		if strings.TrimSpace(e.Result.PayloadDigest) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "worker result payload digest is empty"}
-		}
-		if e.Result.FailureClass != "" && !e.Result.FailureClass.Valid() {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("worker result failure class %q invalid", e.Result.FailureClass)}
-		}
-		if e.Result.Outcome == OutcomePass && e.Result.FailureClass != "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "PASS worker result cannot carry a failure class"}
-		}
-		switch e.Result.Outcome {
-		case OutcomePass, OutcomeFail, OutcomeRuntimeError:
-		default:
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("worker result outcome %q invalid (closed set: PASS, FAIL, RUNTIME_ERROR)", e.Result.Outcome)}
-		}
-		if e.Result.Outcome != OutcomePass && !e.Result.FailureClass.Valid() {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "failed worker result requires an explicit failure class"}
-		}
-		if e.Result.Review != nil {
-			// 审查证据是完整语义裁决，只能由成功完成的派发携带
-			// （NewReviewWorkerResultEvent 固定 OutcomePass）；崩溃或失败的
-			// 结果是普通失败结果，不产生语义候选。
-			if e.Result.Outcome != OutcomePass {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("review evidence requires a PASS outcome (got %q): a failed or crashed dispatch is not a semantic review verdict", e.Result.Outcome)}
-			}
-		}
+		return e.validateResult()
 	case KindOperatorObservation:
-		if strings.TrimSpace(e.Observation.Subject) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "operator observation subject is empty"}
-		}
-		if len(e.Observation.Facts) == 0 && e.Observation.Validation == nil && e.Observation.Review == nil {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "operator observation facts are empty"}
-		}
-		if e.Observation.Review != nil && (e.Observation.Validation != nil || len(e.Observation.Facts) != 0) {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "review verification cannot contain another observation role"}
-		}
-		for _, fact := range e.Observation.Facts {
-			if !fact.Source.Valid() {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("operator observation fact source %q invalid", fact.Source)}
-			}
-			if strings.TrimSpace(fact.Key) == "" {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("operator observation fact %s key is empty", fact.Source)}
-			}
-		}
+		return e.validateObservation()
 	case KindHostActionReceipt:
-		if strings.TrimSpace(e.HostAction.ActionID) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt action id is empty"}
-		}
-		if !e.HostAction.Operation.Valid() {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("host action receipt operation %q is not in the closed set", e.HostAction.Operation)}
-		}
-		if strings.TrimSpace(e.HostAction.Provider) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt provider is empty (no default downgrade)"}
-		}
-		if strings.TrimSpace(e.HostAction.Correlation) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt correlation is empty"}
-		}
-		if strings.TrimSpace(e.HostAction.PayloadDigest) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt payload digest is empty"}
-		}
-		switch e.HostAction.Status {
-		case HostActionStatusExecuted, HostActionStatusFailed, HostActionStatusUnknown:
-		default:
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf(
-				"host action receipt status %q invalid (closed set: %s, %s, %s)",
-				e.HostAction.Status, HostActionStatusExecuted, HostActionStatusFailed, HostActionStatusUnknown)}
-		}
-		if e.HostAction.Status == HostActionStatusFailed {
-			if !e.HostAction.FailureClass.Valid() {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "FAILED host action receipt requires a valid failure class"}
-			}
-		} else if e.HostAction.FailureClass != "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "non-FAILED host action receipt cannot carry a failure class"}
-		}
-		switch e.HostAction.Operation {
-		case HostActionResumeAgent:
-			if e.HostAction.LifecycleEvidence == nil || e.HostAction.AdapterEvidence != nil || e.HostAction.LifecycleEvidence.Event != LifecycleStart {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "RESUME_AGENT receipt requires start lifecycle evidence and no adapter evidence"}
-			}
-		case HostActionTerminateAgent:
-			if e.HostAction.LifecycleEvidence == nil || e.HostAction.AdapterEvidence != nil || e.HostAction.LifecycleEvidence.Event != LifecycleStop {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "TERMINATE_AGENT receipt requires stop lifecycle evidence and no adapter evidence"}
-			}
-		case HostActionExecuteAdapterOperation:
-			if e.HostAction.AdapterEvidence == nil || e.HostAction.LifecycleEvidence != nil {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "EXECUTE_ADAPTER_OPERATION receipt requires adapter evidence and no lifecycle evidence"}
-			}
-			if strings.TrimSpace(string(e.HostAction.AdapterOperation)) == "" {
-				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "EXECUTE_ADAPTER_OPERATION receipt requires a registered adapter operation"}
-			}
-		}
-		if e.HostAction.Operation != HostActionExecuteAdapterOperation && e.HostAction.AdapterOperation != "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "agent HostAction receipt cannot carry an adapter operation"}
-		}
-		if e.HostAction.LifecycleEvidence != nil && strings.TrimSpace(e.HostAction.LifecycleEvidence.Identity) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action lifecycle evidence identity is empty"}
-		}
+		return e.validateHostAction()
 	case KindLifecycleEvent:
-		if strings.TrimSpace(e.Lifecycle.Provider) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "lifecycle event provider is empty (no default downgrade)"}
+		return e.validateLifecycle()
+	}
+	return nil
+}
+
+// validateRequest checks a control request payload.
+func (e Event) validateRequest() error {
+	if !e.Request.Control.Valid() {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf(
+			"request control %q invalid (closed set: %s, %s, %s, %s, %s, %s, %s, %s)",
+			e.Request.Control, ControlReset, ControlAbort, ControlRecovery,
+			ControlReviewRoundGrant, ControlReviewFindingDecision, ControlConfirmTopology, ControlSelectRoute,
+			ControlRequestRequirementChange)}
+	}
+	if e.Request.Handoff != nil && (e.Request.Control != ControlRecovery || len(e.Request.Options) != 0) {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "development handoff uses a recovery request with engine-owned options"}
+	}
+	if len(e.Request.Options) == 0 && e.Request.Request == "" && e.Request.Handoff == nil {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "request options are empty"}
+	}
+	seen := make(map[AskOptionID]bool, len(e.Request.Options))
+	for _, option := range e.Request.Options {
+		if strings.TrimSpace(string(option.ID)) == "" {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "request option id is empty"}
 		}
-		if strings.TrimSpace(e.Lifecycle.Identity) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "lifecycle event identity is empty"}
+		if strings.TrimSpace(option.Label) == "" {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("request option %q label is empty", option.ID)}
 		}
-		if strings.TrimSpace(e.Lifecycle.Correlation) == "" {
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "lifecycle event correlation is empty"}
+		if seen[option.ID] {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("request option %q duplicated", option.ID)}
 		}
-		switch e.Lifecycle.Event {
-		case LifecycleStart, LifecycleStop:
-		default:
-			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("lifecycle event %q invalid (closed set: subagent_start, subagent_stop)", e.Lifecycle.Event)}
+		seen[option.ID] = true
+	}
+	if e.Request.Control == ControlRequestRequirementChange {
+		if e.Request.Request != "" {
+			if e.Request.Token == "" || e.Request.Package == nil || len(e.Request.Options) != 0 {
+				return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "a requirement package update needs its request, token and full package; options belong to the existing Ask"}
+			}
+		} else if e.Request.Token != "" {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "a new request does not take an update token"}
 		}
+		if e.Request.Package != nil {
+			if err := validateRequirementPackage(e.Request.Package); err != nil {
+				return err
+			}
+		}
+	} else if e.Request.Package != nil || e.Request.Request != "" || e.Request.Token != "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("control %s does not carry a requirement package update", e.Request.Control)}
+	}
+	if e.Request.Control == ControlContinueNode {
+		if e.Request.Continuation == nil || e.Request.Continuation.Target == "" || e.Request.Continuation.PreviewDigest == "" {
+			return validationError("节点继续请求缺少原目标预览")
+		}
+	} else if e.Request.Continuation != nil {
+		return validationError("该请求不接受节点继续载荷")
+	}
+	return nil
+}
+
+// validateDecide checks a decision payload.
+func (e Event) validateDecide() error {
+	if input := e.Decide.UserInput; input != nil && (strings.TrimSpace(input.Session) == "" || strings.TrimSpace(input.Choice) == "") {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "native control input requires its original session and choice"}
+	}
+	if strings.TrimSpace(string(e.Decide.Request)) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide request id is empty"}
+	}
+	if strings.TrimSpace(e.Decide.Token) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide freshness token is empty"}
+	}
+	if strings.TrimSpace(string(e.Decide.Choice)) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide choice is empty"}
+	}
+	if e.Decide.Review != nil && e.Decide.Requirement != nil {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "decide payload must carry at most one typed variant (review or requirement)"}
+	}
+	if e.Decide.Continuation != nil {
+		if e.Decide.Review != nil || e.Decide.Requirement != nil || e.Decide.Reset != nil || e.Decide.Validation != nil {
+			return validationError("节点继续决定只接受其 typed 载荷")
+		}
+		if err := validateWorkDecisionShape(e.Decide.Continuation.Work); err != nil {
+			return err
+		}
+	}
+	if e.Decide.Review != nil {
+		if err := validateReviewDecisionPayload(e.Decide.Review); err != nil {
+			return err
+		}
+	}
+	if e.Decide.Requirement != nil {
+		if err := validateRequirementDecisionPayload(e.Decide.Requirement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTaskProgress checks a task progress payload.
+func (e Event) validateTaskProgress() error {
+	if !e.Task.Task.Valid() {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("task progress key %q invalid", e.Task.Task.String())}
+	}
+	if strings.TrimSpace(e.Task.Attempt) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "task progress attempt is empty"}
+	}
+	switch e.Task.Status {
+	case runtime.TaskRunning, runtime.TaskValidating, runtime.TaskTerminal:
+	default:
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("task progress status %q not reportable (closed set: RUNNING, VALIDATING, TERMINAL)", e.Task.Status)}
+	}
+	return nil
+}
+
+// validateSpawn checks a spawn receipt payload.
+func (e Event) validateSpawn() error {
+	if strings.TrimSpace(e.Spawn.ActionID) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "spawn receipt action id is empty"}
+	}
+	if strings.TrimSpace(e.Spawn.Provider) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "spawn receipt provider is empty (no default downgrade)"}
+	}
+	if strings.TrimSpace(e.Spawn.Correlation) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "spawn receipt correlation is empty"}
+	}
+	switch e.Spawn.Status {
+	case SpawnStatusSpawned, SpawnStatusFailed, SpawnStatusUnknown:
+	default:
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf(
+			"spawn receipt status %q invalid (closed set: %s, %s, %s)",
+			e.Spawn.Status, SpawnStatusSpawned, SpawnStatusFailed, SpawnStatusUnknown)}
+	}
+	if e.Spawn.Status == SpawnStatusFailed {
+		if !e.Spawn.FailureClass.Valid() {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "FAILED spawn receipt requires a valid failure class"}
+		}
+	} else if e.Spawn.FailureClass != "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "non-FAILED spawn receipt cannot carry a failure class"}
+	}
+	return nil
+}
+
+// validateResult checks a worker result payload.
+func (e Event) validateResult() error {
+	if e.Result.InvalidReason != "" && (strings.TrimSpace(e.Result.InvalidReason) == "" || e.Result.Outcome != OutcomePass || e.Result.FailureClass != "" || e.Result.Review != nil || e.Result.Validation != nil || e.Result.InterruptionReason != "") {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "invalid semantic result requires successful transport, a real reason and no completed evidence"}
+	}
+	if e.Result.InterruptionReason != "" && e.Result.Outcome != OutcomeRuntimeError {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "interruption reason requires a runtime error"}
+	}
+	if strings.TrimSpace(e.Result.ActionID) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "worker result action id is empty"}
+	}
+	if strings.TrimSpace(e.Result.Provider) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "worker result provider is empty (no default downgrade)"}
+	}
+	if strings.TrimSpace(e.Result.PayloadDigest) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "worker result payload digest is empty"}
+	}
+	if e.Result.FailureClass != "" && !e.Result.FailureClass.Valid() {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("worker result failure class %q invalid", e.Result.FailureClass)}
+	}
+	if e.Result.Outcome == OutcomePass && e.Result.FailureClass != "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "PASS worker result cannot carry a failure class"}
+	}
+	switch e.Result.Outcome {
+	case OutcomePass, OutcomeFail, OutcomeRuntimeError:
+	default:
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("worker result outcome %q invalid (closed set: PASS, FAIL, RUNTIME_ERROR)", e.Result.Outcome)}
+	}
+	if e.Result.Outcome != OutcomePass && !e.Result.FailureClass.Valid() {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "failed worker result requires an explicit failure class"}
+	}
+	if e.Result.Review != nil {
+		// 审查证据是完整语义裁决，只能由成功完成的派发携带
+		// （NewReviewWorkerResultEvent 固定 OutcomePass）；崩溃或失败的
+		// 结果是普通失败结果，不产生语义候选。
+		if e.Result.Outcome != OutcomePass {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("review evidence requires a PASS outcome (got %q): a failed or crashed dispatch is not a semantic review verdict", e.Result.Outcome)}
+		}
+	}
+	return nil
+}
+
+// validateObservation checks an operator observation payload.
+func (e Event) validateObservation() error {
+	if strings.TrimSpace(e.Observation.Subject) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "operator observation subject is empty"}
+	}
+	if len(e.Observation.Facts) == 0 && e.Observation.Validation == nil && e.Observation.Review == nil {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "operator observation facts are empty"}
+	}
+	if e.Observation.Review != nil && (e.Observation.Validation != nil || len(e.Observation.Facts) != 0) {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "review verification cannot contain another observation role"}
+	}
+	for _, fact := range e.Observation.Facts {
+		if !fact.Source.Valid() {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("operator observation fact source %q invalid", fact.Source)}
+		}
+		if strings.TrimSpace(fact.Key) == "" {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("operator observation fact %s key is empty", fact.Source)}
+		}
+	}
+	return nil
+}
+
+// validateHostAction checks a host action receipt payload.
+func (e Event) validateHostAction() error {
+	if strings.TrimSpace(e.HostAction.ActionID) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt action id is empty"}
+	}
+	if !e.HostAction.Operation.Valid() {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("host action receipt operation %q is not in the closed set", e.HostAction.Operation)}
+	}
+	if strings.TrimSpace(e.HostAction.Provider) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt provider is empty (no default downgrade)"}
+	}
+	if strings.TrimSpace(e.HostAction.Correlation) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt correlation is empty"}
+	}
+	if strings.TrimSpace(e.HostAction.PayloadDigest) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action receipt payload digest is empty"}
+	}
+	switch e.HostAction.Status {
+	case HostActionStatusExecuted, HostActionStatusFailed, HostActionStatusUnknown:
+	default:
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf(
+			"host action receipt status %q invalid (closed set: %s, %s, %s)",
+			e.HostAction.Status, HostActionStatusExecuted, HostActionStatusFailed, HostActionStatusUnknown)}
+	}
+	if e.HostAction.Status == HostActionStatusFailed {
+		if !e.HostAction.FailureClass.Valid() {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "FAILED host action receipt requires a valid failure class"}
+		}
+	} else if e.HostAction.FailureClass != "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "non-FAILED host action receipt cannot carry a failure class"}
+	}
+	switch e.HostAction.Operation {
+	case HostActionResumeAgent:
+		if e.HostAction.LifecycleEvidence == nil || e.HostAction.AdapterEvidence != nil || e.HostAction.LifecycleEvidence.Event != LifecycleStart {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "RESUME_AGENT receipt requires start lifecycle evidence and no adapter evidence"}
+		}
+	case HostActionTerminateAgent:
+		if e.HostAction.LifecycleEvidence == nil || e.HostAction.AdapterEvidence != nil || e.HostAction.LifecycleEvidence.Event != LifecycleStop {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "TERMINATE_AGENT receipt requires stop lifecycle evidence and no adapter evidence"}
+		}
+	case HostActionExecuteAdapterOperation:
+		if e.HostAction.AdapterEvidence == nil || e.HostAction.LifecycleEvidence != nil {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "EXECUTE_ADAPTER_OPERATION receipt requires adapter evidence and no lifecycle evidence"}
+		}
+		if strings.TrimSpace(string(e.HostAction.AdapterOperation)) == "" {
+			return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "EXECUTE_ADAPTER_OPERATION receipt requires a registered adapter operation"}
+		}
+	}
+	if e.HostAction.Operation != HostActionExecuteAdapterOperation && e.HostAction.AdapterOperation != "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "agent HostAction receipt cannot carry an adapter operation"}
+	}
+	if e.HostAction.LifecycleEvidence != nil && strings.TrimSpace(e.HostAction.LifecycleEvidence.Identity) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "host action lifecycle evidence identity is empty"}
+	}
+	return nil
+}
+
+// validateLifecycle checks a lifecycle event payload.
+func (e Event) validateLifecycle() error {
+	if strings.TrimSpace(e.Lifecycle.Provider) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "lifecycle event provider is empty (no default downgrade)"}
+	}
+	if strings.TrimSpace(e.Lifecycle.Identity) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "lifecycle event identity is empty"}
+	}
+	if strings.TrimSpace(e.Lifecycle.Correlation) == "" {
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "lifecycle event correlation is empty"}
+	}
+	switch e.Lifecycle.Event {
+	case LifecycleStart, LifecycleStop:
+	default:
+		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("lifecycle event %q invalid (closed set: subagent_start, subagent_stop)", e.Lifecycle.Event)}
 	}
 	return nil
 }
