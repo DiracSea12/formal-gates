@@ -24,19 +24,15 @@ const (
 	tempSuffix     = ".tmp"
 )
 
-// Config 是 Store 的身份配置。PackageDigest 是 owning runtime 的安装
-// 身份摘要：本包只做信封校验，摘要的实际计算与安装绑定由安装事务
-// 交付，这里由调用方注入期望值并参与逐字段精确校验。
+// Config 是 Store 的身份配置。本包只做信封校验，安装身份摘要的实际计算
+// 与安装绑定由安装事务交付，这里由调用方注入期望值并参与逐字段精确校验。
 type Config struct {
-	// Envelope binds an original rule payload and source identity. Its reader
-	// and execution support are checked before the caller exposes a writer.
-	Envelope      *Envelope
-	PackageDigest string
-	// DefinitionSource and InstalledTargetIdentity optionally bind a candidate
-	// run to the exact definition file and admitted installed target.
-	// In-memory protocol engines leave these empty; candidate façades provide
-	// both so the loader can enforce the full six-field envelope without
-	// changing existing callers.
+	// Envelope is a run's complete identity. Without it, the identity is the
+	// current engine's envelope for PackageDigest, the owning runtime's
+	// installation digest, and the optional definition file and installed
+	// target that bind a candidate run.
+	Envelope                *Envelope
+	PackageDigest           string
 	DefinitionSource        string
 	InstalledTargetIdentity string
 	FaultInjector           func(FaultPoint) error
@@ -129,11 +125,11 @@ func (s *Store) acquireAdmission() (func(), error) {
 	return s.cfg.AcquireAdmission()
 }
 
-// NewStore 构造状态目录的 Store。PackageDigest 必填：没有安装身份就
+// NewStore 构造状态目录的 Store。安装身份摘要必填：没有安装身份就
 // 不存在合法信封，任何读写都会被信封校验拒绝，与其在每次操作晚失败，
 // 不如在构造期直接拒绝。
 func NewStore(dir string, cfg Config) (*Store, error) {
-	if strings.TrimSpace(cfg.PackageDigest) == "" {
+	if strings.TrimSpace(expectedEnvelope(cfg).PackageDigest) == "" {
 		return nil, fmt.Errorf("persistence: config PackageDigest is required")
 	}
 	abs, err := filepath.Abs(dir)

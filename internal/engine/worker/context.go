@@ -34,6 +34,10 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 	if planning {
 		plan = input.ApprovedPlan
 	}
+	// A repair works on the plan its repair obligation carries.
+	if v := input.Validation; input.Handler == authoring.HandlerRepair && v != nil && v.Repair != nil && v.Repair.Plan != nil {
+		plan = v.Repair.Plan
+	}
 	if plan == nil && (input.Review != nil || input.Handler == authoring.HandlerDevelopmentPlan) {
 		var err error
 		plan, err = protocol.ParseDevelopmentPlan(input.RequirementDocument.Content)
@@ -61,9 +65,6 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 	}
 	if d := v.Development; d != nil && (input.Handler == authoring.HandlerDevelopmentBatch || input.Handler == authoring.HandlerRepair) {
 		sections["development"] = []any{batchContext(d.Batch)}
-		for _, check := range d.Batch.Checks {
-			sections["batchChecks"] = append(sections["batchChecks"], checkContext(check))
-		}
 		for _, check := range d.Checks {
 			sections["checkResults"] = append(sections["checkResults"], promptCheck(check))
 		}
@@ -115,9 +116,6 @@ func ContextSections(input protocol.WorkerInput) (map[string][]any, error) {
 			addProgressContext(sections, "progress", r.Result)
 			for i := range r.MemberResults {
 				addProgressContext(sections, "members", &r.MemberResults[i])
-			}
-			if r.Plan != nil {
-				addPlanContext(sections, r.Plan, input)
 			}
 		}
 	}
@@ -260,7 +258,6 @@ func addPlanContext(sections map[string][]any, p *protocol.GranularityReview, in
 		groups = append(groups, batchPositions(group))
 	}
 	sections["plan"] = []any{map[string]any{"reason": p.Reason, "verificationTier": p.VerificationTier, "checkpointReason": p.CheckpointReason, "checkpointGroups": groups}}
-	sections["batches"] = nil
 	for _, batch := range p.Batches {
 		value := batchContext(batch)
 		value["dependsOn"], value["owner"] = batchPositions(batch.DependsOn), batch.Owner
@@ -274,25 +271,26 @@ func addPlanContext(sections map[string][]any, p *protocol.GranularityReview, in
 			}
 		}
 		value["requirements"] = points
-		for j, check := range batch.Checks {
-			for i, approved := range input.ApprovedChecks {
-				if check.Command != "" && check.Command == approved.Command && check.Purpose == approved.Purpose && check.Goal == approved.Goal {
-					value["checks"].([]any)[j].(map[string]any)["reuse"] = i + 1
-					break
-				}
+		// A planned check that repeats an approved one names its position.
+		checks := []any{}
+		for _, check := range batch.Checks {
+			item := checkContext(check)
+			if i := slices.IndexFunc(input.ApprovedChecks, func(approved protocol.DevelopmentCheck) bool {
+				return check.Command != "" && check.Command == approved.Command && check.Purpose == approved.Purpose && check.Goal == approved.Goal
+			}); i >= 0 {
+				item["reuse"] = i + 1
 			}
+			checks = append(checks, item)
 		}
+		value["checks"] = checks
 		if batch.Route != nil {
 			selected := []int{}
 			for _, gate := range batch.Route.Selected {
-				for i, candidate := range input.AvailableRouteCandidates {
-					if candidate == gate {
-						selected = append(selected, i+1)
-						break
-					}
+				if i := slices.Index(input.AvailableRouteCandidates, gate); i >= 0 {
+					selected = append(selected, i+1)
 				}
 			}
-			value["route"].(map[string]any)["selections"] = selected
+			value["route"] = map[string]any{"gates": batch.Route.Gates, "selected": batch.Route.Selected, "selections": selected}
 		}
 		sections["batches"] = append(sections["batches"], value)
 	}

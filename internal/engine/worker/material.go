@@ -178,6 +178,9 @@ func Render(input protocol.WorkerInput, catalog prompts.PromptCatalog) (Material
 	return value, nil
 }
 
+// testLocations suggests where existing tests live from common directory and
+// file naming conventions. It is a hint for the worker's prompt, not a rule
+// any decision depends on.
 func testLocations(files []string) []string {
 	locations := []string{}
 	for _, file := range files {

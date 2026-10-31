@@ -1507,9 +1507,9 @@ func newHarnessFixture(root string) (*ProtocolFixture, error) {
 	} else if statErr != nil {
 		return nil, statErr
 	}
-	// 容量场景的状态引用合成任务 TASK_1/TASK_2；严格的定义绑定校验会在
-	// 读取时拒绝它，所以先按原始文档判定，再采用容量定义重新打开。
-	if capacityRefillStateFile(statePath) {
+	// 容量场景的状态引用合成任务 TASK_1/TASK_2，严格的定义绑定校验会拒绝
+	// 内置定义；场景创建时记下了它的定义，按记录重新打开。
+	if marker, err := os.ReadFile(capacityRefillMarker(root)); err == nil && string(marker) == "capacity-refill" {
 		compiled, registry, err := capacityRefillDefinition()
 		if err != nil {
 			return nil, err
@@ -1522,44 +1522,9 @@ func newHarnessFixture(root string) (*ProtocolFixture, error) {
 	return fixture, nil
 }
 
-func capacityRefillStateFile(statePath string) bool {
-	data, err := os.ReadFile(statePath)
-	if err != nil {
-		return false
-	}
-	var document struct {
-		Content json.RawMessage `json:"content"`
-	}
-	if json.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
-		return false
-	}
-	var state protocol.State
-	if json.Unmarshal(document.Content, &state) != nil {
-		return false
-	}
-	return isCapacityRefillState(&state)
-}
-
-func isCapacityRefillState(state *protocol.State) bool {
-	if state == nil {
-		return false
-	}
-	// 终态后 Expected 为空，完成任务仍保留合成步骤身份，因此两者都要看。
-	synthetic := func(step string) bool { return step == "TASK_1" || step == "TASK_2" }
-	seen := false
-	for _, task := range state.Expected {
-		if string(task.Node) != "capacity" || !synthetic(string(task.Step)) {
-			return false
-		}
-		seen = true
-	}
-	for _, id := range state.Completed {
-		if !synthetic(string(id)) {
-			return false
-		}
-		seen = true
-	}
-	return seen
+// capacityRefillMarker records that a fixture root holds the capacity scenario.
+func capacityRefillMarker(root string) string {
+	return filepath.Join(root, "scenario-definition")
 }
 
 func runCapacityRefill(report HarnessReport, options HarnessOptions, root string) (HarnessReport, error) {
@@ -1576,6 +1541,9 @@ func runCapacityRefill(report HarnessReport, options HarnessOptions, root string
 	}
 	fixture, err := NewProtocolFixtureWithDefinition(root, compiled, registry, capacity)
 	if err != nil {
+		return report, err
+	}
+	if err := os.WriteFile(capacityRefillMarker(root), []byte("capacity-refill"), 0o600); err != nil {
 		return report, err
 	}
 	view, err := decision.NewState(definition.Version, runtime.PhaseIntakeRegistered)

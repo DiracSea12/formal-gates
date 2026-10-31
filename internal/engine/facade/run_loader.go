@@ -71,8 +71,8 @@ func (original originalRun) loadState(cfg protocol.Config, acquire func() (func(
 	if acquire == nil {
 		return result, fmt.Errorf("run state requires an explicit admission window")
 	}
-	req, env := original.request, original.envelope
-	store, err := persistence.NewStore(original.dir, persistence.Config{Envelope: &env, PackageDigest: req.PackageDigest, DefinitionSource: req.DefinitionSource, InstalledTargetIdentity: req.InstalledTargetIdentity, AcquireAdmission: acquire})
+	env := original.envelope
+	store, err := persistence.NewStore(original.dir, persistence.Config{Envelope: &env, AcquireAdmission: acquire})
 	if err != nil {
 		return result, err
 	}

@@ -866,11 +866,7 @@ func startRun(options StartOptions, sliceStart *protocol.SliceRunStart, nativeRo
 		DefinitionSource:          req.DefinitionSource, DefinitionDigest: req.DefinitionDigest,
 		PackageDigest: req.PackageDigest, InstalledTargetIdentity: req.InstalledTargetIdentity,
 	}
-	store, err := persistence.NewStore(stateDir, persistence.Config{
-		Envelope:      &env,
-		PackageDigest: req.PackageDigest, DefinitionSource: req.DefinitionSource,
-		InstalledTargetIdentity: req.InstalledTargetIdentity, AcquireAdmission: admission.acquire,
-	})
+	store, err := persistence.NewStore(stateDir, persistence.Config{Envelope: &env, AcquireAdmission: admission.acquire})
 	if err != nil {
 		return nil, Run{}, cleanupFailedStart(err)
 	}
@@ -2134,7 +2130,7 @@ func (f *Facade) cleanupCheckpoints(summary TerminalSummary) error {
 		if !sameInstallationAuthority(childAdmission, f.admission) || req.DefinitionSource != f.envelope.DefinitionSource || req.DefinitionDigest != f.envelope.DefinitionDigest {
 			return fmt.Errorf("child installation and version identity differ from the parent")
 		}
-		child.store, err = persistence.NewStore(child.stateDir, persistence.Config{Envelope: &f.envelope, PackageDigest: req.PackageDigest, DefinitionSource: req.DefinitionSource, InstalledTargetIdentity: req.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire})
+		child.store, err = persistence.NewStore(child.stateDir, persistence.Config{Envelope: &f.envelope, AcquireAdmission: f.admission.acquire})
 		if err != nil {
 			return err
 		}

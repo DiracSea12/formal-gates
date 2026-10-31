@@ -411,6 +411,12 @@ func (s *State) validationKinds() []coverage.ReviewKind {
 func (s *State) routeHasNoQAModes() bool {
 	return len(s.validationKinds()) == 0
 }
+
+// qaRole reports a QA role, which takes one of the run's QA capacity slots.
+func qaRole(handler string) bool {
+	return handler == authoring.HandlerQADesign || handler == authoring.HandlerQAReview || handler == authoring.HandlerQAExecution
+}
+
 func (s *State) validationRole(key runtime.TaskKey, cd *compiler.CompiledDefinition) string {
 	for _, step := range cd.Steps {
 		if step.Header.ID == key.Step {

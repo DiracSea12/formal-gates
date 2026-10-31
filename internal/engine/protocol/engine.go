@@ -3020,7 +3020,7 @@ func (e *Engine) selectIssued(state *State, plan *decision.Plan, admission decis
 	admission.Capacity = min(admission.Capacity, max(0, e.cfg.Capacity-len(state.PendingActions)))
 	slots := state.Settings.Values.QACapacity
 	for _, pending := range state.PendingActions {
-		if strings.HasPrefix(state.validationRole(pending.Task, e.cfg.Definition), "engine.qa.") {
+		if qaRole(state.validationRole(pending.Task, e.cfg.Definition)) {
 			slots--
 		}
 	}
@@ -3028,7 +3028,7 @@ func (e *Engine) selectIssued(state *State, plan *decision.Plan, admission decis
 	ready := *plan.Next.Ready
 	ready.Tasks = nil
 	for _, task := range plan.Next.Ready.Tasks {
-		if strings.HasPrefix(state.validationRole(task.Task, e.cfg.Definition), "engine.qa.") {
+		if qaRole(state.validationRole(task.Task, e.cfg.Definition)) {
 			if slots <= 0 {
 				continue
 			}
