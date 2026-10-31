@@ -3,7 +3,8 @@ const prefixes = ALL_TOOLS.filter(entry => !entry.name.startsWith('mcp__') && (e
 const native = prefixes.filter(prefix => nativeNames.every(name => ALL_TOOLS.some(entry => entry.name === prefix + name) && typeof tools[prefix + name] === 'function'))
 const {sourceTool, candidate, feedback, presentation, ...selection} = input
 if (typeof sourceTool !== 'string' || !sourceTool.startsWith('mcp__') || !sourceTool.endsWith('__program_source')) throw new Error('Original program source tool identity is required')
-const driveName = sourceTool.slice(0, -'program_source'.length) + 'drive'
+const sourcePrefix = sourceTool.slice(0, -'program_source'.length)
+const driveName = sourcePrefix + 'drive'
 if (!ALL_TOOLS.some(entry => entry.name === driveName) || typeof tools[driveName] !== 'function') throw new Error('HOST_SUBAGENT_UNAVAILABLE: original workflow consumer is unavailable')
 const sources = []
 function collectSources(view) {
@@ -53,7 +54,7 @@ function userReplyResponse(response) {
 }
 async function confirm(tool, arguments_) {
   if (!['confirm_control', 'confirm_native'].includes(tool)) throw new Error('Original workflow confirmation tool is unsupported')
-  const name = sourceTool.slice(0, -'program_source'.length) + tool
+  const name = sourcePrefix + tool
   if (!ALL_TOOLS.some(entry => entry.name === name) || typeof tools[name] !== 'function') throw new Error('HOST_PERMISSION_UNAVAILABLE: original registered confirmation tool is unavailable')
   const outcome = tool === 'confirm_control' ? await drive(arguments_, name) : await tools[name](arguments_)
   if (outcome?.isError && !userReplyResponse(outcome)) throw new Error(outcome.content?.map(block => block.text ?? '').join('\n') || 'Original workflow confirmation failed')
@@ -87,7 +88,7 @@ for (;;) {
   const confirmations = entries(view, 'hostConfirmations')
   if (confirmations.length) {
     for (const confirmation of confirmations) {
-      const name = sourceTool.slice(0, -'program_source'.length) + confirmation.tool
+      const name = sourcePrefix + confirmation.tool
       const identity = JSON.stringify([name, confirmation.arguments])
       if (requestedConfirmations.has(identity)) return response
       requestedConfirmations.add(identity)

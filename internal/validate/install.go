@@ -1195,9 +1195,14 @@ func installRegistryPath(options InstallOptions) string {
 		return absPath(path)
 	}
 	if home, err := installHomeDir(); err == nil {
-		return filepath.Join(home, ".formal-gates", "registry.json")
+		return homeRegistryPath(home)
 	}
 	return ""
+}
+
+// homeRegistryPath is the installation registry of one user home.
+func homeRegistryPath(home string) string {
+	return filepath.Join(home, ".formal-gates", "registry.json")
 }
 
 // installLauncherPath resolves the stable launcher that maintains target. The

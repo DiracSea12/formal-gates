@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { writeFileSync, renameSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
 export const name = 'formal-gates-dsh'
@@ -525,7 +524,7 @@ async function registerControlTools(ctx, binary, dshHome, provider) {
     const visit = (view) => {
       if (!view || typeof view !== 'object') return
       if (view.userReply) replies.push(view.userReply)
-      for (const child of Array.isArray(view.children) ? view.children : Object.values(view.children ?? {})) visit(child)
+      for (const child of view.children ?? []) visit(child)
     }
     visit(result.structuredContent)
     return replies

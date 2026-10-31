@@ -36,7 +36,7 @@ type EngineAdmission struct {
 // and its retained receipt. A global installation records its home namespace,
 // not all projects using it.
 func RegisteredProjectRoots(home string) ([]string, error) {
-	registry := filepath.Join(home, ".formal-gates", "registry.json")
+	registry := homeRegistryPath(home)
 	doc, err := LoadRegistry(registry)
 	if os.IsNotExist(err) {
 		doc = RegistryDocument{}
@@ -323,7 +323,7 @@ func registeredRuntimeFiles(record RegistryRecord, installed PackageReceiptRepor
 	if record.ResourceRoot != "" {
 		runtimeFiles.EmptyDirectories = []string{canonicalRegistryPath(record.ResourceRoot)}
 	}
-	home, err := os.UserHomeDir()
+	home, err := installHomeDir()
 	if err != nil {
 		return vcs.RuntimeFiles{}, err
 	}

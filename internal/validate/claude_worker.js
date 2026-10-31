@@ -5,8 +5,7 @@ const children = new Map()
 function hasUserReply(view) {
   if (!view || typeof view !== 'object') return false
   if (view.boundary === 'USER_REPLY' || view.userReply) return true
-  const children = Array.isArray(view.children) ? view.children : Object.values(view.children ?? {})
-  return children.some(hasUserReply)
+  return (view.children ?? []).some(hasUserReply)
 }
 
 async function value($, result) {

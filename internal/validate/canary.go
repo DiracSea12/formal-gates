@@ -871,18 +871,9 @@ func initializeCanaryGit(root string, runtimeFiles vcs.RuntimeFiles) error {
 	return p.Commit("base")
 }
 
-// canaryCanaryWait bounds the installed-target canary so a stuck child cannot
-// hang the whole portable canary. The environment override exists for
-// diagnosis on isolated machines.
-var canaryCanaryWait = func() time.Duration {
-	raw := strings.TrimSpace(os.Getenv("FORMAL_GATES_CANARY_INNER_TIMEOUT"))
-	if raw != "" {
-		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
-			return parsed
-		}
-	}
-	return 10 * time.Minute
-}()
+// installedCanaryLimit bounds the installed-target canary so a stuck child
+// cannot hang the whole portable canary.
+const installedCanaryLimit = 10 * time.Minute
 
 func waitInstalledCanary(command *exec.Cmd, limit time.Duration) error {
 	done := make(chan error, 1)
@@ -996,6 +987,9 @@ func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)
 		canaryCommand.Env = append(stableEnv, "FORMAL_GATES_INSTALLED_CANARY=1", "FORMAL_GATES_CANARY_PACKAGE_ROOT="+report.Targets[0].TargetPath, "FORMAL_GATES_CANARY_WORKFLOW_ROOT="+project, "FORMAL_GATES_CANARY_REGISTRY="+registry, "FORMAL_GATES_CANARY_RECORD="+canaryRecord)
 		canaryCommand.Stdout = &canary.output
 		canaryCommand.Stderr = &canary.output
+		// Descendants holding the output pipes must not keep Wait from returning
+		// after the canary is killed.
+		canaryCommand.WaitDelay = time.Second
 		if canaryErr := canaryCommand.Start(); canaryErr != nil {
 			addCheck(tc.name+"-installed-binary-canary", false, fmt.Sprintf("%v (%s)", canaryErr, strings.TrimSpace(canary.output.String())))
 			continue
@@ -1021,7 +1015,7 @@ func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)
 		}
 		stableEnv := canaryEnvironment(canaryHome, canaryLocalAppData)
 		report := canary.report
-		if canaryErr := waitInstalledCanary(canary.command, canaryCanaryWait); canaryErr != nil {
+		if canaryErr := waitInstalledCanary(canary.command, installedCanaryLimit); canaryErr != nil {
 			addCheck(tc.name+"-installed-binary-canary", false, fmt.Sprintf("%v (%s)", canaryErr, strings.TrimSpace(canary.output.String())))
 			continue
 		}

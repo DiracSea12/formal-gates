@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -57,42 +58,18 @@ type PromptCatalog struct {
 }
 
 func LoadPromptCatalog(root string) (PromptCatalog, error) {
-	return loadPromptCatalog(root, nil, false)
+	return loadPromptCatalog(root, nil)
 }
 
-func loadPromptCatalog(root string, observe func(string, string, []byte), withGateSources bool) (PromptCatalog, error) {
+func loadPromptCatalog(root string, observe func(string, string, []byte)) (PromptCatalog, error) {
 	root = lifecycle.CleanRoot(root)
 	base, err := readPromptFile(filepath.Join(root, "prompts", "reviewer-base.md"))
 	if err != nil {
 		return PromptCatalog{}, fmt.Errorf("reviewer base: %w", err)
 	}
-	gateDir := filepath.Join(root, "gates")
-	gates, err := discoverPromptDirectory(gateDir, func(path string, data []byte) {
-		if observe != nil {
-			observe(PackageLayer, path, data)
-		}
-	})
+	gates, err := discoverGates(PackageLayer, filepath.Join(root, "gates"), observe)
 	if err != nil {
-		if withGateSources {
-			return PromptCatalog{}, fmt.Errorf("%s gates %s: %w", PackageLayer, gateDir, err)
-		}
-		return PromptCatalog{}, fmt.Errorf("gate catalog: %w", err)
-	}
-	for _, gate := range gates {
-		if gate.ID != MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
-			return PromptCatalog{}, fmt.Errorf("%s gates %s: gate id %q is reserved", PackageLayer, gateDir, gate.ID)
-		}
-	}
-	if withGateSources {
-		gateDir, err = filepath.Abs(gateDir)
-		if err != nil {
-			return PromptCatalog{}, err
-		}
-		for index := range gates {
-			gates[index].Layer = PackageLayer
-			gates[index].Path = filepath.Join(gateDir, gates[index].ID+".md")
-			gates[index].Layers = []string{PackageLayer}
-		}
+		return PromptCatalog{}, err
 	}
 	actions, err := discoverPromptDirectory(filepath.Join(root, "prompts", "actions"), nil)
 	if err != nil {
@@ -115,9 +92,16 @@ func loadPromptCatalog(root string, observe func(string, string, []byte), withGa
 // LoadGateCatalog resolves each gate from project, user, then installed package.
 // observe receives each validated source's exact bytes during the same read.
 func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string, string, []byte)) (PromptCatalog, error) {
-	catalog, err := loadPromptCatalog(packageRoot, observe, true)
+	catalog, err := loadPromptCatalog(packageRoot, observe)
 	if err != nil {
 		return PromptCatalog{}, err
+	}
+	packageGates, err := filepath.Abs(filepath.Join(lifecycle.CleanRoot(packageRoot), "gates"))
+	if err != nil {
+		return PromptCatalog{}, err
+	}
+	for index, gate := range catalog.Gates {
+		catalog.Gates[index].Layer, catalog.Gates[index].Path, catalog.Gates[index].Layers = PackageLayer, filepath.Join(packageGates, gate.ID+".md"), []string{PackageLayer}
 	}
 	user, project := settings.GateDirs(projectRoot, home)
 	for _, layer := range []struct{ name, dir string }{{UserLayer, user}, {ProjectLayer, project}} {
@@ -130,18 +114,11 @@ func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string,
 		if err != nil {
 			return PromptCatalog{}, err
 		}
-		gates, err := discoverPromptDirectory(dir, func(path string, data []byte) {
-			if observe != nil {
-				observe(layer.name, path, data)
-			}
-		})
+		gates, err := discoverGates(layer.name, dir, observe)
 		if err != nil {
-			return PromptCatalog{}, fmt.Errorf("%s gates %s: %w", layer.name, dir, err)
+			return PromptCatalog{}, err
 		}
 		for _, gate := range gates {
-			if gate.ID != MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
-				return PromptCatalog{}, fmt.Errorf("%s gates %s: gate id %q is reserved", layer.name, dir, gate.ID)
-			}
 			gate.Layer, gate.Path, gate.Layers = layer.name, filepath.Join(dir, gate.ID+".md"), []string{layer.name}
 			index := -1
 			for i := range catalog.Gates {
@@ -153,7 +130,7 @@ func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string,
 			if index < 0 {
 				catalog.Gates = append(catalog.Gates, gate)
 			} else {
-				gate.Layers = append(catalog.Gates[index].Layers, layer.name)
+				gate.Layers = slices.Concat(catalog.Gates[index].Layers, gate.Layers)
 				catalog.Gates[index] = gate
 			}
 		}
@@ -363,4 +340,22 @@ func readPromptFile(path string) (string, error) {
 		return "", fmt.Errorf("content is empty")
 	}
 	return content, nil
+}
+
+// discoverGates reads one gate layer; reserved IDs belong to built-in roles.
+func discoverGates(layer, dir string, observe func(string, string, []byte)) ([]PromptDefinition, error) {
+	gates, err := discoverPromptDirectory(dir, func(path string, data []byte) {
+		if observe != nil {
+			observe(layer, path, data)
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s gates %s: %w", layer, dir, err)
+	}
+	for _, gate := range gates {
+		if gate.ID != MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
+			return nil, fmt.Errorf("%s gates %s: gate id %q is reserved", layer, dir, gate.ID)
+		}
+	}
+	return gates, nil
 }
