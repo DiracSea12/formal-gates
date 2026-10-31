@@ -220,6 +220,100 @@ func stableBodySchema(input protocol.WorkerInput, role any) (map[string]any, err
 	return body, nil
 }
 
+// granularityReviewSchema narrows a development plan proposal to the current requirement points, checks and routes.
+func granularityReviewSchema(input protocol.WorkerInput, plan map[string]any) {
+	batch := plan["properties"].(map[string]any)["batches"].(map[string]any)["items"].(map[string]any)
+	properties := batch["properties"].(map[string]any)
+	if len(input.RequirementPoints) > 0 {
+		ids := []string{}
+		for _, point := range input.RequirementPoints {
+			ids = append(ids, point.ID)
+		}
+		properties["requirements"] = map[string]any{"type": "array", "items": indexSchema(ids), "uniqueItems": true, "description": "Select confirmed points assigned to this batch by their published positions."}
+		batch["required"] = append(batch["required"].([]any), "requirements")
+	} else {
+		delete(properties, "requirements")
+	}
+	location := LocationSchema(false)
+	delete(location["properties"].(map[string]any), "line")
+	location["description"] = "Select one original read number or listing/entry numbers for the file. The program supplies its path."
+	properties["artifacts"] = map[string]any{"type": "array", "items": location, "minItems": 1}
+	command := map[string]any{"type": "string", "minLength": 1}
+	purpose := map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}
+	alternatives := []any{}
+	if len(input.ApprovedChecks) > 0 {
+		ids, commands := []string{}, []string{}
+		for _, check := range input.ApprovedChecks {
+			ids, commands = append(ids, check.ID), append(commands, check.Command)
+		}
+		alternatives = append(alternatives, fixedObject(map[string]any{"reuse": indexSchema(ids)}, []string{"reuse"}))
+		command["not"] = map[string]any{"enum": commands}
+		if input.Handler == authoring.HandlerRepair {
+			purpose["enum"] = []string{""}
+		}
+	}
+	if proposesVerificationGoals(input) {
+		alternatives = append(alternatives, fixedObject(map[string]any{"goal": map[string]any{"type": "string", "minLength": 1}, "purpose": map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}}, []string{"goal"}))
+	} else {
+		alternatives = append(alternatives, fixedObject(map[string]any{"command": command, "purpose": purpose}, []string{"command"}))
+	}
+	check := map[string]any{"anyOf": alternatives, "description": "Reuse an original approved check or author a genuinely new local invocation."}
+	if proposesVerificationGoals(input) {
+		check["description"] = "Reuse an original approved check or declare a missing verification goal for the developer to prepare."
+	}
+	properties["checks"] = map[string]any{"type": "array", "items": check}
+	delete(properties, "route")
+	if len(input.AvailableRouteCandidates) > 0 {
+		properties["route"] = fixedObject(map[string]any{
+			"selected": map[string]any{"type": "array", "items": indexSchema(input.AvailableRouteCandidates), "minItems": 1, "uniqueItems": true},
+		}, []string{"selected"})
+	}
+	for _, name := range []string{"subtasks", "dod"} {
+		delete(properties[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any), "reuse")
+		delete(properties[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any), "remove")
+	}
+	delete(properties, "remove")
+	delete(properties, "reuse")
+	if input.ApprovedPlan != nil && len(input.ApprovedPlan.Batches) > 0 {
+		changed := maps.Clone(batch)
+		changed["properties"] = maps.Clone(properties)
+		changed["properties"].(map[string]any)["reuse"] = map[string]any{"type": "integer", "minimum": 1, "maximum": len(input.ApprovedPlan.Batches)}
+		for _, name := range []string{"subtasks", "dod"} {
+			array := maps.Clone(properties[name].(map[string]any))
+			changed["properties"].(map[string]any)[name] = array
+			item := array["items"].(map[string]any)
+			original := fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}, "description": map[string]any{"type": "string", "minLength": 1}, "remove": map[string]any{"type": "boolean"}}, []string{"reuse"})
+			array["items"] = map[string]any{"anyOf": []any{item, original}}
+		}
+		changed["properties"].(map[string]any)["remove"] = map[string]any{"type": "boolean"}
+		plan["required"] = []any{}
+		plan["description"] = "Change only new semantics of the published approvedPlan; omitted fields and original batches are retained. Explicit batches [] clears the list; reuse with remove:true removes an original batch."
+		changed["required"] = []any{"reuse"}
+		changed["description"] = "Select an original confirmed batch and supply only changed semantics. Omitted content, identities, dependencies, checks and route are carried by the program."
+		plan["properties"].(map[string]any)["batches"].(map[string]any)["items"] = map[string]any{"anyOf": []any{batch, changed}}
+	}
+	for _, name := range []string{"subtasks", "dod"} {
+		array := maps.Clone(properties[name].(map[string]any))
+		array["minItems"] = 1
+		properties[name] = array
+	}
+	if input.Handler != authoring.HandlerRepair || !slices.ContainsFunc(input.ApprovedChecks, func(check protocol.DevelopmentCheck) bool {
+		return check.Purpose == protocol.CheckFullBuild || check.Purpose == protocol.CheckFullTests || check.Purpose == protocol.CheckEdit
+	}) {
+		checks := maps.Clone(properties["checks"].(map[string]any))
+		checks["minItems"] = 1
+		properties["checks"] = checks
+		batch["required"] = append(batch["required"].([]any), "checks")
+	}
+	artifacts := maps.Clone(properties["artifacts"].(map[string]any))
+	delete(artifacts, "minItems")
+	properties["artifacts"] = artifacts
+	batch["anyOf"] = []any{
+		map[string]any{"required": []string{"artifacts"}, "properties": map[string]any{"artifacts": map[string]any{"minItems": 1}}},
+		map[string]any{"required": []string{"newArtifacts"}, "properties": map[string]any{"newArtifacts": map[string]any{"minItems": 1}}},
+	}
+}
+
 func completedSchema(input protocol.WorkerInput, target any) (map[string]any, error) {
 	body, err := resultTypeSchema(reflect.TypeOf(target))
 	if err != nil {
@@ -245,96 +339,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		}
 	}
 	if plan, ok := fields["granularityReview"].(map[string]any); ok {
-		batch := plan["properties"].(map[string]any)["batches"].(map[string]any)["items"].(map[string]any)
-		properties := batch["properties"].(map[string]any)
-		if len(input.RequirementPoints) > 0 {
-			ids := []string{}
-			for _, point := range input.RequirementPoints {
-				ids = append(ids, point.ID)
-			}
-			properties["requirements"] = map[string]any{"type": "array", "items": indexSchema(ids), "uniqueItems": true, "description": "Select confirmed points assigned to this batch by their published positions."}
-			batch["required"] = append(batch["required"].([]any), "requirements")
-		} else {
-			delete(properties, "requirements")
-		}
-		location := LocationSchema(false)
-		delete(location["properties"].(map[string]any), "line")
-		location["description"] = "Select one original read number or listing/entry numbers for the file. The program supplies its path."
-		properties["artifacts"] = map[string]any{"type": "array", "items": location, "minItems": 1}
-		command := map[string]any{"type": "string", "minLength": 1}
-		purpose := map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}
-		alternatives := []any{}
-		if len(input.ApprovedChecks) > 0 {
-			ids, commands := []string{}, []string{}
-			for _, check := range input.ApprovedChecks {
-				ids, commands = append(ids, check.ID), append(commands, check.Command)
-			}
-			alternatives = append(alternatives, fixedObject(map[string]any{"reuse": indexSchema(ids)}, []string{"reuse"}))
-			command["not"] = map[string]any{"enum": commands}
-			if input.Handler == authoring.HandlerRepair {
-				purpose["enum"] = []string{""}
-			}
-		}
-		if proposesVerificationGoals(input) {
-			alternatives = append(alternatives, fixedObject(map[string]any{"goal": map[string]any{"type": "string", "minLength": 1}, "purpose": map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}}, []string{"goal"}))
-		} else {
-			alternatives = append(alternatives, fixedObject(map[string]any{"command": command, "purpose": purpose}, []string{"command"}))
-		}
-		check := map[string]any{"anyOf": alternatives, "description": "Reuse an original approved check or author a genuinely new local invocation."}
-		if proposesVerificationGoals(input) {
-			check["description"] = "Reuse an original approved check or declare a missing verification goal for the developer to prepare."
-		}
-		properties["checks"] = map[string]any{"type": "array", "items": check}
-		delete(properties, "route")
-		if len(input.AvailableRouteCandidates) > 0 {
-			properties["route"] = fixedObject(map[string]any{
-				"selected": map[string]any{"type": "array", "items": indexSchema(input.AvailableRouteCandidates), "minItems": 1, "uniqueItems": true},
-			}, []string{"selected"})
-		}
-		for _, name := range []string{"subtasks", "dod"} {
-			delete(properties[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any), "reuse")
-			delete(properties[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any), "remove")
-		}
-		delete(properties, "remove")
-		delete(properties, "reuse")
-		if input.ApprovedPlan != nil && len(input.ApprovedPlan.Batches) > 0 {
-			changed := maps.Clone(batch)
-			changed["properties"] = maps.Clone(properties)
-			changed["properties"].(map[string]any)["reuse"] = map[string]any{"type": "integer", "minimum": 1, "maximum": len(input.ApprovedPlan.Batches)}
-			for _, name := range []string{"subtasks", "dod"} {
-				array := maps.Clone(properties[name].(map[string]any))
-				changed["properties"].(map[string]any)[name] = array
-				item := array["items"].(map[string]any)
-				original := fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}, "description": map[string]any{"type": "string", "minLength": 1}, "remove": map[string]any{"type": "boolean"}}, []string{"reuse"})
-				array["items"] = map[string]any{"anyOf": []any{item, original}}
-			}
-			changed["properties"].(map[string]any)["remove"] = map[string]any{"type": "boolean"}
-			plan["required"] = []any{}
-			plan["description"] = "Change only new semantics of the published approvedPlan; omitted fields and original batches are retained. Explicit batches [] clears the list; reuse with remove:true removes an original batch."
-			changed["required"] = []any{"reuse"}
-			changed["description"] = "Select an original confirmed batch and supply only changed semantics. Omitted content, identities, dependencies, checks and route are carried by the program."
-			plan["properties"].(map[string]any)["batches"].(map[string]any)["items"] = map[string]any{"anyOf": []any{batch, changed}}
-		}
-		for _, name := range []string{"subtasks", "dod"} {
-			array := maps.Clone(properties[name].(map[string]any))
-			array["minItems"] = 1
-			properties[name] = array
-		}
-		if input.Handler != authoring.HandlerRepair || !slices.ContainsFunc(input.ApprovedChecks, func(check protocol.DevelopmentCheck) bool {
-			return check.Purpose == protocol.CheckFullBuild || check.Purpose == protocol.CheckFullTests || check.Purpose == protocol.CheckEdit
-		}) {
-			checks := maps.Clone(properties["checks"].(map[string]any))
-			checks["minItems"] = 1
-			properties["checks"] = checks
-			batch["required"] = append(batch["required"].([]any), "checks")
-		}
-		artifacts := maps.Clone(properties["artifacts"].(map[string]any))
-		delete(artifacts, "minItems")
-		properties["artifacts"] = artifacts
-		batch["anyOf"] = []any{
-			map[string]any{"required": []string{"artifacts"}, "properties": map[string]any{"artifacts": map[string]any{"minItems": 1}}},
-			map[string]any{"required": []string{"newArtifacts"}, "properties": map[string]any{"newArtifacts": map[string]any{"minItems": 1}}},
-		}
+		granularityReviewSchema(input, plan)
 	}
 	if input.Handler == authoring.HandlerDevelopmentBatch {
 		pending, positions, commands := pendingDevelopmentCommands(input)
@@ -393,90 +398,9 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		return body, nil
 	}
 	if input.Handler == authoring.HandlerValidationObservation {
-		if input.Validation.Observation == nil {
-			return nil, fmt.Errorf("semantic worker lacks current issued duties")
+		if err := observationSchema(input, body, fields); err != nil {
+			return nil, err
 		}
-		findings, scopes, impacts, suggestions := []any{}, []any{}, []any{}, []any{}
-		observation := input.Validation.Observation
-		for index, source := range observation.Findings {
-			item, err := resultTypeSchema(reflect.TypeOf(FindingJudgment{}))
-			if err != nil {
-				return nil, err
-			}
-			item["description"] = fmt.Sprintf("Judge current finding %d from context findings.", index+1)
-			properties := item["properties"].(map[string]any)
-			properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "SAME_AS", "DISMISSED"}}
-			candidates := []int{}
-			for candidate := 1; candidate <= len(observation.Problems)+len(observation.Findings); candidate++ {
-				if candidate != len(observation.Problems)+index+1 {
-					candidates = append(candidates, candidate)
-				}
-			}
-			if len(candidates) == 0 {
-				delete(properties, "sameAs")
-				properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "DISMISSED"}}
-			} else {
-				properties["sameAs"] = map[string]any{"type": "integer", "enum": candidates, "description": "Select a related candidate by context related order: existing problems first, then current findings. A selected current finding must be judged NEW in this result. Omit unless decision is SAME_AS."}
-			}
-			if source.Finding.ExecutionFailure != nil {
-				delete(properties, "severity")
-				delete(properties, "severityRationale")
-				delete(properties["verification"].(map[string]any)["properties"].(map[string]any), "severity")
-			} else {
-				properties["severity"] = map[string]any{"type": "string", "minLength": 1, "enum": review.Severities()}
-				properties["severityRationale"] = map[string]any{"type": "string", "minLength": 1}
-				item["required"] = append(item["required"].([]any), "severity", "severityRationale")
-				verification := properties["verification"].(map[string]any)
-				verification["properties"].(map[string]any)["severity"] = map[string]any{"type": "string", "minLength": 1}
-				verification["required"] = append(verification["required"].([]any), "severity")
-			}
-			findings = append(findings, item)
-		}
-		for _, source := range input.Validation.Observation.Scopes {
-			item, err := resultTypeSchema(reflect.TypeOf(ScopeJudgment{}))
-			if err != nil {
-				return nil, err
-			}
-			item["description"] = "Judge this issued QA scope in context scopes order."
-			item["properties"].(map[string]any)["cases"].(map[string]any)["items"] = indexSchema(source.ApprovedCases)
-			scopes = append(scopes, item)
-		}
-		for range input.Validation.Observation.GateImpacts {
-			item, err := resultTypeSchema(reflect.TypeOf(ImpactJudgment{}))
-			if err != nil {
-				return nil, err
-			}
-			item["description"] = "Judge this issued gate impact in context gateImpacts order."
-			item["properties"].(map[string]any)["decision"] = map[string]any{"type": "string", "enum": []string{"INHERIT", "RERUN"}}
-			impacts = append(impacts, item)
-		}
-		for _, source := range input.Validation.Observation.Suggestions {
-			item, err := resultTypeSchema(reflect.TypeOf(SuggestionJudgment{}))
-			if err != nil {
-				return nil, err
-			}
-			item["description"] = "Judge this issued optional suggestion in context suggestions order."
-			properties := item["properties"].(map[string]any)
-			properties["decision"] = map[string]any{"type": "string", "enum": []string{"ACCEPT", "DEFER", "DECLINE"}}
-			cases := []string{}
-			for _, entry := range source.Manifest.Cases {
-				cases = append(cases, entry.CaseID)
-			}
-			properties["affectedCases"].(map[string]any)["items"] = indexSchema(cases)
-			suggestions = append(suggestions, item)
-		}
-		if len(suggestions) == 0 {
-			delete(fields, "suggestions")
-		} else {
-			body["required"] = append(body["required"].([]any), "suggestions")
-		}
-		for name, items := range map[string][]any{"findings": findings, "scopes": scopes, "gateImpacts": impacts, "suggestions": suggestions} {
-			if name == "suggestions" && len(items) == 0 {
-				continue
-			}
-			fields[name] = orderedSchema(items)
-		}
-		return body, nil
 	}
 
 	if batch := completionBatch(input); batch != nil && fields["completion"] != nil {
@@ -506,124 +430,9 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		fields["records"] = comparisonSchema(input.Validation.Repair.VerificationCases, item, false)
 	}
 	if input.Handler == authoring.HandlerQADesign {
-		whitebox := input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
-		if len(input.Validation.AffectedCases) > 0 {
-			cases := []any{}
-			for _, id := range input.Validation.AffectedCases {
-				item, err := resultTypeSchema(reflect.TypeOf(CaseChange{}))
-				if err != nil {
-					return nil, err
-				}
-				item["description"] = "Change only this affected case in context revision order; omitted fields retain original semantics."
-				for _, original := range input.Validation.Manifest.Cases {
-					if original.CaseID == id {
-						item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(original.Operations)
-						if err != nil {
-							return nil, err
-						}
-					}
-				}
-				if whitebox {
-					for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-						delete(item["properties"].(map[string]any), field)
-					}
-				} else {
-					delete(item["properties"].(map[string]any), "test")
-				}
-				cases = append(cases, item)
-			}
-			fields["cases"] = orderedSchema(cases)
-			shared := []any{}
-			for _, step := range revisionSharedSteps(input.Validation) {
-				item, err := resultTypeSchema(reflect.TypeOf(SharedStepChange{}))
-				if err != nil {
-					return nil, err
-				}
-				item["description"] = "Change only this referenced shared instruction in original order; omitted fields retain original semantics."
-				item["properties"].(map[string]any)["artifacts"] = stringRevisionSchema(step.Artifacts)
-				item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(step.Operations)
-				if err != nil {
-					return nil, err
-				}
-				shared = append(shared, item)
-			}
-			fields["sharedSteps"] = orderedSchema(shared)
-			return body, nil
+		if err := qaDesignSchema(input, fields); err != nil {
+			return nil, err
 		}
-		cases, shared := [][]coverage.Operation{}, [][]coverage.Operation{}
-		for _, item := range input.Validation.Manifest.Cases {
-			cases = append(cases, item.Operations)
-		}
-		for _, item := range input.Validation.Manifest.SharedSteps {
-			shared = append(shared, item.Operations)
-		}
-		for _, family := range []struct {
-			field, selection string
-			change           reflect.Type
-			operations       [][]coverage.Operation
-		}{
-			{"cases", "case", reflect.TypeOf(CaseChange{}), cases},
-			{"sharedSteps", "step", reflect.TypeOf(SharedStepChange{}), shared},
-		} {
-			if len(family.operations) == 0 {
-				continue
-			}
-			array := fields[family.field].(map[string]any)
-			original := array["items"].(map[string]any)
-			delete(original["properties"].(map[string]any), family.selection)
-			alternatives := []any{original}
-			for index, operations := range family.operations {
-				change, err := resultTypeSchema(family.change)
-				if err != nil {
-					return nil, err
-				}
-				properties := change["properties"].(map[string]any)
-				delete(properties, "remove")
-				properties[family.selection] = map[string]any{"type": "integer", "enum": []int{index + 1}}
-				if family.field == "sharedSteps" {
-					properties["artifacts"] = stringRevisionSchema(input.Validation.Manifest.SharedSteps[index].Artifacts)
-				}
-				properties["operations"], err = operationRevisionSchema(operations)
-				if err != nil {
-					return nil, err
-				}
-				change["required"] = []any{family.selection}
-				change["description"] = "Select this existing item and supply only changed semantic fields; omitted values retain original content."
-				if family.field == "cases" {
-					if whitebox {
-						for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-							delete(properties, field)
-						}
-					} else {
-						delete(properties, "test")
-					}
-				}
-				alternatives = append(alternatives, change)
-			}
-			array["items"] = map[string]any{"anyOf": alternatives}
-		}
-		item := fields["cases"].(map[string]any)["items"].(map[string]any)
-		if branches, ok := item["anyOf"].([]any); ok {
-			item = branches[0].(map[string]any)
-		}
-		if whitebox {
-			for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-				delete(item["properties"].(map[string]any), field)
-			}
-			item["properties"].(map[string]any)["operations"].(map[string]any)["minItems"] = 1
-			item["oneOf"] = []any{
-				map[string]any{"required": []string{"test"}, "not": map[string]any{"required": []string{"operations"}}},
-				map[string]any{"required": []string{"operations"}, "not": map[string]any{"required": []string{"test"}}},
-			}
-		} else {
-			delete(item["properties"].(map[string]any), "test")
-		}
-
-		items := []any{}
-		for range input.Validation.Manifest.Points {
-			items = append(items, map[string]any{"anyOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": "Choose cases for this point in context coverage order. Null retains its relation; [] clears it."}}})
-		}
-		fields["coverage"] = orderedSchema(items)
 	}
 	if input.Handler == authoring.HandlerQAReview {
 		sources, points, cases, shared := slices.Clone(input.Validation.Manifest.Sources), []string{}, []string{}, []string{}
@@ -673,6 +482,217 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 	}
 
 	return body, nil
+}
+
+// qaDesignSchema shapes a QA design result: a revision of affected cases, or a complete case contract.
+func qaDesignSchema(input protocol.WorkerInput, fields map[string]any) error {
+	whitebox := input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
+	if len(input.Validation.AffectedCases) > 0 {
+		cases := []any{}
+		for _, id := range input.Validation.AffectedCases {
+			item, err := resultTypeSchema(reflect.TypeOf(CaseChange{}))
+			if err != nil {
+				return err
+			}
+			item["description"] = "Change only this affected case in context revision order; omitted fields retain original semantics."
+			for _, original := range input.Validation.Manifest.Cases {
+				if original.CaseID == id {
+					item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(original.Operations)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if whitebox {
+				for _, field := range []string{"publicEntry", "preconditions", "steps"} {
+					delete(item["properties"].(map[string]any), field)
+				}
+			} else {
+				delete(item["properties"].(map[string]any), "test")
+			}
+			cases = append(cases, item)
+		}
+		fields["cases"] = orderedSchema(cases)
+		shared := []any{}
+		for _, step := range revisionSharedSteps(input.Validation) {
+			item, err := resultTypeSchema(reflect.TypeOf(SharedStepChange{}))
+			if err != nil {
+				return err
+			}
+			item["description"] = "Change only this referenced shared instruction in original order; omitted fields retain original semantics."
+			item["properties"].(map[string]any)["artifacts"] = stringRevisionSchema(step.Artifacts)
+			item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(step.Operations)
+			if err != nil {
+				return err
+			}
+			shared = append(shared, item)
+		}
+		fields["sharedSteps"] = orderedSchema(shared)
+		return nil
+	}
+	cases, shared := [][]coverage.Operation{}, [][]coverage.Operation{}
+	for _, item := range input.Validation.Manifest.Cases {
+		cases = append(cases, item.Operations)
+	}
+	for _, item := range input.Validation.Manifest.SharedSteps {
+		shared = append(shared, item.Operations)
+	}
+	for _, family := range []struct {
+		field, selection string
+		change           reflect.Type
+		operations       [][]coverage.Operation
+	}{
+		{"cases", "case", reflect.TypeOf(CaseChange{}), cases},
+		{"sharedSteps", "step", reflect.TypeOf(SharedStepChange{}), shared},
+	} {
+		if len(family.operations) == 0 {
+			continue
+		}
+		array := fields[family.field].(map[string]any)
+		original := array["items"].(map[string]any)
+		delete(original["properties"].(map[string]any), family.selection)
+		alternatives := []any{original}
+		for index, operations := range family.operations {
+			change, err := resultTypeSchema(family.change)
+			if err != nil {
+				return err
+			}
+			properties := change["properties"].(map[string]any)
+			delete(properties, "remove")
+			properties[family.selection] = map[string]any{"type": "integer", "enum": []int{index + 1}}
+			if family.field == "sharedSteps" {
+				properties["artifacts"] = stringRevisionSchema(input.Validation.Manifest.SharedSteps[index].Artifacts)
+			}
+			properties["operations"], err = operationRevisionSchema(operations)
+			if err != nil {
+				return err
+			}
+			change["required"] = []any{family.selection}
+			change["description"] = "Select this existing item and supply only changed semantic fields; omitted values retain original content."
+			if family.field == "cases" {
+				if whitebox {
+					for _, field := range []string{"publicEntry", "preconditions", "steps"} {
+						delete(properties, field)
+					}
+				} else {
+					delete(properties, "test")
+				}
+			}
+			alternatives = append(alternatives, change)
+		}
+		array["items"] = map[string]any{"anyOf": alternatives}
+	}
+	item := fields["cases"].(map[string]any)["items"].(map[string]any)
+	if branches, ok := item["anyOf"].([]any); ok {
+		item = branches[0].(map[string]any)
+	}
+	if whitebox {
+		for _, field := range []string{"publicEntry", "preconditions", "steps"} {
+			delete(item["properties"].(map[string]any), field)
+		}
+		item["properties"].(map[string]any)["operations"].(map[string]any)["minItems"] = 1
+		item["oneOf"] = []any{
+			map[string]any{"required": []string{"test"}, "not": map[string]any{"required": []string{"operations"}}},
+			map[string]any{"required": []string{"operations"}, "not": map[string]any{"required": []string{"test"}}},
+		}
+	} else {
+		delete(item["properties"].(map[string]any), "test")
+	}
+
+	items := []any{}
+	for range input.Validation.Manifest.Points {
+		items = append(items, map[string]any{"anyOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": "Choose cases for this point in context coverage order. Null retains its relation; [] clears it."}}})
+	}
+	fields["coverage"] = orderedSchema(items)
+	return nil
+}
+
+// observationSchema asks a validation observer to judge each finding, scope and gate impact it was issued.
+func observationSchema(input protocol.WorkerInput, body, fields map[string]any) error {
+	if input.Validation.Observation == nil {
+		return fmt.Errorf("semantic worker lacks current issued duties")
+	}
+	findings, scopes, impacts, suggestions := []any{}, []any{}, []any{}, []any{}
+	observation := input.Validation.Observation
+	for index, source := range observation.Findings {
+		item, err := resultTypeSchema(reflect.TypeOf(FindingJudgment{}))
+		if err != nil {
+			return err
+		}
+		item["description"] = fmt.Sprintf("Judge current finding %d from context findings.", index+1)
+		properties := item["properties"].(map[string]any)
+		properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "SAME_AS", "DISMISSED"}}
+		candidates := []int{}
+		for candidate := 1; candidate <= len(observation.Problems)+len(observation.Findings); candidate++ {
+			if candidate != len(observation.Problems)+index+1 {
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) == 0 {
+			delete(properties, "sameAs")
+			properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "DISMISSED"}}
+		} else {
+			properties["sameAs"] = map[string]any{"type": "integer", "enum": candidates, "description": "Select a related candidate by context related order: existing problems first, then current findings. A selected current finding must be judged NEW in this result. Omit unless decision is SAME_AS."}
+		}
+		if source.Finding.ExecutionFailure != nil {
+			delete(properties, "severity")
+			delete(properties, "severityRationale")
+			delete(properties["verification"].(map[string]any)["properties"].(map[string]any), "severity")
+		} else {
+			properties["severity"] = map[string]any{"type": "string", "minLength": 1, "enum": review.Severities()}
+			properties["severityRationale"] = map[string]any{"type": "string", "minLength": 1}
+			item["required"] = append(item["required"].([]any), "severity", "severityRationale")
+			verification := properties["verification"].(map[string]any)
+			verification["properties"].(map[string]any)["severity"] = map[string]any{"type": "string", "minLength": 1}
+			verification["required"] = append(verification["required"].([]any), "severity")
+		}
+		findings = append(findings, item)
+	}
+	for _, source := range input.Validation.Observation.Scopes {
+		item, err := resultTypeSchema(reflect.TypeOf(ScopeJudgment{}))
+		if err != nil {
+			return err
+		}
+		item["description"] = "Judge this issued QA scope in context scopes order."
+		item["properties"].(map[string]any)["cases"].(map[string]any)["items"] = indexSchema(source.ApprovedCases)
+		scopes = append(scopes, item)
+	}
+	for range input.Validation.Observation.GateImpacts {
+		item, err := resultTypeSchema(reflect.TypeOf(ImpactJudgment{}))
+		if err != nil {
+			return err
+		}
+		item["description"] = "Judge this issued gate impact in context gateImpacts order."
+		item["properties"].(map[string]any)["decision"] = map[string]any{"type": "string", "enum": []string{"INHERIT", "RERUN"}}
+		impacts = append(impacts, item)
+	}
+	for _, source := range input.Validation.Observation.Suggestions {
+		item, err := resultTypeSchema(reflect.TypeOf(SuggestionJudgment{}))
+		if err != nil {
+			return err
+		}
+		item["description"] = "Judge this issued optional suggestion in context suggestions order."
+		properties := item["properties"].(map[string]any)
+		properties["decision"] = map[string]any{"type": "string", "enum": []string{"ACCEPT", "DEFER", "DECLINE"}}
+		cases := []string{}
+		for _, entry := range source.Manifest.Cases {
+			cases = append(cases, entry.CaseID)
+		}
+		properties["affectedCases"].(map[string]any)["items"] = indexSchema(cases)
+		suggestions = append(suggestions, item)
+	}
+	if len(suggestions) == 0 {
+		delete(fields, "suggestions")
+	} else {
+		body["required"] = append(body["required"].([]any), "suggestions")
+	}
+	for name, items := range map[string][]any{"findings": findings, "scopes": scopes, "gateImpacts": impacts, "suggestions": suggestions} {
+		if name == "suggestions" && len(items) == 0 {
+			continue
+		}
+		fields[name] = orderedSchema(items)
+	}
+	return nil
 }
 
 func resultTypeSchema(value reflect.Type, stable ...bool) (map[string]any, error) {
