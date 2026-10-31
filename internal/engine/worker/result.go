@@ -447,258 +447,24 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 			body.Suggestions = append(body.Suggestions, protocol.QASuggestion{Severity: suggestion.Severity, Message: suggestion.Message, Reason: suggestion.Reason})
 		}
 		if value.Validation.Manifest != nil {
-			manifest := coverage.AcceptanceManifest{}
-			for _, item := range v.Manifest.SharedSteps {
-				step := coverage.SharedStep{Artifacts: item.Artifacts, Independent: item.Independent, ID: item.ID, Procedure: item.Procedure, Operations: slices.Clone(item.Operations)}
-				if item.Files != nil {
-					step.Files, err = selectedTestFiles(*item.Files, locationFacts)
-					if err != nil {
-						return protocol.Event{}, err
-					}
-				} else {
-					for _, original := range issued.Manifest.SharedSteps {
-						if original.ID == item.ID {
-							step.Files = slices.Clone(original.Files)
-						}
-					}
-				}
-				manifest.SharedSteps = append(manifest.SharedSteps, step)
-			}
-			for _, item := range v.Manifest.Cases {
-				c := coverage.AcceptanceCase{Operations: slices.Clone(item.Operations), Scenario: item.Scenario, SharedSteps: slices.Clone(item.SharedSteps), CaseID: item.CaseID, PublicEntry: item.PublicEntry, Preconditions: item.Preconditions, Steps: item.Steps, Oracle: item.Oracle}
-				if item.Files != nil {
-					c.Files, err = selectedTestFiles(*item.Files, locationFacts)
-					if err != nil {
-						return protocol.Event{}, err
-					}
-				} else {
-					for _, original := range issued.Manifest.Cases {
-						if original.CaseID == item.CaseID {
-							c.Files = slices.Clone(original.Files)
-						}
-					}
-				}
-				originalRef := ""
-				for _, original := range issued.Manifest.Cases {
-					if original.CaseID == item.CaseID {
-						originalRef = original.TestRef
-					}
-				}
-				c.TestRef, err = selectedTestRef(item, &c.Files, originalRef, locationFacts)
-				if err != nil {
-					return protocol.Event{}, err
-				}
-				manifest.Cases = append(manifest.Cases, c)
-			}
-			manifest.Binding, manifest.Sources, manifest.Points = issued.Manifest.Binding, slices.Clone(issued.Manifest.Sources), slices.Clone(issued.Manifest.Points)
-			for i := range manifest.Cases {
-				manifest.Cases[i].Mode = coverage.CaseMode(manifest.Binding.ReviewKind)
-			}
-			points := map[string]bool{}
-			for _, point := range issued.Manifest.Points {
-				points[point.PointID] = true
-			}
-			// Coverage selects relations; existing relations retain their original
-			// representation and order so unchanged approval evidence stays exact.
-			for _, edge := range issued.Manifest.Edges {
-				selected, replaced := v.Manifest.Coverage[edge.PointID]
-				if (!replaced || slices.Contains(selected, edge.CaseID)) && ((!v.Manifest.Replace && !slices.Contains(v.Manifest.RemoveCases, edge.CaseID)) || slices.ContainsFunc(manifest.Cases, func(item coverage.AcceptanceCase) bool { return item.CaseID == edge.CaseID })) {
-					manifest.Edges = append(manifest.Edges, edge)
-				}
-			}
-			for _, point := range sortedKeys(v.Manifest.Coverage) {
-				if !points[point] {
-					return protocol.Event{}, fmt.Errorf("coverage selects unknown point: %s", point)
-				}
-				for _, caseID := range v.Manifest.Coverage[point] {
-					for _, link := range issued.SourcePoints {
-						if link.PointID != point || slices.ContainsFunc(manifest.Edges, func(edge coverage.CoverageEdge) bool {
-							return edge.SourceID == link.SourceID && edge.PointID == point && edge.CaseID == caseID
-						}) {
-							continue
-						}
-						manifest.Edges = append(manifest.Edges, coverage.CoverageEdge{ReviewKind: manifest.Binding.ReviewKind, SourceID: link.SourceID, PointID: point, CaseID: caseID})
-					}
-				}
-			}
-			change := protocol.QADesignChange{Replace: v.Manifest.Replace, RemoveCases: v.Manifest.RemoveCases, RemoveSharedSteps: v.Manifest.RemoveSharedSteps}
-			for point := range v.Manifest.Coverage {
-				change.CoveragePoints = append(change.CoveragePoints, point)
-			}
-			slices.Sort(change.CoveragePoints)
-			manifest, err = protocol.MergeQADesign(issued.Manifest, manifest, change)
-			if err != nil {
+			if err := decodeManifestResult(input, v, paths, locationFacts, &body); err != nil {
 				return protocol.Event{}, err
-			}
-			body.Manifest, body.DesignChange = &manifest, &change
-			if input.Handler == authoring.HandlerQADesign && manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
-				if paths == nil {
-					return protocol.Event{}, fmt.Errorf("whitebox design requires original native terminal path facts")
-				}
-				body.Development = &protocol.DevelopmentEvidence{Paths: slices.Clone(paths)}
 			}
 		}
 		if value.Validation.Review != nil {
-			if issued.ReviewScope == "" {
-				return protocol.Event{}, fmt.Errorf("case review lacks issued scope")
-			}
-			result := coverage.ReviewResult{Binding: issued.Manifest.Binding, Scope: issued.ReviewScope}
-			sources := slices.Clone(issued.Manifest.Sources)
-			points, cases, shared := []string{}, []string{}, []string{}
-			for _, point := range issued.Manifest.Points {
-				points = append(points, point.PointID)
-			}
-			for _, item := range issued.Manifest.Cases {
-				cases = append(cases, item.CaseID)
-			}
-			for _, item := range issued.Manifest.SharedSteps {
-				shared = append(shared, item.ID)
-			}
-			var err error
-			if result.SourceDecisions, err = decisions(value.Validation.Review.SourceDecisions, sources, nil); err != nil {
+			if err := decodeCaseReviewResult(input, v, &body); err != nil {
 				return protocol.Event{}, err
 			}
-			if result.PointDecisions, err = decisions(value.Validation.Review.PointDecisions, points, nil); err != nil {
-				return protocol.Event{}, err
-			}
-			if result.CaseDecisions, err = decisions(value.Validation.Review.CaseDecisions, cases, issued.InheritableReviews); err != nil {
-				return protocol.Event{}, err
-			}
-			if result.SharedStepDecisions, err = decisions(value.Validation.Review.SharedStepDecisions, shared, issued.InheritableSharedReviews); err != nil {
-				return protocol.Event{}, err
-			}
-			result.SetStatus = result.Verdict()
-			body.Status = string(result.SetStatus)
-			for _, id := range sources {
-				if !slices.ContainsFunc(issued.Manifest.Edges, func(edge coverage.CoverageEdge) bool { return edge.SourceID == id }) {
-					result.UnboundSources = append(result.UnboundSources, id)
-				}
-			}
-			for _, id := range points {
-				if !slices.ContainsFunc(issued.Manifest.Edges, func(edge coverage.CoverageEdge) bool { return edge.PointID == id }) {
-					result.UnboundPoints = append(result.UnboundPoints, id)
-				}
-			}
-			for _, id := range cases {
-				if !slices.ContainsFunc(issued.Manifest.Edges, func(edge coverage.CoverageEdge) bool { return edge.CaseID == id }) {
-					result.UnboundCases = append(result.UnboundCases, id)
-				}
-			}
-			body.Review = &result
 		}
 		if v.RepairVerification != nil {
-			if input.Handler != authoring.HandlerRepairVerify || issued.Repair == nil || issued.Repair.FinalCandidate == nil {
-				return protocol.Event{}, fmt.Errorf("repair comparison lacks its issued native responsibility")
-			}
-			repairRecords, err := observations(v.RepairVerification.Records, issued.Repair.VerificationCases)
-			if err != nil {
+			if err := decodeRepairVerificationResult(input, v, &body); err != nil {
 				return protocol.Event{}, err
 			}
-			if len(repairRecords) != len(issued.Repair.VerificationCases) {
-				return protocol.Event{}, fmt.Errorf("repair comparison must cover exactly its issued affected cases")
-			}
-			d := protocol.DevelopmentEvidence{Paths: slices.Clone(issued.Repair.VerificationPaths), AffectedCases: slices.Clone(issued.Repair.VerificationCases), Summary: "Compared the approved affected cases against native execution evidence"}
-			body.Status = protocol.OutcomePass
-			for _, caseID := range issued.Repair.VerificationCases {
-				index := slices.IndexFunc(issued.ExecutionFacts, func(fact protocol.ExecutionFact) bool { return fact.CaseID == caseID })
-				if index < 0 {
-					return protocol.Event{}, fmt.Errorf("repair case has no complete issued native facts: %s", caseID)
-				}
-				comparison, present := repairRecords[caseID]
-				if !present || strings.TrimSpace(comparison.Comparison) == "" || comparison.Result != coverage.ExecutedPass && comparison.Result != coverage.ExecutedFail {
-					return protocol.Event{}, fmt.Errorf("repair case lacks an oracle comparison: %s", caseID)
-				}
-				procedure, observation, err := issued.ExecutionFacts[index].Render()
-				if err != nil {
-					return protocol.Event{}, err
-				}
-				for _, operation := range issued.ExecutionFacts[index].Operations {
-					if operation.Parameters.QA.GoTestRef != "" && operation.Evidence.GoResult != "pass" && comparison.Result == coverage.ExecutedPass {
-						return protocol.Event{}, fmt.Errorf("repair Go test did not actually pass: %s", caseID)
-					}
-				}
-				var mode coverage.ReviewKind
-				for _, manifest := range issued.Contract.Manifests {
-					if slices.ContainsFunc(manifest.Cases, func(item coverage.AcceptanceCase) bool { return item.CaseID == caseID }) {
-						mode = manifest.Binding.ReviewKind
-					}
-				}
-				d.CaseRuns = append(d.CaseRuns, protocol.RepairCaseEvidence{Mode: mode, CaseID: caseID, Procedure: procedure, Observation: observation, Comparison: comparison.Comparison, Result: comparison.Result})
-				if comparison.Result != coverage.ExecutedPass {
-					body.Status = protocol.OutcomeFail
-				}
-			}
-			body.Development = &d
 		}
 
 		if value.Validation.Execution != nil {
-			if issued.Execution == nil || issued.Whitelist == nil {
-				return protocol.Event{}, fmt.Errorf("execution lacks issued whitelist and binding")
-			}
-			records, err := observations(value.Validation.Execution.Records, executionCaseIDs(issued))
-			if err != nil {
+			if err := decodeExecutionResult(input, v, &body); err != nil {
 				return protocol.Event{}, err
-			}
-			report := coverage.ExecutionReport{Binding: *issued.Execution}
-			report.Binding.ActualCaseIDs = nil
-			for _, caseID := range sortedKeys(records) {
-				if !slices.Contains(issued.PendingCases, caseID) || !slices.Contains(issued.RequiredCases, caseID) {
-					return protocol.Event{}, fmt.Errorf("execution selects a case outside pending scope: %s", caseID)
-				}
-				index := slices.IndexFunc(issued.ExecutionFacts, func(fact protocol.ExecutionFact) bool { return fact.CaseID == caseID })
-				if index < 0 {
-					return protocol.Event{}, fmt.Errorf("execution case has no issued complete native facts: %s", caseID)
-				}
-				fact := issued.ExecutionFacts[index]
-				procedure, actual, err := fact.Render()
-				if err != nil {
-					return protocol.Event{}, err
-				}
-				observation := records[caseID]
-				if strings.TrimSpace(observation.Comparison) == "" || observation.Result != coverage.ExecutedPass && observation.Result != coverage.ExecutedFail {
-					return protocol.Event{}, fmt.Errorf("case judgment requires a complete oracle comparison: %s", caseID)
-				}
-				for _, op := range fact.Operations {
-					if op.Parameters.QA.GoTestRef != "" && op.Evidence.GoResult != "pass" && observation.Result == coverage.ExecutedPass {
-						return protocol.Event{}, fmt.Errorf("Go test did not actually pass: %s", caseID)
-					}
-				}
-				for _, edge := range issued.Whitelist.Entries {
-					complete := slices.ContainsFunc(issued.Completed, func(row coverage.ExecutionRecord) bool {
-						return row.ReviewKind == edge.ReviewKind && row.SourceID == edge.SourceID && row.PointID == edge.PointID && row.CaseID == edge.CaseID
-					})
-					if edge.CaseID == caseID && !complete {
-						report.Records = append(report.Records, coverage.ExecutionRecord{ReviewKind: edge.ReviewKind, SourceID: edge.SourceID, PointID: edge.PointID, CaseID: caseID, Procedure: procedure, Observation: actual, Comparison: observation.Comparison, Result: observation.Result, Provenance: coverage.ProvenanceExecuted})
-					}
-				}
-			}
-			for _, inherited := range issued.Inherited {
-				if !slices.ContainsFunc(issued.Completed, func(row coverage.ExecutionRecord) bool { return sameEdge(row, inherited) }) {
-					report.Records = append(report.Records, inherited)
-				}
-			}
-			for _, row := range report.Records {
-				if !slices.Contains(report.Binding.ActualCaseIDs, row.CaseID) {
-					report.Binding.ActualCaseIDs = append(report.Binding.ActualCaseIDs, row.CaseID)
-				}
-			}
-			slices.Sort(report.Binding.ActualCaseIDs)
-			for _, edge := range issued.Whitelist.Entries {
-				present := func(rows []coverage.ExecutionRecord) bool {
-					return slices.ContainsFunc(rows, func(row coverage.ExecutionRecord) bool {
-						return row.ReviewKind == edge.ReviewKind && row.SourceID == edge.SourceID && row.PointID == edge.PointID && row.CaseID == edge.CaseID
-					})
-				}
-				if !present(report.Records) && !present(issued.Completed) {
-					report.NotExecuted = append(report.NotExecuted, coverage.CoverageEdge{ReviewKind: edge.ReviewKind, SourceID: edge.SourceID, PointID: edge.PointID, CaseID: edge.CaseID})
-				}
-			}
-			body.Tool, body.Environment = protocol.ExecutionIdentities(issued.ExecutionFacts)
-			body.Execution = &report
-			body.Checkpoint = len(report.NotExecuted) > 0
-			body.Status = string(coverage.ExecutionVerdict(append(slices.Clone(issued.Completed), report.Records...)))
-			if body.Checkpoint && body.Status == protocol.OutcomePass {
-				body.Status = ""
 			}
 		}
 		payload.Validation = &body
@@ -708,6 +474,279 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 	}
 	event := protocol.Event{ID: eventID, Kind: protocol.KindWorkerResult, Result: &payload}
 	return event, event.Validate()
+}
+
+// decodeExecutionResult converts a QA execution into its whitelisted evidence.
+func decodeExecutionResult(input protocol.WorkerInput, v *decodedValidation, body *protocol.ValidationResult) error {
+	issued := input.Validation
+	var err error
+	if issued.Execution == nil || issued.Whitelist == nil {
+		return fmt.Errorf("execution lacks issued whitelist and binding")
+	}
+	records, err := observations(v.Execution.Records, executionCaseIDs(issued))
+	if err != nil {
+		return err
+	}
+	report := coverage.ExecutionReport{Binding: *issued.Execution}
+	report.Binding.ActualCaseIDs = nil
+	for _, caseID := range sortedKeys(records) {
+		if !slices.Contains(issued.PendingCases, caseID) || !slices.Contains(issued.RequiredCases, caseID) {
+			return fmt.Errorf("execution selects a case outside pending scope: %s", caseID)
+		}
+		index := slices.IndexFunc(issued.ExecutionFacts, func(fact protocol.ExecutionFact) bool { return fact.CaseID == caseID })
+		if index < 0 {
+			return fmt.Errorf("execution case has no issued complete native facts: %s", caseID)
+		}
+		fact := issued.ExecutionFacts[index]
+		procedure, actual, err := fact.Render()
+		if err != nil {
+			return err
+		}
+		observation := records[caseID]
+		if strings.TrimSpace(observation.Comparison) == "" || observation.Result != coverage.ExecutedPass && observation.Result != coverage.ExecutedFail {
+			return fmt.Errorf("case judgment requires a complete oracle comparison: %s", caseID)
+		}
+		for _, op := range fact.Operations {
+			if op.Parameters.QA.GoTestRef != "" && op.Evidence.GoResult != "pass" && observation.Result == coverage.ExecutedPass {
+				return fmt.Errorf("Go test did not actually pass: %s", caseID)
+			}
+		}
+		for _, edge := range issued.Whitelist.Entries {
+			complete := slices.ContainsFunc(issued.Completed, func(row coverage.ExecutionRecord) bool {
+				return row.ReviewKind == edge.ReviewKind && row.SourceID == edge.SourceID && row.PointID == edge.PointID && row.CaseID == edge.CaseID
+			})
+			if edge.CaseID == caseID && !complete {
+				report.Records = append(report.Records, coverage.ExecutionRecord{ReviewKind: edge.ReviewKind, SourceID: edge.SourceID, PointID: edge.PointID, CaseID: caseID, Procedure: procedure, Observation: actual, Comparison: observation.Comparison, Result: observation.Result, Provenance: coverage.ProvenanceExecuted})
+			}
+		}
+	}
+	for _, inherited := range issued.Inherited {
+		if !slices.ContainsFunc(issued.Completed, func(row coverage.ExecutionRecord) bool { return sameEdge(row, inherited) }) {
+			report.Records = append(report.Records, inherited)
+		}
+	}
+	for _, row := range report.Records {
+		if !slices.Contains(report.Binding.ActualCaseIDs, row.CaseID) {
+			report.Binding.ActualCaseIDs = append(report.Binding.ActualCaseIDs, row.CaseID)
+		}
+	}
+	slices.Sort(report.Binding.ActualCaseIDs)
+	for _, edge := range issued.Whitelist.Entries {
+		present := func(rows []coverage.ExecutionRecord) bool {
+			return slices.ContainsFunc(rows, func(row coverage.ExecutionRecord) bool {
+				return row.ReviewKind == edge.ReviewKind && row.SourceID == edge.SourceID && row.PointID == edge.PointID && row.CaseID == edge.CaseID
+			})
+		}
+		if !present(report.Records) && !present(issued.Completed) {
+			report.NotExecuted = append(report.NotExecuted, coverage.CoverageEdge{ReviewKind: edge.ReviewKind, SourceID: edge.SourceID, PointID: edge.PointID, CaseID: edge.CaseID})
+		}
+	}
+	body.Tool, body.Environment = protocol.ExecutionIdentities(issued.ExecutionFacts)
+	body.Execution = &report
+	body.Checkpoint = len(report.NotExecuted) > 0
+	body.Status = string(coverage.ExecutionVerdict(append(slices.Clone(issued.Completed), report.Records...)))
+	if body.Checkpoint && body.Status == protocol.OutcomePass {
+		body.Status = ""
+	}
+	return nil
+}
+
+// decodeRepairVerificationResult converts a repair verification into its comparison evidence.
+func decodeRepairVerificationResult(input protocol.WorkerInput, v *decodedValidation, body *protocol.ValidationResult) error {
+	issued := input.Validation
+	var err error
+	if input.Handler != authoring.HandlerRepairVerify || issued.Repair == nil || issued.Repair.FinalCandidate == nil {
+		return fmt.Errorf("repair comparison lacks its issued native responsibility")
+	}
+	repairRecords, err := observations(v.RepairVerification.Records, issued.Repair.VerificationCases)
+	if err != nil {
+		return err
+	}
+	if len(repairRecords) != len(issued.Repair.VerificationCases) {
+		return fmt.Errorf("repair comparison must cover exactly its issued affected cases")
+	}
+	d := protocol.DevelopmentEvidence{Paths: slices.Clone(issued.Repair.VerificationPaths), AffectedCases: slices.Clone(issued.Repair.VerificationCases), Summary: "Compared the approved affected cases against native execution evidence"}
+	body.Status = protocol.OutcomePass
+	for _, caseID := range issued.Repair.VerificationCases {
+		index := slices.IndexFunc(issued.ExecutionFacts, func(fact protocol.ExecutionFact) bool { return fact.CaseID == caseID })
+		if index < 0 {
+			return fmt.Errorf("repair case has no complete issued native facts: %s", caseID)
+		}
+		comparison, present := repairRecords[caseID]
+		if !present || strings.TrimSpace(comparison.Comparison) == "" || comparison.Result != coverage.ExecutedPass && comparison.Result != coverage.ExecutedFail {
+			return fmt.Errorf("repair case lacks an oracle comparison: %s", caseID)
+		}
+		procedure, observation, err := issued.ExecutionFacts[index].Render()
+		if err != nil {
+			return err
+		}
+		for _, operation := range issued.ExecutionFacts[index].Operations {
+			if operation.Parameters.QA.GoTestRef != "" && operation.Evidence.GoResult != "pass" && comparison.Result == coverage.ExecutedPass {
+				return fmt.Errorf("repair Go test did not actually pass: %s", caseID)
+			}
+		}
+		var mode coverage.ReviewKind
+		for _, manifest := range issued.Contract.Manifests {
+			if slices.ContainsFunc(manifest.Cases, func(item coverage.AcceptanceCase) bool { return item.CaseID == caseID }) {
+				mode = manifest.Binding.ReviewKind
+			}
+		}
+		d.CaseRuns = append(d.CaseRuns, protocol.RepairCaseEvidence{Mode: mode, CaseID: caseID, Procedure: procedure, Observation: observation, Comparison: comparison.Comparison, Result: comparison.Result})
+		if comparison.Result != coverage.ExecutedPass {
+			body.Status = protocol.OutcomeFail
+		}
+	}
+	body.Development = &d
+	return nil
+}
+
+// decodeCaseReviewResult converts a QA case review into its decisions over the issued manifest.
+func decodeCaseReviewResult(input protocol.WorkerInput, v *decodedValidation, body *protocol.ValidationResult) error {
+	issued := input.Validation
+	if issued.ReviewScope == "" {
+		return fmt.Errorf("case review lacks issued scope")
+	}
+	result := coverage.ReviewResult{Binding: issued.Manifest.Binding, Scope: issued.ReviewScope}
+	sources := slices.Clone(issued.Manifest.Sources)
+	points, cases, shared := []string{}, []string{}, []string{}
+	for _, point := range issued.Manifest.Points {
+		points = append(points, point.PointID)
+	}
+	for _, item := range issued.Manifest.Cases {
+		cases = append(cases, item.CaseID)
+	}
+	for _, item := range issued.Manifest.SharedSteps {
+		shared = append(shared, item.ID)
+	}
+	var err error
+	if result.SourceDecisions, err = decisions(v.Review.SourceDecisions, sources, nil); err != nil {
+		return err
+	}
+	if result.PointDecisions, err = decisions(v.Review.PointDecisions, points, nil); err != nil {
+		return err
+	}
+	if result.CaseDecisions, err = decisions(v.Review.CaseDecisions, cases, issued.InheritableReviews); err != nil {
+		return err
+	}
+	if result.SharedStepDecisions, err = decisions(v.Review.SharedStepDecisions, shared, issued.InheritableSharedReviews); err != nil {
+		return err
+	}
+	result.SetStatus = result.Verdict()
+	body.Status = string(result.SetStatus)
+	for _, id := range sources {
+		if !slices.ContainsFunc(issued.Manifest.Edges, func(edge coverage.CoverageEdge) bool { return edge.SourceID == id }) {
+			result.UnboundSources = append(result.UnboundSources, id)
+		}
+	}
+	for _, id := range points {
+		if !slices.ContainsFunc(issued.Manifest.Edges, func(edge coverage.CoverageEdge) bool { return edge.PointID == id }) {
+			result.UnboundPoints = append(result.UnboundPoints, id)
+		}
+	}
+	for _, id := range cases {
+		if !slices.ContainsFunc(issued.Manifest.Edges, func(edge coverage.CoverageEdge) bool { return edge.CaseID == id }) {
+			result.UnboundCases = append(result.UnboundCases, id)
+		}
+	}
+	body.Review = &result
+	return nil
+}
+
+// decodeManifestResult converts a QA design result into its acceptance manifest.
+func decodeManifestResult(input protocol.WorkerInput, v *decodedValidation, paths []string, locationFacts []LocationFact, body *protocol.ValidationResult) error {
+	issued := input.Validation
+	var err error
+	manifest := coverage.AcceptanceManifest{}
+	for _, item := range v.Manifest.SharedSteps {
+		step := coverage.SharedStep{Artifacts: item.Artifacts, Independent: item.Independent, ID: item.ID, Procedure: item.Procedure, Operations: slices.Clone(item.Operations)}
+		if item.Files != nil {
+			step.Files, err = selectedTestFiles(*item.Files, locationFacts)
+			if err != nil {
+				return err
+			}
+		} else {
+			for _, original := range issued.Manifest.SharedSteps {
+				if original.ID == item.ID {
+					step.Files = slices.Clone(original.Files)
+				}
+			}
+		}
+		manifest.SharedSteps = append(manifest.SharedSteps, step)
+	}
+	for _, item := range v.Manifest.Cases {
+		c := coverage.AcceptanceCase{Operations: slices.Clone(item.Operations), Scenario: item.Scenario, SharedSteps: slices.Clone(item.SharedSteps), CaseID: item.CaseID, PublicEntry: item.PublicEntry, Preconditions: item.Preconditions, Steps: item.Steps, Oracle: item.Oracle}
+		if item.Files != nil {
+			c.Files, err = selectedTestFiles(*item.Files, locationFacts)
+			if err != nil {
+				return err
+			}
+		} else {
+			for _, original := range issued.Manifest.Cases {
+				if original.CaseID == item.CaseID {
+					c.Files = slices.Clone(original.Files)
+				}
+			}
+		}
+		originalRef := ""
+		for _, original := range issued.Manifest.Cases {
+			if original.CaseID == item.CaseID {
+				originalRef = original.TestRef
+			}
+		}
+		c.TestRef, err = selectedTestRef(item, &c.Files, originalRef, locationFacts)
+		if err != nil {
+			return err
+		}
+		manifest.Cases = append(manifest.Cases, c)
+	}
+	manifest.Binding, manifest.Sources, manifest.Points = issued.Manifest.Binding, slices.Clone(issued.Manifest.Sources), slices.Clone(issued.Manifest.Points)
+	for i := range manifest.Cases {
+		manifest.Cases[i].Mode = coverage.CaseMode(manifest.Binding.ReviewKind)
+	}
+	points := map[string]bool{}
+	for _, point := range issued.Manifest.Points {
+		points[point.PointID] = true
+	}
+	// Coverage selects relations; existing relations retain their original
+	// representation and order so unchanged approval evidence stays exact.
+	for _, edge := range issued.Manifest.Edges {
+		selected, replaced := v.Manifest.Coverage[edge.PointID]
+		if (!replaced || slices.Contains(selected, edge.CaseID)) && ((!v.Manifest.Replace && !slices.Contains(v.Manifest.RemoveCases, edge.CaseID)) || slices.ContainsFunc(manifest.Cases, func(item coverage.AcceptanceCase) bool { return item.CaseID == edge.CaseID })) {
+			manifest.Edges = append(manifest.Edges, edge)
+		}
+	}
+	for _, point := range sortedKeys(v.Manifest.Coverage) {
+		if !points[point] {
+			return fmt.Errorf("coverage selects unknown point: %s", point)
+		}
+		for _, caseID := range v.Manifest.Coverage[point] {
+			for _, link := range issued.SourcePoints {
+				if link.PointID != point || slices.ContainsFunc(manifest.Edges, func(edge coverage.CoverageEdge) bool {
+					return edge.SourceID == link.SourceID && edge.PointID == point && edge.CaseID == caseID
+				}) {
+					continue
+				}
+				manifest.Edges = append(manifest.Edges, coverage.CoverageEdge{ReviewKind: manifest.Binding.ReviewKind, SourceID: link.SourceID, PointID: point, CaseID: caseID})
+			}
+		}
+	}
+	change := protocol.QADesignChange{Replace: v.Manifest.Replace, RemoveCases: v.Manifest.RemoveCases, RemoveSharedSteps: v.Manifest.RemoveSharedSteps}
+	for point := range v.Manifest.Coverage {
+		change.CoveragePoints = append(change.CoveragePoints, point)
+	}
+	slices.Sort(change.CoveragePoints)
+	manifest, err = protocol.MergeQADesign(issued.Manifest, manifest, change)
+	if err != nil {
+		return err
+	}
+	body.Manifest, body.DesignChange = &manifest, &change
+	if input.Handler == authoring.HandlerQADesign && manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
+		if paths == nil {
+			return fmt.Errorf("whitebox design requires original native terminal path facts")
+		}
+		body.Development = &protocol.DevelopmentEvidence{Paths: slices.Clone(paths)}
+	}
+	return nil
 }
 
 const OutputCodec authoring.CodecID = "codec.any.out"
