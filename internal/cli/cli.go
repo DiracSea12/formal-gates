@@ -738,7 +738,7 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	}
 	var saved *facade.ControlCandidate
 	if *confirmationPath != "" && *materialPath == "" {
-		candidate, err := readSubmitCandidate(fs, *confirmationPath, streams, selectedOwner, *root, *runID)
+		candidate, err := readSubmitCandidate(fs, *confirmationPath, streams.Stdin, selectedOwner, *root, *runID)
 		if err != nil {
 			return 1, err
 		}
@@ -803,11 +803,8 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current, Boundary: "USER_REPLY", UserReply: streams.userReply}, *machine, nil)
 	}
 	saved.Confirmation = string(streams.confirmationChannel)
-	acceptance, run, settled, err := submitSavedControl(streams, f, *saved, *confirmationPath, *conversation)
-	if err != nil {
-		return 1, err
-	}
-	if !settled {
+	acceptance, run, err := submitSavedControl(streams, f, *saved, *confirmationPath, *conversation)
+	if errors.Is(err, errReviewCorrectionPending) {
 		// The user's review correction stays pending; show the current run.
 		if err := presentWorkflowReviewConfirmations(streams, f, *root); err != nil {
 			return 1, err
@@ -817,6 +814,9 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 			return 1, err
 		}
 		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current}, *machine, nil)
+	}
+	if err != nil {
+		return 1, err
 	}
 	if reply := acceptedWorkflowUserReply(streams); reply != nil {
 		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: run, Boundary: "USER_REPLY", Acceptance: &acceptance, UserReply: reply}, *machine, nil)
@@ -831,9 +831,9 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 
 // readSubmitCandidate reads a saved control candidate that must belong to the
 // selected run and to any explicitly given root, run or run id.
-func readSubmitCandidate(fs *flag.FlagSet, path string, streams IO, selectedOwner *facade.Facade, root, runID string) (facade.ControlCandidate, error) {
+func readSubmitCandidate(fs *flag.FlagSet, path string, stdin io.Reader, selectedOwner *facade.Facade, root, runID string) (facade.ControlCandidate, error) {
 	var candidate facade.ControlCandidate
-	if err := readWorkflowInput(path, streams.Stdin, &candidate); err != nil {
+	if err := readWorkflowInput(path, stdin, &candidate); err != nil {
 		return candidate, err
 	}
 	if selectedOwner != nil {
@@ -882,14 +882,17 @@ func submitWorkerResultFiles(f *facade.Facade, materialPath, sourcePath, nativeD
 	return acceptance, err
 }
 
+// errReviewCorrectionPending reports a review correction the user could not
+// confirm; it stays pending.
+var errReviewCorrectionPending = errors.New("review correction stays pending")
+
 // submitSavedControl submits a saved candidate through the authority it
 // requires: the user's conversation decision, the user's own window, or the
-// serving host's confirmation. settled is false when the user's review
-// correction could not be confirmed and stays pending.
-func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandidate, confirmationPath string, conversation bool) (acceptance protocol.Acceptance, run facade.Run, settled bool, err error) {
+// serving host's confirmation.
+func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandidate, confirmationPath string, conversation bool) (acceptance protocol.Acceptance, run facade.Run, err error) {
 	userControl, err := f.UserControlRequired(saved)
 	if err != nil {
-		return acceptance, run, false, err
+		return acceptance, run, err
 	}
 	material := workflowReviewRequirementPackage(saved.Run, workflowRequirementPackage(saved))
 	ordinaryDecision := saved.Event.Decide != nil && saved.Event.Decide.Review == nil && !material
@@ -898,31 +901,31 @@ func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandid
 	eligible := false
 	if userControl && streams.nativeForm != nil && (conversation || ordinaryDecision) {
 		if eligible, err = f.ConversationControlEligible(saved); err != nil {
-			return acceptance, run, false, err
+			return acceptance, run, err
 		}
 		conversation = conversation && eligible
 	}
 	if conversation {
 		acceptance, run, err = f.SubmitConversationControl(saved)
-		return acceptance, run, true, err
+		return acceptance, run, err
 	}
 	if !userControl {
 		confirmation, err := confirmSavedFile(confirmationPath, hostControlConfirmation(streams))
 		if err != nil {
-			return acceptance, run, false, err
+			return acceptance, run, err
 		}
 		acceptance, run, err = f.SubmitControl(saved, confirmation)
-		return acceptance, run, true, err
+		return acceptance, run, err
 	}
 	confirmUser, err := workflowUserControlConfirmation(streams, f, saved)
 	if err != nil {
 		if decision := saved.Event.Decide; decision != nil && decision.Review != nil && decision.Review.Correction != nil {
-			return acceptance, run, false, nil
+			return acceptance, run, errReviewCorrectionPending
 		}
-		return acceptance, run, false, err
+		return acceptance, run, err
 	}
 	if confirmUser, err = confirmSavedFile(confirmationPath, confirmUser); err != nil {
-		return acceptance, run, false, err
+		return acceptance, run, err
 	}
 	if streams.nativeForm != nil && (material || !eligible && ordinaryDecision) {
 		acceptance, run, err = submitWorkflowUserControl(streams, f, saved, confirmUser)
@@ -932,7 +935,7 @@ func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandid
 	if errors.Is(err, errUserControlCancelled) {
 		acceptance, run, err = cancelUserControl(f, saved)
 	}
-	return acceptance, run, true, err
+	return acceptance, run, err
 }
 
 // hostControlConfirmation asks the serving host to confirm a candidate: a

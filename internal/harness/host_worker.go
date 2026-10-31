@@ -123,7 +123,7 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 		return nil, err
 	}
 	files := map[string]any{}
-	names := hostWorkerEvidence(ref)
+	names := hostWorkerEvidence(descriptor.Children)
 	toolFiles, err := nativeToolEvidenceFiles(directory)
 	if err != nil {
 		return nil, err
@@ -161,16 +161,12 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 // hostWorkerEvidence names the files a host worker's result source proves:
 // its request and tool records, the session formal-gates records for a child
 // it names itself, and the usage events of a host that keeps none.
-func hostWorkerEvidence(ref host.Invocation) []string {
+func hostWorkerEvidence(children *host.ChildWorkers) []string {
 	names := []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile}
-	descriptor, err := host.Lookup(ref.Platform())
-	if err != nil || descriptor.Children == nil {
-		return names
-	}
-	if descriptor.Children.ProgramSession() {
+	if children.ProgramSession() {
 		names = append(names, "native-session.jsonl")
 	}
-	if !descriptor.Children.UsageInHostRecord {
+	if !children.UsageInHostRecord {
 		names = append(names, "native-events.jsonl")
 	}
 	return names
@@ -191,7 +187,7 @@ func HostWorkerResultEvidence(provider, directory string, source map[string]any)
 			return worker.ResultSource{}, fmt.Errorf("host worker original %s evidence differs", name)
 		}
 	}
-	for _, name := range hostWorkerEvidence(ref) {
+	for _, name := range hostWorkerEvidence(descriptor.Children) {
 		if getOf(source["files"], name) == nil {
 			return worker.ResultSource{}, fmt.Errorf("host worker original %s proof is missing", name)
 		}

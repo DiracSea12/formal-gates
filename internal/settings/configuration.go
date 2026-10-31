@@ -182,8 +182,8 @@ func ValidateConfiguration(configuration Configuration) error {
 		return err
 	}
 	for i, mode := range configuration.QAModes {
-		if mode != "blackbox" && mode != "whitebox" {
-			return fmt.Errorf("unknown QA mode %q (available: blackbox, whitebox)", mode)
+		if !slices.Contains(QAModes, mode) {
+			return fmt.Errorf("unknown QA mode %q (available: %s)", mode, strings.Join(QAModes, ", "))
 		}
 		if slices.Contains(configuration.QAModes[:i], mode) {
 			return fmt.Errorf("QA mode %q is selected more than once", mode)

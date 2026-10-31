@@ -1322,27 +1322,27 @@ func (e *Engine) admitEvent(ev Event, digest string, state *State, revision, nex
 	}
 	switch ev.Kind {
 	case KindRequestControl:
-		return e.admitRequestControl(ev, digest, state, revision, nextRevision, input)
+		return e.admitRequestControl(ev, state, revision, nextRevision)
 	case KindDecide:
 		return e.admitDecide(ev, digest, state, revision, nextRevision, input)
 	case KindTaskProgress:
-		return e.admitTaskProgress(ev, digest, state, revision, nextRevision, input)
+		return e.admitTaskProgress(ev, state, nextRevision)
 	case KindSpawnReceipt:
-		return e.admitSpawnReceipt(ev, digest, state, revision, nextRevision, input)
+		return e.admitSpawnReceipt(ev, digest, state, revision, nextRevision)
 	case KindWorkerResult:
-		return e.admitWorkerResult(ev, digest, state, revision, nextRevision, input)
+		return e.admitWorkerResult(ev, state, revision, nextRevision, input)
 	case KindOperatorObservation:
-		return e.admitOperatorObservation(ev, digest, state, revision, nextRevision, input)
+		return e.admitOperatorObservation(ev, state, revision, nextRevision)
 	case KindHostActionReceipt:
-		return e.admitHostActionReceipt(ev, digest, state, revision, nextRevision, input)
+		return e.admitHostActionReceipt(ev, digest, state, revision, nextRevision)
 	case KindLifecycleEvent:
-		return e.admitLifecycleEvent(ev, digest, state, revision, nextRevision, input)
+		return e.admitLifecycleEvent(ev, digest, state, revision, nextRevision)
 	}
 	return Acceptance{}, nil, false, &RejectedError{Code: CodeUnknownEventKind, Detail: fmt.Sprintf("event kind %q unhandled", ev.Kind)}
 }
 
 // admitRequestControl admits a user or host request for a workflow control.
-func (e *Engine) admitRequestControl(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitRequestControl(ev Event, state *State, revision, nextRevision uint64) (Acceptance, *State, bool, error) {
 	if ev.Request.Control == ControlRecovery {
 		if ev.Request.Handoff == nil {
 			return Acceptance{}, nil, false, &RejectedError{Code: CodeEventSchemaInvalid, Detail: "control is not supported as a public request: " + string(ev.Request.Control)}
@@ -1581,7 +1581,7 @@ func (e *Engine) admitDecide(ev Event, digest string, state *State, revision, ne
 }
 
 // admitTaskProgress admits progress reported by a running task.
-func (e *Engine) admitTaskProgress(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitTaskProgress(ev Event, state *State, nextRevision uint64) (Acceptance, *State, bool, error) {
 	// 任务进度接纳：任务必须在 expected 集（非当前节点可区分拒绝）、
 	// attempt 必须是当前 Attempt，转移合法（复用 runtime 任务状态机）。
 	// TERMINAL 时收回 expected、pendingAction 与当前 Attempt。
@@ -1624,7 +1624,7 @@ func (e *Engine) admitTaskProgress(ev Event, digest string, state *State, revisi
 }
 
 // admitSpawnReceipt admits the receipt of a worker spawn.
-func (e *Engine) admitSpawnReceipt(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitSpawnReceipt(ev Event, digest string, state *State, revision, nextRevision uint64) (Acceptance, *State, bool, error) {
 	// SpawnReceipt 接纳：provider 与原 action 执行绑定精确比对；
 	// 已有同 actionID 回执时按 payload digest 判定——逐字节重发幂等
 	// （不重复回执效果，新 event ID 仍占台账），字节不同硬拒绝。
@@ -1737,7 +1737,7 @@ func (e *Engine) admitSpawnReceipt(ev Event, digest string, state *State, revisi
 }
 
 // admitWorkerResult admits a worker's result.
-func (e *Engine) admitWorkerResult(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitWorkerResult(ev Event, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
 	// typed result 接纳：provider 精确比对后进入唯一接纳核心（与隔离
 	// 重放共用）——结果级摘要幂等/冲突、obsolete 认领、重走态的
 	// floor 比对与按声明终止重签发、result-before-receipt 暂存与回
@@ -1759,7 +1759,7 @@ func (e *Engine) admitWorkerResult(ev Event, digest string, state *State, revisi
 }
 
 // admitOperatorObservation admits an operator observation such as validation or review evidence.
-func (e *Engine) admitOperatorObservation(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitOperatorObservation(ev Event, state *State, revision, nextRevision uint64) (Acceptance, *State, bool, error) {
 	if ev.Observation.Review != nil {
 		status, err := e.acceptReviewVerification(state, ev.Observation, nextRevision)
 		if err == nil && status != "DUPLICATE" {
@@ -1814,7 +1814,7 @@ func (e *Engine) admitOperatorObservation(ev Event, digest string, state *State,
 }
 
 // admitHostActionReceipt admits the receipt of a host action.
-func (e *Engine) admitHostActionReceipt(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitHostActionReceipt(ev Event, digest string, state *State, revision, nextRevision uint64) (Acceptance, *State, bool, error) {
 	// HostAction 回执接纳：provider 精确比对；已清账的
 	// 回执按 payload digest 幂等/冲突；回执必须与 pending intent 的
 	// operation 与参数 digest 精确一致；接纳即清账 intent。
@@ -1966,7 +1966,7 @@ func (e *Engine) admitHostActionReceipt(ev Event, digest string, state *State, r
 }
 
 // admitLifecycleEvent admits a host lifecycle event.
-func (e *Engine) admitLifecycleEvent(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+func (e *Engine) admitLifecycleEvent(ev Event, digest string, state *State, revision, nextRevision uint64) (Acceptance, *State, bool, error) {
 	// lifecycle 事件只写 observation buffer（不改 workflow 投影）：
 	// provider 精确比对；逐字节重发（payload digest 命中）不重复
 	// buffer 效果，新 event ID 仍占台账；

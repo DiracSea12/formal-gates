@@ -1509,7 +1509,7 @@ func newHarnessFixture(root string) (*ProtocolFixture, error) {
 	}
 	// 容量场景的状态引用合成任务 TASK_1/TASK_2，严格的定义绑定校验会拒绝
 	// 内置定义；场景创建时记下了它的定义，按记录重新打开。
-	if marker, err := os.ReadFile(capacityRefillMarker(root)); err == nil && string(marker) == "capacity-refill" {
+	if _, err := os.Stat(capacityRefillMarker(root)); err == nil {
 		compiled, registry, err := capacityRefillDefinition()
 		if err != nil {
 			return nil, err
@@ -1524,7 +1524,7 @@ func newHarnessFixture(root string) (*ProtocolFixture, error) {
 
 // capacityRefillMarker records that a fixture root holds the capacity scenario.
 func capacityRefillMarker(root string) string {
-	return filepath.Join(root, "scenario-definition")
+	return filepath.Join(root, "capacity-refill")
 }
 
 func runCapacityRefill(report HarnessReport, options HarnessOptions, root string) (HarnessReport, error) {
@@ -1543,14 +1543,14 @@ func runCapacityRefill(report HarnessReport, options HarnessOptions, root string
 	if err != nil {
 		return report, err
 	}
-	if err := os.WriteFile(capacityRefillMarker(root), []byte("capacity-refill"), 0o600); err != nil {
-		return report, err
-	}
 	view, err := decision.NewState(definition.Version, runtime.PhaseIntakeRegistered)
 	if err != nil {
 		return report, err
 	}
 	if err := fixture.Initialize(view, "fake-host"); err != nil {
+		return report, err
+	}
+	if err := os.WriteFile(capacityRefillMarker(root), nil, 0o600); err != nil {
 		return report, err
 	}
 	observedInput, err := fixture.VCS.Observe()

@@ -290,7 +290,7 @@ func addPlanContext(sections map[string][]any, p *protocol.GranularityReview, in
 					selected = append(selected, i+1)
 				}
 			}
-			value["route"] = map[string]any{"gates": batch.Route.Gates, "selected": batch.Route.Selected, "selections": selected}
+			value["route"].(map[string]any)["selections"] = selected
 		}
 		sections["batches"] = append(sections["batches"], value)
 	}

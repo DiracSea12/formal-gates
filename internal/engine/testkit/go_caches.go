@@ -20,8 +20,11 @@ func PinGoCaches() {
 	if err != nil {
 		return
 	}
-	caches := strings.Split(strings.TrimSpace(string(output)), "\n")
+	// go env prints one line per variable, an empty line for an unset one.
+	caches := strings.Split(string(output), "\n")
 	for index, key := range []string{"GOCACHE", "GOMODCACHE"} {
-		os.Setenv(key, strings.TrimSpace(caches[index]))
+		if cache := strings.TrimSpace(caches[index]); cache != "" {
+			os.Setenv(key, cache)
+		}
 	}
 }

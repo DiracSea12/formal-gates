@@ -229,6 +229,19 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 	if getOf(answer, "option") != "accept" || mustCanonical(t, getOf(answer, "answers")) != mustCanonical(t, expected) {
 		t.Fatal("original elicitation fields changed", answer)
 	}
+	// A form without fields still relays a schema hosts accept: required is a
+	// list, never null.
+	run, _ = nativeRelayFixture(t, map[string]any{"method": "mcpServer/elicitation/request", "mode": "form", "message": "Confirm only", "options": codexOptions([]any{"decline", "accept"}), "requestedSchema": map[string]any{"properties": map[string]any{}}})
+	var relayed string
+	if _, err := RelayNativeInteractions(run, "native-input", nil, func(value any) error {
+		form := value.(*Form)
+		schema, err := json.Marshal(form.RequestedSchema)
+		relayed = string(schema)
+		form.Content = json.RawMessage(`{}`)
+		return err
+	}, nil); err != nil || relayed != `{"properties":{},"required":[],"type":"object"}` {
+		t.Fatal(relayed, err)
+	}
 }
 
 func TestRelayNativeCancellationFreshnessAndUnsupportedLeavePending(t *testing.T) {

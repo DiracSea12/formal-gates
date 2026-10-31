@@ -505,11 +505,10 @@ func validateNativeBinding(binding any, provider string) error {
 	return nil
 }
 
-// verifyNativeSource is the proof-checking body behind every adapter's
-// verify_source (verifyNativeSource): provider/identity must
-// match, the proof set must be exactly the original evidence files, and each proof
-// must still hold against the directory. Only the provider name differs
-// between the adapters.
+// verifyNativeSource checks a result source for adapters without their own
+// verifySource: provider and identity must match, the proof set must be
+// exactly the original evidence files, and each proof must still hold against
+// the directory.
 func verifyNativeSource(directory string, source any, provider string) error {
 	object, ok := source.(map[string]any)
 	if !ok {

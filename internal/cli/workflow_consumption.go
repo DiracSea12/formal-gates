@@ -150,7 +150,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 			continue
 		}
 		if pending {
-			if !c.terminationBoundary(inProgress) {
+			if !c.awaitsTerminatingChild(inProgress) {
 				return result, nil
 			}
 			if err := c.awaitCompletion(); err != nil {
@@ -158,7 +158,7 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 			}
 			continue
 		}
-		if err := requireWorkflowReviewFeedback(streams, run); err != nil {
+		if err := requireWorkflowReviewFeedback(c.streams, run); err != nil {
 			return result, err
 		}
 		if changed, err := c.interact(run); err != nil {
@@ -193,11 +193,10 @@ func consumeWorkflowContext(streams IO, f *facade.Facade, root, runID string, ex
 				c.advance = true
 			}
 			if len(c.active) == 0 && !hostRunning {
-				settled, requested, err := c.idleBoundary(run, checksPending)
-				if settled || err != nil {
+				if settled, err := c.idleBoundary(run, checksPending); settled || err != nil {
 					return result, err
 				}
-				if requested {
+				if c.advance {
 					continue
 				}
 			}
@@ -404,9 +403,10 @@ func (c *workflowConsumer) terminations(run facade.Run) (pending, inProgress boo
 	return pending, inProgress, nil
 }
 
-// terminationBoundary reports where pending terminations stop the consumer;
-// it reports true when a child this consumer drives should be awaited instead.
-func (c *workflowConsumer) terminationBoundary(inProgress bool) bool {
+// awaitsTerminatingChild reports whether the consumer awaits a child it drives
+// that is still terminating; otherwise it records where the pending
+// terminations stop the consumer.
+func (c *workflowConsumer) awaitsTerminatingChild(inProgress bool) bool {
 	c.result.Boundary = "BLOCKED"
 	if len(c.result.HostActions) != 0 {
 		c.result.Boundary = "HOST_ACTION"
@@ -612,13 +612,13 @@ func (c *workflowConsumer) waitingBoundary(run facade.Run) bool {
 	return false
 }
 
-// idleBoundary decides where a consumer with nothing running stops; requested
-// reports a workflow choice it just asked for.
-func (c *workflowConsumer) idleBoundary(run facade.Run, checksPending bool) (settled, requested bool, err error) {
+// idleBoundary decides where a consumer with nothing running stops; a workflow
+// choice it just asked for advances the consumer instead.
+func (c *workflowConsumer) idleBoundary(run facade.Run, checksPending bool) (settled bool, err error) {
 	result := c.result
-	stopAt := func(boundary string) (bool, bool, error) {
+	stopAt := func(boundary string) (bool, error) {
 		result.Boundary = boundary
-		return true, false, nil
+		return true, nil
 	}
 	if len(result.Blocked) > 0 {
 		return stopAt("BLOCKED")
@@ -637,8 +637,8 @@ func (c *workflowConsumer) idleBoundary(run facade.Run, checksPending bool) (set
 		}
 	}
 	if requested, err := c.f.RequestWorkflowChoice(); err != nil || requested {
-		c.advance = c.advance || requested
-		return false, requested, err
+		c.advance = requested
+		return false, err
 	}
 	if run.Next.Kind == decision.KindOperator && !checksPending {
 		return stopAt("BLOCKED")
@@ -646,7 +646,7 @@ func (c *workflowConsumer) idleBoundary(run facade.Run, checksPending bool) (set
 	if len(run.AdapterIntents) == 0 {
 		return stopAt(string(run.Next.Kind))
 	}
-	return false, false, nil
+	return false, nil
 }
 
 // wait sleeps until a started unit completes, the run changes, a check exits

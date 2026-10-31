@@ -504,17 +504,17 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 	case "context":
 		return t.readContext(a)
 	case "requirement":
-		return t.readRequirement(raw, a, relative)
+		return t.readRequirement(a)
 	case "comparison":
-		return t.compareWorkspace(raw, a, relative)
+		return t.compareWorkspace(raw, a)
 	case "search":
-		return t.searchWorkspace(raw, a, relative)
+		return t.searchWorkspace(a, relative)
 	case "list":
-		return t.listWorkspace(raw, a, relative)
+		return t.listWorkspace(relative)
 	case "read":
-		return t.readWorkspaceFile(raw, a, relative)
+		return t.readWorkspaceFile(a, relative)
 	case "replace", "copy-range":
-		return t.replaceRange(raw, a, relative)
+		return t.replaceRange(raw, a)
 	case "executable":
 		return t.setExecutable(raw, a, relative)
 	case "create", "mkdir":
@@ -529,7 +529,7 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 }
 
 // readRequirement reads the confirmed requirement document.
-func (t *nativeWorkspaceTools) readRequirement(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+func (t *nativeWorkspaceTools) readRequirement(a nativeWorkspaceArguments) (any, error) {
 	if t.material == nil {
 		return nil, fmt.Errorf("action has no confirmed requirement material")
 	}
@@ -569,7 +569,7 @@ func (t *nativeWorkspaceTools) readRequirement(raw json.RawMessage, a nativeWork
 }
 
 // compareWorkspace compares workspace files with their frozen source.
-func (t *nativeWorkspaceTools) compareWorkspace(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+func (t *nativeWorkspaceTools) compareWorkspace(raw json.RawMessage, a nativeWorkspaceArguments) (any, error) {
 	if t.material == nil || t.material.Input.Validation == nil || t.material.Input.Validation.Workspace == nil {
 		return nil, fmt.Errorf("action has no issued native comparison")
 	}
@@ -691,7 +691,7 @@ func (t *nativeWorkspaceTools) compareWorkspace(raw json.RawMessage, a nativeWor
 }
 
 // searchWorkspace searches workspace files.
-func (t *nativeWorkspaceTools) searchWorkspace(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+func (t *nativeWorkspaceTools) searchWorkspace(a nativeWorkspaceArguments, relative string) (any, error) {
 	if a.Query == "" {
 		return nil, fmt.Errorf("search requires nonempty literal query text")
 	}
@@ -774,7 +774,7 @@ func (t *nativeWorkspaceTools) searchWorkspace(raw json.RawMessage, a nativeWork
 }
 
 // listWorkspace lists a workspace directory.
-func (t *nativeWorkspaceTools) listWorkspace(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+func (t *nativeWorkspaceTools) listWorkspace(relative string) (any, error) {
 	path, err := t.path(relative, true)
 	if err != nil {
 		return nil, err
@@ -801,8 +801,9 @@ func (t *nativeWorkspaceTools) listWorkspace(raw json.RawMessage, a nativeWorksp
 	return map[string]any{"listing": number, "entries": choices}, err
 }
 
-// readWorkspaceFile reads a page of a workspace file.
-func (t *nativeWorkspaceTools) readWorkspaceFile(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+// readWorkspaceFile reads a listed workspace file and publishes it for paged
+// reading.
+func (t *nativeWorkspaceTools) readWorkspaceFile(a nativeWorkspaceArguments, relative string) (any, error) {
 	if a.Listing == 0 {
 		return nil, fmt.Errorf("read selects a published directory entry")
 	}
@@ -818,7 +819,7 @@ func (t *nativeWorkspaceTools) readWorkspaceFile(raw json.RawMessage, a nativeWo
 }
 
 // replaceRange replaces a line range or copies one between files.
-func (t *nativeWorkspaceTools) replaceRange(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+func (t *nativeWorkspaceTools) replaceRange(raw json.RawMessage, a nativeWorkspaceArguments) (any, error) {
 	if a.Action == "copy-range" {
 		if a.Content != "" {
 			return nil, fmt.Errorf("copy-range takes original read bytes, not supplied content")

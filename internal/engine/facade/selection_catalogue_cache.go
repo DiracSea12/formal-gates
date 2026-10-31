@@ -128,7 +128,7 @@ func (c *catalogueReads) read(ctx context.Context, key catalogueKey, refresh boo
 
 // fetch performs the native read that call shares with its waiters and keeps
 // a complete answer for the platform's later queries.
-func (c *catalogueReads) fetch(ctx context.Context, key catalogueKey, call *catalogueCall, fetch func() (host.SelectionCatalogue, error)) (host.SelectionCatalogue, error) {
+func (c *catalogueReads) fetch(ctx context.Context, key catalogueKey, call *catalogueCall, read func() (host.SelectionCatalogue, error)) (host.SelectionCatalogue, error) {
 	completed := false
 	defer func() {
 		c.mu.Lock()
@@ -145,7 +145,7 @@ func (c *catalogueReads) fetch(ctx context.Context, key catalogueKey, call *cata
 		c.mu.Unlock()
 		close(call.done)
 	}()
-	call.catalogue, call.err = fetch()
+	call.catalogue, call.err = read()
 	if err := ctx.Err(); err != nil {
 		// Caller cancellation is local; waiters may acquire a fresh lookup.
 		call.err = nil

@@ -1042,8 +1042,8 @@ function effectiveChoice(options, ex) {
 	if (value.options || ex.options) value.options = { ...(value.options || {}), ...(ex.options || {}) };
 	return value;
 }
-// Drafts and catalogues are inputs. Only this renderer records which inputs
-// the mounted form reflects; focused controls can leave newer inputs pending.
+// Drafts and catalogues are inputs. inspShown records which inputs the mounted
+// form reflects; focused controls can leave newer inputs pending.
 async function renderInspector(force) {
 	const i = $("#insp");
 	const node = graph.nodes.find(n => n.key === selKey);
@@ -1052,11 +1052,12 @@ async function renderInspector(force) {
 	if (patchInspector(i, inputs, force)) await buildInspector(i, node, inputs);
 }
 
-// patchInspector brings the mounted form up to inputs in place and reports
-// whether the form has to be rebuilt instead. A focused edit keeps the form.
+// patchInspector brings the mounted form, and inspShown with it, up to inputs
+// in place; it returns true when the form has to be rebuilt instead. A focused
+// edit keeps the form.
 function patchInspector(i, inputs, force) {
 	const wanted = inputs.content;
-	const rendered = inspShown && structuredClone(inspShown), displayed = rendered && rendered.content;
+	const rendered = inspShown, displayed = rendered && rendered.content;
 	const focused = i.contains(document.activeElement) && document.activeElement.matches("input,select,textarea");
 	const field = focused && document.activeElement.dataset.f;
 	const fieldValue = view => {
@@ -1078,11 +1079,11 @@ function patchInspector(i, inputs, force) {
 	}
 	if (sameNode && !force && sel && (displayed.editing === wanted.editing || focused)) {
 		const oldExec = displayed.exec || {}, nextExec = wanted.exec || {};
-		const execChanged = JSON.stringify(oldExec) !== JSON.stringify(nextExec);
+		const execChanged = !sameInputs(oldExec, nextExec);
 		draftChanged = execChanged || displayed.enabled !== wanted.enabled || displayed.round !== wanted.round;
 		const from = oldExec.provider !== nextExec.provider ? "model" : oldExec.model !== nextExec.model ? "effort" : "";
 		const target = i.querySelector("[data-execution-fields]");
-		const directoryChanged = JSON.stringify(displayed.optKey) !== JSON.stringify(wanted.optKey);
+		const directoryChanged = !sameInputs(displayed.optKey, wanted.optKey);
 		const sameKey = displayed.optKey[0] === wanted.optKey[0];
 		// A current tuple's reply fills its dependencies even while an upstream
 		// select is focused. External native-context changes wait for that edit.
@@ -1119,7 +1120,6 @@ function patchInspector(i, inputs, force) {
 			all.checked = count === gates.length; all.indeterminate = count > 0 && count < gates.length;
 			rendered.gates = inputs.gates;
 		}
-		inspShown = rendered;
 		if (sameKey && optInflight[wanted.optKey[0]] && displayed.optKey[1] !== "none" && !from) return false;
 	}
 	if (i.classList.contains("open") && sameInputs(wanted, displayed) && !force) return false;

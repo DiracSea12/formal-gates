@@ -6,6 +6,7 @@ import (
 
 	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/host"
 )
 
 func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (any, error) {
@@ -65,31 +66,21 @@ func HostWorkerMessageIndex(directory, session string, services ...ExecutionServ
 	if err != nil {
 		return nil, err
 	}
-	index, err := tools.readMessage(nativeWorkspaceArguments{Action: "message"})
+	_, messages, err := tools.originalMessages()
 	if err != nil {
 		return nil, err
 	}
-	return index.(map[string]any)["messages"].([]map[string]any), nil
+	return tools.messageEntries(messages), nil
 }
 
 func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, error) {
 	if a != (nativeWorkspaceArguments{Action: "message", Entry: a.Entry, Read: a.Read, From: a.From, To: a.To}) || a.Read != 0 && (a.Entry != 0 || a.From != 0 || a.To != 0) || a.Entry == 0 && (a.From != 0 || a.To != 0) {
 		return nil, fmt.Errorf("message selects its original entry/range or a published message read")
 	}
-	if len(t.services) == 0 || t.services[0].Messages == nil || t.services[0].ReceiptMessage == nil {
+	if len(t.services) == 0 || t.services[0].ReceiptMessage == nil {
 		return nil, fmt.Errorf("original host worker supplementary messages are unavailable")
 	}
-	ref, turn, err := hostWorkerInvocation(t.directory)
-	if err != nil {
-		return nil, err
-	}
-	if turn.State != "running" {
-		return nil, fmt.Errorf("message requires its original running native child")
-	}
-	// Message transactions acquire the same admission window through their
-	// engine owner. Workspace facts are published after reacquiring that window.
-	t.leaveExecutionWindow()
-	messages, err := t.services[0].Messages(t.directory, ref.Session, 0)
+	ref, messages, err := t.originalMessages()
 	if err != nil {
 		return nil, err
 	}
@@ -118,23 +109,7 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 		return nil, fmt.Errorf("message read differs from this original action, attempt or identity")
 	}
 	if a.Entry == 0 {
-		entries := []map[string]any{}
-		for index, message := range messages {
-			lines := textLines(message.Text)
-			summary := []rune(strings.TrimSpace(strings.SplitN(message.Text, "\n", 2)[0]))
-			if len(summary) > 160 {
-				summary = append(summary[:160], '…')
-			}
-			if message.Status == "WITHDRAWN" {
-				summary = []rune("Withdrawn by the user; retained in the original message record.")
-			}
-			entry := map[string]any{"entry": index + 1, "summary": string(summary), "status": message.Status, "lines": len(lines)}
-			if t.historical(message) {
-				entry["historical"] = true
-			}
-			entries = append(entries, entry)
-		}
-		return map[string]any{"messages": entries}, nil
+		return map[string]any{"messages": t.messageEntries(messages)}, nil
 	}
 	if a.Entry < 1 || a.Entry > len(messages) {
 		return nil, fmt.Errorf("select an original message entry")
@@ -178,6 +153,46 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 		}
 	}
 	return result, err
+}
+
+// originalMessages returns the running host worker's original messages. Message
+// transactions acquire the same admission window through their engine owner, so
+// it leaves that window; workspace facts are published after reacquiring it.
+func (t *nativeWorkspaceTools) originalMessages() (host.Invocation, []protocol.TaskMessage, error) {
+	if len(t.services) == 0 || t.services[0].Messages == nil {
+		return host.Invocation{}, nil, fmt.Errorf("original host worker supplementary messages are unavailable")
+	}
+	ref, turn, err := hostWorkerInvocation(t.directory)
+	if err != nil {
+		return ref, nil, err
+	}
+	if turn.State != "running" {
+		return ref, nil, fmt.Errorf("message requires its original running native child")
+	}
+	t.leaveExecutionWindow()
+	messages, err := t.services[0].Messages(t.directory, ref.Session, 0)
+	return ref, messages, err
+}
+
+// messageEntries indexes the original messages by entry with a one-line summary.
+func (t *nativeWorkspaceTools) messageEntries(messages []protocol.TaskMessage) []map[string]any {
+	entries := []map[string]any{}
+	for index, message := range messages {
+		lines := textLines(message.Text)
+		summary := []rune(strings.TrimSpace(strings.SplitN(message.Text, "\n", 2)[0]))
+		if len(summary) > 160 {
+			summary = append(summary[:160], '…')
+		}
+		if message.Status == "WITHDRAWN" {
+			summary = []rune("Withdrawn by the user; retained in the original message record.")
+		}
+		entry := map[string]any{"entry": index + 1, "summary": string(summary), "status": message.Status, "lines": len(lines)}
+		if t.historical(message) {
+			entry["historical"] = true
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 // historical reports whether a message was delivered to an earlier worker:

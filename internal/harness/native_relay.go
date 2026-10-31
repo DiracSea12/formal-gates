@@ -138,7 +138,9 @@ func nativePermissionSelection(record map[string]any) (nativeSelection, bool, er
 	return nativeSelection{Choice: position}, true, nil
 }
 
-// Relayed choices share a label budget so a long option list stays readable.
+// A relayed label is cut to relayLabelLength, and a long option list shares
+// relayLabelsTotal so it stays readable; forms ask for relayFieldsPerPage
+// fields at a time.
 const (
 	relayLabelLength   = 80
 	relayLabelsTotal   = 500
@@ -263,7 +265,7 @@ func readNativeInteraction(record map[string]any, callback func(any) error) (nat
 				if multi {
 					for i, option := range options {
 						name := "option_" + strconv.Itoa(i+1)
-						properties[name] = map[string]any{"type": "boolean", "title": confirmationExcerpt(textOf(getOf(option, "label")), 80)}
+						properties[name] = map[string]any{"type": "boolean", "title": confirmationExcerpt(textOf(getOf(option, "label")), relayLabelLength)}
 						if group != nil {
 							group.OptionFields = append(group.OptionFields, name)
 						}
@@ -333,7 +335,7 @@ func readNativeInteraction(record map[string]any, callback func(any) error) (nat
 		}
 		fields := nativeFormFields(record)
 		if len(fields) == 0 {
-			if _, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{}, nil, nil); err != nil {
+			if _, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{}, []string{}, nil); err != nil {
 				return nativeSelection{}, err
 			}
 		}
@@ -353,7 +355,7 @@ func readNativeInteraction(record map[string]any, callback func(any) error) (nat
 				default:
 					return nativeSelection{}, fmt.Errorf("unsupported native form field type %v", property["type"])
 				}
-				displayed = map[string]any{"type": property["type"], "title": confirmationExcerpt(textOf(getOrOf(property, "title", name)), 80)}
+				displayed = map[string]any{"type": property["type"], "title": confirmationExcerpt(textOf(getOrOf(property, "title", name)), relayLabelLength)}
 			}
 			answer, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{"value": displayed}, []string{"value"}, nil)
 			if err != nil {

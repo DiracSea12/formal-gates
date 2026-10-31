@@ -56,8 +56,10 @@ func (f *Facade) prepareChild(parent *protocol.State, plan protocol.ChildPrepara
 		inherited.Configuration = parent.AppliedConfiguration()
 		options := StartOptions{Root: f.root, Request: req, Admission: &f.admission, Settings: inherited, Definition: f.definition, VCSRunner: f.vcsRunner, Owner: owner, RuntimeFiles: f.runtimeFiles}
 		child, _, err = startRun(options, start, parent.NativeResources[plan.ResourceID].Path)
-		// Another consumer of the parent may have established the child while
-		// this one waited for the run lock; that child is opened instead.
+		// Once the child's run directory exists it is opened whatever startRun
+		// reported: another consumer of the parent may have established it while
+		// this one waited for the run lock, and a child left half-initialized
+		// reports its own state when opened, as on the next retry.
 		if err != nil {
 			if established, statErr := runDirectoryEstablished(dir); statErr != nil || !established {
 				return nil, err

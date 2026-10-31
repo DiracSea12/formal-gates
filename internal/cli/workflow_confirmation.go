@@ -235,11 +235,11 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 	case "worker":
 		return call.worker(raw)
 	case "configure":
-		return call.configure(raw, streams.panelCtl)
+		return call.configure(raw)
 	case "configure_conversation":
 		return call.configureConversation(raw)
 	case "drive":
-		command, err = call.driveCommand(raw, streams)
+		command, err = call.driveCommand(raw)
 	case "select_intake":
 		command, err = call.selectIntakeCommand(raw)
 	case "confirm_start":
@@ -347,7 +347,7 @@ func (call *toolCall) worker(raw json.RawMessage) (any, error) {
 	return callWorkflowWorker(input, call.IO)
 }
 
-func (call *toolCall) configure(raw json.RawMessage, panelCtl *panelController) (any, error) {
+func (call *toolCall) configure(raw json.RawMessage) (any, error) {
 	var input struct {
 		Root   string `json:"root"`
 		Intake *int   `json:"intake"`
@@ -370,14 +370,14 @@ func (call *toolCall) configure(raw json.RawMessage, panelCtl *panelController) 
 	if err != nil {
 		return nil, err
 	}
-	if panelCtl == nil {
+	if call.panelCtl == nil {
 		return nil, fmt.Errorf("panel controller unavailable")
 	}
 	ctx := call.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return panelCtl.configure(ctx, root, intake, input.RunID, input.Force)
+	return call.panelCtl.configure(ctx, root, intake, input.RunID, input.Force)
 }
 
 func (call *toolCall) configureConversation(raw json.RawMessage) (any, error) {
@@ -393,7 +393,7 @@ func (call *toolCall) configureConversation(raw json.RawMessage) (any, error) {
 	return workflowConfigurationConversation(call.IO, input)
 }
 
-func (call *toolCall) driveCommand(raw json.RawMessage, streams IO) (confirmationCommand, error) {
+func (call *toolCall) driveCommand(raw json.RawMessage) (confirmationCommand, error) {
 	var input struct {
 		Root           string                           `json:"root"`
 		Run            int                              `json:"run"`
@@ -410,7 +410,7 @@ func (call *toolCall) driveCommand(raw json.RawMessage, streams IO) (confirmatio
 		return confirmationCommand{}, err
 	}
 	for _, report := range input.DispatchErrors {
-		if !workflowCodeModeConfirmation(streams) {
+		if !workflowCodeModeConfirmation(call.IO) {
 			return confirmationCommand{}, fmt.Errorf("native dispatch errors require the original controlling Code Mode transport")
 		}
 		f, original, err := facade.OpenWorkerMaterial(report.Material.Path)
@@ -420,7 +420,7 @@ func (call *toolCall) driveCommand(raw json.RawMessage, streams IO) (confirmatio
 		if original != report.Material {
 			return confirmationCommand{}, fmt.Errorf("native dispatch error differs from its original material")
 		}
-		if err := f.RecordHostWorkerDispatchError(root, report, streams.nativeMetadata); err != nil {
+		if err := f.RecordHostWorkerDispatchError(root, report, call.nativeMetadata); err != nil {
 			return confirmationCommand{}, err
 		}
 	}

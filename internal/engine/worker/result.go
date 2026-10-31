@@ -479,7 +479,6 @@ func DecodeResultWithFacts(input protocol.WorkerInput, eventID protocol.EventID,
 // decodeExecutionResult converts a QA execution into its whitelisted evidence.
 func decodeExecutionResult(input protocol.WorkerInput, v *decodedValidation, body *protocol.ValidationResult) error {
 	issued := input.Validation
-	var err error
 	if issued.Execution == nil || issued.Whitelist == nil {
 		return fmt.Errorf("execution lacks issued whitelist and binding")
 	}
@@ -554,7 +553,6 @@ func decodeExecutionResult(input protocol.WorkerInput, v *decodedValidation, bod
 // decodeRepairVerificationResult converts a repair verification into its comparison evidence.
 func decodeRepairVerificationResult(input protocol.WorkerInput, v *decodedValidation, body *protocol.ValidationResult) error {
 	issued := input.Validation
-	var err error
 	if input.Handler != authoring.HandlerRepairVerify || issued.Repair == nil || issued.Repair.FinalCandidate == nil {
 		return fmt.Errorf("repair comparison lacks its issued native responsibility")
 	}

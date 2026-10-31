@@ -401,6 +401,7 @@ func completedSchema(input protocol.WorkerInput, target any) (map[string]any, er
 		if err := observationSchema(input, body, fields); err != nil {
 			return nil, err
 		}
+		return body, nil
 	}
 
 	if batch := completionBatch(input); batch != nil && fields["completion"] != nil {

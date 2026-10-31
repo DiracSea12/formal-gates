@@ -593,10 +593,12 @@ func boundHostWorker(value any, providers ...string) bool {
 	return err == nil && adapter.boundWorker != nil && adapter.boundWorker(value)
 }
 
-// The registry reference only locates original evidence across host and task
-// working directories. The native turn, issued material and engine receipt
-// establish whether this caller is a managed worker.
-func hostWorkerPointer(platform, session string, matches func(job string) bool) bool {
+// hasHostWorkerPointer reports whether an active install of platform recorded a
+// host-worker pointer for session whose job satisfies matches. The pointer only
+// locates original evidence across host and task working directories; the
+// native turn, issued material and engine receipt establish whether this caller
+// is a managed worker.
+func hasHostWorkerPointer(platform, session string, matches func(job string) bool) bool {
 	registry, err := LoadRegistry(installRegistryPath(InstallOptions{}))
 	if err != nil {
 		return false
@@ -621,7 +623,7 @@ func hostWorkerPointer(platform, session string, matches func(job string) bool) 
 // that started it.
 func claudeBoundWorker(value any) bool {
 	session, parent := hookPayloadField(value, "agent_id", "agentId"), hookPayloadField(value, "session_id", "sessionId")
-	return session != "" && parent != "" && hostWorkerPointer(host.Claude, session, func(job string) bool {
+	return session != "" && parent != "" && hasHostWorkerPointer(host.Claude, session, func(job string) bool {
 		return facade.HostWorkerCaller(job, session, parent) == nil
 	})
 }
@@ -629,7 +631,7 @@ func claudeBoundWorker(value any) bool {
 // dshBoundWorker recognises a DSH child session by its own and its parent's ID.
 func dshBoundWorker(value any) bool {
 	session, parent := hookPayloadField(value, "agent_id", "agentId"), hookPayloadField(value, "parent_session_id")
-	return session != "" && parent != "" && session == hookPayloadField(value, "session_id", "sessionId") && hostWorkerPointer(host.DeepSeek, session, func(job string) bool {
+	return session != "" && parent != "" && session == hookPayloadField(value, "session_id", "sessionId") && hasHostWorkerPointer(host.DeepSeek, session, func(job string) bool {
 		return facade.HostWorkerCaller(job, session, parent) == nil
 	})
 }
@@ -645,7 +647,7 @@ func codexBoundWorker(value any) bool {
 	if err != nil || !thread.SourceSubagent {
 		return false
 	}
-	return hostWorkerPointer(host.Codex, thread.ID, func(job string) bool {
+	return hasHostWorkerPointer(host.Codex, thread.ID, func(job string) bool {
 		return hostWorkerEvidenceMatches(job, thread, turnID)
 	})
 }

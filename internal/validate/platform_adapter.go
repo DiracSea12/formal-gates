@@ -7,9 +7,10 @@ import (
 	"formal-gates/internal/host"
 )
 
-// platformAdapter bundles the install-time pieces a host cannot express in
-// host.Descriptor: custom path resolution, hook writers, hook state files,
-// MCP control configuration and retired lifecycle hook events.
+// platformAdapter bundles the pieces a host cannot express in host.Descriptor:
+// custom path resolution, hook writers, hook state files, MCP control
+// configuration, retired lifecycle hook events and how its hook payloads name
+// a worker the host runs for formal-gates.
 type platformAdapter struct {
 	paths             installPathResolver
 	hook              hookCapability
