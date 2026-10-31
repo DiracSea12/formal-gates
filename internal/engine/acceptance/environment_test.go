@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestMain(m *testing.M) {
+	testkit.PinGoCaches()
 	directory, err := os.MkdirTemp("", "formal-gates-acceptance-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

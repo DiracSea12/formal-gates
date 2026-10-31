@@ -9,6 +9,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	testkit.PinGoCaches()
 	testkit.IsolateHostEnvironment()
 	os.Exit(m.Run())
 }

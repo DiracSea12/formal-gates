@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestMain(m *testing.M) {
@@ -20,6 +22,7 @@ func TestMain(m *testing.M) {
 		codexProfilePeer(log)
 		return
 	}
+	testkit.PinGoCaches()
 	code := m.Run()
 	os.RemoveAll(supervisorBuildDirectory)
 	os.Exit(code)

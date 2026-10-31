@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 修复：DSH 只为其代理执行的命令设置 `DSH_SESSION_ID`，插件启动的控制服务与 hook 没有该标识。插件现在为它启动的 formal-gates 进程设置 `FORMAL_GATES_DSH_PLUGIN=1`，DSH 以此识别；同时安装多个宿主时，DSH 中的启动确认与面板不再报 `UNREGISTERED_INSTALL`，项目级安装仍优先于全局安装。
 - 测试：宿主描述新增 `ConfigurationKeys`（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`DSH_HOME`、`WORKBUDDY_CONFIG_DIR`）。测试与 portable canary 隔离环境时同时清空宿主标识变量和这些用户配置目录，统一由 `testkit.IsolateHostEnvironment` 完成，结果不再取决于运行它们的宿主或用户配置；DOM 探针与浏览器启动结束整个进程树并删除临时 profile，不再残留渲染进程。
 - 性能：测试进程自动设置 `FORMAL_GATES_UNSAFE_NO_FSYNC=1`，测试及其启动的 formal-gates 子进程跳过 fsync（见 `references/local-validation.md`；仅供测试，正式运行不要设置）。面板测试各自在独立进程中并行运行，浏览器用例最多同时 4 个。
+- 性能：测试为隔离环境改写 `HOME`、`LOCALAPPDATA` 时，Go 的默认编译缓存随之指向空目录，测试内每次 `go build` 都从头编译标准库，并行时数十个编译器同时运行（engine/acceptance 峰值约 23.7 GB）。各测试包的 `TestMain` 现在先用 `testkit.PinGoCaches` 固定 `GOCACHE` 与 `GOMODCACHE`：engine/acceptance 峰值降到约 7.8 GB、耗时 196s→122s，panel 峰值 7.9 GB→2.6 GB、耗时 200s→113s。
 - 改动：用户决定（终端、原生表单与对话）在确认后、配置锁内核对保存配置；配置已变化时提示先执行 `workflow drive` 同步再重新准备。宿主权限通道的提交照旧沿用 run 已应用的配置，不做此核对。
 - 面板：执行选项按 key 记忆，跨模型复用与目录新鲜度由服务端负责；同一实际平台的其他模型答复仍先渲染表单，强制刷新按实际平台（显式选择或继承）清除同一上下文的全部答复。
 - 门提示词：复杂度门与实现质量门要求对实现方案和具体代码分别审核。复杂度门新增“简单事情复杂化”一节，并把过度设计、过度防御、过度抽象与冗余分开报告；实现质量门由五个维度增至七个，新增可读性与可维护性、性能，过拟合一项同时覆盖硬编码。worker 实际收到的门提示词随之改变。

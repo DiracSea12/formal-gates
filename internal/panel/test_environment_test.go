@@ -17,6 +17,7 @@ var userProfileKeys = []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
 var userProfile = map[string]string{}
 
 func TestMain(m *testing.M) {
+	testkit.PinGoCaches()
 	testkit.IsolateHostEnvironment()
 	for _, key := range userProfileKeys {
 		if value, ok := os.LookupEnv(key); ok {

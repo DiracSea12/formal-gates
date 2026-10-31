@@ -8,6 +8,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	testkit.PinGoCaches()
 	home, err := os.MkdirTemp("", "formal-gates-facade-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
