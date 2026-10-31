@@ -140,14 +140,10 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 			if peer.opens.Load() != 1 || !peer.early.Load() {
 				t.Fatal("program published a ready candidate before opening its initial panel", peer.opens.Load())
 			}
-			if streams.panelCtl == nil {
-				select {
-				case err := <-finished:
-					t.Fatal("standalone precheck abandoned its window owner", err)
-				default:
-				}
-			} else if err := <-finished; err != nil {
-				t.Fatal(err)
+			select {
+			case err := <-finished:
+				t.Fatal("precheck abandoned its window owner", err)
+			default:
 			}
 			if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
 				t.Fatal("precheck created a workflow", err)

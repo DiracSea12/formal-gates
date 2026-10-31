@@ -148,7 +148,7 @@ func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
 		}
 	}
 	h := &handler{home: home, server: server}
-	backend, err := h.windowBackend(windows[0].session)
+	backend, err := windows[0].session.backend(h.home)
 	if err != nil || !strings.EqualFold(backend.PackageRoot, first.Target) {
 		t.Fatal("window backend lost original package", backend, err)
 	}

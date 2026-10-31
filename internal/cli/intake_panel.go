@@ -11,8 +11,7 @@ import (
 )
 
 // A ready intake opens its initial selection before publishing its receipt.
-// A standalone service owner retains all its original windows until resolved;
-// an existing MCP controller retains its own lifetime independently.
+// A service owner retains all its original windows until they are resolved.
 func printInitialIntakePreview(streams IO, root, candidate string, preview facade.IntakePreview, position int, complete bool, packageRoot string) (int, error) {
 	if !complete {
 		return printPayloadValue(streams.Stdout, preview, "intake", position)

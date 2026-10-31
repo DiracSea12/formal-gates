@@ -500,7 +500,7 @@ func (b Backend) ExecutionDefaults(runID string, input facade.ExecutionSelection
 		result.Installed = installedExecutables(native, result.Platforms)
 		return result, nil
 	}
-	effective, _, err := settings.LoadConfigurations(b.Root, b.Home)
+	effective, err := settings.Load(b.Root, b.Home)
 	if err != nil {
 		return facade.ExecutionOptions{}, err
 	}

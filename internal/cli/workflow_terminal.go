@@ -227,6 +227,7 @@ func readWorkflowTerminalLine(streams IO, reader *workflowTerminal) (string, err
 	return line + "\n", nil
 }
 
+// userTerminal reports whether file is an interactive terminal.
 func userTerminal(file *os.File) bool {
 	return term.IsTerminal(int(file.Fd()))
 }

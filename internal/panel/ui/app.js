@@ -1193,6 +1193,7 @@ async function renderInspector(force) {
 // own entry; inspector generations decide whether a reply still owns the form.
 const optCache = {};
 const optInflight = {};
+// Defaults never depend on a node; the shared query only requires one.
 async function fetchOptions(provider, model, refresh, run) {
 	const q = new URLSearchParams({ root: BOOT.root, node: "development", platform: provider || "", model: model || "", effort: "" });
 	if (run) q.set("runId", run.runId);
@@ -2325,8 +2326,10 @@ function closeReview() {
 	$("#reviewBtn").setAttribute("aria-expanded", "false");
 	$("#reviewBtn").focus();
 }
-// A report that arrives on its own leaves focus where the user is working.
+// A report that arrives on its own leaves focus where the user is working,
+// unless the requirement panel it replaces held that focus.
 function openReview(takeFocus = true) {
+	takeFocus ||= $("#requirementPanel").contains(document.activeElement);
 	$("#requirementPanel").hidden = true;
 	$("#requirementBtn").setAttribute("aria-expanded", "false");
 	$("#reviewPanel").hidden = false;

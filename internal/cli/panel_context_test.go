@@ -16,12 +16,14 @@ import (
 // Registering the same window before forwarding suppresses only browser launch.
 type panelContextTransport struct {
 	base   http.RoundTripper
-	server *panel.Server
-	opened chan panel.Window
+	server   *panel.Server
+	opened   chan panel.Window
+	packages chan string
 }
 
 func (p *panelContextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	var opened *panel.Window
+	packageRoot := ""
 	if r.Method == "POST" && r.URL.Path == "/api/windows/open" {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -44,10 +46,11 @@ func (p *panelContextTransport) RoundTrip(r *http.Request) (*http.Response, erro
 		if err != nil {
 			return nil, err
 		}
-		opened = &window
+		opened, packageRoot = &window, request.PackageRoot
 	}
 	response, err := p.base.RoundTrip(r)
 	if opened != nil && err == nil {
+		p.packages <- packageRoot
 		p.opened <- *opened
 	}
 	return response, err
@@ -71,7 +74,7 @@ func TestWorkflowServeCarriesInstalledPackageToSharedWindows(t *testing.T) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	transport := &panelContextTransport{base: base, server: service.Server, opened: make(chan panel.Window, 3)}
+	transport := &panelContextTransport{base: base, server: service.Server, opened: make(chan panel.Window, 3), packages: make(chan string, 3)}
 	http.DefaultClient.Transport = transport
 	defer func() { http.DefaultClient.Transport = base }()
 	type caller struct {
@@ -103,9 +106,8 @@ func TestWorkflowServeCarriesInstalledPackageToSharedWindows(t *testing.T) {
 		fmt.Fprintf(feed, "%s\n", body)
 		select {
 		case window := <-transport.opened:
-			same, err := service.Server.NewWindow(root, "", runID, selected)
-			if err != nil || same.ID != window.ID {
-				t.Fatal("serve did not carry its installed package", same, window, err)
+			if carried := <-transport.packages; carried != selected {
+				t.Fatal("serve did not carry its installed package", carried, selected)
 			}
 			callers = append(callers, caller{feed, done, window})
 		case <-ctx.Done():

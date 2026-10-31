@@ -121,11 +121,6 @@ func (h *handler) backendFor(root string, r *http.Request) (Backend, error) {
 	return backend, nil
 }
 
-// windowBackend resolves the backend of the project a window belongs to.
-func (h *handler) windowBackend(w *windowSession) (Backend, error) {
-	return w.backend(h.home)
-}
-
 func (h *handler) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/state", h.state)
 	mux.HandleFunc("GET /api/gates", h.gates)
@@ -449,7 +444,7 @@ func (h *handler) requirement(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown window")
 		return
 	}
-	backend, err := h.windowBackend(session)
+	backend, err := session.backend(h.home)
 	if err != nil {
 		fail(w, err)
 		return
@@ -553,7 +548,7 @@ func (h *handler) windowGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if intake, _ := view["intakePath"].(string); intake != "" {
-		backend, err := h.windowBackend(session)
+		backend, err := session.backend(h.home)
 		if err != nil {
 			fail(w, err)
 			return
@@ -696,7 +691,7 @@ func (h *handler) windowSelect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "result": result})
 	}
 	var selection facade.IntakeSelection
-	backend, err := h.windowBackend(session)
+	backend, err := session.backend(h.home)
 	if err != nil {
 		fail(w, err)
 		return

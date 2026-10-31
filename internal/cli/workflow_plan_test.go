@@ -45,7 +45,7 @@ func TestWorkflowViewsExposeTheLoadedPlanWithoutApprovingIt(t *testing.T) {
 	// A selection is the user's own interaction; the fixture records it directly.
 	chooseCLIIntake(t, root, &intake.IntakeCandidate, settings.DefaultConfigurationName)
 	if _, err := os.Stat(panelRecord(t)); !os.IsNotExist(err) {
-		t.Fatalf("conversation selection created a panel record: %v", err)
+		t.Fatalf("precheck with the panel disabled created a panel record: %v", err)
 	}
 	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, Request: facade.StartRequest{RunID: "planned-view", BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: engineWriterAdmission(t, root)})
 	if err != nil {
