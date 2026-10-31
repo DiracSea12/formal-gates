@@ -57,7 +57,7 @@ let optSeq = 0;            // stale async guard for execution options
 let gone = false;
 let downSince = 0;         // first failure of the current poll-failure streak; a successful poll clears it
 let pendingDo = null;      // continuation to run after a successful dirty-guard save
-let inspSig = "";          // content actually applied by renderInspector
+let inspShown = null;      // inspector inputs the mounted form reflects
 let inspGen = 0;           // bumped on each inspector rebuild so stale async work bails
 let requirementContext = "";
 let requirementSeq = 0;
@@ -998,13 +998,13 @@ function drawRepairLoops(svg, loops, add) {
 }
 
 // ---------- inspector ----------
-// The inspector rebuilds only when its inputs' governing signature changes,
-// so an in-progress edit keeps its focus and caret across polls.
-function inspectorSignature() {
+// The inspector rebuilds only when the inputs that govern it change, so an
+// in-progress edit keeps its focus and caret across polls.
+function inspectorInputs() {
 	const node = graph.nodes.find(n => n.key === selKey);
 	const st = nodeState(sel);
 	const run = selectedRun();
-	return JSON.stringify({
+	return structuredClone({
 		content: {
 			sel, editing,
 			node: node ? [node.key, node.label, node.sub, node.op, node.terminal] : null,
@@ -1020,6 +1020,7 @@ function inspectorSignature() {
 		gates: sel === "gate" ? (gatesAll(work) ? "all" : work.gates) : null,
 	});
 }
+const sameInputs = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Library answers follow the native input projection. A run keeps its frozen
 // defaults for its lifetime, independently of workflow progress revisions.
 function optionRun() {
@@ -1046,9 +1047,16 @@ function effectiveChoice(options, ex) {
 async function renderInspector(force) {
 	const i = $("#insp");
 	const node = graph.nodes.find(n => n.key === selKey);
-	if (!node) { i.classList.remove("open"); inspSig = ""; return; }
-	const sig = inspectorSignature(), inputs = JSON.parse(sig), wanted = inputs.content;
-	const rendered = inspSig && JSON.parse(inspSig), displayed = rendered && rendered.content;
+	if (!node) { i.classList.remove("open"); inspShown = null; return; }
+	const inputs = inspectorInputs();
+	if (patchInspector(i, inputs, force)) await buildInspector(i, node, inputs);
+}
+
+// patchInspector brings the mounted form up to inputs in place and reports
+// whether the form has to be rebuilt instead. A focused edit keeps the form.
+function patchInspector(i, inputs, force) {
+	const wanted = inputs.content;
+	const rendered = inspShown && structuredClone(inspShown), displayed = rendered && rendered.content;
 	const focused = i.contains(document.activeElement) && document.activeElement.matches("input,select,textarea");
 	const field = focused && document.activeElement.dataset.f;
 	const fieldValue = view => {
@@ -1081,8 +1089,8 @@ async function renderInspector(force) {
 		if (target && (from || !uncommitted && directoryChanged && sameKey && !optInflight[wanted.optKey[0]])) {
 			const meta = RESP.find(n => n.id === sel);
 			const applied = renderExecFields(i, meta, wanted.locked, editing, inspGen, { wrap: target, from: from || "effort" });
-			if (applied) inspSig = JSON.stringify({ ...rendered, content: { ...displayed, ...applied } });
-			return;
+			if (applied) inspShown = { ...rendered, content: { ...displayed, ...applied } };
+			return false;
 		}
 		if (execChanged && !uncommitted) {
 			// These controls already show committed draft values, independently
@@ -1111,13 +1119,16 @@ async function renderInspector(force) {
 			all.checked = count === gates.length; all.indeterminate = count > 0 && count < gates.length;
 			rendered.gates = inputs.gates;
 		}
-		inspSig = JSON.stringify(rendered);
-		if (sameKey && optInflight[wanted.optKey[0]] && displayed.optKey[1] !== "none" && !from) return;
+		inspShown = rendered;
+		if (sameKey && optInflight[wanted.optKey[0]] && displayed.optKey[1] !== "none" && !from) return false;
 	}
-	if (i.classList.contains("open") && JSON.stringify(wanted) === JSON.stringify(displayed) && !force) return;
-	if (focused && sameNode && !force && (!draftChanged || uncommitted)) {
-		return;
-	}
+	if (i.classList.contains("open") && sameInputs(wanted, displayed) && !force) return false;
+	return !(focused && sameNode && !force && (!draftChanged || uncommitted));
+}
+
+// buildInspector mounts the form for the selected node from scratch.
+async function buildInspector(i, node, inputs) {
+	const wanted = inputs.content;
 	// The focused field's identity is captured so the rebuilt form can put
 	// focus back on the matching control.
 	const focusKey = i.contains(document.activeElement) && document.activeElement.dataset ? (document.activeElement.dataset.f || null) : null;
@@ -1140,7 +1151,7 @@ async function renderInspector(force) {
 	head.appendChild(hd); head.appendChild(x); i.appendChild(head);
 	if (!meta) {
 		i.appendChild(el("div", "lockmsg", "此节点由工作流程序执行；此处仅供查看，不提供配置或执行操作。"));
-		inspSig = sig;
+		inspShown = inputs;
 		return;
 	}
 	if (st && (st.completed || st.bypassed)) {
@@ -1173,7 +1184,7 @@ async function renderInspector(force) {
 		f.appendChild(inp); i.appendChild(f);
 	}
 	i.appendChild(el("div", "hint", locked ? "此节点由当前 run 锁定。" : "修改先存为草稿；保存后在下一次派发评估生效。"));
-	inspSig = JSON.stringify({ content: { ...wanted, ...applied }, gates: null });
+	inspShown = { content: { ...wanted, ...applied }, gates: null };
 	if (focusKey) {
 		const again = [...i.querySelectorAll("[data-f]")].find(c => c.dataset.f === focusKey && (!focusProgram || c.closest("[data-program]")?.dataset.program === focusProgram));
 		if (again && !again.disabled) again.focus();
@@ -1183,7 +1194,7 @@ async function renderInspector(force) {
 		if (gen !== inspGen || sel !== "gate" || editing !== editingAtStart) return;
 		// The independent gate field cannot acknowledge or replace execution
 		// content that another render applied while its catalogue was loading.
-		inspSig = JSON.stringify({ ...JSON.parse(inspSig), gates: JSON.parse(inspectorSignature()).gates });
+		inspShown = { ...inspShown, gates: inspectorInputs().gates };
 	}
 }
 
