@@ -166,4 +166,3 @@ func NativeBinding(provider string, configs ...settings.Values) (map[string]any,
 	}
 	return binding, nil
 }
-

@@ -504,271 +504,330 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 	case "context":
 		return t.readContext(a)
 	case "requirement":
-		if t.material == nil {
-			return nil, fmt.Errorf("action has no confirmed requirement material")
+		return t.readRequirement(raw, a, relative)
+	case "comparison":
+		return t.compareWorkspace(raw, a, relative)
+	case "search":
+		return t.searchWorkspace(raw, a, relative)
+	case "list":
+		return t.listWorkspace(raw, a, relative)
+	case "read":
+		return t.readWorkspaceFile(raw, a, relative)
+	case "replace", "copy-range":
+		return t.replaceRange(raw, a, relative)
+	case "executable":
+		return t.setExecutable(raw, a, relative)
+	case "create", "mkdir":
+		return t.createEntry(raw, a, relative)
+	case "copy", "move":
+		return t.copyOrMove(raw, a, relative)
+	case "remove":
+		return t.removeEntry(raw, a, relative)
+	default:
+		return nil, fmt.Errorf("unknown workspace action")
+	}
+}
+
+// readRequirement reads the confirmed requirement document.
+func (t *nativeWorkspaceTools) readRequirement(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if t.material == nil {
+		return nil, fmt.Errorf("action has no confirmed requirement material")
+	}
+	document := t.material.Input.RequirementDocument
+	kind := "requirement"
+	var paths []string
+	if a.Material != 0 {
+		if a.Material < 1 || a.Material > len(t.material.Input.Materials) {
+			return nil, fmt.Errorf("select a confirmed material number")
 		}
-		document := t.material.Input.RequirementDocument
-		kind := "requirement"
-		var paths []string
-		if a.Material != 0 {
-			if a.Material < 1 || a.Material > len(t.material.Input.Materials) {
-				return nil, fmt.Errorf("select a confirmed material number")
-			}
-			material := t.material.Input.Materials[a.Material-1]
-			document.Path, document.Content, document.ContentDigest = material.Path, material.Content, material.Revision
-			if document.Path != t.material.Input.RequirementDocument.Path {
-				kind, paths = "material", []string{document.Path}
-			}
+		material := t.material.Input.Materials[a.Material-1]
+		document.Path, document.Content, document.ContentDigest = material.Path, material.Content, material.Revision
+		if document.Path != t.material.Input.RequirementDocument.Path {
+			kind, paths = "material", []string{document.Path}
 		}
-		content, sourceLines, err := protocol.RequirementBusinessProjection(document.Content)
+	}
+	content, sourceLines, err := protocol.RequirementBusinessProjection(document.Content)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.SplitAfter(content, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	from, to := a.From, a.To
+	if from == 0 {
+		from = 1
+	}
+	if to == 0 {
+		to = len(lines)
+	}
+	if from < 1 || to < from || to > len(lines) {
+		return nil, fmt.Errorf("requirement line range is outside the bound original document")
+	}
+	number, err := t.publish(nativeToolFact{Kind: kind, Paths: paths, Content: []byte(content)})
+	return map[string]any{"read": number, "path": document.Path, "contentDigest": document.ContentDigest, "from": from, "to": to, "lines": lines[from-1 : to], "sourceLines": sourceLines[from-1 : to]}, err
+}
+
+// compareWorkspace compares workspace files with their frozen source.
+func (t *nativeWorkspaceTools) compareWorkspace(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if t.material == nil || t.material.Input.Validation == nil || t.material.Input.Validation.Workspace == nil {
+		return nil, fmt.Errorf("action has no issued native comparison")
+	}
+	input := t.material.Input
+	validation := input.Validation
+	gate := validation.Gate
+	previous, base, head := "", "", ""
+	if input.Handler == authoring.HandlerValidationObservation && validation.Observation != nil {
+		observation := validation.Observation
+		switch a.Section {
+		case "scopes":
+			if a.Entry < 1 || a.Entry > len(observation.Scopes) {
+				return nil, fmt.Errorf("select an original observation scope with an issued native comparison")
+			}
+			scope := observation.Scopes[a.Entry-1]
+			if scope.BaselineCandidate == nil {
+				return nil, fmt.Errorf("selected observation scope has no original approved candidate")
+			}
+			base, head = scope.BaselineCandidate.Identity, observation.Candidate.Identity
+			gate = nil
+		case "", "gateImpacts":
+			impacts := observation.GateImpacts
+			if a.Entry < 1 || a.Entry > len(impacts) || impacts[a.Entry-1].Range == nil {
+				return nil, fmt.Errorf("select an original gate impact with an issued native comparison")
+			}
+			gate, previous = impacts[a.Entry-1].Range, impacts[a.Entry-1].Previous.Identity
+			if previous == "" {
+				return nil, fmt.Errorf("selected gate impact has no original approved candidate")
+			}
+		default:
+			return nil, fmt.Errorf("comparison section selects original scopes or gateImpacts")
+		}
+	} else if a.Entry != 0 || a.Section != "" {
+		return nil, fmt.Errorf("comparison entry and section select an original observation duty")
+	}
+	if gate != nil {
+		base, head = gate.BaseSnapshot, gate.Candidate.Identity
+	} else if input.Handler != authoring.HandlerValidationObservation && validation.ReviewArtifact != nil {
+		base, head = validation.ReviewBase, validation.ReviewArtifact.Identity
+	}
+	if base == "" || head == "" {
+		return nil, fmt.Errorf("action has no issued native comparison")
+	}
+
+	resource := validation.Workspace
+	native := vcs.NewNative(resource.Path, input.VCS, nil).At(resource.Path, resource.Handle)
+	compare := func(base, head string) ([]any, error) {
+		rows, err := native.CompareSnapshots(base, head)
 		if err != nil {
 			return nil, err
 		}
-		lines := strings.SplitAfter(content, "\n")
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		from, to := a.From, a.To
-		if from == 0 {
-			from = 1
-		}
-		if to == 0 {
-			to = len(lines)
-		}
-		if from < 1 || to < from || to > len(lines) {
-			return nil, fmt.Errorf("requirement line range is outside the bound original document")
-		}
-		number, err := t.publish(nativeToolFact{Kind: kind, Paths: paths, Content: []byte(content)})
-		return map[string]any{"read": number, "path": document.Path, "contentDigest": document.ContentDigest, "from": from, "to": to, "lines": lines[from-1 : to], "sourceLines": sourceLines[from-1 : to]}, err
-	case "comparison":
-		if t.material == nil || t.material.Input.Validation == nil || t.material.Input.Validation.Workspace == nil {
-			return nil, fmt.Errorf("action has no issued native comparison")
-		}
-		input := t.material.Input
-		validation := input.Validation
-		gate := validation.Gate
-		previous, base, head := "", "", ""
-		if input.Handler == authoring.HandlerValidationObservation && validation.Observation != nil {
-			observation := validation.Observation
-			switch a.Section {
-			case "scopes":
-				if a.Entry < 1 || a.Entry > len(observation.Scopes) {
-					return nil, fmt.Errorf("select an original observation scope with an issued native comparison")
-				}
-				scope := observation.Scopes[a.Entry-1]
-				if scope.BaselineCandidate == nil {
-					return nil, fmt.Errorf("selected observation scope has no original approved candidate")
-				}
-				base, head = scope.BaselineCandidate.Identity, observation.Candidate.Identity
-				gate = nil
-			case "", "gateImpacts":
-				impacts := observation.GateImpacts
-				if a.Entry < 1 || a.Entry > len(impacts) || impacts[a.Entry-1].Range == nil {
-					return nil, fmt.Errorf("select an original gate impact with an issued native comparison")
-				}
-				gate, previous = impacts[a.Entry-1].Range, impacts[a.Entry-1].Previous.Identity
-				if previous == "" {
-					return nil, fmt.Errorf("selected gate impact has no original approved candidate")
-				}
-			default:
-				return nil, fmt.Errorf("comparison section selects original scopes or gateImpacts")
+		readable := make([]any, 0, len(rows))
+		for _, row := range rows {
+			if gate != nil && testOwnedPath(row.Path, gate.TestOwnedPaths) {
+				readable = append(readable, map[string]any{"path": row.Path, "kind": row.Kind, "testOwned": true})
+				continue
 			}
-		} else if a.Entry != 0 || a.Section != "" {
-			return nil, fmt.Errorf("comparison entry and section select an original observation duty")
-		}
-		if gate != nil {
-			base, head = gate.BaseSnapshot, gate.Candidate.Identity
-		} else if input.Handler != authoring.HandlerValidationObservation && validation.ReviewArtifact != nil {
-			base, head = validation.ReviewBase, validation.ReviewArtifact.Identity
-		}
-		if base == "" || head == "" {
-			return nil, fmt.Errorf("action has no issued native comparison")
-		}
-
-		resource := validation.Workspace
-		native := vcs.NewNative(resource.Path, input.VCS, nil).At(resource.Path, resource.Handle)
-		compare := func(base, head string) ([]any, error) {
-			rows, err := native.CompareSnapshots(base, head)
-			if err != nil {
-				return nil, err
-			}
-			readable := make([]any, 0, len(rows))
-			for _, row := range rows {
-				if gate != nil && testOwnedPath(row.Path, gate.TestOwnedPaths) {
-					readable = append(readable, map[string]any{"path": row.Path, "kind": row.Kind, "testOwned": true})
+			value := map[string]any{"path": row.Path, "kind": row.Kind, "baseMode": row.BaseMode, "mode": row.Mode, "before": row.BaseContent, "after": row.Content}
+			for _, side := range []struct {
+				key, mode string
+				body      []byte
+			}{{"beforeRead", row.BaseMode, row.BaseContent}, {"afterRead", row.Mode, row.Content}} {
+				if side.mode == "" || side.mode == "000000" {
 					continue
 				}
-				value := map[string]any{"path": row.Path, "kind": row.Kind, "baseMode": row.BaseMode, "mode": row.Mode, "before": row.BaseContent, "after": row.Content}
-				for _, side := range []struct {
-					key, mode string
-					body      []byte
-				}{{"beforeRead", row.BaseMode, row.BaseContent}, {"afterRead", row.Mode, row.Content}} {
-					if side.mode == "" || side.mode == "000000" {
-						continue
-					}
-					read, err := t.publishRead(row.Path, side.body)
-					if err != nil {
-						return nil, err
-					}
-					value[side.key] = read["read"]
-				}
-				if utf8.Valid(row.BaseContent) {
-					value["before"] = string(row.BaseContent)
-				}
-				if utf8.Valid(row.Content) {
-					value["after"] = string(row.Content)
-				}
-				for _, side := range []struct{ key, raw string }{{"baseMetadata", row.BaseMetadata}, {"metadata", row.Metadata}} {
-					if side.raw == "" {
-						continue
-					}
-					var metadata map[string]any
-					if err := json.Unmarshal([]byte(side.raw), &metadata); err != nil {
-						return nil, err
-					}
-					delete(metadata, "content")
-					if len(metadata) > 0 {
-						value[side.key] = metadata
-					}
-				}
-				readable = append(readable, value)
-			}
-			return readable, nil
-		}
-		changes, err := compare(base, head)
-		if err != nil {
-			return nil, err
-		}
-		result := map[string]any{"changes": changes}
-		if previous != "" {
-			changes, err := compare(previous, head)
-			if err != nil {
-				return nil, err
-			}
-			result["changesSincePrevious"] = changes
-		}
-		if gate != nil && len(gate.Slices) > 0 {
-			children := make([]any, 0, len(gate.Slices))
-			for _, span := range gate.Slices {
-				rows, err := compare(span.BaseSnapshot, span.Snapshot)
+				read, err := t.publishRead(row.Path, side.body)
 				if err != nil {
 					return nil, err
 				}
-				children = append(children, map[string]any{"slice": span.SliceID, "changes": rows})
+				value[side.key] = read["read"]
 			}
-			result["slices"] = children
-		}
-		return result, nil
-	case "search":
-		if a.Query == "" {
-			return nil, fmt.Errorf("search requires nonempty literal query text")
-		}
-		path, err := t.path(relative, true)
-		if err != nil {
-			return nil, err
-		}
-		type matchFile struct {
-			path  string
-			body  []byte
-			lines []map[string]any
-		}
-		var files []matchFile
-		err = filepath.WalkDir(path, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
+			if utf8.Valid(row.BaseContent) {
+				value["before"] = string(row.BaseContent)
 			}
-			rel, err := filepath.Rel(t.workspace, path)
-			if err != nil {
-				return err
+			if utf8.Valid(row.Content) {
+				value["after"] = string(row.Content)
 			}
-			visible, err := t.path(rel, true)
-			if err != nil {
-				if entry.IsDir() {
-					return filepath.SkipDir
+			for _, side := range []struct{ key, raw string }{{"baseMetadata", row.BaseMetadata}, {"metadata", row.Metadata}} {
+				if side.raw == "" {
+					continue
 				}
-				return nil
-			}
-			if entry.IsDir() {
-				return nil
-			}
-			info, err := os.Stat(visible)
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return nil
-			}
-			body, err := os.ReadFile(visible)
-			if err != nil {
-				return err
-			}
-			if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
-				return nil
-			}
-			var lines []map[string]any
-			for i, line := range strings.SplitAfter(string(body), "\n") {
-				if strings.Contains(line, a.Query) {
-					lines = append(lines, map[string]any{"line": i + 1, "text": line})
+				var metadata map[string]any
+				if err := json.Unmarshal([]byte(side.raw), &metadata); err != nil {
+					return nil, err
+				}
+				delete(metadata, "content")
+				if len(metadata) > 0 {
+					value[side.key] = metadata
 				}
 			}
-			if len(lines) > 0 {
-				files = append(files, matchFile{rel, body, lines})
-			}
-			return nil
-		})
+			readable = append(readable, value)
+		}
+		return readable, nil
+	}
+	changes, err := compare(base, head)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"changes": changes}
+	if previous != "" {
+		changes, err := compare(previous, head)
 		if err != nil {
 			return nil, err
 		}
-		paths := make([]string, len(files))
-		for i, file := range files {
-			paths[i] = file.path
-		}
-		listing, err := t.publish(nativeToolFact{Kind: "listing", Paths: paths})
-		if err != nil {
-			return nil, err
-		}
-		matches := []map[string]any{}
-		for i, file := range files {
-			read, err := t.publishRead(file.path, file.body)
+		result["changesSincePrevious"] = changes
+	}
+	if gate != nil && len(gate.Slices) > 0 {
+		children := make([]any, 0, len(gate.Slices))
+		for _, span := range gate.Slices {
+			rows, err := compare(span.BaseSnapshot, span.Snapshot)
 			if err != nil {
 				return nil, err
 			}
-			for _, line := range file.lines {
-				line["listing"], line["entry"], line["read"], line["path"] = listing, i+1, read["read"], file.path
-				matches = append(matches, line)
+			children = append(children, map[string]any{"slice": span.SliceID, "changes": rows})
+		}
+		result["slices"] = children
+	}
+	return result, nil
+}
+
+// searchWorkspace searches workspace files.
+func (t *nativeWorkspaceTools) searchWorkspace(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if a.Query == "" {
+		return nil, fmt.Errorf("search requires nonempty literal query text")
+	}
+	path, err := t.path(relative, true)
+	if err != nil {
+		return nil, err
+	}
+	type matchFile struct {
+		path  string
+		body  []byte
+		lines []map[string]any
+	}
+	var files []matchFile
+	err = filepath.WalkDir(path, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(t.workspace, path)
+		if err != nil {
+			return err
+		}
+		visible, err := t.path(rel, true)
+		if err != nil {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := os.Stat(visible)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		body, err := os.ReadFile(visible)
+		if err != nil {
+			return err
+		}
+		if !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
+			return nil
+		}
+		var lines []map[string]any
+		for i, line := range strings.SplitAfter(string(body), "\n") {
+			if strings.Contains(line, a.Query) {
+				lines = append(lines, map[string]any{"line": i + 1, "text": line})
 			}
 		}
-		return map[string]any{"listing": listing, "matches": matches}, nil
-	case "list":
-		path, err := t.path(relative, true)
+		if len(lines) > 0 {
+			files = append(files, matchFile{rel, body, lines})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, len(files))
+	for i, file := range files {
+		paths[i] = file.path
+	}
+	listing, err := t.publish(nativeToolFact{Kind: "listing", Paths: paths})
+	if err != nil {
+		return nil, err
+	}
+	matches := []map[string]any{}
+	for i, file := range files {
+		read, err := t.publishRead(file.path, file.body)
 		if err != nil {
 			return nil, err
 		}
-		entries, err := os.ReadDir(path)
+		for _, line := range file.lines {
+			line["listing"], line["entry"], line["read"], line["path"] = listing, i+1, read["read"], file.path
+			matches = append(matches, line)
+		}
+	}
+	return map[string]any{"listing": listing, "matches": matches}, nil
+}
+
+// listWorkspace lists a workspace directory.
+func (t *nativeWorkspaceTools) listWorkspace(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	path, err := t.path(relative, true)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(entries))
+	choices := make([]any, 0, len(entries))
+	for _, entry := range entries {
+		name := filepath.Join(relative, entry.Name())
+		if !t.visible(name, resolveNativePath(filepath.Join(t.workspace, name))) {
+			continue
+		}
+		paths = append(paths, name)
+		choice := map[string]any{"entry": len(paths), "name": entry.Name(), "directory": entry.IsDir()}
+		if t.testOwned(name) {
+			choice["testOwned"] = true
+		}
+		choices = append(choices, choice)
+	}
+	number, err := t.publish(nativeToolFact{Kind: "listing", Paths: paths})
+	return map[string]any{"listing": number, "entries": choices}, err
+}
+
+// readWorkspaceFile reads a page of a workspace file.
+func (t *nativeWorkspaceTools) readWorkspaceFile(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if a.Listing == 0 {
+		return nil, fmt.Errorf("read selects a published directory entry")
+	}
+	path, err := t.path(relative, true)
+	if err != nil {
+		return nil, err
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return t.publishRead(relative, body)
+}
+
+// replaceRange replaces a line range or copies one between files.
+func (t *nativeWorkspaceTools) replaceRange(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if a.Action == "copy-range" {
+		if a.Content != "" {
+			return nil, fmt.Errorf("copy-range takes original read bytes, not supplied content")
+		}
+		source, err := t.fact(a.SourceRead, "read")
 		if err != nil {
 			return nil, err
 		}
-		paths := make([]string, 0, len(entries))
-		choices := make([]any, 0, len(entries))
-		for _, entry := range entries {
-			name := filepath.Join(relative, entry.Name())
-			if !t.visible(name, resolveNativePath(filepath.Join(t.workspace, name))) {
-				continue
-			}
-			paths = append(paths, name)
-			choice := map[string]any{"entry": len(paths), "name": entry.Name(), "directory": entry.IsDir()}
-			if t.testOwned(name) {
-				choice["testOwned"] = true
-			}
-			choices = append(choices, choice)
-		}
-		number, err := t.publish(nativeToolFact{Kind: "listing", Paths: paths})
-		return map[string]any{"listing": number, "entries": choices}, err
-	case "read":
-		if a.Listing == 0 {
-			return nil, fmt.Errorf("read selects a published directory entry")
-		}
-		path, err := t.path(relative, true)
+		path, err := t.path(source.Paths[0], true)
 		if err != nil {
 			return nil, err
 		}
@@ -776,233 +835,224 @@ func (t *nativeWorkspaceTools) workspaceOperation(raw json.RawMessage) (any, err
 		if err != nil {
 			return nil, err
 		}
-		return t.publishRead(relative, body)
-	case "replace", "copy-range":
-		if a.Action == "copy-range" {
-			if a.Content != "" {
-				return nil, fmt.Errorf("copy-range takes original read bytes, not supplied content")
-			}
-			source, err := t.fact(a.SourceRead, "read")
-			if err != nil {
-				return nil, err
-			}
-			path, err := t.path(source.Paths[0], true)
-			if err != nil {
-				return nil, err
-			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				return nil, err
-			}
-			if !bytes.Equal(body, source.Content) {
-				return nil, fmt.Errorf("source changed after the selected read")
-			}
-			lines := strings.SplitAfter(string(source.Content), "\n")
-			if len(lines) > 0 && lines[len(lines)-1] == "" {
-				lines = lines[:len(lines)-1]
-			}
-			if a.SourceFrom < 1 || a.SourceTo < a.SourceFrom || a.SourceTo > len(lines) {
-				return nil, fmt.Errorf("select source lines from the original read")
-			}
-			a.Content = strings.Join(lines[a.SourceFrom-1:a.SourceTo], "")
+		if !bytes.Equal(body, source.Content) {
+			return nil, fmt.Errorf("source changed after the selected read")
 		}
-		if t.readOnly {
-			return nil, fmt.Errorf("issued action is read-only")
+		lines := strings.SplitAfter(string(source.Content), "\n")
+		if len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
 		}
+		if a.SourceFrom < 1 || a.SourceTo < a.SourceFrom || a.SourceTo > len(lines) {
+			return nil, fmt.Errorf("select source lines from the original read")
+		}
+		a.Content = strings.Join(lines[a.SourceFrom-1:a.SourceTo], "")
+	}
+	if t.readOnly {
+		return nil, fmt.Errorf("issued action is read-only")
+	}
+	fact, err := t.fact(a.Read, "read")
+	if err != nil {
+		return nil, err
+	}
+	path, err := t.path(fact.Paths[0], true)
+	if err != nil {
+		return nil, err
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(body, fact.Content) {
+		return nil, fmt.Errorf("file changed after the selected read; read its current contents")
+	}
+	lines := strings.SplitAfter(string(fact.Content), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	empty := len(lines) == 0 && a.From == 1 && a.To == 0
+	if !empty && (a.From < 1 || a.To < a.From-1 || a.From > len(lines)+1 || a.To > len(lines)) {
+		return nil, fmt.Errorf("select a line range from the original read")
+	}
+	result := a.Content
+	if !empty {
+		result = strings.Join(lines[:a.From-1], "") + a.Content + strings.Join(lines[a.To:], "")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	return t.edit(raw, func() (any, error) {
+		return map[string]any{"written": true}, os.WriteFile(path, []byte(result), info.Mode().Perm())
+	})
+}
+
+// setExecutable changes a selected file's executable bit.
+func (t *nativeWorkspaceTools) setExecutable(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if a.Executable == nil || (a.Listing == 0 && a.Read == 0) || a.Content != "" || a.Name != "" {
+		return nil, fmt.Errorf("executable selects an original file and a boolean")
+	}
+	if a.Read != 0 {
 		fact, err := t.fact(a.Read, "read")
 		if err != nil {
 			return nil, err
 		}
-		path, err := t.path(fact.Paths[0], true)
-		if err != nil {
-			return nil, err
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if !bytes.Equal(body, fact.Content) {
-			return nil, fmt.Errorf("file changed after the selected read; read its current contents")
-		}
-		lines := strings.SplitAfter(string(fact.Content), "\n")
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-		empty := len(lines) == 0 && a.From == 1 && a.To == 0
-		if !empty && (a.From < 1 || a.To < a.From-1 || a.From > len(lines)+1 || a.To > len(lines)) {
-			return nil, fmt.Errorf("select a line range from the original read")
-		}
-		result := a.Content
-		if !empty {
-			result = strings.Join(lines[:a.From-1], "") + a.Content + strings.Join(lines[a.To:], "")
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
-		return t.edit(raw, func() (any, error) {
-			return map[string]any{"written": true}, os.WriteFile(path, []byte(result), info.Mode().Perm())
-		})
-	case "executable":
-		if a.Executable == nil || (a.Listing == 0 && a.Read == 0) || a.Content != "" || a.Name != "" {
-			return nil, fmt.Errorf("executable selects an original file and a boolean")
-		}
-		if a.Read != 0 {
-			fact, err := t.fact(a.Read, "read")
-			if err != nil {
-				return nil, err
-			}
-			relative = fact.Paths[0]
-		}
-		path, err := t.path(relative, true)
-		if err != nil {
-			return nil, err
-		}
-		if t.readOnly {
-			return nil, fmt.Errorf("issued action is read-only")
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("executable selects a regular file")
-		}
-		mode := info.Mode() &^ 0111
-		if *a.Executable {
-			mode |= 0111
-		}
-		return t.edit(raw, func() (any, error) { return map[string]any{"executable": *a.Executable}, os.Chmod(path, mode) })
-	case "create", "mkdir":
-		if t.readOnly {
-			return nil, fmt.Errorf("issued action is read-only")
-		}
-		parent, err := t.path(relative, true)
-		if err != nil {
-			return nil, err
-		}
-		info, err := os.Stat(parent)
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() || a.Name == "" || filepath.Base(a.Name) != a.Name || a.Name == "." || a.Name == ".." {
-			return nil, fmt.Errorf("new name must be a filename in the selected directory")
-		}
-		path, err := t.path(filepath.Join(relative, a.Name), false)
-		if err != nil {
-			return nil, err
-		}
-		if a.Action == "mkdir" {
-			return t.edit(raw, func() (any, error) {
-				return map[string]any{"created": true}, os.Mkdir(path, 0755)
-			})
-		}
-		mode := os.FileMode(0644)
-		if a.Executable != nil && *a.Executable {
-			mode |= 0111
-		}
-		return t.edit(raw, func() (any, error) {
-			file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-			if err != nil {
-				return nil, err
-			}
-			_, err = file.WriteString(a.Content)
-			closeErr := file.Close()
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"written": true}, closeErr
-		})
-	case "copy", "move":
-		if t.readOnly {
-			return nil, fmt.Errorf("issued action is read-only")
-		}
-		if a.Listing == 0 {
-			return nil, fmt.Errorf("file transfer selects an original published entry")
-		}
-		if a.Name == "" {
-			a.Name = filepath.Base(relative)
-		}
-		if a.Content != "" || filepath.Base(a.Name) != a.Name || a.Name == "." || a.Name == ".." {
-			return nil, fmt.Errorf("file transfer supplies only a new filename and original selections")
-		}
-		targetRelative := "."
-		if a.TargetListing != 0 {
-			fact, err := t.fact(a.TargetListing, "listing")
-			if err != nil {
-				return nil, err
-			}
-			if a.TargetEntry < 1 || a.TargetEntry > len(fact.Paths) {
-				return nil, fmt.Errorf("target selects an entry from the original listing")
-			}
-			targetRelative = fact.Paths[a.TargetEntry-1]
-		} else if a.TargetEntry != 0 {
-			return nil, fmt.Errorf("target entry requires its original listing")
-		}
-		targetDirectory, err := t.path(targetRelative, true)
-		if err != nil {
-			return nil, err
-		}
-		info, err := os.Stat(targetDirectory)
-		if err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("target must be a workspace directory")
-		}
-		target, err := t.path(filepath.Join(targetRelative, a.Name), false)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := os.Lstat(target); !os.IsNotExist(err) {
-			if err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("target already exists")
-		}
-		source, err := t.path(relative, a.Action == "copy")
-		if err != nil {
-			return nil, err
-		}
-		info, err = os.Lstat(source)
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() && !(a.Action == "move" && info.Mode()&os.ModeSymlink != 0) {
-			return nil, fmt.Errorf("file transfer selects a file, not a directory")
-		}
-		if a.Action == "move" {
-			return t.edit(raw, func() (any, error) {
-				return map[string]any{"moved": true}, os.Rename(source, target)
-			})
-		}
-		body, err := os.ReadFile(source)
-		if err != nil {
-			return nil, err
-		}
-		return t.edit(raw, func() (any, error) {
-			file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
-			if err != nil {
-				return nil, err
-			}
-			_, err = file.Write(body)
-			closeErr := file.Close()
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"copied": true}, closeErr
-		})
-	case "remove":
-		if t.readOnly || a.Listing == 0 {
-			return nil, fmt.Errorf("removal requires a writable action and published entry")
-		}
-		path, err := t.path(relative, false)
-		if err != nil {
-			return nil, err
-		}
-		return t.edit(raw, func() (any, error) {
-			return map[string]any{"removed": true}, os.Remove(path)
-		})
-	default:
-		return nil, fmt.Errorf("unknown workspace action")
+		relative = fact.Paths[0]
 	}
+	path, err := t.path(relative, true)
+	if err != nil {
+		return nil, err
+	}
+	if t.readOnly {
+		return nil, fmt.Errorf("issued action is read-only")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("executable selects a regular file")
+	}
+	mode := info.Mode() &^ 0111
+	if *a.Executable {
+		mode |= 0111
+	}
+	return t.edit(raw, func() (any, error) { return map[string]any{"executable": *a.Executable}, os.Chmod(path, mode) })
+}
+
+// createEntry creates a file or directory.
+func (t *nativeWorkspaceTools) createEntry(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if t.readOnly {
+		return nil, fmt.Errorf("issued action is read-only")
+	}
+	parent, err := t.path(relative, true)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(parent)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || a.Name == "" || filepath.Base(a.Name) != a.Name || a.Name == "." || a.Name == ".." {
+		return nil, fmt.Errorf("new name must be a filename in the selected directory")
+	}
+	path, err := t.path(filepath.Join(relative, a.Name), false)
+	if err != nil {
+		return nil, err
+	}
+	if a.Action == "mkdir" {
+		return t.edit(raw, func() (any, error) {
+			return map[string]any{"created": true}, os.Mkdir(path, 0755)
+		})
+	}
+	mode := os.FileMode(0644)
+	if a.Executable != nil && *a.Executable {
+		mode |= 0111
+	}
+	return t.edit(raw, func() (any, error) {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if err != nil {
+			return nil, err
+		}
+		_, err = file.WriteString(a.Content)
+		closeErr := file.Close()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"written": true}, closeErr
+	})
+}
+
+// copyOrMove copies or moves a selected entry.
+func (t *nativeWorkspaceTools) copyOrMove(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if t.readOnly {
+		return nil, fmt.Errorf("issued action is read-only")
+	}
+	if a.Listing == 0 {
+		return nil, fmt.Errorf("file transfer selects an original published entry")
+	}
+	if a.Name == "" {
+		a.Name = filepath.Base(relative)
+	}
+	if a.Content != "" || filepath.Base(a.Name) != a.Name || a.Name == "." || a.Name == ".." {
+		return nil, fmt.Errorf("file transfer supplies only a new filename and original selections")
+	}
+	targetRelative := "."
+	if a.TargetListing != 0 {
+		fact, err := t.fact(a.TargetListing, "listing")
+		if err != nil {
+			return nil, err
+		}
+		if a.TargetEntry < 1 || a.TargetEntry > len(fact.Paths) {
+			return nil, fmt.Errorf("target selects an entry from the original listing")
+		}
+		targetRelative = fact.Paths[a.TargetEntry-1]
+	} else if a.TargetEntry != 0 {
+		return nil, fmt.Errorf("target entry requires its original listing")
+	}
+	targetDirectory, err := t.path(targetRelative, true)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(targetDirectory)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("target must be a workspace directory")
+	}
+	target, err := t.path(filepath.Join(targetRelative, a.Name), false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("target already exists")
+	}
+	source, err := t.path(relative, a.Action == "copy")
+	if err != nil {
+		return nil, err
+	}
+	info, err = os.Lstat(source)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() && !(a.Action == "move" && info.Mode()&os.ModeSymlink != 0) {
+		return nil, fmt.Errorf("file transfer selects a file, not a directory")
+	}
+	if a.Action == "move" {
+		return t.edit(raw, func() (any, error) {
+			return map[string]any{"moved": true}, os.Rename(source, target)
+		})
+	}
+	body, err := os.ReadFile(source)
+	if err != nil {
+		return nil, err
+	}
+	return t.edit(raw, func() (any, error) {
+		file, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+		if err != nil {
+			return nil, err
+		}
+		_, err = file.Write(body)
+		closeErr := file.Close()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"copied": true}, closeErr
+	})
+}
+
+// removeEntry removes a selected entry.
+func (t *nativeWorkspaceTools) removeEntry(raw json.RawMessage, a nativeWorkspaceArguments, relative string) (any, error) {
+	if t.readOnly || a.Listing == 0 {
+		return nil, fmt.Errorf("removal requires a writable action and published entry")
+	}
+	path, err := t.path(relative, false)
+	if err != nil {
+		return nil, err
+	}
+	return t.edit(raw, func() (any, error) {
+		return map[string]any{"removed": true}, os.Remove(path)
+	})
 }
 
 func (t *nativeWorkspaceTools) readContext(a nativeWorkspaceArguments) (any, error) {
