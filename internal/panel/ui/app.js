@@ -439,20 +439,19 @@ function buildGraph() {
 	const link = (a, b, cls) => edges.push({ a, b, cls });
 	const qaMergeResp = () => nodeEnabled(work, "qa-whitebox") ? "qa-whitebox" : nodeEnabled(work, "qa-blackbox") ? "qa-blackbox" : null;
 	const verifyTail = col => {
-		const col2 = col;
-		put("v-qa-b", "qa-blackbox", "验证·黑盒 QA", "执行验收", col2, 0.4);
-		put("v-qa-w", "qa-whitebox", "验证·白盒 QA", "执行验收", col2, 1.4);
-		put("v-gate", "gate", "验证·质量门", "已选普通门", col2, 2.4);
+		put("v-qa-b", "qa-blackbox", "验证·黑盒 QA", "执行验收", col, 0.4);
+		put("v-qa-w", "qa-whitebox", "验证·白盒 QA", "执行验收", col, 1.4);
+		put("v-gate", "gate", "验证·质量门", "已选普通门", col, 2.4);
 		// The repair column sits a stride and a half right of the verification
 		// column (1.45 * X = 362.5px): the channel left between those columns
 		// carries the return manifold that drawRepairLoops runs from the repair
 		// node's bottom into each verification node's bottom.
-		put("v-repair", "repair", "业务返修", "", col2 + 1.45, 1.4);
+		put("v-repair", "repair", "业务返修", "", col + 1.45, 1.4);
 		// Seal closes the flow as a display-only terminal operation: its resp is
 		// empty, so no nodeState()/execOf() lookup and no backend read or write
 		// can name it; its graph identity supplies its read-only inspector. It sits 1.2 * X = 300px right of repair so the manifold
 		// channel stays clear.
-		put("v-seal", "", "封板 Seal", "终态操作 · 不可配置", col2 + 2.65, 1.4, true, true);
+		put("v-seal", "", "封板 Seal", "终态操作 · 不可配置", col + 2.65, 1.4, true, true);
 		link("v-repair", "v-seal");
 		const heads = [];
 		if (nodeEnabled(work, "qa-blackbox")) heads.push("v-qa-b");
@@ -528,7 +527,7 @@ function buildGraph() {
 			const gates = {};
 			sliceGatesByOwner.set(s.id, gates);
 			const row = 0.2 + i * 1.35;
-			const childBatches = (s.flow && s.flow.developmentBatches && s.flow.developmentBatches.length ? s.flow.developmentBatches : planned.filter(b => b.owner === s.id && (draft || b.required === false))) || [];
+			const childBatches = (s.flow && s.flow.developmentBatches && s.flow.developmentBatches.length ? s.flow.developmentBatches : planned.filter(b => b.owner === s.id && (draft || b.required === false)));
 			widest = Math.max(widest, childBatches.length);
 			childBatches.forEach((b, j) => addBatch(b, "sl-dev-" + s.id + "-" + b.id, "sl-batch-gate-" + s.id + "-" + b.id, sliceCol + j * 2 * SLICE_DX, row, s));
 			const gt = "sl-gate-" + s.id;
@@ -2320,115 +2319,116 @@ if (DOM) {
 // ---------- original pre-development review reports ----------
 let reviewDocument = null, reviewContext = "", reviewSignature = "", reviewRequest = 0;
 const reviewSeen = new Set();
-const dispositionLabel = choice => ({ CONFIRM:"已采纳 · 等待需求或方案修订", DISMISS:"已驳回", DEFER:"已搁置 · 未声称修复", RESEVERITIZE:"用户调整等级", INVALIDATE_FINDING:"用户判定无效" }[choice] || choice);
+const dispositionLabel = choice => ({ CONFIRM:"已采纳 · 等待需求或方案修订", DISMISS:"已驳回", DEFER:"已暂缓处理 · 未声称修复", RESEVERITIZE:"用户调整等级", INVALIDATE_FINDING:"用户判定无效" }[choice] || choice);
 function closeReview() {
- $("#reviewPanel").hidden = true;
- $("#reviewBtn").setAttribute("aria-expanded", "false");
- $("#reviewBtn").focus();
+	$("#reviewPanel").hidden = true;
+	$("#reviewBtn").setAttribute("aria-expanded", "false");
+	$("#reviewBtn").focus();
 }
-function openReview() {
- $("#requirementPanel").hidden = true;
- $("#requirementBtn").setAttribute("aria-expanded", "false");
- $("#reviewPanel").hidden = false;
- $("#reviewBtn").setAttribute("aria-expanded", "true");
- $("#reviewClose").focus();
+// A report that arrives on its own leaves focus where the user is working.
+function openReview(takeFocus = true) {
+	$("#requirementPanel").hidden = true;
+	$("#requirementBtn").setAttribute("aria-expanded", "false");
+	$("#reviewPanel").hidden = false;
+	$("#reviewBtn").setAttribute("aria-expanded", "true");
+	if (takeFocus) $("#reviewClose").focus();
 }
 function reviewText(parent, label, text, className = "review-field") {
- if (!text) return;
- const value = el("div", className);
- if (label) value.appendChild(el("b", "", label));
- value.appendChild(document.createTextNode(text)); parent.appendChild(value);
+	if (!text) return;
+	const value = el("div", className);
+	if (label) value.appendChild(el("b", "", label));
+	value.appendChild(document.createTextNode(text)); parent.appendChild(value);
 }
 function appendOriginalFinding(parent, finding) {
- const labels = {severityRationale:"原定级理由", category:"原分类", requirement:"需求依据", normalPath:"正常复现路径", actualError:"实际问题", deferralImpact:"延期影响"};
- for (const [key, label] of Object.entries(labels)) reviewText(parent, label, finding[key]);
- if ((finding.locations || []).length) reviewText(parent, "证据位置", finding.locations.join("\n"));
- const verification = finding.verification || {};
- if (Object.values(verification).some(Boolean)) {
-  const details = el("details", "review-details"); details.appendChild(el("summary", "", "查看审查者逐项核验"));
-  for (const [key, label] of Object.entries({scope:"范围",severity:"严重度",causality:"因果",reproduction:"复现",classification:"分类"})) reviewText(details,label,verification[key]);
-  parent.appendChild(details);
- }
+	const labels = {severityRationale:"原定级理由", category:"原分类", requirement:"需求依据", normalPath:"正常复现路径", actualError:"实际问题", deferralImpact:"延期影响"};
+	for (const [key, label] of Object.entries(labels)) reviewText(parent, label, finding[key]);
+	if ((finding.locations || []).length) reviewText(parent, "证据位置", finding.locations.join("\n"));
+	const verification = finding.verification || {};
+	if (Object.values(verification).some(Boolean)) {
+		const details = el("details", "review-details"); details.appendChild(el("summary", "", "查看审查者逐项核验"));
+		for (const [key, label] of Object.entries({scope:"范围",severity:"严重度",causality:"因果",reproduction:"复现",classification:"分类"})) reviewText(details,label,verification[key]);
+		parent.appendChild(details);
+	}
 }
 function renderReviews() {
- const content = $("#reviewContent"); content.textContent = "";
- const requirementAsk = reviewDocument?.pendingRequirementAsk;
- if (requirementAsk) {
-  const notice = el("section", "review-finding"); notice.id = "pendingRequirement";
-  notice.appendChild(el("h3", "", "请求已接纳 · 需确认需求和方案变更"));
-  reviewText(notice,"",requirementAsk.package?.intake ? "本次完整候选材料及版本已保存可查，采用与否尚待决定。请回到对话了解当前问题、具体改法及变更影响，再确认采用或保留原确认。关闭此侧栏会保留当前等待。" : "需求变更确认尚未完成，相关流程和意见处置正在等待。请回到对话说明当前问题和具体改法；完整需求和方案仍写入同一正式文件，预检留档后按原入口确认。关闭此侧栏会保留当前等待。");
-  content.appendChild(notice);
- }
- let pending = 0;
- for (const action of reviewDocument?.review?.actions || []) {
-  const title = LABEL[action.action] || action.action;
-  (action.candidates || []).forEach((candidate, index) => {
-   const report = el("details", "review-report"); report.open = index === action.candidates.length - 1;
-   report.appendChild(el("summary", "", `${title} · 第 ${index+1} 份报告 · 原结论 ${candidate.rawStatus}${candidate.excluded ? " · 已排除，原文保留" : ""}`));
-   const body = el("div", "review-report-body");
-   const source = el("details", "review-details"); source.appendChild(el("summary", "", "版本与来源"));
-   reviewText(source, "需求版本", candidate.requirementRevision, "review-meta"); reviewText(source, "报告标识", candidate.resultDigest, "review-meta"); body.appendChild(source);
-   reviewText(body, "原审查结论", candidate.message || "（审查者未附结论正文）", "review-original");
-   if (!(candidate.findings || []).length) reviewText(body,"","本报告无审查意见。原报告保留可查，程序按配置继续。","review-meta");
-   for (const finding of candidate.findings || []) {
-    const item = el("section", "review-finding"), original = finding.evidence || {};
-    item.appendChild(el("h3", "", `${original.severity || finding.severity} · ${original.message || finding.message}`));
-    appendOriginalFinding(item, original);
-    if (finding.effectiveDecision) {
-     const reason = finding.effectiveDecision === "CONFIRM" && finding.decisionReason === "Accepted without an additional comment." ? "用户未补充说明" : finding.decisionReason || "";
-     reviewText(item, "", `${dispositionLabel(finding.effectiveDecision)}${finding.revised ? " · 已确认修订" : ""}\n${reason}`, "review-decision");
-     if (finding.severity !== original.severity) reviewText(item,"用户决定后的有效等级",finding.severity);
-    } else if (!candidate.excluded && candidate.requirementRevision === action.candidates[action.candidates.length-1]?.requirementRevision) {
-     pending++;
-     reviewText(item, "", "请在当前宿主的专用确认窗口决定本条意见；面板仅供查阅。", "review-meta");
-    }
-    body.appendChild(item);
-   }
-   if (candidate.operatorVerification?.evidence) {
-    const details = el("details", "review-details"); details.appendChild(el("summary", "", "独立核验说明（不替代原反馈）"));
-    reviewText(details,"",candidate.operatorVerification.evidence); body.appendChild(details);
-   }
-   report.appendChild(body); content.appendChild(report);
-  });
-  for (const original of action.unadmitted || []) {
-   const report = el("details","review-report"); report.open = true;
-   report.appendChild(el("summary","",`${title} · 原结论 ${original.status} · ${original.admission === "PENDING" ? "等待接纳" : "未接纳，原文保留"}`));
-   const body = el("div","review-report-body"); reviewText(body,"需求版本",original.requirementRevision,"review-meta"); reviewText(body,"原结论",original.message);
-   for (const finding of original.findings || []) { const item = el("section","review-finding"); item.appendChild(el("h3","",`${finding.severity} · ${finding.message}`)); appendOriginalFinding(item,finding); body.appendChild(item); }
-   reviewText(body,"接纳说明",original.reason); report.appendChild(body); content.appendChild(report);
-  }
- }
- $("#reviewCount").textContent = pending ? String(pending) : "";
- $("#reviewStatus").textContent = requirementAsk ? "需求变更等待确认。请回到对话了解当前问题和具体改法，沿原入口决定；完整材料保留可查。" : reviewDocument ? pending ? `有 ${pending} 条意见等待你在当前宿主的专用确认窗口决定。相关后续工作暂停，其他已授权工作继续。` : "以下为程序保存的原始审查反馈及用户处置。" : "选择一个流程后，即可查看产品审和技术审的完整反馈。";
- if (reviewDocument && !content.children.length) content.appendChild(el("p","review-meta","尚无产品审或技术审报告。关闭的审查节点不会自动开启。"));
+	const content = $("#reviewContent"); content.textContent = "";
+	const requirementAsk = reviewDocument?.pendingRequirementAsk;
+	if (requirementAsk) {
+		const notice = el("section", "review-finding"); notice.id = "pendingRequirement";
+		notice.appendChild(el("h3", "", "请求已接纳 · 需确认需求和方案变更"));
+		reviewText(notice,"",requirementAsk.package?.intake ? "本次完整候选材料及版本已保存可查，采用与否尚待决定。请回到对话了解当前问题、具体改法及变更影响，再确认采用或保留原确认。关闭此侧栏会保留当前等待。" : "需求变更确认尚未完成，相关流程和意见处置正在等待。请回到对话说明当前问题和具体改法；完整需求和方案仍写入同一正式文件，预检留档后按原入口确认。关闭此侧栏会保留当前等待。");
+		content.appendChild(notice);
+	}
+	let pending = 0;
+	for (const action of reviewDocument?.review?.actions || []) {
+		const title = LABEL[action.action] || action.action;
+		(action.candidates || []).forEach((candidate, index) => {
+			const report = el("details", "review-report"); report.open = index === action.candidates.length - 1;
+			report.appendChild(el("summary", "", `${title} · 第 ${index+1} 份报告 · 原结论 ${candidate.rawStatus}${candidate.excluded ? " · 已排除，原文保留" : ""}`));
+			const body = el("div", "review-report-body");
+			const source = el("details", "review-details"); source.appendChild(el("summary", "", "版本与来源"));
+			reviewText(source, "需求版本", candidate.requirementRevision, "review-meta"); reviewText(source, "报告标识", candidate.resultDigest, "review-meta"); body.appendChild(source);
+			reviewText(body, "原审查结论", candidate.message || "（审查者未附结论正文）", "review-original");
+			if (!(candidate.findings || []).length) reviewText(body,"","本报告无审查意见。原报告保留可查，程序按配置继续。","review-meta");
+			for (const finding of candidate.findings || []) {
+				const item = el("section", "review-finding"), original = finding.evidence || {};
+				item.appendChild(el("h3", "", `${original.severity || finding.severity} · ${original.message || finding.message}`));
+				appendOriginalFinding(item, original);
+				if (finding.effectiveDecision) {
+					const reason = finding.effectiveDecision === "CONFIRM" && finding.decisionReason === "Accepted without an additional comment." ? "用户未补充说明" : finding.decisionReason || "";
+					reviewText(item, "", `${dispositionLabel(finding.effectiveDecision)}${finding.revised ? " · 已确认修订" : ""}\n${reason}`, "review-decision");
+					if (finding.severity !== original.severity) reviewText(item,"用户决定后的有效等级",finding.severity);
+				} else if (!candidate.excluded && candidate.requirementRevision === action.candidates[action.candidates.length-1]?.requirementRevision) {
+					pending++;
+					reviewText(item, "", "请在当前宿主的专用确认窗口决定本条意见；面板仅供查阅。", "review-meta");
+				}
+				body.appendChild(item);
+			}
+			if (candidate.operatorVerification?.evidence) {
+				const details = el("details", "review-details"); details.appendChild(el("summary", "", "独立核验说明（不替代原反馈）"));
+				reviewText(details,"",candidate.operatorVerification.evidence); body.appendChild(details);
+			}
+			report.appendChild(body); content.appendChild(report);
+		});
+		for (const original of action.unadmitted || []) {
+			const report = el("details","review-report"); report.open = true;
+			report.appendChild(el("summary","",`${title} · 原结论 ${original.status} · ${original.admission === "PENDING" ? "等待接纳" : "未接纳，原文保留"}`));
+			const body = el("div","review-report-body"); reviewText(body,"需求版本",original.requirementRevision,"review-meta"); reviewText(body,"原结论",original.message);
+			for (const finding of original.findings || []) { const item = el("section","review-finding"); item.appendChild(el("h3","",`${finding.severity} · ${finding.message}`)); appendOriginalFinding(item,finding); body.appendChild(item); }
+			reviewText(body,"接纳说明",original.reason); report.appendChild(body); content.appendChild(report);
+		}
+	}
+	$("#reviewCount").textContent = pending ? String(pending) : "";
+	$("#reviewStatus").textContent = requirementAsk ? "需求变更等待确认。请回到对话了解当前问题和具体改法，沿原入口决定；完整材料保留可查。" : reviewDocument ? pending ? `有 ${pending} 条意见等待你在当前宿主的专用确认窗口决定。相关后续工作暂停，其他已授权工作继续。` : "以下为程序保存的原始审查反馈及用户处置。" : "选择一个流程后，即可查看产品审和技术审的完整反馈。";
+	if (reviewDocument && !content.children.length) content.appendChild(el("p","review-meta","尚无产品审或技术审报告。关闭的审查节点不会自动开启。"));
 }
 async function loadReviews() {
- const run = selectedRun(), context = run?.runId || "", seq = ++reviewRequest;
- if (reviewContext !== context) { reviewContext = context; reviewDocument = null; reviewSignature = ""; if (DOM) renderReviews(); }
- if (!context || gone) return;
- try {
-  const value = await api.get("/api/reviews?root="+encodeURIComponent(BOOT.root)+"&runId="+encodeURIComponent(context));
-  if (gone || seq !== reviewRequest || context !== selectedRun()?.runId) return;
-  reviewDocument = value;
-  const signature = JSON.stringify([value.review,value.pendingRequirementAsk]);
-  if (signature !== reviewSignature) { reviewSignature = signature; renderReviews(); }
-  let fresh = false;
-  if (value.pendingRequirementAsk) {
-   const key = context+":"+value.pendingRequirementAsk.requestId;
-   if (!reviewSeen.has(key)) { reviewSeen.add(key); fresh = true; }
-  }
-  for (const action of value.review?.actions || []) {
-   for (const report of [...action.candidates || [], ...action.unadmitted || []]) {
-    const key = context+":"+(report.resultDigest || report.dispatchId);
-    if (!reviewSeen.has(key)) { reviewSeen.add(key); fresh = true; }
-   }
-  }
-  if (fresh) openReview();
- } catch(error) { if (seq === reviewRequest) $("#reviewStatus").textContent = "读取失败，将自动重试："+error.message; }
+	const run = selectedRun(), context = run?.runId || "", seq = ++reviewRequest;
+	if (reviewContext !== context) { reviewContext = context; reviewDocument = null; reviewSignature = ""; if (DOM) renderReviews(); }
+	if (!context || gone) return;
+	try {
+		const value = await api.get("/api/reviews?root="+encodeURIComponent(BOOT.root)+"&runId="+encodeURIComponent(context));
+		if (gone || seq !== reviewRequest || context !== selectedRun()?.runId) return;
+		reviewDocument = value;
+		const signature = JSON.stringify([value.review,value.pendingRequirementAsk]);
+		if (signature !== reviewSignature) { reviewSignature = signature; renderReviews(); }
+		let fresh = false;
+		if (value.pendingRequirementAsk) {
+			const key = context+":"+value.pendingRequirementAsk.requestId;
+			if (!reviewSeen.has(key)) { reviewSeen.add(key); fresh = true; }
+		}
+		for (const action of value.review?.actions || []) {
+			for (const report of [...action.candidates || [], ...action.unadmitted || []]) {
+				const key = context+":"+(report.resultDigest || report.dispatchId);
+				if (!reviewSeen.has(key)) { reviewSeen.add(key); fresh = true; }
+			}
+		}
+		if (fresh) openReview(false);
+	} catch(error) { if (seq === reviewRequest) $("#reviewStatus").textContent = "读取失败，将自动重试："+error.message; }
 }
 if (DOM) {
- $("#reviewBtn").onclick = () => { if (!$("#reviewPanel").hidden) closeReview(); else { openReview(); void loadReviews(); } };
- $("#reviewClose").onclick = closeReview;
+	$("#reviewBtn").onclick = () => { if (!$("#reviewPanel").hidden) closeReview(); else { openReview(); void loadReviews(); } };
+	$("#reviewClose").onclick = closeReview;
 }
 
 // ---------- dialog ----------
