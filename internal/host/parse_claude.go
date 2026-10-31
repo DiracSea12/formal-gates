@@ -11,6 +11,9 @@ import (
 // be duplicated across rewrites, so lines are deduped by their uuid.
 // Unknown line shapes and missing optional fields are skipped, never fatal;
 // a transcript with no assistant line carrying usage is a structural failure.
+// A formal-gates event file holds turn.complete events instead; its usage is
+// the last completed turn's, because a continued child's file carries the
+// events of the turns it continues.
 func parseClaudeTranscript(reader io.Reader) (Usage, error) {
 	total := Usage{}
 	var completed *claudeEvent

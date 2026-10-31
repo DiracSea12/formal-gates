@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -138,11 +138,18 @@ func nativePermissionSelection(record map[string]any) (nativeSelection, bool, er
 	return nativeSelection{Choice: position}, true, nil
 }
 
+// Relayed choices share a label budget so a long option list stays readable.
+const (
+	relayLabelLength   = 80
+	relayLabelsTotal   = 500
+	relayFieldsPerPage = 3
+)
+
 func nativeOrdinalProperty(options []any) map[string]any {
 	values, labels := []string{}, []string{}
-	budget := 80
-	if len(options) > 0 && len(options)*budget > 500 {
-		budget = 500 / len(options)
+	budget := relayLabelLength
+	if len(options) > 0 && len(options)*budget > relayLabelsTotal {
+		budget = relayLabelsTotal / len(options)
 	}
 	for i, option := range options {
 		values = append(values, strconv.Itoa(i+1))
@@ -155,44 +162,33 @@ func nativeOrdinalProperty(options []any) map[string]any {
 	return map[string]any{"type": "string", "title": "Choice", "enum": values, "enumNames": labels}
 }
 
-func readNativeRelayForm(callback func(any) error, message string, properties map[string]any, required []string, group ...*FormChoiceText) (map[string]json.RawMessage, error) {
-	if len(group) > 0 && group[0] != nil {
-		return readNativeRelayFormPage(callback, message, properties, required, group[0])
+// readNativeRelayForm asks for a native question's fields a few at a time; a
+// choice with free text, or a question without fields, takes one page.
+func readNativeRelayForm(callback func(any) error, message string, properties map[string]any, required []string, group *FormChoiceText) (map[string]json.RawMessage, error) {
+	if group != nil || len(properties) == 0 {
+		return readNativeRelayFormPage(callback, message, properties, required, group)
 	}
-	keys := make([]string, 0, len(properties))
-	for name := range properties {
-		keys = append(keys, name)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(properties))
 	answer := map[string]json.RawMessage{}
-	for start := 0; start < len(keys) || start == 0; start += 3 {
-		end := min(start+3, len(keys))
-		page, needed := map[string]any{}, []string{}
-		for _, name := range keys[start:end] {
-			page[name] = properties[name]
+	for page := range slices.Chunk(keys, relayFieldsPerPage) {
+		fields, needed := map[string]any{}, []string{}
+		for _, name := range page {
+			fields[name] = properties[name]
 			if slices.Contains(required, name) {
 				needed = append(needed, name)
 			}
 		}
-		values, err := readNativeRelayFormPage(callback, message, page, needed)
+		values, err := readNativeRelayFormPage(callback, message, fields, needed, nil)
 		if err != nil {
 			return nil, err
 		}
-		for name, value := range values {
-			answer[name] = value
-		}
-		if len(keys) == 0 {
-			break
-		}
+		maps.Copy(answer, values)
 	}
 	return answer, nil
 }
 
-func readNativeRelayFormPage(callback func(any) error, message string, properties map[string]any, required []string, group ...*FormChoiceText) (map[string]json.RawMessage, error) {
-	form := Form{Message: confirmationExcerpt(strings.Join(strings.Fields(message), " "), 300), RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required}}
-	if len(group) > 0 {
-		form.ChoiceText = group[0]
-	}
+func readNativeRelayFormPage(callback func(any) error, message string, properties map[string]any, required []string, group *FormChoiceText) (map[string]json.RawMessage, error) {
+	form := Form{Message: confirmationExcerpt(strings.Join(strings.Fields(message), " "), 300), RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required}, ChoiceText: group}
 	if err := callback(&form); err != nil {
 		return nil, err
 	}
@@ -238,7 +234,7 @@ func readNativeInteraction(record map[string]any, callback func(any) error) (nat
 		if len(options) == 0 {
 			return nativeSelection{}, fmt.Errorf("native permission has no original options")
 		}
-		answer, err := readNativeRelayForm(callback, textOf(record["summary"]), map[string]any{"choice": nativeOrdinalProperty(options)}, []string{"choice"})
+		answer, err := readNativeRelayForm(callback, textOf(record["summary"]), map[string]any{"choice": nativeOrdinalProperty(options)}, []string{"choice"}, nil)
 		if err != nil {
 			return nativeSelection{}, err
 		}
@@ -337,7 +333,7 @@ func readNativeInteraction(record map[string]any, callback func(any) error) (nat
 		}
 		fields := nativeFormFields(record)
 		if len(fields) == 0 {
-			if _, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{}, nil); err != nil {
+			if _, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{}, nil, nil); err != nil {
 				return nativeSelection{}, err
 			}
 		}
@@ -359,7 +355,7 @@ func readNativeInteraction(record map[string]any, callback func(any) error) (nat
 				}
 				displayed = map[string]any{"type": property["type"], "title": confirmationExcerpt(textOf(getOrOf(property, "title", name)), 80)}
 			}
-			answer, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{"value": displayed}, []string{"value"})
+			answer, err := readNativeRelayForm(callback, textOf(record["message"]), map[string]any{"value": displayed}, []string{"value"}, nil)
 			if err != nil {
 				return nativeSelection{}, err
 			}

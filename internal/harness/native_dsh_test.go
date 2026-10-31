@@ -456,12 +456,12 @@ func TestDSHVerifySource(t *testing.T) {
 	proofs := objectOrEmpty(receipt["files"])
 
 	source := map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}
-	err = dshVerifySource(directory, source)
+	err = verifyNativeSource(directory, source, "dsh")
 	if err == nil || err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
 		t.Fatalf("foreign provider: %v", err)
 	}
 	source = map[string]any{"provider": "dsh", "identity": "", "files": proofs}
-	if err = dshVerifySource(directory, source); err == nil || err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
+	if err = verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
 		t.Fatalf("empty identity: %v", err)
 	}
 
@@ -470,7 +470,7 @@ func TestDSHVerifySource(t *testing.T) {
 		short[name] = proofs[name]
 	}
 	source = map[string]any{"provider": "dsh", "identity": "s-1", "files": short}
-	if err = dshVerifySource(directory, source); err == nil || err.Error() != "EVIDENCE_MISSING: native source proofs absent" {
+	if err = verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "EVIDENCE_MISSING: native source proofs absent" {
 		t.Fatalf("missing proof: %v", err)
 	}
 
@@ -480,12 +480,12 @@ func TestDSHVerifySource(t *testing.T) {
 	}
 	changed[nativeToolCallsFile] = map[string]any{"sha256": strings.Repeat("0", 64), "size": 1}
 	source = map[string]any{"provider": "dsh", "identity": "s-1", "files": changed}
-	if err = dshVerifySource(directory, source); err == nil || err.Error() != "EVIDENCE_CHANGED: "+nativeToolCallsFile {
+	if err = verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "EVIDENCE_CHANGED: "+nativeToolCallsFile {
 		t.Fatalf("changed proof: %v", err)
 	}
 
 	source = map[string]any{"provider": "dsh", "identity": "s-1", "files": proofs}
-	if err = dshVerifySource(directory, source); err != nil {
+	if err = verifyNativeSource(directory, source, "dsh"); err != nil {
 		t.Fatalf("valid source: %v", err)
 	}
 }

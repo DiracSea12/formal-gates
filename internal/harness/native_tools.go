@@ -1476,25 +1476,12 @@ func (s *mcpServer) managedWorkerCall(frame mcpFrame) bool {
 			Material string                          `json:"material"`
 			Source   struct{ Session, Agent string } `json:"source"`
 		} `json:"arguments"`
-		Metadata struct {
-			CallID       string          `json:"claudecode/toolUseId"`
-			NativeCallID string          `json:"callId"`
-			Codex        json.RawMessage `json:"x-codex-turn-metadata"`
-		} `json:"_meta"`
+		Metadata json.RawMessage `json:"_meta"`
 	}
 	if json.Unmarshal(frame.Params, &params) != nil || params.Name != "worker" || params.Arguments.Material == "" {
 		return false
 	}
-	if params.Arguments.Source.Session != "" && params.Arguments.Source.Agent != "" && params.Metadata.CallID != "" {
-		return true
-	}
-	if params.Metadata.NativeCallID == "" || len(params.Metadata.Codex) == 0 {
-		return false
-	}
-	metadata, _ := json.Marshal(map[string]json.RawMessage{"x-codex-turn-metadata": params.Metadata.Codex})
-	session, sessionErr := host.ConversationSession(metadata)
-	turn, turnErr := host.ConversationTurn(metadata)
-	return sessionErr == nil && turnErr == nil && session != "" && turn != ""
+	return host.ManagedChildCall(params.Arguments.Source.Session, params.Arguments.Source.Agent, params.Metadata)
 }
 
 // outboundRequest sends the host a request of the server's own and waits for

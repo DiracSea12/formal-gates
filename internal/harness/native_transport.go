@@ -506,7 +506,7 @@ func validateNativeBinding(binding any, provider string) error {
 }
 
 // verifyNativeSource is the proof-checking body behind every adapter's
-// verify_source (dshVerifySource, zcodeVerifySource): provider/identity must
+// verify_source (verifyNativeSource): provider/identity must
 // match, the proof set must be exactly the original evidence files, and each proof
 // must still hold against the directory. Only the provider name differs
 // between the adapters.

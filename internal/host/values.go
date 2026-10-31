@@ -81,3 +81,39 @@ func ConversationTurn(metadata json.RawMessage) (string, error) {
 	}
 	return turn.ID, nil
 }
+
+// FormalGatesTool returns the formal-gates tool a host-qualified MCP tool
+// name calls, whether the host loaded the service as a plugin or as a
+// configured MCP server.
+func FormalGatesTool(name string) (string, bool) {
+	for _, prefix := range []string{"mcp__formal_gates__", "mcp__formal-gates__", "mcp__plugin_formal-gates_formal-gates__"} {
+		if tool, found := strings.CutPrefix(name, prefix); found {
+			return tool, true
+		}
+	}
+	return "", false
+}
+
+// ManagedChildCall reports tools/call metadata from a native child its host
+// manages: a Claude subagent names its session, agent and tool use, and a
+// Codex child carries its calling conversation and turn.
+func ManagedChildCall(session, agent string, metadata json.RawMessage) bool {
+	var meta struct {
+		ClaudeCall string          `json:"claudecode/toolUseId"`
+		CallID     string          `json:"callId"`
+		Codex      json.RawMessage `json:"x-codex-turn-metadata"`
+	}
+	if json.Unmarshal(metadata, &meta) != nil {
+		return false
+	}
+	if session != "" && agent != "" && meta.ClaudeCall != "" {
+		return true
+	}
+	if meta.CallID == "" || len(meta.Codex) == 0 {
+		return false
+	}
+	codex, _ := json.Marshal(map[string]json.RawMessage{"x-codex-turn-metadata": meta.Codex})
+	conversation, sessionErr := ConversationSession(codex)
+	turn, turnErr := ConversationTurn(codex)
+	return sessionErr == nil && turnErr == nil && conversation != "" && turn != ""
+}

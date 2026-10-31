@@ -123,13 +123,7 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 		return nil, err
 	}
 	files := map[string]any{}
-	names := []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile}
-	if ref.Provider == host.DeepSeek {
-		names = append(names, "native-session.jsonl", "native-events.jsonl")
-	}
-	if ref.Provider == host.Claude {
-		names = append(names, "native-events.jsonl")
-	}
+	names := hostWorkerEvidence(ref)
 	toolFiles, err := nativeToolEvidenceFiles(directory)
 	if err != nil {
 		return nil, err
@@ -164,6 +158,24 @@ func HostWorkerResultSource(directory string) (map[string]any, error) {
 	return source, nil
 }
 
+// hostWorkerEvidence names the files a host worker's result source proves:
+// its request and tool records, the session formal-gates records for a child
+// it names itself, and the usage events of a host that keeps none.
+func hostWorkerEvidence(ref host.Invocation) []string {
+	names := []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile}
+	descriptor, err := host.Lookup(ref.Platform())
+	if err != nil || descriptor.Children == nil {
+		return names
+	}
+	if descriptor.Children.ProgramSession() {
+		names = append(names, "native-session.jsonl")
+	}
+	if !descriptor.Children.UsageInHostRecord {
+		names = append(names, "native-events.jsonl")
+	}
+	return names
+}
+
 func HostWorkerResultEvidence(provider, directory string, source map[string]any) (worker.ResultSource, error) {
 	ref, turn, err := hostWorkerInvocation(directory)
 	if err != nil {
@@ -179,11 +191,7 @@ func HostWorkerResultEvidence(provider, directory string, source map[string]any)
 			return worker.ResultSource{}, fmt.Errorf("host worker original %s evidence differs", name)
 		}
 	}
-	required := []string{"native-request.json", nativeToolCallsFile, nativeToolContextFile}
-	if ref.Provider == host.Claude {
-		required = append(required, "native-events.jsonl")
-	}
-	for _, name := range required {
+	for _, name := range hostWorkerEvidence(ref) {
 		if getOf(source["files"], name) == nil {
 			return worker.ResultSource{}, fmt.Errorf("host worker original %s proof is missing", name)
 		}

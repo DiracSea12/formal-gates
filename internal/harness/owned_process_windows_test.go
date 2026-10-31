@@ -50,7 +50,7 @@ func TestOwnedProcessSettlesFileHoldingDescendants(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = owner.Stop() })
-			waitFileHolder(t, filepath.Join(directory, "ready"))
+			waitForFile(t, filepath.Join(directory, "ready"))
 			retained := []windows.Handle{}
 			defer func() {
 				for _, handle := range retained {
@@ -87,7 +87,7 @@ func TestOwnedProcessSettlesFileHoldingDescendants(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(directory, "spawn"), nil, 0600); err != nil {
 					t.Fatal(err)
 				}
-				waitFileHolder(t, filepath.Join(directory, "ready-late-0"))
+				waitForFile(t, filepath.Join(directory, "ready-late-0"))
 			}
 
 			if strings.HasPrefix(operation, "Join") {
@@ -145,20 +145,6 @@ func TestOwnedProcessSettlesFileHoldingDescendants(t *testing.T) {
 	}
 }
 
-func waitFileHolder(t *testing.T, path string) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("file holder never became ready: %s", path)
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
 func runFileHoldingDescendant(t *testing.T, role string) {
 	directory := os.Getenv("OWNED_FILE_DIRECTORY")
 	if role == "parent" {
@@ -176,12 +162,12 @@ func runFileHoldingDescendant(t *testing.T, role string) {
 			defer command.Process.Release()
 		}
 		for index := 0; index < 8; index++ {
-			waitFileHolder(t, filepath.Join(directory, "ready-"+fmt.Sprint(index)))
+			waitForFile(t, filepath.Join(directory, "ready-"+fmt.Sprint(index)))
 		}
 		if err := os.WriteFile(filepath.Join(directory, "ready"), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		waitFileHolder(t, filepath.Join(directory, "exit"))
+		waitForFile(t, filepath.Join(directory, "exit"))
 		return
 	}
 	if role == "inherited" {
@@ -209,7 +195,7 @@ func runFileHoldingDescendant(t *testing.T, role string) {
 		t.Fatal(err)
 	}
 	if index == "7" {
-		waitFileHolder(t, filepath.Join(directory, "spawn"))
+		waitForFile(t, filepath.Join(directory, "spawn"))
 		if err := windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +212,7 @@ func runFileHoldingDescendant(t *testing.T, role string) {
 				t.Fatal(err)
 			}
 			_ = command.Process.Release()
-			waitFileHolder(t, filepath.Join(directory, "ready-"+name))
+			waitForFile(t, filepath.Join(directory, "ready-"+name))
 		}
 	}
 	for {

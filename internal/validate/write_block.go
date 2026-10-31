@@ -723,10 +723,8 @@ func managedHostWorkerTool(value any, providers ...string) bool {
 	if name == "functions.exec" || name == "functions.wait" {
 		return true
 	}
-	for _, prefix := range []string{"mcp__formal_gates__", "mcp__formal-gates__", "mcp__plugin_formal-gates_formal-gates__"} {
-		if tool, found := strings.CutPrefix(name, prefix); found {
-			return tool == "worker" || tool == "workspace" || tool == "submit_semantics" || tool == "confirm_control" || tool == "confirm_native"
-		}
+	if tool, found := host.FormalGatesTool(name); found {
+		return tool == "worker" || tool == "workspace" || tool == "submit_semantics" || tool == "confirm_control" || tool == "confirm_native"
 	}
 	command := strings.TrimSpace(hookCommand(value))
 	if strings.HasPrefix(command, "&") && !strings.HasPrefix(command, "&&") {

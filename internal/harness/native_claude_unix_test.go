@@ -271,7 +271,7 @@ func TestClaudeNativeCompletionAndObservation(t *testing.T) {
 			if err != nil || source["identity"] != identity {
 				t.Fatalf("source = %v, %v", source, err)
 			}
-			if err := claudeVerifySource(s.directory, source); err != nil {
+			if err := verifyNativeSource(s.directory, source, "claude"); err != nil {
 				t.Fatal(err)
 			}
 			if source["usage_evidence"] == nil || !valuesEqual(getOf(source["native_result"], "uuid"), "result-"+identity) {

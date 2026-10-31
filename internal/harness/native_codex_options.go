@@ -6,6 +6,12 @@ import (
 )
 
 // Codex accepts service tiers on the thread and context sizing in its config overlay.
+// codexValidateOptions checks the request's options by applying them to an
+// empty parameter set.
+func codexValidateOptions(request any) error {
+	return codexApplyOptions(request, map[string]any{"config": map[string]any{}})
+}
+
 func codexApplyOptions(request any, params map[string]any) error {
 	for key, value := range objectOrEmpty(getOf(request, "options")) {
 		text, ok := value.(string)

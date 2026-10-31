@@ -1236,15 +1236,15 @@ func TestZcodeValidateBindingAndVerifySource(t *testing.T) {
 		t.Fatal(err)
 	}
 	proofs := objectOrEmpty(receipt["files"])
-	if err := zcodeVerifySource(directory, map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}); err != nil {
+	if err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}, "zcode"); err != nil {
 		t.Fatalf("valid source: %v", err)
 	}
-	if err := zcodeVerifySource(directory, map[string]any{"provider": "dsh", "identity": "s-1", "files": proofs}); err == nil ||
+	if err := verifyNativeSource(directory, map[string]any{"provider": "dsh", "identity": "s-1", "files": proofs}, "zcode"); err == nil ||
 		err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
 		t.Fatalf("foreign source: %v", err)
 	}
-	if err := zcodeVerifySource(directory, map[string]any{"provider": "zcode", "identity": "s-1",
-		"files": map[string]any{nativeToolCallsFile: proofs[nativeToolCallsFile]}}); err == nil ||
+	if err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1",
+		"files": map[string]any{nativeToolCallsFile: proofs[nativeToolCallsFile]}}, "zcode"); err == nil ||
 		err.Error() != "EVIDENCE_MISSING: native source proofs absent" {
 		t.Fatalf("short proof set: %v", err)
 	}

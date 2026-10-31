@@ -423,6 +423,8 @@ func dshResolvePaths(native, sources map[string]string) error {
 	if nativeHome == "" {
 		nativeHome = strings.TrimSpace(os.Getenv("DSH_HOME"))
 	}
+	// A dsh desktop profile, when present, is the user's actual harness: its
+	// bundled runtime is preferred over a dsh CLI found on PATH.
 	desktopHome := ""
 	if nativeHome == "" && executable == "dsh" {
 		if config, configErr := os.UserConfigDir(); configErr == nil && runtime.GOOS != "linux" {

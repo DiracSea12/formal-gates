@@ -368,7 +368,7 @@ func VerifyClaudeTool(ref Invocation, callID, name string, arguments json.RawMes
 	}
 	delete(expected, "source")
 	for _, tool := range turn.Tools {
-		if tool.CallID != callID || tool.Name != "mcp__plugin_formal-gates_formal-gates__"+name {
+		if called, ok := FormalGatesTool(tool.Name); tool.CallID != callID || !ok || called != name {
 			continue
 		}
 		var actual map[string]any

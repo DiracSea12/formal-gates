@@ -30,13 +30,13 @@ func init() {
 		provider string
 		nativeImplementation
 	}{
-		{"dsh", nativeImplementation{resolvePaths: dshResolvePaths, fixturePaths: dshFixturePaths, captureConfigured: dshConfiguredBinding, verifySource: dshVerifySource, verifyStart: acpVerifyStart, reconcile: dshReconcile, execute: dshExecute}},
-		{"zcode", nativeImplementation{resolvePaths: zcodeResolvePaths, fixturePaths: zcodeFixturePaths, captureConfigured: zcodeConfiguredBinding, verifySource: zcodeVerifySource, verifyStart: zcodeVerifyStart, reconcile: zcodeReconcile, execute: zcodeExecute}},
-		{"claude", nativeImplementation{resolvePaths: claudeResolvePaths, fixturePaths: claudeFixturePaths, captureConfigured: claudeConfiguredBinding, verifySource: claudeVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: claudeReconcile, execute: claudeExecute, validateOptions: claudeValidateOptions}},
-		{"codex", nativeImplementation{resolvePaths: codexResolvePaths, fixturePaths: codexFixturePaths, captureConfigured: codexConfiguredBinding, verifySource: codexVerifySource, verifyStart: codexCheckConfiguration, reconcile: codexReconcile, execute: codexExecute, validateOptions: func(request any) error { return codexApplyOptions(request, map[string]any{"config": map[string]any{}}) }}},
+		{"dsh", nativeImplementation{resolvePaths: dshResolvePaths, fixturePaths: dshFixturePaths, captureConfigured: dshConfiguredBinding, verifyStart: acpVerifyStart, reconcile: dshReconcile, execute: dshExecute}},
+		{"zcode", nativeImplementation{resolvePaths: zcodeResolvePaths, fixturePaths: zcodeFixturePaths, captureConfigured: zcodeConfiguredBinding, verifyStart: zcodeVerifyStart, reconcile: zcodeReconcile, execute: zcodeExecute}},
+		{"claude", nativeImplementation{resolvePaths: claudeResolvePaths, fixturePaths: claudeFixturePaths, captureConfigured: claudeConfiguredBinding, verifyStart: nativeInitAcknowledgement, reconcile: claudeReconcile, execute: claudeExecute, validateOptions: claudeValidateOptions}},
+		{"codex", nativeImplementation{resolvePaths: codexResolvePaths, fixturePaths: codexFixturePaths, captureConfigured: codexConfiguredBinding, verifySource: codexVerifySource, verifyStart: codexCheckConfiguration, reconcile: codexReconcile, execute: codexExecute, validateOptions: codexValidateOptions}},
 		{"workbuddy", nativeImplementation{resolvePaths: workbuddyResolvePaths, fixturePaths: workbuddyFixturePaths, cleanup: workbuddyInvocationCleanup, captureConfigured: workbuddyConfiguredBinding, verifySource: workbuddyVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: workbuddyReconcile, execute: workbuddyExecute, validateOptions: workbuddyValidateOptions}},
 		{"cursor", nativeImplementation{resolvePaths: cursorResolvePaths, fixturePaths: cursorFixturePaths, captureConfigured: cursorConfiguredBinding, verifySource: cursorVerifySource, verifyStart: nativeInitAcknowledgement, inheritInvocation: cursorInheritInvocation, reconcile: cursorReconcile, execute: cursorExecute}},
-		{"devin", nativeImplementation{resolvePaths: devinResolvePaths, fixturePaths: devinFixturePaths, captureConfigured: devinConfiguredBinding, verifySource: devinVerifySource, verifyStart: acpVerifyStart, reconcile: devinReconcile, execute: devinExecute}},
+		{"devin", nativeImplementation{resolvePaths: devinResolvePaths, fixturePaths: devinFixturePaths, captureConfigured: devinConfiguredBinding, verifyStart: acpVerifyStart, reconcile: devinReconcile, execute: devinExecute}},
 	}
 
 	for _, entry := range platforms {
@@ -44,6 +44,11 @@ func init() {
 		implementation.capture = nativeCapture(implementation.resolvePaths, implementation.captureConfigured)
 		implementation.validateBinding = func(binding any) error {
 			return validateNativeBinding(binding, entry.provider)
+		}
+		if implementation.verifySource == nil {
+			implementation.verifySource = func(directory string, source any) error {
+				return verifyNativeSource(directory, source, entry.provider)
+			}
 		}
 		base, err := host.LookupAdapter(entry.provider)
 		if err != nil {
@@ -162,20 +167,3 @@ func NativeBinding(provider string, configs ...settings.Values) (map[string]any,
 	return binding, nil
 }
 
-// dshVerifySource checks the bound provider, identity and required evidence
-// files against the original directory.
-func dshVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "dsh")
-}
-
-func devinVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "devin")
-}
-
-func claudeVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "claude")
-}
-
-func zcodeVerifySource(directory string, source any) error {
-	return verifyNativeSource(directory, source, "zcode")
-}

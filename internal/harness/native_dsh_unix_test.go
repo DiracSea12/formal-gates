@@ -503,7 +503,7 @@ func TestDSHNativeContinuation(t *testing.T) {
 	if !valuesEqual(getOf(resume, "params"), map[string]any{"cwd": first.workspace, "sessionId": original["identity"], "mcpServers": []any{}}) || strings.Contains(echo, `"method":"session/new"`) || strings.Contains(echo, `"method":"session/set_config_option"`) {
 		t.Fatalf("continued input: %s", echo)
 	}
-	if err := dshVerifySource(continued.directory, source); err != nil {
+	if err := verifyNativeSource(continued.directory, source, "dsh"); err != nil {
 		t.Fatal(err)
 	}
 	usage, err = cost.ParseTranscript("deepseek-harness", textOf(source["transcript"]))
