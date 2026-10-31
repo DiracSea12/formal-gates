@@ -786,8 +786,7 @@ func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume p
 		return nil, nil
 	}
 	var prepared facade.HostWorkerProjection
-	program := streams.nativeSource != nil && streams.nativeSource.Agent == "" && (provider.ID == host.Claude && streams.nativeSource.Transport == "" || provider.ID == host.Codex && streams.nativeSource.Transport == codexCodeModeTransport)
-	if streams.supportsNativeChild(provider.ID) || program {
+	if streams.supportsNativeChild(provider.ID) || streams.nativeSource.programHost() == provider.ID {
 		parent := ""
 		if streams.owner != nil {
 			parent = streams.owner.Session
@@ -814,7 +813,7 @@ func workflowWorkerForHost(f *facade.Facade, ref facade.WorkerMaterial, resume p
 	model, _ := request["model"].(string)
 	effort, _ := request["reasoning_effort"].(string)
 	projected := &workflowHostWorker{directory: projection.Directory, operation: prepared.Operation, Material: projection.Material, Provider: provider.InstallName, Workspace: request["workspace"].(string), Model: model, ReasoningEffort: effort, ResumeActionID: resume.ActionID, Identity: projection.Identity, State: projection.State}
-	if program {
+	if streams.nativeSource.programHost() == provider.ID {
 		operation := prepared.Operation
 		if operation == "" {
 			operation = "observe"

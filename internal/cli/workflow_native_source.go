@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/host"
 )
 
@@ -56,6 +58,31 @@ type workflowNativeSource struct {
 	Transport            string                            `json:"transport,omitempty"`
 	ObserveInterruptions []workflowInterruptionObservation `json:"observeInterruptions,omitempty"`
 	home                 string
+}
+
+// programHost names the host whose program driver makes this call and
+// dispatches native children itself: the Codex Code Mode transport, or a
+// Claude conversation rather than one of its subagents.
+func (s *workflowNativeSource) programHost() string {
+	switch {
+	case s == nil || s.Agent != "":
+		return ""
+	case s.Transport == codexCodeModeTransport:
+		return host.Codex
+	case s.Transport == "":
+		return host.Claude
+	}
+	return ""
+}
+
+// interruptionObserved reports whether the program driver's stop of a running
+// child is already recorded: Codex reports the interruptions it observes, and
+// Claude records its TaskStop call.
+func (s *workflowNativeSource) interruptionObserved(ref host.Invocation, intent protocol.HostActionIntent) (bool, error) {
+	if s.programHost() == host.Codex {
+		return slices.Contains(s.ObserveInterruptions, workflowInterruptionObservation{ActionID: intent.ActionID, PayloadDigest: intent.PayloadDigest, Reference: ref}), nil
+	}
+	return host.ClaudeStopObserved(ref, intent.ActionID, intent.PayloadDigest)
 }
 
 // workflowCallSource takes the native source envelope out of a tool call's

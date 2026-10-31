@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"formal-gates/internal/engine/facade"
@@ -112,35 +111,26 @@ func interruptWorkflowHostWorker(ctx context.Context, streams IO, f *facade.Faca
 			return fmt.Errorf("native interruption differs from its signed child identity")
 		}
 		if !streams.supportsNativeChild(ref.Platform()) {
-			if ref.Platform() == host.Codex && workflowCodeModeConfirmation(streams) && streams.nativeSource.Session == ref.Parent {
-				_, turn, err := ref.Observe()
-				if err != nil {
-					return err
-				}
-				observation := workflowInterruptionObservation{ActionID: intent.ActionID, PayloadDigest: intent.PayloadDigest, Reference: ref}
-				if turn.State == "running" && !slices.Contains(streams.nativeSource.ObserveInterruptions, observation) {
-					program = append(program, request)
-				}
+			// The calling conversation's program driver stops its own child.
+			source := streams.nativeSource
+			if source.programHost() != ref.Platform() || source.Session != ref.Parent {
+				return &hostWorkerInterrupt{intent: intent}
+			}
+			_, turn, err := ref.Observe()
+			if err != nil {
+				return err
+			}
+			if turn.State != "running" {
 				continue
 			}
-			if ref.Platform() == host.Claude && streams.nativeSource != nil && streams.nativeSource.Agent == "" && streams.nativeSource.Session == ref.Parent {
-				_, turn, err := ref.Observe()
-				if err != nil {
-					return err
-				}
-				if turn.State != "running" {
-					continue
-				}
-				called, err := host.ClaudeStopObserved(ref, intent.ActionID, intent.PayloadDigest)
-				if err != nil {
-					return err
-				}
-				if !called {
-					program = append(program, request)
-				}
-				continue
+			observed, err := source.interruptionObserved(ref, intent)
+			if err != nil {
+				return err
 			}
-			return &hostWorkerInterrupt{intent: intent}
+			if !observed {
+				program = append(program, request)
+			}
+			continue
 		}
 		if _, err := streams.nativeChild(ctx, request); err != nil {
 			return err
