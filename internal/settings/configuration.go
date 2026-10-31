@@ -63,13 +63,16 @@ var RoundLimitNodes = []string{"product-review", "tech-review", "qa-blackbox", "
 
 const DefaultRoundLimit = 3
 
+// QAModes are the QA groups a configuration can select.
+var QAModes = []string{"blackbox", "whitebox"}
+
 // ErrActiveConfigurationMissing reports an active pointer that names no
 // configuration in any layer.
 var ErrActiveConfigurationMissing = errors.New("does not exist")
 
 var builtinConfigurations = map[string]Configuration{
 	DefaultConfigurationName: DefaultConfiguration(),
-	FullConfigurationName:    {QAModes: []string{"blackbox", "whitebox"}},
+	FullConfigurationName:    {QAModes: slices.Clone(QAModes)},
 }
 
 func isBuiltinConfiguration(name string) bool {
@@ -116,7 +119,7 @@ func (configuration *Configuration) SetQAMode(mode string, enabled bool) {
 // SetFlowNodeEnabled treats the QA node as an aggregate switch for both groups.
 func (configuration *Configuration) SetFlowNodeEnabled(node string, enabled bool) {
 	if node == "qa" {
-		for _, mode := range []string{"blackbox", "whitebox"} {
+		for _, mode := range QAModes {
 			configuration.SetQAMode(mode, enabled)
 		}
 		return

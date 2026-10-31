@@ -109,9 +109,7 @@ func selectionCatalogueContext(ctx context.Context, root, runtimeTarget string, 
 		return host.SelectionCatalogue{}, fmt.Errorf("platform %q has no execution selection adapter (available: %v)", provider, executionPlatforms())
 	}
 	return selectionCatalogueReads.read(ctx, catalogueReadKey(root, runtimeTarget, native, adapter.HostDescriptor().ID, model), refresh, func() (host.SelectionCatalogue, error) {
-		if contextual, ok := options.(interface {
-			SelectionOptionsContext(context.Context, string, string, map[string]string, string) (host.SelectionCatalogue, error)
-		}); ok {
+		if contextual, ok := options.(host.ContextSelectionAdapter); ok {
 			return contextual.SelectionOptionsContext(ctx, root, runtimeTarget, native, model)
 		}
 		return options.SelectionOptions(root, runtimeTarget, native, model)
@@ -187,11 +185,9 @@ func QueryExecutionOptions(root, runtimeTarget string, native map[string]string,
 	return ExecutionOptions{Node: node, Effective: effective, Platforms: executionPlatforms(), Platform: platform, Catalogue: catalogue}, nil
 }
 
-func (f *Facade) executionContext(input ExecutionSelectionInput, defaultsOnly bool) (protocol.ExecutionChoice, map[string]string, error) {
-	node, err := executionNode(strings.TrimSpace(input.Node))
-	if err != nil {
-		return protocol.ExecutionChoice{}, nil, err
-	}
+// executionContext is the run's execution choice for a node, or its defaults
+// for no node, and its frozen native paths.
+func (f *Facade) executionContext(node string) (protocol.ExecutionChoice, map[string]string, error) {
 	snap, err := f.engine.Load()
 	if err != nil {
 		return protocol.ExecutionChoice{}, nil, err
@@ -200,14 +196,15 @@ func (f *Facade) executionContext(input ExecutionSelectionInput, defaultsOnly bo
 	if snap.State.Settings != nil {
 		native = snap.State.Settings.Values.Native
 	}
-	if defaultsOnly {
-		return snap.State.EffectiveExecutionChoice(""), native, nil
-	}
-	return snap.State.EffectiveExecutionChoice(node.ID), native, nil
+	return snap.State.EffectiveExecutionChoice(node), native, nil
 }
 
 func (f *Facade) executionOptions(input ExecutionSelectionInput) (ExecutionOptions, error) {
-	current, native, err := f.executionContext(input, false)
+	node, err := executionNode(strings.TrimSpace(input.Node))
+	if err != nil {
+		return ExecutionOptions{}, err
+	}
+	current, native, err := f.executionContext(node.ID)
 	if err != nil {
 		return ExecutionOptions{}, err
 	}
@@ -230,7 +227,7 @@ func (f *Facade) QueryExecutionDefaults(input ExecutionSelectionInput) (Executio
 		return ExecutionOptions{}, err
 	}
 	defer unlock()
-	current, native, err := f.executionContext(input, true)
+	current, native, err := f.executionContext("")
 	if err != nil {
 		return ExecutionOptions{}, err
 	}
@@ -256,7 +253,7 @@ type ExecutionSelection struct {
 // PrepareExecutionSelection resolves and validates a tuple against native choices.
 func PrepareExecutionSelection(root, runtimeTarget string, native map[string]string, current protocol.ExecutionChoice, input ExecutionSelectionInput) (*ExecutionSelection, error) {
 	if input.Platform == "" && input.Model == "" && input.Effort == "" && input.Options == nil {
-		return nil, fmt.Errorf("execution selection requires a platform, model or effort")
+		return nil, fmt.Errorf("execution selection requires a platform, model, effort or native option")
 	}
 	options, err := QueryExecutionOptions(root, runtimeTarget, native, current, input)
 	if err != nil {

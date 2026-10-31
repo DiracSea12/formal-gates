@@ -131,7 +131,7 @@ func ConfigurationWriteGuard(root string, approve func(ConfigurationChange) erro
 			change := ConfigurationChange{Name: candidate.Name, Scope: scope, Source: candidate.Source, Before: original, After: &candidate.Configuration}
 			if scope == "user" {
 				// A new shared name can restore an unavailable binding in another project.
-				basis := settings.Configuration{QAModes: []string{"blackbox", "whitebox"}}
+				basis := settings.Configuration{QAModes: slices.Clone(settings.QAModes)}
 				if original != nil {
 					basis = *original
 				}
@@ -182,21 +182,18 @@ func ConfigurationWriteGuard(root string, approve func(ConfigurationChange) erro
 }
 
 func configurationReductions(before, after settings.Configuration, gates []string) ([]string, []string) {
-	enabled := func(value settings.Configuration, node string) bool {
-		return value.FlowSelection == nil || !slices.Contains(value.FlowSelection.Disabled, node)
-	}
 	var nodes, removed []string
 	for _, node := range definition.MainFlowNodes() {
-		if node.ID != "qa" && enabled(before, node.ID) && !enabled(after, node.ID) {
+		if node.ID != "qa" && before.FlowNodeRuns(node.ID) && !after.FlowNodeRuns(node.ID) {
 			nodes = append(nodes, node.ID)
 		}
 	}
-	for _, mode := range []string{"blackbox", "whitebox"} {
+	for _, mode := range settings.QAModes {
 		if before.QAModeEnabled(mode) && !after.QAModeEnabled(mode) {
 			nodes = append(nodes, "qa-"+mode)
 		}
 	}
-	if enabled(before, "gate") && enabled(after, "gate") {
+	if before.FlowNodeRuns("gate") && after.FlowNodeRuns("gate") {
 		for _, gate := range gates {
 			if (before.Gates == nil || slices.Contains(*before.Gates, gate)) && after.Gates != nil && !slices.Contains(*after.Gates, gate) {
 				removed = append(removed, gate)

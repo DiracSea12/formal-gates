@@ -1,5 +1,7 @@
 package host
 
+import "context"
+
 type ModelSelection struct {
 	Model   string            `json:"model,omitempty"`
 	Effort  string            `json:"effort,omitempty"`
@@ -48,4 +50,9 @@ type SelectionCatalogue struct {
 type SelectionAdapter interface {
 	Adapter
 	SelectionOptions(root, runtimeTarget string, native map[string]string, model string) (SelectionCatalogue, error)
+}
+
+// ContextSelectionAdapter reads native choices under the caller's context.
+type ContextSelectionAdapter interface {
+	SelectionOptionsContext(ctx context.Context, root, runtimeTarget string, native map[string]string, model string) (SelectionCatalogue, error)
 }

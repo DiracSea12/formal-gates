@@ -122,32 +122,37 @@ func (c *catalogueReads) read(ctx context.Context, key catalogueKey, refresh boo
 		call := &catalogueCall{done: make(chan struct{}), model: key.model}
 		c.inflight[key.context] = call
 		c.mu.Unlock()
-
-		completed := false
-		defer func() {
-			c.mu.Lock()
-			delete(c.inflight, key.context)
-			if completed && call.err == nil {
-				now := selectionCatalogueClock()
-				for name, entry := range c.entries {
-					if now.Sub(entry.at) >= selectionCatalogueTTL {
-						delete(c.entries, name)
-					}
-				}
-				c.entries[key] = catalogueRead{catalogue: cloneCatalogue(call.catalogue), at: now}
-			}
-			c.mu.Unlock()
-			close(call.done)
-		}()
-		call.catalogue, call.err = fetch()
-		if err := ctx.Err(); err != nil {
-			// Caller cancellation is local; waiters may acquire a fresh lookup.
-			call.err = nil
-			return host.SelectionCatalogue{}, err
-		}
-		completed = true
-		return cloneCatalogue(call.catalogue), call.err
+		return c.fetch(ctx, key, call, fetch)
 	}
+}
+
+// fetch performs the native read that call shares with its waiters and keeps
+// a complete answer for the platform's later queries.
+func (c *catalogueReads) fetch(ctx context.Context, key catalogueKey, call *catalogueCall, fetch func() (host.SelectionCatalogue, error)) (host.SelectionCatalogue, error) {
+	completed := false
+	defer func() {
+		c.mu.Lock()
+		delete(c.inflight, key.context)
+		if completed && call.err == nil {
+			now := selectionCatalogueClock()
+			for name, entry := range c.entries {
+				if now.Sub(entry.at) >= selectionCatalogueTTL {
+					delete(c.entries, name)
+				}
+			}
+			c.entries[key] = catalogueRead{catalogue: cloneCatalogue(call.catalogue), at: now}
+		}
+		c.mu.Unlock()
+		close(call.done)
+	}()
+	call.catalogue, call.err = fetch()
+	if err := ctx.Err(); err != nil {
+		// Caller cancellation is local; waiters may acquire a fresh lookup.
+		call.err = nil
+		return host.SelectionCatalogue{}, err
+	}
+	completed = true
+	return cloneCatalogue(call.catalogue), call.err
 }
 
 func cloneCatalogue(in host.SelectionCatalogue) host.SelectionCatalogue {

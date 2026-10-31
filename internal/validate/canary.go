@@ -316,7 +316,7 @@ func runQuickE2ECanaryAt(packageRoot string, catalog prompts.PromptCatalog, root
 	}
 	if _, err := settings.EditConfiguration(root, home, "project", name, nil, func(configuration *settings.Configuration) error {
 		configuration.FlowSelection = nil
-		configuration.QAModes = []string{"blackbox", "whitebox"}
+		configuration.QAModes = slices.Clone(settings.QAModes)
 		configuration.Gates = &gates
 		return nil
 	}); err != nil {

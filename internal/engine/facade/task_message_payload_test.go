@@ -350,14 +350,7 @@ func TestSavedPayloadReadAfterTaskClosurePreservesMessageAndArchive(t *testing.T
 }
 
 func TestSavedTextReferenceMeasuresOriginalMaterialWithoutInflatingState(t *testing.T) {
-	path := os.Getenv("FORMAL_GATES_SUPPLEMENTARY_TEXT")
-	if path == "" {
-		t.Skip("requires a selected original supplementary text file")
-	}
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	original := supplementaryText(t)
 	f, material, directory, _, _ := messageHostWorker(t)
 	_, position := savedWorkerText(t, f, material, original)
 	timings := map[string]float64{}

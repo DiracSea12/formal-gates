@@ -166,14 +166,7 @@ func TestHostMessagesKeepOriginalBytesAndExplicitDeliveryAcrossReopen(t *testing
 }
 
 func TestHostMessagesDeliverOriginalSupplementarySourceMaterial(t *testing.T) {
-	path := os.Getenv("FORMAL_GATES_SUPPLEMENTARY_TEXT")
-	if path == "" {
-		t.Skip("requires a selected original supplementary text file")
-	}
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	original := supplementaryText(t)
 	f, material, directory, _, _ := messageHostWorker(t)
 	before, err := os.ReadFile(material.Path)
 	if err != nil {
@@ -214,14 +207,7 @@ func TestHostMessagesDeliverOriginalSupplementarySourceMaterial(t *testing.T) {
 }
 
 func TestHostMessagesMeasureOriginalMaterialDelivery(t *testing.T) {
-	path := os.Getenv("FORMAL_GATES_SUPPLEMENTARY_TEXT")
-	if path == "" {
-		t.Skip("requires a selected original supplementary text file")
-	}
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	original := supplementaryText(t)
 	f, _, directory, _, _ := messageHostWorker(t)
 	timings := map[string]float64{}
 	start := time.Now()
@@ -745,4 +731,22 @@ func exerciseSupplementarySourceCandidate(t *testing.T, referenced bool) {
 	if _, err := os.Stat(filepath.Join(root, "helper.go")); !os.IsNotExist(err) {
 		t.Fatal("managed delivery wrote the root instead of its original worktree", err)
 	}
+}
+
+// supplementaryText is a selected original text file, or a generated
+// multi-page text with long and non-ASCII lines when none is selected.
+func supplementaryText(t *testing.T) []byte {
+	t.Helper()
+	if path := os.Getenv("FORMAL_GATES_SUPPLEMENTARY_TEXT"); path != "" {
+		original, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return original
+	}
+	var text strings.Builder
+	for line := 1; line <= 300; line++ {
+		fmt.Fprintf(&text, "第 %d 行 supplementary material %s\n", line, strings.Repeat("·", line%40))
+	}
+	return []byte(text.String())
 }
