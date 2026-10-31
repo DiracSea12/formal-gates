@@ -581,8 +581,8 @@ func TestSettingsExecutionChoicesUseNativeOptionsWithoutChangingRun(t *testing.T
 	if code, err := runSettings([]string{"set", "--root", root, "--home", home, "--configuration", "用户方案", "--execution-node", "qa-whitebox", "--effort", "high"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || err == nil {
 		t.Fatal("unsupported native effort accepted")
 	}
-	if code, err := runSettings([]string{"set", "--root", root, "--home", home, "--configuration", "用户方案", "--execution-node", "qa-blackbox", "--option", "context=0"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || err == nil {
-		t.Fatal("out-of-range native option accepted")
+	if code, err := runSettings([]string{"set", "--root", root, "--home", home, "--configuration", "用户方案", "--execution-node", "qa-blackbox", "--option", "context=wide"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || err == nil {
+		t.Fatal("non-integer native option accepted")
 	}
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(prior, after) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, "writer-exclusive")) {

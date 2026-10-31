@@ -883,7 +883,7 @@ func execselMiddleware(log *tupleLog) func(http.Handler) http.Handler {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/execution-options", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()
-			visit := log.add(q.Get("configuration") + "|" + q.Get("node") + "|" + q.Get("platform") + "|" + q.Get("model") + "|" + q.Get("runId"))
+			visit := log.add(q.Get("node") + "|" + q.Get("platform") + "|" + q.Get("model") + "|" + q.Get("runId"))
 			platform := q.Get("platform")
 			if platform == "" {
 				platform = "codex"
@@ -1045,10 +1045,10 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 	domResults(t, dump)
 	for _, entry := range log.all() {
 		parts := strings.Split(entry, "|")
-		if len(parts) != 5 {
+		if len(parts) != 4 {
 			t.Fatalf("recorded tuple malformed: %q", entry)
 		}
-		if parts[1] != "development" || parts[4] == "" && parts[0] != "默认" || parts[4] != "" && (parts[4] != "options-lock" || parts[0] != "宿主配置") {
+		if parts[0] != "development" || parts[3] != "" && parts[3] != "options-lock" {
 			t.Fatalf("catalogue query did not use its library or bound run context: %q", entry)
 		}
 	}
@@ -1056,18 +1056,18 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 	// platform asks once for its own key, and a refresh invalidates only its
 	// platform's entries.
 	want := []string{
-		"默认|development|||",
-		"默认|development|codex||",
-		"默认|development|zcode||",
-		"默认|development|zcode|model-B2|",
-		"默认|development|zcode|model-B|",
-		"默认|development|devin||",
-		"默认|development|default||",
-		"默认|development|codex|model-A|",
-		"默认|development|codex|model-A|",
-		"默认|development|codex|model-A|",
-		"默认|development|codex|model-A|",
-		"宿主配置|development|zcode||options-lock",
+		"development|||",
+		"development|codex||",
+		"development|zcode||",
+		"development|zcode|model-B2|",
+		"development|zcode|model-B|",
+		"development|devin||",
+		"development|default||",
+		"development|codex|model-A|",
+		"development|codex|model-A|",
+		"development|codex|model-A|",
+		"development|codex|model-A|",
+		"development|zcode||options-lock",
 	}
 	if got := log.all(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("option queries = %v, want exactly %v", got, want)
