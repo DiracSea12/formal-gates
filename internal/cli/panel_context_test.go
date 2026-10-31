@@ -15,7 +15,7 @@ import (
 
 // Registering the same window before forwarding suppresses only browser launch.
 type panelContextTransport struct {
-	base   http.RoundTripper
+	base     http.RoundTripper
 	server   *panel.Server
 	opened   chan panel.Window
 	packages chan string

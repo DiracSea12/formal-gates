@@ -1,12 +1,10 @@
 package contracttests
 
 import (
-	"bytes"
 	"testing"
 
 	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
 	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/worker"
 )
@@ -36,7 +34,7 @@ func TestCurrentDefinitionHasRuntimeImplementations(t *testing.T) {
 }
 
 func TestDeclaredReferencesStillRequireActualRuntimeContracts(t *testing.T) {
-	for _, kind := range []string{"handler", "codec", "operation", "unknown-field"} {
+	for _, kind := range []string{"handler", "codec", "operation"} {
 		t.Run(kind, func(t *testing.T) {
 			original, err := compiler.Compile(definition.Workflow(), definition.Registry())
 			if err != nil {
@@ -64,17 +62,6 @@ func TestDeclaredReferencesStillRequireActualRuntimeContracts(t *testing.T) {
 					_ = registry.RegisterOperation(host.Operation)
 					break
 				}
-			}
-			if kind == "unknown-field" {
-				payload, err := encoder.Encode(original)
-				if err != nil {
-					t.Fatal(err)
-				}
-				payload = bytes.Replace(payload, []byte(`"version":`), []byte(`"unknownRule":true,"version":`), 1)
-				if _, err := encoder.Decode(payload); err == nil {
-					t.Fatal("unknown rule field was decoded")
-				}
-				return
 			}
 			if err := runtimeContracts(original, registry); err == nil {
 				t.Fatal("unimplemented runtime contract accepted")

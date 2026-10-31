@@ -23,6 +23,7 @@ const reviewResultPredicate authoring.PredicateID = "pred.review.post"
 
 // ValidateRuntimeDefinition binds decoded rules to the engine's actual local,
 // durable, predicate and native adapter implementations without executing them.
+// Contract tests use it to prove the built-in definition is fully implemented.
 func ValidateRuntimeDefinition(cd *compiler.CompiledDefinition, registry *compiler.Registry) error {
 	if err := ValidateDefinitionConditions(cd); err != nil {
 		return err

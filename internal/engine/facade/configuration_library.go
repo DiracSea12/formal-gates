@@ -16,7 +16,7 @@ import (
 // QA, gates or repair without an enabled development node, or no enabled
 // flow node at all.
 func ValidateStartConfiguration(configuration settings.Configuration) error {
-	enabled := configuration.FlowNodeEnabled
+	enabled := configuration.FlowNodeRuns
 	if !enabled("development") && (enabled("qa") || enabled("gate") || enabled("repair")) {
 		return fmt.Errorf("QA, gates and repair require an enabled development node")
 	}

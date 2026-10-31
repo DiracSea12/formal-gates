@@ -9,7 +9,6 @@ import (
 	"formal-gates/internal/coordination"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,12 +193,9 @@ func editOverlayLocked(root, home, scope string, expected map[string]string, cha
 		}
 		return source.options(), nil
 	}
-	guards = slices.DeleteFunc(guards, func(guard ConfigurationWriteGuard) bool { return guard == nil })
-	var before []ConfigurationOption
-	if len(guards) != 0 {
-		if before, err = guardOptions(options); err != nil {
-			return Effective{}, err
-		}
+	before, err := guardOptions(options)
+	if err != nil {
+		return Effective{}, err
 	}
 	if err := change(raw, effective, options); err != nil {
 		return Effective{}, err
@@ -213,15 +209,13 @@ func editOverlayLocked(root, home, scope string, expected map[string]string, cha
 	if err != nil {
 		return Effective{}, err
 	}
-	if len(guards) != 0 {
-		after, err := guardOptions(proposed)
-		if err != nil {
+	after, err := guardOptions(proposed)
+	if err != nil {
+		return Effective{}, err
+	}
+	for _, guard := range guards {
+		if err := guard(scope, before, after); err != nil {
 			return Effective{}, err
-		}
-		for _, guard := range guards {
-			if err := guard(scope, before, after); err != nil {
-				return Effective{}, err
-			}
 		}
 	}
 	temp, err := os.CreateTemp(filepath.Dir(path), ".config-*.json")

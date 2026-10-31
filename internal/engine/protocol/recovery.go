@@ -348,13 +348,13 @@ func (s *State) pendingAttemptRecovery(actionID, attemptID string) (RecoveryPlan
 	return RecoveryPlan{}, false
 }
 
-// registerRecoveryAsk binds the current execution to its existing recovery
-// request. An unfinished native recovery effect settles before another request.
 // recoveryRequestID names the recovery Ask for an action at one revision.
 func recoveryRequestID(action string, revision uint64) string {
 	return "recover:" + action + ":" + strconv.FormatUint(revision, 10)
 }
 
+// registerRecoveryAsk binds the current execution to its existing recovery
+// request. An unfinished native recovery effect settles before another request.
 func (s *State) registerRecoveryAsk(record *RecoveryRecord, revision uint64) bool {
 	if pending, exists := s.pendingAttemptRecovery(record.ActionID, record.AttemptID); exists {
 		if pending.Action != RecoveryAsk {

@@ -1560,8 +1560,6 @@ function renderExecFields(i, meta, locked, editingName, gen, update) {
 		if (option.kind === "integer" || option.kind === "text") {
 			control.type = option.kind === "integer" ? "number" : "text";
 			if (option.kind === "integer") control.step = "1";
-			if (option.min != null) control.min = option.min;
-			if (option.max != null) control.max = option.max;
 			control.value = configured || ""; control.placeholder = "跟随默认" + (inherited ? "（" + inherited + "）" : "");
 		} else {
 			control.appendChild(new Option("跟随默认" + (inherited ? "（" + inherited + "）" : ""), "", false, !configured));

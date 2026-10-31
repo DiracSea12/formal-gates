@@ -100,8 +100,10 @@ func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string,
 	if err != nil {
 		return PromptCatalog{}, err
 	}
-	for index, gate := range catalog.Gates {
-		catalog.Gates[index].Layer, catalog.Gates[index].Path, catalog.Gates[index].Layers = PackageLayer, filepath.Join(packageGates, gate.ID+".md"), []string{PackageLayer}
+	for index := range catalog.Gates {
+		gate := &catalog.Gates[index]
+		gate.Layer, gate.Layers = PackageLayer, []string{PackageLayer}
+		gate.Path = filepath.Join(packageGates, gate.ID+".md")
 	}
 	user, project := settings.GateDirs(projectRoot, home)
 	for _, layer := range []struct{ name, dir string }{{UserLayer, user}, {ProjectLayer, project}} {

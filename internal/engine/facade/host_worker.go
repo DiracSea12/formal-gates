@@ -806,20 +806,20 @@ func (f *Facade) observeHostWorkerTermination(intent protocol.HostActionIntent) 
 
 // childWorkers returns how the invocation's host runs native children; nil
 // when formal-gates cannot dispatch children to that host.
-// nativeConfigRoot is the frozen configuration root of the host running children.
-func nativeConfigRoot(snap protocol.Snapshot, children *host.ChildWorkers) string {
-	if snap.State.Settings == nil {
-		return ""
-	}
-	return snap.State.Settings.Values.Native[children.ConfigRootKey]
-}
-
 func childWorkers(invocation host.Invocation) *host.ChildWorkers {
 	descriptor, err := host.Lookup(invocation.Platform())
 	if err != nil {
 		return nil
 	}
 	return descriptor.Children
+}
+
+// nativeConfigRoot is the frozen configuration root of the host running children.
+func nativeConfigRoot(snap protocol.Snapshot, children *host.ChildWorkers) string {
+	if snap.State.Settings == nil {
+		return ""
+	}
+	return snap.State.Settings.Values.Native[children.ConfigRootKey]
 }
 
 // programSession reports whether formal-gates names and records the child

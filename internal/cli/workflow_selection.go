@@ -181,7 +181,7 @@ func runWorkflowSelect(args []string, streams IO) (int, error) {
 func confirmIntakeSelection(streams IO, choice facade.IntakeSelection, configured settings.Configuration) error {
 	var nodes []string
 	for _, node := range definition.MainFlowNodes() {
-		if configured.FlowNodeEnabled(node.ID) {
+		if configured.FlowNodeRuns(node.ID) {
 			nodes = append(nodes, node.Description)
 		}
 	}

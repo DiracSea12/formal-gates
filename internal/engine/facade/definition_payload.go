@@ -114,23 +114,21 @@ func resolveDefinitionPayload(stateDir string, env Envelope) (ruleDefinition, er
 		return ruleDefinition{}, unsupported("definitionDigest", digest, env.DefinitionDigest)
 	}
 	stored, err := os.ReadFile(filepath.Join(stateDir, "workflow.json"))
-	if err == nil && !bytes.Equal(stored, current) {
-		return ruleDefinition{}, unsupported("definition payload", env.DefinitionDigest, encoder.Digest(stored))
-	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return ruleDefinition{}, err
+	}
+	if err == nil && !bytes.Equal(stored, current) {
+		return ruleDefinition{}, unsupported("definition payload", env.DefinitionDigest, encoder.Digest(stored))
 	}
 	compiled, err := encoder.Decode(current)
 	return ruleDefinition{Definition: compiled, Payload: current}, err
 }
 
-// checkStateFormat reads a run's state content with its format's reader.
+// checkStateFormat reads a run's state content, whose schema the envelope
+// check already admitted, with its format's reader.
 func checkStateFormat(schema string, content []byte, read func([]byte) error) error {
-	if schema != encoder.StateSchemaVersion {
-		return unsupported("stateSchemaVersion", encoder.StateSchemaVersion, schema)
-	}
 	if err := read(content); err != nil {
-		return fmt.Errorf("UNSUPPORTED_RUN_VERSION: state format %q: %w", schema, err)
+		return fmt.Errorf("%s: state format %q: %w", persistence.UnsupportedRunVersionCode, schema, err)
 	}
 	return nil
 }

@@ -53,33 +53,6 @@ type InstallReport struct {
 	PackageDigest        string                `json:"packageDigest,omitempty"`
 }
 
-// retainedReceiptTargets keeps the receipt entries of other targets that are
-// still registered: each target's published prompt baseline must survive
-// installing another host or scope into the same registry.
-func retainedReceiptTargets(report InstallReport, records []RegistryRecord) []InstallTargetReport {
-	var previous InstallReport
-	if data, err := os.ReadFile(filepath.FromSlash(report.ReceiptPath)); err != nil || json.Unmarshal(data, &previous) != nil {
-		return nil
-	}
-	registered := func(target string) bool {
-		return slices.ContainsFunc(records, func(record RegistryRecord) bool {
-			return canonicalRegistryPath(record.Target) == canonicalRegistryPath(target)
-		})
-	}
-	installed := func(target string) bool {
-		return slices.ContainsFunc(report.Targets, func(current InstallTargetReport) bool {
-			return canonicalRegistryPath(current.TargetPath) == canonicalRegistryPath(target)
-		})
-	}
-	var retained []InstallTargetReport
-	for _, target := range previous.Targets {
-		if !installed(target.TargetPath) && registered(target.TargetPath) {
-			retained = append(retained, target)
-		}
-	}
-	return retained
-}
-
 type InstallTargetReport struct {
 	Host              string            `json:"host"`
 	TargetPath        string            `json:"targetPath"`
@@ -2499,4 +2472,31 @@ func isPlainCommandToken(value string) bool {
 		}
 	}
 	return true
+}
+
+// retainedReceiptTargets keeps the receipt entries of other targets that are
+// still registered: each target's published prompt baseline must survive
+// installing another host or scope into the same registry.
+func retainedReceiptTargets(report InstallReport, records []RegistryRecord) []InstallTargetReport {
+	var previous InstallReport
+	if data, err := os.ReadFile(filepath.FromSlash(report.ReceiptPath)); err != nil || json.Unmarshal(data, &previous) != nil {
+		return nil
+	}
+	registered := func(target string) bool {
+		return slices.ContainsFunc(records, func(record RegistryRecord) bool {
+			return canonicalRegistryPath(record.Target) == canonicalRegistryPath(target)
+		})
+	}
+	installed := func(target string) bool {
+		return slices.ContainsFunc(report.Targets, func(current InstallTargetReport) bool {
+			return canonicalRegistryPath(current.TargetPath) == canonicalRegistryPath(target)
+		})
+	}
+	var retained []InstallTargetReport
+	for _, target := range previous.Targets {
+		if !installed(target.TargetPath) && registered(target.TargetPath) {
+			retained = append(retained, target)
+		}
+	}
+	return retained
 }

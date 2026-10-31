@@ -22,8 +22,8 @@ func codexCall(metadata json.RawMessage) (session, turn, item string, ok bool, e
 	return session, turn, call.ItemID, session != "" && turn != "" && call.ItemID != "" && call.CallID != "", nil
 }
 
-// calls reports whether a Codex turn holds the calling tool item.
-func calls(turn CodexTurn, item string) bool {
+// turnHasToolItem reports whether a Codex turn holds the calling tool item.
+func turnHasToolItem(turn CodexTurn, item string) bool {
 	return slices.ContainsFunc(turn.Tools, func(tool CodexToolCall) bool { return tool.Type == "custom_tool_call" && tool.ItemID == item })
 }
 
@@ -49,7 +49,7 @@ func codexCaller(nativeHome, parent string, metadata json.RawMessage) (Invocatio
 	if actual.State != "running" {
 		return Invocation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller turn is not running")
 	}
-	if !calls(actual, item) {
+	if !turnHasToolItem(actual, item) {
 		return Invocation{}, fmt.Errorf("HOST_SUBAGENT_UNAVAILABLE: the current native controller call is unavailable")
 	}
 	return controller, nil
@@ -70,7 +70,7 @@ func codexDispatchCall(nativeHome string, child Invocation, metadata json.RawMes
 	if err != nil {
 		return "", nil, err
 	}
-	if !slices.ContainsFunc(thread.Turns, func(actual CodexTurn) bool { return actual.ID == turn && calls(actual, item) }) {
+	if !slices.ContainsFunc(thread.Turns, func(actual CodexTurn) bool { return actual.ID == turn && turnHasToolItem(actual, item) }) {
 		return "", nil, fmt.Errorf("native dispatch error calling item is absent from its original parent turn")
 	}
 	if child.AfterTurn == "" {
