@@ -283,13 +283,13 @@ func TestPanelDOMInheritedProgramValidationReusesCatalogue(t *testing.T) {
 }
 
 const inheritedProgramLocationProbe = `(async()=>{
- const result=[],q=s=>document.querySelector(s),wait=async fn=>{for(let n=0;n<500;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('timeout')};
+ const result=[],q=s=>document.querySelector(s),wait=async(fn,step)=>{for(let n=0;n<500;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw Error('timeout: '+step)};
  try{
-  await wait(()=>q('.node[data-resp="development"]'));closeDrawer();q('.node[data-resp="development"]').click();
-  await wait(()=>q('[data-f="exec:provider"]'));q('[data-program="cursor"]').open=true;
+  await wait(()=>q('.node[data-resp="development"]'),'development node');closeDrawer();q('.node[data-resp="development"]').click();
+  await wait(()=>q('[data-f="exec:provider"]'),'provider field');q('[data-program="cursor"]').open=true;
   q('[data-program="cursor"] input').value=PROGRAM_JSON;q('[data-f="program-save:cursor"]').click();
-  await wait(()=>state.effective.values.cursorExecutable===PROGRAM_JSON);await optionsFor();await renderInspector(true);
-  await wait(()=>q('[data-f="model"]'));result.push('PASS inherited platform saves through visible control after original catalogue failure');
+  await wait(()=>state.effective.values.cursorExecutable===PROGRAM_JSON,'saved program location');await optionsFor();await renderInspector(true);
+  await wait(()=>q('[data-f="model"]'),'model field');result.push('PASS inherited platform saves through visible control after original catalogue failure');
  }catch(e){result.push('FAIL '+e.stack)}
  const out=document.createElement('pre');out.id='domresult';out.textContent='RESULT\n'+result.join('\n')+'\nEND';document.body.appendChild(out)
 })()`
