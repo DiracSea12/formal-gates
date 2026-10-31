@@ -1322,649 +1322,689 @@ func (e *Engine) admitEvent(ev Event, digest string, state *State, revision, nex
 	}
 	switch ev.Kind {
 	case KindRequestControl:
-		if ev.Request.Control == ControlRecovery {
-			if ev.Request.Handoff == nil {
-				return Acceptance{}, nil, false, &RejectedError{Code: CodeEventSchemaInvalid, Detail: "control is not supported as a public request: " + string(ev.Request.Control)}
-			}
-			requestID, err := e.admitDevelopmentHandoff(state, ev.Request.Handoff, nextRevision)
-			if err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			return Acceptance{
-				EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-				Revision: nextRevision, RequestID: requestID, ActionID: ev.Request.Handoff.ActionID,
-				FreshnessToken: freshnessToken(nextRevision, RequestID(requestID)),
-			}, state, true, nil
-		}
-		if ev.Request.Request != "" {
-			return e.bindRequirementPackage(state, ev, revision, nextRevision)
-		}
-		// 两阶段主动控制第一段：受限 REQUEST_* 只创建
-		// pending Ask——request ID（即事件 ID）、控制类型与选项集落账，
-		// 不执行任何控制。同 requestID 的 Ask 已存在时拒绝（正常路径
-		// 不可能：创建即入台账，重放已在台账层短路）。
-		requestID := string(ev.ID)
-		if _, exists := state.PendingAsks[requestID]; exists {
-			return Acceptance{}, nil, false, &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("pending ask %q already exists", requestID)}
-		}
-		if state.SliceChild != nil && ev.Request.Control == ControlRequestRequirementChange {
-			return Acceptance{}, nil, false, validationError("slice requirements are owned by master " + state.SliceChild.MasterRunID)
-		}
-		step := state.nextHumanAskStep(e.cfg.Definition)
-		ask := PendingAsk{
-			RequestID: requestID, Control: ev.Request.Control, Step: step, Options: ev.Request.Options, Package: ev.Request.Package,
-		}
-		if ev.Request.Control == ControlRequestRequirementChange {
-			if ev.Request.Package != nil {
-				if err := state.validateRequirementRedoScope(*ev.Request.Package); err != nil {
-					return Acceptance{}, nil, false, err
-				}
-				if err := e.validateRequirementWork(state, ev.Request.Package.WorkDecisions, true); err != nil {
-					return Acceptance{}, nil, false, err
-				}
-			}
-			// Ask 落账创建时的权威基线：任何后续确认都使本 Ask 过期
-			//（DECIDE 三方相等校验）。
-			ask.BaseRevision = state.RequirementRevision()
-			ask.BaseGeneration = state.requirementGeneration()
-		}
-		if ev.Request.Control == ControlReset {
-			// Bind local scope at commit, after transaction effects; retain the
-			// facade's exact material registration and child observations.
-			ask.Reset = ev.resetPreview
-			ask.Options = []AskOption{{ID: "proceed", Label: "Reset with this exact preservation and cleanup preview"}, {ID: "decline", Label: "Keep the current run"}}
-		}
-		if ev.Request.Control == ControlContinueNode {
-			r := ev.Request.Continuation
-			parents := []Snapshot{}
-			if ev.nodeParent != nil {
-				parents = append(parents, *ev.nodeParent)
-			}
-			preview, err := e.nodeContinuationPreview(state, r.Target, revision, parents...)
-			if err != nil || r.StateRevision != revision || r.PreviewDigest != preview.Digest {
-				return Acceptance{}, nil, false, validationError("节点继续预览已过期，请读取当前目标和影响")
-			}
-			ask.Continuation = &preview
-			ask.Options = []AskOption{{ID: "approve", Label: "从所选业务节点继续，确认展示的处置"}, {ID: "decline", Label: "保留当前流程"}}
-			if preview.To.Unavailable != "" {
-				ask.Options = []AskOption{{ID: "decline", Label: preview.To.Unavailable}}
-			}
-		}
-		if ev.Request.Control == ControlValidation {
-			value, err := e.acceptValidationRequest(state, ev.Request.Validation, nextRevision)
-			if err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			ask.Validation = value
-			_, ask.Options = state.validationOffer(*value)
-		}
-		// Route confirmation owns topology and the exact development plan.
-		if ev.Request.Control == ControlSelectRoute {
-			if !state.RouteConfirmationDue(e.cfg.Definition) || state.hasPendingAsks() {
-				return Acceptance{}, nil, false, validationError("only the initial route and development plan can be confirmed; edit the bound configuration for runtime changes")
-			}
-			if err := validateRouteGateCandidates(ev.Request.RouteGates); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			if current, err := e.routeGatesCurrent(state, ev.Request.RouteGates); err != nil {
-				return Acceptance{}, nil, false, err
-			} else if !current {
-				return Acceptance{}, nil, false, validationError("initial route requires the current complete gate catalogue")
-			}
-			if state.mergeMaster() {
-				return Acceptance{}, nil, false, &RejectedError{Code: CodeReviewDecisionRejected, Detail: "route is locked to merge verification by the split topology binding; it is not selected (change goes through requirement change, reset, or abort)"}
-			}
-			if state.SliceChild != nil {
-				for _, gate := range ev.Request.RouteGates {
-					if gate == "blackbox" || gate == "whitebox" {
-						return Acceptance{}, nil, false, &RejectedError{
-							Code:   CodeReviewDecisionRejected,
-							Detail: fmt.Sprintf("slice route candidates cannot carry the built-in QA mode %q; ordinary QA is not selected or executed per slice", gate),
-						}
-					}
-				}
-			}
-			ask.RouteGates = slices.Clone(ev.Request.RouteGates)
-		}
-		state.PendingAsks[requestID] = ask
-		token := freshnessToken(nextRevision, RequestID(requestID))
-		return Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-			Revision: nextRevision, RequestID: requestID, FreshnessToken: token,
-		}, state, true, nil
-
+		return e.admitRequestControl(ev, digest, state, revision, nextRevision, input)
 	case KindDecide:
-		// Decision processing owns its mutable projection; the caller's event
-		// must stay byte-exact for digest replay.
-		data, err := json.Marshal(ev.Decide)
+		return e.admitDecide(ev, digest, state, revision, nextRevision, input)
+	case KindTaskProgress:
+		return e.admitTaskProgress(ev, digest, state, revision, nextRevision, input)
+	case KindSpawnReceipt:
+		return e.admitSpawnReceipt(ev, digest, state, revision, nextRevision, input)
+	case KindWorkerResult:
+		return e.admitWorkerResult(ev, digest, state, revision, nextRevision, input)
+	case KindOperatorObservation:
+		return e.admitOperatorObservation(ev, digest, state, revision, nextRevision, input)
+	case KindHostActionReceipt:
+		return e.admitHostActionReceipt(ev, digest, state, revision, nextRevision, input)
+	case KindLifecycleEvent:
+		return e.admitLifecycleEvent(ev, digest, state, revision, nextRevision, input)
+	}
+	return Acceptance{}, nil, false, &RejectedError{Code: CodeUnknownEventKind, Detail: fmt.Sprintf("event kind %q unhandled", ev.Kind)}
+}
+
+// admitRequestControl admits a user or host request for a workflow control.
+func (e *Engine) admitRequestControl(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	if ev.Request.Control == ControlRecovery {
+		if ev.Request.Handoff == nil {
+			return Acceptance{}, nil, false, &RejectedError{Code: CodeEventSchemaInvalid, Detail: "control is not supported as a public request: " + string(ev.Request.Control)}
+		}
+		requestID, err := e.admitDevelopmentHandoff(state, ev.Request.Handoff, nextRevision)
 		if err != nil {
 			return Acceptance{}, nil, false, err
 		}
-		var decision DecidePayload
-		if err := json.Unmarshal(data, &decision); err != nil {
+		return Acceptance{
+			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+			Revision: nextRevision, RequestID: requestID, ActionID: ev.Request.Handoff.ActionID,
+			FreshnessToken: freshnessToken(nextRevision, RequestID(requestID)),
+		}, state, true, nil
+	}
+	if ev.Request.Request != "" {
+		return e.bindRequirementPackage(state, ev, revision, nextRevision)
+	}
+	// 两阶段主动控制第一段：受限 REQUEST_* 只创建
+	// pending Ask——request ID（即事件 ID）、控制类型与选项集落账，
+	// 不执行任何控制。同 requestID 的 Ask 已存在时拒绝（正常路径
+	// 不可能：创建即入台账，重放已在台账层短路）。
+	requestID := string(ev.ID)
+	if _, exists := state.PendingAsks[requestID]; exists {
+		return Acceptance{}, nil, false, &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("pending ask %q already exists", requestID)}
+	}
+	if state.SliceChild != nil && ev.Request.Control == ControlRequestRequirementChange {
+		return Acceptance{}, nil, false, validationError("slice requirements are owned by master " + state.SliceChild.MasterRunID)
+	}
+	step := state.nextHumanAskStep(e.cfg.Definition)
+	ask := PendingAsk{
+		RequestID: requestID, Control: ev.Request.Control, Step: step, Options: ev.Request.Options, Package: ev.Request.Package,
+	}
+	if ev.Request.Control == ControlRequestRequirementChange {
+		if ev.Request.Package != nil {
+			if err := state.validateRequirementRedoScope(*ev.Request.Package); err != nil {
+				return Acceptance{}, nil, false, err
+			}
+			if err := e.validateRequirementWork(state, ev.Request.Package.WorkDecisions, true); err != nil {
+				return Acceptance{}, nil, false, err
+			}
+		}
+		// Ask 落账创建时的权威基线：任何后续确认都使本 Ask 过期
+		//（DECIDE 三方相等校验）。
+		ask.BaseRevision = state.RequirementRevision()
+		ask.BaseGeneration = state.requirementGeneration()
+	}
+	if ev.Request.Control == ControlReset {
+		// Bind local scope at commit, after transaction effects; retain the
+		// facade's exact material registration and child observations.
+		ask.Reset = ev.resetPreview
+		ask.Options = []AskOption{{ID: "proceed", Label: "Reset with this exact preservation and cleanup preview"}, {ID: "decline", Label: "Keep the current run"}}
+	}
+	if ev.Request.Control == ControlContinueNode {
+		r := ev.Request.Continuation
+		parents := []Snapshot{}
+		if ev.nodeParent != nil {
+			parents = append(parents, *ev.nodeParent)
+		}
+		preview, err := e.nodeContinuationPreview(state, r.Target, revision, parents...)
+		if err != nil || r.StateRevision != revision || r.PreviewDigest != preview.Digest {
+			return Acceptance{}, nil, false, validationError("节点继续预览已过期，请读取当前目标和影响")
+		}
+		ask.Continuation = &preview
+		ask.Options = []AskOption{{ID: "approve", Label: "从所选业务节点继续，确认展示的处置"}, {ID: "decline", Label: "保留当前流程"}}
+		if preview.To.Unavailable != "" {
+			ask.Options = []AskOption{{ID: "decline", Label: preview.To.Unavailable}}
+		}
+	}
+	if ev.Request.Control == ControlValidation {
+		value, err := e.acceptValidationRequest(state, ev.Request.Validation, nextRevision)
+		if err != nil {
 			return Acceptance{}, nil, false, err
 		}
-		ev.Decide = &decision
-		// 两阶段第二段：request 存在、未决、token 为当前值、选项在
-		// 落账选项集内。token 绑定 (当前 revision, requestID)：任何后续
-		// 提交都会使旧 token 失效——STALE_FRESHNESS 拒绝且零状态变化。
-		requestID := string(ev.Decide.Request)
-		ask, exists := state.PendingAsks[requestID]
-		if !exists {
-			if _, decided := state.Decisions[requestID]; decided {
-				return Acceptance{}, nil, false, &RejectedError{Code: CodeRequestResolved, Detail: fmt.Sprintf("request %q already decided", requestID)}
-			}
-			return Acceptance{}, nil, false, &RejectedError{Code: CodeUnknownRequest, Detail: fmt.Sprintf("request %q does not exist", requestID)}
+		ask.Validation = value
+		_, ask.Options = state.validationOffer(*value)
+	}
+	// Route confirmation owns topology and the exact development plan.
+	if ev.Request.Control == ControlSelectRoute {
+		if !state.RouteConfirmationDue(e.cfg.Definition) || state.hasPendingAsks() {
+			return Acceptance{}, nil, false, validationError("only the initial route and development plan can be confirmed; edit the bound configuration for runtime changes")
 		}
+		if err := validateRouteGateCandidates(ev.Request.RouteGates); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+		if current, err := e.routeGatesCurrent(state, ev.Request.RouteGates); err != nil {
+			return Acceptance{}, nil, false, err
+		} else if !current {
+			return Acceptance{}, nil, false, validationError("initial route requires the current complete gate catalogue")
+		}
+		if state.mergeMaster() {
+			return Acceptance{}, nil, false, &RejectedError{Code: CodeReviewDecisionRejected, Detail: "route is locked to merge verification by the split topology binding; it is not selected (change goes through requirement change, reset, or abort)"}
+		}
+		if state.SliceChild != nil {
+			for _, gate := range ev.Request.RouteGates {
+				if gate == "blackbox" || gate == "whitebox" {
+					return Acceptance{}, nil, false, &RejectedError{
+						Code:   CodeReviewDecisionRejected,
+						Detail: fmt.Sprintf("slice route candidates cannot carry the built-in QA mode %q; ordinary QA is not selected or executed per slice", gate),
+					}
+				}
+			}
+		}
+		ask.RouteGates = slices.Clone(ev.Request.RouteGates)
+	}
+	state.PendingAsks[requestID] = ask
+	token := freshnessToken(nextRevision, RequestID(requestID))
+	return Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+		Revision: nextRevision, RequestID: requestID, FreshnessToken: token,
+	}, state, true, nil
 
-		if ask.Resolved {
+}
+
+// admitDecide admits a decision on a pending Ask.
+func (e *Engine) admitDecide(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	// Decision processing owns its mutable projection; the caller's event
+	// must stay byte-exact for digest replay.
+	data, err := json.Marshal(ev.Decide)
+	if err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	var decision DecidePayload
+	if err := json.Unmarshal(data, &decision); err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	ev.Decide = &decision
+	// 两阶段第二段：request 存在、未决、token 为当前值、选项在
+	// 落账选项集内。token 绑定 (当前 revision, requestID)：任何后续
+	// 提交都会使旧 token 失效——STALE_FRESHNESS 拒绝且零状态变化。
+	requestID := string(ev.Decide.Request)
+	ask, exists := state.PendingAsks[requestID]
+	if !exists {
+		if _, decided := state.Decisions[requestID]; decided {
 			return Acceptance{}, nil, false, &RejectedError{Code: CodeRequestResolved, Detail: fmt.Sprintf("request %q already decided", requestID)}
 		}
-		if want := freshnessToken(revision, RequestID(requestID)); ev.Decide.Token != want {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeStaleFreshness,
-				Detail: fmt.Sprintf("request %q freshness token superseded by a later commit (current revision %d); re-fetch and resubmit", requestID, revision),
-			}
-		}
-		if !ask.hasOption(ev.Decide.Choice) {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeInvalidChoice,
-				Detail: fmt.Sprintf("choice %q not in options of request %q", ev.Decide.Choice, requestID),
-			}
-		}
-		// 审查类业务控制：选项合法后先校验 typed 载荷并执行账目变换
-		//（授权轮、纠正、拓扑、路线），再落决定。任一拒绝发生在 state
-		// 变更之前——零状态变化。
-		if ask.Control == ControlReset || ev.Decide.Reset != nil {
-			if err := e.acceptResetDecision(state, ask, ev.Decide); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		if ask.Control == ControlContinueNode || ev.Decide.Continuation != nil {
-			if err := e.acceptNodeContinuation(state, ask, ev.Decide, ev.nodeParent); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		if reviewControl(ask.Control) || ev.Decide.Review != nil {
-			if err := e.admitReviewDecision(state, ask, requestID, ev.Decide, ev.nodeParent, nextRevision); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		// 需求变化控制：同一两段形态，typed Requirement 载荷（或 decline）
-		// 在落决定前执行确认登记与重走范围变换；非该控制携此载荷一律
-		// schema 拒绝。
-		if ask.Control == ControlRequestRequirementChange || ev.Decide.Requirement != nil {
-			if err := e.admitRequirementDecision(state, ask, requestID, ev.Decide, nextRevision, input, ev.requirementDocument); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		if ask.Control == ControlValidation || ev.Decide.Validation != nil {
-			if err := e.acceptValidationDecision(state, ask, ev.Decide, revision, nextRevision); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		if ask.Control == ControlRecovery {
-			record, known := state.recoveryRequest(requestID)
-			if _, _, current := e.recoveryAttempt(state, record); !known || !current {
-				return Acceptance{}, nil, false, &RejectedError{Code: CodeEventNotCurrent, Detail: "recovery request no longer owns the original attempt"}
-			}
-			if record.Handoff && ev.Decide.Choice == "fresh" {
-				if err := e.acceptHandoffResume(state, requestID, nextRevision); err != nil {
-					return Acceptance{}, nil, false, err
-				}
-			}
-		}
-		ask.Resolved = true
-		state.PendingAsks[requestID] = ask
-		state.Decisions[requestID] = RecordedDecision{
-			UserInput: ev.Decide.UserInput,
-			RequestID: requestID, Control: ask.Control, Step: ask.Step, Choice: ev.Decide.Choice,
-			EventID: string(ev.ID), Revision: nextRevision, Validation: ev.Decide.Validation, Review: ev.Decide.Review, Reset: ev.Decide.Reset, Continuation: ev.Decide.Continuation,
-		}
-		if ask.Control == ControlContinueNode && ev.Decide.Choice == "approve" {
-			for id, pending := range state.PendingAsks {
-				if id != requestID && pending.Control == ControlContinueNode && !pending.Resolved {
-					pending.Resolved = true
-					state.PendingAsks[id] = pending
-				}
-			}
-		}
-		// Keep the request record after settlement so its request ID, step binding,
-		// options, and resolved state remain independently inspectable. Decisions
-		// remains the immutable decision history and also rejects later submissions.
-		// 决定落账即完成对应 HUMAN_ASK frontier 步骤（机械后果）。屏障在位
-		// 时 frontier settle 挂起至解除事务统一执行，补位签发属事务收尾单
-		// 点（commitEffects）；屏障不在位时先 settle 再补位。
-		var refill []string
-		if state.requirementChangePending() || ev.Decide.Requirement != nil && len(ev.Decide.Requirement.Children) > 0 {
-			state.FrontierSettleHeld = true
-		} else {
-			if err := state.settleFrontierSteps(e.cfg.Definition, e.cfg.InternalSteps); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			issued, err := e.refill(state, nextRevision, input)
-			if err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			refill = issued
-		}
-		return Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-			Revision: nextRevision, RequestID: requestID, Refill: refill,
-			Confirmation: input.Confirmation,
-		}, state, true, nil
+		return Acceptance{}, nil, false, &RejectedError{Code: CodeUnknownRequest, Detail: fmt.Sprintf("request %q does not exist", requestID)}
+	}
 
-	case KindTaskProgress:
-		// 任务进度接纳：任务必须在 expected 集（非当前节点可区分拒绝）、
-		// attempt 必须是当前 Attempt，转移合法（复用 runtime 任务状态机）。
-		// TERMINAL 时收回 expected、pendingAction 与当前 Attempt。
-		key := ev.Task.Task
-		if !state.expectedContains(key) {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeEventNotCurrent,
-				Detail: fmt.Sprintf("task %s is not in the expected set (event node is not current)", key.String()),
-			}
+	if ask.Resolved {
+		return Acceptance{}, nil, false, &RejectedError{Code: CodeRequestResolved, Detail: fmt.Sprintf("request %q already decided", requestID)}
+	}
+	if want := freshnessToken(revision, RequestID(requestID)); ev.Decide.Token != want {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeStaleFreshness,
+			Detail: fmt.Sprintf("request %q freshness token superseded by a later commit (current revision %d); re-fetch and resubmit", requestID, revision),
 		}
-		attempt, exists := state.Attempts[key]
-		if !exists || attempt.ID != ev.Task.Attempt {
-			observed := "<none>"
-			if exists {
-				observed = attempt.ID
-			}
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeStaleAttempt,
-				Detail: fmt.Sprintf("task %s current attempt is %s, event carries %s", key.String(), observed, ev.Task.Attempt),
-			}
+	}
+	if !ask.hasOption(ev.Decide.Choice) {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeInvalidChoice,
+			Detail: fmt.Sprintf("choice %q not in options of request %q", ev.Decide.Choice, requestID),
 		}
-		if err := state.TransitionTask(key, ev.Task.Status); err != nil {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeIllegalTransition,
-				Detail: fmt.Sprintf("task %s progress: %v", key.String(), err),
-			}
-		}
-		if ev.Task.Status == runtime.TaskTerminal {
-			if attempt.Business {
-				attempt.AwaitingResult = true
-				state.EndedAttempts[key] = attempt
-			}
-			state.removeTaskBookkeeping(key)
-		}
-		return Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-			Revision: nextRevision,
-		}, state, true, nil
-
-	case KindSpawnReceipt:
-		// SpawnReceipt 接纳：provider 与原 action 执行绑定精确比对；
-		// 已有同 actionID 回执时按 payload digest 判定——逐字节重发幂等
-		// （不重复回执效果，新 event ID 仍占台账），字节不同硬拒绝。
-		// 首到回执按在途或 terminal 后仍等待结果的原签发身份
-		// 落账（声明签发态）；SPAWNED 同时配对暂存的 result-before-
-		// receipt（同一事务内完成接纳与补位签发）。
-		if err := state.checkProvider(ev.Spawn.Provider, state.actionProvider(ev.Spawn.ActionID)); err != nil {
+	}
+	// 审查类业务控制：选项合法后先校验 typed 载荷并执行账目变换
+	//（授权轮、纠正、拓扑、路线），再落决定。任一拒绝发生在 state
+	// 变更之前——零状态变化。
+	if ask.Control == ControlReset || ev.Decide.Reset != nil {
+		if err := e.acceptResetDecision(state, ask, ev.Decide); err != nil {
 			return Acceptance{}, nil, false, err
 		}
-		actionID := ev.Spawn.ActionID
-		payloadDigest := digestOfCanonical(spawnReceiptEventWire{
-			ActionID: ev.Spawn.ActionID, Provider: ev.Spawn.Provider,
-			Correlation: ev.Spawn.Correlation, Status: ev.Spawn.Status,
-			FailureClass: string(ev.Spawn.FailureClass),
-		})
-		for _, failed := range state.SpawnFailures[actionID] {
-			if failed.Digest == payloadDigest {
-				return Acceptance{
-					EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
-					Revision: revision, ActionID: actionID,
-				}, nil, false, nil
+	}
+	if ask.Control == ControlContinueNode || ev.Decide.Continuation != nil {
+		if err := e.acceptNodeContinuation(state, ask, ev.Decide, ev.nodeParent); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+	}
+	if reviewControl(ask.Control) || ev.Decide.Review != nil {
+		if err := e.admitReviewDecision(state, ask, requestID, ev.Decide, ev.nodeParent, nextRevision); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+	}
+	// 需求变化控制：同一两段形态，typed Requirement 载荷（或 decline）
+	// 在落决定前执行确认登记与重走范围变换；非该控制携此载荷一律
+	// schema 拒绝。
+	if ask.Control == ControlRequestRequirementChange || ev.Decide.Requirement != nil {
+		if err := e.admitRequirementDecision(state, ask, requestID, ev.Decide, nextRevision, input, ev.requirementDocument); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+	}
+	if ask.Control == ControlValidation || ev.Decide.Validation != nil {
+		if err := e.acceptValidationDecision(state, ask, ev.Decide, revision, nextRevision); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+	}
+	if ask.Control == ControlRecovery {
+		record, known := state.recoveryRequest(requestID)
+		if _, _, current := e.recoveryAttempt(state, record); !known || !current {
+			return Acceptance{}, nil, false, &RejectedError{Code: CodeEventNotCurrent, Detail: "recovery request no longer owns the original attempt"}
+		}
+		if record.Handoff && ev.Decide.Choice == "fresh" {
+			if err := e.acceptHandoffResume(state, requestID, nextRevision); err != nil {
+				return Acceptance{}, nil, false, err
 			}
 		}
-		if existing, seen := state.SpawnReceipts[actionID]; seen {
-			if existing.Digest != payloadDigest {
-				return Acceptance{}, nil, false, &RejectedError{
-					Code:   CodeReceiptConflict,
-					Detail: fmt.Sprintf("action %q spawn receipt replayed with different bytes (recorded %s, submitted %s)", actionID, existing.Digest, payloadDigest),
-				}
+	}
+	ask.Resolved = true
+	state.PendingAsks[requestID] = ask
+	state.Decisions[requestID] = RecordedDecision{
+		UserInput: ev.Decide.UserInput,
+		RequestID: requestID, Control: ask.Control, Step: ask.Step, Choice: ev.Decide.Choice,
+		EventID: string(ev.ID), Revision: nextRevision, Validation: ev.Decide.Validation, Review: ev.Decide.Review, Reset: ev.Decide.Reset, Continuation: ev.Decide.Continuation,
+	}
+	if ask.Control == ControlContinueNode && ev.Decide.Choice == "approve" {
+		for id, pending := range state.PendingAsks {
+			if id != requestID && pending.Control == ControlContinueNode && !pending.Resolved {
+				pending.Resolved = true
+				state.PendingAsks[id] = pending
 			}
+		}
+	}
+	// Keep the request record after settlement so its request ID, step binding,
+	// options, and resolved state remain independently inspectable. Decisions
+	// remains the immutable decision history and also rejects later submissions.
+	// 决定落账即完成对应 HUMAN_ASK frontier 步骤（机械后果）。屏障在位
+	// 时 frontier settle 挂起至解除事务统一执行，补位签发属事务收尾单
+	// 点（commitEffects）；屏障不在位时先 settle 再补位。
+	var refill []string
+	if state.requirementChangePending() || ev.Decide.Requirement != nil && len(ev.Decide.Requirement.Children) > 0 {
+		state.FrontierSettleHeld = true
+	} else {
+		if err := state.settleFrontierSteps(e.cfg.Definition, e.cfg.InternalSteps); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+		issued, err := e.refill(state, nextRevision, input)
+		if err != nil {
+			return Acceptance{}, nil, false, err
+		}
+		refill = issued
+	}
+	return Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+		Revision: nextRevision, RequestID: requestID, Refill: refill,
+		Confirmation: input.Confirmation,
+	}, state, true, nil
+
+}
+
+// admitTaskProgress admits progress reported by a running task.
+func (e *Engine) admitTaskProgress(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	// 任务进度接纳：任务必须在 expected 集（非当前节点可区分拒绝）、
+	// attempt 必须是当前 Attempt，转移合法（复用 runtime 任务状态机）。
+	// TERMINAL 时收回 expected、pendingAction 与当前 Attempt。
+	key := ev.Task.Task
+	if !state.expectedContains(key) {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeEventNotCurrent,
+			Detail: fmt.Sprintf("task %s is not in the expected set (event node is not current)", key.String()),
+		}
+	}
+	attempt, exists := state.Attempts[key]
+	if !exists || attempt.ID != ev.Task.Attempt {
+		observed := "<none>"
+		if exists {
+			observed = attempt.ID
+		}
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeStaleAttempt,
+			Detail: fmt.Sprintf("task %s current attempt is %s, event carries %s", key.String(), observed, ev.Task.Attempt),
+		}
+	}
+	if err := state.TransitionTask(key, ev.Task.Status); err != nil {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeIllegalTransition,
+			Detail: fmt.Sprintf("task %s progress: %v", key.String(), err),
+		}
+	}
+	if ev.Task.Status == runtime.TaskTerminal {
+		if attempt.Business {
+			attempt.AwaitingResult = true
+			state.EndedAttempts[key] = attempt
+		}
+		state.removeTaskBookkeeping(key)
+	}
+	return Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+		Revision: nextRevision,
+	}, state, true, nil
+
+}
+
+// admitSpawnReceipt admits the receipt of a worker spawn.
+func (e *Engine) admitSpawnReceipt(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	// SpawnReceipt 接纳：provider 与原 action 执行绑定精确比对；
+	// 已有同 actionID 回执时按 payload digest 判定——逐字节重发幂等
+	// （不重复回执效果，新 event ID 仍占台账），字节不同硬拒绝。
+	// 首到回执按在途或 terminal 后仍等待结果的原签发身份
+	// 落账（声明签发态）；SPAWNED 同时配对暂存的 result-before-
+	// receipt（同一事务内完成接纳与补位签发）。
+	if err := state.checkProvider(ev.Spawn.Provider, state.actionProvider(ev.Spawn.ActionID)); err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	actionID := ev.Spawn.ActionID
+	payloadDigest := digestOfCanonical(spawnReceiptEventWire{
+		ActionID: ev.Spawn.ActionID, Provider: ev.Spawn.Provider,
+		Correlation: ev.Spawn.Correlation, Status: ev.Spawn.Status,
+		FailureClass: string(ev.Spawn.FailureClass),
+	})
+	for _, failed := range state.SpawnFailures[actionID] {
+		if failed.Digest == payloadDigest {
 			return Acceptance{
 				EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
 				Revision: revision, ActionID: actionID,
 			}, nil, false, nil
 		}
-		pending, attempt, known := state.workerActionTarget(actionID)
-		if !known {
+	}
+	if existing, seen := state.SpawnReceipts[actionID]; seen {
+		if existing.Digest != payloadDigest {
 			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeUnknownAction,
-				Detail: fmt.Sprintf("spawn receipt references unknown or completed action %q", actionID),
+				Code:   CodeReceiptConflict,
+				Detail: fmt.Sprintf("action %q spawn receipt replayed with different bytes (recorded %s, submitted %s)", actionID, existing.Digest, payloadDigest),
 			}
 		}
-		// 回执落账即固化派发的任务身份（观察事实）：任务簿记随后可被
-		// 收回，terminal 对账以回执里的任务身份完成同一机械后果。
-		execution := state.executionChoice(attempt.Bindings)
-		receipt := SpawnReceipt{
-			ActionID: actionID, Provider: ev.Spawn.Provider,
-			Correlation: ev.Spawn.Correlation, Status: ev.Spawn.Status,
-			FailureClass: ev.Spawn.FailureClass, Task: pending.Task, Digest: payloadDigest,
-			Execution: &execution,
-		}
-		acceptance := Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-			Revision: nextRevision, ActionID: actionID,
-		}
-		if ev.Spawn.Status == SpawnStatusFailed {
-			state.SpawnFailures[actionID] = append(state.SpawnFailures[actionID], receipt)
-			// 回执是观察事实照常落账；失败路由（暂存删除、重试记账、
-			// terminalize）是业务后果——屏障期挂起至解除事务统一执行。
-			if state.requirementChangePending() {
-				if !slices.Contains(state.HeldFailureRoutes, actionID) {
-					state.HeldFailureRoutes = append(state.HeldFailureRoutes, actionID)
-				}
-				state.appendRecovery(RecoveryRecord{
-					ActionID: actionID,
-					Detail:   "failed spawn receipt recorded; its failure routing is held while the requirement change barrier holds",
-					Revision: nextRevision,
-				})
-				return acceptance, state, true, nil
-			}
-			route := e.applyFailedSpawnRouting(state, actionID, receipt, nextRevision)
-			acceptance.FailureClass = string(route.Class)
-			acceptance.RecoveryAction = string(route.Action)
-			return acceptance, state, true, nil
-		}
-		state.SpawnReceipts[actionID] = receipt
-		// 派发签出即建立 lifecycle dispatch 绑定（注入 claim 回调）：SPAWNED 回
-		// 执的 correlation 即宿主报告的 agent 身份（host 事件按它配对——绑定
-		// identity 不可变，须以真实身份绑定）。UNKNOWN 回执的 correlation 只是
-		// 追踪键，claim 延后至唯一匹配 attach 时以解析
-		// 出的真实身份建立；零/多匹配不 claim（计量来源诚实 UNAVAILABLE）。
-		// sidecar 写失败只降级该派发的计量来源，不否决回执落账。
-		if e.cfg.ClaimDispatch != nil && ev.Spawn.Status == SpawnStatusSpawned {
-			if claimErr := e.cfg.ClaimDispatch(state.RunID, actionID, ev.Spawn.Correlation, ev.Spawn.Provider); claimErr != nil {
-				state.appendRecovery(RecoveryRecord{
-					ActionID: actionID,
-					Detail:   fmt.Sprintf("lifecycle dispatch claim failed; the dispatch cost source degrades to unavailable: %v", claimErr),
-					Revision: nextRevision,
-				})
-			}
-		}
-		if ev.Spawn.Status == SpawnStatusUnknown {
-			plan := e.reconcileUnknownReceipt(state, actionID, nextRevision)
-			acceptance.RecoveryAction = string(plan.Action)
-		}
-		if _, waiting := state.StagedResults[actionID]; waiting && ev.Spawn.Status == SpawnStatusSpawned {
-			// 回执是观察事实照常落账；暂存结果的配对接纳属事务收尾单点
-			//（commitEffects）——屏障在位时收尾不配对，解除事务扫清；顺
-			// 序门未开时由收尾扫描挂起并留痕。
-			if state.requirementChangePending() {
-				state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
-					ActionID: actionID,
-					Detail:   "spawn receipt recorded while the requirement change barrier holds; the staged result stays suspended until the barrier lifts",
-					Revision: nextRevision,
-				})
-			}
-		}
-		return acceptance, state, true, nil
-
-	case KindWorkerResult:
-		// typed result 接纳：provider 精确比对后进入唯一接纳核心（与隔离
-		// 重放共用）——结果级摘要幂等/冲突、obsolete 认领、重走态的
-		// floor 比对与按声明终止重签发、result-before-receipt 暂存与回
-		// 执配对后的完成（frontier 推进＋容量补位）。
-		if err := state.checkProvider(ev.Result.Provider, state.actionProvider(ev.Result.ActionID)); err != nil {
-			return Acceptance{}, nil, false, err
-		}
-		acceptance, wrote, err := e.admitWorkerResultRecord(state, ev.Result.ActionID, ev.Result, string(ev.ID), "", revision, nextRevision, input)
-		if err != nil {
-			return Acceptance{}, nil, false, err
-		}
-		if !wrote {
-			return acceptance, nil, false, nil
-		}
-		// 挂起结果的配对属事务收尾单点（admit）；结果先到与回执先到
-		// 共用该路径，完整审查随后等待独立 Operator 接纳。
-		return acceptance, state, true, nil
-
-	case KindOperatorObservation:
-		if ev.Observation.Review != nil {
-			status, err := e.acceptReviewVerification(state, ev.Observation, nextRevision)
-			if err == nil && status != "DUPLICATE" {
-				state.OperatorObservations = append(state.OperatorObservations, OperatorObservation{Subject: ev.Observation.Subject, Review: ev.Observation.Review, EventID: string(ev.ID), Revision: nextRevision})
-			}
-			if err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: status, Revision: nextRevision, ActionID: ev.Observation.Subject}, state, true, nil
-		}
-		if ev.Observation.Validation != nil {
-			if err := e.acceptValidationObservation(state, ev.Observation, revision, nextRevision); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-			return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision}, state, true, nil
-		}
-		// Operator typed observation 入账（主代理核实事实、
-		// 不替用户授权）：绑定来源对账项并保留提交时 revision。Subject 必
-		// 须指向引擎当前真实等待处置的对账对象——UNKNOWN spawn receipt、
-		// UNKNOWN HostAction receipt 或未清账 intent——否则 UNKNOWN_ACTION
-		// 拒绝且零写入；伪造 subject 不能凭空入账。
-		subject := ev.Observation.Subject
-		bound := false
-		if receipt, ok := state.SpawnReceipts[subject]; ok && receipt.Status == SpawnStatusUnknown {
-			bound = true
-		}
-		if !bound {
-			if hostReceipt, ok := state.HostActionReceipts[subject]; ok && hostReceipt.Status == HostActionStatusUnknown {
-				bound = true
-			}
-		}
-		if !bound {
-			if _, pending := state.PendingHostActions[subject]; pending {
-				bound = true
-			}
-		}
-		if !bound {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeUnknownAction,
-				Detail: fmt.Sprintf("operator observation subject %q is not a pending reconciliation subject (unknown spawn/HostAction receipt or unsettled intent)", subject),
-			}
-		}
-		state.OperatorObservations = append(state.OperatorObservations, OperatorObservation{
-			Subject: ev.Observation.Subject, Facts: ev.Observation.Facts,
-			EventID: string(ev.ID), Revision: nextRevision,
-		})
 		return Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-			Revision: nextRevision, ActionID: subject,
-		}, state, true, nil
-
-	case KindHostActionReceipt:
-		// HostAction 回执接纳：provider 精确比对；已清账的
-		// 回执按 payload digest 幂等/冲突；回执必须与 pending intent 的
-		// operation 与参数 digest 精确一致；接纳即清账 intent。
-		if err := state.checkHostActionProvider(ev.HostAction.ActionID, ev.HostAction.Provider); err != nil {
-			return Acceptance{}, nil, false, err
+			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
+			Revision: revision, ActionID: actionID,
+		}, nil, false, nil
+	}
+	pending, attempt, known := state.workerActionTarget(actionID)
+	if !known {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeUnknownAction,
+			Detail: fmt.Sprintf("spawn receipt references unknown or completed action %q", actionID),
 		}
-		actionID := ev.HostAction.ActionID
-		payloadDigest := digestOfCanonical(hostActionReceiptWire{
-			ActionID: ev.HostAction.ActionID, Operation: string(ev.HostAction.Operation),
-			AdapterOperation: string(ev.HostAction.AdapterOperation),
-			Provider:         ev.HostAction.Provider, Correlation: ev.HostAction.Correlation,
-			PayloadDigest: ev.HostAction.PayloadDigest, Status: ev.HostAction.Status,
-			FailureClass: string(ev.HostAction.FailureClass), LifecycleEvidence: ev.HostAction.LifecycleEvidence,
-			AdapterEvidence: ev.HostAction.AdapterEvidence,
-		})
-		for _, failed := range state.HostActionFailures[actionID] {
-			if failed.Digest == payloadDigest {
-				return Acceptance{
-					EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
-					Revision: revision, ActionID: actionID,
-				}, nil, false, nil
+	}
+	// 回执落账即固化派发的任务身份（观察事实）：任务簿记随后可被
+	// 收回，terminal 对账以回执里的任务身份完成同一机械后果。
+	execution := state.executionChoice(attempt.Bindings)
+	receipt := SpawnReceipt{
+		ActionID: actionID, Provider: ev.Spawn.Provider,
+		Correlation: ev.Spawn.Correlation, Status: ev.Spawn.Status,
+		FailureClass: ev.Spawn.FailureClass, Task: pending.Task, Digest: payloadDigest,
+		Execution: &execution,
+	}
+	acceptance := Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+		Revision: nextRevision, ActionID: actionID,
+	}
+	if ev.Spawn.Status == SpawnStatusFailed {
+		state.SpawnFailures[actionID] = append(state.SpawnFailures[actionID], receipt)
+		// 回执是观察事实照常落账；失败路由（暂存删除、重试记账、
+		// terminalize）是业务后果——屏障期挂起至解除事务统一执行。
+		if state.requirementChangePending() {
+			if !slices.Contains(state.HeldFailureRoutes, actionID) {
+				state.HeldFailureRoutes = append(state.HeldFailureRoutes, actionID)
 			}
-		}
-
-		if original, known := state.hostIntent(actionID); known && original.Adapter != nil && nativeOperation(original.Adapter.Operation) && len(state.HostActionFailures[actionID]) != 0 && (ev.HostAction.Status == HostActionStatusFailed || ev.HostAction.Status == HostActionStatusUnknown) {
-			return Acceptance{}, nil, false, &RejectedError{Code: CodeReceiptConflict, Detail: fmt.Sprintf("native call %q already has its failure fact", actionID)}
-		}
-		if reconciled, ok := state.ReconciledEffects[actionID]; ok && reconciled.UnknownReceipt != nil && reconciled.UnknownReceipt.Digest == payloadDigest {
-			return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE", Revision: revision, ActionID: actionID}, nil, false, nil
-		}
-		if existing, seen := state.HostActionReceipts[actionID]; seen {
-			if existing.Digest == payloadDigest {
-				return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE", Revision: revision, ActionID: actionID}, nil, false, nil
-			}
-			if existing.Status != HostActionStatusUnknown || ev.HostAction.Status != HostActionStatusExecuted {
-				return Acceptance{}, nil, false, &RejectedError{Code: CodeReceiptConflict, Detail: fmt.Sprintf("action %q host action receipt conflicts with recorded completion", actionID)}
-			}
-		}
-		intent, exists := state.hostIntent(actionID)
-		_, pending := state.PendingHostActions[actionID]
-		if !exists {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeUnknownAction,
-				Detail: fmt.Sprintf("host action receipt references unknown or settled intent %q", actionID),
-			}
-		}
-		if intent.Operation != ev.HostAction.Operation || intent.PayloadDigest != ev.HostAction.PayloadDigest {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code: CodeIntentMismatch,
-				Detail: fmt.Sprintf("receipt for %q does not match pending intent (operation %q vs %q, payload %s vs %s)",
-					actionID, ev.HostAction.Operation, intent.Operation, ev.HostAction.PayloadDigest, intent.PayloadDigest),
-			}
-		}
-		if intent.Correlation != "" && intent.Correlation != ev.HostAction.Correlation {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeIntentMismatch,
-				Detail: fmt.Sprintf("receipt for %q does not match pending intent correlation %q vs %q", actionID, ev.HostAction.Correlation, intent.Correlation),
-			}
-		}
-		if err := e.validateHostActionEvidence(state, intent, ev.HostAction); err != nil {
-			return Acceptance{}, nil, false, err
-		}
-		receipt := HostActionReceipt{
-			ActionID: actionID, Operation: ev.HostAction.Operation, Step: intent.Step, AdapterOperation: ev.HostAction.AdapterOperation,
-			Provider: ev.HostAction.Provider, Correlation: ev.HostAction.Correlation,
-			PayloadDigest: ev.HostAction.PayloadDigest, Status: ev.HostAction.Status,
-			FailureClass: ev.HostAction.FailureClass, LifecycleEvidence: ev.HostAction.LifecycleEvidence,
-			AdapterEvidence: ev.HostAction.AdapterEvidence, Digest: payloadDigest,
-		}
-		if ev.HostAction.Status == HostActionStatusFailed {
-			state.HostActionFailures[actionID] = append(state.HostActionFailures[actionID], receipt)
-			if !pending {
-				return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision, ActionID: actionID}, state, true, nil
-			}
-			// 回执是观察事实照常落账；失败路由与 intent 清算是业务后果
-			//——屏障期挂起至解除事务统一执行。
-			if state.requirementChangePending() {
-				if !slices.Contains(state.HeldFailureRoutes, actionID) {
-					state.HeldFailureRoutes = append(state.HeldFailureRoutes, actionID)
-				}
-				state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
-					ActionID: actionID,
-					Detail:   "failed host action receipt recorded; its failure routing is held while the requirement change barrier holds",
-					Revision: nextRevision,
-				})
-				return Acceptance{
-					EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision,
-					ActionID: actionID,
-				}, state, true, nil
-			}
-			route := state.applyFailedHostActionRouting(actionID, receipt, nextRevision)
-			return Acceptance{
-				EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision,
-				ActionID: actionID, FailureClass: string(route.Class), RecoveryAction: string(route.Action),
-			}, state, true, nil
-		}
-		if ev.HostAction.Status == HostActionStatusExecuted && intent.Adapter != nil {
-			if err := validateResourceReceipt(intent, receipt); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		if ev.HostAction.Status == HostActionStatusExecuted && intent.Adapter != nil && intent.Adapter.Operation == "op.candidate" {
-			if _, _, err := validateCandidateReceipt(state.NativeVCS(), intent, receipt); err != nil {
-				return Acceptance{}, nil, false, err
-			}
-		}
-		if previous, ok := state.HostActionReceipts[actionID]; ok && previous.Status == HostActionStatusUnknown && receipt.Status == HostActionStatusExecuted {
-			effect := state.ReconciledEffects[actionID]
-			if effect.Status != "SUPERSEDED" && effect.Status != "WITHDRAWN" {
-				effect = ReconciledEffect{ActionID: actionID, Operation: intent.Operation, AdapterOperation: receipt.AdapterOperation, ObservationDigest: receipt.Digest, Status: "FULFILLED", Revision: nextRevision, UnknownReceipt: &previous}
-			}
-			if effect.UnknownReceipt == nil {
-				effect.UnknownReceipt = &previous
-			}
-			state.ReconciledEffects[actionID] = effect
-		}
-		state.HostActionReceipts[actionID] = receipt
-		// 恢复执行的 EXECUTED 回执是执行证据：在目标任务的 Attempt 账本同点
-		// 位计入一次执行。
-		if receipt.Status == HostActionStatusExecuted && intent.Operation == HostActionResumeAgent && intent.Resume != nil {
-			state.accountResumeExecution(intent.Resume.WorkerActionID)
-		}
-		if ev.HostAction.Status == HostActionStatusUnknown {
-			state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
-				ActionID: actionID, Class: authoring.FailureSideEffectUnknown,
-				Action: RecoveryReconcile, Detail: "host action receipt is UNKNOWN; reconcile external facts before retrying",
+			state.appendRecovery(RecoveryRecord{
+				ActionID: actionID,
+				Detail:   "failed spawn receipt recorded; its failure routing is held while the requirement change barrier holds",
 				Revision: nextRevision,
 			})
-			return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision, ActionID: actionID, RecoveryAction: string(RecoveryReconcile)}, state, true, nil
+			return acceptance, state, true, nil
 		}
-		// Completed effects settle at the transaction boundary, including while
-		// held behind a requirement barrier.
-		if !slices.Contains(state.HeldHostSettles, actionID) {
-			state.HeldHostSettles = append(state.HeldHostSettles, actionID)
+		route := e.applyFailedSpawnRouting(state, actionID, receipt, nextRevision)
+		acceptance.FailureClass = string(route.Class)
+		acceptance.RecoveryAction = string(route.Action)
+		return acceptance, state, true, nil
+	}
+	state.SpawnReceipts[actionID] = receipt
+	// 派发签出即建立 lifecycle dispatch 绑定（注入 claim 回调）：SPAWNED 回
+	// 执的 correlation 即宿主报告的 agent 身份（host 事件按它配对——绑定
+	// identity 不可变，须以真实身份绑定）。UNKNOWN 回执的 correlation 只是
+	// 追踪键，claim 延后至唯一匹配 attach 时以解析
+	// 出的真实身份建立；零/多匹配不 claim（计量来源诚实 UNAVAILABLE）。
+	// sidecar 写失败只降级该派发的计量来源，不否决回执落账。
+	if e.cfg.ClaimDispatch != nil && ev.Spawn.Status == SpawnStatusSpawned {
+		if claimErr := e.cfg.ClaimDispatch(state.RunID, actionID, ev.Spawn.Correlation, ev.Spawn.Provider); claimErr != nil {
+			state.appendRecovery(RecoveryRecord{
+				ActionID: actionID,
+				Detail:   fmt.Sprintf("lifecycle dispatch claim failed; the dispatch cost source degrades to unavailable: %v", claimErr),
+				Revision: nextRevision,
+			})
 		}
+	}
+	if ev.Spawn.Status == SpawnStatusUnknown {
+		plan := e.reconcileUnknownReceipt(state, actionID, nextRevision)
+		acceptance.RecoveryAction = string(plan.Action)
+	}
+	if _, waiting := state.StagedResults[actionID]; waiting && ev.Spawn.Status == SpawnStatusSpawned {
+		// 回执是观察事实照常落账；暂存结果的配对接纳属事务收尾单点
+		//（commitEffects）——屏障在位时收尾不配对，解除事务扫清；顺
+		// 序门未开时由收尾扫描挂起并留痕。
 		if state.requirementChangePending() {
 			state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
 				ActionID: actionID,
-				Detail:   "executed host action receipt recorded; its intent settlement and frontier settle are held while the requirement change barrier holds",
+				Detail:   "spawn receipt recorded while the requirement change barrier holds; the staged result stays suspended until the barrier lifts",
 				Revision: nextRevision,
 			})
 		}
+	}
+	return acceptance, state, true, nil
 
-		return Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
-			Revision: nextRevision, ActionID: actionID,
-		}, state, true, nil
+}
 
-	case KindLifecycleEvent:
-		// lifecycle 事件只写 observation buffer（不改 workflow 投影）：
-		// provider 精确比对；逐字节重发（payload digest 命中）不重复
-		// buffer 效果，新 event ID 仍占台账；
-		// receipt 对账从原事件按 correlation/identity 计算 start/stop 配对；
-		// stop 没有先行 start 则不是合法 observation。
-		if err := state.checkLifecycleProvider(ev.Lifecycle.Provider); err != nil {
+// admitWorkerResult admits a worker's result.
+func (e *Engine) admitWorkerResult(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	// typed result 接纳：provider 精确比对后进入唯一接纳核心（与隔离
+	// 重放共用）——结果级摘要幂等/冲突、obsolete 认领、重走态的
+	// floor 比对与按声明终止重签发、result-before-receipt 暂存与回
+	// 执配对后的完成（frontier 推进＋容量补位）。
+	if err := state.checkProvider(ev.Result.Provider, state.actionProvider(ev.Result.ActionID)); err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	acceptance, wrote, err := e.admitWorkerResultRecord(state, ev.Result.ActionID, ev.Result, string(ev.ID), "", revision, nextRevision, input)
+	if err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	if !wrote {
+		return acceptance, nil, false, nil
+	}
+	// 挂起结果的配对属事务收尾单点（admit）；结果先到与回执先到
+	// 共用该路径，完整审查随后等待独立 Operator 接纳。
+	return acceptance, state, true, nil
+
+}
+
+// admitOperatorObservation admits an operator observation such as validation or review evidence.
+func (e *Engine) admitOperatorObservation(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	if ev.Observation.Review != nil {
+		status, err := e.acceptReviewVerification(state, ev.Observation, nextRevision)
+		if err == nil && status != "DUPLICATE" {
+			state.OperatorObservations = append(state.OperatorObservations, OperatorObservation{Subject: ev.Observation.Subject, Review: ev.Observation.Review, EventID: string(ev.ID), Revision: nextRevision})
+		}
+		if err != nil {
 			return Acceptance{}, nil, false, err
 		}
-		if ev.Lifecycle.Event == LifecycleStop && !state.hasCorrelatedLifecycleEvent(ev.Lifecycle.Provider, ev.Lifecycle.Correlation, ev.Lifecycle.Identity, LifecycleStart) {
-			return Acceptance{}, nil, false, &RejectedError{
-				Code:   CodeEventSchemaInvalid,
-				Detail: fmt.Sprintf("lifecycle stop for %q has no preceding start", ev.Lifecycle.Identity),
+		return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: status, Revision: nextRevision, ActionID: ev.Observation.Subject}, state, true, nil
+	}
+	if ev.Observation.Validation != nil {
+		if err := e.acceptValidationObservation(state, ev.Observation, revision, nextRevision); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+		return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision}, state, true, nil
+	}
+	// Operator typed observation 入账（主代理核实事实、
+	// 不替用户授权）：绑定来源对账项并保留提交时 revision。Subject 必
+	// 须指向引擎当前真实等待处置的对账对象——UNKNOWN spawn receipt、
+	// UNKNOWN HostAction receipt 或未清账 intent——否则 UNKNOWN_ACTION
+	// 拒绝且零写入；伪造 subject 不能凭空入账。
+	subject := ev.Observation.Subject
+	bound := false
+	if receipt, ok := state.SpawnReceipts[subject]; ok && receipt.Status == SpawnStatusUnknown {
+		bound = true
+	}
+	if !bound {
+		if hostReceipt, ok := state.HostActionReceipts[subject]; ok && hostReceipt.Status == HostActionStatusUnknown {
+			bound = true
+		}
+	}
+	if !bound {
+		if _, pending := state.PendingHostActions[subject]; pending {
+			bound = true
+		}
+	}
+	if !bound {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeUnknownAction,
+			Detail: fmt.Sprintf("operator observation subject %q is not a pending reconciliation subject (unknown spawn/HostAction receipt or unsettled intent)", subject),
+		}
+	}
+	state.OperatorObservations = append(state.OperatorObservations, OperatorObservation{
+		Subject: ev.Observation.Subject, Facts: ev.Observation.Facts,
+		EventID: string(ev.ID), Revision: nextRevision,
+	})
+	return Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+		Revision: nextRevision, ActionID: subject,
+	}, state, true, nil
+
+}
+
+// admitHostActionReceipt admits the receipt of a host action.
+func (e *Engine) admitHostActionReceipt(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	// HostAction 回执接纳：provider 精确比对；已清账的
+	// 回执按 payload digest 幂等/冲突；回执必须与 pending intent 的
+	// operation 与参数 digest 精确一致；接纳即清账 intent。
+	if err := state.checkHostActionProvider(ev.HostAction.ActionID, ev.HostAction.Provider); err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	actionID := ev.HostAction.ActionID
+	payloadDigest := digestOfCanonical(hostActionReceiptWire{
+		ActionID: ev.HostAction.ActionID, Operation: string(ev.HostAction.Operation),
+		AdapterOperation: string(ev.HostAction.AdapterOperation),
+		Provider:         ev.HostAction.Provider, Correlation: ev.HostAction.Correlation,
+		PayloadDigest: ev.HostAction.PayloadDigest, Status: ev.HostAction.Status,
+		FailureClass: string(ev.HostAction.FailureClass), LifecycleEvidence: ev.HostAction.LifecycleEvidence,
+		AdapterEvidence: ev.HostAction.AdapterEvidence,
+	})
+	for _, failed := range state.HostActionFailures[actionID] {
+		if failed.Digest == payloadDigest {
+			return Acceptance{
+				EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
+				Revision: revision, ActionID: actionID,
+			}, nil, false, nil
+		}
+	}
+
+	if original, known := state.hostIntent(actionID); known && original.Adapter != nil && nativeOperation(original.Adapter.Operation) && len(state.HostActionFailures[actionID]) != 0 && (ev.HostAction.Status == HostActionStatusFailed || ev.HostAction.Status == HostActionStatusUnknown) {
+		return Acceptance{}, nil, false, &RejectedError{Code: CodeReceiptConflict, Detail: fmt.Sprintf("native call %q already has its failure fact", actionID)}
+	}
+	if reconciled, ok := state.ReconciledEffects[actionID]; ok && reconciled.UnknownReceipt != nil && reconciled.UnknownReceipt.Digest == payloadDigest {
+		return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE", Revision: revision, ActionID: actionID}, nil, false, nil
+	}
+	if existing, seen := state.HostActionReceipts[actionID]; seen {
+		if existing.Digest == payloadDigest {
+			return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE", Revision: revision, ActionID: actionID}, nil, false, nil
+		}
+		if existing.Status != HostActionStatusUnknown || ev.HostAction.Status != HostActionStatusExecuted {
+			return Acceptance{}, nil, false, &RejectedError{Code: CodeReceiptConflict, Detail: fmt.Sprintf("action %q host action receipt conflicts with recorded completion", actionID)}
+		}
+	}
+	intent, exists := state.hostIntent(actionID)
+	_, pending := state.PendingHostActions[actionID]
+	if !exists {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeUnknownAction,
+			Detail: fmt.Sprintf("host action receipt references unknown or settled intent %q", actionID),
+		}
+	}
+	if intent.Operation != ev.HostAction.Operation || intent.PayloadDigest != ev.HostAction.PayloadDigest {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code: CodeIntentMismatch,
+			Detail: fmt.Sprintf("receipt for %q does not match pending intent (operation %q vs %q, payload %s vs %s)",
+				actionID, ev.HostAction.Operation, intent.Operation, ev.HostAction.PayloadDigest, intent.PayloadDigest),
+		}
+	}
+	if intent.Correlation != "" && intent.Correlation != ev.HostAction.Correlation {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeIntentMismatch,
+			Detail: fmt.Sprintf("receipt for %q does not match pending intent correlation %q vs %q", actionID, ev.HostAction.Correlation, intent.Correlation),
+		}
+	}
+	if err := e.validateHostActionEvidence(state, intent, ev.HostAction); err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	receipt := HostActionReceipt{
+		ActionID: actionID, Operation: ev.HostAction.Operation, Step: intent.Step, AdapterOperation: ev.HostAction.AdapterOperation,
+		Provider: ev.HostAction.Provider, Correlation: ev.HostAction.Correlation,
+		PayloadDigest: ev.HostAction.PayloadDigest, Status: ev.HostAction.Status,
+		FailureClass: ev.HostAction.FailureClass, LifecycleEvidence: ev.HostAction.LifecycleEvidence,
+		AdapterEvidence: ev.HostAction.AdapterEvidence, Digest: payloadDigest,
+	}
+	if ev.HostAction.Status == HostActionStatusFailed {
+		state.HostActionFailures[actionID] = append(state.HostActionFailures[actionID], receipt)
+		if !pending {
+			return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision, ActionID: actionID}, state, true, nil
+		}
+		// 回执是观察事实照常落账；失败路由与 intent 清算是业务后果
+		//——屏障期挂起至解除事务统一执行。
+		if state.requirementChangePending() {
+			if !slices.Contains(state.HeldFailureRoutes, actionID) {
+				state.HeldFailureRoutes = append(state.HeldFailureRoutes, actionID)
 			}
+			state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
+				ActionID: actionID,
+				Detail:   "failed host action receipt recorded; its failure routing is held while the requirement change barrier holds",
+				Revision: nextRevision,
+			})
+			return Acceptance{
+				EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision,
+				ActionID: actionID,
+			}, state, true, nil
 		}
-		payloadDigest := digestOfCanonical(lifecycleEventWire{
-			Provider: ev.Lifecycle.Provider, Correlation: ev.Lifecycle.Correlation,
-			Identity: ev.Lifecycle.Identity, Event: ev.Lifecycle.Event,
-		})
-		for _, record := range state.LifecycleEvents {
-			if record.Digest == payloadDigest {
-				return Acceptance{
-					EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
-					Revision: revision,
-				}, nil, false, nil
-			}
-		}
-		state.LifecycleEvents = append(state.LifecycleEvents, LifecycleEventRecord{
-			Provider: ev.Lifecycle.Provider, Correlation: ev.Lifecycle.Correlation, Identity: ev.Lifecycle.Identity,
-			Event: ev.Lifecycle.Event, Digest: payloadDigest,
-		})
-		status := "ACCEPTED"
-		if !state.lifecycleClaimed(ev.Lifecycle.Provider, ev.Lifecycle.Correlation) {
-			status = "BUFFERED"
-		}
+		route := state.applyFailedHostActionRouting(actionID, receipt, nextRevision)
 		return Acceptance{
-			EventID: string(ev.ID), Kind: string(ev.Kind), Status: status,
-			Revision: nextRevision,
+			EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision,
+			ActionID: actionID, FailureClass: string(route.Class), RecoveryAction: string(route.Action),
 		}, state, true, nil
 	}
-	return Acceptance{}, nil, false, &RejectedError{Code: CodeUnknownEventKind, Detail: fmt.Sprintf("event kind %q unhandled", ev.Kind)}
+	if ev.HostAction.Status == HostActionStatusExecuted && intent.Adapter != nil {
+		if err := validateResourceReceipt(intent, receipt); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+	}
+	if ev.HostAction.Status == HostActionStatusExecuted && intent.Adapter != nil && intent.Adapter.Operation == "op.candidate" {
+		if _, _, err := validateCandidateReceipt(state.NativeVCS(), intent, receipt); err != nil {
+			return Acceptance{}, nil, false, err
+		}
+	}
+	if previous, ok := state.HostActionReceipts[actionID]; ok && previous.Status == HostActionStatusUnknown && receipt.Status == HostActionStatusExecuted {
+		effect := state.ReconciledEffects[actionID]
+		if effect.Status != "SUPERSEDED" && effect.Status != "WITHDRAWN" {
+			effect = ReconciledEffect{ActionID: actionID, Operation: intent.Operation, AdapterOperation: receipt.AdapterOperation, ObservationDigest: receipt.Digest, Status: "FULFILLED", Revision: nextRevision, UnknownReceipt: &previous}
+		}
+		if effect.UnknownReceipt == nil {
+			effect.UnknownReceipt = &previous
+		}
+		state.ReconciledEffects[actionID] = effect
+	}
+	state.HostActionReceipts[actionID] = receipt
+	// 恢复执行的 EXECUTED 回执是执行证据：在目标任务的 Attempt 账本同点
+	// 位计入一次执行。
+	if receipt.Status == HostActionStatusExecuted && intent.Operation == HostActionResumeAgent && intent.Resume != nil {
+		state.accountResumeExecution(intent.Resume.WorkerActionID)
+	}
+	if ev.HostAction.Status == HostActionStatusUnknown {
+		state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
+			ActionID: actionID, Class: authoring.FailureSideEffectUnknown,
+			Action: RecoveryReconcile, Detail: "host action receipt is UNKNOWN; reconcile external facts before retrying",
+			Revision: nextRevision,
+		})
+		return Acceptance{EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED", Revision: nextRevision, ActionID: actionID, RecoveryAction: string(RecoveryReconcile)}, state, true, nil
+	}
+	// Completed effects settle at the transaction boundary, including while
+	// held behind a requirement barrier.
+	if !slices.Contains(state.HeldHostSettles, actionID) {
+		state.HeldHostSettles = append(state.HeldHostSettles, actionID)
+	}
+	if state.requirementChangePending() {
+		state.RecoveryRecords = append(state.RecoveryRecords, RecoveryRecord{
+			ActionID: actionID,
+			Detail:   "executed host action receipt recorded; its intent settlement and frontier settle are held while the requirement change barrier holds",
+			Revision: nextRevision,
+		})
+	}
+
+	return Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: "ACCEPTED",
+		Revision: nextRevision, ActionID: actionID,
+	}, state, true, nil
+
+}
+
+// admitLifecycleEvent admits a host lifecycle event.
+func (e *Engine) admitLifecycleEvent(ev Event, digest string, state *State, revision, nextRevision uint64, input Observation) (Acceptance, *State, bool, error) {
+	// lifecycle 事件只写 observation buffer（不改 workflow 投影）：
+	// provider 精确比对；逐字节重发（payload digest 命中）不重复
+	// buffer 效果，新 event ID 仍占台账；
+	// receipt 对账从原事件按 correlation/identity 计算 start/stop 配对；
+	// stop 没有先行 start 则不是合法 observation。
+	if err := state.checkLifecycleProvider(ev.Lifecycle.Provider); err != nil {
+		return Acceptance{}, nil, false, err
+	}
+	if ev.Lifecycle.Event == LifecycleStop && !state.hasCorrelatedLifecycleEvent(ev.Lifecycle.Provider, ev.Lifecycle.Correlation, ev.Lifecycle.Identity, LifecycleStart) {
+		return Acceptance{}, nil, false, &RejectedError{
+			Code:   CodeEventSchemaInvalid,
+			Detail: fmt.Sprintf("lifecycle stop for %q has no preceding start", ev.Lifecycle.Identity),
+		}
+	}
+	payloadDigest := digestOfCanonical(lifecycleEventWire{
+		Provider: ev.Lifecycle.Provider, Correlation: ev.Lifecycle.Correlation,
+		Identity: ev.Lifecycle.Identity, Event: ev.Lifecycle.Event,
+	})
+	for _, record := range state.LifecycleEvents {
+		if record.Digest == payloadDigest {
+			return Acceptance{
+				EventID: string(ev.ID), Kind: string(ev.Kind), Status: "DUPLICATE",
+				Revision: revision,
+			}, nil, false, nil
+		}
+	}
+	state.LifecycleEvents = append(state.LifecycleEvents, LifecycleEventRecord{
+		Provider: ev.Lifecycle.Provider, Correlation: ev.Lifecycle.Correlation, Identity: ev.Lifecycle.Identity,
+		Event: ev.Lifecycle.Event, Digest: payloadDigest,
+	})
+	status := "ACCEPTED"
+	if !state.lifecycleClaimed(ev.Lifecycle.Provider, ev.Lifecycle.Correlation) {
+		status = "BUFFERED"
+	}
+	return Acceptance{
+		EventID: string(ev.ID), Kind: string(ev.Kind), Status: status,
+		Revision: nextRevision,
+	}, state, true, nil
 }
 
 // completeResult 在 result（或配对的暂存 result）接纳后处理对应 expected
