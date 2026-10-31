@@ -206,144 +206,13 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 			if command == "remove" && execution.Node == "" && *roundLimit == "" {
 				return 1, fmt.Errorf("settings remove accepts a scalar field, an execution group to inherit or a round limit to restore its default")
 			}
-			_, err := settings.EditConfiguration(*root, *userHome, *scope, *configuration, expected, func(selected *settings.Configuration) error {
-				if *flowNode != "" || *qaMode != "" {
-					on, err := strconv.ParseBool(*enabled)
-					if err != nil {
-						return fmt.Errorf("--enabled must be true or false")
-					}
-					if *flowNode != "" {
-						node, err := settingsNode(definition.MainFlowNodes(), *flowNode)
-						if err != nil {
-							return err
-						}
-						selected.SetFlowNodeEnabled(node.ID, on)
-					} else {
-						mode, err := settingsChoice([]string{prompts.BlackboxQAID, prompts.WhiteboxQAID}, *qaMode, "QA group")
-						if err != nil {
-							return err
-						}
-						selected.SetQAMode(mode, on)
-					}
-					return nil
-				}
-				if execution.Node != "" {
-					node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
-					if err != nil {
-						return err
-					}
-					if command == "remove" {
-						delete(selected.Execution, node.ID)
-						return nil
-					}
-					for flag, value := range map[string]string{"platform": execution.Platform, "model": execution.Model, "effort": execution.Effort} {
-						if supplied[flag] && value == "" {
-							return fmt.Errorf("--%s requires a value; use settings remove --execution-node to inherit", flag)
-						}
-					}
-					options, native, current, err := settingsExecutionContext(*root, *userHome, *selected, node.ID)
-					if err != nil {
-						return err
-					}
-					choice, err := facade.PrepareExecutionSelection(*root, options.Target, native, current, execution)
-					if err != nil {
-						return err
-					}
-					if selected.Execution == nil {
-						selected.Execution = map[string]settings.ExecutionChoice{}
-					}
-					selected.Execution[node.ID] = choice.Choice
-					return nil
-				}
-				if *roundLimit != "" {
-					node, err := settingsChoice(settings.RoundLimitNodes, *roundLimit, "round limit")
-					if err != nil {
-						return err
-					}
-					if command == "remove" {
-						delete(selected.RoundLimits, node)
-						return nil
-					}
-					limit, err := strconv.Atoi(strings.TrimSpace(*value))
-					if err != nil {
-						return fmt.Errorf("--value must be an integer from 1 to 64")
-					}
-					if selected.RoundLimits == nil {
-						selected.RoundLimits = map[string]int{}
-					}
-					selected.RoundLimits[node] = limit
-					return nil
-				}
-				if *allGates && *noGates || (*allGates || *noGates) && len(gates) != 0 {
-					return fmt.Errorf("select --all-gates, --no-gates or explicit --gate choices")
-				}
-				if *allGates {
-					selected.Gates = nil
-					return nil
-				}
-				chosen := []string{}
-				if len(gates) != 0 {
-					available, err := settingsGates(*root, *userHome)
-					if err != nil {
-						return err
-					}
-					for _, input := range gates {
-						gate, err := settingsChoice(available, input, "ordinary gate")
-						if err != nil {
-							return err
-						}
-						chosen = append(chosen, gate)
-					}
-				}
-				selected.Gates = &chosen
-				return nil
-			}, guard(*root))
+			edit := settingsProfileEdit{root: *root, home: *userHome, command: command, flowNode: *flowNode, qaMode: *qaMode, enabled: *enabled, roundLimit: *roundLimit, value: *value, execution: execution, supplied: supplied, allGates: *allGates, noGates: *noGates, gates: gates}
+			_, err := settings.EditConfiguration(*root, *userHome, *scope, *configuration, expected, edit.apply, guard(*root))
 			if err != nil {
 				return 1, err
 			}
 		case "execution-options":
-			effective, options, err := settings.LoadConfigurations(*root, *userHome)
-			if err != nil {
-				return 1, err
-			}
-			selected, err := settings.SelectConfiguration(options, *configuration)
-			if err != nil {
-				return 1, err
-			}
-			admission, err := validate.ResolveEngineAdmission(*root, "")
-			if err != nil {
-				return 1, err
-			}
-			query := func(node definition.FlowNode, input facade.ExecutionSelectionInput) (map[string]any, error) {
-				current := selected.Configuration.EffectiveExecutionChoice(node.ID, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort})
-				queried, err := facade.QueryExecutionOptions(*root, admission.Target, effective.Values.Native, current, input)
-				if err != nil {
-					return nil, fmt.Errorf("execution node %q: %w", node.ID, err)
-				}
-				return map[string]any{"options": queried, "platforms": numberedChoices(queried.Platforms), "models": numberedModels(queried)}, nil
-			}
-			if execution.Node == "" {
-				// 同一进程内复用可用的原生目录，逐节点保留查询结果或错误。
-				nodes := []map[string]any{}
-				for _, node := range definition.ExecutionNodes() {
-					view, err := query(node, facade.ExecutionSelectionInput{Node: node.ID})
-					if err != nil {
-						view = map[string]any{"node": node, "error": err.Error()}
-					}
-					nodes = append(nodes, view)
-				}
-				return printJSON(streams.Stdout, map[string]any{"configuration": selected.Name, "nodes": nodes})
-			}
-			node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
-			if err != nil {
-				return 1, err
-			}
-			view, err := query(node, execution)
-			if err != nil {
-				return 1, err
-			}
-			view["configuration"] = selected.Name
-			return printJSON(streams.Stdout, view)
+			return printSettingsExecutionOptions(*root, *userHome, *configuration, execution, streams)
 		default:
 			return 1, fmt.Errorf("settings command must be show, save, set, remove, use, rename, delete or execution-options")
 		}
@@ -444,5 +313,156 @@ func printSettings(root, home, selection string, listGates bool, streams IO) (in
 		}
 		view["gates"] = numberedChoices(available)
 	}
+	return printJSON(streams.Stdout, view)
+}
+
+// settingsProfileEdit is the one workflow choice a settings set or remove
+// makes in a saved configuration.
+type settingsProfileEdit struct {
+	root, home, command                          string
+	flowNode, qaMode, enabled, roundLimit, value string
+	execution                                    facade.ExecutionSelectionInput
+	supplied                                     map[string]bool
+	allGates, noGates                            bool
+	gates                                        []string
+}
+
+func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
+	if e.flowNode != "" || e.qaMode != "" {
+		on, err := strconv.ParseBool(e.enabled)
+		if err != nil {
+			return fmt.Errorf("--enabled must be true or false")
+		}
+		if e.flowNode != "" {
+			node, err := settingsNode(definition.MainFlowNodes(), e.flowNode)
+			if err != nil {
+				return err
+			}
+			selected.SetFlowNodeEnabled(node.ID, on)
+		} else {
+			mode, err := settingsChoice([]string{prompts.BlackboxQAID, prompts.WhiteboxQAID}, e.qaMode, "QA group")
+			if err != nil {
+				return err
+			}
+			selected.SetQAMode(mode, on)
+		}
+		return nil
+	}
+	if e.execution.Node != "" {
+		node, err := settingsNode(definition.ExecutionNodes(), e.execution.Node)
+		if err != nil {
+			return err
+		}
+		if e.command == "remove" {
+			delete(selected.Execution, node.ID)
+			return nil
+		}
+		for flag, value := range map[string]string{"platform": e.execution.Platform, "model": e.execution.Model, "effort": e.execution.Effort} {
+			if e.supplied[flag] && value == "" {
+				return fmt.Errorf("--%s requires a value; use settings remove --execution-node to inherit", flag)
+			}
+		}
+		options, native, current, err := settingsExecutionContext(e.root, e.home, *selected, node.ID)
+		if err != nil {
+			return err
+		}
+		choice, err := facade.PrepareExecutionSelection(e.root, options.Target, native, current, e.execution)
+		if err != nil {
+			return err
+		}
+		if selected.Execution == nil {
+			selected.Execution = map[string]settings.ExecutionChoice{}
+		}
+		selected.Execution[node.ID] = choice.Choice
+		return nil
+	}
+	if e.roundLimit != "" {
+		node, err := settingsChoice(settings.RoundLimitNodes, e.roundLimit, "round limit")
+		if err != nil {
+			return err
+		}
+		if e.command == "remove" {
+			delete(selected.RoundLimits, node)
+			return nil
+		}
+		limit, err := strconv.Atoi(strings.TrimSpace(e.value))
+		if err != nil {
+			return fmt.Errorf("--value must be an integer from 1 to 64")
+		}
+		if selected.RoundLimits == nil {
+			selected.RoundLimits = map[string]int{}
+		}
+		selected.RoundLimits[node] = limit
+		return nil
+	}
+	if e.allGates && e.noGates || (e.allGates || e.noGates) && len(e.gates) != 0 {
+		return fmt.Errorf("select --all-gates, --no-gates or explicit --gate choices")
+	}
+	if e.allGates {
+		selected.Gates = nil
+		return nil
+	}
+	chosen := []string{}
+	if len(e.gates) != 0 {
+		available, err := settingsGates(e.root, e.home)
+		if err != nil {
+			return err
+		}
+		for _, input := range e.gates {
+			gate, err := settingsChoice(available, input, "ordinary gate")
+			if err != nil {
+				return err
+			}
+			chosen = append(chosen, gate)
+		}
+	}
+	selected.Gates = &chosen
+	return nil
+}
+
+// printSettingsExecutionOptions shows the native choices of one execution
+// node, or of every node, for a saved configuration.
+func printSettingsExecutionOptions(root, home, configuration string, execution facade.ExecutionSelectionInput, streams IO) (int, error) {
+	effective, options, err := settings.LoadConfigurations(root, home)
+	if err != nil {
+		return 1, err
+	}
+	selected, err := settings.SelectConfiguration(options, configuration)
+	if err != nil {
+		return 1, err
+	}
+	admission, err := validate.ResolveEngineAdmission(root, "")
+	if err != nil {
+		return 1, err
+	}
+	query := func(node definition.FlowNode, input facade.ExecutionSelectionInput) (map[string]any, error) {
+		current := selected.Configuration.EffectiveExecutionChoice(node.ID, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort})
+		queried, err := facade.QueryExecutionOptions(root, admission.Target, effective.Values.Native, current, input)
+		if err != nil {
+			return nil, fmt.Errorf("execution node %q: %w", node.ID, err)
+		}
+		return map[string]any{"options": queried, "platforms": numberedChoices(queried.Platforms), "models": numberedModels(queried)}, nil
+	}
+	if execution.Node == "" {
+		// 同一进程内复用可用的原生目录，逐节点保留查询结果或错误。
+		nodes := []map[string]any{}
+		for _, node := range definition.ExecutionNodes() {
+			view, err := query(node, facade.ExecutionSelectionInput{Node: node.ID})
+			if err != nil {
+				view = map[string]any{"node": node, "error": err.Error()}
+			}
+			nodes = append(nodes, view)
+		}
+		return printJSON(streams.Stdout, map[string]any{"configuration": selected.Name, "nodes": nodes})
+	}
+	node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
+	if err != nil {
+		return 1, err
+	}
+	view, err := query(node, execution)
+	if err != nil {
+		return 1, err
+	}
+	view["configuration"] = selected.Name
 	return printJSON(streams.Stdout, view)
 }
