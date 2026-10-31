@@ -216,8 +216,6 @@ func ValidateConfiguration(configuration Configuration) error {
 		if choice.Model != "" && strings.TrimSpace(choice.Model) == "" || choice.ReasoningEffort != "" && strings.TrimSpace(choice.ReasoningEffort) == "" {
 			return fmt.Errorf("execution node %s: model and effort must be nonempty values or omitted", node)
 		}
-	}
-	for node, choice := range configuration.Execution {
 		for key, value := range choice.Options {
 			if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
 				return fmt.Errorf("execution node %s: native option keys and values must be nonempty", node)

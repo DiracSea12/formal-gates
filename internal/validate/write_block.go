@@ -583,45 +583,59 @@ func decideWriteBlockValue(decoded any, providers ...string) (HookDecision, bool
 	return allowHook(input.agentType + " is not a reviewer-class agent; write allowed"), true
 }
 
-// The registry reference only locates original evidence across host and task
-// working directories. The native turn, issued material and engine receipt
-// establish whether this caller is a managed worker.
+// boundHostWorker reports a hook call from a worker the host runs for
+// formal-gates; each host's adapter knows how its hook payload names one.
 func boundHostWorker(value any, providers ...string) bool {
 	if len(providers) == 0 {
 		return false
 	}
-	descriptor, err := host.Lookup(providers[0])
-	if err != nil || descriptor.ID != host.Codex && descriptor.ID != host.DeepSeek && descriptor.ID != host.Claude {
+	adapter, err := platformAdapterFor(providers[0])
+	return err == nil && adapter.boundWorker != nil && adapter.boundWorker(value)
+}
+
+// The registry reference only locates original evidence across host and task
+// working directories. The native turn, issued material and engine receipt
+// establish whether this caller is a managed worker.
+func hostWorkerPointer(platform, session string, matches func(job string) bool) bool {
+	registry, err := LoadRegistry(installRegistryPath(InstallOptions{}))
+	if err != nil {
 		return false
 	}
-	if descriptor.ID == host.DeepSeek || descriptor.ID == host.Claude {
-		session := hookPayloadField(value, "agent_id", "agentId")
-		parent := hookPayloadField(value, "parent_session_id")
-		if descriptor.ID == host.Claude {
-			parent = hookPayloadField(value, "session_id", "sessionId")
+	for _, record := range registry.Records {
+		provider, err := host.Lookup(record.Host)
+		if err != nil || provider.ID != platform || record.Status != "active" || record.StateRoot == "" {
+			continue
 		}
-		if session == "" || parent == "" || descriptor.ID == host.DeepSeek && session != hookPayloadField(value, "session_id", "sessionId") {
-			return false
+		var pointer struct {
+			Job string `json:"job"`
 		}
-		registry, err := LoadRegistry(installRegistryPath(InstallOptions{}))
-		if err != nil {
-			return false
+		body, err := os.ReadFile(filepath.Join(record.StateRoot, "host-workers", session+".json"))
+		if err == nil && json.Unmarshal(body, &pointer) == nil && filepath.IsAbs(pointer.Job) && matches(pointer.Job) {
+			return true
 		}
-		for _, record := range registry.Records {
-			provider, err := host.Lookup(record.Host)
-			if err != nil || provider.ID != descriptor.ID || record.Status != "active" || record.StateRoot == "" {
-				continue
-			}
-			var pointer struct {
-				Job string `json:"job"`
-			}
-			body, err := os.ReadFile(filepath.Join(record.StateRoot, "host-workers", session+".json"))
-			if err == nil && json.Unmarshal(body, &pointer) == nil && filepath.IsAbs(pointer.Job) && facade.HostWorkerCaller(pointer.Job, session, parent) == nil {
-				return true
-			}
-		}
-		return false
 	}
+	return false
+}
+
+// claudeBoundWorker recognises a Claude subagent by its agent and the session
+// that started it.
+func claudeBoundWorker(value any) bool {
+	session, parent := hookPayloadField(value, "agent_id", "agentId"), hookPayloadField(value, "session_id", "sessionId")
+	return session != "" && parent != "" && hostWorkerPointer(host.Claude, session, func(job string) bool {
+		return facade.HostWorkerCaller(job, session, parent) == nil
+	})
+}
+
+// dshBoundWorker recognises a DSH child session by its own and its parent's ID.
+func dshBoundWorker(value any) bool {
+	session, parent := hookPayloadField(value, "agent_id", "agentId"), hookPayloadField(value, "parent_session_id")
+	return session != "" && parent != "" && session == hookPayloadField(value, "session_id", "sessionId") && hostWorkerPointer(host.DeepSeek, session, func(job string) bool {
+		return facade.HostWorkerCaller(job, session, parent) == nil
+	})
+}
+
+// codexBoundWorker recognises a Codex subagent thread by its running turn.
+func codexBoundWorker(value any) bool {
 	transcript, _ := hookOwnerIdentity(value)
 	turnID := hookPayloadField(value, "turn_id", "turnId")
 	if transcript == "" || turnID == "" {
@@ -631,27 +645,9 @@ func boundHostWorker(value any, providers ...string) bool {
 	if err != nil || !thread.SourceSubagent {
 		return false
 	}
-	registry, err := LoadRegistry(installRegistryPath(InstallOptions{}))
-	if err != nil {
-		return false
-	}
-	for _, record := range registry.Records {
-		provider, err := host.Lookup(record.Host)
-		if err != nil || provider.ID != descriptor.ID || record.Status != "active" || record.StateRoot == "" {
-			continue
-		}
-		var pointer struct {
-			Job string `json:"job"`
-		}
-		body, err := os.ReadFile(filepath.Join(record.StateRoot, "host-workers", thread.ID+".json"))
-		if err != nil || json.Unmarshal(body, &pointer) != nil || !filepath.IsAbs(pointer.Job) {
-			continue
-		}
-		if hostWorkerEvidenceMatches(pointer.Job, thread, turnID) {
-			return true
-		}
-	}
-	return false
+	return hostWorkerPointer(host.Codex, thread.ID, func(job string) bool {
+		return hostWorkerEvidenceMatches(job, thread, turnID)
+	})
 }
 
 func hostWorkerEvidenceMatches(job string, thread host.CodexThread, turnID string) bool {
@@ -716,7 +712,7 @@ func hostWorkerEvidenceMatches(job string, thread host.CodexThread, turnID strin
 func managedHostWorkerTool(value any, providers ...string) bool {
 	name := hookToolName(value)
 	if len(providers) != 0 {
-		if provider, err := host.Lookup(providers[0]); err == nil && provider.ID == host.DeepSeek && name == "worker" {
+		if adapter, err := platformAdapterFor(providers[0]); err == nil && adapter.workerTool != "" && name == adapter.workerTool {
 			return true
 		}
 	}

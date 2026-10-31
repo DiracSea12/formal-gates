@@ -219,16 +219,9 @@ func discoverPromptDirectory(dir string, observe func(string, []byte)) ([]Prompt
 			return nil, fmt.Errorf("invalid prompt filename %q", name)
 		}
 		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path)
+		data, content, err := readPrompt(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if !utf8.Valid(data) {
-			return nil, fmt.Errorf("%s: content is not valid UTF-8", name)
-		}
-		content := strings.TrimSpace(string(data))
-		if content == "" {
-			return nil, fmt.Errorf("%s: content is empty", name)
 		}
 		description, err := PromptDescription(content)
 		if err != nil {
@@ -330,18 +323,25 @@ func promptFrontmatter(content string) (map[string]yaml.Node, string, error) {
 }
 
 func readPromptFile(path string) (string, error) {
+	_, content, err := readPrompt(path)
+	return content, err
+}
+
+// readPrompt reads a prompt file's exact bytes and its trimmed, non-empty
+// UTF-8 content.
+func readPrompt(path string) ([]byte, string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if !utf8.Valid(data) {
-		return "", fmt.Errorf("content is not valid UTF-8")
+		return nil, "", fmt.Errorf("content is not valid UTF-8")
 	}
 	content := strings.TrimSpace(string(data))
 	if content == "" {
-		return "", fmt.Errorf("content is empty")
+		return nil, "", fmt.Errorf("content is empty")
 	}
-	return content, nil
+	return data, content, nil
 }
 
 // discoverGates reads one gate layer; reserved IDs belong to built-in roles.

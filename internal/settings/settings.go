@@ -168,7 +168,8 @@ func applyOverlay(e *Effective, configurations *configurationSet, path string, d
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
 		return fmt.Errorf("%s: expected a JSON object: %v", path, err)
 	}
-	// Overlay inputs may include an ignored panelIdleTimeout field.
+	// Settings saved by earlier versions may still carry panelIdleTimeout,
+	// which no longer exists; it is ignored rather than rejected.
 	delete(raw, "panelIdleTimeout")
 	for field, value := range raw {
 		if _, ok := e.Sources[field]; !ok && field != "configurations" && field != "configuration" {

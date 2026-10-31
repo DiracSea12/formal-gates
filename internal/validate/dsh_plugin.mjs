@@ -363,6 +363,7 @@ function controlClient(binary, dshHome, nativeChild, nativeForm, nativeControl) 
   })
   const pending = new Map()
   const reverse = new Map()
+  const reverseHandlers = { 'formal-gates/nativeChild': nativeChild, 'formal-gates/nativeControl': nativeControl, 'elicitation/create': nativeForm, 'openai/elicitation/create': nativeForm }
   let counter = 0
   let closed = false
   let stderr = ''
@@ -392,21 +393,13 @@ function controlClient(binary, dshHome, nativeChild, nativeForm, nativeControl) 
           if (message.id !== undefined) send({ id: message.id, result: {} })
           return
         }
-        if (message.method === 'formal-gates/nativeChild' && nativeChild && message.id !== undefined) {
-          const controller = new AbortController()
-          reverse.set(message.id, controller)
-          try { send({ id: message.id, result: await nativeChild(message.params, controller.signal) }) }
-          catch (error) { send({ id: message.id, error: { code: -32000, message: String(error.message ?? error) } }) }
-          finally { reverse.delete(message.id) }
-          return
-        }
-        const formMethod = message.method === 'elicitation/create' || message.method === 'openai/elicitation/create'
-        if ((formMethod && nativeForm || message.method === 'formal-gates/nativeControl' && nativeControl) && message.id !== undefined) {
+        // A cancelled host request gets no answer; the service stopped waiting.
+        const handler = reverseHandlers[message.method]
+        if (handler && message.id !== undefined) {
           const controller = new AbortController()
           reverse.set(message.id, controller)
           try {
-            const callback = formMethod ? nativeForm : nativeControl
-            const result = await callback(message.params, controller.signal)
+            const result = await handler(message.params, controller.signal)
             if (!controller.signal.aborted) send({ id: message.id, result })
           } catch (error) {
             if (!controller.signal.aborted) send({ id: message.id, error: { code: -32000, message: String(error.message ?? error) } })

@@ -20,6 +20,10 @@ type platformAdapter struct {
 	// retiredBareGate marks platforms whose historical installs left a gate
 	// hook command without --provider.
 	retiredBareGate bool
+	// boundWorker recognises a hook call from a worker the host runs for
+	// formal-gates; workerTool is the tool such a worker calls directly.
+	boundWorker func(payload any) bool
+	workerTool  string
 }
 
 var genericHook = hookCapability{configure: configureGenericInstallHook, remove: removeGenericInstallHooks}
@@ -34,6 +38,7 @@ func init() {
 		host.Claude: {
 			hook:              hookCapability{configure: configureClaudeHook, remove: removeGenericInstallHooks, packageFiles: claudeHookPackageFiles, driver: claudeWorkerDriver},
 			retiredHookEvents: []string{"SubagentStart", "SubagentStop"},
+			boundWorker:       claudeBoundWorker,
 		},
 		host.Codex: {
 			hook:              hookCapability{configure: configureGenericInstallHook, remove: removeGenericInstallHooks, driver: codexWorkerDriver},
@@ -41,6 +46,7 @@ func init() {
 			configureControl:  configureCodexControl,
 			retiredHookEvents: []string{"SubagentStart", "SubagentStop"},
 			retiredBareGate:   true,
+			boundWorker:       codexBoundWorker,
 		},
 		host.Cursor: {
 			hook:              genericHook,
@@ -50,6 +56,8 @@ func init() {
 			paths:             dshInstallTargetPaths,
 			hook:              hookCapability{configure: configureDshHook, remove: removeDshHook, driver: dshPluginDriver},
 			retiredHookEvents: []string{"SubagentStart", "SubagentStop"},
+			boundWorker:       dshBoundWorker,
+			workerTool:        "worker",
 		},
 		host.ZCode: {
 			hook:              hookCapability{configure: configureZCodeHook, remove: removeZCodeHook},

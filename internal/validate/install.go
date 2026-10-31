@@ -1531,6 +1531,29 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 	if faultErr := installFault("registry"); faultErr != nil {
 		return InstallReport{}, rollback(faultErr)
 	}
+	// bootstrapRecord is the registry record a target should carry: an existing
+	// record keeps its runtime identity, and a release tree it owns keeps its
+	// original source identity.
+	bootstrapRecord := func(target installTarget, existing *RegistryRecord) RegistryRecord {
+		key := canonicalRegistryPath(target.targetPath)
+		record := installRegistryRecord(target, options)
+		record.VCSIdentity, record.PackageDigest = outer.VCSIdentity, source.Digest
+		record.InstalledDigest, record.RuntimeDigest = targetDigests[key], targetRuntimeDigests[key]
+		if existing == nil {
+			return record
+		}
+		record.RuntimeDigest = existing.RuntimeDigest
+		if existing.RuntimeDigest != "" && existing.RuntimeDigest == targetRuntimeDigests[key] {
+			record.InstalledDigest = existing.InstalledDigest
+		}
+		if bootstrapReleasePreservesIdentity(*existing, source.Root, record.InstalledDigest) {
+			// The release tree is the normalized copy owned by this record.
+			// Keep the original source package identity instead of replacing
+			// it with the release-tree receipt digest.
+			record.VCSIdentity, record.PackageDigest = existing.VCSIdentity, existing.PackageDigest
+		}
+		return record
+	}
 	existingByID := map[string]RegistryRecord{}
 	if existing, loadErr := LoadRegistry(registryPath); loadErr == nil {
 		existing.Records = retireGlobalInvocationRecords(existing.Records, targets, options)
@@ -1548,21 +1571,7 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 					return InstallReport{}, rollback(fmt.Errorf("UNREGISTERED_INSTALL: bootstrap target conflicts with registry record %q", record.ID))
 				}
 				if sameTarget {
-					expected := desired
-					expected.VCSIdentity = outer.VCSIdentity
-					expected.PackageDigest = source.Digest
-					expected.InstalledDigest = targetDigests[canonicalRegistryPath(target.targetPath)]
-					expected.RuntimeDigest = record.RuntimeDigest
-					if record.RuntimeDigest != "" && record.RuntimeDigest == targetRuntimeDigests[canonicalRegistryPath(target.targetPath)] {
-						expected.InstalledDigest = record.InstalledDigest
-					}
-					if bootstrapReleasePreservesIdentity(record, source.Root, expected.InstalledDigest) {
-						// The release tree is the normalized copy owned by this
-						// record. Keep the original source package identity instead
-						// of replacing it with the release-tree receipt digest.
-						expected.VCSIdentity = record.VCSIdentity
-						expected.PackageDigest = record.PackageDigest
-					}
+					expected := bootstrapRecord(target, &record)
 					valid := validRegistryRecord(record)
 					binding := sameRegistryBinding(record, expected)
 					identity := sameRegistryIdentity(record, expected)
@@ -1594,29 +1603,19 @@ func bootstrapInstall(options InstallOptions, targets []installTarget, source Pa
 	mutatesRegistry := retiredRecords
 	createdResourceRoots := []string{}
 	for _, target := range targets {
-		desired := installRegistryRecord(target, options)
-		desired.VCSIdentity = outer.VCSIdentity
-		desired.PackageDigest = source.Digest
-		desired.InstalledDigest = targetDigests[canonicalRegistryPath(target.targetPath)]
-		desired.RuntimeDigest = targetRuntimeDigests[canonicalRegistryPath(target.targetPath)]
-		if existing, ok := existingByID[desired.ID]; ok {
-			desired.RuntimeDigest = existing.RuntimeDigest
-			if existing.RuntimeDigest != "" && existing.RuntimeDigest == targetRuntimeDigests[canonicalRegistryPath(target.targetPath)] {
-				desired.InstalledDigest = existing.InstalledDigest
-			}
+		var prior *RegistryRecord
+		if existing, ok := existingByID[installRegistryRecord(target, options).ID]; ok {
+			prior = &existing
 		}
-		if existing, ok := existingByID[desired.ID]; ok && bootstrapReleasePreservesIdentity(existing, source.Root, desired.InstalledDigest) {
-			desired.VCSIdentity = existing.VCSIdentity
-			desired.PackageDigest = existing.PackageDigest
-		}
+		desired := bootstrapRecord(target, prior)
 		if !exists(desired.ResourceRoot) {
 			if err := os.MkdirAll(desired.ResourceRoot, 0o700); err != nil {
 				return InstallReport{}, rollback(fmt.Errorf("resource root setup failed: %w", err))
 			}
 			createdResourceRoots = append(createdResourceRoots, desired.ResourceRoot)
 		}
-		if existing, ok := existingByID[desired.ID]; ok && strings.EqualFold(existing.Status, "active") && validRegistryRecord(existing) && sameRegistryBinding(existing, desired) && sameRegistryIdentity(existing, desired) {
-			records = append(records, existing)
+		if prior != nil && strings.EqualFold(prior.Status, "active") && validRegistryRecord(*prior) && sameRegistryBinding(*prior, desired) && sameRegistryIdentity(*prior, desired) {
+			records = append(records, *prior)
 			continue
 		}
 		mutatesRegistry = true
