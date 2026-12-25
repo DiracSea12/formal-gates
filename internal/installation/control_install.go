@@ -48,14 +48,8 @@ func controlConfigPaths(target installTarget) []string {
 
 func configureControlServer(target installTarget, remove bool) (bool, error) {
 	var changed bool
-	for i, path := range controlConfigPaths(target) {
-		file := target
-		if target.controlConfigs != nil {
-			file.controlConfigCreated = target.controlConfigs[path]
-		} else {
-			file.controlConfigCreated = i == 0 && target.controlConfigCreated
-		}
-		written, err := configureControlFile(file, path, path, remove)
+	for _, path := range controlConfigPaths(target) {
+		written, err := configureControlFile(target, path, path, remove)
 		if err != nil {
 			return changed, err
 		}
@@ -231,7 +225,7 @@ func jsonServerControl(label string, serversPath []string, entryType, timeoutMil
 				delete(parents[i-1], serversPath[i-1])
 			}
 		}
-		if len(config) == 0 && target.controlConfigCreated {
+		if len(config) == 0 && target.controlConfigs[path] {
 			return nil, nil
 		}
 		desiredBytes, err := json.MarshalIndent(config, "", "  ")
@@ -253,7 +247,7 @@ func writeControlConfig(target installTarget, path string, before, desired []byt
 	if string(before) == string(desired) {
 		return false, nil
 	}
-	if len(desired) == 0 && target.controlConfigCreated {
+	if len(desired) == 0 && target.controlConfigs[path] {
 		err := os.Remove(path)
 		if os.IsNotExist(err) {
 			err = nil

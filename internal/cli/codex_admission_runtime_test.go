@@ -95,7 +95,7 @@ func TestCodexNativeAdmission(t *testing.T) {
 	if prepare != "" {
 		mustWriteCLI(t, filepath.Join(root, "app.go"), "package main\nfunc main() {}\n")
 		mustWriteCLI(t, filepath.Join(root, "go.mod"), "module native_fixture\n\ngo 1.24.2\n")
-		mustWriteCLI(t, filepath.Join(root, ".gitignore"), ".gates/\n.formal-gates-resources/\n")
+		mustWriteCLI(t, filepath.Join(root, ".gitignore"), ".gates/\n")
 		for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Native fixture source"}} {
 			command := exec.Command("git", args...)
 			command.Dir = root
@@ -133,26 +133,23 @@ func TestCodexNativeAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{"", ".bootstrap.json"} {
-		body, err := os.ReadFile(registry + suffix)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var document map[string]any
-		if err := json.Unmarshal(body, &document); err != nil {
-			t.Fatal(err)
-		}
-		for _, value := range document["records"].([]any) {
-			record := value.(map[string]any)
-			record["launcherPath"], record["installedDigest"] = os.Args[0], installed.Digest
-			record["canonicalPaths"].(map[string]any)["launcher"] = filepath.Clean(os.Args[0])
-		}
-		body, _ = json.Marshal(document)
-		if err := os.WriteFile(registry+suffix, body, 0600); err != nil {
-			t.Fatal(err)
-		}
-		mustWriteCLI(t, filepath.Join(home, ".formal-gates", "registry.json"+suffix), string(body))
+	body, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
 	}
+	var document map[string]any
+	if err := json.Unmarshal(body, &document); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range document["records"].([]any) {
+		record := value.(map[string]any)
+		record["launcherPath"], record["installedDigest"] = os.Args[0], installed.Digest
+	}
+	body, _ = json.Marshal(document)
+	if err := os.WriteFile(registry, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteCLI(t, filepath.Join(home, ".formal-gates", "registry.json"), string(body))
 	fixture, _ := json.Marshal(map[string]any{"root": root, "target": target, "binary": os.Args[0], "base": base, "nativeHome": filepath.Join(home, ".codex"), "continuation": prepare != ""})
 	fixturePath := filepath.Join(base, "fixture.json")
 	if err := os.WriteFile(fixturePath, fixture, 0600); err != nil {

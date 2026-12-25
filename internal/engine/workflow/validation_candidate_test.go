@@ -126,10 +126,6 @@ func TestCandidateSourcePathsRetainsTheFormalInput(t *testing.T) {
 	if actual := state.candidateSourcePaths(want); !reflect.DeepEqual(actual, want) {
 		t.Fatalf("already declared formal input changed: %v", actual)
 	}
-	state.NativeRoot = ""
-	if actual := state.candidateSourcePaths(manifest); !reflect.DeepEqual(actual, manifest) {
-		t.Fatalf("non-native source invented a physical input: %v", actual)
-	}
 }
 
 // addCandidate records an accepted candidate effect at the state revision.
@@ -145,15 +141,7 @@ func addCandidate(t *testing.T, s *State, revision uint64, p CandidateParameters
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.ReconciledEffects == nil {
-		s.ReconciledEffects = map[string]ReconciledEffect{}
-	}
-	if s.HostActionReceipts == nil {
-		s.HostActionReceipts = map[string]HostActionReceipt{}
-	}
-	intent := HostActionIntent{ActionID: id, Revision: revision, PayloadDigest: id, Adapter: &AdapterHostAction{Operation: "op.candidate", Params: params}}
-	s.ReconciledEffects[id] = ReconciledEffect{Intent: &intent, Status: "FULFILLED"}
-	s.HostActionReceipts[id] = HostActionReceipt{ActionID: id, AdapterOperation: "op.candidate", Status: HostActionStatusExecuted, AdapterEvidence: &AdapterEvidence{Values: values}}
+	acceptNativeEffect(s, HostActionIntent{ActionID: id, Revision: revision, PayloadDigest: id, Adapter: &AdapterHostAction{Operation: "op.candidate", Params: params}}, values)
 }
 
 func addAssembly(t *testing.T, s *State, revision uint64, identity string) {
@@ -257,7 +245,7 @@ func TestCarriedCandidateReceiptVerifiesFullManifest(t *testing.T) {
 			}
 			development := TaskKey{Node: "validation", Step: "development.worker", Scope: "plan:command"}
 			design := TaskKey{Node: "validation", Step: "qa.design", Scope: "1:WHITEBOX"}
-			binding := WorkBinding{Task: design, RequirementRevision: "signed-requirement", Generation: 1, RouteScope: "signed-route", Candidate: "development"}
+			binding := WorkBinding{Task: design, RequirementRevision: "signed-requirement", Generation: 1, RouteScope: "signed-route", Candidate: "development", WorkspaceID: "authoring"}
 			params := CandidateParameters{
 				Stage: "QA_ARTIFACT", Base: "development", RequirementRevision: "signed-requirement", Generation: 1, RouteScope: "signed-route",
 				Paths: []string{"app_test.go"}, SourceTasks: []TaskKey{development},
@@ -296,6 +284,7 @@ func TestCarriedCandidateReceiptVerifiesFullManifest(t *testing.T) {
 					Sets: map[qa.ReviewKind]*CaseSet{qa.ReviewWhitebox: {DesignTask: design, Status: "REVIEW", Manifest: current, Version: digestOfCanonical(current)}},
 				},
 				DispatchBindings: map[string]WorkBinding{"design": binding},
+				NativeResources:  map[string]NativeResource{"authoring": {ID: "authoring", Status: "READY", Source: "development"}},
 				Results:          map[string]WorkerResult{"design": {WorkerResultPayload: WorkerResultPayload{ActionID: "design", Outcome: OutcomePass, Validation: result}, Digest: digestOfCanonical(result)}},
 				RequirementRevisions: []ConfirmedRevision{{Revision: revision, WorkDecisions: []RequirementWorkDecision{
 					{Work: RequirementWork{ActionID: "development", Task: development, IssuedRevision: 1, RequirementRevision: "signed-requirement"}, Disposition: RequirementWorkCarry, Reason: "retain unchanged development"},
@@ -316,7 +305,7 @@ func TestCarriedCandidateReceiptVerifiesFullManifest(t *testing.T) {
 			}
 			intent := HostActionIntent{PayloadDigest: "signed-parameters", Adapter: &AdapterHostAction{Operation: "op.candidate", Params: fields}}
 			receipt := HostActionReceipt{AdapterEvidence: &AdapterEvidence{Values: map[string]any{"parametersDigest": "signed-parameters", "identity": "qa-artifact", "digest": "artifact-content", "paths": params.Paths, "testOnly": true, "productionViewEqual": true}}}
-			engine := &Engine{}
+			engine := &Engine{cfg: Config{Definition: compiledCanonicalWorkflow(t)}}
 			if err := engine.applyCandidateReceipt(state, intent, receipt); err != nil {
 				t.Fatal(err)
 			}
@@ -346,12 +335,12 @@ func TestCandidateReceiptRequiresIssuedCaseContent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			manifest := qa.AcceptanceManifest{Binding: qa.ManifestBinding{ReviewKind: qa.ReviewWhitebox, RouteScope: "original-route"}, Cases: []qa.AcceptanceCase{{CaseID: "valid", TestRef: "app_test.go::TestValid", Oracle: "valid input accepted"}}}
 			design := TaskKey{Node: "validation", Step: "qa.design", Scope: "design"}
-			params := CandidateParameters{DesignTasks: map[qa.ReviewKind]TaskKey{qa.ReviewWhitebox: design}, Stage: "QA_ARTIFACT", RequirementRevision: "confirmed", Generation: 1, RouteScope: "original-route", CaseVersions: map[qa.ReviewKind]string{qa.ReviewWhitebox: digestOfCanonical(manifest)}, Paths: []string{"app_test.go"}}
+			params := CandidateParameters{DesignTasks: map[qa.ReviewKind]TaskKey{qa.ReviewWhitebox: design}, Stage: "QA_ARTIFACT", Base: "development", RequirementRevision: "confirmed", Generation: 1, RouteScope: "original-route", CaseVersions: map[qa.ReviewKind]string{qa.ReviewWhitebox: digestOfCanonical(manifest)}, Paths: []string{"app_test.go"}}
 			manifest.Binding.RouteScope = "added-ordinary-gate"
 			if changed {
 				manifest.Cases[0].TestRef = "app_test.go::TestDifferentBehavior"
 			}
-			s := &State{Validation: &Validation{RequirementRevision: "confirmed", Generation: 1, Sets: map[qa.ReviewKind]*CaseSet{qa.ReviewWhitebox: {DesignTask: design, Status: "REVIEW", Manifest: manifest, Version: digestOfCanonical(manifest)}}}}
+			s := &State{NativeResources: map[string]NativeResource{"authoring": {ID: "authoring", Status: "READY", Source: "development"}}, DispatchBindings: map[string]WorkBinding{"design": {Task: design, WorkspaceID: "authoring", RequirementRevision: "confirmed", Generation: 1}}, Validation: &Validation{RequirementRevision: "confirmed", Generation: 1, Sets: map[qa.ReviewKind]*CaseSet{qa.ReviewWhitebox: {DesignTask: design, Status: "REVIEW", Manifest: manifest, Version: digestOfCanonical(manifest)}}}}
 			encoded, err := json.Marshal(params)
 			if err != nil {
 				t.Fatal(err)
@@ -362,7 +351,7 @@ func TestCandidateReceiptRequiresIssuedCaseContent(t *testing.T) {
 			}
 			intent := HostActionIntent{PayloadDigest: "issued-parameters", Adapter: &AdapterHostAction{Operation: "op.candidate", Params: fields}}
 			receipt := HostActionReceipt{AdapterEvidence: &AdapterEvidence{Values: map[string]any{"parametersDigest": "issued-parameters", "identity": "candidate-with-tests", "digest": "candidate-content", "paths": []string{"app_test.go"}, "testOnly": true, "productionViewEqual": true}}}
-			engine := &Engine{}
+			engine := &Engine{cfg: Config{Definition: compiledCanonicalWorkflow(t)}}
 			err = engine.applyCandidateReceipt(s, intent, receipt)
 			if changed {
 				if err != nil || s.Validation.Sets[qa.ReviewWhitebox].Candidate != "" {

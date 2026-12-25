@@ -123,7 +123,7 @@ func TestCodexChildObservationCommitsVerifiedLiveTranscriptPrefix(t *testing.T) 
 				return
 			}
 			var fingerprint *persistence.FingerprintChangedError
-			if !errors.As(err, &fingerprint) || fingerprint.Committed || changed {
+			if !errors.As(err, &fingerprint) || changed {
 				t.Fatal("changed original evidence was not rejected before writing", accepted, err)
 			}
 			after, err := f.engine.Load()
@@ -147,7 +147,7 @@ func TestCodexHostWorkerReservationClaimAndManagedResultSurviveReopen(t *testing
 	}
 	uncertain := harness.ExecutionOperationErrorFact(operation, errors.New("original native creation error"))
 	for range 2 {
-		if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, uncertain, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
+		if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, uncertain, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
 			t.Fatal(err)
 		}
 	}

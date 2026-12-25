@@ -49,25 +49,19 @@ func TestInstallationUpgradePreservesParentAndChildContinuation(t *testing.T) {
 			next.Lease = "upgrade-lease"
 			next.Token = "upgrade-token"
 			next.PackageDigest = "sha256:upgraded-package"
-			// Installation fixtures publish both the registry and its bootstrap proof.
-			for _, path := range []string{old.RegistryPath, old.RegistryPath + ".bootstrap.json"} {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var doc map[string]any
-				if err := json.Unmarshal(data, &doc); err != nil {
-					t.Fatal(err)
-				}
-				record := doc["records"].([]any)[0].(map[string]any)
-				record["packageDigest"], record["installedDigest"] = next.PackageDigest, next.PackageDigest
-				record["generation"], record["lease"], record["token"] = next.Generation, next.Lease, next.Token
-				if _, ok := doc["packageDigest"]; ok {
-					doc["packageDigest"] = next.PackageDigest
-				}
-				if err := writeJSONAtomic(path, doc); err != nil {
-					t.Fatal(err)
-				}
+			data, err := os.ReadFile(old.RegistryPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			record := doc["records"].([]any)[0].(map[string]any)
+			record["packageDigest"], record["installedDigest"] = next.PackageDigest, next.PackageDigest
+			record["generation"], record["lease"], record["token"] = next.Generation, next.Lease, next.Token
+			if err := writeJSONAtomic(old.RegistryPath, doc); err != nil {
+				t.Fatal(err)
 			}
 			for _, run := range runs {
 				if err := CheckInstallationUpgrade(run.Root, run.RunID); err != nil {
@@ -137,26 +131,21 @@ func TestInstallationUpgradeKeepsPendingStartRecoverable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, path := range []string{old.RegistryPath, old.RegistryPath + ".bootstrap.json"} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(data, &doc); err != nil {
-			t.Fatal(err)
-		}
-		record := doc["records"].([]any)[0].(map[string]any)
-		record["packageDigest"], record["installedDigest"] = next.PackageDigest, next.PackageDigest
-		record["generation"], record["lease"], record["token"] = next.Generation, next.Lease, next.Token
-		if _, ok := doc["packageDigest"]; ok {
-			doc["packageDigest"] = next.PackageDigest
-		}
-		if err := writeJSONAtomic(path, doc); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(old.RegistryPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := testDependencies().recoverStartIntent(root, "pending-owner", IntakeConfirmationReceipt{}); err != nil {
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	record := doc["records"].([]any)[0].(map[string]any)
+	record["packageDigest"], record["installedDigest"] = next.PackageDigest, next.PackageDigest
+	record["generation"], record["lease"], record["token"] = next.Generation, next.Lease, next.Token
+	if err := writeJSONAtomic(old.RegistryPath, doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := testDependencies().recoverStartIntent(root, "pending-owner", IntakeConfirmationReceipt{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(startIntentPath(root, "pending-owner")); !os.IsNotExist(err) {

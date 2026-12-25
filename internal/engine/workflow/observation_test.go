@@ -102,12 +102,12 @@ func TestCostObservationBeforeSaveRejectsChangeWithoutStateEffects(t *testing.T)
 			after := e.LoadMustSucceed(t)
 			if changed {
 				var drift *persistence.FingerprintChangedError
-				if !errors.As(err, &drift) || drift.Committed || reads != 1 || !bytes.Equal(before, stateBytesOf(t, directory)) || after.Revision != original.Revision {
+				if !errors.As(err, &drift) || reads != 1 || !bytes.Equal(before, stateBytesOf(t, directory)) || after.Revision != original.Revision {
 					t.Fatal("source change committed workflow effects", acceptance, err, reads)
 				}
 				return
 			}
-			if err != nil || reads != 2 || after.State.Cost.Dispatches[operation.Ref.ExecutionID].OutputTokens != 5 || after.State.Attempts[operation.Ref.AttemptID].BusinessFailures != 1 {
+			if err != nil || reads != 1 || after.State.Cost.Dispatches[operation.Ref.ExecutionID].OutputTokens != 5 || after.State.Attempts[operation.Ref.AttemptID].BusinessFailures != 1 {
 				t.Fatal("original result and exact cost did not settle", acceptance, err, reads, after.State.Cost)
 			}
 			replay, err := e.Submit(result, fixtureObservation{Read: func() (Facts, error) {
@@ -159,7 +159,7 @@ func TestWorkerExecutionChangeBeforeSaveRejectsResetWithoutStateEffects(t *testi
 	e.store = store
 	_, err = e.Submit(event, input)
 	var drift *persistence.FingerprintChangedError
-	if !errors.As(err, &drift) || drift.Committed || reads != 1 || !bytes.Equal(before, stateBytesOf(t, directory)) {
+	if !errors.As(err, &drift) || reads != 1 || !bytes.Equal(before, stateBytesOf(t, directory)) {
 		t.Fatal("changed original execution committed reset", err, reads)
 	}
 	if e.observation != nil {

@@ -12,7 +12,7 @@ import (
 )
 
 func TestRegistryMutationSurfaceOwnedByInstaller(t *testing.T) {
-	for _, subcommand := range []string{"bootstrap", "register"} {
+	for _, subcommand := range []string{"admit", "register"} {
 		t.Run(subcommand, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			registryPath := filepath.Join(t.TempDir(), "registry-surface.json")
@@ -29,7 +29,7 @@ func TestRegistryMutationSurfaceOwnedByInstaller(t *testing.T) {
 		t.Fatalf("registry help failed: code=%d stderr=%s", code, stderr.String())
 	}
 	help := stdout.String()
-	if strings.Contains(help, "\n  bootstrap ") || strings.Contains(help, "\n  register ") || !strings.Contains(help, "admit") || !strings.Contains(help, "show") {
+	if strings.Contains(help, "\n  admit ") || strings.Contains(help, "\n  register ") || !strings.Contains(help, "show") {
 		t.Fatalf("registry help exposes the wrong mutation surface: %s", help)
 	}
 

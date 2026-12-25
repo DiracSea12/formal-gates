@@ -321,20 +321,6 @@ func ValidateSplitAssignments(proposal *GranularityReview, sliceIDs []string, pr
 	return nil
 }
 
-func MasterDevelopmentPlan(proposal *GranularityReview) *GranularityReview {
-	if proposal == nil || !slices.ContainsFunc(proposal.Batches, func(batch DevelopmentBatch) bool { return batch.Owner != "" }) {
-		return proposal
-	}
-	projected := *proposal
-	projected.Batches = nil
-	for _, batch := range proposal.Batches {
-		if batch.Owner == MasterMergeOwner {
-			projected.Batches = append(projected.Batches, batch)
-		}
-	}
-	return &projected
-}
-
 // ValidateTopologyDecision checks the workspace binding carried by a plan confirmation.
 func ValidateTopologyDecision(topology *TopologyDecision) error {
 	switch topology.Decision {

@@ -205,7 +205,7 @@ func TestSharedExecutionConfigurationUpdatesOnlyUnclaimedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, run, err := startWithSelectedIntake(t, StartOptions{
-		Root: root, ArtifactRoot: root, Capacity: 16, Owner: owner,
+		Root: root, ArtifactRoot: root, Owner: owner,
 		Admission: testAdmission(t, root, "candidate", "sha256:package", owner.Provider),
 		Request:   StartRequest{RunID: "validation", Provider: owner.Provider, BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate},
 	})
@@ -429,7 +429,7 @@ func TestChildCreationRejectsDifferentConfigurationBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := *parent
-	input.Settings = stateSettings(parent)
+	input.Settings = *stateSettings(parent)
 	input.Settings.ConfigurationName = name
 	plan := parent.ChildCreation.Children[0]
 	child, err := d.f.prepareChild(&input, plan, OwnerBinding{})

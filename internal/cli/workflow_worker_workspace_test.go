@@ -30,7 +30,7 @@ func TestDSHWorkerUsesItsIssuedWorkspace(t *testing.T) {
 	}
 	running := publish(workflow.ExecutionRunning, "", map[string]string{"status": "running"})
 	observe := func(fact workflow.ExecutionObservation) (app.AdvanceResult, error) {
-		return f.ObserveExecution(context.Background(), app.Session{ObserveOnly: true}, operation.Ref, fact, caller)
+		return observeExecution(f, context.Background(), app.Session{ObserveOnly: true}, operation.Ref, fact, caller)
 	}
 	call := func(id, operationJSON string) error {
 		arguments := json.RawMessage(operationJSON)
@@ -89,4 +89,14 @@ func TestDSHWorkerUsesItsIssuedWorkspace(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(operation.Directory, "source.json")); !os.IsNotExist(err) {
 		t.Fatal("wrong workspace published a result source", err)
 	}
+}
+
+// observeExecution admits an observed native fact and advances the run, as the
+// worker entry does.
+func observeExecution(f *app.Application, ctx context.Context, session app.Session, ref workflow.ExecutionRef, fact workflow.ExecutionObservation, caller host.Call) (app.AdvanceResult, error) {
+	event, err := f.ExecutionObservation(ref, fact, caller)
+	if err != nil {
+		return app.AdvanceResult{}, err
+	}
+	return f.AdmitAndAdvance(ctx, session, event)
 }

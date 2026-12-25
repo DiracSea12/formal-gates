@@ -75,7 +75,7 @@ func submitReviewReport(t *testing.T, f *app.Application, op workflow.ExecutionO
 	}
 	id := op.Material.ActionID
 	report := workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: status, Message: "Product review " + id, Findings: []review.Finding{}}
-	event, err := workflow.NewReviewWorkerResultEvent(workflow.EventID("review:"+id), id, op.Provider, "review-result:"+id, report)
+	event, err := testkit.NewReviewWorkerResultEvent(workflow.EventID("review:"+id), id, op.Provider, "review-result:"+id, report)
 	if err != nil {
 		t.Fatal(err)
 	}

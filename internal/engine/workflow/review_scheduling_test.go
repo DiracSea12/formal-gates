@@ -224,12 +224,12 @@ func TestSharedReviewObligationHoldsSiblingDependents(t *testing.T) {
 		dagStep{name: "review.b", deps: []string{"prep.parse"}},
 		dagStep{name: "consume.review", deps: []string{"review.b"}},
 	)
-	e, _ := reviewEngineCapacity(t, cd, reg, 0)
+	e, _ := reviewEngineCapacity(t, cd, reg, 2)
 	plan, _, err := e.Plan(fixtureObservation{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	issued, _, err := e.IssueFromPlan(plan, Admission{Capacity: 1}, fixtureObservation{})
+	issued, _, err := e.IssueFromPlan(plan, Admission{Capacity: 2}, fixtureObservation{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,18 +239,12 @@ func TestSharedReviewObligationHoldsSiblingDependents(t *testing.T) {
 	id := issued[0].ActionID
 	submitVerifiedReviewResult(t, e, "first-pass", id, reviewEvidenceAt(review.ProductReview, id, "rev-1", "PASS", "complete", nil))
 	redoProductReview(t, e, "review-updated")
-	plan, _, err = e.Plan(fixtureObservation{})
-	if err != nil {
-		t.Fatal(err)
+	pending := e.LoadMustSucceed(t).State.PendingActions()
+	if len(pending) != 1 {
+		t.Fatalf("pending after the review was reopened: %+v", pending)
 	}
-	t.Logf("plan=%+v required=%+v", plan.Next.Ready, e.LoadMustSucceed(t).State.decisionView(cd).RequiredTasks)
-	issued, _, err = e.IssueFromPlan(plan, Admission{Capacity: 2}, fixtureObservation{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("issued=%+v", issued)
-	for _, task := range issued {
-		if task.Step == "consume.review" {
+	for _, dispatch := range pending {
+		if dispatch.Task.Step != "review.a" {
 			t.Fatal("downstream issued while its review series owes a fresh result")
 		}
 	}

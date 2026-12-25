@@ -227,7 +227,7 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 		t.Fatal("positive native catalogue rejected", err)
 	}
 	current, err := settings.Load(b.Root, b.Home)
-	if err != nil || current.Values.NativeString("devinExecutable") != program {
+	if err != nil || current.Values.Native["devinExecutable"] != program {
 		t.Fatal("verified native program was not saved", current, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/requirement"
+	"formal-gates/internal/settings"
 )
 
 func TestUnconfirmedPlanKeepsLiveContextAndHoldsReplacement(t *testing.T) {
@@ -57,6 +58,7 @@ func TestUnconfirmedPlanRejectsReservedExecutionClaim(t *testing.T) {
 	reserved := Execution{ID: ref.ExecutionID, Parent: "original-parent", Locator: "original-locator"}
 	attempt.Executions = []Execution{reserved}
 	state.Attempts[attempt.ID] = attempt
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	state.normalizeCollections()
 	confirmation := reviewConfirmation()
 	confirmation.RequirementRevision = state.RequirementRevision()
@@ -237,15 +239,13 @@ func parallelValidationInputState(t *testing.T) (*fixtureEngine, *State, IssuedS
 	snap := e.LoadMustSucceed(t)
 	s := snap.State
 	s.Validation = &Validation{RequirementRevision: s.RequirementRevision(), Generation: s.requirementGeneration(), Document: requirement.FrozenRequirementProjection{Content: "confirmed requirement"}, Sets: map[qa.ReviewKind]*CaseSet{}}
+	s.BaseSnapshot = "base"
 	addAssembly(t, s, 1, "development")
 	addCandidate(t, s, 2, CandidateParameters{Stage: candidateStageAuthoring, Base: "development"}, CandidateEvidence{Identity: "development"})
-	s.NativeResources = map[string]NativeResource{}
 	view := s.decisionView(e.cfg.Definition)
 	for _, tasks := range view.RequiredTasks {
 		for _, task := range tasks {
-			resource := s.taskResource(task.Task, e.cfg.Definition)
-			resource.Status, resource.Identity = "READY", "native-candidate"
-			s.NativeResources[resource.ID] = resource
+			prepareWorkspace(t, s, task.Task, e.cfg.Definition)
 		}
 	}
 	if _, err := e.seedState(s, snap.Revision, fixtureObservation{}); err != nil {
@@ -353,7 +353,7 @@ func TestReadinessInputReusesPreparedCallsFromConfirmedBatch(t *testing.T) {
 	pending := PendingAction{ActionID: "readiness-replan", Task: reviewTask, Step: string(reviewTask.Step), AttemptID: "replan-attempt", ReviewSeries: review.StartReadiness}
 	s.setPendingFixture(pending.ActionID, pending)
 	s.setAttemptFixture(reviewTask, Attempt{IssuedAction: IssuedAction{ActionID: pending.ActionID, Task: reviewTask}, ID: pending.AttemptID, ReviewSeries: pending.ReviewSeries}, false)
-	s.setTaskStatus(reviewTask, TaskRunning)
+	s.setTaskStatus(reviewTask, TaskIssued)
 	input, ok := s.WorkerInput(pending.ActionID, cd)
 	if !ok || input.Handler != "engine.readiness.plan.v6" || input.ApprovedPlan != plan {
 		t.Fatal("readiness did not retain its confirmed plan")

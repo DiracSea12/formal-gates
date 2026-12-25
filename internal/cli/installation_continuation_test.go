@@ -238,10 +238,7 @@ func TestInstalledRunContinuesAfterRejectedReinstallUntilCancellation(t *testing
 	if !reflect.DeepEqual(stateBefore, snapshotEngineRunTree(t, root, original.RunID)) {
 		t.Fatal("damaged current package changed original run")
 	}
-	// Installation validation and a new run read the package and refuse it.
-	if checked, err := installation.AdmitRegistry(origin.AdmissionRegistryPath, origin.InstalledTargetIdentity); err != nil || checked.Accepted || !strings.Contains(checked.Reason, "digest is stale") {
-		t.Fatal("installation validation accepted the damaged package", checked, err)
-	}
+	// A new run reads the package and refuses it.
 	current, err := installation.ResolveEngineAdmissionForRun(root, origin.InstalledTargetIdentity, origin.AdmissionRegistryPath)
 	if err != nil {
 		t.Fatal(err)
@@ -286,9 +283,6 @@ func TestInstalledRunContinuesAfterRejectedReinstallUntilCancellation(t *testing
 	before = snapshotEngineRunTree(t, root, original.RunID)
 	if _, err := installation.Install(installation.InstallOptions{Source: source, Host: host.Claude, Scope: "global", Force: true}); err != nil {
 		t.Fatal("reinstallation after cancellation", err)
-	}
-	if _, err := installation.Install(installation.InstallOptions{Source: source, Host: host.Claude, Scope: "global", Bootstrap: true}); err != nil {
-		t.Fatal(err)
 	}
 	assertOriginal("reinstallation after cancellation")
 	admitted, err := installation.ResolveEngineAdmissionForRun(root, origin.InstalledTargetIdentity, origin.AdmissionRegistryPath)

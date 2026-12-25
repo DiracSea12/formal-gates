@@ -190,7 +190,7 @@ func (j *outerInstallJournal) reconcileHostConfig(path string) error {
 		return fmt.Errorf("prepared installation registry target is missing")
 	}
 	record := &plan.Registry.Records[recordIndex]
-	target := installTarget{host: record.Host, targetPath: record.Target, launcherPath: j.Binary.Path, hookLauncherPath: plan.HookLauncherPath, hookConfig: snapshot.HookPath, managedRulePath: snapshot.RulePath}
+	target := installTarget{host: record.Host, targetPath: record.Target, launcherPath: j.Binary.Path, hookConfig: snapshot.HookPath, managedRulePath: snapshot.RulePath}
 	rule, err := j.approvedHostRule()
 	if err != nil {
 		return err

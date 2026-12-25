@@ -109,7 +109,7 @@ func TestStateObserversWaitForTheWriterOfAHiddenState(t *testing.T) {
 	path := filepath.Join(f.stateDir, "state.json")
 	observers := map[string]func() error{
 		"native run discovery": func() error {
-			states, err := nativeRunStates(root, "")
+			states, err := nativeRunStates(root)
 			if err == nil && states[f.runID].State == nil {
 				return errors.New("discovery missed the run")
 			}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -95,16 +94,13 @@ func diagnosedRunFile(root, runID, file string) (diagnosedRun, error) {
 // runs first.
 func diagnosedProjectRuns(root string) ([]diagnosedRun, error) {
 	var runs []diagnosedRun
-	for _, namespace := range []string{app.EngineNamespace, filepath.Join(".gates", "tmp")} {
-		entries, err := os.ReadDir(filepath.Join(root, namespace))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for _, namespace := range []string{app.EngineNamespace, ".gates/tmp"} {
+		ids, err := app.RunDirectories(root, namespace)
+		if err != nil {
 			return nil, err
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			path := filepath.Join(root, namespace, entry.Name(), "state.json")
+		for _, id := range ids {
+			path := filepath.Join(root, namespace, id, "state.json")
 			if record, err := app.ReadRunRecord(path); !errors.Is(err, fs.ErrNotExist) {
 				runs = append(runs, diagnosedRun{path, record, err})
 			}

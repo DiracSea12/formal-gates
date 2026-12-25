@@ -64,7 +64,7 @@ func selectedReviewEngine(t *testing.T, selection *FlowSelection) (*fixtureEngin
 	t.Helper()
 	dir := t.TempDir()
 	cd := compiledCanonicalWorkflow(t)
-	e, err := newFixtureEngine(mustStore(t, dir), Config{FlowSelection: selection, Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4})
+	e, err := newFixtureEngine(mustStore(t, dir), Config{Settings: selectedNodes(selection), Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4})
 	if err != nil {
 		t.Fatal(err)
 	}

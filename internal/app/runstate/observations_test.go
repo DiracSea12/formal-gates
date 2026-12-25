@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/settings"
 )
@@ -22,6 +23,10 @@ func observationEvaluator(t *testing.T, sources Sources) (*Control, *workflow.St
 		t.Fatal(err)
 	}
 	state := workflow.NewState(workflow.PlanningState{DefinitionVersion: compiled.Version, Phase: workflow.PhaseIntakeRegistered})
+	state.Settings.ConfigurationName = settings.DefaultConfigurationName
+	state.AppliedConfigurations = []workflow.AppliedConfiguration{{Revision: 1, Configuration: settings.DefaultConfiguration(),
+		Preview: &workflow.NodeContinuationPreview{StateRevision: 1}, Effect: &workflow.NodeContinuationDecision{AppliedRevision: 1}}}
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	return &Control{rules: rules, sources: sources}, state
 }
 
@@ -38,7 +43,6 @@ func TestChangedSnapshotIsRestoredBeforeCollectingNextFact(t *testing.T) {
 			return nil, routeErr
 		},
 	})
-	state.AppliedConfigurations = []workflow.AppliedConfiguration{{Configuration: settings.DefaultConfiguration()}}
 	content, err := workflow.EncodeState(state)
 	if err != nil {
 		t.Fatal(err)

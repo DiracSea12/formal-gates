@@ -163,7 +163,6 @@ func appendProjectRuntimeFiles(files vcs.RuntimeFiles, root string, records []Re
 		}
 		files.Packages = append(files.Packages, runtimeFiles.Packages...)
 		files.Files = append(files.Files, runtimeFiles.Files...)
-		files.EmptyDirectories = append(files.EmptyDirectories, runtimeFiles.EmptyDirectories...)
 		files.ProjectLocations = append(files.ProjectLocations, runtimeFiles.ProjectLocations...)
 	}
 	cleanupFiles, err := projectCleanupFiles(root, cleanup)
@@ -206,7 +205,7 @@ func projectCleanupFiles(root string, cleanup []string) ([]string, error) {
 
 // ResolveEngineAdmission reads the existing install registry and resolves the
 // installed package that owns a candidate engine run.  It is deliberately
-// read-only: candidates cannot bootstrap, repair, or write the stable
+// read-only: candidates cannot register, repair, or write the stable
 // registry.  Any missing, inactive or conflicting record is a stable
 // UNREGISTERED_INSTALL rejection.  The registration identifies the
 // installation; VerifyPackage reads its contents.
@@ -312,12 +311,12 @@ func resolveEngineAdmissionBinding(root, packageRoot, requestedRecordID string, 
 		if !strings.EqualFold(record.Status, "active") || requestedRecordID != "" && record.ID != requestedRecordID {
 			continue
 		}
-		target := record.CanonicalPaths["target"]
-		if !autoResolve && target != want && callingHost == "" {
-			continue
-		}
 		exactRoot, applicable := admissionRecordRootMatch(record, canonicalRoot, len(registryNamespace) != 0)
 		if !applicable {
+			continue
+		}
+		requestedPackage := !autoResolve && vcs.CanonicalPath(record.Target) == want
+		if !autoResolve && !requestedPackage && callingHost == "" {
 			continue
 		}
 		if requireLauncher && (autoResolve || requestedRecordID != "" || callingHost != "") && !launcherInvocationMatches(record.LauncherPath) {
@@ -327,13 +326,13 @@ func resolveEngineAdmissionBinding(root, packageRoot, requestedRecordID string, 
 			continue
 		}
 		candidate := admissionCandidate{record: record, exactRoot: exactRoot}
-		if autoResolve || target == want {
+		if autoResolve || requestedPackage {
 			candidates = append(candidates, candidate)
 		}
 		if callingHost != "" {
 			if descriptor, err := host.Lookup(record.Host); err == nil && descriptor.ID == callingHost {
 				hostCandidates = append(hostCandidates, candidate)
-				requestedByHost = requestedByHost || target == want
+				requestedByHost = requestedByHost || requestedPackage
 			}
 		}
 	}
@@ -391,9 +390,6 @@ func resolveEngineAdmissionBinding(root, packageRoot, requestedRecordID string, 
 		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: workflow must be driven by stable launcher %s", record.LauncherPath)
 	}
 	packageDigest := strings.TrimSpace(record.PackageDigest)
-	if err := verifyEngineBootstrapReceipt(registryPath, record, packageDigest); err != nil {
-		return EngineAdmission{}, err
-	}
 	descriptor, err := host.Lookup(record.Host)
 	if err != nil {
 		return EngineAdmission{}, fmt.Errorf("UNREGISTERED_INSTALL: registry host cannot be resolved: %w", err)
@@ -431,9 +427,8 @@ func installedIdentities(candidates []admissionCandidate) map[string]bool {
 
 func registeredRuntimeFiles(record RegistryRecord) (vcs.RuntimeFiles, error) {
 	runtimeFiles := vcs.RuntimeFiles{
-		Packages:         []string{record.CanonicalPaths["target"]},
-		Files:            []string{record.CanonicalPaths["launcher"]},
-		EmptyDirectories: []string{record.CanonicalPaths["resourceRoot"]},
+		Packages: []string{vcs.CanonicalPath(record.Target)},
+		Files:    []string{vcs.CanonicalPath(record.LauncherPath)},
 	}
 	if record.Scope == "project" && !record.SkipHooks {
 		runtimeFiles.Files = append(runtimeFiles.Files, generatedProjectRuntimeFiles(record)...)
@@ -454,7 +449,7 @@ func registeredRuntimeFiles(record RegistryRecord) (vcs.RuntimeFiles, error) {
 		runtimeFiles.Files = append(runtimeFiles.Files, vcs.CanonicalPath(path))
 	}
 	userGates, _ := settings.GateDirs(record.ProjectRoot, home)
-	runtimeFiles.ProjectLocations = []string{vcs.CanonicalPath(lifecycle.ProjectLocations(userGates))}
+	runtimeFiles.ProjectLocations = []string{vcs.CanonicalPath(lifecycle.ProjectLocations(userGates)), vcs.CanonicalPath(record.ResourceRoot())}
 	return runtimeFiles, nil
 }
 
@@ -487,11 +482,7 @@ func generatedProjectRuntimeFiles(record RegistryRecord) []string {
 	var hookDocument []byte
 	if target.hookConfig != "" && adapter.hook.document != nil {
 		configured := map[string]any{}
-		hookTarget := target
-		if record.HookLauncherPath != "" {
-			hookTarget.launcherPath = record.HookLauncherPath
-		}
-		if err := adapter.hook.document(hookTarget, configured); err == nil {
+		if err := adapter.hook.document(target, configured); err == nil {
 			if body, err := json.MarshalIndent(configured, "", "  "); err == nil {
 				hookDocument = append(body, '\n')
 			}
@@ -521,16 +512,13 @@ func generatedProjectRuntimeFiles(record RegistryRecord) []string {
 }
 
 // Project installations bind their exact root; canonical global installations
-// serve projects whose original engine request carries the root. The comparison
-// uses the canonical paths the record was registered with, so records of other
-// projects are passed over without reading the file system.
+// serve projects whose original engine request carries the root.
 func admissionRecordRootMatch(record RegistryRecord, canonicalRoot string, explicitNamespace bool) (exactRoot, applicable bool) {
 	if canonicalRoot == "" {
 		return false, true
 	}
-	projectRoot := record.CanonicalPaths["projectRoot"]
 	if record.Scope == "project" {
-		return projectRoot == canonicalRoot, projectRoot == canonicalRoot
+		return record.ProjectRoot == canonicalRoot, record.ProjectRoot == canonicalRoot
 	}
 	if explicitNamespace {
 		// Global records serve multiple projects. The run's own request binds
@@ -538,32 +526,8 @@ func admissionRecordRootMatch(record RegistryRecord, canonicalRoot string, expli
 		return false, true
 	}
 	home, err := installHomeDir()
-	if err == nil && projectRoot == vcs.CanonicalPath(home) {
+	if err == nil && record.ProjectRoot == vcs.CanonicalPath(home) {
 		return false, true
 	}
 	return false, false
-}
-
-func verifyEngineBootstrapReceipt(registryPath string, record RegistryRecord, packageDigest string) error {
-	data, err := os.ReadFile(registryPath + ".bootstrap.json")
-	if err != nil {
-		return fmt.Errorf("UNREGISTERED_INSTALL: registry bootstrap receipt is unavailable: %w", err)
-	}
-	var receipt BootstrapReceipt
-	if err := json.Unmarshal(data, &receipt); err != nil {
-		return fmt.Errorf("UNREGISTERED_INSTALL: registry bootstrap receipt is invalid: %w", err)
-	}
-	if !receipt.Accepted || receipt.StateCreated {
-		return fmt.Errorf("UNREGISTERED_INSTALL: registry bootstrap receipt is not an accepted pre-state receipt")
-	}
-	for _, admitted := range receipt.Records {
-		if admitted.ID == record.ID && strings.EqualFold(admitted.Status, "active") && vcs.CanonicalPath(admitted.Target) == vcs.CanonicalPath(record.Target) {
-			if admitted.PackageDigest != packageDigest {
-				return fmt.Errorf("UNREGISTERED_INSTALL: registry bootstrap package digest does not match admitted target")
-			}
-			return nil
-		}
-
-	}
-	return fmt.Errorf("UNREGISTERED_INSTALL: registry bootstrap receipt does not contain admitted target %q", record.ID)
 }

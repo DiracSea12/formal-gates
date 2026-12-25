@@ -16,7 +16,7 @@ func developmentPreparationEngine(t *testing.T, draft ...*developmentplan.Granul
 	t.Helper()
 	dir := t.TempDir()
 	cd := compiledCanonicalWorkflow(t)
-	e, err := newFixtureEngine(mustStore(t, dir), Config{Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4, FlowSelection: &FlowSelection{Disabled: []string{"product-review", "start-readiness"}}})
+	e, err := newFixtureEngine(mustStore(t, dir), Config{Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4, Settings: selectedNodes(&FlowSelection{Disabled: []string{"product-review", "start-readiness"}})})
 	if err != nil {
 		t.Fatal(err)
 	}

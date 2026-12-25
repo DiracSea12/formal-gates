@@ -11,5 +11,5 @@ const (
 	WorkflowDefinitionVersion = "34"
 	// WorkflowDefinitionDigest 是 canonical 制品字节的 SHA-256 摘要
 	// （sha256: 前缀，与仓库现行格式一致）。
-	WorkflowDefinitionDigest = "sha256:8355dc08041996c42b3642d0d0f1ddcd56f64688c02fecef7e8b6c46685ff982"
+	WorkflowDefinitionDigest = "sha256:103ee927ee8fe4f838a589271437450b115f53e11de0f0a7b8d98d7e59c814fe"
 )

@@ -70,8 +70,7 @@ run 的冻结包身份、任务材料、已签发执行及原生生命周期证�
 已经打开的旧进程写入仍受旧凭据隔离，须重新打开原 run；宿主可重新连接控制 MCP 后继续。
 安装 journal 同时保护运行准入绑定与安装文件，中断或失败由原安装恢复事务一并回滚，不手工改写状态或凭据。
 候选版本不支持原状态 schema／定义，或缺少兼容检查入口时，以 `INSTALL_UPGRADE_INCOMPATIBLE` 拒绝，保留原安装与 run；
-可选择提供兼容修复版本，或明确终止流程并完成收尾后再安装。卸载与会移除旧准入身份的 bootstrap 仍拒绝活动 run；
-仅核验并保留同一安装身份的 bootstrap 不替换运行时。已失效凭据不阻止安装，也不恢复失效 run 的写权限。
+可选择提供兼容修复版本，或明确终止流程并完成收尾后再安装。卸载仍拒绝活动 run。已失效凭据不阻止安装，也不恢复失效 run 的写权限。
 
 ```bash
 ./install.command --version vX.Y.Z --host <host> --scope global --force
@@ -162,7 +161,7 @@ Git 源码归档保留包清单引用的当前需求文件，历史验收材料�
 供原确认入口继续使用。当前脚本要求所选发布版本支持 `install --print-launcher`
 与原生安装事务。安装早期版本如 `v0.1.0` 时，使用同一版本发布的安装脚本。
 源码 binary 不接受普通安装、
-bootstrap、卸载或 workflow 写入；引导脚本不备份或覆盖既有 launcher。
+卸载或 workflow 写入；引导脚本不备份或覆盖既有 launcher。
 既有 launcher 与已校验发布字节不同时，未指定 `--force` 的引导安装在原生事务前拒绝升级；
 字节相同的 launcher 仍由原生事务检查 release 与 host 目标是否允许写入，目标已存在时需指定 `--force`。
 
@@ -313,9 +312,8 @@ $HOME/.local/bin/formal-gates lifecycle verify --root <repo> --run-id <id> \
 
 同一个 action 有多次执行时，用 `--dispatch <execution-id>` 指定要核验的原执行。
 命令显示引擎已接纳的启动和结束事实以及原观察来源。原执行暂时无法观测时返回
-`UNAVAILABLE`。当前运行及终态摘要中没有指定执行时返回 `REJECTED`。只有该运行 ID
-尚无引擎状态或终态摘要时，才可用原派发 ID 只读核验留存的历史派发日志。原生执行观察与用量
-量取各自使用宿主所提供的证据。
+`UNAVAILABLE`。当前运行及终态摘要中没有指定执行，或该运行 ID
+没有引擎状态和终态摘要时返回 `REJECTED`。原生执行观察与用量量取各自使用宿主所提供的证据。
 
 Codex hook 维护检查入口：
 
@@ -354,12 +352,8 @@ installed: <test-project>/<host-path>/formal-gates
 ```
 
 普通安装提交准入记录和回执后，固定 stable launcher 可执行 `workflow start`。
-需要从冻结的已安装 artifact 重新核验并登记准入时，使用 `install --bootstrap` 维护入口。
-bootstrap 只登记 target、host、project/state/resource
-root、runtime sibling、epoch/generation 和 lease/token，并写 bootstrap receipt；它不创建
-workflow state。registry 不存在时允许这一次创建，已有记录缺失、冲突或无法对账时只留下
-disabled/`UNREGISTERED_INSTALL` receipt 并停止。候选 binary 和裸旧绝对 binary 都不能执行
-bootstrap 或写 stable registry。
+登记丢失，或安装目录被改动时，用 stable launcher 执行 `install --force` 从源码包重新安装，
+恢复目录内容并重新登记；安装不创建 workflow state。候选 binary 和裸旧绝对 binary 都不能写 stable registry。
 
 安装事务会在每个非幂等边界持久化同一份 journal，并把完整机器 receipt 写入 registry
 旁的 `<registry>.install.json`。Go installer、admission bridge、Shell 和 PowerShell
@@ -394,10 +388,10 @@ NTFS 硬链接，再一次替换固定路径的目录项。中断发生在替换
 旧格式 journal 仍可由 native owner 恢复，其中可能记录已搬走旧 exe 的清理路径。
 Windows 仍被进程映射的旧 exe 由一次性系统 PowerShell 进程在原调用者退出后删除；它
 沿用同一 journal 和安装锁，核对事务身份，只删除 journal 列出的专属路径。直接 CLI
-安装、回滚和卸载共用这条清理路径；未清理完时保留 journal，清理错误写入 journal
-事务目录内的 `cleanup.error.log`。清理进程不持有调用者的输出管道。其他会话仍映射退休
-文件时，后续从固定入口开始、推进或重连即可在原安装锁下继续清理。已提交的清理不妨碍
-原运行接纳。
+安装、回滚和卸载共用这条清理路径。提交后的残留不论因何删不掉，安装、卸载、开始和推进都
+照常成功：保留 journal，清理错误写入 journal 事务目录内的 `cleanup.error.log`，后续从固定
+入口开始、推进或重连即可在原安装锁下继续清理，例如其他会话仍映射退休文件时。清理进程不
+持有调用者的输出管道。已提交的清理不妨碍原运行接纳。
 候选在切换前取消或校验失败时，安装器放弃暂存。切换后候选在真实安装路径的校验或 smoke
 失败时，原事务恢复旧字节并记录失败。已签发的操作因进程中断时，原安装事务按实际树和文件
 身份继续缺失步骤。发布注册前若用户修改了宿主钩子、控制配置或规则，安装器从当前文档重新
@@ -406,7 +400,7 @@ Windows 仍被进程映射的旧 exe 由一次性系统 PowerShell 进程在原�
 写入失败时保留原发布内容以供接续。不可变安装文件与原备份及预备内容均不一致时，报告冲突
 并保留现场。receipt 至少
 包含 source/package 与 installed digest、逐输入 `Lstat`/realpath manifest、hook/config 与
-managed-rule 路径和 digest、事务 smoke 结果以及 registry/state/resource canonical paths。
+managed-rule 路径和 digest、事务 smoke 结果以及 registry/state canonical paths。
 重复安装时如果 hook 或 managed-rule 内容已经相同，receipt 的 action 会明确记录
 `SKIPPED_UNCHANGED`，不会用另一个兼容 writer 改写字节；`--skip-hooks` 同时跳过 hook
 和受理规则更新，不绕过 runtime、receipt 或 registry transaction。故障矩阵可用同一原生入口复现：

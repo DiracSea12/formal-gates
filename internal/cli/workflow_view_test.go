@@ -841,7 +841,7 @@ func workflowReviewFixture(t *testing.T, f *app.Application, root string, plan *
 		if action == review.StartReadiness {
 			evidence.GranularityReview = plan
 		}
-		event, err := workflow.NewReviewWorkerResultEvent(workflow.EventID("review:"+id), id, provider, "review-output:"+id, evidence)
+		event, err := testkit.NewReviewWorkerResultEvent(workflow.EventID("review:"+id), id, provider, "review-output:"+id, evidence)
 		if err != nil {
 			t.Fatal(err)
 		}

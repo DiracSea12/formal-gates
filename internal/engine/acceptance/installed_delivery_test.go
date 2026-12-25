@@ -685,7 +685,7 @@ func TestInstalledAbortWithdrawsIncompleteUnknownWorkspace(t *testing.T) {
 	if err := json.Unmarshal(readInstalledFile(t, d.run.SummaryPath), &summary); err != nil {
 		t.Fatal(err)
 	}
-	if summary.LastEvent == nil || !reflect.DeepEqual(summary.LastEvent.Acceptance, accepted) {
+	if record, aborted := summary.Termination.AbortEvent(); !aborted || !reflect.DeepEqual(record.Acceptance, accepted) {
 		t.Fatal("Abort summary changed the original accepted DECIDE")
 	}
 	after := string(readInstalledFile(t, d.breakLog))
@@ -823,8 +823,10 @@ func TestInstalledCleanupControlRemainsAuthoritative(t *testing.T) {
 			if err := json.Unmarshal(readInstalledFile(t, d.run.SummaryPath), &summary); err != nil {
 				t.Fatal(err)
 			}
-			if control == workflow.ControlAbort && (summary.LastEvent == nil || !reflect.DeepEqual(summary.LastEvent.Acceptance, original)) {
-				t.Fatalf("abort identity changed: %+v != %+v", summary.LastEvent, original)
+			if control == workflow.ControlAbort {
+				if record, aborted := summary.Termination.AbortEvent(); !aborted || !reflect.DeepEqual(record.Acceptance, original) {
+					t.Fatalf("abort identity changed: %+v != %+v", record, original)
+				}
 			}
 			if target() != targetBefore || !reflect.DeepEqual(d.run.Termination.CandidatePromotion, promotion) || !reflect.DeepEqual(d.run.Termination.HostActionReceipts[promotion.OperationID], promotionReceipt) {
 				t.Fatal("cleanup control changed delivered native content or its original promotion proof")

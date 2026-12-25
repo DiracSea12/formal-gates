@@ -87,7 +87,7 @@ func (s *State) flowNodeWasDisabled(id string) bool {
 		return true
 	}
 	for _, applied := range s.AppliedConfigurations {
-		if !applied.Bypassed && applied.Effect != nil && applied.Effect.AppliedRevision != 0 {
+		if !applied.Bypassed && applied.Effect.AppliedRevision != 0 {
 			if selection := applied.Configuration.FlowSelection; selection != nil && slices.Contains(selection.Disabled, id) {
 				return true
 			}

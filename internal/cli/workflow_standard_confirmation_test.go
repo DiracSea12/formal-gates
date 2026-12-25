@@ -15,7 +15,7 @@ import (
 
 func TestValidationReplyRestoresOnlyTheOriginalCandidateAndSession(t *testing.T) {
 	root := t.TempDir()
-	event, err := workflow.NewDecideEvent("decide-validation", "original-validation", "original-token", "approve")
+	event, err := testkit.NewDecideEvent("decide-validation", "original-validation", "original-token", "approve")
 	if err != nil {
 		t.Fatal(err)
 	}

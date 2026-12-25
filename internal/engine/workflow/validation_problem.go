@@ -64,16 +64,16 @@ func (s *State) validationFindingResponsibility(w *ValidationWave, f *Validation
 	return nil
 }
 
-// resolveValidationProblems records completion on the problem itself. The
-// referenced wave owns the actual candidate and immutable source/result facts.
+// resolveValidationProblems records on the problem that wave completed its
+// repair. The wave keeps the candidate and result facts.
 func (s *State) resolveValidationProblems(wave *ValidationWave, cd *definition.CompiledDefinition) bool {
 	if wave == nil || wave.Status == validationInvalidated {
 		return false
 	}
 	changed := false
 	complete := func(id string) {
-		if p := s.Validation.Problems[id]; p != nil && p.ResolvedWave == "" {
-			p.ResolvedWave = wave.ID
+		if p := s.Validation.Problems[id]; p != nil && !p.Resolved {
+			p.Resolved = true
 			changed = true
 		}
 	}
@@ -127,7 +127,7 @@ func (s *State) resolveValidationProblems(wave *ValidationWave, cd *definition.C
 
 func (s *State) validationProblemResolved(id string) bool {
 	p := s.Validation.Problems[id]
-	return p != nil && p.ResolvedWave != ""
+	return p != nil && p.Resolved
 }
 
 type validationObligation struct {

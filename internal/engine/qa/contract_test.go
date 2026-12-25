@@ -119,12 +119,12 @@ func TestContractRejectsCaseVariantAndOrphanEdges(t *testing.T) {
 
 func TestContractDigestOrder(t *testing.T) {
 	c, _ := fixtureContract()
-	first, err := c.MapDigest()
+	first, err := c.mapDigest()
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Manifests[0].Edges[0], c.Manifests[0].Edges[3] = c.Manifests[0].Edges[3], c.Manifests[0].Edges[0]
-	second, err := c.MapDigest()
+	second, err := c.mapDigest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestContractDigestOrder(t *testing.T) {
 		t.Fatalf("map digest changed with input order: %s != %s", first, second)
 	}
 	c.Manifests[0].Binding.RouteScope = "changed-route"
-	third, err := c.MapDigest()
+	third, err := c.mapDigest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,33 +147,29 @@ func TestContractExecutionFullAndAffected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requiredDigest, _ := c.RequiredSourcesDigest()
-	manifestDigest, _ := c.ManifestDigest()
-	mapDigest, _ := c.MapDigest()
-	whitelistDigest, _ := w.WhitelistDigest()
-	full := ExecutionReport{Binding: ExecutionBinding{RequiredSourcesDigest: requiredDigest, ManifestDigest: manifestDigest, MapDigest: mapDigest, WhitelistDigest: whitelistDigest, Candidate: ValidationCandidate{Identity: "candidate-1"}, Scope: ScopeFull, ExpectedCaseIDs: []string{"C-1", "C-2", "C-3"}, ActualCaseIDs: []string{"C-1", "C-2", "C-3"}}}
+	full := ExecutionReport{Binding: ExecutionBinding{RequiredSourcesDigest: w.RequiredSourcesDigest, ManifestDigest: w.ManifestDigest, MapDigest: w.MapDigest, WhitelistDigest: w.Digest, Candidate: ValidationCandidate{Identity: "candidate-1"}, Scope: ScopeFull, ExpectedCaseIDs: []string{"C-1", "C-2", "C-3"}, ActualCaseIDs: []string{"C-1", "C-2", "C-3"}}}
 	for _, entry := range w.Entries {
 		full.Records = append(full.Records, ExecutionRecord{ReviewKind: entry.ReviewKind, SourceID: entry.SourceID, PointID: entry.PointID, CaseID: entry.CaseID, Result: ExecutedPass, Provenance: ProvenanceExecuted})
 	}
 	withoutCandidate := c
 	withoutCandidate.Candidate = nil
 	var validationErr *ValidationError
-	if err := withoutCandidate.ValidateExecution(w, full); !errors.As(err, &validationErr) || validationErr.Code != CodeCandidateMismatch || validationErr.Path != "contract.candidate" {
+	if err := w.ReconcileResults(withoutCandidate.Candidate, full); !errors.As(err, &validationErr) || validationErr.Code != CodeCandidateMismatch || validationErr.Path != "contract.candidate" {
 		t.Fatalf("execution without an independent current candidate = %v", err)
 	}
 	mismatchedCandidate := c
 	otherCandidate := ValidationCandidate{Identity: "candidate-other"}
 	mismatchedCandidate.Candidate = &otherCandidate
 	validationErr = nil
-	if err := mismatchedCandidate.ValidateExecution(w, full); !errors.As(err, &validationErr) || validationErr.Code != CodeCandidateMismatch || validationErr.Path != "execution.binding.candidate" {
+	if err := w.ReconcileResults(mismatchedCandidate.Candidate, full); !errors.As(err, &validationErr) || validationErr.Code != CodeCandidateMismatch || validationErr.Path != "execution.binding.candidate" {
 		t.Fatalf("execution with a mismatched current candidate = %v", err)
 	}
-	if err := c.ValidateExecution(w, full); err != nil {
+	if err := w.ReconcileResults(c.Candidate, full); err != nil {
 		t.Fatalf("bound full execution should validate: %v", err)
 	}
 	differentCandidate := full
 	differentCandidate.Binding.Candidate.Identity = "candidate-old"
-	if err := c.ValidateExecution(w, differentCandidate); !errors.As(err, &validationErr) || validationErr.Code != CodeCandidateMismatch || validationErr.Path != "execution.binding.candidate" {
+	if err := w.ReconcileResults(c.Candidate, differentCandidate); !errors.As(err, &validationErr) || validationErr.Code != CodeCandidateMismatch || validationErr.Path != "execution.binding.candidate" {
 		t.Fatalf("execution for a different candidate = %v", err)
 	}
 	affected := full
@@ -188,18 +184,18 @@ func TestContractExecutionFullAndAffected(t *testing.T) {
 		}
 		affected.Records = append(affected.Records, record)
 	}
-	if err := c.ValidateExecution(w, affected); err != nil {
+	if err := w.ReconcileResults(c.Candidate, affected); err != nil {
 		t.Fatalf("affected execution should validate: %v", err)
 	}
 	skipped := full
 	skipped.Records = append([]ExecutionRecord(nil), full.Records...)
 	skipped.Records[0].Result = AuthorizedSkip
-	if err := c.ValidateExecution(w, skipped); !errors.As(err, &validationErr) || validationErr.Code != CodeExecutionNotPass || validationErr.Path != "execution.records[0].result" {
+	if err := w.ReconcileResults(c.Candidate, skipped); !errors.As(err, &validationErr) || validationErr.Code != CodeExecutionNotPass || validationErr.Path != "execution.records[0].result" {
 		t.Fatalf("authorized skip rejection = %v", err)
 	}
 	incomplete := full
 	incomplete.Binding.ActualCaseIDs = []string{"C-1"}
-	if err := c.ValidateExecution(w, incomplete); !errors.As(err, &validationErr) || validationErr.Code != CodeExecutionSetMismatch || validationErr.Path != "execution.binding.actualCaseIds" {
+	if err := w.ReconcileResults(c.Candidate, incomplete); !errors.As(err, &validationErr) || validationErr.Code != CodeExecutionSetMismatch || validationErr.Path != "execution.binding.actualCaseIds" {
 		t.Fatalf("incomplete actual case set rejection = %v", err)
 	}
 
@@ -210,8 +206,8 @@ func TestContractExecutionFullAndAffected(t *testing.T) {
 	if err := w.ReconcileResults(c.Candidate, failed); err != nil {
 		t.Fatalf("complete failed result rejected: %v", err)
 	}
-	if err := c.ValidateExecution(w, failed); !errors.As(err, &validationErr) || validationErr.Code != CodeExecutionNotPass {
-		t.Fatalf("failed result supplied PASS: %v", err)
+	if verdict := ExecutionVerdict(failed.Records); verdict != StatusFail {
+		t.Fatalf("failed result supplied PASS: %s", verdict)
 	}
 	stale := differentCandidate
 	stale.Binding.MapDigest = "other-map"
@@ -236,16 +232,12 @@ func TestContractExecutionRequiresPassForEveryMappedCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requiredDigest, _ := c.RequiredSourcesDigest()
-	manifestDigest, _ := c.ManifestDigest()
-	mapDigest, _ := c.MapDigest()
-	whitelistDigest, _ := w.WhitelistDigest()
 	report := ExecutionReport{
 		Binding: ExecutionBinding{
-			RequiredSourcesDigest: requiredDigest,
-			ManifestDigest:        manifestDigest,
-			MapDigest:             mapDigest,
-			WhitelistDigest:       whitelistDigest,
+			RequiredSourcesDigest: w.RequiredSourcesDigest,
+			ManifestDigest:        w.ManifestDigest,
+			MapDigest:             w.MapDigest,
+			WhitelistDigest:       w.Digest,
 			Candidate:             ValidationCandidate{Identity: "candidate-1"},
 			Scope:                 ScopeAffected,
 			ExpectedCaseIDs:       []string{"C-1", "C-2", "C-3"},
@@ -269,10 +261,11 @@ func TestContractExecutionRequiresPassForEveryMappedCase(t *testing.T) {
 		report.Records = append(report.Records, record)
 	}
 	var validationErr *ValidationError
-	if err := c.ValidateExecution(w, report); !errors.As(err, &validationErr) {
-		t.Fatalf("expected incomplete point execution rejection, got %v", err)
-	} else if validationErr.Code != CodeExecutionNotPass {
-		t.Fatalf("expected %s, got %s", CodeExecutionNotPass, validationErr.Code)
+	if err := w.ReconcileResults(c.Candidate, report); err != nil {
+		t.Fatalf("complete accounting with an unexecuted point: %v", err)
+	}
+	if verdict := ExecutionVerdict(report.Records); verdict != StatusFail {
+		t.Fatalf("unexecuted point supplied PASS: %s", verdict)
 	}
 
 	// Two different points of the same case must each be accounted for.
@@ -298,16 +291,12 @@ func TestContractAffectedAuthorizedSkipDiagnosticNamesStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requiredDigest, _ := c.RequiredSourcesDigest()
-	manifestDigest, _ := c.ManifestDigest()
-	mapDigest, _ := c.MapDigest()
-	whitelistDigest, _ := w.WhitelistDigest()
 	report := ExecutionReport{
 		Binding: ExecutionBinding{
-			RequiredSourcesDigest: requiredDigest,
-			ManifestDigest:        manifestDigest,
-			MapDigest:             mapDigest,
-			WhitelistDigest:       whitelistDigest,
+			RequiredSourcesDigest: w.RequiredSourcesDigest,
+			ManifestDigest:        w.ManifestDigest,
+			MapDigest:             w.MapDigest,
+			WhitelistDigest:       w.Digest,
 			Candidate:             ValidationCandidate{Identity: "candidate-1"},
 			Scope:                 ScopeAffected,
 			ExpectedCaseIDs:       []string{"C-1", "C-2", "C-3"},
@@ -333,7 +322,7 @@ func TestContractAffectedAuthorizedSkipDiagnosticNamesStatus(t *testing.T) {
 	}
 	report.Records[1].Result = AuthorizedSkip
 	var validationErr *ValidationError
-	if err := c.ValidateExecution(w, report); !errors.As(err, &validationErr) {
+	if err := w.ReconcileResults(c.Candidate, report); !errors.As(err, &validationErr) {
 		t.Fatalf("expected AFFECTED AUTHORIZED_SKIP rejection, got %v", err)
 	} else if validationErr.Code != CodeExecutionNotPass {
 		t.Fatalf("expected %s, got %s", CodeExecutionNotPass, validationErr.Code)
@@ -367,9 +356,9 @@ func TestSharedPreparationKeepsIndependentCasesAndReview(t *testing.T) {
 	if len(approved.Entries) != 5 {
 		t.Fatal("shared preparation reduced expected coverage")
 	}
-	digest, _ := c.ManifestDigest()
+	digest, _ := c.manifestDigest()
 	c.Manifests[0].SharedSteps[0].Procedure = "changed preparation"
-	changed, _ := c.ManifestDigest()
+	changed, _ := c.manifestDigest()
 	if changed == digest {
 		t.Fatal("shared edit did not change version")
 	}

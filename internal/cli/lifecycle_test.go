@@ -2,11 +2,10 @@ package cli
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"formal-gates/internal/app"
@@ -15,34 +14,21 @@ import (
 	"formal-gates/internal/lifecycle"
 )
 
-func TestLifecycleVerifyReadsHistoricalDispatch(t *testing.T) {
-	for _, runID := range []string{"historical-run", "historical_run"} {
-		t.Run(runID, func(t *testing.T) {
-			root := t.TempDir()
-			writeHistoricalDispatchFixture(t, root, runID, "dispatch")
-			var stdout, stderr bytes.Buffer
-			argv := []string{"lifecycle", "verify", "--root", root, "--run-id", runID, "--dispatch", "dispatch"}
-			if code := Run("formal-gates", argv, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
-				t.Fatalf("verify exit=%d stderr=%s", code, stderr.String())
-			}
-			var result lifecycle.Verification
-			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Outcome != lifecycle.Verified || result.Identity != "child" || !result.StartObserved || !result.StopObserved {
-				t.Fatalf("historical verification = %+v, %v", result, err)
-			}
-		})
+func TestLifecycleVerifyReportsRunsWithoutEngineEvidence(t *testing.T) {
+	root := t.TempDir()
+	verify := func(runID string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Run("formal-gates", []string{"lifecycle", "verify", "--root", root, "--run-id", runID, "--dispatch", "dispatch"}, IO{Stdout: &stdout, Stderr: &stderr})
+		return code, stdout.String(), stderr.String()
 	}
-}
-
-func writeHistoricalDispatchFixture(t *testing.T, root, runID, dispatchID string) {
-	t.Helper()
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(dispatchID)))
-	dir := filepath.Join(root, ".gates", "tmp", runID, "lifecycle")
-	for name, body := range map[string]string{
-		digest + ".json": fmt.Sprintf(`{"runId":%q,"dispatchId":%q,"provider":"codex","identity":"child"}`, runID, dispatchID),
-		filepath.Join("events", digest, "subagent_start.json"): `{"provider":"codex","event":"subagent_start","identity":"child"}`,
-		filepath.Join("events", digest, "subagent_stop.json"):  `{"provider":"codex","event":"subagent_stop","identity":"child"}`,
-	} {
-		mustWriteCLI(t, filepath.Join(dir, name), body)
+	code, stdout, stderr := verify("unknown-run")
+	var result lifecycle.Verification
+	if err := json.Unmarshal([]byte(stdout), &result); code != 0 || err != nil || result.Outcome != lifecycle.Rejected ||
+		result.Diagnostic != "run has no engine state or terminal summary" || result.StartObserved || result.StopObserved {
+		t.Fatalf("verification without a run = %d %+v %v %s", code, result, err, stderr)
+	}
+	if code, _, stderr := verify("../unknown-run"); code == 0 || !strings.Contains(stderr, "is invalid") {
+		t.Fatalf("invalid run id was accepted: %d %s", code, stderr)
 	}
 }
 
@@ -100,7 +86,6 @@ func TestLifecycleVerifyReadsAcceptedExecution(t *testing.T) {
 			t.Fatalf("unexpected ended execution: %+v", got)
 		}
 	}
-	writeHistoricalDispatchFixture(t, root, run.RunID, "unissued")
 	if got := verify("unissued"); got.Outcome != lifecycle.Rejected || got.StartObserved || got.StopObserved || got.Identity != "" {
 		t.Fatalf("unissued reference has observations: %+v", got)
 	}

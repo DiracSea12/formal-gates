@@ -455,7 +455,7 @@ func testLocalChildStop(t *testing.T, provider string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ObserveExecution(ctx, app.Session{ObserveOnly: true}, start.Ref, running, caller); err != nil {
+	if _, err := observeExecution(f, ctx, app.Session{ObserveOnly: true}, start.Ref, running, caller); err != nil {
 		t.Fatal("original peer start was not registered", err)
 	}
 	request, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlAbort, Reason: "Cancel the original native peer execution."})
@@ -516,4 +516,14 @@ func testLocalChildStop(t *testing.T, provider string) {
 		t.Fatal("original stop authority changed on reconnect", first.StopDelivery, retry.StopDelivery, attempts.Load())
 	}
 	t.Logf("original peer stop %s recovered on delivery %d with unchanged execution and handle", retry.ControlRequestID, retry.StopDelivery)
+}
+
+// observeExecution admits an observed native fact and advances the run, as the
+// worker entry does.
+func observeExecution(f *app.Application, ctx context.Context, session app.Session, ref workflow.ExecutionRef, fact workflow.ExecutionObservation, caller host.Call) (app.AdvanceResult, error) {
+	event, err := f.ExecutionObservation(ref, fact, caller)
+	if err != nil {
+		return app.AdvanceResult{}, err
+	}
+	return f.AdmitAndAdvance(ctx, session, event)
 }

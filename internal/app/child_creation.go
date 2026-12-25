@@ -51,7 +51,7 @@ func (f *Application) prepareChild(parent *workflow.State, plan workflow.ChildPr
 		if err != nil {
 			return nil, err
 		}
-		req.FlowSelection = start.FlowSelection
+		req.FlowSelection = parent.FlowSelection
 		// The child inherits the master's binding name; startRun reads its
 		// current library value when committing the child.
 		inherited := stateSettings(parent)

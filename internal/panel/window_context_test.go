@@ -40,20 +40,14 @@ func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := append(original["records"].([]any), combined["records"].([]any)...)
-	launcherCanonical := combined["records"].([]any)[0].(map[string]any)["canonicalPaths"].(map[string]any)["launcher"]
 	for i, item := range records {
 		item.(map[string]any)["id"] = fmt.Sprintf("panel-host-%d", i)
 		item.(map[string]any)["launcherPath"] = os.Args[0]
-		item.(map[string]any)["canonicalPaths"].(map[string]any)["launcher"] = launcherCanonical
 	}
 	combined["records"] = records
-	combined["accepted"] = true
-	combined["stateCreated"] = false
 	data, _ := json.Marshal(combined)
-	for _, name := range []string{"registry.json", "registry.json.bootstrap.json"} {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(registry), name), data, 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(registry, data, 0600); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := installation.ResolveEngineAdmission(root, ""); err == nil || !strings.Contains(err.Error(), "conflicting active registry records") {
 		t.Fatalf("dual-host negative control: %v", err)
@@ -147,7 +141,7 @@ func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
 			t.Fatalf("candidate validation %s: %d %s", platform, status, body)
 		}
 		saved, err := settings.Load(root, home)
-		if err != nil || saved.Values.NativeString(platform+"Executable") != candidate {
+		if err != nil || saved.Values.Native[platform+"Executable"] != candidate {
 			t.Fatal("validated path not persisted by settings owner", saved, err)
 		}
 	}

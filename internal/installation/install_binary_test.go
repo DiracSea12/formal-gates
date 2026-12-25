@@ -140,7 +140,7 @@ func TestInstallBinaryPublicationOwnsRunningExecutable(t *testing.T) {
 			if err := persistOuterJournal(journalPath, journal); err != nil {
 				t.Fatal(err)
 			}
-			if err := cleanupOuterJournal(journalPath, journal); err != nil {
+			if err := cleanupOuterJournal(journalPath, journal, true); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -211,7 +211,7 @@ func TestInstallBinaryPublicationOwnsRunningExecutable(t *testing.T) {
 				}
 				journalPath := installOuterJournalPath(registry)
 				journal := outerInstallJournal{TransactionRoot: filepath.Join(root, "transaction"), Staged: []string{completed, retired}}
-				if err := cleanupOuterJournal(journalPath, journal); err != nil {
+				if err := cleanupOuterJournal(journalPath, journal, true); err != nil {
 					t.Fatal(err)
 				}
 				if err := retireUnusedInstallLocks(registry); err != nil {
@@ -275,7 +275,7 @@ func continueInstallBinaryCleanup(t *testing.T, root string) {
 	if err := persistOuterJournal(journalPath, next); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanupOuterJournal(journalPath, next); err != nil {
+	if err := cleanupOuterJournal(journalPath, next, true); err != nil {
 		t.Fatal(err)
 	}
 }

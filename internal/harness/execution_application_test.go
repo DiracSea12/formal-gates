@@ -240,11 +240,8 @@ func newNativeExecutionApplication(t *testing.T, provider, model, runProvider st
 		t.Fatal(err)
 	}
 	testkit.BuildBinary(t, source, "./internal/app/testdata/native_runtime.go", filepath.Join(target, "bin", "formal-gates.exe"))
-	manifest, err := os.ReadFile(filepath.Join(source, "formal-gates.manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(target, "formal-gates.manifest.json"), manifest, 0600); err != nil {
+	manifest := `{"package_parts":["formal-gates.manifest.json","bin/","prompts/","gates/"]}`
+	if err := os.WriteFile(filepath.Join(target, "formal-gates.manifest.json"), []byte(manifest), 0600); err != nil {
 		t.Fatal(err)
 	}
 	installed, err := installation.PackageReceipt(target)
@@ -262,7 +259,6 @@ func newNativeExecutionApplication(t *testing.T, provider, model, runProvider st
 		t.Fatal(err)
 	}
 	writeExecutionJSON(t, registry, registered)
-	writeExecutionJSON(t, registry+".bootstrap.json", installation.BootstrapReceipt{Accepted: true, PackageDigest: registered.Records[0].PackageDigest, Records: registered.Records})
 	originalProgram := os.Args[0]
 	os.Args[0] = registered.Records[0].LauncherPath
 	t.Cleanup(func() { os.Args[0] = originalProgram })
@@ -297,7 +293,7 @@ func newNativeExecutionApplication(t *testing.T, provider, model, runProvider st
 	if _, err := app.SelectIntake(context.Background(), root, intakePath, "native-execution", func(app.IntakeSelection, settings.Effective, app.IntakePreview) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := dependencies.Start(app.StartOptions{Root: root, Capacity: 2, Admission: admission, Owner: app.OwnerBinding{Session: controller.Session}, Request: app.StartRequest{RunID: "native-execution", Provider: runProvider, VCS: "git", BaseSnapshot: git("rev-parse", "HEAD"), IntakeConfirmationReceipt: preview.IntakeCandidate}})
+	f, _, err := dependencies.Start(app.StartOptions{Root: root, Admission: admission, Owner: app.OwnerBinding{Session: controller.Session}, Request: app.StartRequest{RunID: "native-execution", Provider: runProvider, VCS: "git", BaseSnapshot: git("rev-parse", "HEAD"), IntakeConfirmationReceipt: preview.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}

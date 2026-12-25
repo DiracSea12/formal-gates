@@ -34,9 +34,6 @@ func (f *Application) driveNative(window *heldWindow) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if f.vcs == nil || snap.State.NativeRoot == "" {
-		return false, nil
-	}
 	ids := slices.Sorted(maps.Keys(snap.State.PendingHostActions))
 	slices.SortStableFunc(ids, func(a, b string) int {
 		return cmp.Compare(snap.State.PendingHostActions[a].Revision, snap.State.PendingHostActions[b].Revision)

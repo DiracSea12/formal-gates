@@ -5,7 +5,6 @@ package qa
 import (
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -141,15 +140,9 @@ type AcceptancePoint struct {
 	Oracle             string `json:"oracle"`
 }
 
-// These finite wire domains are owned by the coverage contract.
-func ReviewKinds() []string {
-	return []string{string(ReviewBlackbox), string(ReviewWhitebox), string(ReviewMerge)}
-}
+// DecisionStatuses is the closed set of decisions a coverage contract accepts.
 func DecisionStatuses() []string {
 	return []string{string(StatusPass), string(StatusFail)}
-}
-func ExecutionStatuses() []string {
-	return []string{string(ExecutedPass), string(ExecutedFail), string(ExecutedPending), string(ExecutedUnknown), string(AuthorizedSkip)}
 }
 
 // AcceptanceCase is a case in a manifest.  Black-box and merge cases use the
@@ -711,17 +704,7 @@ func (c CoverageContract) Validate() error {
 	return nil
 }
 
-// Validate is the package-level spelling used by adapters that treat the
-// contract as a standalone value.
-
-// RequiredSourcesDigest returns a canonical digest of the authoritative list.
-func (c CoverageContract) RequiredSourcesDigest() (string, error) {
-	if err := ValidateRequiredSources(c.RequiredSources); err != nil {
-		return "", err
-	}
-	return c.requiredSourcesDigest()
-}
-
+// requiredSourcesDigest is the canonical digest of the authoritative list.
 func (c CoverageContract) requiredSourcesDigest() (string, error) {
 	copyValue := c.RequiredSources
 	copyValue.Sources = append([]RequiredSource(nil), copyValue.Sources...)
@@ -729,46 +712,8 @@ func (c CoverageContract) requiredSourcesDigest() (string, error) {
 	return canonicalDigest(copyValue)
 }
 
-// ContractDigests groups the independently bound pre-review digests.
-type ContractDigests struct {
-	RequiredSourcesDigest string
-	ManifestDigest        string
-	MapDigest             string
-}
-
-// Digests computes all pre-review contract digests in one deterministic call.
-func (c CoverageContract) Digests() (ContractDigests, error) {
-	if err := c.Validate(); err != nil {
-		return ContractDigests{}, err
-	}
-	return c.digests()
-}
-
-func (c CoverageContract) digests() (ContractDigests, error) {
-	required, err := c.requiredSourcesDigest()
-	if err != nil {
-		return ContractDigests{}, err
-	}
-	manifest, err := c.manifestDigest()
-	if err != nil {
-		return ContractDigests{}, err
-	}
-	mapDigest, err := c.mapDigest()
-	if err != nil {
-		return ContractDigests{}, err
-	}
-	return ContractDigests{RequiredSourcesDigest: required, ManifestDigest: manifest, MapDigest: mapDigest}, nil
-}
-
-// ManifestDigest returns a canonical digest of all manifests, sorted by kind
-// and IDs.  Edges intentionally live in MapDigest.
-func (c CoverageContract) ManifestDigest() (string, error) {
-	if err := c.Validate(); err != nil {
-		return "", err
-	}
-	return c.manifestDigest()
-}
-
+// manifestDigest is the canonical digest of all manifests, sorted by kind and
+// IDs. Edges intentionally live in mapDigest.
 func (c CoverageContract) manifestDigest() (string, error) {
 	manifests := append([]AcceptanceManifest(nil), c.Manifests...)
 	for i := range manifests {
@@ -786,14 +731,7 @@ func (c CoverageContract) manifestDigest() (string, error) {
 	return canonicalDigest(manifests)
 }
 
-// MapDigest returns a canonical digest of all source-point-case edges.
-func (c CoverageContract) MapDigest() (string, error) {
-	if err := c.Validate(); err != nil {
-		return "", err
-	}
-	return c.mapDigest()
-}
-
+// mapDigest is the canonical digest of all source-point-case edges.
 func (c CoverageContract) mapDigest() (string, error) {
 	type boundMap struct {
 		Binding ManifestBinding `json:"binding"`
@@ -916,17 +854,17 @@ func (c CoverageContract) validateReviews(reviews []ReviewResult, requirePass bo
 		}
 		return a.CaseID < b.CaseID
 	})
-	digests, err := c.digests()
-	if err != nil {
+	w := ApprovedWhitelist{Entries: entries, AlternativeVerifications: c.sortedAlternatives()}
+	var err error
+	if w.RequiredSourcesDigest, err = c.requiredSourcesDigest(); err != nil {
 		return ApprovedWhitelist{}, err
 	}
-	w := ApprovedWhitelist{
-		RequiredSourcesDigest: digests.RequiredSourcesDigest,
-		ManifestDigest:        digests.ManifestDigest,
-		MapDigest:             digests.MapDigest,
-		Entries:               entries,
+	if w.ManifestDigest, err = c.manifestDigest(); err != nil {
+		return ApprovedWhitelist{}, err
 	}
-	w.AlternativeVerifications = c.sortedAlternatives()
+	if w.MapDigest, err = c.mapDigest(); err != nil {
+		return ApprovedWhitelist{}, err
+	}
 	w.Digest, err = canonicalDigest(w)
 	if err != nil {
 		return ApprovedWhitelist{}, err
@@ -998,90 +936,20 @@ func validateDecisions(decisions []ReviewDecision, expected []string, path, labe
 	return nil
 }
 
-// WhitelistDigest computes the digest of a projected whitelist after checking
-// that all required digest bindings are present.
-func (w ApprovedWhitelist) WhitelistDigest() (string, error) {
-	if !nonempty(w.RequiredSourcesDigest) || !nonempty(w.ManifestDigest) || !nonempty(w.MapDigest) {
-		return "", invalid(CodeDigestMismatch, "whitelist", "whitelist digest bindings are incomplete")
-	}
-	copyValue := w
-	copyValue.Digest = ""
-	digest, err := canonicalDigest(copyValue)
-	if err != nil {
-		return "", err
-	}
-	if !nonempty(w.Digest) || w.Digest != digest {
-		return "", invalid(CodeDigestMismatch, "whitelist.digest", "whitelist digest does not match its projection")
-	}
-	return digest, nil
-}
-
 func (c CoverageContract) sortedAlternatives() []AlternativeVerification {
 	alternatives := append([]AlternativeVerification(nil), c.AlternativeVerifications...)
 	sort.Slice(alternatives, func(i, j int) bool { return alternatives[i].SourceID < alternatives[j].SourceID })
 	return alternatives
 }
 
-func validateWhitelist(c CoverageContract, whitelist ApprovedWhitelist, digests ContractDigests) (map[WhitelistEntry]int, error) {
-	if whitelist.RequiredSourcesDigest != digests.RequiredSourcesDigest || whitelist.ManifestDigest != digests.ManifestDigest || whitelist.MapDigest != digests.MapDigest {
-		return nil, invalid(CodeDigestMismatch, "whitelist", "whitelist bindings do not match current contract")
-	}
-	if _, err := whitelist.WhitelistDigest(); err != nil {
-		return nil, err
-	}
-	if !reflect.DeepEqual(c.sortedAlternatives(), whitelist.AlternativeVerifications) {
-		return nil, invalid(CodeDigestMismatch, "whitelist.alternativeVerifications", "whitelist non-QA verification projection does not match contract")
-	}
-	positions := make(map[WhitelistEntry]int, len(whitelist.Entries))
-	for _, manifest := range c.Manifests {
-		for _, edge := range manifest.Edges {
-			edge.ReviewKind = manifest.Binding.ReviewKind
-			positions[edge] = -1
-		}
-	}
-	for i, entry := range whitelist.Entries {
-		position, ok := positions[entry]
-		if !ok {
-			return nil, invalid(CodeUnknownID, fmt.Sprintf("whitelist.entries[%d]", i), "whitelist edge is not present in the current map")
-		}
-		if position >= 0 {
-			return nil, invalid(CodeDuplicateID, fmt.Sprintf("whitelist.entries[%d]", i), "duplicate whitelist edge")
-		}
-		positions[entry] = i
-	}
-	if len(whitelist.Entries) != len(positions) {
-		return nil, invalid(CodeMissingCoverage, "whitelist.entries", "whitelist omits an approved source-point-case edge")
-	}
-	return positions, nil
-}
-
-// ValidateExecution checks candidate/digest bindings and the complete expected
-// edge partition.  AFFECTED reports may use inherited PASS records only when a
-// source candidate and reuse evidence are both supplied.
-func (c CoverageContract) ValidateExecution(whitelist ApprovedWhitelist, report ExecutionReport) error {
-	digests, err := c.Digests()
-	if err != nil {
-		return err
-	}
-	positions, err := validateWhitelist(c, whitelist, digests)
-	if err != nil {
-		return err
-	}
-	return whitelist.validateReport(c.Candidate, report, positions, true)
-}
-
-// ReconcileResults accepts complete reports, including genuine failures, against
-// the projection just returned by ValidateReviews. External whitelists and PASS
-// claims require CoverageContract.ValidateExecution.
+// ReconcileResults accepts a complete report, including genuine failures, of the
+// approved whitelist: candidate and digest bindings, and one record for every
+// approved edge. An inherited PASS needs its source candidate and reuse evidence.
 func (whitelist ApprovedWhitelist) ReconcileResults(candidate *ValidationCandidate, report ExecutionReport) error {
-	positions := make(map[WhitelistEntry]int, len(whitelist.Entries))
-	for i, entry := range whitelist.Entries {
-		positions[entry] = i
+	approved := make(map[WhitelistEntry]bool, len(whitelist.Entries))
+	for _, entry := range whitelist.Entries {
+		approved[entry] = true
 	}
-	return whitelist.validateReport(candidate, report, positions, false)
-}
-
-func (whitelist ApprovedWhitelist) validateReport(candidate *ValidationCandidate, report ExecutionReport, positions map[WhitelistEntry]int, requirePass bool) error {
 	if report.Binding.RequiredSourcesDigest != whitelist.RequiredSourcesDigest || report.Binding.ManifestDigest != whitelist.ManifestDigest || report.Binding.MapDigest != whitelist.MapDigest || report.Binding.WhitelistDigest != whitelist.Digest {
 		return invalid(CodeDigestMismatch, "execution.binding", "execution does not match current contract/whitelist digests")
 	}
@@ -1104,13 +972,11 @@ func (whitelist ApprovedWhitelist) validateReport(candidate *ValidationCandidate
 	}
 	seen := make(map[WhitelistEntry]struct{}, len(report.Records))
 	notExecuted := make(map[WhitelistEntry]struct{})
-	firstNotExecuted := len(whitelist.Entries)
 	actualCases := make(map[string]ReviewKind)
 	for i, record := range report.Records {
 		path := fmt.Sprintf("execution.records[%d]", i)
 		edge := WhitelistEntry{ReviewKind: record.ReviewKind, SourceID: record.SourceID, PointID: record.PointID, CaseID: record.CaseID}
-		position, ok := positions[edge]
-		if !ok {
+		if !approved[edge] {
 			return invalid(CodeUnknownID, path, "execution record is not an approved edge")
 		}
 		if _, duplicate := seen[edge]; duplicate {
@@ -1125,8 +991,8 @@ func (whitelist ApprovedWhitelist) validateReport(candidate *ValidationCandidate
 			return invalid(CodeExecutionSetMismatch, path+".provenance", "FULL execution cannot use inherited or not-executed records")
 		}
 		if record.Provenance == ProvenanceExecuted {
-			if record.Result != ExecutedPass && (requirePass || record.Result != ExecutedFail) {
-				return invalid(CodeExecutionNotPass, path+".result", "executed result is not EXECUTED_PASS")
+			if record.Result != ExecutedPass && record.Result != ExecutedFail {
+				return invalid(CodeExecutionNotPass, path+".result", "executed result is neither EXECUTED_PASS nor EXECUTED_FAIL")
 			}
 			if record.InheritedFromCandidate != "" || record.ReuseEvidence != "" {
 				return invalid(CodeExecutionSetMismatch, path, "executed record cannot carry inheritance evidence")
@@ -1140,18 +1006,17 @@ func (whitelist ApprovedWhitelist) validateReport(candidate *ValidationCandidate
 				return invalid(CodeExecutionNotPass, path+".result", "not-executed record cannot be EXECUTED_PASS")
 			}
 			notExecuted[edge] = struct{}{}
-			firstNotExecuted = min(firstNotExecuted, position)
 		}
 	}
 	if report.Binding.Scope == ScopeFull {
 		if len(report.NotExecuted) != 0 {
 			return invalid(CodeExecutionSetMismatch, "execution.notExecuted", "FULL execution cannot list unexecuted edges")
 		}
-		if len(seen) != len(positions) {
+		if len(seen) != len(approved) {
 			return invalid(CodeExecutionSetMismatch, "execution.records", "FULL execution must account for every approved edge")
 		}
 	} else {
-		if len(seen) != len(positions) {
+		if len(seen) != len(approved) {
 			return invalid(CodeExecutionSetMismatch, "execution.records", "AFFECTED execution must partition every expected edge")
 		}
 		for _, edge := range report.NotExecuted {
@@ -1159,7 +1024,7 @@ func (whitelist ApprovedWhitelist) validateReport(candidate *ValidationCandidate
 				// Case IDs are unique across the contract's manifests.
 				edge.ReviewKind = actualCases[edge.CaseID]
 			}
-			if _, ok := positions[edge]; !ok {
+			if !approved[edge] {
 				return invalid(CodeExecutionSetMismatch, "execution.notExecuted", "not-executed edge is not approved")
 			}
 			if _, ok := notExecuted[edge]; !ok {
@@ -1175,9 +1040,6 @@ func (whitelist ApprovedWhitelist) validateReport(candidate *ValidationCandidate
 	slices.Sort(reportedActual)
 	if !slices.Equal(reportedActual, slices.Sorted(maps.Keys(actualCases))) {
 		return invalid(CodeExecutionSetMismatch, "execution.binding.actualCaseIds", "actual case ID set does not match execution records")
-	}
-	if requirePass && firstNotExecuted < len(whitelist.Entries) {
-		return invalid(CodeExecutionNotPass, "execution.records", "edge has no PASS for case "+whitelist.Entries[firstNotExecuted].CaseID)
 	}
 	return nil
 }

@@ -29,6 +29,12 @@ type ExecutionChoice struct {
 	Options         map[string]string `json:"options,omitempty"`
 }
 
+// ExecutionDefaults is the choice a node of an installation on the provider
+// starts from.
+func (values Values) ExecutionDefaults(provider string) ExecutionChoice {
+	return ExecutionChoice{Provider: provider, Model: values.Model, ReasoningEffort: values.ReasoningEffort}
+}
+
 // Equal compares the complete native execution choice by value.
 func (choice ExecutionChoice) Equal(other ExecutionChoice) bool {
 	return choice.Provider == other.Provider && choice.Model == other.Model && choice.ReasoningEffort == other.ReasoningEffort && maps.Equal(choice.Options, other.Options)

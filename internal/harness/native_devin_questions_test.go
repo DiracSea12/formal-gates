@@ -125,11 +125,18 @@ func awaitDevinHook(t *testing.T, done <-chan devinHookResult) devinHookResult {
 	}
 }
 
+// pending returns the record once its writer has released the job. One relay
+// pass skips a job that is still being written.
 func (f *devinQuestionFixture) pending(toolID, status string) map[string]any {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
+		unlock, err := lockNativeAnswer(f.job)
+		if err != nil {
+			f.t.Fatal(err)
+		}
 		records, err := readNativePendings(f.job)
+		unlock()
 		if err != nil {
 			f.t.Fatal(err)
 		}

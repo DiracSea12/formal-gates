@@ -82,7 +82,7 @@ func TestNativeSubmissionReplaysFactsAcceptedWhileWaiting(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decide, err := workflow.NewDecideEvent("abort-decision", workflow.RequestID(request.ID), token, "abort")
+				decide, err := testkit.NewDecideEvent("abort-decision", workflow.RequestID(request.ID), token, "abort")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -92,11 +92,15 @@ func TestNativeSubmissionReplaysFactsAcceptedWhileWaiting(t *testing.T) {
 				if _, _, err = f.engine.Drive(runstate.Observation{}); err != nil {
 					t.Fatal(err)
 				}
-				run, err := f.project(nil)
-				if err != nil || run.Status != "ABORTED" {
-					t.Fatalf("normal abort did not finish: %s %v", run.Status, err)
+				finished, err := f.engine.Load()
+				if err != nil {
+					t.Fatal(err)
 				}
-				if err = f.finalizeTerminal(run, ownerInterval{}); err != nil {
+				summary := f.terminalSummary(finished, ownerInterval{})
+				if summary.Status != "ABORTED" {
+					t.Fatalf("normal abort did not finish: %s", summary.Status)
+				}
+				if err = f.finalizeTerminal(summary); err != nil {
 					t.Fatal(err)
 				}
 				evidencePath = terminalSummaryPath(f.stateDir)

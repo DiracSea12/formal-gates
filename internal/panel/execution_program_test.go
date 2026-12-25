@@ -86,7 +86,7 @@ func TestPanelExecutionProgramUsesSettingsOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if effective.Values.NativeString("cursorExecutable") != program {
+			if effective.Values.Native["cursorExecutable"] != program {
 				t.Fatal("program value not persisted", effective)
 			}
 			want := projectConfigPath(b.Root)
@@ -132,10 +132,10 @@ func TestPanelExecutionProgramUsesSettingsOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if current.Values.NativeString("cursorExecutable") != program || !installedExecutables(current.Values.Native, []string{"cursor"})["cursor"] {
+			if current.Values.Native["cursorExecutable"] != program || !installedExecutables(current.Values.Native, []string{"cursor"})["cursor"] {
 				t.Fatal("failed validation replaced the saved program")
 			}
-			if frozen.Values.NativeString("cursorExecutable") != program {
+			if frozen.Values.Native["cursorExecutable"] != program {
 				t.Fatal("program edit changed frozen native settings")
 			}
 
@@ -238,7 +238,7 @@ func TestPanelDOMExecutionProgramAvailableBeforeCatalogue(t *testing.T) {
 				return
 			}
 			effective, err := settings.Load(b.Root, b.Home)
-			if err != nil || effective.Values.NativeString("cursorExecutable") != program {
+			if err != nil || effective.Values.Native["cursorExecutable"] != program {
 				t.Fatal("browser did not persist real program setting", effective, err)
 			}
 			writesMu.Lock()

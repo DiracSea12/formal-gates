@@ -17,7 +17,7 @@ func executionState(t *testing.T) (*fixtureEngine, *State, ExecutionRef) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewState(*view)
+	s := newRunState(*view)
 	s.RunID, s.RunProvider = "run", "native"
 	s.TaskMessages = map[string]TaskMessage{}
 	task := TaskKey{Node: "work", Step: "work.agent"}

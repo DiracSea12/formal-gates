@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/testservice"
 	"os"
 	"os/exec"
@@ -229,6 +230,81 @@ func TestInstallCleanupRemovesLongTransactionPaths(t *testing.T) {
 	}
 }
 
+// An antivirus scan or a handle that is still closing can hold any file of a
+// committed transaction.
+func TestCommittedTransactionSurvivesUnfinishedCleanup(t *testing.T) {
+	for name, enter := range map[string]func(*testing.T, string) error{
+		"start or advance": func(t *testing.T, registry string) error { return ActivateInstallation(registry) },
+		"install or uninstall": func(t *testing.T, registry string) error {
+			releaseInstall, releaseRegistry, _, err := lockOuterTransaction(registry, "")
+			if err == nil {
+				releaseRegistry()
+				releaseInstall()
+			}
+			return err
+		},
+	} {
+		for _, held := range []string{filepath.Join("transaction", "backup.md"), filepath.Join("release", "README.md")} {
+			t.Run(name+"/"+filepath.Dir(held), func(t *testing.T) {
+				root := vcs.CanonicalPath(t.TempDir())
+				launcher := filepath.Join(root, NativeBinaryName())
+				fixtureLauncherInvocation(t, launcher)
+				registry, transaction := filepath.Join(root, "registry.json"), filepath.Join(root, "transaction")
+				release, retired := filepath.Join(root, "release"), filepath.Join(root, "retired")
+				for _, path := range []string{filepath.Join(transaction, "backup.md"), filepath.Join(release, "README.md"), filepath.Join(retired, "SKILL.md")} {
+					installWriteFile(t, path, []byte("original"), 0o600)
+				}
+				journalPath := installOuterJournalPath(registry)
+				journal := outerInstallJournal{Operation: "install", RegistryPath: registry, TransactionRoot: transaction, Phase: "committed", Token: "install", Binary: outerFileSnapshot{Path: launcher}, Staged: []string{retired}, ReleaseToRetire: release}
+				if err := persistOuterJournal(journalPath, journal); err != nil {
+					t.Fatal(err)
+				}
+				free := holdWithoutDeleteSharing(t, filepath.Join(root, held))
+
+				err := enter(t, registry)
+				reason, readErr := os.ReadFile(filepath.Join(transaction, installCleanupErrorName))
+				journalKept := exists(journalPath)
+				free()
+				if err != nil {
+					t.Fatalf("an unremovable file failed the committed transaction: %v", err)
+				}
+				if !journalKept {
+					t.Error("the unfinished cleanup lost its journal")
+				}
+				if readErr != nil || !strings.Contains(string(reason), filepath.Join(root, filepath.Dir(held))) {
+					t.Errorf("the unfinished cleanup did not record its reason: %q %v", reason, readErr)
+				}
+
+				if err := enter(t, registry); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{journalPath, transaction, release, retiredInstallTreePath(release, journal.Token), retired} {
+					if exists(path) {
+						t.Errorf("the next entry left %s", path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func holdWithoutDeleteSharing(t *testing.T, path string) (free func()) {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func observeInstallCleanup(t *testing.T, root string) func(...string) {
 	t.Helper()
 	notification, err := windows.FindFirstChangeNotification(root, true, windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_DIR_NAME|windows.FILE_NOTIFY_CHANGE_LAST_WRITE)
@@ -246,7 +322,9 @@ func observeInstallCleanup(t *testing.T, root string) func(...string) {
 					t.Fatal(err)
 				}
 				failure, err := os.ReadFile(filepath.Join(journal.TransactionRoot, installCleanupErrorName))
-				if err == nil && len(failure) != 0 {
+				// The transaction records why it left the cleanup to the helper; the
+				// helper ends only with a PowerShell error record.
+				if err == nil && bytes.Contains(failure, []byte("FullyQualifiedErrorId")) {
 					t.Fatalf("deferred cleanup: %s", failure)
 				}
 				if installCleanupObservationPending(err) {

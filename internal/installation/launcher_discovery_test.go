@@ -112,10 +112,6 @@ func TestStableLauncherDiscoveryFencesCandidateWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Bootstrap = true
-	if _, err = Install(options); err != nil {
-		t.Fatal(err)
-	}
 	document, err := LoadRegistry(registry)
 	if err != nil {
 		t.Fatal(err)

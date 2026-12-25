@@ -148,6 +148,20 @@ func assertReviewIssuanceHeld(t *testing.T, engine *fixtureEngine) {
 	}
 }
 
+// redoCurrentWork decides to redo every dispatch the requirement change reaches.
+func redoCurrentWork(t *testing.T, engine *fixtureEngine) []RequirementWorkDecision {
+	t.Helper()
+	work, err := engine.RequirementWork()
+	if err != nil {
+		t.Fatal(err)
+	}
+	choices := []RequirementWorkDecision{}
+	for _, item := range work {
+		choices = append(choices, RequirementWorkDecision{Work: item, Disposition: RequirementWorkRedo, Reason: "The changed requirement replaces the confirmed implementation obligation"})
+	}
+	return choices
+}
+
 // redoProductReview records an explicit requirement revision and the user's
 // decision to review that revision. It does not submit a review result.
 // redoProductReview revises the requirement for the latest product-review
@@ -159,7 +173,7 @@ func redoProductReview(t *testing.T, engine *fixtureEngine, requestID string) {
 	payload := &RequirementDecisionPayload{RequirementDecisionPackage: RequirementDecisionPackage{CandidateRevision: "rev-" + requestID,
 		DeltaDigest: "sha256:delta-" + requestID, ImpactDigest: "sha256:impact-" + requestID,
 		Source: RequirementSourceUserInitiated, Classification: RequirementClassificationChanged,
-		RedoProductReview: true},
+		RedoProductReview: true, WorkDecisions: redoCurrentWork(t, engine)},
 		BaseRevision: state.RequirementRevision(), Reason: "the revised requirement needs product review"}
 	if finding, blocking, found := latestReviewFinding(t, engine, review.ProductReview, requestID); found {
 		payload.Source, payload.FindingDigests = RequirementSourceReviewFindingP2, []string{finding}
@@ -293,15 +307,7 @@ func TestCanonicalFullRedoFreshRoundsKeepTheCarriersLatched(t *testing.T) {
 
 	confirmPlannedRoute(t, engine, "canonical-redo-route-1", plan.RouteDecision{Selected: []string{"blackbox", "whitebox", "gate.quality", "gate.security"}, Gates: []string{"blackbox", "whitebox", "gate.quality", "gate.security"}})
 
-	work, err := engine.RequirementWork()
-	if err != nil {
-		t.Fatal(err)
-	}
-	choices := []RequirementWorkDecision{}
-	for _, item := range work {
-		choices = append(choices, RequirementWorkDecision{Work: item, Disposition: RequirementWorkRedo, Reason: "The changed requirement replaces the confirmed implementation obligation"})
-	}
-	askAndDecideRequirement(t, engine, "canonical-redo-change", "proceed", &RequirementDecisionPayload{RequirementDecisionPackage: RequirementDecisionPackage{WorkDecisions: choices, CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-redo",
+	askAndDecideRequirement(t, engine, "canonical-redo-change", "proceed", &RequirementDecisionPayload{RequirementDecisionPackage: RequirementDecisionPackage{WorkDecisions: redoCurrentWork(t, engine), CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-redo",
 		ImpactDigest: "sha256:impact",
 		Source:       RequirementSourceUserInitiated, Classification: RequirementClassificationChanged,
 		RedoProductReview: true, RedoStartReadiness: true, RedoTopology: true, RedoRoute: true},

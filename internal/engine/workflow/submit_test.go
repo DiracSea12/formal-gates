@@ -4,7 +4,9 @@ import (
 	"reflect"
 	"testing"
 
+	"formal-gates/internal/engine/review"
 	definition "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/settings"
 )
 
 // cancelAbortRequest 是两阶段测试的标准受限请求事件构造器。
@@ -155,6 +157,7 @@ func TestDecideTwoPhaseHappyPath(t *testing.T) {
 func TestRecoveryRequestEvidenceSurvivesDecisionAndReopen(t *testing.T) {
 	t.Parallel()
 	engine, original, pending := unfinishedDevelopmentState(t, "engine.development.batch.v6")
+	original.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	original.normalizeCollections()
 	confirmation := reviewConfirmation()
 	confirmation.RequirementRevision = original.RequirementRevision()

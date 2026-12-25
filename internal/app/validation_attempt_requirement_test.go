@@ -12,6 +12,7 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -515,7 +516,7 @@ func TestRequirementBarrierSettlesFailedAttemptByItsDecision(t *testing.T) {
 				t.Fatal(err)
 			}
 			pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "sha256:formatting", ImpactDigest: "sha256:work-selection", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, RedoStartReadiness: true, RedoRoute: true, Impact: &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, CarryReasons: []string{"public command and unaffected execution inputs remain unchanged"}}, WorkDecisions: choices}
-			request, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+			request, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 			if err != nil {
 				t.Fatal(err)
 			}

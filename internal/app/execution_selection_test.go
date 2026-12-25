@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
@@ -112,13 +113,10 @@ func saveExecution(t *testing.T, f *Application, input ExecutionSelectionInput) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	var native map[string]string
-	if snap.State.Settings != nil {
-		native = snap.State.Settings.Values.Native
-	}
+	native := snap.State.Settings.Values.Native
 	var saved workflow.ExecutionChoice
 	if _, err := settings.EditConfiguration(f.root, home, "project", snap.State.ConfigurationName(), nil, func(configuration *settings.Configuration) error {
-		node, err := executionNode(input.Node)
+		node, err := SelectFlowNode(definition.ExecutionNodes(), input.Node)
 		if err != nil {
 			return err
 		}

@@ -159,8 +159,19 @@ func (r *Control) Project(input Observation) (workflow.Projection, error) {
 }
 
 func (r *Control) ProjectSnapshot(snapshot workflow.Snapshot, input Observation) (workflow.Projection, error) {
+	return r.projectSnapshot(snapshot, r.values(input))
+}
+
+// ProjectArchived projects a retained State without the configuration library
+// or gate directories: its applied configuration is the one it ended with.
+func (r *Control) ProjectArchived(snapshot workflow.Snapshot) (workflow.Projection, error) {
+	values := r.values(Observation{})
+	values.Control.Sources.Configuration, values.Control.Sources.RouteGates = false, false
+	return r.projectSnapshot(snapshot, values)
+}
+
+func (r *Control) projectSnapshot(snapshot workflow.Snapshot, values workflow.Observation) (workflow.Projection, error) {
 	var projection workflow.Projection
-	values := r.values(input)
 	_, err := r.evaluate(r.rules, snapshot, nil, &values, func(work *workflow.Evaluation) error {
 		var err error
 		projection, err = work.Project()

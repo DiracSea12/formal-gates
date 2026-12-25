@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"formal-gates/internal/app/runstate"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 
 	"errors"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
@@ -77,7 +75,7 @@ func TestOnlyOriginalControllerClaimsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decision, err := workflow.NewDecideEvent("stop-current-parent-decision", workflow.RequestID(request.ID), token, "abort")
+	decision, err := testkit.NewDecideEvent("stop-current-parent-decision", workflow.RequestID(request.ID), token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,46 +350,31 @@ func TestExecutionReplacesUnclaimedPreparationAfterConfigurationChange(t *testin
 	}
 	interrupted := errors.New("original claim publication interrupted")
 	var requestPath string
-	store, err := persistence.NewStore(f.stateDir, runPersistenceConfig(persistence.Config{
-		PackageDigest: f.envelope.PackageDigest, DefinitionSource: f.envelope.DefinitionSource,
-		InstalledTargetIdentity: f.envelope.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire,
-		FaultInjector: func(point persistence.FaultPoint) error {
-			if point != persistence.FaultIntentBefore {
-				return nil
-			}
-			snapshot, err := f.engine.Load()
-			if err != nil {
-				return err
-			}
-			attempt, ok := snapshot.State.AttemptForAction(action)
-			if !ok {
-				return nil
-			}
-			ref, ok := snapshot.State.ExecutionRef(attempt.Task)
-			if !ok {
-				return nil
-			}
-			path := filepath.Join(ExecutionDirectory(run.WorkerMaterials[action], ref), "native-request.json")
-			if _, err := os.Stat(path); os.IsNotExist(err) {
-				return nil
-			} else if err != nil {
-				return err
-			}
-			requestPath = path
-			return interrupted
-		},
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	configuration := workflow.Config{}
-	configuration.Definition, configuration.Registry = f.definition, definition.WorkflowRegistry()
-	configuration.NativeRoot, configuration.Capacity = f.root, storedRunCapacity(t, f)
-	engine, err := runstate.New(store, configuration, f.dependencies.runSources(f.root, f.admission, f.runtimeFiles))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.store, f.engine = store, engine
+	interruptCommits(t, f, func(point testkit.FaultPoint) error {
+		if point != testkit.FaultBeforeCommit {
+			return nil
+		}
+		snapshot, err := f.engine.Load()
+		if err != nil {
+			return err
+		}
+		attempt, ok := snapshot.State.AttemptForAction(action)
+		if !ok {
+			return nil
+		}
+		ref, ok := snapshot.State.ExecutionRef(attempt.Task)
+		if !ok {
+			return nil
+		}
+		path := filepath.Join(ExecutionDirectory(run.WorkerMaterials[action], ref), "native-request.json")
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		requestPath = path
+		return interrupted
+	})
 	if _, err := f.prepareExecution(t.Context(), action, session); !errors.Is(err, interrupted) {
 		t.Fatal("original pre-claim publication was not interrupted", err)
 	}

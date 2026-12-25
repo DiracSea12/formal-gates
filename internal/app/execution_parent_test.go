@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
@@ -241,7 +242,7 @@ func TestExecutionParentKeepsIndependentDesignProgressWithoutItsThread(t *testin
 	if err != nil || requestID == "" {
 		t.Fatal("the refused design launch has no recovery choice", err)
 	}
-	choice, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(requestID), token, "fresh")
+	choice, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(requestID), token, "fresh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -795,7 +796,7 @@ func TestExecutionParentUsageCountsOnlyTheSignedDispatchTurns(t *testing.T) {
 			return event, os.WriteFile(change.path, change.body, 0600)
 		}, nil)
 		var fingerprint *persistence.FingerprintChangedError
-		if !errors.As(err, &fingerprint) || fingerprint.Committed || changed {
+		if !errors.As(err, &fingerprint) || changed {
 			t.Fatal("changed dispatch evidence reached the cost ledger", change.path, err)
 		}
 		if err := os.WriteFile(change.path, before, 0600); err != nil {

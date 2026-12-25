@@ -149,7 +149,7 @@ func TestCancellationKeepsInFlightMessageDeliveryOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			decision, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
+			decision, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
 			if err != nil {
 				t.Fatal(err)
 			}

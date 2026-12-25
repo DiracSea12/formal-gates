@@ -69,7 +69,7 @@ func newInstalledStartProject(t *testing.T) installedStartProject {
 	write("requirements.md", "# Application\n\n## 需求点\n\n### REQ-001：Installed native workflow\n\n#### 要求\nReview the application through the installed native workflow.\n\n#### 验收条件\n- AC-001：Keep the admitted host and native base.\n\n#### 来源\nUser contract.\n")
 	write("design.md", "# Design\nUse the admitted installation and the native Git provider.\n")
 	write("app.go", "package main\nfunc main() {}\n")
-	write(".gitignore", ".gates/\n.formal-gates-resources/\n.claude/\n.codex/\nAGENTS.md\n")
+	write(".gitignore", ".gates/\n.claude/\n.codex/\nAGENTS.md\n")
 	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Installed workflow"}, {"config", "user.email", "workflow@example.invalid"}, {"config", "core.autocrlf", "false"}, {"add", "."}, {"commit", "-qm", "Application"}} {
 		p.git(t, args...)
 	}
@@ -206,16 +206,6 @@ func (p installedStartProject) install(t *testing.T, provider, scope string) {
 		args = append(args, "--project", p.project)
 	}
 	p.call(t, nil, args...)
-	p.call(t, nil, append(args, "--bootstrap")...)
-	path := filepath.Join(p.home, ".formal-gates", "registry.json")
-	data, err := os.ReadFile(path + ".bootstrap.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt installation.BootstrapReceipt
-	if err := json.Unmarshal(data, &receipt); err != nil || !receipt.Accepted || receipt.StateCreated || len(receipt.Records) == 0 || receipt.PackageDigest == "" {
-		t.Fatalf("actual bootstrap receipt: %+v err=%v", receipt, err)
-	}
 }
 
 // confirmation simulates the host's native form reply over the installed MCP

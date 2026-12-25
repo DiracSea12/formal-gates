@@ -453,7 +453,7 @@ type HostActionReceipt struct {
 type State struct {
 	FlowSelection *FlowSelection         `json:"flowSelection,omitempty"`
 	TaskMessages  map[string]TaskMessage `json:"taskMessages,omitempty"`
-	Settings      *settings.Effective    `json:"settings,omitempty"`
+	Settings      settings.Effective     `json:"settings"`
 	// AppliedConfigurations is the ordered applied-value history of the
 	// configuration bound by Settings.ConfigurationName.
 	AppliedConfigurations []AppliedConfiguration       `json:"appliedConfigurations,omitempty"`
@@ -470,20 +470,13 @@ type State struct {
 	// InitialSnapshot is the immutable native HEAD accepted at Start.
 	// It owns the first development source and target identity before a promotion.
 	InitialSnapshot string `json:"initialSnapshot,omitempty"`
-	// PromotedSnapshot 是已绑定晋升的候选快照身份（与 PromotedDigest 同
-	// 事务写入）；终态边界在两者绑定前保持等待。
-	PromotedSnapshot string `json:"promotedSnapshot,omitempty"`
-	// PromotedDigest 是晋升绑定的内容身份（原生树摘要）：与当前 wave 已
-	// 验证最终候选的 digest 相等才构成收口事实——晋升证明的是「这份已验
-	// 证内容」，不是任意一个原生身份。
-	PromotedDigest     string                     `json:"promotedDigest,omitempty"`
+	// CandidatePromotion 绑定已晋升候选的快照与内容身份：内容身份与当前 wave
+	// 已验证最终候选的 digest 相等才构成收口事实——晋升证明的是「这份已验
+	// 证内容」，不是任意一个原生身份。终态边界在它绑定前保持等待。
 	CandidatePromotion *CandidatePromotionReceipt `json:"candidatePromotion,omitempty"`
-	// QAWorktree projects the active blackbox design role. NativeResources owns
-	// the native registration and cleanup obligation after the projection clears.
-	QAWorktree       string                    `json:"qaWorktree,omitempty"`
-	Validation       *Validation               `json:"validation,omitempty"`
-	DispatchBindings map[string]WorkBinding    `json:"dispatchBindings,omitempty"`
-	RejectedResults  map[string]RejectedResult `json:"rejectedResults,omitempty"`
+	Validation         *Validation                `json:"validation,omitempty"`
+	DispatchBindings   map[string]WorkBinding     `json:"dispatchBindings,omitempty"`
+	RejectedResults    map[string]RejectedResult  `json:"rejectedResults,omitempty"`
 	PlanningState
 	Tasks map[TaskKey]Task `json:"tasks"`
 	// Run metadata is owned by the engine façade but persisted with the same
@@ -812,12 +805,6 @@ func (s *State) normalizeCollections() {
 	}
 	if s.ReconciledEffects == nil {
 		s.ReconciledEffects = map[string]ReconciledEffect{}
-	}
-	// 两条 series 均无动作绑定的格式使用初始账本；只有一条绑定的部分
-	// 投影由加载/提交边界的 review.Validate 拒绝。
-	if s.ReviewSeries.ProductReview.Action == "" && s.ReviewSeries.StartReadiness.Action == "" {
-		configuration := s.AppliedConfiguration()
-		s.ReviewSeries = review.NewSetWithLimits(configuration.RoundLimit("product-review"), configuration.RoundLimit("tech-review"), 0)
 	}
 	// An empty local ledger is seeded from this run's original intake receipt.
 	if len(s.RequirementRevisions) == 0 && s.IntakeReceipt != nil {

@@ -3,7 +3,6 @@ package persistence
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,15 +14,10 @@ import (
 	"formal-gates/internal/engine/definition"
 )
 
-// 状态目录内的协议文件名。temp 文件名形如 ".state.json.<random>.tmp"，
-// 前后缀用于识别崩溃遗留的暂存文件，Recover 对账时清扫不被 intent
-// 引用的残留。
+// 状态目录内的协议文件名。
 const (
-	stateFileName  = "state.json"
-	intentFileName = "state.json.intent"
-	lockFileName   = "write.lock"
-	tempPrefix     = ".state.json."
-	tempSuffix     = ".tmp"
+	stateFileName = "state.json"
+	lockFileName  = "write.lock"
 )
 
 // Config 是 Store 的身份配置。本包只做信封校验，安装身份摘要的实际计算
@@ -39,7 +33,6 @@ type Config struct {
 	PackageDigest           string
 	DefinitionSource        string
 	InstalledTargetIdentity string
-	FaultInjector           func(FaultPoint) error
 	// AcquireAdmission admits the owning installation before any Store lock.
 	// Its release keeps that admission valid through the actual write window.
 	// Standalone persistence/protocol callers can omit installation integration;
@@ -64,8 +57,8 @@ type Transaction struct {
 	// ExpectedFingerprint 是调用方 Observe 得到的外部事实指纹（例如
 	// decision.Observation.Digest 的结果）；空值拒绝。
 	ExpectedFingerprint string
-	// CollectFingerprint 在锁内重验指纹时调用（写前、写后各一次），
-	// 必须重新收集外部事实而不是返回缓存值。
+	// CollectFingerprint 在锁内替换状态文件之前调用，必须重新收集外部事实
+	// 而不是返回缓存值。
 	CollectFingerprint func() (string, error)
 	// Content 是新状态内容；nil 拒绝。内容结构对本包不透明。
 	Content any
@@ -76,7 +69,7 @@ type SaveResult struct {
 	Revision uint64
 }
 
-// Store 管理一个隔离状态目录的 engine state 读取、写入与崩溃恢复。
+// Store 管理一个隔离状态目录的 engine state 读取与写入。
 type Store struct {
 	dir string
 	cfg Config
@@ -115,13 +108,6 @@ func (v *verifiedDocument) remember(data []byte, doc *document) {
 // Envelope returns the store's exact version binding for durable evidence.
 func (s *Store) Envelope() Envelope { return expectedEnvelope(s.cfg) }
 
-func (s *Store) inject(point FaultPoint) error {
-	if s.cfg.FaultInjector == nil {
-		return nil
-	}
-	return s.cfg.FaultInjector(point)
-}
-
 func (s *Store) acquireAdmission() (func(), error) {
 	if s.cfg.AcquireAdmission == nil {
 		return func() {}, nil
@@ -143,19 +129,13 @@ func NewStore(dir string, cfg Config) (*Store, error) {
 	return &Store{dir: abs, cfg: cfg}, nil
 }
 
-func (s *Store) statePath() string          { return statePath(s.dir) }
-func (s *Store) intentPath() string         { return intentPath(s.dir) }
+func (s *Store) statePath() string          { return StatePath(s.dir) }
 func (s *Store) cleanupIntentPath() string  { return filepath.Join(s.dir, "cleanup.intent.json") }
 func (s *Store) cleanupReceiptPath() string { return filepath.Join(s.dir, "cleanup.receipt.json") }
 func (s *Store) lockPath() string           { return filepath.Join(s.dir, lockFileName) }
 
-// RecoveryFiles are the original files whose publication can wake recovery.
-func RecoveryFiles(dir string) []string {
-	return []string{statePath(dir), intentPath(dir)}
-}
-
-func statePath(dir string) string  { return filepath.Join(dir, stateFileName) }
-func intentPath(dir string) string { return filepath.Join(dir, intentFileName) }
+// StatePath names the one file whose replacement commits a run state in dir.
+func StatePath(dir string) string { return filepath.Join(dir, stateFileName) }
 
 func writeCleanupEvidence(path string, value any) error {
 	data, err := json.Marshal(value)
@@ -166,8 +146,8 @@ func writeCleanupEvidence(path string, value any) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// CleanupTerminal removes the active projection and any persistence protocol
-// scratch files after a run has reached its immutable terminal summary. The
+// CleanupTerminal removes the active projection and any staging file an
+// interrupted publication left behind after a run has reached its immutable terminal summary. The
 // run directory itself, including request.json and terminal-summary.json, is
 // intentionally retained for read-only replay. Cleanup takes the same process
 // and filesystem locks as Save so a concurrent writer cannot be mistaken for
@@ -179,15 +159,7 @@ func (s *Store) CleanupTerminal() error {
 	if complete, err := s.terminalCleanupComplete(); err != nil || complete {
 		return err
 	}
-	admissionRelease, err := s.acquireAdmission()
-	if err != nil {
-		return err
-	}
-	defer admissionRelease()
-	processLock := transactionLock(s.dir)
-	processLock.Lock()
-	defer processLock.Unlock()
-	unlock, err := s.acquireLock()
+	unlock, err := s.acquireWrite()
 	if err != nil {
 		return err
 	}
@@ -208,8 +180,7 @@ func (s *Store) CleanupTerminal() error {
 			}
 			continue
 		}
-		if name != stateFileName && name != intentFileName &&
-			!(strings.HasPrefix(name, tempPrefix) && strings.HasSuffix(name, tempSuffix)) {
+		if name != stateFileName && !atomicfile.IsStagedName(name) {
 			continue
 		}
 		if removeErr := os.Remove(filepath.Join(s.dir, name)); removeErr != nil && !os.IsNotExist(removeErr) {
@@ -361,15 +332,11 @@ func (s *Store) verifyDocument(data []byte) (*document, error) {
 	return &doc, nil
 }
 
-// Save 执行一次完整写事务：
-//
-//	加锁重读/信封与摘要校验 → 对账已有事务 → revision CAS → 写前指纹重验 →
-//	persist intent → execute（原子 rename）→ observe/reconcile →
-//	commit result（写后指纹重验 + 清除 intent）
-//
-// 本次事务的输入、CAS 与写前指纹拒绝均发生在本次 persist intent 之前，
-// 不留下本次 intent/temp。锁内对账可能先提交已有的完整持久事务，再按
-// 对账后的 revision 拒绝本次过期输入。锁文件属于目录互斥机制。
+// Save commits one state: under the directory lock it checks the stored
+// envelope, digest and revision, re-reads the external facts, and replaces the
+// state file atomically. A process lost before the replacement leaves the
+// previous state, one lost after it leaves the new state; the caller replays
+// its event against whichever it finds.
 func (s *Store) Save(tx Transaction) (SaveResult, error) {
 	if tx.Content == nil {
 		return SaveResult{}, fmt.Errorf("persistence: save: content is required")
@@ -380,154 +347,110 @@ func (s *Store) Save(tx Transaction) (SaveResult, error) {
 	if strings.TrimSpace(tx.ExpectedFingerprint) == "" {
 		return SaveResult{}, fmt.Errorf("persistence: save: ExpectedFingerprint is required")
 	}
-	admissionRelease, err := s.acquireAdmission()
-	if err != nil {
-		return SaveResult{}, err
-	}
-	defer admissionRelease()
-	processLock := transactionLock(s.dir)
-	processLock.Lock()
-	defer processLock.Unlock()
-	unlock, err := s.acquireLock()
+	unlock, err := s.acquireWrite()
 	if err != nil {
 		return SaveResult{}, err
 	}
 	defer unlock()
 
-	// 对账先校验当前信封与摘要，再接纳已有事务；本次 CAS 不使用
-	// 接纳前的 revision，也不覆盖尚未对账的 intent。
-	recovery, err := s.recoverLocked()
+	current, err := s.readLockedDocument()
 	if err != nil {
 		return SaveResult{}, err
 	}
-	observedRevision := recovery.Revision
-	if observedRevision != tx.ExpectedRevision {
+	var revision uint64
+	if current != nil {
+		revision = current.Revision
+	}
+	if revision != tx.ExpectedRevision {
 		return SaveResult{}, &RevisionConflictError{
-			Path: s.statePath(), Expected: tx.ExpectedRevision, Observed: observedRevision,
+			Path: s.statePath(), Expected: tx.ExpectedRevision, Observed: revision,
 		}
 	}
-
-	// 写前指纹重验：外部事实已变则直接拒绝（外部事实变化
-	// 释放锁重算，不依据过期 HEAD 或需求摘要推进）。
 	fingerprint, err := tx.CollectFingerprint()
 	if err != nil {
-		return SaveResult{}, fmt.Errorf("persistence: save: fingerprint before write: %w", err)
+		return SaveResult{}, fmt.Errorf("persistence: save: collect fingerprint: %w", err)
 	}
 	if fingerprint != tx.ExpectedFingerprint {
-		return SaveResult{}, &FingerprintChangedError{
-			Phase: FingerprintPhaseBefore, Expected: tx.ExpectedFingerprint, Observed: fingerprint,
-		}
+		return SaveResult{}, &FingerprintChangedError{Expected: tx.ExpectedFingerprint, Observed: fingerprint}
 	}
 
-	// ---- 1. persist intent：完整新文档先原子落盘到暂存文件并 fsync，
-	// 再写 intent 记录。intent 存在即代表一次未完结提交，此后崩溃由
-	// Recover 对账。revision 单调 +1，仅用于 CAS。
 	content, err := json.Marshal(tx.Content)
 	if err != nil {
 		return SaveResult{}, fmt.Errorf("persistence: save: encode content: %w", err)
 	}
-	doc := newDocument(s.cfg, tx.ExpectedRevision+1, contentDigestOf(content), content)
-	tempName, err := s.writeTempDocument(doc)
+	doc := newDocument(s.cfg, revision+1, contentDigestOf(content), content)
+	data, err := definition.CanonicalJSON(doc)
 	if err != nil {
 		return SaveResult{}, err
 	}
-	if err := s.inject(FaultIntentBefore); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeTemp(tempName)
+	if err := atomicfile.Publish(s.statePath(), data, 0o600, false); err != nil {
 		return SaveResult{}, err
-	}
-	intent := intentRecord{
-		Target:           stateFileName,
-		Temp:             tempName,
-		ExpectedRevision: tx.ExpectedRevision,
-		NextRevision:     doc.Revision,
-		ContentDigest:    doc.ContentDigest,
-	}
-	if err := s.writeIntent(intent); err != nil {
-		s.removeTemp(tempName)
-		return SaveResult{}, err
-	}
-	if err := s.inject(FaultIntentAfter); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
-		s.removeTemp(tempName)
-		return SaveResult{}, err
-	}
-
-	// ---- 2. execute：暂存文件原子替换最终状态文件并 fsync 目录。进程
-	// 内失败时自清理本轮 intent/temp；真正崩溃则留给 Recover 对账。
-	if err := s.inject(FaultExecuteBefore); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
-		s.removeTemp(tempName)
-		return SaveResult{}, err
-	}
-	if err := s.executeCommit(tempName); err != nil {
-		s.removeIntent()
-		s.removeTemp(tempName)
-		return SaveResult{}, err
-	}
-	if err := s.inject(FaultExecuteAfter); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
-		return SaveResult{}, err
-	}
-
-	// ---- 3. observe/reconcile：重读最终文件，核对信封、摘要与 revision
-	// 恰为 intent 声明的终态。
-	if err := s.inject(FaultObserveBefore); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
-		return SaveResult{}, err
-	}
-	reread, err := s.readLockedDocument()
-	if err != nil {
-		s.removeIntent()
-		return SaveResult{}, fmt.Errorf("persistence: save: observe after commit: %w", err)
-	}
-	if reread == nil || reread.Revision != intent.NextRevision || reread.ContentDigest != intent.ContentDigest {
-		s.removeIntent()
-		return SaveResult{}, fmt.Errorf(
-			"persistence: save: observe after commit: %s is not at intent revision %d (digest %s)",
-			s.statePath(), intent.NextRevision, intent.ContentDigest)
-	}
-
-	// ---- 4. commit result：写后指纹重验，然后清除 intent，提交完结。
-	// 写后变化不回滚（提交已原子完整且内部自洽），以 Committed=true
-	// 报告对账路径：调用方必须重新观察外部事实并重算。
-	fingerprintAfter, ferr := tx.CollectFingerprint()
-	if ferr != nil {
-		_ = s.removeIntent()
-		return SaveResult{Revision: doc.Revision}, fmt.Errorf(
-			"persistence: save: committed revision %d but fingerprint re-verification failed: %w", doc.Revision, ferr)
-	}
-	if fingerprintAfter != tx.ExpectedFingerprint {
-		_ = s.removeIntent()
-		return SaveResult{Revision: doc.Revision}, &FingerprintChangedError{
-			Phase: FingerprintPhaseAfter, Committed: true,
-			Expected: tx.ExpectedFingerprint, Observed: fingerprintAfter,
-		}
-	}
-	if err := s.removeIntent(); err != nil {
-		return SaveResult{Revision: doc.Revision}, err
-	}
-	if err := s.inject(FaultCommitResponseLost); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		return SaveResult{Revision: doc.Revision}, &CommitResponseLostError{Revision: doc.Revision}
 	}
 	return SaveResult{Revision: doc.Revision}, nil
+}
+
+// acquireWrite admits the owning installation and takes the process and
+// directory locks every change to the state directory holds.
+func (s *Store) acquireWrite() (func(), error) {
+	admissionRelease, err := s.acquireAdmission()
+	if err != nil {
+		return nil, err
+	}
+	processLock := transactionLock(s.dir)
+	processLock.Lock()
+	unlock, err := s.acquireLock()
+	if err != nil {
+		processLock.Unlock()
+		admissionRelease()
+		return nil, err
+	}
+	return func() {
+		unlock()
+		processLock.Unlock()
+		admissionRelease()
+	}, nil
+}
+
+// RemoveStaged removes the staging files a lost process left in the state
+// directory. Every publication there holds the installation admission, so none
+// is in progress under it. Without such a file this takes no lock and writes
+// nothing.
+func (s *Store) RemoveStaged() error {
+	if staged, err := s.stagedFiles(); err != nil || len(staged) == 0 {
+		return err
+	}
+	unlock, err := s.acquireWrite()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	staged, err := s.stagedFiles()
+	if err != nil {
+		return err
+	}
+	for _, path := range staged {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) stagedFiles() ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var staged []string
+	for _, entry := range entries {
+		if atomicfile.IsStagedName(entry.Name()) {
+			staged = append(staged, filepath.Join(s.dir, entry.Name()))
+		}
+	}
+	return staged, nil
 }
 
 // newDocument 由当前身份构造带信封的完整文档。
@@ -539,101 +462,4 @@ func newDocument(cfg Config, revision uint64, contentDigest string, content []by
 		ContentDigest: contentDigest,
 		Content:       append(json.RawMessage(nil), content...),
 	}
-}
-
-// writeTempDocument 把完整新文档写入目录内暂存文件，fsync 后返回文件
-// 名（目录内相对名）。暂存文件是 intent 的执行载体：内容与最终文件
-// 完全一致，execute 段只做原子 rename。
-func (s *Store) writeTempDocument(doc *document) (string, error) {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return "", err
-	}
-	data, err := definition.CanonicalJSON(doc)
-	if err != nil {
-		return "", err
-	}
-	tmp, err := os.CreateTemp(s.dir, tempPrefix+"*"+tempSuffix)
-	if err != nil {
-		return "", err
-	}
-	name := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-		return "", err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-		return "", err
-	}
-	if err := s.inject(FaultTempSyncBefore); err != nil {
-		_ = tmp.Close()
-		if !errors.Is(err, ErrInjectedCrash) {
-			_ = os.Remove(name)
-		}
-		return "", err
-	}
-	if err := atomicfile.Sync(tmp); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-		return "", err
-	}
-	if err := s.inject(FaultTempSyncAfter); err != nil {
-		_ = tmp.Close()
-		if !errors.Is(err, ErrInjectedCrash) {
-			_ = os.Remove(name)
-		}
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return "", err
-	}
-	return filepath.Base(name), nil
-}
-
-// writeIntent 落盘 intent 记录（O_TRUNC 直写 + fsync）。intent 是对账
-// 锚点：写它的时候 rename 尚未发生，部分写入的坏 intent 只会被对账
-// 判为残留并清除，不会破坏现状，因此不需要自身的两级原子写。
-func (s *Store) writeIntent(intent intentRecord) error {
-	data, err := definition.CanonicalJSON(intent)
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(s.intentPath(), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := atomicfile.Sync(file); err != nil {
-		_ = file.Close()
-		return err
-	}
-	return file.Close()
-}
-
-// executeCommit 是 execute 段单点：暂存文件原子替换最终状态文件，
-// 随后按平台策略同步目录，使 rename 持久。
-func (s *Store) executeCommit(tempName string) error {
-	if err := atomicfile.Replace(filepath.Join(s.dir, tempName), s.statePath()); err != nil {
-		return err
-	}
-	return syncDirectory(s.dir)
-}
-
-// removeIntent 清除 intent 记录（提交完结或判定残留）；不存在视为成功。
-func (s *Store) removeIntent() error {
-	if err := os.Remove(s.intentPath()); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
-}
-
-// removeTemp 清除暂存文件，失败只忽略（Recover 的残留清扫兜底）。
-func (s *Store) removeTemp(name string) {
-	_ = os.Remove(filepath.Join(s.dir, name))
 }

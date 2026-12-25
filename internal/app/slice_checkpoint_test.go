@@ -15,7 +15,6 @@ import (
 
 	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
@@ -295,7 +294,7 @@ func TestSliceCheckpointRequiresAllDeliveryFacts(t *testing.T) {
 				snapshotCommitOne(t, child.f.vcs.Root(), "different delivery")
 				_, err = child.f.Drive()
 			case "tree":
-				err = child.f.engine.CheckpointSlice(state.PromotedSnapshot, strings.Repeat("1", 40), nil, "", runstate.Observation{})
+				err = child.f.engine.CheckpointSlice(state.PromotedSnapshot(), strings.Repeat("1", 40), nil, "", runstate.Observation{})
 			case "barrier":
 				parent, e := testDependencies().Open(child.f.root, state.SliceChild.MasterRunID)
 				if e != nil {
@@ -306,13 +305,13 @@ func TestSliceCheckpointRequiresAllDeliveryFacts(t *testing.T) {
 					t.Fatal(e)
 				}
 				child.drive()
-				err = child.f.engine.CheckpointSlice(state.PromotedSnapshot, state.PromotedDigest, nil, "", runstate.Observation{})
+				err = child.f.engine.CheckpointSlice(state.PromotedSnapshot(), state.PromotedDigest(), nil, "", runstate.Observation{})
 				child.drive()
 			case "abort":
 				child.run = decideAbort(t, child.f)
-				err = child.f.engine.CheckpointSlice(state.PromotedSnapshot, state.PromotedDigest, nil, "", runstate.Observation{})
+				err = child.f.engine.CheckpointSlice(state.PromotedSnapshot(), state.PromotedDigest(), nil, "", runstate.Observation{})
 			case "independent-seal":
-				err = child.f.engine.SealTerminal(state.PromotedSnapshot, runstate.Observation{})
+				err = child.f.engine.SealTerminal(state.PromotedSnapshot(), runstate.Observation{})
 			}
 			if err == nil {
 				t.Fatalf("%s was accepted", kind)
@@ -421,7 +420,7 @@ func TestSliceChildPromotionReachesRecoverableCheckpoint(t *testing.T) {
 					}
 				}
 			}
-			tree, err := child.git.TreeDigest(before.PromotedSnapshot)
+			tree, err := child.git.TreeDigest(before.PromotedSnapshot())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -434,7 +433,7 @@ func TestSliceChildPromotionReachesRecoverableCheckpoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			assigned := membership.State.SliceChildren[before.SliceChild.SliceID]
-			if assigned == "" || assigned != child.f.runID || r.Status != workflow.PhaseSliceReady || r.ChildRunID != assigned || r.MasterRunID != before.SliceChild.MasterRunID || r.SliceID != before.SliceChild.SliceID || r.Envelope != child.f.envelope || r.Snapshot != before.PromotedSnapshot || r.Tree != tree || r.Digest != tree || r.RequirementRevision != child.revision || !reflect.DeepEqual(r.Topology, *before.Topology) || !r.RouteConfirmed || !reflect.DeepEqual(r.SelectedGates, before.SelectedGates) {
+			if assigned == "" || assigned != child.f.runID || r.Status != workflow.PhaseSliceReady || r.ChildRunID != assigned || r.MasterRunID != before.SliceChild.MasterRunID || r.SliceID != before.SliceChild.SliceID || r.Envelope != child.f.envelope || r.Snapshot != before.PromotedSnapshot() || r.Tree != tree || r.Digest != tree || r.RequirementRevision != child.revision || !reflect.DeepEqual(r.Topology, *before.Topology) || !r.RouteConfirmed || !reflect.DeepEqual(r.SelectedGates, before.SelectedGates) {
 				t.Fatalf("receipt bindings = %+v", r)
 			}
 			if content, err := (vcs.ExecRunner{}).Run(child.f.vcs.Root(), "git", "show", r.Snapshot+":app_test.go"); err != nil || content != "package main" {
@@ -580,7 +579,7 @@ func TestSliceReceiptRemainsFrozenAcrossReplayAndLaterCommits(t *testing.T) {
 func TestSliceCheckpointRecoveryUsesTheSameFrozenReceipt(t *testing.T) {
 	requireEndToEnd(t)
 	t.Parallel()
-	for _, point := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
+	for _, point := range []testkit.FaultPoint{testkit.FaultBeforeCommit, testkit.FaultAfterCommit} {
 		t.Run(string(point), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "owner.jsonl")
 			writeTranscript(t, path, []string{intervalBaseLine})
@@ -590,32 +589,18 @@ func TestSliceCheckpointRecoveryUsesTheSameFrozenReceipt(t *testing.T) {
 			if _, _, err := child.f.engine.Drive(runstate.Observation{}); err != nil {
 				t.Fatal(err)
 			}
-			store, err := persistence.NewStore(child.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: child.f.envelope.PackageDigest, DefinitionSource: child.f.envelope.DefinitionSource, InstalledTargetIdentity: child.f.envelope.InstalledTargetIdentity, AcquireAdmission: child.f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-				if at == point {
-					return &persistence.InjectedCrashError{Point: at}
-				}
-				return nil
-			}}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			engineConfiguration := workflow.Config{}
-			engineConfiguration.Definition = child.f.definition
-			engineConfiguration.Registry = definition.WorkflowRegistry()
-			engineConfiguration.Capacity = 16
-			eng, err := runstate.New(store, engineConfiguration, testDependencies().runSources(child.f.root, child.f.admission, child.f.runtimeFiles))
-			if err != nil {
-				t.Fatal(err)
-			}
-			child.f.store, child.f.engine = store, eng
-			if _, err := child.f.Drive(); err == nil {
-				t.Fatal("checkpoint fault did not interrupt")
+			interruptNextCommit(t, child.f, point)
+			if err := testkit.UntilProcessLost(func() error {
+				_, err := child.f.Drive()
+				return err
+			}); !errors.Is(err, testkit.ErrProcessLost) {
+				t.Fatal("checkpoint fault did not interrupt", err)
 			}
 			if _, err := os.Stat(filepath.Join(child.f.stateDir, "slice-receipt.json")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("sidecar published across interruption: %v", err)
 			}
 			var frozen *workflow.SliceReceipt
-			if point != persistence.FaultIntentBefore {
+			if point != testkit.FaultBeforeCommit {
 				frozen = driverState(t, child).SliceReceipt
 				if frozen == nil {
 					t.Fatal("post-commit interruption lost checkpoint")

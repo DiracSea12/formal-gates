@@ -77,7 +77,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.request["read_only"], s.request["prompt"] = material.ReadOnly, material.Prompt
-				s.request["engine"] = map[string]any{"workerMaterial": map[string]any{"path": path, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID, "readOnly": material.ReadOnly}}
+				s.request["engine"] = map[string]any{"workerMaterial": map[string]any{"path": path, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID, "readOnly": material.ReadOnly}, "execution": map[string]any{"executionId": filepath.Base(s.directory)}}
 				s.peer.Answer = answer
 				s.save(t)
 				if err := writeAtomicJSON(filepath.Join(s.directory, "process.json"), map[string]any{"pid": os.Getpid()}); err != nil {
@@ -106,7 +106,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			mutation := map[string]any{"action": "create", "name": "app.go", "content": "package app\n"}
 			s.peer.Reverse = []any{map[string]any{"method": "item/tool/call", "params": map[string]any{"callId": "create", "tool": nativeWorkspaceTool, "arguments": mutation}}}
 			s.peer.Replies = []any{map[string]any{"success": false, "contentItems": []any{map[string]any{"type": "inputText", "text": "issued action is read-only"}}}}
-			command := fmt.Sprintf("printf checked; printf diagnostic >&2; printf x >> \"$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count\"; exit %d", sample.exit)
+			command := fmt.Sprintf("sh -c 'printf checked; printf diagnostic >&2; printf x >> \"$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count\"; exit %d'", sample.exit)
 			first, initial := execute(map[string]any{"summary": "Prepared the declared source check", "remainingWork": "Create the confirmed app.go", "commands": []string{command}})
 			if !initial.ReadOnly {
 				t.Fatal("unprepared EDIT call allowed workspace writes")
@@ -138,7 +138,11 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 				t.Fatal("preparation did not retain the original unfinished development duty", err)
 			}
 			input.Validation.Development.Result = &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: prepared.Result.ActionID, Outcome: prepared.Result.Outcome, Validation: prepared.Result.Validation}, Digest: evidence.Digest}
-			s.request["identity"] = first["identity"]
+			continuation, err := codexContinuationEvidence(s.directory, textOf(first["identity"]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.request["sourceResult"], s.request["continuation"] = "prepared", codexPlain(t, continuation)
 			s.directory = filepath.Join(filepath.Dir(s.directory), "continued")
 			result, err := json.Marshal(map[string]any{"written": true, "checks": []any{map[string]any{"check": 1, "exitCode": sample.exit, "error": "", "stdout": "checked", "stderr": "diagnostic"}}})
 			if err != nil {
@@ -159,13 +163,10 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 					t.Fatalf("original mutation/check %s = %q: %v", name, body, err)
 				}
 			}
-			context, err := readJSONFile(filepath.Join(s.directory, nativeToolContextFile))
-			if err != nil {
-				t.Fatal(err)
-			}
 			edits := 0
-			for number, fact := range listOf(getOf(context, "facts")) {
-				if getOf(fact, "kind") != "edit" {
+			facts := readTestFile(t, filepath.Join(filepath.Dir(s.directory), "tool-facts.jsonl"))
+			for number, fact := range strings.Split(strings.TrimSpace(facts), "\n") {
+				if getOf(decodeTestJSON(t, fact), "kind") != "edit" {
 					continue
 				}
 				edits++

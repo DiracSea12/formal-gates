@@ -45,7 +45,7 @@ func RepairPromotionFixture(t *testing.T, root string, admission *Admission, dep
 		t.Fatal(err)
 	}
 	ensureEditableConfiguration(t, root)
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: admission, Owner: OwnerBinding{Session: "fixture-controller"}, Request: StartRequest{RunID: "validation", Provider: admission.Provider, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}}, dependencies)
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Admission: admission, Owner: OwnerBinding{Session: "fixture-controller"}, Request: StartRequest{RunID: "validation", Provider: admission.Provider, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}}, dependencies)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func prepareRepairPromotion(t *testing.T, original *validationDriver, plan *deve
 	if err := IdentifyIntake(&preview.IntakeCandidate); err != nil {
 		t.Fatal(err)
 	}
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: &original.f.admission, Owner: OwnerBinding{Session: "fixture-controller"}, Request: StartRequest{RunID: "program-repair", Provider: original.host(), BaseSnapshot: original.run.BaseSnapshot, IntakeConfirmationReceipt: preview.IntakeCandidate}}, original.f.dependencies)
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Admission: &original.f.admission, Owner: OwnerBinding{Session: "fixture-controller"}, Request: StartRequest{RunID: "program-repair", Provider: original.host(), BaseSnapshot: original.run.BaseSnapshot, IntakeConfirmationReceipt: preview.IntakeCandidate}}, original.f.dependencies)
 	if err != nil {
 		t.Fatal(err)
 	}

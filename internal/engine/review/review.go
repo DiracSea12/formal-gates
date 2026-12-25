@@ -11,8 +11,6 @@ package review
 import (
 	"fmt"
 	"slices"
-
-	"formal-gates/internal/settings"
 )
 
 // Action 是开发前审查动作的封闭枚举，恰两值；Controller 按 run 与动作各自
@@ -83,13 +81,8 @@ type Set struct {
 	StartReadiness Series `json:"startReadiness"`
 }
 
-// NewSet 建立两条 series 的初始态：PENDING、配置默认上限、账本非 nil、
-// 容量投影齐平。
-func NewSet() Set {
-	return NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
-}
-
-// NewSetWithLimits records each series' effective value at creation.
+// NewSetWithLimits 建立两条 series 的初始态：PENDING、账本非 nil、容量投影
+// 齐平，并记录各自创建时生效的上限。
 func NewSetWithLimits(product, technical int, revision uint64) Set {
 	return Set{
 		ProductReview:  newSeries(ProductReview, product, revision),
@@ -122,15 +115,14 @@ func (s *Set) seriesFor(action Action) (*Series, error) {
 
 func newSeries(action Action, limit int, revision uint64) Series {
 	return Series{
-		Action:           action,
-		ActivationSource: activationWorkflowStart,
-		AutomaticLimit:   limit,
-		LimitHistory:     []LimitInterval{{Value: limit, Revision: revision}},
-		DispatchRounds:   map[string]RoundExecution{},
-		Authorizations:   []RoundAuthorization{},
-		RawCandidates:    []RawCandidate{},
-		Adjudications:    []Adjudication{},
-		Corrections:      []CorrectionReceipt{},
+		Action:         action,
+		AutomaticLimit: limit,
+		LimitHistory:   []LimitInterval{{Value: limit, Revision: revision}},
+		DispatchRounds: map[string]RoundExecution{},
+		Authorizations: []RoundAuthorization{},
+		RawCandidates:  []RawCandidate{},
+		Adjudications:  []Adjudication{},
+		Corrections:    []CorrectionReceipt{},
 		Effective: EffectiveStatus{
 			Status:             statusPending,
 			Source:             activationWorkflowStart,
@@ -146,10 +138,9 @@ type Series struct {
 	LimitHistory []LimitInterval `json:"limitHistory"`
 	// DispatchRounds keeps the logical admission when a replacement receives
 	// a newer dispatch revision. Candidates still own completed-round counts.
-	DispatchRounds   map[string]RoundExecution `json:"dispatchRounds"`
-	Action           Action                    `json:"action"`
-	ActivationSource string                    `json:"activationSource"`
-	AutomaticLimit   int                       `json:"automaticLimit"`
+	DispatchRounds map[string]RoundExecution `json:"dispatchRounds"`
+	Action         Action                    `json:"action"`
+	AutomaticLimit int                       `json:"automaticLimit"`
 	// RoundEpoch is the state revision of the latest user-initiated
 	// requirement redo of this series. Only rounds admitted from it on count
 	// against the automatic limit, which bounds review→fix→re-review loops.

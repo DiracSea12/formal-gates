@@ -12,7 +12,6 @@ import (
 func adjudicationState(t *testing.T) (*fixtureEngine, *State, FindingJudgment) {
 	t.Helper()
 	e, s, _ := guardPipelineFixture(t)
-	s.NativeRoot = ""
 	s.Validation.Document = requirement.FrozenRequirementProjection{Content: "confirmed requirement"}
 	wave := s.currentValidationWave()
 	wave.Status = "ADJUDICATING"

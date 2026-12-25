@@ -77,17 +77,17 @@ func TestInternalStepBindingRequired(t *testing.T) {
 
 func TestInternalStepExecutionPersistsOnceAcrossRecovery(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
-		t.Run(string(fault), func(t *testing.T) {
+	lost := errors.New("process lost")
+	for _, committed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "lost before commit", true: "lost after commit"}[committed], func(t *testing.T) {
 			compiled, registry := extensionDefinition(t)
 			dir := t.TempDir()
-			inject := false
-			store, err := persistence.NewStore(dir, persistence.Config{PackageDigest: "sha256:test-package", FaultInjector: func(point persistence.FaultPoint) error {
-				if inject && point == fault {
-					inject = false
-					return persistence.ErrInjectedCrash
+			interrupted := false
+			store, err := persistence.NewStore(dir, persistence.Config{PackageDigest: "sha256:test-package", AcquireAdmission: func() (func(), error) {
+				if interrupted {
+					return nil, lost
 				}
-				return nil
+				return func() {}, nil
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -104,14 +104,11 @@ func TestInternalStepExecutionPersistsOnceAcrossRecovery(t *testing.T) {
 			if err := engine.InitWithMetadata(view, testProvider, fixtureObservation{}, "", nil, "", "", nil); err != nil {
 				t.Fatal(err)
 			}
-			inject = true
-			if _, _, err := engine.Drive(fixtureObservation{}); !errors.Is(err, persistence.ErrInjectedCrash) {
-				t.Fatalf("fault result = %v", err)
+			interrupted = !committed
+			if _, _, err := engine.Drive(fixtureObservation{}); committed != (err == nil) || !committed && !errors.Is(err, lost) {
+				t.Fatalf("interrupted drive = %v", err)
 			}
 			reopenedStore := mustStore(t, dir)
-			if _, err := reopenedStore.Recover(); err != nil {
-				t.Fatal(err)
-			}
 			reopened, err := newFixtureEngine(reopenedStore, config)
 			if err != nil {
 				t.Fatal(err)

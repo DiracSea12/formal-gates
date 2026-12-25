@@ -60,5 +60,21 @@ func (h *ServiceHandle) CloseWindow(ctx context.Context, id string) error {
 }
 
 func (h *ServiceHandle) WindowStatus(ctx context.Context, id string) (bool, *Result, error) {
-	return h.windowStatus(ctx, url.Values{"window": {id}})
+	response, err := requestInstance(ctx, h.Instance, "GET", "/api/window?"+url.Values{"window": {id}}.Encode(), nil)
+	if err != nil {
+		return false, nil, err
+	}
+	defer response.Body.Close()
+	var view struct {
+		Open   bool    `json:"open"`
+		Result *Result `json:"result"`
+		Error  string  `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&view); err != nil {
+		return false, nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return false, nil, fmt.Errorf("window status: %s", view.Error)
+	}
+	return view.Open, view.Result, nil
 }

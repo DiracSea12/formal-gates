@@ -73,7 +73,7 @@ func TestDSHWriterRecoveryPreservesOriginalDuty(t *testing.T) {
 	}
 	caller := host.Call{Provider: host.DeepSeek, Session: op.Parent}
 	for _, fact := range []workflow.ExecutionObservation{facts.Started, facts.Blocked} {
-		view, err := f.ObserveExecution(context.Background(), session, op.Ref, fact, caller)
+		view, err := observeExecution(f, context.Background(), session, op.Ref, fact, caller)
 		if err != nil || len(view.Operations) != 1 || view.Operations[0].Ref != op.Ref || view.Operations[0].Kind != workflow.ExecutionObserve {
 			t.Fatal("unproved writer was replaced", view.Operations, err)
 		}
@@ -90,7 +90,7 @@ func TestDSHWriterRecoveryPreservesOriginalDuty(t *testing.T) {
 	results := make(chan observationResult, len(facts.Concurrent))
 	for _, fact := range facts.Concurrent {
 		go func() {
-			view, err := f.ObserveExecution(context.Background(), session, op.Ref, fact, caller)
+			view, err := observeExecution(f, context.Background(), session, op.Ref, fact, caller)
 			results <- observationResult{view, err}
 		}()
 	}
@@ -114,7 +114,7 @@ func TestDSHWriterRecoveryPreservesOriginalDuty(t *testing.T) {
 		t.Fatal("writer recovery changed the original duty or reused its writer", op, next)
 	}
 	for _, late := range []workflow.ExecutionObservation{facts.Ended, facts.Blocked, facts.Ended} {
-		view, err := f.ObserveExecution(context.Background(), session, op.Ref, late, caller)
+		view, err := observeExecution(f, context.Background(), session, op.Ref, late, caller)
 		if err != nil || len(view.Operations) != 1 || view.Operations[0].Ref != next.Ref || view.Operations[0].Kind != workflow.ExecutionObserve {
 			t.Fatal("replayed or late evidence duplicated a successor", view.Operations, err)
 		}

@@ -3,10 +3,10 @@ package installation
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,13 +50,7 @@ func TestHostDriverPayloadBindsFrozenSourceBytes(t *testing.T) {
 			if _, err := readHostDriver(receipt, tc.driver); err == nil || !strings.Contains(err.Error(), "differs from immutable source package") {
 				t.Fatalf("payload accepted bytes outside the frozen source: %v", err)
 			}
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-			receipt, err = PackageReceipt(source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			receipt.Entries = slices.DeleteFunc(receipt.Entries, func(entry PackageEntry) bool { return entry.Path == tc.driver.source })
 			if _, err := readHostDriver(receipt, tc.driver); err == nil || !strings.Contains(err.Error(), "missing from immutable source package") {
 				t.Fatalf("payload accepted a package without the driver: %v", err)
 			}
@@ -83,7 +77,7 @@ func TestHostDriverInstallationUsesCandidateBytes(t *testing.T) {
 			if runtime.GOOS == "windows" {
 				driverMode = 0o666
 			}
-			for index, body := range []string{"candidate driver one\n", "candidate driver two\n", "candidate driver two\n"} {
+			for _, body := range []string{"candidate driver one\n", "candidate driver two\n", "candidate driver two\n"} {
 				mustWriteValidateTest(t, path, body)
 				report, err := Install(options)
 				if err != nil {
@@ -101,17 +95,6 @@ func TestHostDriverInstallationUsesCandidateBytes(t *testing.T) {
 				}
 				if info, err := os.Stat(installedPath); err != nil || info.Mode().Perm() != driverMode {
 					t.Fatalf("installed driver mode differs from the publication contract: %v %v", info, err)
-				}
-				bootstrap := options
-				bootstrap.Bootstrap = true
-				if _, err := Install(bootstrap); err != nil {
-					t.Fatalf("candidate bootstrap disagrees with installation: %v", err)
-				}
-				self := bootstrap
-				self.Source = target
-				self.RegistryPath = filepath.Join(home, fmt.Sprintf("self-bootstrap-registry-%d.json", index))
-				if _, err := Install(self); err != nil {
-					t.Fatalf("installed target bootstrap disagrees with its driver: %v", err)
 				}
 				before = installed
 			}

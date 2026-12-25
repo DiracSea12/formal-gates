@@ -542,7 +542,7 @@ func (s *State) nodeContinuationDecisions() []continuationFact {
 		decisions = append(decisions, continuationFact{RequestID: d.RequestID, Revision: d.Revision, Preview: s.PendingAsks[d.RequestID].Continuation, Continuation: d.Continuation, Decision: &decision})
 	}
 	for index, applied := range s.AppliedConfigurations {
-		if applied.Bypassed || applied.Preview == nil || applied.Effect == nil {
+		if applied.Bypassed {
 			continue
 		}
 		if applied.Effect.AppliedRevision == 0 && index != len(s.AppliedConfigurations)-1 {

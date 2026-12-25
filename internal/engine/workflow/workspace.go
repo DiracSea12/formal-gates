@@ -105,7 +105,7 @@ func (e *Evaluation) SealTerminal(delivered string) error {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "terminal sealing requires an ordinary run; a slice child uses its recoverable checkpoint"}
 	}
 	if state.Phase == PhaseTerminal {
-		if delivered == state.PromotedSnapshot {
+		if delivered == state.PromotedSnapshot() {
 			return nil
 		}
 		return &RejectedError{Code: CodeEventNotCurrent, Detail: "terminal sealing does not match the promoted snapshot"}
@@ -119,8 +119,8 @@ func (e *Evaluation) SealTerminal(delivered string) error {
 	if delivered == "" {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "terminal sealing requires the delivered snapshot identity"}
 	}
-	if delivered != state.PromotedSnapshot {
-		return &RejectedError{Code: CodeEventNotCurrent, Detail: fmt.Sprintf("native VCS identity %s does not match the promoted snapshot %s", delivered, state.PromotedSnapshot)}
+	if delivered != state.PromotedSnapshot() {
+		return &RejectedError{Code: CodeEventNotCurrent, Detail: fmt.Sprintf("native VCS identity %s does not match the promoted snapshot %s", delivered, state.PromotedSnapshot())}
 	}
 	if !state.DeliveryComplete(e.cfg.Definition) {
 		return &RejectedError{Code: CodeEventNotCurrent, Detail: "terminal sealing requires the concluded validation pipeline"}
@@ -181,7 +181,7 @@ func (s *State) acceptedDeliverySnapshot() string {
 // confirmed plan, complete source set and approved execution evidence. A
 // checkpoint only releases later development.
 func (s *State) FinalValidationComplete(cd *definition.CompiledDefinition) bool {
-	if !s.parentReviewReady() || !pipelineEnabled(cd) || !s.validationRequirementCurrent() || s.requirementChangePending() || s.Topology == nil || !s.RouteConfirmed {
+	if !s.parentReviewReady() || !s.validationRequirementCurrent() || s.requirementChangePending() || s.Topology == nil || !s.RouteConfirmed {
 		return false
 	}
 	_, plan, _ := s.confirmedDevelopmentPlan()
@@ -206,7 +206,7 @@ func (s *State) FinalValidationComplete(cd *definition.CompiledDefinition) bool 
 func (s *State) validationPromotionCurrent() bool {
 	w := s.currentValidationWave()
 	p := s.CandidatePromotion
-	return p != nil && p.Source == w.Candidate.Identity && p.SourceDigest == w.Candidate.Digest && p.TargetBase == s.BaseSnapshot && (s.NativeRoot == "" || p.TargetRoot == s.NativeRoot) && p.Final == s.PromotedSnapshot && p.FinalDigest == s.PromotedDigest && p.FinalDigest == w.Candidate.Digest
+	return p != nil && p.Source == w.Candidate.Identity && p.SourceDigest == w.Candidate.Digest && p.TargetBase == s.BaseSnapshot && p.TargetRoot == s.NativeRoot && p.FinalDigest == w.Candidate.Digest
 }
 
 // CandidatePromotionReceipt binds the observed source and final native trees.
@@ -244,6 +244,24 @@ type CandidatePromotionReceipt struct {
 	TargetBase         string               `json:"targetBase"`
 	Final              string               `json:"final"`
 	FinalDigest        string               `json:"finalDigest"`
+}
+
+// PromotedSnapshot is the native identity the promoted candidate was delivered
+// at, or empty before promotion.
+func (s *State) PromotedSnapshot() string {
+	if s.CandidatePromotion == nil {
+		return ""
+	}
+	return s.CandidatePromotion.Final
+}
+
+// PromotedDigest is the content identity of the promoted candidate, or empty
+// before promotion.
+func (s *State) PromotedDigest() string {
+	if s.CandidatePromotion == nil {
+		return ""
+	}
+	return s.CandidatePromotion.FinalDigest
 }
 
 // DeliveryComplete reports whether the current candidate is validated and
@@ -312,11 +330,9 @@ func (s *State) validateCurrentPromotion(p CandidateParameters, cd *definition.C
 	if err := s.validatePromotionTarget(target); err != nil {
 		return err
 	}
-	if s.NativeRoot != "" {
-		r := s.NativeResources[target.SourceWorkspace]
-		if p.WorkspaceID != r.ID || r.Role != "candidate" || r.Identity != target.Source || r.Status != resourceReady || !s.resourceUsable(r.ID) {
-			return validationError("promotion source is not a current registered workspace")
-		}
+	r := s.NativeResources[target.SourceWorkspace]
+	if p.WorkspaceID != r.ID || r.Role != "candidate" || r.Identity != target.Source || r.Status != resourceReady || !s.resourceUsable(r.ID) {
+		return validationError("promotion source is not a current registered workspace")
 	}
 	if latest, pending := s.PromotionIntent(); pending {
 		if latest.ActionID != target.SupersedesActionID {
@@ -338,7 +354,7 @@ func (s *State) validateCurrentPromotion(p CandidateParameters, cd *definition.C
 func (s *State) validatePromotionTarget(target *PromotionParameters) error {
 	w := s.currentValidationWave()
 	sourceCurrent := target.Source == w.Candidate.Identity && target.SourceDigest == w.Candidate.Digest
-	targetCurrent := target.TargetBase == s.BaseSnapshot && target.TargetRoot != "" && (s.NativeRoot == "" || target.TargetRoot == s.NativeRoot)
+	targetCurrent := target.TargetBase == s.BaseSnapshot && target.TargetRoot == s.NativeRoot
 	prefixComplete := target.TargetStart.Head != "" && target.TargetStart.Tree != "" && (target.TargetStart.IndexTree != "" || target.TargetStart.PendingFingerprint != "")
 	prefixAuthorized := target.TargetStart.Clean || target.TargetStart.StagedOnly || s.confirmedRequirementPromotionPrefix(target)
 	if !sourceCurrent || !targetCurrent || !prefixComplete || !prefixAuthorized {

@@ -9,18 +9,17 @@ import (
 	"path/filepath"
 )
 
-// initialGuarantee freezes activation only at the explicit initial confirmation.
-// A structured document observed later cannot create this authority.
+// initialGuarantee freezes activation only at the explicit initial confirmation
+// of a structured document. One observed later cannot create this authority.
 func (files intakeFiles) initialGuarantee(root string, receipt IntakeConfirmationReceipt) (*workflow.GuaranteeActivation, error) {
 	file, err := files.read(filepath.Join(root, receipt.RequirementSource))
 	if err != nil {
 		return nil, err
 	}
-	doc, err := file.document(receipt.RequirementSource)
-	if err != nil {
+	if _, err := file.document(receipt.RequirementSource); err != nil {
 		return nil, err
 	}
-	return workflow.NewGuaranteeActivation(receipt.RequirementRevision, receipt.SolutionRevision, *doc), nil
+	return workflow.NewGuaranteeActivation(receipt.RequirementRevision, receipt.SolutionRevision), nil
 }
 
 // materializeSliceGuarantee publishes only evidence, outside the verified VCS

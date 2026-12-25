@@ -22,10 +22,7 @@ func ExecutionNodeIDs() []string {
 // EffectiveExecutionChoice applies the latest applied configuration to the
 // run defaults.
 func (s *State) EffectiveExecutionChoice(node string) ExecutionChoice {
-	choice := ExecutionChoice{Provider: s.RunProvider}
-	if s.Settings != nil {
-		choice.Model, choice.ReasoningEffort = s.Settings.Values.Model, s.Settings.Values.ReasoningEffort
-	}
+	choice := ExecutionChoice{Provider: s.RunProvider, Model: s.Settings.Values.Model, ReasoningEffort: s.Settings.Values.ReasoningEffort}
 	if !slices.Contains(ExecutionNodeIDs(), node) {
 		return choice
 	}

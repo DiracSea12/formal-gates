@@ -159,7 +159,7 @@ func workflowHostBoundaryPlanFixture(t *testing.T, rootHost bool, plan *developm
 	mustWriteCLI(t, rollout, records.String())
 	writerIntakeReceipt(t, root)
 	mustWriteCLI(t, filepath.Join(root, "README.md"), "two independent command components\n")
-	mustWriteCLI(t, filepath.Join(root, ".gitignore"), ".gates/\n.formal-gates-resources/\n")
+	mustWriteCLI(t, filepath.Join(root, ".gitignore"), ".gates/\n")
 	runner := vcs.ExecRunner{}
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Consumer Test", "-c", "user.email=consumer@example.invalid", "commit", "-qm", "command inputs"}} {
 		if _, err := runner.Run(root, "git", args...); err != nil {
@@ -838,6 +838,28 @@ func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
 	}
 }
 
+// completeCheckIssued reports whether the run waits on its complete-project tests.
+func completeCheckIssued(t *testing.T, run app.Run) bool {
+	t.Helper()
+	for _, intent := range run.AdapterIntents {
+		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+			continue
+		}
+		data, err := json.Marshal(intent.Adapter.Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parameters workflow.CheckParameters
+		if err := json.Unmarshal(data, &parameters); err != nil {
+			t.Fatal(err)
+		}
+		if parameters.Check.Purpose == developmentplan.CheckFullTests {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWorkflowFullTestExecutionConsumesIndependentNativeWork(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
@@ -920,7 +942,7 @@ func TestWorkflowFullTestExecutionConsumesIndependentNativeWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(app.FullTestChecks(run)) > 0 {
+		if completeCheckIssued(t, run) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -1120,36 +1142,26 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			cancelled := errors.New("fixture user cancelled")
 			if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, func(app.ConfigurationChange) error {
 				return cancelled
-			}, nil); !errors.Is(err, cancelled) {
+			}); !errors.Is(err, cancelled) {
 				t.Fatal("shared configuration cancellation was not preserved", err)
 			}
 			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeCancel) {
 				t.Fatal("cancelled shared change wrote bytes", err)
 			}
-			_, err = runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, nil, nil)
-			var required *app.ConfigurationUserControlRequired
-			if !errors.As(err, &required) {
-				t.Fatal("shared source did not produce its exact original preview", err)
-			}
-			if _, err := settings.EditConfiguration(configurationRoot, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
-				choice := c.Execution["development"]
-				choice.ReasoningEffort = "medium"
-				c.Execution["development"] = choice
-				return nil
-			}, testDependencies().ConfigurationWriteGuard(configurationRoot, nil)); err != nil {
-				t.Fatal(err)
-			}
-			beforeRetry, err := os.ReadFile(effective.Files[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			changed := errors.New("configuration effects changed after user confirmation; reload and retry")
-			if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, func(actual app.ConfigurationChange) error {
-				if actual.Digest != required.Change.Digest {
-					return changed
+			var beforeRetry []byte
+			if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, func(app.ConfigurationChange) error {
+				if _, err := settings.EditConfiguration(configurationRoot, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+					choice := c.Execution["development"]
+					choice.ReasoningEffort = "medium"
+					c.Execution["development"] = choice
+					return nil
+				}, testDependencies().ConfigurationWriteGuard(configurationRoot, nil)); err != nil {
+					return err
 				}
-				return nil
-			}, nil); !errors.Is(err, changed) {
+				var err error
+				beforeRetry, err = os.ReadFile(effective.Files[0])
+				return err
+			}); err == nil || !strings.Contains(err.Error(), "configuration effects changed after user confirmation") {
 				t.Fatal("shared scope retry accepted a changed original source", err)
 			}
 			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeRetry) {
@@ -1162,7 +1174,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 					return fmt.Errorf("shared preview falsely narrowed the global write scope")
 				}
 				return nil
-			}, nil); err != nil || confirmations != 1 {
+			}); err != nil || confirmations != 1 {
 				t.Fatal("actual user could not save the shared route once", err, confirmations)
 			}
 			if _, err := settings.EditConfiguration(configurationRoot, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
@@ -1190,7 +1202,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				}
 				if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(app.ConfigurationChange) error {
 					return nil
-				}, nil); err != nil {
+				}); err != nil {
 					t.Fatal("actual user could not close the shared route behind a project override", err)
 				}
 			} else if err != nil {
@@ -1230,22 +1242,19 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			if shadow {
 				if _, err := runSettingsCommand(rename, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(app.ConfigurationChange) error {
 					return nil
-				}, nil); err == nil || !strings.Contains(err.Error(), "select its source scope") {
+				}); err == nil || !strings.Contains(err.Error(), "select its source scope") {
 					t.Fatal("rename reached the user value behind a project override", err)
 				}
 				return
 			}
-			var renameDigest string
+			renames := 0
 			if _, err := runSettingsCommand(rename, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(change app.ConfigurationChange) error {
 				if !slices.Equal(change.Configurations, []string{run.Configuration.Name, "shared-renamed"}) {
 					return fmt.Errorf("rename preview lost its complete source transition")
 				}
-				if renameDigest != "" && renameDigest != change.Digest {
-					return fmt.Errorf("one user-approved rename acquired another scope digest")
-				}
-				renameDigest = change.Digest
+				renames++
 				return nil
-			}, nil); err != nil || renameDigest == "" {
+			}); err != nil || renames != 1 {
 				t.Fatal("user-approved shared rename could not complete as one source write", err)
 			}
 

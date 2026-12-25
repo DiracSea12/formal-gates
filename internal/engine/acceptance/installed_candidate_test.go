@@ -486,7 +486,7 @@ func (d *candidateDriver) reviews() {
 		if kind == review.StartReadiness {
 			result.GranularityReview = d.plan
 		}
-		event, err := workflow.NewReviewWorkerResultEvent(d.id(), id, "codex", string(d.id()), result)
+		event, err := testkit.NewReviewWorkerResultEvent(d.id(), id, "codex", string(d.id()), result)
 		if err != nil {
 			d.t.Fatal(err)
 		}
@@ -1021,7 +1021,7 @@ func (d *candidateDriver) assertAcceptedReplay(terminal bool) {
 			d.t.Fatal(err)
 		}
 		last := d.accepted[len(d.accepted)-1]
-		if summary.LastEvent == nil || !reflect.DeepEqual(summary.LastEvent.Acceptance, last.receipt) {
+		if summary.Termination == nil || !reflect.DeepEqual(summary.Termination.Events[string(last.event.ID)].Acceptance, last.receipt) {
 			d.t.Fatal("native cleanup replaced the frozen terminal business receipt")
 		}
 		conflict := testkit.RequestEvent(last.event.ID, workflow.ControlAbort, workflow.AskOption{ID: "abort", Label: "Stop"})

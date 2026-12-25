@@ -108,8 +108,8 @@ func TestTerminalCompletionRequiresWaveConclusionAndPromotion(t *testing.T) {
 		if snap.State.Phase == workflow.PhaseTerminal {
 			t.Fatal("engine phase reached TERMINAL with the wave unresolved")
 		}
-		if snap.State.PromotedSnapshot != "" || pendingPromotionSource(snap.State) != "" {
-			t.Fatalf("rejected promotion bound state: promoted=%q pending=%q", snap.State.PromotedSnapshot, pendingPromotionSource(snap.State))
+		if snap.State.PromotedSnapshot() != "" || pendingPromotionSource(snap.State) != "" {
+			t.Fatalf("rejected promotion bound state: promoted=%q pending=%q", snap.State.PromotedSnapshot(), pendingPromotionSource(snap.State))
 		}
 	})
 	t.Run("wave conclusion without promotion", func(t *testing.T) {
@@ -214,7 +214,7 @@ func TestTerminalDeliveryRetainsRetiredRecovery(t *testing.T) {
 	if ask.Execution == nil || *ask.Execution != operation.Ref || offer.Token == "" || len(initial.RecoverableResults[old]) == 0 {
 		t.Fatal("native failure did not expose the original recovery request")
 	}
-	stale, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(ask.RequestID), offer.Token, "fresh")
+	stale, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(ask.RequestID), offer.Token, "fresh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestTerminalDeliveryRetainsRetiredRecovery(t *testing.T) {
 	if current := pending.PendingAsks[string(request.ID)]; current.RequestID != string(request.ID) || !pending.PendingAskCurrent(current, d.f.definition) {
 		t.Fatal("abort request did not create a current choice")
 	}
-	cancel, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), requested.FreshnessToken, "cancel")
+	cancel, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), requested.FreshnessToken, "cancel")
 	if err != nil {
 		t.Fatal(err)
 	}

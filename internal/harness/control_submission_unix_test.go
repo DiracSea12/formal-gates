@@ -3,7 +3,6 @@
 package harness
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,43 +14,63 @@ import (
 	"testing"
 
 	"formal-gates/internal/app"
+	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/workflow"
 )
 
-func splitControlWorkflow(t *testing.T) (*app.Application, *codexScenario, string) {
+func splitControlWorkflow(t *testing.T) (*app.Application, *codexScenario, string, *developmentplan.GranularityReview) {
 	t.Helper()
 	master, _, scenario, binary := engineNativeFixture(t, true)
-	stageNativeReviews(t, master, scenario, "core", "tooling", "master-merge")
+	plan := stageNativeReviews(t, master, scenario, "core", "tooling", "master-merge")
 	if requested, err := master.RequestWorkflowChoice(); err != nil || requested {
 		t.Fatal("engine asked a separate topology confirmation", err)
+	}
+	if run := confirmFixtureReviewDecisions(t, master); len(run.SliceChildren) != 2 {
+		t.Fatal("Controller did not create the actual original children", run.SliceChildren)
+	}
+	return master, scenario, binary, plan
+}
+
+// replanFixtureChildren changes what every slice delivers under the confirmed
+// requirement, so that each child asks for its own plan again.
+func replanFixtureChildren(t *testing.T, master *app.Application, scenario *codexScenario, plan *developmentplan.GranularityReview) {
+	t.Helper()
+	const addition = "Report the original command input"
+	for index := range plan.Batches {
+		batch := &plan.Batches[index]
+		if batch.Owner != "master-merge" {
+			batch.Deliverable += "; " + addition
+			plan.Notes = append(plan.Notes, developmentplan.PlanNote{Batch: batch.ID, Reason: addition})
+		}
 	}
 	run, err := master.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var inputs []app.ControlInput
-	for index, ask := range run.PendingAsks {
-		if ask.Control == workflow.ControlReviewFindingDecision {
-			inputs = append(inputs, app.ControlInput{Ask: index + 1, Choice: "CONFIRM"})
+	change := app.RequirementChangeInput{Impact: workflow.RequirementImpact{ChangedItems: []string{addition}}}
+	for _, child := range run.RequirementChildren {
+		choice := app.ChildChoice{Route: workflow.RequirementWorkRedo, Candidate: workflow.RequirementWorkCarry, Receipt: workflow.RequirementWorkCarry, Reason: addition}
+		for range child.WorkDecisions {
+			choice.Work = append(choice.Work, app.WorkChoice{Disposition: workflow.RequirementWorkRedo, Reason: addition})
 		}
+		change.Children = append(change.Children, choice)
 	}
-	adoption, err := master.PrepareControlDecisions(run, inputs)
+	replan, err := master.PrepareReplan(change)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := confirmFacadeFixtureControl(t, master, adoption); err != nil {
+	if _, _, err := confirmFacadeFixtureControl(t, master, replan); err != nil {
 		t.Fatal(err)
 	}
-	run, err = master.Drive()
-	if err != nil || len(run.SliceChildren) != 2 {
-		t.Fatal("Controller did not create the actual original children", err)
-	}
-	return master, scenario, binary
+	acceptFixtureReview(t, master, scenario, review.StartReadiness, plan)
+	confirmFixtureReviewDecisions(t, master)
 }
 
 func TestWorkflowAskSelectionBindsActualChild(t *testing.T) {
 	t.Parallel()
-	master, scenario, binary := splitControlWorkflow(t)
+	master, scenario, binary, plan := splitControlWorkflow(t)
+	replanFixtureChildren(t, master, scenario, plan)
 	run, err := master.Show()
 	if err != nil {
 		t.Fatal(err)
@@ -68,9 +87,6 @@ func TestWorkflowAskSelectionBindsActualChild(t *testing.T) {
 		}
 		if _, err := child.Drive(); err != nil {
 			t.Fatal(err)
-		}
-		if requested, err := child.RequestWorkflowChoice(); err != nil || !requested {
-			t.Fatal("child did not issue its actual route Ask", err)
 		}
 	}
 	current, err := master.ControlRuns()
@@ -106,21 +122,8 @@ func TestWorkflowAskSelectionBindsActualChild(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v %s", entry, err, body)
 		}
-		var view struct {
-			Children []struct {
-				Run struct {
-					RunID     string
-					Questions []struct {
-						Ask     int
-						Control workflow.ControlKind
-					}
-				}
-			}
-		}
-		if err := json.Unmarshal(body, &view); err != nil {
-			t.Fatal(err)
-		}
-		if len(view.Children) != 2 || view.Children[1].Run.RunID != target.RunID || len(view.Children[1].Run.Questions) != 1 || view.Children[1].Run.Questions[0].Ask != number || view.Children[1].Run.Questions[0].Control != workflow.ControlSelectRoute {
+		_, section, shown := strings.Cut(string(body), "子流程 2："+target.RunID+"\n")
+		if !shown || !strings.Contains(section, fmt.Sprintf("待决定的问题 %d（ask）：", number)) {
 			t.Fatalf("%s did not display the shared actual target: %s", entry, body)
 		}
 	}
@@ -198,16 +201,16 @@ func TestWorkflowAskSelectionBindsActualChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := owner.PrepareControl(app.ControlInput{Request: workflow.ControlAbort})
+	abort, err := owner.PrepareControl(app.ControlInput{Request: workflow.ControlAbort, Reason: "Stop the first child"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := confirmFacadeFixtureControl(t, owner, request); err != nil {
+	if _, _, err := confirmFacadeFixtureControl(t, owner, abort); err != nil {
 		t.Fatal(err)
 	}
 	_ = fixtureControlPosition(t, scenario.workspace, scenario.runID, remaining)
 	prior := files()
-	if body, err := confirmInstalledFixtureControl(t, scenario.command(binary, "workflow", "serve"), scenario.workspace, scenario.runID, remaining); err == nil || !strings.Contains(string(body), "freshness") || !reflect.DeepEqual(prior, files()) {
+	if body, err := confirmInstalledFixtureControl(t, scenario.command(binary, "workflow", "serve"), scenario.workspace, scenario.runID, remaining); err == nil || !strings.Contains(string(body), "REQUEST_ALREADY_RESOLVED") || !reflect.DeepEqual(prior, files()) {
 		t.Fatalf("stale original candidate changed state: %v %s", err, body)
 	}
 	if turns := nativePeerTurns(t, scenario); turns != 0 {
@@ -217,89 +220,31 @@ func TestWorkflowAskSelectionBindsActualChild(t *testing.T) {
 
 func TestSavedControlSubmissionTargetsParentAndChild(t *testing.T) {
 	t.Parallel()
-	master, scenario, binary := splitControlWorkflow(t)
+	master, scenario, binary, _ := splitControlWorkflow(t)
 	run, err := master.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := harnessDependencies().Open(scenario.workspace, run.SliceChildren["core"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	askPosition := func(t *testing.T, run app.Run, control workflow.ControlKind) int {
-		t.Helper()
-		for index, ask := range run.PendingAsks {
-			if ask.Control == control {
-				return index + 1
+	for _, id := range []string{run.SliceChildren["core"], run.RunID} {
+		t.Run(id, func(t *testing.T) {
+			target, err := harnessDependencies().Open(scenario.workspace, id)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		t.Fatalf("missing actual %s Ask", control)
-		return 0
-	}
-	invoke := func(t *testing.T, input string, args ...string) []byte {
-		t.Helper()
-		command := scenario.command(binary, append([]string{"workflow"}, args...)...)
-		command.Stdin = bytes.NewBufferString(input)
-		body, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("CLI %v failed: %v: %s", args, err, body)
-		}
-		return body
-	}
-	for _, target := range []*app.Application{master, child} {
-		current, err := target.Show()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Run(current.RunID, func(t *testing.T) {
 			saved := filepath.Join(t.TempDir(), "confirmation.json")
-			invoke(t, `{"request":"ABORT"}`, "next", "--root", scenario.workspace, "--run-id", current.RunID, "--decision", "-", "--save-candidate", saved)
-			for _, decision := range []bool{false, true} {
-				if decision {
-					run, err := target.Show()
-					if err != nil {
-						t.Fatal(err)
-					}
-					input, err := json.Marshal(app.ControlInput{Ask: askPosition(t, run, workflow.ControlAbort), Choice: "decline", Reason: "Keep the active workflow"})
-					if err != nil {
-						t.Fatal(err)
-					}
-					invoke(t, string(input), "next", "--root", scenario.workspace, "--run-id", current.RunID, "--decision", "-", "--save-candidate", saved)
-				}
-				body, err := os.ReadFile(saved)
-				var candidate app.ControlCandidate
-				if err != nil || json.Unmarshal(body, &candidate) != nil || candidate.Root != scenario.workspace || candidate.Run.RunID != current.RunID {
-					t.Fatal("public preparation lost the original target", err)
-				}
-				if body, err := confirmInstalledFixtureControl(t, scenario.command(binary, "workflow", "serve"), scenario.workspace, scenario.runID, candidate); err != nil {
-					t.Fatalf("original saved candidate: %v %s", err, body)
-				}
-				path := filepath.Join(scenario.workspace, app.EngineNamespace, current.RunID, "state.json")
-				accepted, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var state struct {
-					Content workflow.State `json:"content"`
-				}
-				if err := json.Unmarshal(accepted, &state); err != nil {
-					t.Fatal(err)
-				}
-				if _, exists := state.Content.Events[string(candidate.Event.ID)]; !exists {
-					t.Fatal("submission did not accept the original candidate event")
-				}
-				target, err = harnessDependencies().Open(scenario.workspace, current.RunID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if body, err := confirmInstalledFixtureControl(t, scenario.command(binary, "workflow", "serve"), scenario.workspace, scenario.runID, candidate); err != nil {
-					t.Fatalf("original saved candidate: %v %s", err, body)
-				}
-				replayed, err := os.ReadFile(path)
-				if err != nil || !bytes.Equal(accepted, replayed) {
-					t.Fatal("reopened submission replay added an event or changed state", err)
-				}
+			prepare := scenario.command(binary, "workflow", "next", "--root", scenario.workspace, "--run-id", id, "--decision", "-", "--save-candidate", saved)
+			prepare.Stdin = strings.NewReader(`{"request":"ABORT","reason":"Stop this original run"}`)
+			if body, err := prepare.CombinedOutput(); err != nil {
+				t.Fatalf("prepare original control: %v %s", err, body)
 			}
+			var candidate app.ControlCandidate
+			if err := json.Unmarshal(readTestFileBytes(t, saved), &candidate); err != nil || candidate.Root != scenario.workspace || candidate.Run.RunID != id {
+				t.Fatal("public preparation lost the original target", err)
+			}
+			if body, err := confirmInstalledFixtureControl(t, scenario.command(binary, "workflow", "serve"), scenario.workspace, scenario.runID, candidate); err != nil {
+				t.Fatalf("original saved candidate: %v %s", err, body)
+			}
+			requireRecordedControl(t, target, candidate)
 		})
 	}
 }

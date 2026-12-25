@@ -7,9 +7,9 @@
 //     packageDigest 双重绑定的 definitionDigest。读取侧严格校验：
 //     缺失或任一字段不精确匹配一律 UNSUPPORTED_RUN_VERSION 写前拒绝、
 //     绝不写状态。
-//   - 原子保存：persist intent → execute → observe/reconcile → commit
-//     四段协议；temp+rename 原子落盘；崩溃后重启由 Recover 从 intent
-//     对账：补做提交、确认已提交或判定残留。
+//   - 原子保存：锁内一次版本比较加一次原子替换（internal/atomicfile）。
+//     进程中断后磁盘上是旧状态或新状态的完整提交，调用方重放同一事件，
+//     不补做写入。
 //   - 完整性摘要：contentDigest 对状态内容计算，读取与写入路径都与
 //     信封一起校验，篡改可检测。
 //   - 文件锁：状态目录级独占写锁，委托 internal/coordination 的内核
@@ -17,9 +17,8 @@
 //     内核自动释放，遗留锁文件不阻塞后续写入。
 //   - revision/CAS：每次写入携带期望 revision，锁内重读不匹配即冲突
 //     拒绝。
-//   - external fingerprint 重验：写入前后各校验一次外部事实指纹；写前
-//     变化直接拒绝（什么都不写），写后变化提交仍原子完整，以
-//     Committed=true 报告进入对账路径。
+//   - external fingerprint 重验：替换前在锁内重新收集一次外部事实指纹，
+//     已变化则直接拒绝，什么都不写。
 //
 // 常量同源与依赖方向：
 //
@@ -33,7 +32,6 @@ package persistence
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"formal-gates/internal/engine/definition"
@@ -51,50 +49,9 @@ const (
 	StateIntegrityCode = "STATE_INTEGRITY_MISMATCH"
 	// RevisionConflictCode 是 CAS 冲突（期望 revision 与锁内现状不符）的拒绝码。
 	RevisionConflictCode = "REVISION_CONFLICT"
-	// FingerprintChangedCode 是外部事实指纹在写事务期间变化的拒绝/对账码。
+	// FingerprintChangedCode 是外部事实指纹在写入前已变化的拒绝码。
 	FingerprintChangedCode = "FINGERPRINT_CHANGED"
 )
-
-// FaultPoint names deterministic crash windows in the four-stage persistence
-// protocol. Tests and isolated harnesses may inject a crash at one point; the
-// production default is nil and has no fault behavior.
-type FaultPoint string
-
-const (
-	FaultIntentBefore       FaultPoint = "intent_before"
-	FaultIntentAfter        FaultPoint = "intent_after"
-	FaultTempSyncBefore     FaultPoint = "temp_sync_before"
-	FaultTempSyncAfter      FaultPoint = "temp_sync_after"
-	FaultExecuteBefore      FaultPoint = "execute_before"
-	FaultExecuteAfter       FaultPoint = "execute_after"
-	FaultObserveBefore      FaultPoint = "observe_before"
-	FaultCommitResponseLost FaultPoint = "commit_response_lost"
-)
-
-// ErrInjectedCrash identifies a simulated process loss. Save deliberately
-// leaves the durable intent/temp files at these points so Store.Recover can
-// exercise the same restart path as a real crash.
-var ErrInjectedCrash = errors.New("persistence: injected crash")
-
-type InjectedCrashError struct {
-	Point FaultPoint
-}
-
-func (e *InjectedCrashError) Error() string {
-	return fmt.Sprintf("%v at %s", ErrInjectedCrash, e.Point)
-}
-func (e *InjectedCrashError) Unwrap() error { return ErrInjectedCrash }
-
-// CommitResponseLostError means the commit completed but the caller did not
-// receive a normal response. Retrying with the same logical event must use the
-// caller's idempotency protocol rather than executing a second side effect.
-type CommitResponseLostError struct {
-	Revision uint64
-}
-
-func (e *CommitResponseLostError) Error() string {
-	return fmt.Sprintf("persistence: commit response lost after revision %d", e.Revision)
-}
 
 // Envelope 是 state 文档的版本信封。四个身份字段之外，definitionDigest
 // 与 packageDigest 是双重绑定字段：definitionDigest 绑定拓扑与语义身份
@@ -187,30 +144,14 @@ func (e *RevisionConflictError) Error() string {
 	return fmt.Sprintf("%s: %s revision expected %d, got %d", RevisionConflictCode, e.Path, e.Expected, e.Observed)
 }
 
-// 指纹重验发生的两个阶段。
-const (
-	// FingerprintPhaseBefore：persist intent 之前的重验。外部事实已变则
-	// 直接拒绝，状态目录内不落任何协议字节。
-	FingerprintPhaseBefore = "before write"
-	// FingerprintPhaseAfter：execute/observe 之后的重验。此时提交已原子
-	// 完整、不回滚；变化以 Committed=true 报告，调用方走对账路径
-	// （重读、重新观察、重新决策），不得把过期事实当作已验证结果继续用。
-	FingerprintPhaseAfter = "after write"
-)
-
-// FingerprintChangedError 表示外部事实指纹在写事务期间发生变化。
+// FingerprintChangedError 表示外部事实在写入前已不同于调用方据以决策的指纹。
 type FingerprintChangedError struct {
-	Phase     string
-	Committed bool
-	Expected  string
-	Observed  string
+	Expected string
+	Observed string
 }
 
 func (e *FingerprintChangedError) Error() string {
-	if e.Committed {
-		return fmt.Sprintf("%s (%s): expected %q, got %q; revision committed, re-observe and re-drive", FingerprintChangedCode, e.Phase, e.Expected, e.Observed)
-	}
-	return fmt.Sprintf("%s (%s): expected %q, got %q; nothing written", FingerprintChangedCode, e.Phase, e.Expected, e.Observed)
+	return fmt.Sprintf("%s: expected %q, got %q; nothing written", FingerprintChangedCode, e.Expected, e.Observed)
 }
 
 // LockHeldError 表示状态目录写锁被其他持有者占用（同目录并发写互斥）。

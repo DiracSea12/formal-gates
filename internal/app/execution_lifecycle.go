@@ -21,37 +21,38 @@ func VerifyExecutionLifecycle(root, runID, dispatchID string) (lifecycle.Verific
 		return lifecycle.Verification{}, fmt.Errorf("run id and dispatch id are required")
 	}
 	if !validRunID(runID) {
-		return lifecycle.VerifyHistoricalDispatch(root, runID, dispatchID)
+		return lifecycle.Verification{}, fmt.Errorf("lifecycle verify: run id %q is invalid", runID)
 	}
 	stateDir := filepath.Join(root, EngineNamespace, runID)
 	exists, err := runDirectoryEstablished(stateDir)
 	if err != nil {
 		return lifecycle.Verification{}, err
 	}
-	if exists {
-		original, err := loadOriginalRun(root, runID)
-		if err != nil {
-			return lifecycle.Verification{}, err
-		}
-		cfg := workflow.Config{VCSName: original.request.VCS, NativeHandle: original.request.NativeHandle}
-		loaded, err := original.loadState(cfg, nil, runstate.Sources{})
-		if err != nil {
-			return lifecycle.Verification{}, err
-		}
-		state := loaded.snapshot.State
-		if loaded.terminal != nil {
-			state = loaded.terminal.Termination
-		}
-		if state.RunID != runID {
-			return lifecycle.Verification{}, fmt.Errorf("engine state belongs to run %s", state.RunID)
-		}
-		if result, found := executionLifecycle(state, dispatchID); found {
-			return result, nil
-		}
+	if !exists {
 		return lifecycle.Verification{Outcome: lifecycle.Rejected, DispatchID: dispatchID,
-			Diagnostic: "run has no accepted execution for this action or execution id"}, nil
+			Diagnostic: "run has no engine state or terminal summary"}, nil
 	}
-	return lifecycle.VerifyHistoricalDispatch(root, runID, dispatchID)
+	original, err := loadOriginalRun(root, runID)
+	if err != nil {
+		return lifecycle.Verification{}, err
+	}
+	cfg := workflow.Config{VCSName: original.request.VCS, NativeHandle: original.request.NativeHandle}
+	loaded, err := original.loadState(cfg, nil, runstate.Sources{})
+	if err != nil {
+		return lifecycle.Verification{}, err
+	}
+	state := loaded.snapshot.State
+	if loaded.terminal != nil {
+		state = loaded.terminal.Termination
+	}
+	if state.RunID != runID {
+		return lifecycle.Verification{}, fmt.Errorf("engine state belongs to run %s", state.RunID)
+	}
+	if result, found := executionLifecycle(state, dispatchID); found {
+		return result, nil
+	}
+	return lifecycle.Verification{Outcome: lifecycle.Rejected, DispatchID: dispatchID,
+		Diagnostic: "run has no accepted execution for this action or execution id"}, nil
 }
 
 func executionLifecycle(state *workflow.State, dispatchID string) (lifecycle.Verification, bool) {

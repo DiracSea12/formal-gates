@@ -66,10 +66,6 @@ type handler struct {
 	server *Server
 }
 
-// NewHandler serves the panel API. Every request must carry the loopback Host
-// this listener bound; writes additionally require the page Origin and the
-// per-launch token so another site cannot drive the endpoints.
-
 // projectBackend resolves one project's backend projection; the panel
 // service itself is machine-wide.
 func projectBackend(home, root string, dependencies app.Dependencies) (Backend, error) {

@@ -134,17 +134,15 @@ func TestRetainedInstallationKeepsNamespaceAndReadOnlyReplay(t *testing.T) {
 	// neither adopt it nor replace the request's immutable registry path.
 	home := t.TempDir()
 	registry := filepath.Join(home, ".formal-gates", "registry.json")
-	for _, suffix := range []string{"", ".bootstrap.json"} {
-		data, err := os.ReadFile(d.f.admission.RegistryPath + suffix)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Dir(registry), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(registry+suffix, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(d.f.admission.RegistryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(registry), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -261,169 +259,72 @@ func TestStaleStartRecoveryRetainsItsOriginalPrefix(t *testing.T) {
 	}
 }
 
-func TestPersistenceRecoveryUsesOwningInstallation(t *testing.T) {
+func TestStagedStateRemovalUsesOwningInstallation(t *testing.T) {
 	t.Parallel()
-	for _, point := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultIntentAfter, persistence.FaultExecuteBefore, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
-		for _, fenced := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/fenced=%t", point, fenced), func(t *testing.T) {
-				root := t.TempDir()
-				verifiedStartFixture(t, root)
-				a := testAdmission(t, root, "candidate", "sha256:package", fixtureProvider)
-				f, _, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, testkit.NewFrozenGitRepo()), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "recovery", IntakeConfirmationReceipt: testReceipt()}, Admission: a})
-				if err != nil {
-					t.Fatal(err)
+	for _, fenced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fenced=%t", fenced), func(t *testing.T) {
+			root := t.TempDir()
+			verifiedStartFixture(t, root)
+			a := testAdmission(t, root, "candidate", "sha256:package", fixtureProvider)
+			f, _, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, testkit.NewFrozenGitRepo()), Request: StartRequest{BaseSnapshot: testkit.FrozenSnapshot, RunID: "recovery", IntakeConfirmationReceipt: testReceipt()}, Admission: a})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stagedPath := filepath.Join(f.stateDir, ".atomic-1234.tmp")
+			if err := os.WriteFile(stagedPath, []byte("staged"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			staged := installationFiles(t, f.stateDir)
+			if fenced {
+				advanceInstallation(t, f.admission)
+				if err := f.store.RemoveStaged(); !errors.Is(err, errStaleFencingToken) {
+					t.Fatalf("stale removal = %v", err)
 				}
-				snapshot, err := f.engine.Load()
-				if err != nil {
-					t.Fatal(err)
+				if after := installationFiles(t, f.stateDir); !reflect.DeepEqual(staged, after) {
+					t.Fatal("stale removal changed the run directory")
 				}
-				cap := int64(123)
-				snapshot.State.TokenCapMaxTokens = &cap
-				store, err := persistence.NewStore(f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: f.envelope.PackageDigest, DefinitionSource: f.envelope.DefinitionSource, InstalledTargetIdentity: f.envelope.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-					if at == point {
-						return &persistence.InjectedCrashError{Point: at}
-					}
-					return nil
-				}}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				fingerprint, _ := (workflow.Facts{}).Digest()
-				_, err = store.Save(persistence.Transaction{ExpectedRevision: snapshot.Revision, ExpectedFingerprint: fingerprint, CollectFingerprint: (workflow.Facts{}).Digest, Content: snapshot.State})
-				if !errors.Is(err, persistence.ErrInjectedCrash) {
-					t.Fatalf("fault=%v", err)
-				}
-				before := installationFiles(t, f.stateDir)
-				if fenced {
-					advanceInstallation(t, f.admission)
-				}
-				recovery, err := store.Recover()
-				if fenced && point != persistence.FaultCommitResponseLost {
-					if !errors.Is(err, errStaleFencingToken) {
-						t.Fatalf("stale recovery=%+v %v", recovery, err)
-					}
-					if after := installationFiles(t, f.stateDir); !reflect.DeepEqual(before, after) {
-						t.Fatal("stale recovery changed protocol bytes")
-					}
-					return
-				}
-				// Response loss leaves no intent/temp, so clean recovery is a read.
-				if err != nil {
-					t.Fatal(err)
-				}
-				after, err := f.store.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				var state workflow.State
-				if err := json.Unmarshal(after.Content, &state); err != nil {
-					t.Fatal(err)
-				}
-				if point == persistence.FaultIntentBefore {
-					if state.TokenCapMaxTokens != nil || after.Revision != snapshot.Revision {
-						t.Fatal("uncommitted temp changed state")
-					}
-				} else if state.TokenCapMaxTokens == nil || *state.TokenCapMaxTokens != cap || after.Revision != snapshot.Revision+1 {
-					t.Fatal("recovery lost committed content/revision")
-				}
-			})
-		}
+				return
+			}
+			if _, err := f.Drive(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(stagedPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("drive left the staging file: %v", err)
+			}
+		})
 	}
 }
 
-// Public requests preserve interrupted durable input and return the original
-// acceptance on replay. Independent input must be read against the recovered
-// revision before acceptance.
-func TestSubmitPreservesPendingCommitAndReplay(t *testing.T) {
+// A public submission interrupted on either side of its commit is accepted once
+// when replayed; independent input is then accepted on top of it.
+func TestSubmitReplaysAnInterruptedCommitOnce(t *testing.T) {
 	requireEndToEnd(t)
 	t.Parallel()
-	for _, point := range []persistence.FaultPoint{persistence.FaultIntentAfter, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
-		for _, replay := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/replay=%t", point, replay), func(t *testing.T) {
-				root := t.TempDir()
-				d := startValidationDriverAtVCS(t, root, fixtureProvider, nil, snapshotRepoCommits(t, root)[0], nil)
-				baseline, err := d.f.engine.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				original := testkit.RequestEvent(d.eventID(), workflow.ControlRequestRequirementChange, workflow.AskOption{ID: "proceed", Label: "Revise"}, workflow.AskOption{ID: "abort", Label: "Keep"})
-				store, err := persistence.NewStore(d.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: d.f.envelope.PackageDigest, DefinitionSource: d.f.envelope.DefinitionSource, InstalledTargetIdentity: d.f.envelope.InstalledTargetIdentity, AcquireAdmission: d.f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-					if at == point {
-						return &persistence.InjectedCrashError{Point: at}
-					}
-					return nil
-				}}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				engineConfiguration := workflow.Config{}
-				engineConfiguration.NativeRoot = d.f.root
-				engineConfiguration.Definition = d.f.definition
-				engineConfiguration.Registry = definition.WorkflowRegistry()
-				engineConfiguration.Capacity = 16
-				engine, err := runstate.New(store, engineConfiguration, testDependencies().runSources(d.f.root, d.f.admission, d.f.runtimeFiles))
-				if err != nil {
-					t.Fatal(err)
-				}
-				d.f.store, d.f.engine = store, engine
-				if _, _, err := submitFixtureEvent(t, d.f, original); !errors.Is(err, persistence.ErrInjectedCrash) {
-					t.Fatalf("interrupted public submit: %v", err)
-				}
-				statePath := filepath.Join(d.f.stateDir, "state.json")
-				if point == persistence.FaultIntentAfter {
-					data, err := os.ReadFile(filepath.Join(d.f.stateDir, "state.json.intent"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					var intent struct {
-						Temp string `json:"temp"`
-					}
-					if err := json.Unmarshal(data, &intent); err != nil {
-						t.Fatal(err)
-					}
-					statePath = filepath.Join(d.f.stateDir, intent.Temp)
-				}
-				data, err := os.ReadFile(statePath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var durable struct {
-					Revision uint64         `json:"revision"`
-					Content  workflow.State `json:"content"`
-				}
-				if err := json.Unmarshal(data, &durable); err != nil {
-					t.Fatal(err)
-				}
-				if durable.Revision != baseline.Revision+1 {
-					t.Fatalf("durable revision=%d baseline=%d", durable.Revision, baseline.Revision)
-				}
-				originalDigest, err := original.Digest()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if record, ok := durable.Content.Events[string(original.ID)]; !ok || record.Digest != originalDigest || record.Acceptance.EventID != string(original.ID) || record.Acceptance.Revision != durable.Revision || durable.Content.PendingAsks[string(original.ID)].Control != workflow.ControlRequestRequirementChange {
-					t.Fatalf("durable input lost original request identity/content: %+v", record)
-				}
-				f, err := testDependencies().Open(d.f.root, d.f.runID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				submitted := original
-				if !replay {
-					submitted = testkit.RequestEvent(d.eventID(), workflow.ControlAbort, workflow.AskOption{ID: "abort", Label: "Abort"})
-				}
-				acceptance, _, err := submitFixtureEvent(t, f, submitted)
-				if point == persistence.FaultIntentAfter {
-					var conflict *persistence.RevisionConflictError
-					if !errors.As(err, &conflict) || conflict.Expected != baseline.Revision || conflict.Observed != durable.Revision {
-						t.Fatalf("stale public submit: %v, want CAS %d/%d", err, baseline.Revision, durable.Revision)
-					}
-					recovered, loadErr := f.engine.Load()
-					if loadErr != nil || recovered.Revision != durable.Revision || !reflect.DeepEqual(recovered.State, &durable.Content) {
-						t.Fatalf("stale submit changed original durable state: %+v %v", recovered, loadErr)
-					}
-					acceptance, _, err = submitFixtureEvent(t, f, submitted)
-				}
+	for _, point := range []testkit.FaultPoint{testkit.FaultBeforeCommit, testkit.FaultAfterCommit} {
+		t.Run(string(point), func(t *testing.T) {
+			root := t.TempDir()
+			d := startValidationDriverAtVCS(t, root, fixtureProvider, nil, snapshotRepoCommits(t, root)[0], nil)
+			baseline, err := d.f.engine.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := testkit.RequestEvent(d.eventID(), workflow.ControlRequestRequirementChange, workflow.AskOption{ID: "proceed", Label: "Revise"}, workflow.AskOption{ID: "abort", Label: "Keep"})
+			interruptNextCommit(t, d.f, point)
+			if err := testkit.UntilProcessLost(func() error {
+				_, _, err := submitFixtureEvent(t, d.f, original)
+				return err
+			}); !errors.Is(err, testkit.ErrProcessLost) {
+				t.Fatalf("interrupted public submit: %v", err)
+			}
+
+			f, err := testDependencies().Open(d.f.root, d.f.runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision := baseline.Revision
+			for _, event := range []workflow.Event{original, testkit.RequestEvent(d.eventID(), workflow.ControlAbort, workflow.AskOption{ID: "abort", Label: "Abort"})} {
+				revision++
+				acceptance, _, err := submitFixtureEvent(t, f, event)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -435,38 +336,26 @@ func TestSubmitPreservesPendingCommitAndReplay(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantRevision := durable.Revision
-				if !replay {
-					wantRevision++
+				digest, err := event.Digest()
+				if err != nil {
+					t.Fatal(err)
 				}
-				if snapshot.Revision != wantRevision || driven.Revision != wantRevision || !reflect.DeepEqual(snapshot.State.Events[string(original.ID)], durable.Content.Events[string(original.ID)]) || !reflect.DeepEqual(snapshot.State.PendingAsks[string(original.ID)], durable.Content.PendingAsks[string(original.ID)]) {
-					t.Fatalf("original request/acceptance/ask changed: revision=%d want=%d", snapshot.Revision, wantRevision)
+				record, recorded := snapshot.State.Events[string(event.ID)]
+				if snapshot.Revision != revision || driven.Revision != revision || !recorded || record.Digest != digest || record.Acceptance.Revision != revision || !reflect.DeepEqual(record.Acceptance, acceptance) {
+					t.Fatalf("event %s is recorded as %+v at revision %d, want revision %d", event.ID, record, snapshot.Revision, revision)
 				}
-				if replay {
-					if !reflect.DeepEqual(acceptance, durable.Content.Events[string(original.ID)].Acceptance) {
-						t.Fatalf("replay acceptance changed: %+v", acceptance)
-					}
-				} else {
-					digest, err := submitted.Digest()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if record, ok := snapshot.State.Events[string(submitted.ID)]; !ok || record.Digest != digest || !reflect.DeepEqual(record.Acceptance, acceptance) || record.Acceptance.Revision != wantRevision || snapshot.State.PendingAsks[string(submitted.ID)].Control != workflow.ControlAbort {
-						t.Fatalf("independent request lost identity/content: %+v", record)
-					}
+				if snapshot.State.PendingAsks[string(event.ID)].Control != event.Request.Control {
+					t.Fatalf("event %s lost its request", event.ID)
 				}
 				before := installationFiles(t, f.stateDir)
-				if repeated, _, err := f.Submit(submitted); err != nil || !reflect.DeepEqual(repeated, acceptance) {
+				if repeated, _, err := f.Submit(event); err != nil || !reflect.DeepEqual(repeated, acceptance) {
 					t.Fatalf("repeat acceptance: %+v %v", repeated, err)
 				}
-				if report, err := f.store.Recover(); err != nil || report.Outcome != persistence.RecoveryClean || report.Revision != wantRevision {
-					t.Fatalf("repeat recovery: %+v %v", report, err)
-				}
 				if after := installationFiles(t, f.stateDir); !reflect.DeepEqual(before, after) {
-					t.Fatal("repeat submit/recovery changed durable bytes")
+					t.Fatal("repeat submit changed durable bytes")
 				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -560,11 +449,11 @@ func TestFencedTerminalWindowsRetainEvidenceAndAllowPureReplay(t *testing.T) {
 			if _, _, err := f.engine.Drive(runstate.Observation{}); err != nil {
 				t.Fatal(err)
 			}
-			run, err := f.project(nil)
+			finished, err := f.engine.Load()
 			if err != nil {
 				t.Fatal(err)
 			}
-			summary := summaryForRun(run, ownerInterval{})
+			summary := f.terminalSummary(finished, ownerInterval{})
 			if window != "intent" {
 				if err := f.admission.write(func() error { return writeJSONAtomic(terminalIntentPath(f.stateDir), summary) }); err != nil {
 					t.Fatal(err)
@@ -588,7 +477,7 @@ func TestFencedTerminalWindowsRetainEvidenceAndAllowPureReplay(t *testing.T) {
 			before := installationFiles(t, root)
 			advanceInstallation(t, f.admission)
 			if window == "intent" {
-				err = f.finalizeTerminal(run, ownerInterval{})
+				err = f.finalizeTerminal(summary)
 			} else {
 				_, err = f.Drive()
 			}
@@ -948,7 +837,7 @@ func TestPromotionFencingPreservesIntentAndExecutedNativeFact(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if pendingPromotionSource(snapshot.State) != source || snapshot.State.PromotedSnapshot != "" {
+				if pendingPromotionSource(snapshot.State) != source || snapshot.State.PromotedSnapshot() != "" {
 					t.Fatal("executed fact lost its original unresolved intent")
 				}
 			}

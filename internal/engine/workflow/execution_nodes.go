@@ -33,9 +33,6 @@ type ExecutionNodeState struct {
 
 func (s *State) executionObligations(cd *definition.CompiledDefinition, configuration settings.Configuration) map[string]bool {
 	owed := map[string]bool{}
-	if s.Phase == PhaseTerminal {
-		return owed
-	}
 	projected := *s
 	projected.FlowSelection = nil
 	oweTask := func(task TaskKey) {
@@ -55,69 +52,67 @@ func (s *State) executionObligations(cd *definition.CompiledDefinition, configur
 			owed[string(mark)] = true
 		}
 	}
-	if pipelineEnabled(cd) {
-		_, plan, _ := s.confirmedDevelopmentPlan()
-		if s.mergeMaster() && s.ChildCreation != nil && (s.Validation == nil || s.DevelopmentSnapshot() == "" && s.Validation.Candidate == nil) {
+	_, plan, _ := s.confirmedDevelopmentPlan()
+	if s.mergeMaster() && s.ChildCreation != nil && (s.Validation == nil || s.DevelopmentSnapshot() == "" && s.Validation.Candidate == nil) {
+		owed["development"] = true
+	}
+	if !s.mergeMaster() && (plan == nil || !s.developmentPlanCurrent(plan)) {
+		owed["development"] = true
+	}
+	for _, task := range projected.planTasks(cd) {
+		if s.developmentResult(task) == nil {
 			owed["development"] = true
 		}
-		if !s.mergeMaster() && (plan == nil || !s.developmentPlanCurrent(plan)) {
-			owed["development"] = true
+	}
+	wave := s.currentValidationWave()
+	futureSources := owed["development"] || s.nextRepairWork() != nil
+	frozenModes := map[qa.ReviewKind]bool{}
+	frozenGates := map[string]bool{}
+	if wave != nil && !futureSources {
+		for _, target := range wave.Targets {
+			frozenModes[target.Mode] = true
+			frozenGates[target.Gate] = true
 		}
-		for _, task := range projected.planTasks(cd) {
-			if s.developmentResult(task) == nil {
-				owed["development"] = true
-			}
+	}
+	// Selected duties absent from the frozen wave still require preparation
+	// and execution. Existing targets retain their actual completion status.
+	for _, mode := range s.validationKinds() {
+		if frozenModes[mode] {
+			continue
 		}
-		wave := s.currentValidationWave()
-		futureSources := owed["development"] || s.nextRepairWork() != nil
-		frozenModes := map[qa.ReviewKind]bool{}
-		frozenGates := map[string]bool{}
-		if wave != nil && !futureSources {
-			for _, target := range wave.Targets {
-				frozenModes[target.Mode] = true
-				frozenGates[target.Gate] = true
-			}
+		switch mode {
+		case qa.ReviewBlackbox:
+			owed["qa-blackbox"] = true
+		case qa.ReviewWhitebox:
+			owed["qa-whitebox"] = true
+		case qa.ReviewMerge:
+			owed[mergeQANode(configuration.QAModes)] = true
 		}
-		// Selected duties absent from the frozen wave still require preparation
-		// and execution. Existing targets retain their actual completion status.
-		for _, mode := range s.validationKinds() {
-			if frozenModes[mode] {
+	}
+	for _, gate := range s.SelectedGates {
+		if gate != settings.BlackboxQAID && gate != settings.WhiteboxQAID && gate != settings.MergeQAID && !frozenGates[gate] {
+			owed["gate"] = true
+		}
+	}
+	if wave != nil {
+		for _, target := range wave.Targets {
+			if target.Kind == "QA" && !slices.Contains(projected.validationKinds(), target.Mode) || target.Kind == "GATE" && !slices.Contains(s.SelectedGates, target.Gate) {
 				continue
 			}
-			switch mode {
-			case qa.ReviewBlackbox:
-				owed["qa-blackbox"] = true
-			case qa.ReviewWhitebox:
-				owed["qa-whitebox"] = true
-			case qa.ReviewMerge:
-				owed[mergeQANode(configuration.QAModes)] = true
+			if executionPending(target.Status) {
+				oweTask(target.Task)
 			}
 		}
-		for _, gate := range s.SelectedGates {
-			if gate != settings.BlackboxQAID && gate != settings.WhiteboxQAID && gate != settings.MergeQAID && !frozenGates[gate] {
-				owed["gate"] = true
-			}
-		}
-		if wave != nil {
-			for _, target := range wave.Targets {
-				if target.Kind == "QA" && !slices.Contains(projected.validationKinds(), target.Mode) || target.Kind == "GATE" && !slices.Contains(s.SelectedGates, target.Gate) {
-					continue
-				}
-				if executionPending(target.Status) {
-					oweTask(target.Task)
-				}
-			}
-		}
-		if s.nextRepairWork() != nil {
-			owed["repair"] = true
-		}
+	}
+	if s.nextRepairWork() != nil {
+		owed["repair"] = true
 	}
 	return owed
 }
 
 func (e *Engine) projectionConfiguration(s *State) (settings.Configuration, error) {
 	configuration := s.AppliedConfiguration()
-	if e.controlFacts().Sources.Configuration && s.Phase != PhaseTerminal {
+	if e.controlFacts().Sources.Configuration {
 		if current, err := e.readConfiguration(s.ConfigurationName()); err == nil {
 			configuration = current
 		} else if err == errFactRequired {
@@ -245,24 +240,22 @@ func (e *Engine) executionNodeStatesForRunning(s *State, configuration settings.
 			}
 		}
 	}
-	var closing []string
-	bypassed := false
-	if len(s.AppliedConfigurations) != 0 {
-		entry := s.AppliedConfigurations[len(s.AppliedConfigurations)-1]
-		closing, bypassed = entry.PendingNodes, entry.Bypassed
-	}
+	latest := s.AppliedConfigurations[len(s.AppliedConfigurations)-1]
+	closing, bypassed := latest.PendingNodes, latest.Bypassed
 	if len(parents) != 0 {
 		bypassed = parents[0].State.SliceEnteredMainline(s.RunID)
 	}
 	open := func(node string) bool { return running[node] || owed[node] && !bypassed }
 	// An unfinished wave can still turn its failures into repair work.
 	wave := s.currentValidationWave()
-	verifying := s.Phase != PhaseTerminal && !bypassed && wave != nil && wave.Status != validationComplete
+	verifying := !bypassed && wave != nil && wave.Status != validationComplete
+	// An ended run owes nothing more; its undone work stays undone.
+	ended := s.Phase == PhaseTerminal
 	var nodes []ExecutionNodeState
 	for _, node := range definition.ExecutionNodes() {
 		id := node.ID
 		enabled := configuration.FlowNodeRuns(id)
-		remaining := owed[id] && !bypassed
+		remaining := owed[id] && !bypassed && !ended
 		fed := len(node.FedBy) != 0 && (verifying || slices.ContainsFunc(node.FedBy, open))
 		// Completion is a verdict on an enabled path: a disabled node is a
 		// configuration state and keeps its enable switch, never "completed".
@@ -273,7 +266,7 @@ func (e *Engine) executionNodeStatesForRunning(s *State, configuration settings.
 		waitingReason := ""
 		if waiting {
 			waitingReason = projected.executionNodeWaitingReason(id, e.cfg.Definition)
-		} else if enabled && !completed && !open(id) {
+		} else if enabled && !completed && !open(id) && !ended {
 			waiting, waitingReason = true, "等待验证结果"
 		}
 		nodes = append(nodes, ExecutionNodeState{Node: id, Enabled: enabled, Owed: remaining, Dispatchable: remaining && projected.nodeDispatchEnabled(configuration, id), Completed: completed, Running: running[id], Editable: !completed && !running[id] && !bypassed, Closing: !enabled && running[id] || slices.Contains(closing, id), Bypassed: bypassed, Waiting: waiting, WaitingReason: waitingReason})

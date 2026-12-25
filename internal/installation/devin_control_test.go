@@ -48,7 +48,7 @@ func TestDevinControlConfiguresSelectedScope(t *testing.T) {
 					} else {
 						mustWriteValidateTest(t, path, original)
 					}
-					target.controlConfigCreated = original == ""
+					target.controlConfigs = map[string]bool{path: original == ""}
 					changed, err := configureControlServer(target, false)
 					switch name {
 					case "external":

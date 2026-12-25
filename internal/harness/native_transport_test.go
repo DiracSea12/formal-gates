@@ -544,8 +544,10 @@ func TestNativeTransportPreservesTypedDiagnosticsUntilTerminalResult(t *testing.
 			t.Fatalf("native frame changed: got %v, error %v, want %s", got, err, frame)
 		}
 	}
-	if _, err := client.receive(nil); !errors.Is(err, errNativeOutputClosed) {
-		t.Fatalf("native stdout closure was not reported: %v", err)
+	// A closed output is the host's failure, so a start that meets it is retried.
+	_, err = client.receive(nil)
+	if blocked := (*blockedError)(nil); !errors.Is(err, errNativeOutputClosed) || !errors.As(err, &blocked) || !blocked.host {
+		t.Fatalf("native stdout closure was not reported as a host failure: %v", err)
 	}
 	if err := client.close(); err != nil {
 		t.Fatal(err)

@@ -100,7 +100,7 @@ func TestWriteHookPersistsConversationAndDeveloperPaths(t *testing.T) {
 	receipt := testReceipt()
 	receipt.RequirementRevision = RequirementContentRevision([]byte(validationDocument))
 	receipt.Artifacts[0].Revision = receipt.RequirementRevision
-	f, run, err := semanticValidationFacade(t, StartOptions{Root: root, Capacity: 16, Owner: OwnerBinding{Session: "owner"}, Admission: testAdmission(t, root, "writer", "sha256:writer-package", fixtureProvider), Request: StartRequest{RunID: "writers", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := semanticValidationFacade(t, StartOptions{Root: root, Owner: OwnerBinding{Session: "owner"}, Admission: testAdmission(t, root, "writer", "sha256:writer-package", fixtureProvider), Request: StartRequest{RunID: "writers", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,7 @@ func (e *Engine) advanceRecoveries(s *State, revision uint64) error {
 			continue
 		}
 		if execution.InheritedReviewContext && (e.dispatchCapacity(s) == 0 ||
-			s.Settings != nil && qaRole(s.validationRole(attempt.Task, e.cfg.Definition)) && e.qaDispatchCapacity(s) == 0) {
+			qaRole(s.validationRole(attempt.Task, e.cfg.Definition)) && e.qaDispatchCapacity(s) == 0) {
 			continue
 		}
 		if ask.Handoff == nil {

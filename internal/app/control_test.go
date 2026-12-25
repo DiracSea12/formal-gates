@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"io"
 	"os"
@@ -14,9 +15,6 @@ import (
 	"slices"
 	"testing"
 
-	"formal-gates/internal/app/runstate"
-	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
@@ -293,7 +291,7 @@ func TestRequirementControlBindsOriginalWorkAndCurrentDocument(t *testing.T) {
 		t.Fatal("requirement confirmation did not reach original acceptance owner")
 	}
 	after, err := d.f.engine.Load()
-	if err != nil || after.Revision != before.Revision+1 || !reflect.DeepEqual(after.State.Validation.Document, *confirm.Intake.RequirementDocument) || after.State.RequirementGuarantee != nil && after.State.RequirementGuarantee.ManifestDigest == "" || !reflect.DeepEqual(after.State.IntakeConfirmationReceipt, before.State.IntakeConfirmationReceipt) {
+	if err != nil || after.Revision != before.Revision+1 || !reflect.DeepEqual(after.State.Validation.Document, *confirm.Intake.RequirementDocument) || after.State.Validation.RequirementRevision != pkg.CandidateRevision || !reflect.DeepEqual(after.State.IntakeConfirmationReceipt, before.State.IntakeConfirmationReceipt) {
 		t.Fatal("one decision transaction did not consume the exact full requirement and preserve intake", err)
 	}
 	reopened, err := testDependencies().Open(d.f.root, d.run.RunID)
@@ -341,7 +339,7 @@ func TestControlCandidateRejectsAnotherProjectOrRunWithoutWriting(t *testing.T) 
 func TestConfirmedRequirementContentRejectsChangedSourceAndRecoversAtomically(t *testing.T) {
 	requireEndToEnd(t)
 	t.Parallel()
-	for _, scenario := range []string{"source-changed", "source-changed-after-commit", string(persistence.FaultIntentBefore), string(persistence.FaultCommitResponseLost)} {
+	for _, scenario := range []string{"source-changed", string(testkit.FaultBeforeCommit), string(testkit.FaultAfterCommit)} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			base := snapshotRepoCommits(t, root)[0]
@@ -392,49 +390,12 @@ func TestConfirmedRequirementContentRejectsChangedSourceAndRecoversAtomically(t 
 				}
 				return
 			}
-			once := false
-			store, err := persistence.NewStore(d.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: d.f.envelope.PackageDigest, DefinitionSource: d.f.envelope.DefinitionSource, InstalledTargetIdentity: d.f.envelope.InstalledTargetIdentity, AcquireAdmission: d.f.admission.acquire, FaultInjector: func(point persistence.FaultPoint) error {
-				if scenario == "source-changed-after-commit" && point == persistence.FaultExecuteAfter {
-					return os.WriteFile(path, append(original, '\n', '\n'), 0600)
-				}
-				if string(point) == scenario && !once {
-					once = true
-					return fmt.Errorf("confirmed document commit interrupted")
-				}
-				return nil
-			}}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			engineConfiguration := workflow.Config{}
-			engineConfiguration.NativeRoot = d.f.root
-			engineConfiguration.Definition = d.f.definition
-			engineConfiguration.Registry = definition.WorkflowRegistry()
-			engineConfiguration.Capacity = 16
-			engine, err := runstate.New(store, engineConfiguration, testDependencies().runSources(d.f.root, d.f.admission, d.f.runtimeFiles))
-			if err != nil {
-				t.Fatal(err)
-			}
-			d.f.store, d.f.engine = store, engine
-			var expectedFingerprint string
-			if scenario == "source-changed-after-commit" {
-				samples, err := d.f.executionSamples(nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				samples.Facts.Facts = append(samples.Facts.Facts, intakeObservation(d.f.root, confirmed.Intake.Materials).Facts.Facts...)
-				expectedFingerprint, err = samples.Facts.Digest()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, _, err := submitControlWithHost(t, d.f, confirmed); err == nil {
-				t.Fatal("original commit failure did not surface")
-			} else if scenario == "source-changed-after-commit" {
-				var changed *persistence.FingerprintChangedError
-				if !errors.As(err, &changed) || !changed.Committed || changed.Expected != expectedFingerprint {
-					t.Fatalf("expected post-commit freshness check against one sample of each original material (%s), got %v", expectedFingerprint, err)
-				}
+			interruptNextCommit(t, d.f, testkit.FaultPoint(scenario))
+			if err := testkit.UntilProcessLost(func() error {
+				_, _, err := submitControlWithHost(t, d.f, confirmed)
+				return err
+			}); !errors.Is(err, testkit.ErrProcessLost) {
+				t.Fatal("original commit failure did not surface", err)
 			}
 			reopened, err := testDependencies().Open(d.f.root, d.f.runID)
 			if err != nil {

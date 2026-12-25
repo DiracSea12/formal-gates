@@ -32,7 +32,7 @@ func TestFinishedAbortRetainsOriginalEvidenceAcrossAnInFlightStopReply(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	approve, err := workflow.NewDecideEvent("approve-stop", workflow.RequestID(request.ID), token, "abort")
+	approve, err := testkit.NewDecideEvent("approve-stop", workflow.RequestID(request.ID), token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestAbortRetriesOnlyUndeliveredOriginalStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	choice, err := workflow.NewDecideEvent("original-abort-confirmed", workflow.RequestID(request.ID), freshness, "abort")
+	choice, err := testkit.NewDecideEvent("original-abort-confirmed", workflow.RequestID(request.ID), freshness, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}

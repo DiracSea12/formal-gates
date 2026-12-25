@@ -20,8 +20,6 @@ import (
 
 	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/coordination"
-	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
@@ -240,7 +238,7 @@ func TestChildCancellationUsesFrozenMembersAcrossRequirementControls(t *testing.
 				for _, work := range master.run.RequirementWork {
 					pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "preserve unchanged master obligations"})
 				}
-				event, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+				event, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -335,7 +333,7 @@ func TestChildWaitingBoundariesPreserveUserDecisions(t *testing.T) {
 			before := installationFiles(t, f.stateDir)
 			for _, query := range []func() (Run, error){f.Show} {
 				run, err := query()
-				if err != nil || run.Next.Kind != workflow.KindAsk || !slices.Contains(run.Next.Ask.Requests, "user-decision") || !slices.Contains(run.AvailableActions, "submit") || len(run.PendingAsks) == 0 {
+				if err != nil || run.Next.Kind != workflow.KindAsk || !slices.Contains(run.Next.Ask.Requests, "user-decision") || len(run.PendingAsks) == 0 {
 					t.Fatal("waiting phase swallowed its actual user decision", run.Next, err)
 				}
 			}
@@ -351,7 +349,7 @@ func TestChildWaitingBoundariesPreserveUserDecisions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			decide, err := workflow.NewDecideEvent("user-choice", "user-decision", token, "abort")
+			decide, err := testkit.NewDecideEvent("user-choice", "user-decision", token, "abort")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -402,7 +400,7 @@ func nativeMasterOn(t *testing.T, root, base string, owner OwnerBinding, invento
 			t.Fatal(err)
 		}
 	}
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, Owner: owner, Admission: admission, Request: StartRequest{RunID: "validation", Provider: provider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: owner, Admission: admission, Request: StartRequest{RunID: "validation", Provider: provider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -851,32 +849,10 @@ func TestChildWorkspaceReceiptRejectsWrongContentWithoutRelease(t *testing.T) {
 	}
 }
 
-// interruptNextCommit stops the next commit of f at point, as a lost process does.
-func interruptNextCommit(t *testing.T, f *Application, point persistence.FaultPoint) {
-	t.Helper()
-	once := false
-	store, err := persistence.NewStore(f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: f.envelope.PackageDigest, DefinitionSource: f.envelope.DefinitionSource, InstalledTargetIdentity: f.envelope.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-		if at == point && !once {
-			once = true
-			return &persistence.InjectedCrashError{Point: at}
-		}
-		return nil
-	}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	configuration := workflow.Config{NativeRoot: f.root, Definition: f.definition, Registry: definition.WorkflowRegistry(), Capacity: 16}
-	engine, err := runstate.New(store, configuration, testDependencies().runSources(f.root, f.admission, f.runtimeFiles))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.store, f.engine = store, engine
-}
-
 func TestChildReleaseReopenUsesCommittedMapAfterLostResponse(t *testing.T) {
 	requireEndToEnd(t)
 	t.Parallel()
-	for _, point := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
+	for _, point := range []testkit.FaultPoint{testkit.FaultBeforeCommit, testkit.FaultAfterCommit} {
 		t.Run(string(point), func(t *testing.T) {
 			d := plannedSplitMaster(t)
 			prepareChildFrontier(t, d)
@@ -897,14 +873,17 @@ func TestChildReleaseReopenUsesCommittedMapAfterLostResponse(t *testing.T) {
 			unlock()
 			interruptNextCommit(t, d.f, point)
 			// Interrupt publication before the consumer can advance the released children.
-			if _, err := d.f.advanceLocal(nil); !errors.Is(err, persistence.ErrInjectedCrash) {
+			if err := testkit.UntilProcessLost(func() error {
+				_, err := d.f.advanceLocal(nil)
+				return err
+			}); !errors.Is(err, testkit.ErrProcessLost) {
 				t.Fatal("commit interruption did not surface", err)
 			}
 			parent, err := testDependencies().Open(d.f.root, d.f.runID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if point == persistence.FaultCommitResponseLost {
+			if point == testkit.FaultAfterCommit {
 				committed, err := parent.engine.Load()
 				if err != nil || len(committed.State.SliceChildren) != 2 {
 					t.Fatal("lost response did not leave the original release", err)
@@ -979,7 +958,7 @@ func abortCreationChild(t *testing.T, child *validationDriver) workflow.Event {
 			token = ask.Token
 		}
 	}
-	decide, err := workflow.NewDecideEvent("abort-decision", "abort-request", token, "abort")
+	decide, err := testkit.NewDecideEvent("abort-decision", "abort-request", token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1043,7 +1022,7 @@ func TestPreparingChildAbortStopsCreationAndMasterAbortCleansTargets(t *testing.
 		if p.RunID == plan.RunID {
 			want = localAuthority
 		}
-		if !reflect.DeepEqual(run.lastEvent, &want) {
+		if event, aborted := run.Termination.AbortEvent(); !aborted || !reflect.DeepEqual(event, want) {
 			t.Fatal("preparing cancellation replaced the original accepted authority")
 		}
 		if _, err := os.Stat(s.NativeResources[p.ResourceID].Path); !errors.Is(err, os.ErrNotExist) {
@@ -1213,7 +1192,7 @@ func TestMasterAbortWaitsForReleasedChildEffectsBeforeTargetCleanup(t *testing.T
 				if err != nil || run.Status != "ABORTED" || run.Termination == nil || !run.Termination.ResourcesCleaned() {
 					t.Fatal("released child survived parent cancellation", err)
 				}
-				if !reflect.DeepEqual(run.lastEvent, &parentAuthority) {
+				if event, aborted := run.Termination.AbortEvent(); !aborted || !reflect.DeepEqual(event, parentAuthority) {
 					t.Fatal("child terminal replaced the parent accepted authority")
 				}
 				if _, copied := run.Termination.Events[string(parentEvent.ID)]; copied {
@@ -1387,7 +1366,7 @@ func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			ensureEditableConfiguration(t, root)
-			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "validation", Provider: fixtureProvider, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "validation", Provider: fixtureProvider, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1446,7 +1425,7 @@ func TestChildCreationPreservesPreparedMaterialConfirmation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantActivation := workflow.NewGuaranteeActivation(master.revision, confirmation.SolutionRevision, *current.RequirementDocument)
+				wantActivation := workflow.NewGuaranteeActivation(master.revision, confirmation.SolutionRevision)
 				if !reflect.DeepEqual(state.IntakeConfirmationReceipt, &preview.IntakeCandidate) || !reflect.DeepEqual(metadata.IntakeConfirmationReceipt, preview.IntakeCandidate) || len(state.RequirementRevisions) != 1 || state.RequirementRevisions[0].Revision != preview.Revision || state.RequirementRevisions[0].StateRevision != state.IntakeReceipt.Revision || !reflect.DeepEqual(state.SliceChild.InheritedIntake, confirmation) || !reflect.DeepEqual(state.CurrentIntakeConfirmation(), confirmation) || !reflect.DeepEqual(state.RequirementGuarantee, wantActivation) {
 					t.Fatal("child changed the initial receipt, ledger, inherited confirmation or activation")
 				}

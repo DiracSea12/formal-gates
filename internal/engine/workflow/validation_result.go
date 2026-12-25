@@ -39,9 +39,6 @@ func (e *Evaluation) CheckResult(result *WorkerResultPayload) error {
 }
 
 func (e *Engine) acceptValidationObservation(s *State, p *OperatorObservationPayload, nextRevision uint64) error {
-	if !pipelineEnabled(e.cfg.Definition) {
-		return validationError("validation is not part of this definition/route")
-	}
 	o := p.Validation
 	if s.Validation == nil {
 		return validationError("confirmed requirement inventory is missing")

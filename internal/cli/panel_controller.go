@@ -211,7 +211,7 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 	if err != nil {
 		return panel.Result{Status: "unavailable", Reason: err.Error()}, nil
 	}
-	open, result, err := panel.WaitWindowOn(ctx, instance, desc.Window)
+	result, err := panel.WaitWindowOn(ctx, instance, desc.Window)
 	if ctx.Err() != nil {
 		// Request cancellation detaches the waiter, not the panel window.
 		return panel.Result{Status: "cancelled", Reason: "configure call cancelled; panel window remains open"}, nil
@@ -219,13 +219,7 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 	if err != nil {
 		return panel.Result{}, err
 	}
-	if result != nil {
-		return *result, nil
-	}
-	if !open {
-		return panel.Result{Status: "closed", Reason: panel.ReasonWindowClosed}, nil
-	}
-	return panel.Result{}, fmt.Errorf("panel wait ended without a window result")
+	return *result, nil
 }
 
 // openWindow opens or reuses one project's window on the shared service. The

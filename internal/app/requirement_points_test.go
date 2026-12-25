@@ -72,7 +72,7 @@ func TestCheckpointGateUsesCompletedRequirementPoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	ensureEditableConfiguration(t, root)
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}

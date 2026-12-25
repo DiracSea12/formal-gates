@@ -123,19 +123,11 @@ func installRecord(id, target, launcher, scope, host, projectRoot, status string
 	target = vcs.CanonicalPath(target)
 	launcher = vcs.CanonicalPath(launcher)
 	projectRoot = vcs.CanonicalPath(projectRoot)
-	stateRoot := vcs.CanonicalPath(filepath.Join(projectRoot, ".gates"))
-	resourceRoot := vcs.CanonicalPath(filepath.Join(projectRoot, ".formal-gates-resources"))
-	runtimeSibling := vcs.CanonicalPath(filepath.Dir(target))
 	return RegistryRecord{
 		ID: id, Target: target, LauncherPath: launcher, Scope: scope, Host: host,
-		ProjectRoot: projectRoot, StateRoot: stateRoot, ResourceRoot: resourceRoot,
-		RuntimeSibling: runtimeSibling, Status: status,
+		ProjectRoot: projectRoot, Status: status,
 		VCSIdentity: "fixture-native", PackageDigest: "sha256:fixture-source", InstalledDigest: "sha256:fixture-target",
 		Generation: 1, Lease: "lease-" + id, Token: "token-" + id,
-		CanonicalPaths: map[string]string{
-			"target": target, "launcher": launcher, "projectRoot": projectRoot,
-			"stateRoot": stateRoot, "resourceRoot": resourceRoot, "runtimeSibling": runtimeSibling,
-		},
 	}
 }
 
@@ -207,9 +199,6 @@ func TestPackageReceiptBindsStableAndInstalledIdentities(t *testing.T) {
 	installRun(t, source, "git", "config", "user.name", "Install Boundaries Test")
 	installRun(t, source, "git", "add", ".")
 	installRun(t, source, "git", "commit", "-m", "package identity")
-	vcsIdentity := installRun(t, source, "git", "rev-parse", "HEAD")
-	hostConfig := filepath.Join(t.TempDir(), "host", "config.json")
-	installWriteFile(t, hostConfig, []byte("{}\n"), 0o600)
 	unauthorized := filepath.Join(t.TempDir(), "outside", "sentinel")
 	installWriteFile(t, unauthorized, []byte("must remain\n"), 0o600)
 
@@ -224,7 +213,7 @@ func TestPackageReceiptBindsStableAndInstalledIdentities(t *testing.T) {
 	if first.Digest == "" || !reflect.DeepEqual(first, second) {
 		t.Fatalf("package receipt was not deterministic: first=%+v second=%+v", first, second)
 	}
-	installedReceipt, err := PackageReceipt(installed, source)
+	installedReceipt, err := installedTreeReceipt(installed, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,110 +232,11 @@ func TestPackageReceiptBindsStableAndInstalledIdentities(t *testing.T) {
 			t.Fatalf("installed package entry did not resolve within installed identity: entry=%+v expected=%s", entry, vcs.CanonicalPath(expected))
 		}
 	}
-	baseline, err := BuildBaselineReceipt("git:"+vcsIdentity, source, installed, map[string]string{"hostConfig": hostConfig})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if baseline.VCSIdentity != "git:"+vcsIdentity || baseline.SourceRoot != vcs.CanonicalPath(source) || baseline.InstalledTarget != vcs.CanonicalPath(installed) || baseline.PackageDigest != first.Digest || baseline.InstalledTargetDigest != installedReceipt.Digest {
-		t.Fatalf("baseline did not bind package identities: %+v", baseline)
-	}
-	if baseline.CanonicalPaths["hostConfig"] != vcs.CanonicalPath(hostConfig) || len(baseline.PackageManifest) != len(first.Entries) {
-		t.Fatalf("baseline lost canonical or manifest identity: %+v", baseline)
-	}
 	if got := installReadFile(t, unauthorized); string(got) != "must remain\n" {
 		t.Fatalf("package receipt touched an unauthorized namespace: %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(source, ".gates")); !os.IsNotExist(err) {
 		t.Fatalf("package receipt created a workflow namespace: %v", err)
-	}
-}
-
-func TestBaselineReceiptValidatesManifestPathsAndIdentityBoundaries(t *testing.T) {
-	t.Parallel()
-	source := installFixtureSource(t)
-	installed := installFixtureSource(t)
-	stateRoot := t.TempDir()
-	resourceRoot := t.TempDir()
-	registry := filepath.Join(t.TempDir(), "registry.json")
-	installWriteFile(t, registry, []byte("registry\n"), 0o600)
-	hostConfig := filepath.Join(t.TempDir(), "host.json")
-	installWriteFile(t, hostConfig, []byte("{}\n"), 0o600)
-
-	receipt, err := BuildBaselineReceipt("git:install", source, installed, map[string]string{
-		"hostConfig": hostConfig, "stateRoot": stateRoot, "resourceRoot": resourceRoot, "registry": registry,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if receipt.InstalledTarget != vcs.CanonicalPath(installed) || receipt.InstalledTargetDigest == "" || receipt.PackageDigest == "" {
-		t.Fatalf("installed identity is incomplete: %+v", receipt)
-	}
-	for _, entry := range receipt.PackageManifest {
-		if !filepath.IsAbs(entry.RealPath) || !installPathWithin(source, entry.RealPath) || entry.Size < 0 || entry.SHA256 == "" {
-			t.Fatalf("manifest entry lacks realpath/Lstat-like identity: %+v", entry)
-		}
-		path := filepath.Join(source, filepath.FromSlash(entry.Path))
-		info, statErr := os.Lstat(path)
-		if statErr != nil {
-			t.Fatal(statErr)
-		}
-		actualDigest, digestErr := fileDigest(path)
-		if digestErr != nil {
-			t.Fatal(digestErr)
-		}
-		if entry.Size != info.Size() || entry.SHA256 != actualDigest || entry.RealPath != vcs.CanonicalPath(path) || filepath.Clean(entry.RealPath) != vcs.CanonicalPath(path) {
-			t.Fatalf("manifest entry is not faithful to its source file: entry=%+v size=%d digest=%s realpath=%s", entry, info.Size(), actualDigest, vcs.CanonicalPath(path))
-		}
-	}
-	for name, want := range map[string]string{"sourceRoot": source, "installedTarget": installed, "hostConfig": hostConfig, "stateRoot": stateRoot, "resourceRoot": resourceRoot, "registry": registry} {
-		if got := receipt.CanonicalPaths[name]; got != vcs.CanonicalPath(want) {
-			t.Fatalf("canonical path %s is not equal to its realpath: got=%q want=%q", name, got, vcs.CanonicalPath(want))
-		}
-	}
-	if len(receipt.Disjoint) != 1 || receipt.Disjoint[vcs.CanonicalPath(source)] != vcs.CanonicalPath(source) {
-		t.Fatalf("installed identity did not retain the complete source disjoint proof: %+v", receipt.Disjoint)
-	}
-	for name, path := range receipt.CanonicalPaths {
-		if !filepath.IsAbs(path) || strings.TrimSpace(name) == "" {
-			t.Fatalf("canonical path is incomplete: %q=%q", name, path)
-		}
-	}
-	overlapCases := []struct {
-		name string
-		root string
-		path string
-	}{
-		{"installed equals source", source, source},
-		{"canonical path overlaps source", source, source},
-		{"canonical path overlaps installed", installed, installed},
-	}
-	for _, test := range overlapCases {
-		t.Run(test.name, func(t *testing.T) {
-			if _, err := BuildBaselineReceipt("git:install", test.root, test.path, nil); err == nil || !strings.Contains(err.Error(), "overlaps") {
-				t.Fatalf("overlapping identity was accepted: %v", err)
-			}
-		})
-	}
-	for name, invalid := range map[string]BaselineReceipt{
-		"missing VCS":     func() BaselineReceipt { value := receipt; value.VCSIdentity = ""; return value }(),
-		"missing package": func() BaselineReceipt { value := receipt; value.PackageDigest = ""; return value }(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			target := filepath.Join(t.TempDir(), "nested", "invalid.json")
-			if err := WriteBaselineReceipt(target, invalid); err == nil {
-				t.Fatal("incomplete identity was persisted")
-			}
-			if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
-				t.Fatalf("incomplete identity created a receipt before rejection: %v", statErr)
-			}
-		})
-	}
-	for name, path := range map[string]string{"auxiliary root mixed with installed target": installed, "auxiliary root mixed with source root": source} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := BuildBaselineReceipt("git:install", source, installed, map[string]string{"stateRoot": path}); err == nil || !strings.Contains(err.Error(), "overlaps") {
-				t.Fatalf("mixed source/installed identity was accepted: %v", err)
-			}
-		})
 	}
 }
 
@@ -368,7 +258,7 @@ func TestRegistryOwnerPreservesRecordsAcrossInstallAndUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claudeReceipt, err := PackageReceipt(claudeTarget.targetPath)
+	claudeReceipt, err := installedTreeReceipt(claudeTarget.targetPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +283,7 @@ func TestRegistryOwnerPreservesRecordsAcrossInstallAndUninstall(t *testing.T) {
 	if secondDocument.Epoch <= firstDocument.Epoch {
 		t.Fatalf("registry epoch did not advance monotonically: before=%d after=%d", firstDocument.Epoch, secondDocument.Epoch)
 	}
-	if got, err := PackageReceipt(claudeTarget.targetPath); err != nil || got.Digest != claudeReceipt.Digest {
+	if got, err := installedTreeReceipt(claudeTarget.targetPath); err != nil || got.Digest != claudeReceipt.Digest {
 		t.Fatalf("second install changed the existing runtime: before=%s after=%s err=%v", claudeReceipt.Digest, got.Digest, err)
 	}
 	if got := installRawRecordByID(t, installReadFile(t, registry), claudeBefore.ID); !bytes.Equal(got, claudeRawBeforeSecond) {
@@ -441,52 +331,6 @@ func TestRegistryOwnerPreservesRecordsAcrossInstallAndUninstall(t *testing.T) {
 	}
 }
 
-func TestBootstrapReceiptBindsExactRegistryIdentity(t *testing.T) {
-	t.Parallel()
-	source := installFixtureSource(t)
-	project := t.TempDir()
-	registry := filepath.Join(t.TempDir(), "registry.json")
-	launcher := filepath.Join(t.TempDir(), "stable", NativeBinaryName())
-	targets, err := resolveInstallTarget("claude", "project", project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prepareInstalledRuntimeFixture(t, source, targets, launcher)
-	installWriteFile(t, launcher, installReadFile(t, filepath.Join(source, "bin", NativeBinaryName())), 0o700)
-	report, err := Install(InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Bootstrap: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	document, err := LoadRegistry(registry)
-	if err != nil || len(document.Records) != 1 {
-		t.Fatalf("bootstrap registry is incomplete: doc=%+v err=%v", document, err)
-	}
-	var receipt struct {
-		Operation     string           `json:"operation"`
-		PackageDigest string           `json:"packageDigest"`
-		VCSIdentity   string           `json:"vcsIdentity"`
-		Records       []RegistryRecord `json:"records"`
-		StateCreated  bool             `json:"stateCreated"`
-	}
-	if err := json.Unmarshal(installReadFile(t, report.BootstrapReceiptPath), &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if receipt.Operation != "bootstrap" || receipt.StateCreated || receipt.PackageDigest == "" || receipt.VCSIdentity == "" || len(receipt.Records) != 1 {
-		t.Fatalf("bootstrap receipt omitted boundary identity: %+v", receipt)
-	}
-	if !reflect.DeepEqual(receipt.Records[0], document.Records[0]) {
-		t.Fatalf("bootstrap receipt and registry record differ: receipt=%+v registry=%+v", receipt.Records[0], document.Records[0])
-	}
-	for key, value := range document.Records[0].CanonicalPaths {
-		if value == "" || !filepath.IsAbs(value) || filepath.Clean(value) != vcs.CanonicalPath(value) {
-			t.Fatalf("registry canonical identity is incomplete: %q=%q", key, value)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(project, ".gates")); !os.IsNotExist(err) {
-		t.Fatalf("bootstrap created workflow state before start: %v", err)
-	}
-}
-
 func TestAdmissionRejectsInvalidRecordsBeforeNamespaceWrites(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
@@ -498,10 +342,8 @@ func TestAdmissionRejectsInvalidRecordsBeforeNamespaceWrites(t *testing.T) {
 		id     string
 	}{
 		{"incomplete", func(root string) RegistryRecord { return RegistryRecord{ID: "incomplete", Status: "active"} }, "incomplete"},
-		{"conflicting canonical target", func(root string) RegistryRecord {
-			record := installRecord("conflict", packageRoot, filepath.Join(root, "launcher", NativeBinaryName()), "project", "codex", root, "active")
-			record.CanonicalPaths["target"] = vcs.CanonicalPath(filepath.Join(root, "other-package"))
-			return record
+		{"another target", func(root string) RegistryRecord {
+			return installRecord("conflict", filepath.Join(root, "other-package"), filepath.Join(root, "launcher", NativeBinaryName()), "project", "codex", root, "active")
 		}, "conflict"},
 		{"missing", func(root string) RegistryRecord {
 			return installRecord("present", packageRoot, filepath.Join(root, "launcher", NativeBinaryName()), "project", "codex", root, "active")
@@ -588,17 +430,9 @@ func TestWorkflowStateUsesNestedProjectBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentOptions.Bootstrap = true
-	if _, err = Install(parentOptions); err != nil {
-		t.Fatal(err)
-	}
 	nestedOptions := InstallOptions{Source: source, Host: "codex", Scope: "project", Project: nested, RegistryPath: registry, BinaryTarget: launcher, Force: true, SkipHooks: true}
 	nestedInstall, err := Install(nestedOptions)
 	if err != nil {
-		t.Fatal(err)
-	}
-	nestedOptions.Bootstrap = true
-	if _, err = Install(nestedOptions); err != nil {
 		t.Fatal(err)
 	}
 	document, err := LoadRegistry(registry)
@@ -639,21 +473,12 @@ func TestGlobalAdmissionUsesExistingProjectLocalRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Bootstrap = true
-	if _, err = Install(options); err != nil {
-		t.Fatal(err)
-	}
 	document, err := LoadRegistry(registry)
 	if err != nil {
 		t.Fatal(err)
 	}
 	global := installRecordByID(t, document, report.Targets[0].RegistryRecordID)
 	packageRoot := global.Target
-	resourceRoot := filepath.Join(hostRoot, ".formal-gates-resources")
-	resourcesBefore, err := os.ReadDir(resourceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
 	run, err := admissionStartCurrent(project, packageRoot, registry, global.ID, "install-global")
 	if err != nil {
 		t.Fatal(err)
@@ -665,10 +490,6 @@ func TestGlobalAdmissionUsesExistingProjectLocalRoots(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(hostRoot, ".gates")); !os.IsNotExist(err) {
 		t.Fatalf("global host namespace received project state: %v", err)
-	}
-	resourcesAfter, err := os.ReadDir(resourceRoot)
-	if err != nil || fmt.Sprint(resourcesAfter) != fmt.Sprint(resourcesBefore) {
-		t.Fatalf("run changed host installation resources: before=%v after=%v err=%v", resourcesBefore, resourcesAfter, err)
 	}
 	if _, err := os.Stat(filepath.Join(otherProject, ".gates")); !os.IsNotExist(err) {
 		t.Fatalf("unrelated project namespace was modified: %v", err)
@@ -732,7 +553,7 @@ func TestInstallAndUninstallUseTheSameLockOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeReceipt, err := PackageReceipt(targets.targetPath)
+	beforeReceipt, err := installedTreeReceipt(targets.targetPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,7 +566,7 @@ func TestInstallAndUninstallUseTheSameLockOwner(t *testing.T) {
 		t.Fatalf("installed uninstall did not honor the shared lock: %v", err)
 	}
 	unlock()
-	if got, err := PackageReceipt(targets.targetPath); err != nil || got.Digest != beforeReceipt.Digest || !bytes.Equal(installReadFile(t, registry), registryBefore) {
+	if got, err := installedTreeReceipt(targets.targetPath); err != nil || got.Digest != beforeReceipt.Digest || !bytes.Equal(installReadFile(t, registry), registryBefore) {
 		t.Fatalf("busy uninstall changed transaction identity: digest=%s err=%v", got.Digest, err)
 	}
 	if _, err := Uninstall(UninstallOptions{Host: "claude", Scope: "project", Project: project, RegistryPath: registry}); err != nil {
@@ -1146,7 +967,7 @@ func installCreateSourceArchive(t *testing.T, path string) {
 	}
 }
 
-func TestBootstrapWrappersUseVerifiedReleaseOwner(t *testing.T) {
+func TestInstallScriptUsesVerifiedReleaseOwner(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("wrapper fixture is for supported Unix release platforms")
@@ -1187,7 +1008,7 @@ if [ "${INSTALL_OWNER_PENDING:-}" = true ]; then
   printf '{\n  "boundary": "USER_CONTROL_REQUIRED",\n  "installationCandidate": 1\n}\n'
   exit 0
 fi
-if [ "$1" = install ] && [ "${2:-}" != --bootstrap ]; then
+if [ "$1" = install ]; then
   previous=""
   target=""
   for argument in "$@"; do
@@ -1243,7 +1064,7 @@ esac
 		"INSTALL_CHECKSUMS="+checksums, "INSTALL_OWNER_LOG="+logPath, "INSTALL_TEST_LAUNCHER="+launcher,
 	)
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("bootstrap wrapper failed: %v\n%s", err, output)
+		t.Fatalf("install script failed: %v\n%s", err, output)
 	}
 	lines := strings.Split(strings.TrimSpace(string(installReadFile(t, logPath))), "\n")
 	if len(lines) != 1 {
@@ -1325,19 +1146,15 @@ func TestPackageInventoryAndCurrentHelp(t *testing.T) {
 	root := installRepoRoot(t)
 	binary := filepath.Join(t.TempDir(), NativeBinaryName())
 	installRun(t, root, "go", "build", "-o", binary, "./cmd/formal-gates")
-	receipt, err := PackageReceipt(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	selected, err := selectInstallPackageFiles(receipt, true)
+	selected, err := declaredPackageFiles(copyPackageFixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	entrySet := map[string]bool{}
-	for _, entry := range selected {
-		entrySet[entry.Path] = true
+	for _, path := range selected {
+		entrySet[path] = true
 	}
-	for _, required := range []string{"SKILL.md", "README.md", "README_EN.md", "CHANGELOG.md", "LICENSE", "formal-gates.manifest.json", "definitions/workflow.json", "references/requirements-precedence.md", "prompts/actions/qa-design-blackbox.md", "gates/implementation-quality-gate.md", "internal/installation/workflow.go"} {
+	for _, required := range []string{"SKILL.md", "README.md", "README_EN.md", "CHANGELOG.md", "LICENSE", "formal-gates.manifest.json", "definitions/workflow.json", "references/requirements-precedence.md", "prompts/actions/qa-design-blackbox.md", "gates/implementation-quality-gate.md"} {
 		if !entrySet[required] {
 			t.Fatalf("installed package inventory omits %s", required)
 		}
@@ -1372,7 +1189,6 @@ func TestPackageInventoryAndCurrentHelp(t *testing.T) {
 		{[]string{"package", "--help"}, "package validate"},
 		{[]string{"package", "validate", "--help"}, "package validate"},
 		{[]string{"package", "route-candidates", "--help"}, "package route-candidates"},
-		{[]string{"package", "baseline", "--help"}, "package baseline"},
 		{[]string{"workflow", "--help"}, "subcommands:"},
 		{[]string{"workflow", "start", "--help"}, "workflow start"},
 		{[]string{"workflow", "show", "--help"}, "workflow show"},
@@ -1382,7 +1198,6 @@ func TestPackageInventoryAndCurrentHelp(t *testing.T) {
 		{[]string{"workflow", "status", "--help"}, "workflow status"},
 		{[]string{"workflow", "next", "--help"}, "workflow next"},
 		{[]string{"workflow", "guard-preview", "--help"}, "workflow guard-preview"},
-		{[]string{"registry", "admit", "--help"}, "registry admit"},
 		{[]string{"registry", "show", "--help"}, "registry show"},
 		{[]string{"registry", "--help"}, "subcommands:"},
 		{[]string{"install", "--help"}, "usage of install"},

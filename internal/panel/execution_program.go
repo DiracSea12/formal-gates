@@ -65,7 +65,7 @@ func (b Backend) validateExecutionProgram(ctx context.Context, effective setting
 		}
 		model := ""
 		if selection.Choice != nil {
-			defaults := libraryExecutionDefaults(admission.Provider, effective.Values)
+			defaults := effective.Values.ExecutionDefaults(admission.Provider)
 			if selection.RunID != "" {
 				run, err := b.Application.Open(b.Root, selection.RunID)
 				if err != nil {

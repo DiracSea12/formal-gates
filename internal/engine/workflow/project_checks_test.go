@@ -377,11 +377,6 @@ func TestSplitPlansRejectIncompleteOwnerContracts(t *testing.T) {
 			t.Fatal("split projection altered original build/regression calls", got)
 		}
 	}
-	master := developmentplan.MasterDevelopmentPlan(plan)
-	if len(master.Batches) != 1 || !reflect.DeepEqual(master.Batches[0].Checks, plan.Batches[2].Checks) {
-		t.Fatal("master lost its own complete build and targeted regression contract", master)
-	}
-
 }
 
 func TestProjectChecksReuseExactApprovedPurposes(t *testing.T) {

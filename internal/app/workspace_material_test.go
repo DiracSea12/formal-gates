@@ -188,7 +188,7 @@ func TestBlackboxWorkspaceReceiptPreservesConfirmedContext(t *testing.T) {
 			design, input := d.action("engine.qa.design.v6")
 			state := driverState(t, d)
 			resource := state.NativeResources[input.Binding.WorkspaceID]
-			if resource.ID != input.Binding.WorkspaceID || resource.Owner != state.RunID || resource.Role != "blackbox-design" || resource.Path == "" || resource.Path == root || resource.Source != base || resource.Identity != base || resource.Status != "READY" || resource.Ref == "" || state.QAWorktree != resource.Path {
+			if resource.ID != input.Binding.WorkspaceID || resource.Owner != state.RunID || resource.Role != "blackbox-design" || resource.Path == "" || resource.Path == root || resource.Source != base || resource.Identity != base || resource.Status != "READY" || resource.Ref == "" || state.QAWorktree(d.f.definition) != resource.Path {
 				t.Fatalf("native design resource: %+v", resource)
 			}
 			if state.Validation.Document.Content != document || state.Validation.Document.ContentDigest != strings.TrimPrefix(d.revision, "sha256:") || state.RequirementRevision() != d.revision || !reflect.DeepEqual(input.RequirementDocument, &state.Validation.Document) {
@@ -254,7 +254,7 @@ func TestBlackboxWorkspaceReceiptPreservesConfirmedContext(t *testing.T) {
 			}
 			d.reopen()
 			state = driverState(t, d)
-			if state.QAWorktree != resource.Path || state.RequirementRevision() != d.revision || state.NativeResources[resource.ID] != resource || !reflect.DeepEqual(state.HostActionReceipts[receipt.ActionID], receipt) || !reflect.DeepEqual(&state.Validation.Document, input.RequirementDocument) || !reflect.DeepEqual(state.WorkerInputs(d.f.definition), inputs) || !reflect.DeepEqual(d.run.ValidationInputs[design], input) {
+			if state.QAWorktree(d.f.definition) != resource.Path || state.RequirementRevision() != d.revision || state.NativeResources[resource.ID] != resource || !reflect.DeepEqual(state.HostActionReceipts[receipt.ActionID], receipt) || !reflect.DeepEqual(&state.Validation.Document, input.RequirementDocument) || !reflect.DeepEqual(state.WorkerInputs(d.f.definition), inputs) || !reflect.DeepEqual(d.run.ValidationInputs[design], input) {
 				t.Fatal("reopen lost receipt, source, projection or complete confirmed inputs")
 			}
 			event, err := workflow.NewAdapterHostActionReceiptEvent(workflow.EventID("native:"+receipt.ActionID), receipt.ActionID, receipt.AdapterOperation, receipt.Provider, receipt.Correlation, receipt.PayloadDigest, receipt.Status, receipt.FailureClass, receipt.Reason, receipt.AdapterEvidence.Values)

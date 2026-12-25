@@ -366,7 +366,7 @@ func (d *validationDriver) control(kind workflow.ControlKind, choice string, p w
 			token = a.Token
 		}
 	}
-	e, err = workflow.NewReviewDecideEvent(d.eventID(), workflow.RequestID(id), token, workflow.AskOptionID(choice), p)
+	e, err = testkit.NewReviewDecideEvent(d.eventID(), workflow.RequestID(id), token, workflow.AskOptionID(choice), p)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func startValidationDriverAtVCS(t *testing.T, root, provider string, runner vcs.
 		f, r, err = abstractValidationFacade(t, root, provider, runner, base, receipt)
 	} else {
 		ensureEditableConfiguration(t, root)
-		f, r, err = startWithSelectedIntake(t, StartOptions{Owner: OwnerBinding{Session: "22222222-2222-4222-8222-222222222222"}, Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", provider), Request: StartRequest{RunID: "validation", Provider: provider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+		f, r, err = startWithSelectedIntake(t, StartOptions{Owner: OwnerBinding{Session: "22222222-2222-4222-8222-222222222222"}, Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", provider), Request: StartRequest{RunID: "validation", Provider: provider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -487,7 +487,7 @@ func submitPreDevelopmentReview(t *testing.T, d *validationDriver, plan *develop
 	} else {
 		d.receipt(id)
 	}
-	e, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), string(d.eventID()), workflow.ReviewResultEvidence{GranularityReview: func() *developmentplan.GranularityReview {
+	e, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), string(d.eventID()), workflow.ReviewResultEvidence{GranularityReview: func() *developmentplan.GranularityReview {
 		if action == review.StartReadiness {
 			worker, issued := driverState(t, d).WorkerInput(id, d.f.definition)
 			if !issued {
@@ -1165,7 +1165,7 @@ func gateReviewView(params workflow.CandidateParameters) *workflow.GateReviewVie
 // semantic admission tests. Native workspace effects have real-repository
 // public-chain coverage; these fixtures provide typed operation observations.
 func abstractValidationFacade(t *testing.T, root, provider string, runner vcs.Runner, base string, receipt IntakeConfirmationReceipt) (*Application, Run, error) {
-	return semanticValidationFacade(t, StartOptions{Owner: OwnerBinding{Session: "22222222-2222-4222-8222-222222222222"}, Capacity: 16, Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", provider), Request: StartRequest{RunID: "validation", Provider: provider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	return semanticValidationFacade(t, StartOptions{Owner: OwnerBinding{Session: "22222222-2222-4222-8222-222222222222"}, Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", provider), Request: StartRequest{RunID: "validation", Provider: provider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 }
 
 // semanticValidationFacade supplies typed native observations in owner tests.
@@ -1225,11 +1225,11 @@ func semanticValidationFacade(t *testing.T, options StartOptions) (*Application,
 	}
 	tokenCap := effective.Values.TokenCap
 	engineConfiguration := workflow.Config{}
-	engineConfiguration.Settings = &effective
+	engineConfiguration.Settings = effective
 	engineConfiguration.NativeRoot = root
 	engineConfiguration.Definition = cd
 	engineConfiguration.Registry = definition.WorkflowRegistry()
-	engineConfiguration.Capacity = options.Capacity
+	engineConfiguration.Capacity = effective.Values.Capacity
 	dependencies := testDependencies()
 	engine, err := runstate.New(store, engineConfiguration, dependencies.runSources(root, admitted, vcs.RuntimeFiles{}))
 	if err != nil {

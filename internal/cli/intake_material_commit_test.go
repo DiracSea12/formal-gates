@@ -219,7 +219,7 @@ func TestMCPPrecheckOpensControllerPanelForIntakeSelection(t *testing.T) {
 	if err := <-clicked; err != nil {
 		t.Fatal(err)
 	}
-	if _, ended, err := panel.WaitWindowOn(ctx, service.Instance, peer.window.ID); err != nil || ended == nil {
+	if ended, err := panel.WaitWindowOn(ctx, service.Instance, peer.window.ID); err != nil || ended == nil {
 		t.Fatal("intake selection did not resolve the initial window", ended, err)
 	}
 	if peer.opens.Load() != 1 {

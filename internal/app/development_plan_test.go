@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/app/runstate"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
@@ -369,7 +370,7 @@ func TestChangedBatchContractUsesExplicitDispositionAndRetainsCarriedResult(t *t
 			// 本场景同时勾选重走路线：解除绑定后由下面的重新选择确认新计
 			// 划（重选通道常开，直接重选同样可达——见需求侧同名场景）。
 			pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "sha256:diagnostic-contract", ImpactDigest: "sha256:command-only", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationChanged, Impact: &workflow.RequirementImpact{ChangedItems: []string{"command diagnostic contract"}, CarryReasons: []string{"parser output and its execution obligations remain unchanged"}}, RedoStartReadiness: true, RedoRoute: true, WorkDecisions: choices}
-			request, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
+			request, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -411,7 +412,7 @@ func TestChangedBatchContractUsesExplicitDispositionAndRetainsCarriedResult(t *t
 				t.Fatalf("incremental redo lacks its material difference: %+v", material.Input.PlanRedo)
 			}
 			fixturePlanRequirements(&nextPlan, readiness.RequirementPoints)
-			ev, err := workflow.NewReviewWorkerResultEvent(d.eventID(), ready, fixtureProvider, "new plan", workflow.ReviewResultEvidence{Action: review.StartReadiness, DispatchID: ready, RequirementRevision: revision, Status: "PASS", GranularityReview: &nextPlan, Findings: []review.Finding{}})
+			ev, err := testkit.NewReviewWorkerResultEvent(d.eventID(), ready, fixtureProvider, "new plan", workflow.ReviewResultEvidence{Action: review.StartReadiness, DispatchID: ready, RequirementRevision: revision, Status: "PASS", GranularityReview: &nextPlan, Findings: []review.Finding{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -643,7 +644,7 @@ func TestPlanAdmissionRequiresCompleteProposalAndExactConfirmation(t *testing.T)
 			}
 			fixturePlanRequirements(plan, input.RequirementPoints)
 		}
-		event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, fixtureProvider, string(d.eventID()), workflow.ReviewResultEvidence{Action: action, DispatchID: id, RequirementRevision: d.revision, Status: "PASS", GranularityReview: plan, Findings: []review.Finding{}})
+		event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, fixtureProvider, string(d.eventID()), workflow.ReviewResultEvidence{Action: action, DispatchID: id, RequirementRevision: d.revision, Status: "PASS", GranularityReview: plan, Findings: []review.Finding{}})
 		if err != nil {
 			d.t.Fatal(err)
 		}

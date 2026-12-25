@@ -90,7 +90,7 @@ func confirmValidationDocument(d *validationDriver, redo string, inventory *work
 	impact := &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, TransitiveImpacts: []string{}, CarryReasons: []string{"all bound inputs preserve meaning"}}
 	pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, Children: children, Impact: impact, Coverage: inventory, CandidateRevision: revision, DeltaDigest: "sha256:formatting", ImpactDigest: "sha256:work-selection", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, RedoStartReadiness: redoStartReadiness, RedoTopology: hasPlan && split, RedoRoute: hasPlan && !split, WorkDecisions: choices}
 	pending := d.run.PendingRequirementAsk
-	event, err := workflow.NewRequirementPackageEvent(d.eventID(), workflow.RequestID(pending.RequestID), pending.Token, pkg)
+	event, err := testkit.NewRequirementPackageEvent(d.eventID(), workflow.RequestID(pending.RequestID), pending.Token, pkg)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestReadinessRedoOnBoundRouteConfirmsNewPlanByReselection(t *testing.T) {
 		t.Fatal(err)
 	}
 	pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "sha256:readiness-only", ImpactDigest: "sha256:command-contract", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, RedoStartReadiness: true, RedoRoute: true, Impact: &workflow.RequirementImpact{ChangedItems: []string{"command contract"}}, WorkDecisions: choices}
-	request, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
+	request, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestReadinessRedoOnBoundRouteConfirmsNewPlanByReselection(t *testing.T) {
 	}
 	fixturePlanRequirements(&nextPlan, worker.RequirementPoints)
 	d.receipt(ready)
-	ev, err := workflow.NewReviewWorkerResultEvent(d.eventID(), ready, fixtureProvider, "new plan", workflow.ReviewResultEvidence{Action: review.StartReadiness, DispatchID: ready, RequirementRevision: revision, Status: "PASS", GranularityReview: &nextPlan, Findings: []review.Finding{}})
+	ev, err := testkit.NewReviewWorkerResultEvent(d.eventID(), ready, fixtureProvider, "new plan", workflow.ReviewResultEvidence{Action: review.StartReadiness, DispatchID: ready, RequirementRevision: revision, Status: "PASS", GranularityReview: &nextPlan, Findings: []review.Finding{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func TestDeliveredCandidateRequalifiesAfterExplicitCarry(t *testing.T) {
 			}
 		}
 	}
-	delivered := current.State.PromotedSnapshot
+	delivered := current.State.PromotedSnapshot()
 	if d.run.Termination == nil {
 		delivered, err = d.f.PrepareCandidate("confirmed requirement delivery")
 		if err != nil {
@@ -708,7 +708,7 @@ func TestRequirementRedoStopsOriginalExecutionBeforeReplacement(t *testing.T) {
 				assertStopped(false)
 				return
 			}
-			late, err := workflow.NewWorkerResultEvent(d.eventID(), action, d.host(), workflow.OutcomeRuntimeError, "original-late-result", definition.FailureTransientEngine)
+			late, err := testkit.NewWorkerResultEvent(d.eventID(), action, d.host(), workflow.OutcomeRuntimeError, "original-late-result", definition.FailureTransientEngine)
 			if err != nil {
 				t.Fatal(err)
 			}

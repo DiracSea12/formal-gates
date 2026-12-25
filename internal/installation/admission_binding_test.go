@@ -2,13 +2,14 @@
 
 package installation
 
-// These tests cover install admission, committed bootstrap receipts, registry
+// These tests cover install admission, registry
 // identities, worker material write fencing and passive Codex hook capture.
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
@@ -110,7 +111,7 @@ func admissionSource(t *testing.T) string {
 
 // admissionInstallProject performs the documented native install for one
 // project-scope claude target and returns the admission identity workflow
-// start needs. The install commits the bootstrap receipt admission requires.
+// start needs.
 func admissionInstallProject(t *testing.T, source, project, registry, launcher string) (string, string) {
 	t.Helper()
 	report, err := Install(InstallOptions{
@@ -122,9 +123,6 @@ func admissionInstallProject(t *testing.T, source, project, registry, launcher s
 	}
 	if len(report.Targets) != 1 {
 		t.Fatalf("admission install reported %d targets: %+v", len(report.Targets), report)
-	}
-	if _, statErr := os.Stat(registry + ".bootstrap.json"); statErr != nil {
-		t.Fatalf("install did not commit the bootstrap receipt: %v", statErr)
 	}
 	return report.Targets[0].TargetPath, report.Targets[0].RegistryRecordID
 }
@@ -168,13 +166,9 @@ func admissionRecordByID(t *testing.T, document RegistryDocument, id string) Reg
 	return RegistryRecord{}
 }
 
-// TestInstallCommittedBootstrapReceipt pins the install admission boundary:
-// a normal install commits registry records plus a bootstrap receipt that
-// mirrors the committed active records, and workflow start accepts that
-// receipt directly. A missing, invalid, or unaccepted receipt still
-// hard-rejects (UNREGISTERED_INSTALL and no state), and the documented
-// install --bootstrap maintenance entry commits the same accepted receipt.
-func TestInstallCommittedBootstrapReceipt(t *testing.T) {
+// The registry alone admits a workflow start. The copy of its records beside it
+// serves an earlier release and takes no part in this decision.
+func TestWorkflowStartReadsOnlyTheRegistry(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -188,63 +182,33 @@ func TestInstallCommittedBootstrapReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetPath, recordID := report.Targets[0].TargetPath, report.Targets[0].RegistryRecordID
-	var receipt BootstrapReceipt
-	if err = json.Unmarshal(admissionRead(t, registry+".bootstrap.json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if !receipt.Accepted || receipt.Operation != "bootstrap" {
-		t.Fatalf("install bootstrap receipt not committed: %+v", receipt)
-	}
-	runID := "admission-first-start"
-	if _, err := admissionStartCurrent(project, targetPath, registry, recordID, runID); err != nil {
-		t.Fatalf("install-committed bootstrap receipt did not admit start: %v", err)
-	}
-	rejectRunID := "admission-reject-start"
-	rejectStart := func(reason string) {
-		t.Helper()
-		if _, err := admissionStartCurrent(project, targetPath, registry, recordID, rejectRunID); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") || !strings.Contains(err.Error(), reason) {
-			t.Fatalf("start did not reject %q: %v", reason, err)
-		}
-		if _, err := os.Stat(admissionEngineDirectory(project, rejectRunID)); !os.IsNotExist(err) {
-			t.Fatalf("rejected start created authority: %v", err)
-		}
-	}
 	if err := os.Remove(registry + ".bootstrap.json"); err != nil {
 		t.Fatal(err)
 	}
-	rejectStart("bootstrap receipt")
-	admissionWrite(t, registry+".bootstrap.json", "{not a receipt", 0600)
-	rejectStart("bootstrap receipt is invalid")
-	if err := writeJSONAtomically(registry+".bootstrap.json", BootstrapReceipt{Operation: "bootstrap", Accepted: false, Registry: registry, Epoch: 1, ObservedAt: nowReceiptTime()}); err != nil {
-		t.Fatal(err)
-	}
-	rejectStart("not an accepted pre-state receipt")
-	if _, err = Install(InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Bootstrap: true, Force: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(admissionRead(t, registry+".bootstrap.json"), &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if !receipt.Accepted || receipt.Operation != "bootstrap" {
-		t.Fatalf("bootstrap receipt not committed: %+v", receipt)
-	}
-	bootstrapRunID := "admission-bootstrap-start"
-	run, err := admissionStartCurrent(project, targetPath, registry, recordID, bootstrapRunID)
+	const runID = "admission-registry-start"
+	run, err := admissionStartCurrent(project, targetPath, registry, recordID, runID)
 	if err != nil {
+		t.Fatalf("a registered installation did not admit start: %v", err)
+	}
+	request := admissionCurrentRequest(t, project, runID)
+	if request.InstalledTargetIdentity != recordID || !isFile(filepath.Join(admissionEngineDirectory(project, runID), "state.json")) {
+		t.Fatalf("start lost admission identity: %+v %+v", run, request)
+	}
+	if err := os.Remove(registry); err != nil {
 		t.Fatal(err)
 	}
-	request := admissionCurrentRequest(t, project, bootstrapRunID)
-	if request.InstalledTargetIdentity != recordID || !isFile(filepath.Join(admissionEngineDirectory(project, bootstrapRunID), "state.json")) {
-		t.Fatalf("start lost admission identity: %+v %+v", run, request)
+	const rejectedRunID = "admission-reject-start"
+	if _, err := admissionStartCurrent(project, targetPath, registry, recordID, rejectedRunID); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
+		t.Fatalf("start without a registry was admitted: %v", err)
+	}
+	if _, err := os.Stat(admissionEngineDirectory(project, rejectedRunID)); !os.IsNotExist(err) {
+		t.Fatalf("rejected start created authority: %v", err)
 	}
 }
 
-// TestReinstallBootstrapReceiptTracksCommittedRecords pins the regression
-// where install → uninstall → install, or install → install with a different
-// package digest, left a stale or missing bootstrap receipt that rejected
-// every admission. Each install now rewrites the receipt to mirror the
-// committed active records, so admission resolves after every cycle.
-func TestReinstallBootstrapReceiptTracksCommittedRecords(t *testing.T) {
+// Admission resolves after every cycle of installing, uninstalling and
+// replacing the package.
+func TestReinstalledPackagesStayAdmitted(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -282,8 +246,8 @@ func TestReinstallBootstrapReceiptTracksCommittedRecords(t *testing.T) {
 		}
 	}
 
-	// install → uninstall → install: a full uninstall removes the registry and
-	// receipt together; the reinstall must commit a fresh accepted receipt.
+	// install → uninstall → install: a full uninstall removes the registry
+	// files together; the reinstall must commit a fresh registration.
 	if _, err := Install(InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +255,7 @@ func TestReinstallBootstrapReceiptTracksCommittedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(registry + ".bootstrap.json"); !os.IsNotExist(err) {
-		t.Fatalf("uninstall left a stale bootstrap receipt: %v", err)
+		t.Fatalf("uninstall left a stale copy of the records: %v", err)
 	}
 	reinstalled, err := Install(InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true})
 	if err != nil {
@@ -301,8 +265,7 @@ func TestReinstallBootstrapReceiptTracksCommittedRecords(t *testing.T) {
 	startAndAbort(reinstalled.Targets[0].TargetPath, recordID, "admission-reinstall-full")
 
 	// install → install with a different package digest: the second install
-	// must rewrite the receipt so its records match the newly committed
-	// digests.
+	// must register the new digests.
 	upgraded, err := Install(InstallOptions{Source: variant, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true})
 	if err != nil {
 		t.Fatal(err)
@@ -314,8 +277,7 @@ func TestReinstallBootstrapReceiptTracksCommittedRecords(t *testing.T) {
 	startAndAbort(upgraded.Targets[0].TargetPath, recordID, "admission-reinstall-variant")
 
 	// install → sibling partial-uninstall → install: a surviving sibling record
-	// keeps the registry receipt alive with the removed record's stale digest;
-	// the reinstall must rewrite it before admission resolves again.
+	// keeps the registry alive while the removed target is installed again.
 	if _, err := Install(InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +285,7 @@ func TestReinstallBootstrapReceiptTracksCommittedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(registry + ".bootstrap.json"); err != nil {
-		t.Fatalf("sibling-preserving uninstall removed the bootstrap receipt: %v", err)
+		t.Fatalf("sibling-preserving uninstall removed the copy of the surviving record: %v", err)
 	}
 	siblingReinstall, err := Install(InstallOptions{Source: variant, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true})
 	if err != nil {
@@ -464,31 +426,16 @@ func TestWorkflowStartRefusesEditedInstalledTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordID := report.Targets[0].RegistryRecordID
-	receipt, err := AdmitRegistry(registry, recordID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !receipt.Accepted || receipt.Code != "ADMITTED" {
-		t.Fatalf("freshly installed record was not admitted: %+v", receipt)
+	if err := admitRegisteredPackage(registry, recordID); err != nil {
+		t.Fatalf("freshly installed record was not admitted: %v", err)
 	}
 
 	// 留存原始字节，供“恢复→可启动→再篡改→拒绝”三角验证使用。
 	installedReadme := filepath.Join(report.Targets[0].TargetPath, "README.md")
 	originalReadme := admissionRead(t, installedReadme)
 	admissionWrite(t, installedReadme, "edited installed runtime\n", 0o600)
-	receipt, err = AdmitRegistry(registry, recordID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if receipt.Accepted || receipt.Code != "UNREGISTERED_INSTALL" || !strings.Contains(receipt.Reason, "stale") {
-		t.Fatalf("edited installed target was still admitted: %+v", receipt)
-	}
-	var persisted AdmissionReceipt
-	if err := json.Unmarshal(admissionRead(t, registry+".admission.json"), &persisted); err != nil {
-		t.Fatal(err)
-	}
-	if persisted.Accepted || persisted.Code != "UNREGISTERED_INSTALL" || persisted.RecordID != recordID {
-		t.Fatalf("persisted admission receipt does not bind the stale-digest refusal: %+v", persisted)
+	if err := admitRegisteredPackage(registry, recordID); !errors.Is(err, ErrUnregisteredInstall) || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("edited installed target was still admitted: %v", err)
 	}
 
 	// 篡改状态下，同一 project root 的 start 被拒且不创建 run 目录。
@@ -498,20 +445,12 @@ func TestWorkflowStartRefusesEditedInstalledTarget(t *testing.T) {
 	if _, statErr := os.Stat(admissionEngineDirectory(project, "admission-stale-digest")); !os.IsNotExist(statErr) {
 		t.Fatalf("stale-digest start created a run directory: %v", statErr)
 	}
-	// 恢复原始字节并经文档化 bootstrap 提交 receipt：同一 root 的 start 必须
-	// 成功，证明 root 与 receipt 路径本身畅通。
+	// 恢复原始字节后，同一 root 的 start 必须成功。
 	admissionWrite(t, installedReadme, string(originalReadme), 0o600)
-	if _, err := Install(InstallOptions{
-		Source: source, Host: "claude", Scope: "project", Project: project,
-		RegistryPath: registry, BinaryTarget: launcher, Bootstrap: true, Force: true,
-	}); err != nil {
-		t.Fatalf("documented bootstrap after restoring the installed tree failed: %v", err)
-	}
 	if _, err := admissionStartCurrent(project, report.Targets[0].TargetPath, registry, recordID, "admission-stale-digest-ok"); err != nil {
-		t.Fatalf("workflow start still refused after restore+bootstrap at the same root: %v", err)
+		t.Fatalf("workflow start still refused after restoring the installed tree at the same root: %v", err)
 	}
-	// 再次篡改：同一 root（且 receipt 已在）的 start 再次被拒，拒绝因此特异
-	// 地来自 stale installed digest。
+	// 再次篡改：同一 root 的 start 再次被拒，拒绝因此特异地来自 stale installed digest。
 	admissionWrite(t, installedReadme, "edited installed runtime\n", 0o600)
 	if _, err := admissionStartCurrent(project, report.Targets[0].TargetPath, registry, recordID, "admission-stale-digest"); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("workflow start admitted a re-edited installed digest: %v", err)
@@ -521,7 +460,7 @@ func TestWorkflowStartRefusesEditedInstalledTarget(t *testing.T) {
 	}
 }
 
-// Current test setup uses the same admission and typed bootstrap owners as the CLI.
+// Current test setup uses the same admission owner as the CLI.
 func admissionStartCurrent(project, target, registry, recordID, runID string) (app.Run, error) {
 	restore := fixtureRegisteredInvocation(registry, target, recordID)
 	defer restore()
@@ -552,7 +491,7 @@ func admissionStartCurrent(project, target, registry, recordID, runID string) (a
 	if err := chooseValidationIntake(project, &receipt, "", ""); err != nil {
 		return app.Run{}, err
 	}
-	_, run, err := validateDependencies().Start(app.StartOptions{Root: project, ArtifactRoot: project, Capacity: 1, Request: app.StartRequest{RunID: runID, VCS: "git", BaseSnapshot: base, Provider: admission.Provider, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+	_, run, err := validateDependencies().Start(app.StartOptions{Root: project, ArtifactRoot: project, Request: app.StartRequest{RunID: runID, VCS: "git", BaseSnapshot: base, Provider: admission.Provider, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 	return run, err
 }
 func admissionEngineDirectory(root, runID string) string {

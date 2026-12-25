@@ -232,8 +232,8 @@ func TestConfirmedRequirementDeliveryRetainsHumanBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Kind != workflow.KindAsk || len(pending.AvailableActions) == 0 {
-		t.Fatalf("checkpoint user boundary=%s available=%v", next.Kind, pending.AvailableActions)
+	if next.Kind != workflow.KindAsk || len(pending.PendingAsks) == 0 {
+		t.Fatalf("checkpoint user boundary=%s pending=%v", next.Kind, pending.PendingAsks)
 	}
 	reopened, err := testDependencies().Open(root, f.runID)
 	if err != nil {

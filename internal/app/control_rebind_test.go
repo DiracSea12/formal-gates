@@ -11,6 +11,7 @@ import (
 
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
@@ -463,7 +464,7 @@ func reviewed(t *testing.T, findings ...review.Finding) displayedDecision {
 		}
 	}
 	d.receipt(action)
-	event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "review-evidence", workflow.ReviewResultEvidence{
+	event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "review-evidence", workflow.ReviewResultEvidence{
 		Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: findings,
 	})
 	if err != nil {

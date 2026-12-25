@@ -13,8 +13,6 @@ import (
 	"testing"
 
 	"formal-gates/internal/app/runstate"
-	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
@@ -837,28 +835,11 @@ func TestNodeContinuationChildGrantRecoversThroughOriginalParentObservation(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	once := false
-	store, err := persistence.NewStore(child.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: child.f.envelope.PackageDigest, DefinitionSource: child.f.envelope.DefinitionSource, InstalledTargetIdentity: child.f.envelope.InstalledTargetIdentity, AcquireAdmission: child.f.admission.acquire, FaultInjector: func(point persistence.FaultPoint) error {
-		if point == persistence.FaultCommitResponseLost && !once {
-			once = true
-			return errors.New("child confirmation response lost before parent observation")
-		}
-		return nil
-	}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	engineConfiguration := workflow.Config{}
-	engineConfiguration.NativeRoot = driverState(t, child).NativeRoot
-	engineConfiguration.Definition = child.f.definition
-	engineConfiguration.Registry = definition.WorkflowRegistry()
-	engineConfiguration.Capacity = 16
-	engine, err := runstate.New(store, engineConfiguration, testDependencies().runSources(child.f.root, child.f.admission, child.f.runtimeFiles))
-	if err != nil {
-		t.Fatal(err)
-	}
-	child.f.store, child.f.engine = store, engine
-	if _, _, err = submitControlWithHost(t, child.f, confirmation); err == nil {
+	interruptNextCommit(t, child.f, testkit.FaultAfterCommit)
+	if err := testkit.UntilProcessLost(func() error {
+		_, _, err := submitControlWithHost(t, child.f, confirmation)
+		return err
+	}); !errors.Is(err, testkit.ErrProcessLost) {
 		t.Fatal("normal child commit-response loss did not interrupt parent observation")
 	}
 	parent := driverState(t, master)

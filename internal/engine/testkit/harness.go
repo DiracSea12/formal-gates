@@ -68,30 +68,29 @@ type HarnessAction struct {
 }
 
 type HarnessReport struct {
-	Status            string                     `json:"status"`
-	Scenario          string                     `json:"scenario"`
-	Phase             string                     `json:"phase,omitempty"`
-	Recovery          persistence.RecoveryReport `json:"recovery,omitempty"`
-	Envelope          *persistence.Envelope      `json:"envelope,omitempty"`
-	Summary           StateSummary               `json:"summary,omitempty"`
-	Snapshot          *workflow.Snapshot         `json:"snapshot,omitempty"`
-	PreResultSnapshot *workflow.Snapshot         `json:"preResultSnapshot,omitempty"`
-	Terminal          *TerminalSummary           `json:"terminal,omitempty"`
-	Acceptances       []workflow.Acceptance      `json:"acceptances,omitempty"`
-	Acceptance        *workflow.Acceptance       `json:"acceptance,omitempty"`
-	Errors            []HarnessError             `json:"errors,omitempty"`
-	RecoveryPlan      []workflow.RecoveryPlan    `json:"recoveryPlans,omitempty"`
-	Next              []NextRecord               `json:"next,omitempty"`
-	Freshness         map[string]string          `json:"freshness,omitempty"`
-	Revisions         []uint64                   `json:"revisions,omitempty"`
-	Actions           []HarnessAction            `json:"actions,omitempty"`
-	SideEffects       map[string]int             `json:"sideEffects,omitempty"`
-	FaultCalls        []persistence.FaultPoint   `json:"faultCalls,omitempty"`
-	Paths             []string                   `json:"paths,omitempty"`
-	StatePath         string                     `json:"statePath,omitempty"`
-	SummaryPath       string                     `json:"summaryPath,omitempty"`
-	Metadata          map[string]any             `json:"metadata,omitempty"`
-	Error             string                     `json:"error,omitempty"`
+	Status            string                  `json:"status"`
+	Scenario          string                  `json:"scenario"`
+	Phase             string                  `json:"phase,omitempty"`
+	Envelope          *persistence.Envelope   `json:"envelope,omitempty"`
+	Summary           StateSummary            `json:"summary,omitempty"`
+	Snapshot          *workflow.Snapshot      `json:"snapshot,omitempty"`
+	PreResultSnapshot *workflow.Snapshot      `json:"preResultSnapshot,omitempty"`
+	Terminal          *TerminalSummary        `json:"terminal,omitempty"`
+	Acceptances       []workflow.Acceptance   `json:"acceptances,omitempty"`
+	Acceptance        *workflow.Acceptance    `json:"acceptance,omitempty"`
+	Errors            []HarnessError          `json:"errors,omitempty"`
+	RecoveryPlan      []workflow.RecoveryPlan `json:"recoveryPlans,omitempty"`
+	Next              []NextRecord            `json:"next,omitempty"`
+	Freshness         map[string]string       `json:"freshness,omitempty"`
+	Revisions         []uint64                `json:"revisions,omitempty"`
+	Actions           []HarnessAction         `json:"actions,omitempty"`
+	SideEffects       map[string]int          `json:"sideEffects,omitempty"`
+	FaultCalls        []FaultPoint            `json:"faultCalls,omitempty"`
+	Paths             []string                `json:"paths,omitempty"`
+	StatePath         string                  `json:"statePath,omitempty"`
+	SummaryPath       string                  `json:"summaryPath,omitempty"`
+	Metadata          map[string]any          `json:"metadata,omitempty"`
+	Error             string                  `json:"error,omitempty"`
 }
 
 type TerminalSummary struct {
@@ -245,7 +244,7 @@ func RunHarness(options HarnessOptions) (HarnessReport, error) {
 	case "fault":
 		runErr = runFault(&report, fixture, options)
 	case "recover":
-		report.Recovery, runErr = fixture.Store.Recover()
+		runErr = fixture.Store.RemoveStaged()
 		report.Phase = "restart"
 		if runErr == nil {
 			runErr = recoverSpawnAfterAttach(&report, fixture)
@@ -340,11 +339,9 @@ func runSmoke(report *HarnessReport, fixture *ProtocolFixture) error {
 		report.Phase = "initial"
 		return nil
 	}
-	recovery, err := fixture.Store.Recover()
-	if err != nil {
+	if err := fixture.Store.RemoveStaged(); err != nil {
 		return err
 	}
-	report.Recovery = recovery
 	report.Phase = "restart"
 	return nil
 }
@@ -442,7 +439,7 @@ func runSubmitDecision(report *HarnessReport, fixture *ProtocolFixture, options 
 			return err
 		}
 	}
-	event, err := workflow.NewDecideEvent(workflow.EventID(valueOr(options.EventID, "decision-event")), workflow.RequestID(requestID), token, workflow.AskOptionID(valueOr(options.Choice, "cancel")))
+	event, err := NewDecideEvent(workflow.EventID(valueOr(options.EventID, "decision-event")), workflow.RequestID(requestID), token, workflow.AskOptionID(valueOr(options.Choice, "cancel")))
 	if err != nil {
 		return err
 	}
@@ -462,7 +459,7 @@ func runSubmitWorker(report *HarnessReport, fixture *ProtocolFixture, options Ha
 	}
 	actionID := valueOr(options.ActionID, first(actions))
 	class := engineDefinition.FailureClass(strings.TrimSpace(options.FailureClass))
-	event, err := workflow.NewWorkerResultEvent(workflow.EventID(valueOr(options.EventID, "worker-result")), actionID,
+	event, err := NewWorkerResultEvent(workflow.EventID(valueOr(options.EventID, "worker-result")), actionID,
 		valueOr(options.Provider, "fake-host"), valueOr(options.Outcome, workflow.OutcomePass), valueOr(options.PayloadDigest, "sha256:harness-result"), class)
 	if err != nil {
 		return err
@@ -578,13 +575,13 @@ func runFreshness(report *HarnessReport, fixture *ProtocolFixture) error {
 	if err != nil {
 		return err
 	}
-	stale, _ := workflow.NewDecideEvent("freshness-stale", "freshness-request", t1, "cancel")
+	stale, _ := NewDecideEvent("freshness-stale", "freshness-request", t1, "cancel")
 	if _, staleErr := submit(fixture, stale); staleErr == nil {
 		return fmt.Errorf("stale freshness token was accepted")
 	} else {
 		report.addError(staleErr)
 	}
-	fresh, _ := workflow.NewDecideEvent("freshness-current", "freshness-request", t2, "cancel")
+	fresh, _ := NewDecideEvent("freshness-current", "freshness-request", t2, "cancel")
 	freshAcceptance, err := submit(fixture, fresh)
 	if err != nil {
 		return err
@@ -691,13 +688,13 @@ func runFault(report *HarnessReport, fixture *ProtocolFixture, options HarnessOp
 	if err != nil {
 		return err
 	}
-	if isPersistenceFault(point) {
-		fixture.Faults.ArmCrash(point)
+	if point == FaultBeforeCommit || point == FaultAfterCommit {
+		fixture.Faults.ArmProcessLoss(point)
 	} else {
 		fixture.Faults.Arm(point)
 	}
 	report.Phase = "fault-injected"
-	if point == persistence.FaultExecuteAfter {
+	if point == FaultAfterCommit {
 		count, applyErr := fixture.VCS.ApplyOnce("fault-replace-after", "delivery/fault-replace-after.txt", []byte("committed\n"))
 		if applyErr != nil {
 			return applyErr
@@ -727,7 +724,10 @@ func runFault(report *HarnessReport, fixture *ProtocolFixture, options HarnessOp
 		report.SideEffects = map[string]int{"fakeHost.spawn": fixture.Host.SpawnCalls(first(actions))}
 	default:
 		event := RequestEvent("fault-request", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Cancel abort"})
-		_, err = submit(fixture, event)
+		err = UntilProcessLost(func() error {
+			_, err := submit(fixture, event)
+			return err
+		})
 	}
 	if err == nil {
 		return fmt.Errorf("fault %s was not consumed", point)
@@ -940,7 +940,7 @@ func runResultBeforeReceipt(report *HarnessReport, fixture *ProtocolFixture) err
 	if staged.Status != "STAGED" {
 		return fmt.Errorf("result-before-receipt status %q, want STAGED", staged.Status)
 	}
-	restarted, recovery, err := fixture.Restart()
+	restarted, err := fixture.Restart()
 	if err != nil {
 		return err
 	}
@@ -954,7 +954,6 @@ func runResultBeforeReceipt(report *HarnessReport, fixture *ProtocolFixture) err
 		return err
 	}
 	report.Acceptances = append(report.Acceptances, staged, spawn.Acceptance, ended)
-	report.Recovery = recovery
 	report.SideEffects = map[string]int{"fakeHost.spawn": restarted.Host.SpawnCalls(actionID)}
 	report.Phase = "staged-result-settled"
 	return nil
@@ -1022,7 +1021,7 @@ func runTerminal(report *HarnessReport, fixture *ProtocolFixture) error {
 	if err != nil {
 		return err
 	}
-	decisionEvent, _ := workflow.NewDecideEvent("terminal-decision", "terminal-request", token, "abort")
+	decisionEvent, _ := NewDecideEvent("terminal-decision", "terminal-request", token, "abort")
 	eventAcceptance, err := submit(fixture, decisionEvent)
 	if err != nil {
 		return err
@@ -1756,7 +1755,7 @@ func errorCode(err error) string {
 		return persistence.FingerprintChangedCode
 	case errors.As(err, &lock):
 		return "LOCK_HELD"
-	case errors.Is(err, persistence.ErrInjectedCrash), errors.Is(err, ErrInjected):
+	case errors.Is(err, ErrProcessLost), errors.Is(err, ErrInjected):
 		return "INJECTED_FAULT"
 	default:
 		return "ERROR"
@@ -1815,33 +1814,17 @@ func harnessPaths(root string) ([]string, error) {
 	return paths, err
 }
 
-func faultPoint(value string) (persistence.FaultPoint, error) {
-	point := persistence.FaultPoint(strings.TrimSpace(value))
-	for _, known := range []persistence.FaultPoint{
-		persistence.FaultExecuteBefore, persistence.FaultExecuteAfter,
-		persistence.FaultIntentBefore, persistence.FaultIntentAfter,
-		persistence.FaultTempSyncBefore, persistence.FaultTempSyncAfter,
-		persistence.FaultObserveBefore,
-		persistence.FaultCommitResponseLost, FaultSpawnAfterAttach,
-		FaultResultBeforeReceipt, FaultSubmitResponseLost,
+func faultPoint(value string) (FaultPoint, error) {
+	point := FaultPoint(strings.TrimSpace(value))
+	for _, known := range []FaultPoint{
+		FaultBeforeCommit, FaultAfterCommit,
+		FaultSpawnAfterAttach, FaultResultBeforeReceipt, FaultSubmitResponseLost,
 	} {
 		if point == known {
 			return point, nil
 		}
 	}
 	return "", fmt.Errorf("testkit: unknown fault point %q", value)
-}
-
-func isPersistenceFault(point persistence.FaultPoint) bool {
-	switch point {
-	case persistence.FaultExecuteBefore, persistence.FaultExecuteAfter, persistence.FaultIntentBefore, persistence.FaultIntentAfter,
-		persistence.FaultTempSyncBefore, persistence.FaultTempSyncAfter,
-		persistence.FaultObserveBefore,
-		persistence.FaultCommitResponseLost:
-		return true
-	default:
-		return false
-	}
 }
 
 func valueOr(value, fallback string) string {

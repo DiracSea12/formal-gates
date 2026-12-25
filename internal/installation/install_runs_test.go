@@ -58,7 +58,7 @@ func TestInstallProtectsBoundRunAcrossHostsAndScopes(t *testing.T) {
 				}
 				beforeState, _ := os.ReadFile(state)
 				beforeRegistry, _ := os.ReadFile(options.RegistryPath)
-				beforeTarget, err := PackageReceipt(document.Records[0].Target)
+				beforeTarget, err := installedTreeReceipt(document.Records[0].Target)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,16 +77,9 @@ func TestInstallProtectsBoundRunAcrossHostsAndScopes(t *testing.T) {
 						t.Fatalf("rejected install changed %s: %v", path, err)
 					}
 				}
-				afterTarget, err := PackageReceipt(document.Records[0].Target)
+				afterTarget, err := installedTreeReceipt(document.Records[0].Target)
 				if err != nil || afterTarget.Digest != beforeTarget.Digest {
 					t.Fatal("rejected install changed package bytes", err)
-				}
-				options.Bootstrap = true
-				if _, err := Install(options); err != nil {
-					t.Fatal("same-identity bootstrap must not revoke the run", err)
-				}
-				if actual, err := os.ReadFile(options.RegistryPath); err != nil || !bytes.Equal(actual, beforeRegistry) {
-					t.Fatal("same-identity bootstrap changed credentials", err)
 				}
 			})
 		}
@@ -149,7 +142,7 @@ func TestInstallProtectsRunSharingLauncher(t *testing.T) {
 		if !vcs.SamePath(record.LauncherPath, options.BinaryTarget) {
 			t.Fatal("fixture does not share its launcher", record)
 		}
-		receipt, err := PackageReceipt(record.Target)
+		receipt, err := installedTreeReceipt(record.Target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +182,7 @@ func TestInstallProtectsRunSharingLauncher(t *testing.T) {
 		}
 	}
 	for target, digest := range packages {
-		if after, err := PackageReceipt(target); err != nil || after.Digest != digest {
+		if after, err := installedTreeReceipt(target); err != nil || after.Digest != digest {
 			t.Fatal("refused replacement changed a shared launcher's package", target, err)
 		}
 	}
@@ -234,7 +227,7 @@ func TestGlobalInstallProtectsNewRunBeforeItsFirstDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforePackage, err := PackageReceipt(target)
+	beforePackage, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +239,7 @@ func TestGlobalInstallProtectsNewRunBeforeItsFirstDrive(t *testing.T) {
 			t.Fatalf("rejected install changed %s: %v", path, err)
 		}
 	}
-	afterPackage, err := PackageReceipt(target)
+	afterPackage, err := installedTreeReceipt(target)
 	if err != nil || afterPackage.Digest != beforePackage.Digest {
 		t.Fatal("rejected install changed the original package", err)
 	}

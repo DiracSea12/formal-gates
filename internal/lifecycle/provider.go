@@ -7,11 +7,6 @@ import (
 	"formal-gates/internal/host"
 )
 
-const (
-	eventStart = "subagent_start"
-	eventStop  = "subagent_stop"
-)
-
 // ProviderEnvironmentKeys returns the host identity and user configuration
 // environment keys from the host registry for callers that isolate their
 // environment, such as the portable canary.

@@ -11,6 +11,7 @@ import (
 
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 )
@@ -71,7 +72,7 @@ func TestRequirementDevelopmentRedoPreservesActualWhiteboxMaterials(t *testing.T
 			revision := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(document)))
 			impact := &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, TransitiveImpacts: []string{"implementation and test source rebinding"}, CarryReasons: []string{"public valid/invalid input meaning remains the same"}}
 			pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "sha256:formatting", ImpactDigest: "sha256:source-rebinding", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, RedoStartReadiness: true, RedoRoute: true, WorkDecisions: choices, Impact: impact}
-			event, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+			event, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 			if err != nil {
 				t.Fatal(err)
 			}

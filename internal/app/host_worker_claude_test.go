@@ -82,7 +82,7 @@ func TestClaudeHostWorkerReservationRecoveryAndManagedResult(t *testing.T) {
 	if err := os.WriteFile(reference.Transcript, wrong, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, running, host.Call{Provider: operation.Provider, Session: operation.Parent}); err == nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, running, host.Call{Provider: operation.Provider, Session: operation.Parent}); err == nil {
 		t.Fatal("native request selection mismatch accepted")
 	}
 	if _, err := workertest.Tool(operation.Directory, "submit", reference.Session, json.RawMessage(`{"findings":[]}`), hostWorkerServices(f)); err == nil {
@@ -222,7 +222,7 @@ func TestClaudeHostWorkerTerminationWaitsForOriginalEvidence(t *testing.T) {
 	}
 	appendNativeRecord(t, reference.UsageTranscript, map[string]any{"type": "turn.complete", "event": map[string]any{"turnId": reference.Turn, "agentId": reference.Session, "reason": "answer", "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "cache_read_input_tokens": 2}}})
 	answered := claudeNativeFact(t, operation, reference, workflow.ExecutionEnded, workflow.ExecutionCompleted, "running")
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, answered, host.Call{Provider: operation.Provider, Session: operation.Parent}); err == nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, answered, host.Call{Provider: operation.Provider, Session: operation.Parent}); err == nil {
 		t.Fatal("an answer without a native terminal released the original writer")
 	}
 	ended := claudeNativeFact(t, operation, reference, workflow.ExecutionEnded, workflow.ExecutionCompleted, "completed")

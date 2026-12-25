@@ -102,7 +102,6 @@ func TestExecutionNodeWaitingReasonNamesActualDevelopmentDependency(t *testing.T
 	s, batch, task := developmentCheckState(t)
 	cd := compiledCanonicalWorkflow(t)
 	e := &Engine{cfg: Config{Definition: cd}}
-	s.NativeRoot = ""
 	s.Topology = &TopologyBinding{Decision: developmentplan.TopologyNoSplit}
 	s.RouteConfirmed = true
 	s.SelectedGates = []string{"quality"}
@@ -151,7 +150,7 @@ func TestMergeValidationNodeProjectionUsesSavedQAModeAndFrozenCompletion(t *test
 	}
 	for _, status := range []string{"PENDING", "PASS"} {
 		t.Run(status, func(t *testing.T) {
-			state := NewState(*view)
+			state := newRunState(*view)
 			state.RunID, state.RouteConfirmed = "master", true
 			state.Topology = &TopologyBinding{Decision: developmentplan.TopologySplit}
 			state.SelectedGates = mergeRouteGates()
@@ -160,7 +159,7 @@ func TestMergeValidationNodeProjectionUsesSavedQAModeAndFrozenCompletion(t *test
 				task.String(): {Task: task, Kind: "QA", Mode: qa.ReviewMerge, Status: status},
 				"merge-gate":  {Kind: "GATE", Gate: settings.MergeGateID, Status: "PASS"},
 			}}}}
-			state.AppliedConfigurations = []AppliedConfiguration{{Configuration: settings.Configuration{QAModes: []string{"blackbox"}}}}
+			state.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.Configuration{QAModes: []string{"blackbox"}})}
 
 			saved := settings.Configuration{QAModes: []string{"whitebox"}}
 			e := &Engine{cfg: Config{Definition: cd}}
@@ -211,11 +210,11 @@ func TestFedNodesEndOnlyAfterTheirSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			state := NewState(*view)
+			state := newRunState(*view)
 			state.RunID, state.RouteConfirmed = "master", true
 			state.Topology = &TopologyBinding{Decision: developmentplan.TopologySplit}
 			state.SelectedGates = mergeRouteGates()
-			state.AppliedConfigurations = []AppliedConfiguration{{Configuration: saved}}
+			state.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, saved)}
 			state.Validation = &Validation{Sets: map[qa.ReviewKind]*CaseSet{qa.ReviewMerge: {Status: "FROZEN"}}}
 			if tc.wave != "" {
 				state.Validation.Waves = []ValidationWave{{ID: "wave", Status: tc.wave, Targets: map[string]*ValidationTarget{
@@ -264,7 +263,7 @@ func TestJudgementNodeFollowsItsRunningWorkAndSources(t *testing.T) {
 func TestRepairNodeProjectionRetainsWorkAndFutureValidationDuties(t *testing.T) {
 	e, state, pending := unfinishedDevelopmentState(t, "engine.repair.v7")
 	state.SelectedGates = []string{"quality"}
-	state.AppliedConfigurations = []AppliedConfiguration{{Configuration: settings.Configuration{QAModes: []string{}}}}
+	state.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.Configuration{QAModes: []string{}})}
 	observed := Observation{Control: ControlFacts{Sources: ControlSources{RouteGates: true}, RouteGates: &RouteGatesRead{Gates: []string{"blackbox", "whitebox", "quality"}}}}
 	rules := e.Begin(Snapshot{State: state}, observed)
 	gates := []string{}
@@ -469,7 +468,7 @@ func TestMergeQAConfigurationPreviewUsesCandidateExecutionNode(t *testing.T) {
 		t.Fatal("QA native facts must be ready before preview")
 	}
 	config := settings.Configuration{QAModes: []string{"blackbox"}, FlowSelection: &FlowSelection{Disabled: []string{"product-review", "start-readiness"}}}
-	s.AppliedConfigurations = []AppliedConfiguration{{Configuration: config}}
+	s.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, config)}
 	config.QAModes = []string{"whitebox"}
 	projected := *s
 	projected.selectConfiguration(config, s.SelectedGates)

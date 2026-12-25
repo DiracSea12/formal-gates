@@ -268,13 +268,10 @@ func (s *State) readinessPreparationReady() bool {
 }
 
 func (s *State) developmentPlanTasks(cd *definition.CompiledDefinition) []RequiredTask {
-	if s.FlowNodeEnabled("start-readiness") || !s.FlowNodeEnabled("development") || s.SliceChild != nil || !pipelineEnabled(cd) || !s.PreDevelopmentReviewsSatisfied() || !s.validationRequirementCurrent() || s.requirementChangePending() || s.abortRequested() {
+	if s.FlowNodeEnabled("start-readiness") || !s.FlowNodeEnabled("development") || s.SliceChild != nil || !s.PreDevelopmentReviewsSatisfied() || !s.validationRequirementCurrent() || s.requirementChangePending() || s.abortRequested() {
 		return nil
 	}
 	if _, plan := s.readinessProposal(); plan != nil {
-		return nil
-	}
-	if _, registered := pipelineStep(cd, definition.HandlerDevelopmentPlan); !registered {
 		return nil
 	}
 	key := pipelineTask(cd, definition.HandlerDevelopmentPlan, s.developmentPlanPreparationScope())
@@ -283,12 +280,6 @@ func (s *State) developmentPlanTasks(cd *definition.CompiledDefinition) []Requir
 		reason = WaitCapacity
 	}
 	return []RequiredTask{{Task: key, BlockedBy: reason}}
-}
-
-func (s *State) projectDevelopmentPlanTasks(view *PlanningState, cd *definition.CompiledDefinition) {
-	if step, registered := pipelineStep(cd, definition.HandlerDevelopmentPlan); registered {
-		view.RequiredTasks[step.Header.ID] = s.developmentPlanTasks(cd)
-	}
 }
 
 // ReadinessProposal projects the original development proposal supplying confirmation.
@@ -396,7 +387,7 @@ func (e *Engine) routeRequestDue(s *State, explicit bool) (bool, error) {
 		return false, nil
 	}
 	due := s.RouteConfirmationDue(e.cfg.Definition)
-	if due && pipelineEnabled(e.cfg.Definition) {
+	if due {
 		plan, err := e.changedChildPlan(s)
 		if err != nil {
 			return false, err
@@ -411,7 +402,7 @@ func (e *Engine) routeRequestDue(s *State, explicit bool) (bool, error) {
 
 func (e *Evaluation) ChildPlanRequest(explicit bool) (*Event, error) {
 	s := e.before.State
-	if s == nil || !pipelineEnabled(e.cfg.Definition) {
+	if s == nil {
 		return nil, nil
 	}
 	if due, err := e.routeRequestDue(s, explicit); err != nil || !due {
@@ -874,18 +865,14 @@ func (s *State) developmentSources(cd *definition.CompiledDefinition) ([]TaskKey
 		if work.result == nil || !s.repairGatesComplete(work) {
 			return nil, nil, "", false
 		}
-		if s.NativeRoot != "" {
-			_, proof, ok := s.repairFinalSource(work)
-			if !ok {
-				return nil, nil, "", false
-			}
-			base = proof.Identity
-			// Later units continue a repair inside the shared development workspace.
-			if w := s.developmentResource(""); w.ID == work.result.Validation.Binding.WorkspaceID {
-				base = w.Identity
-			}
-		} else {
-			base = work.result.Validation.Binding.Candidate
+		_, proof, ok := s.repairFinalSource(work)
+		if !ok {
+			return nil, nil, "", false
+		}
+		base = proof.Identity
+		// Later units continue a repair inside the shared development workspace.
+		if w := s.developmentResource(""); w.ID == work.result.Validation.Binding.WorkspaceID {
+			base = w.Identity
 		}
 		sources = append(sources, work.task)
 		paths = append(paths, work.result.Validation.Development.Paths...)

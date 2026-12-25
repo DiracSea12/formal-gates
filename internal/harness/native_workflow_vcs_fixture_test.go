@@ -124,6 +124,12 @@ func (c *engineCanary) initFixtureRepository(repositoryRoot ...string) {
 		body, readErr := os.ReadFile(log.Name())
 		c.fail("private p4d did not start: address=%s pid=%d probe=%v log=%q readError=%v\n%s", address, owned.Process.Pid, err, log.Name(), readErr, body)
 	}
+	p4 := func(input []byte, args ...string) ([]byte, error) {
+		return (vcs.ExecRunner{}).RunRaw("", "p4", input, args...)
+	}
+	if err := testservice.AuthenticatePerforceUser(p4, "fixture", "Canary-Local-73!Password"); err != nil {
+		c.fail("%v", err)
+	}
 	spec := "Client: main\nOwner: fixture\nRoot: " + c.project + "\nLineEnd: unix\nView:\n\t//depot/main/... //main/...\n"
 	c.fixtureCommand(c.project, "p4", []byte(spec), "client", "-i")
 }

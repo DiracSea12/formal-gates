@@ -119,6 +119,16 @@ func TestStartedIntakeCannotSelectAnotherRunAfterAbort(t *testing.T) {
 	if runID, err := IntakeRun(root, receipt.IntakeID); err != nil || runID != "" {
 		t.Fatal("incomplete prefix consumed intake", runID, err)
 	}
+	// A damaged record of another run does not stand in the way of a new intake.
+	damaged := filepath.Join(root, EngineNamespace, "damaged")
+	if err := os.MkdirAll(damaged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"request.json", "terminal-summary.json"} {
+		if err := os.WriteFile(filepath.Join(damaged, name), []byte(`{"runId":`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f, _, err := testDependencies().Start(options)
 	if err != nil {
 		t.Fatal(err)

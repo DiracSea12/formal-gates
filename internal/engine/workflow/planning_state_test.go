@@ -106,18 +106,18 @@ func TestStateCanonicalBytesOrderIndependent(t *testing.T) {
 	if string(ba) != string(bb) {
 		t.Fatal("task map insertion order must not leak into canonical bytes")
 	}
-	sa.Tasks[work] = TaskRunning
-	baRunning, err := sa.CanonicalBytes()
+	sa.Tasks[work] = TaskTerminal
+	baTerminal, err := sa.CanonicalBytes()
 	if err != nil {
 		t.Fatalf("bytes: %v", err)
 	}
-	if string(baRunning) == string(ba) {
+	if string(baTerminal) == string(ba) {
 		t.Fatal("task status change must change canonical bytes")
 	}
 }
 
 func TestStateTransitions(t *testing.T) {
-	s := NewState(*newTestState(t))
+	s := newRunState(*newTestState(t))
 	// phase：合法推进 + 非法回退。
 	if err := s.TransitionPhase(PhaseSliceReady); err != nil {
 		t.Fatalf("legal phase transition: %v", err)

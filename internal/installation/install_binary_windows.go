@@ -115,8 +115,6 @@ func deferOuterCleanup(path string, journal outerInstallJournal) error {
 	return command.Process.Release()
 }
 
-const installCleanupErrorName = "cleanup.error.log"
-
 const installCleanupScript = `
 $ErrorActionPreference = 'Stop'
 function ConvertTo-NativePath([string]$path) {

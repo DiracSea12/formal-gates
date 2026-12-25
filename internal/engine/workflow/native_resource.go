@@ -12,6 +12,7 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/settings"
 )
 
 // NativeResource is the finite registry for this run's native worktrees and refs.
@@ -214,10 +215,26 @@ func (s *State) issuedResource(key TaskKey, cd *definition.CompiledDefinition) (
 	return NativeResource{}, false
 }
 
-// openWhiteboxDesign is the whitebox design the run owes next: the issued
-// design that still stands, else the one to issue.
-func (s *State) openWhiteboxDesign(cd *definition.CompiledDefinition) TaskKey {
-	return s.validationRequiredTask(pipelineTask(cd, definition.HandlerQADesign, s.nextDesignScope(qa.ReviewWhitebox, cd)), s.currentValidationWave(), cd)
+// openDesign is the design of the mode the run owes next: the issued design
+// that still stands, else the one to issue.
+func (s *State) openDesign(mode qa.ReviewKind, cd *definition.CompiledDefinition) TaskKey {
+	return s.validationRequiredTask(pipelineTask(cd, definition.HandlerQADesign, s.nextDesignScope(mode, cd)), s.currentValidationWave(), cd)
+}
+
+// QAWorktree is the prepared workspace the blackbox cases are designed in, or
+// empty while none are being designed.
+func (s *State) QAWorktree(cd *definition.CompiledDefinition) string {
+	if s.Validation == nil || !slices.Contains(s.SelectedGates, settings.BlackboxQAID) {
+		return ""
+	}
+	if set := s.Validation.Sets[qa.ReviewBlackbox]; set != nil && set.Status == validationFrozen {
+		return ""
+	}
+	design := s.taskResource(s.openDesign(qa.ReviewBlackbox, cd), cd)
+	if design.Status != resourceReady {
+		return ""
+	}
+	return design.Path
 }
 
 // whiteboxAuthoringEstablished reports whether the open whitebox design has
@@ -227,7 +244,7 @@ func (s *State) whiteboxAuthoringEstablished(cd *definition.CompiledDefinition) 
 	if s.Validation == nil {
 		return false
 	}
-	if _, issued := s.issuedResource(s.openWhiteboxDesign(cd), cd); issued {
+	if _, issued := s.issuedResource(s.openDesign(qa.ReviewWhitebox, cd), cd); issued {
 		return true
 	}
 	snapshot := s.DevelopmentSnapshot()
@@ -237,18 +254,8 @@ func (s *State) whiteboxAuthoringEstablished(cd *definition.CompiledDefinition) 
 	})
 }
 
-// authoringBase is the development source that whitebox freezes and reviews in
-// an authoring workspace are based on. A run without native workspaces authors
-// on the development snapshot itself.
-func (s *State) authoringBase(workspace NativeResource) string {
-	if s.NativeRoot == "" {
-		return s.DevelopmentSnapshot()
-	}
-	return workspace.Source
-}
-
 func (s *State) taskResource(key TaskKey, cd *definition.CompiledDefinition) NativeResource {
-	if s.NativeRoot == "" || s.Validation == nil {
+	if s.Validation == nil {
 		return NativeResource{}
 	}
 	if issued, ok := s.issuedResource(key, cd); ok {
@@ -651,9 +658,6 @@ func (s *State) developmentUnsettled(action string, b WorkBinding, cd *definitio
 }
 
 func (s *State) workspaceReady(key TaskKey, cd *definition.CompiledDefinition) bool {
-	if s.NativeRoot == "" {
-		return true
-	}
 	r := s.taskResource(key, cd)
 	return s.workspaceEstablished(key, r, cd) && !s.developmentWorkspaceOccupied(r, key, cd)
 }
@@ -707,7 +711,7 @@ func (s *State) candidateResource(p CandidateParameters, cd *definition.Compiled
 		}
 		return chosen
 	case "AUTHORING":
-		return s.taskResource(s.openWhiteboxDesign(cd), cd)
+		return s.taskResource(s.openDesign(qa.ReviewWhitebox, cd), cd)
 	case "QA_ARTIFACT":
 		return s.taskResource(p.DesignTasks[qa.ReviewWhitebox], cd)
 	case "REVIEW_READY":
@@ -762,7 +766,7 @@ func (e *Engine) ensureWorkspace(s *State, r NativeResource, nextRevision uint64
 	return true, nil
 }
 func (e *Engine) advanceWorkspaces(s *State, nextRevision uint64) (bool, error) {
-	if s.NativeRoot == "" || s.abortRequested() || s.requirementChangePending() {
+	if s.abortRequested() || s.requirementChangePending() {
 		return false, nil
 	}
 	view := s.decisionView(e.cfg.Definition)
@@ -860,7 +864,6 @@ func (e *Engine) applyResourceReceipt(s *State, intent HostActionIntent, receipt
 		}
 		p, _ := adapterParams[WorkspaceParameters](intent, "op.workspace")
 		applicable := s.nativeEffectApplicable(intent, e.cfg.Definition)
-		project := applicable && !s.abortRequested() && v.Resource.Role == "blackbox-design" && s.candidateInputsCurrent(intent, e.cfg.Definition, nil)
 		if applicable {
 			registered := s.NativeResources[v.Resource.ID]
 			resource := v.Resource
@@ -873,9 +876,6 @@ func (e *Engine) applyResourceReceipt(s *State, intent HostActionIntent, receipt
 				obsolete.Superseded = v.Superseded
 				s.ObsoleteActions[v.Superseded.ActionID] = obsolete
 			}
-		}
-		if project {
-			s.QAWorktree = v.Resource.Path
 		}
 	case "op.cleanup":
 		var v WorkspaceCleanupReceipt

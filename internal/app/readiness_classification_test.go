@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -30,7 +31,7 @@ func TestReadinessClassificationConstrainsBlockers(t *testing.T) {
 			plan := commandPlan()
 			fixturePlanRequirements(plan, input.RequirementPoints)
 			d.receipt(id)
-			event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, fixtureProvider, "independent-original-review", workflow.ReviewResultEvidence{
+			event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, fixtureProvider, "independent-original-review", workflow.ReviewResultEvidence{
 				Action: review.StartReadiness, DispatchID: id, RequirementRevision: d.revision, Status: "FAIL", GranularityReview: plan,
 				Findings: []review.Finding{{Title: "Duplicate native helper", Severity: "P1", Category: category, Message: "Use a native library instead of the proposed helper", SeverityRationale: "The proposed helper adds unnecessary implementation work", Requirement: "Use the simplest existing owner", NormalPath: "Technical review of the proposed helper", ActualError: "The proposed helper duplicates native capability", DeferralImpact: "Developer must remove the duplicate helper", SuggestedChange: "Use the native library and remove the proposed helper", Locations: []string{"requirements.md"}, Verification: review.FindingVerification{Scope: "checked confirmed solution", Severity: "this is an implementation choice", Causality: "helper duplicates native operation", Reproduction: "compared solution to existing owner", Classification: "implementation detail"}}},
 			})

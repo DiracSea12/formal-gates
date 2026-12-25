@@ -470,7 +470,7 @@ if (params.get("probe") === "semantics") {
 	flow.planConfirmed = true;
 	flow.planSource = "confirmed";
 	check("confirmed owner plan is visible before child creation", panelSemantics.buildGraph().nodes.some(n => n.key === "sl-dev-server-api"));
-	panelSemantics.env.state.runs[0].slices = [{ id: "server", flow: { planConfirmed: true, developmentBatches: [{ id: "api", required: true, status: "RUNNING", running: true, gate: { status: "QUEUED" } }] } }];
+	panelSemantics.env.state.runs[0].slices = [{ id: "server", flow: { planConfirmed: true, developmentBatches: [{ id: "api", required: true, status: "ISSUED", running: true, gate: { status: "QUEUED" } }] } }];
 	const executing = panelSemantics.buildGraph();
 	check("real child progress replaces the planned slice status", executing.nodes.find(n => n.key === "sl-dev-server-api").sub === "运行中" && executing.nodes.find(n => n.key === "sl-batch-gate-server-api").gateStatus === "QUEUED");
 	check("confirmed plan does not retain draft labels", !executing.groups.some(gr => /待审路线|待定计划/.test(gr.label)));
@@ -532,7 +532,7 @@ panelSemantics.env.runID = "";
 		planConfirmed: true, planSource: "confirmed", developmentBatches: [
 			{ id: "parse", required: true, status: "ISSUED", running: true, deliverable: "解析输入" },
 			{ id: "output", required: true, status: "QUEUED", running: false, dependsOn: ["parse"], waitingReason: "output 等待 parse 通过门", deliverable: "输出结果" },
-			{ id: "help", required: true, status: "RUNNING", running: false, deliverable: "命令帮助" },
+			{ id: "help", required: true, status: "ISSUED", running: false, deliverable: "命令帮助" },
 		],
 	} }] };
 	panelSemantics.env.runID = "unit-progress";
@@ -567,15 +567,15 @@ panelSemantics.env.runID = "";
 	panelSemantics.env.state = { runs: [{
 		runId: "r1", status: "RUNNING", configuration: "工作",
 		flow: { planConfirmed: true, developmentBatches: [
-			{ id: "b1", required: true, status: "COMPLETE", gate: { status: "PASS", selected: ["quality"] } },
-			{ id: "b2", required: true, dependsOn: ["b1"], status: "RUNNING", running: true, gate: { status: "QUEUED", selected: ["quality"] } },
+			{ id: "b1", required: true, status: "TERMINAL", gate: { status: "PASS", selected: ["quality"] } },
+			{ id: "b2", required: true, dependsOn: ["b1"], status: "ISSUED", running: true, gate: { status: "QUEUED", selected: ["quality"] } },
 			{ id: "sb1", owner: "core", required: false },
 			{ id: "sb2", owner: "core", required: false, dependsOn: ["sb1"] },
 		], enteredMainlineSlices: ["core"] },
 		slices: [{ id: "core", runId: "c1", status: "RUNNING", enteredMainline: true,
 			flow: { planConfirmed: true, developmentBatches: [
-				{ id: "sb1", required: true, status: "COMPLETE", gate: { status: "PASS", selected: ["quality"] } },
-				{ id: "sb2", required: true, dependsOn: ["sb1"], status: "RUNNING", gate: { status: "RUNNING", selected: ["quality"] } },
+				{ id: "sb1", required: true, status: "TERMINAL", gate: { status: "PASS", selected: ["quality"] } },
+				{ id: "sb2", required: true, dependsOn: ["sb1"], status: "ISSUED", gate: { status: "RUNNING", selected: ["quality"] } },
 			] },
 		}],
 	}] };
@@ -620,10 +620,10 @@ panelSemantics.env.runID = "";
 		runId: "r1", status: "RUNNING", configuration: "工作",
 		flow: { planConfirmed: true, developmentBatches: [
 			{ id: "b1", owner: "core", required: true, status: "TERMINAL" },
-			{ id: "b2", required: true, dependsOn: ["b1"], status: "RUNNING", running: true },
+			{ id: "b2", required: true, dependsOn: ["b1"], status: "ISSUED", running: true },
 		] },
 		slices: [{ id: "core", runId: "c1", status: "RUNNING",
-			flow: { planConfirmed: true, developmentBatches: [{ id: "sb1", required: true, status: "RUNNING" }] } }],
+			flow: { planConfirmed: true, developmentBatches: [{ id: "sb1", required: true, status: "ISSUED" }] } }],
 	}] };
 	panelSemantics.env.runID = "r1";
 	setDraft(draftView({ flowSelection: { disabled: [] }, qaModes: ["blackbox"] }, ["qa-whitebox"]));
@@ -1896,8 +1896,13 @@ if (params.get("probe") === "polling") {
 	return;
 }
 if (params.get("probe") === "endedrun") {
-	await must(() => q("#runSel").options.length === 2, "ended run is listed");
+	await must(() => q("#runSel").options.length === 3, "ended and unreadable runs are listed");
 	const selector = q("#runSel");
+	const unreadable = [...selector.options].find(o => o.value === "unreadable-run");
+	ok("an unreadable run cannot be selected", unreadable.disabled && selector.value === "");
+	ok("its option stays short and carries the reason as a hint", /无法读取$/.test(unreadable.textContent) && /request JSON is invalid/.test(unreadable.title));
+	const reason = q("#runErrors").firstElementChild;
+	ok("the reason is visible beside the selector", /无法读取：request JSON is invalid/.test(reason.textContent) && reason.getBoundingClientRect().width > 0);
 	selector.value = "ended-run";
 	fire(selector, "change");
 	await must(() => q("#cfgTitle").textContent === "备选", "ended run opens its configuration");

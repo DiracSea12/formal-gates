@@ -118,8 +118,7 @@ func TestErrorCodesInMessages(t *testing.T) {
 		{UnsupportedRunVersionCode, (&UnsupportedRunVersionError{Field: "writer", Expected: "engine", Observed: ""})},
 		{StateIntegrityCode, (&IntegrityMismatchError{Path: "p", Expected: "a", Observed: "b"})},
 		{RevisionConflictCode, (&RevisionConflictError{Path: "p", Expected: 1, Observed: 2})},
-		{FingerprintChangedCode, (&FingerprintChangedError{Phase: FingerprintPhaseBefore, Expected: "a", Observed: "b"})},
-		{FingerprintChangedCode, (&FingerprintChangedError{Phase: FingerprintPhaseAfter, Committed: true, Expected: "a", Observed: "b"})},
+		{FingerprintChangedCode, (&FingerprintChangedError{Expected: "a", Observed: "b"})},
 	}
 	for _, check := range checks {
 		if !strings.HasPrefix(check.err.Error(), check.code) {

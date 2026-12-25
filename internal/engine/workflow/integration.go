@@ -312,7 +312,7 @@ func (s *State) integratedSources() ([]TaskKey, []string, string, bool) {
 		if work.result == nil || !s.repairGatesComplete(work) {
 			return nil, nil, "", false
 		}
-		if _, _, frozen := s.repairFinalSource(work); s.NativeRoot != "" && !frozen {
+		if _, _, frozen := s.repairFinalSource(work); !frozen {
 			return nil, nil, "", false
 		}
 		tasks = append(tasks, work.task)

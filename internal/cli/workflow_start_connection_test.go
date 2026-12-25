@@ -28,16 +28,8 @@ func TestStartUsesRegisteredProjectAndControllerProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installed.Bootstrap = true
-	if _, err := installation.Install(installed); err != nil {
-		t.Fatal(err)
-	}
 	global := installed
-	global.Scope, global.Project, global.Bootstrap = "global", "", false
-	if _, err := installation.Install(global); err != nil {
-		t.Fatal(err)
-	}
-	global.Bootstrap = true
+	global.Scope, global.Project = "global", ""
 	if _, err := installation.Install(global); err != nil {
 		t.Fatal(err)
 	}

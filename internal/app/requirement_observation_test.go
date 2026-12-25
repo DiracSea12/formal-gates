@@ -113,7 +113,7 @@ func TestResetRequirementConfirmationRechecksLiveFileBeforeRegistration(t *testi
 			}
 			if changed {
 				var drift *persistence.FingerprintChangedError
-				if !errors.As(observedErr, &drift) || drift.Committed || after.Revision != registrationBase.Revision || !reflect.DeepEqual(after.State, registrationBase.State) {
+				if !errors.As(observedErr, &drift) || after.Revision != registrationBase.Revision || !reflect.DeepEqual(after.State, registrationBase.State) {
 					t.Fatalf("reset registration saved a changed live document: err=%v base=%d after=%d", observedErr, registrationBase.Revision, after.Revision)
 				}
 				return
@@ -238,7 +238,7 @@ func TestControlMaterialObservationRechecksSelectedSolution(t *testing.T) {
 				}
 				if changed {
 					var drift *persistence.FingerprintChangedError
-					if !errors.As(observedErr, &drift) || drift.Committed || !reflect.DeepEqual(before, after) {
+					if !errors.As(observedErr, &drift) || !reflect.DeepEqual(before, after) {
 						t.Fatalf("changed selected solution wrote control effects: err=%v before=%d after=%d", observedErr, before.Revision, after.Revision)
 					}
 					return

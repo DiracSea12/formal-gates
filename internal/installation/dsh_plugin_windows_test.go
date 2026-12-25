@@ -69,11 +69,6 @@ func TestDshGlobalHomeFollowsNativeSelectionAndKeepsInstalledTarget(t *testing.T
 	if err := RequireInstallLauncher(options); err != nil {
 		t.Fatal(err)
 	}
-	options.Bootstrap = true
-	if _, err := Install(options); err != nil {
-		t.Fatal(err)
-	}
-	options.Bootstrap = false
 	if _, err := Install(options); err != nil {
 		t.Fatal(err)
 	}

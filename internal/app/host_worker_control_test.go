@@ -50,7 +50,7 @@ func TestCreationRefusalAfterControlClosesStopIntent(t *testing.T) {
 				t.Fatalf("normal precondition: want original stop intent, got %d", pending)
 			}
 			fact := claudeCreationDenial(t, operation)
-			_, err = f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Claude, Session: operation.Parent})
+			_, err = observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Claude, Session: operation.Parent})
 			if err != nil {
 				t.Fatal(err)
 			}

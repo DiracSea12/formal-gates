@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"formal-gates/internal/commandline"
 	"formal-gates/internal/engine/persistence"
 	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/review"
 	"formal-gates/internal/settings"
 )
 
@@ -88,11 +90,38 @@ func (r *fixtureEngine) connect() *fixtureEngine {
 	return r
 }
 
+// appliedAt is a configuration in effect since the state revision.
+func appliedAt(revision uint64, configuration settings.Configuration) AppliedConfiguration {
+	return AppliedConfiguration{Revision: revision, Configuration: configuration,
+		Preview: &NodeContinuationPreview{StateRevision: revision}, Effect: &NodeContinuationDecision{AppliedRevision: revision}}
+}
+
+// newRunState is a state holding what every started run records.
+func newRunState(view PlanningState) *State {
+	state := NewState(view)
+	state.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.DefaultConfiguration())}
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
+	return state
+}
+
+// selectedNodes is a default configuration with the selection's nodes disabled.
+func selectedNodes(selection *FlowSelection) settings.Effective {
+	return settings.Effective{Configuration: settings.Configuration{FlowSelection: selection}}
+}
+
 func newFixtureEngine(store *persistence.Store, config Config) (*fixtureEngine, error) {
 	if store == nil {
 		return nil, fmt.Errorf("protocol: nil store")
 	}
 	config.Envelope = store.Envelope()
+	config.NativeRoot = cmp.Or(config.NativeRoot, "project")
+	if config.Settings.ConfigurationName == "" {
+		config.Settings.ConfigurationName = settings.DefaultConfigurationName
+		config.Settings.Values.Capacity, config.Settings.Values.QACapacity = config.Capacity, 4
+	}
+	if config.Settings.Configuration.QAModes == nil {
+		config.Settings.Configuration.QAModes = []string{}
+	}
 	rules, err := New(config)
 	if err != nil {
 		return nil, err

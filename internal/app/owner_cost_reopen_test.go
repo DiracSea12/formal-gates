@@ -135,7 +135,7 @@ func TestReopenedChildOwnerCostAndReceipt(t *testing.T) {
 			for _, work := range master.run.RequirementWork {
 				pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged master inputs"})
 			}
-			request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm child revalidation"})
+			request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm child revalidation"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -321,6 +321,10 @@ func TestTerminalOwnerCostRemainsFrozenDuringCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	frozen, err := f.engine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeTranscript(t, path, []string{intervalBaseLine, intervalDuringLine, intervalLaterLine})
 	f, err = testDependencies().Open(root, f.runID)
 	if err != nil {
@@ -333,7 +337,11 @@ func TestTerminalOwnerCostRemainsFrozenDuringCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Cost == nil || first.Cost.Owner == nil || second.Cost == nil || second.Cost.Owner == nil || *first.Cost.Owner != *second.Cost.Owner || first.OwnerStartedAt != second.OwnerStartedAt || first.OwnerEndedAt != second.OwnerEndedAt {
+	retained, err := f.engine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frozen.State.Cost == nil || frozen.State.Cost.Owner == nil || !reflect.DeepEqual(frozen.State.Cost, retained.State.Cost) || first.OwnerStartedAt != second.OwnerStartedAt || first.OwnerEndedAt != second.OwnerEndedAt {
 		t.Fatal("terminal cleanup changed the frozen owner interval")
 	}
 }
@@ -351,7 +359,7 @@ func ownerCostCodexMaster(t *testing.T, root, base, controller string) *validati
 	}
 	admission := testAdmission(t, root, "candidate", "sha256:package", "codex")
 	ensureEditableConfiguration(t, root)
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Capacity: 16, Owner: OwnerBinding{Session: controller}, Admission: admission, Request: StartRequest{RunID: "validation", Provider: "codex", BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: OwnerBinding{Session: controller}, Admission: admission, Request: StartRequest{RunID: "validation", Provider: "codex", BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}

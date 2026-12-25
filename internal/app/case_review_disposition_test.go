@@ -10,6 +10,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
@@ -470,7 +471,7 @@ func TestReviewFindingsNeedTheUsersWindow(t *testing.T) {
 			}
 		}
 		d.receipt(id)
-		event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), "product-review", workflow.ReviewResultEvidence{
+		event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), "product-review", workflow.ReviewResultEvidence{
 			Action: review.ProductReview, DispatchID: id, RequirementRevision: d.revision, Status: "PASS",
 			Findings: []review.Finding{{Severity: "P2", Title: "命令标题缺少输入行为", Message: "Clarify the title", NormalPath: "Read the requirement", ActualError: "The title does not identify the command behavior"}},
 		})

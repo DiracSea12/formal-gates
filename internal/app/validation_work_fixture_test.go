@@ -38,8 +38,8 @@ func validationWorkStart(t *testing.T, admission Admission, root, base string) S
 		t.Fatal(err)
 	}
 	return StartOptions{
-		Owner: OwnerBinding{Session: originalParentSession}, Capacity: 16,
-		Root: root, ArtifactRoot: root, Admission: &admission,
+		Owner: OwnerBinding{Session: originalParentSession},
+		Root:  root, ArtifactRoot: root, Admission: &admission,
 		Request: StartRequest{
 			RunID: "validation", Provider: admission.Provider, BaseSnapshot: base,
 			IntakeConfirmationReceipt: preview.IntakeCandidate,

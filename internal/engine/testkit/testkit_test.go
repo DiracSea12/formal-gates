@@ -34,17 +34,17 @@ func fixtureWithAction(t *testing.T) (*ProtocolFixture, string) {
 
 func TestFaultPlanIsNamedAndSingleTrigger(t *testing.T) {
 	plan := NewFaultPlan()
-	plan.Arm(persistence.FaultIntentAfter)
-	if err := plan.Inject(persistence.FaultIntentAfter); !errors.Is(err, ErrInjected) {
+	plan.Arm(FaultBeforeCommit)
+	if err := plan.Inject(FaultBeforeCommit); !errors.Is(err, ErrInjected) {
 		t.Fatalf("first injection = %v, want ErrInjected", err)
 	}
-	if err := plan.Inject(persistence.FaultIntentAfter); err != nil {
+	if err := plan.Inject(FaultBeforeCommit); err != nil {
 		t.Fatalf("second injection = %v, want nil", err)
 	}
-	if plan.Count(persistence.FaultIntentAfter) != 1 {
-		t.Fatalf("consumed count = %d, want 1", plan.Count(persistence.FaultIntentAfter))
+	if plan.Count(FaultBeforeCommit) != 1 {
+		t.Fatalf("consumed count = %d, want 1", plan.Count(FaultBeforeCommit))
 	}
-	if calls := plan.Calls(); !reflect.DeepEqual(calls, []persistence.FaultPoint{persistence.FaultIntentAfter, persistence.FaultIntentAfter}) {
+	if calls := plan.Calls(); !reflect.DeepEqual(calls, []FaultPoint{FaultBeforeCommit, FaultBeforeCommit}) {
 		t.Fatalf("calls = %v", calls)
 	}
 }
@@ -97,12 +97,9 @@ func TestFakeWorkerResultBeforeReceiptReplaysAfterRestart(t *testing.T) {
 	if summary.PendingResults != 1 || summary.Results != 0 || summary.PendingActions != 1 {
 		t.Fatalf("staged summary = %+v", summary)
 	}
-	restarted, report, err := fixture.Restart()
+	restarted, err := fixture.Restart()
 	if err != nil {
 		t.Fatalf("restart: %v", err)
-	}
-	if report.Outcome != persistence.RecoveryClean {
-		t.Fatalf("restart recovery = %+v, want clean", report)
 	}
 	if _, err := restarted.Host.Spawn(actionID, "agent-1", "spawned"); err != nil {
 		t.Fatalf("receipt after restart: %v", err)
@@ -288,7 +285,7 @@ func TestLateExecutionResultIsRecordedObsolete(t *testing.T) {
 	if replacement.Ref.AttemptID != original.Ref.AttemptID || replacement.Ref.ExecutionID == original.Ref.ExecutionID {
 		t.Fatalf("replacement = %+v, original = %+v", replacement.Ref, original.Ref)
 	}
-	late, err := workflow.NewWorkerResultEvent("late-result", actionID, "fake-host", workflow.OutcomePass, "sha256:late", "")
+	late, err := NewWorkerResultEvent("late-result", actionID, "fake-host", workflow.OutcomePass, "sha256:late", "")
 	if err != nil {
 		t.Fatalf("late result: %v", err)
 	}
@@ -313,7 +310,7 @@ func TestLateExecutionResultIsRecordedObsolete(t *testing.T) {
 	}
 }
 
-func TestExternalFingerprintRecheckBeforeAndAfterWrite(t *testing.T) {
+func TestExternalFingerprintChangeRejectsTheWrite(t *testing.T) {
 	fixture, actionID := fixtureWithAction(t)
 	initial, err := fixture.VCS.Observe()
 	if err != nil {
@@ -338,7 +335,7 @@ func TestExternalFingerprintRecheckBeforeAndAfterWrite(t *testing.T) {
 		t.Fatal("changed-before fingerprint was accepted")
 	} else {
 		var changed *persistence.FingerprintChangedError
-		if !errors.As(err, &changed) || changed.Committed {
+		if !errors.As(err, &changed) {
 			t.Fatalf("before fingerprint error = %v", err)
 		}
 	}
@@ -348,30 +345,6 @@ func TestExternalFingerprintRecheckBeforeAndAfterWrite(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("before fingerprint rejection changed state")
-	}
-
-	calls := 0
-	_, err = fixture.Store.Save(persistence.Transaction{
-		ExpectedRevision:    after.Revision,
-		ExpectedFingerprint: "sha256:changed-before",
-		CollectFingerprint: func() (string, error) {
-			calls++
-			if calls == 1 {
-				return "sha256:changed-before", nil
-			}
-			return "sha256:changed-after", nil
-		},
-		Content: map[string]any{"kind": "after-fingerprint"},
-	})
-	if err == nil {
-		t.Fatal("changed-after fingerprint was accepted")
-	}
-	var changed *persistence.FingerprintChangedError
-	if !errors.As(err, &changed) || !changed.Committed {
-		t.Fatalf("after fingerprint error = %v", err)
-	}
-	if calls != 2 {
-		t.Fatalf("fingerprint collector calls = %d, want 2", calls)
 	}
 }
 

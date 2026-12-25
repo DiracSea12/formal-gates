@@ -11,13 +11,9 @@ import (
 
 // goldenTaskEdges 是任务状态机合法转移全表（只前进；重跑走新实例）。
 var goldenTaskEdges = []TaskEdge{
-	{TaskIssued, TaskRunning},
 	{TaskIssued, TaskTerminal},
 	{TaskQueued, TaskIssued},
 	{TaskQueued, TaskTerminal},
-	{TaskRunning, TaskTerminal},
-	{TaskRunning, TaskValidating},
-	{TaskValidating, TaskTerminal},
 }
 
 func TestTaskTransitionTableGolden(t *testing.T) {
@@ -33,14 +29,13 @@ func TestTaskTransitionTableGolden(t *testing.T) {
 }
 
 // TestTaskTransitionsExhaustive 在全部点对上核对合法/非法：正常链
-// QUEUED→ISSUED→RUNNING→VALIDATING→TERMINAL、两条提前终止边合法；
-// 一切回退、跳步与非法枚举值拒绝。
+// QUEUED→ISSUED→TERMINAL 与未签发即终止的边合法；一切回退与非法枚举值拒绝。
 func TestTaskTransitionsExhaustive(t *testing.T) {
 	legal := make(map[TaskEdge]bool, len(goldenTaskEdges))
 	for _, e := range goldenTaskEdges {
 		legal[e] = true
 	}
-	statuses := []TaskStatus{TaskQueued, TaskIssued, TaskRunning, TaskValidating, TaskTerminal}
+	statuses := []TaskStatus{TaskQueued, TaskIssued, TaskTerminal}
 	all := append(append([]TaskStatus{}, statuses...), "NOT_A_STATUS", "")
 	for _, from := range all {
 		for _, to := range all {

@@ -293,7 +293,7 @@ func TestInstallTreeSwitchAndRecoveryKeepOriginalTransactionBoundary(t *testing.
 	}
 }
 
-func TestInstallTreeCleanupKeepsOtherErrorsAndDependencies(t *testing.T) {
+func TestInstallTreeCleanupKeepsAnUnremovablePackageComplete(t *testing.T) {
 	root := t.TempDir()
 	retired := filepath.Join(root, "retired")
 	binary := installTreeWithBinary(t, retired)
@@ -311,15 +311,18 @@ func TestInstallTreeCleanupKeepsOtherErrorsAndDependencies(t *testing.T) {
 	if err := persistOuterJournal(path, journal); err != nil {
 		t.Fatal(err)
 	}
-	err := cleanupOuterJournal(path, journal)
-	if !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
-		t.Fatal("the actual cleanup error was swallowed as deferred success", err)
+	if err := cleanupOuterJournal(path, journal, true); err != nil {
+		t.Fatal("unfinished cleanup failed the committed transaction", err)
+	}
+	reason, err := os.ReadFile(filepath.Join(journal.TransactionRoot, installCleanupErrorName))
+	if err != nil || !strings.Contains(string(reason), windows.ERROR_DIR_NOT_EMPTY.Error()) {
+		t.Fatalf("the cleanup error was not recorded: %q %v", reason, err)
 	}
 	if content, readErr := os.ReadFile(filepath.Join(retired, "a-original-resource.txt")); readErr != nil || !bytes.Equal(content, []byte("original resource")) {
-		t.Fatal("cleanup partly deleted the package before its real error", readErr)
+		t.Fatal("cleanup partly deleted the package", readErr)
 	}
 	if !exists(path) {
-		t.Fatal("cleanup dropped its journal after a real failure")
+		t.Fatal("cleanup dropped its journal while the package remains")
 	}
 }
 
@@ -365,7 +368,7 @@ func TestInstallTreeRepeatedPublicationKeepsOnlyCurrentTarget(t *testing.T) {
 		if err := persistOuterJournal(path, journal); err != nil {
 			t.Fatal(err)
 		}
-		if err := cleanupOuterJournal(path, journal); err != nil {
+		if err := cleanupOuterJournal(path, journal, true); err != nil {
 			t.Fatal(err)
 		}
 		if exists(path) || exists(stage) || exists(retired) || exists(retired+".exe") || exists(journal.TransactionRoot) {

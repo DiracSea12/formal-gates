@@ -8,12 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
-	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
@@ -415,24 +413,6 @@ func validateGoTestSource(workspace, ref string) error {
 
 func privateQACase(qa *workflow.QACheckParameters) bool {
 	return qa != nil && (qa.Preparation == nil || qa.Preparation.Independent)
-}
-
-// FullTestChecks lists pending complete-project test invocations.
-func FullTestChecks(run Run) []workflow.HostActionIntent {
-	var checks []workflow.HostActionIntent
-	for _, intent := range run.AdapterIntents {
-		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
-			continue
-		}
-		var parameters workflow.CheckParameters
-		if decodeNativeParams(intent, &parameters) == nil && parameters.Check.Purpose == plan.CheckFullTests {
-			checks = append(checks, intent)
-		}
-	}
-	slices.SortFunc(checks, func(a, b workflow.HostActionIntent) int {
-		return strings.Compare(a.ActionID, b.ActionID)
-	})
-	return checks
 }
 
 // checkDirectory is the execution directory of a check action.

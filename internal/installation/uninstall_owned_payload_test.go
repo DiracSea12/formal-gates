@@ -35,21 +35,6 @@ func TestUninstallRemovesOwnedPayloadsAfterLastSharedInstallation(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Bootstrap = true
-	options.Source = release
-	if _, err = Install(options); err != nil {
-		t.Fatal(err)
-	}
-	doc, err := LoadRegistry(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var resource string
-	for _, record := range doc.Records {
-		if record.Host == "codex" {
-			resource = record.ResourceRoot
-		}
-	}
 	user := filepath.Join(project, "user.txt")
 	if err = os.WriteFile(user, []byte("user file\n"), 0640); err != nil {
 		t.Fatal(err)
@@ -57,7 +42,7 @@ func TestUninstallRemovesOwnedPayloadsAfterLastSharedInstallation(t *testing.T) 
 	if _, err = Uninstall(UninstallOptions{Host: "claude", Scope: "project", Project: project, RegistryPath: registry}); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{release, resource, launcher, second.Targets[0].TargetPath, registryLockPath(registry), installLockPath(registry)} {
+	for _, path := range []string{release, launcher, second.Targets[0].TargetPath, registryLockPath(registry), installLockPath(registry)} {
 		if _, err = os.Stat(path); err != nil {
 			t.Fatal("shared or remaining installation removed", path, err)
 		}
@@ -68,14 +53,14 @@ func TestUninstallRemovesOwnedPayloadsAfterLastSharedInstallation(t *testing.T) 
 	if err = runInstalledBinarySmoke(launcher); err != nil {
 		t.Fatal("remaining installation is unusable", err)
 	}
-	doc, err = LoadRegistry(registry)
+	doc, err := LoadRegistry(registry)
 	if err != nil || len(doc.Records) != 1 || doc.Records[0].Host != "codex" {
 		t.Fatal("selected record was not physically removed", doc, err)
 	}
 	if _, err = Uninstall(UninstallOptions{Host: "codex", Scope: "project", Project: project, RegistryPath: registry}); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{second.Targets[0].TargetPath, release, resource, launcher, registry, registry + ".install.json", registry + ".bootstrap.json", registryLockPath(registry), installLockPath(registry)} {
+	for _, path := range []string{second.Targets[0].TargetPath, release, launcher, registry, registry + ".install.json", registry + ".bootstrap.json", registryLockPath(registry), installLockPath(registry)} {
 		if _, err = os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("last owned payload retained", path, err)
 		}
@@ -89,7 +74,7 @@ func TestCommittedUninstallRecoveryRetiresLocksAtMaintenanceExit(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	for _, operation := range []string{"install", "install-failure", "bootstrap", "bootstrap-failure", "uninstall"} {
+	for _, operation := range []string{"install", "install-failure", "uninstall"} {
 		t.Run(operation, func(t *testing.T) {
 			source := installFixtureSource(t)
 			home := t.TempDir()
@@ -108,10 +93,8 @@ func TestCommittedUninstallRecoveryRetiresLocksAtMaintenanceExit(t *testing.T) {
 			if _, err := Uninstall(UninstallOptions{Host: "codex", Scope: "project", Project: project, RegistryPath: registry}); err != nil {
 				t.Fatal(err)
 			}
-			if operation != "bootstrap" {
-				if _, err := Uninstall(UninstallOptions{Host: "claude", Scope: "project", Project: project, RegistryPath: registry}); err != nil {
-					t.Fatal(err)
-				}
+			if _, err := Uninstall(UninstallOptions{Host: "claude", Scope: "project", Project: project, RegistryPath: registry}); err != nil {
+				t.Fatal(err)
 			}
 			// Reproduce the committed boundary of the completed uninstall: its
 			// namespace facts are final, but its journal and locks await cleanup.
@@ -142,19 +125,15 @@ func TestCommittedUninstallRecoveryRetiresLocksAtMaintenanceExit(t *testing.T) {
 			case "install-failure":
 				t.Setenv("FORMAL_GATES_INSTALL_FAULT", "intent")
 				_, err = Install(options)
-			case "bootstrap", "bootstrap-failure":
-				options.Bootstrap = true
-				_, err = Install(options)
 			case "uninstall":
 				_, err = Uninstall(UninstallOptions{Host: "claude", Scope: "project", Project: project, RegistryPath: registry})
 			default:
 				_, err = Install(options)
 			}
-			failed := operation == "install-failure" || operation == "bootstrap-failure"
-			if (err != nil) != failed {
+			if (err != nil) != (operation == "install-failure") {
 				t.Fatalf("maintenance result: %v", err)
 			}
-			used := operation == "install" || operation == "bootstrap"
+			used := operation == "install"
 			for _, path := range locks {
 				after, err := os.Stat(path)
 				if used {
@@ -197,23 +176,6 @@ func TestUninstallRestoresOwnedPayloadsThroughOriginalJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Bootstrap = true
-	options.Source = release
-	if _, err = Install(options); err != nil {
-		t.Fatal(err)
-	}
-	doc, err := LoadRegistry(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource := doc.Records[0].ResourceRoot
-	if err = os.Chmod(resource, 0750); err != nil {
-		t.Fatal(err)
-	}
-	resourceInfo, err := os.Stat(resource)
-	if err != nil {
-		t.Fatal(err)
-	}
 	paths := []string{registry, registry + ".install.json", registry + ".bootstrap.json", launcher, filepath.Join(release, "bin", NativeBinaryName()), filepath.Join(installed.Targets[0].TargetPath, "README.md")}
 	before := map[string][]byte{}
 	modes := map[string]os.FileMode{}
@@ -237,10 +199,6 @@ func TestUninstallRestoresOwnedPayloadsThroughOriginalJournal(t *testing.T) {
 		if err != nil || info.Mode().Perm() != modes[path] {
 			t.Fatal("journal changed original mode", path, err)
 		}
-	}
-	info, err := os.Stat(resource)
-	if err != nil || info.Mode().Perm() != resourceInfo.Mode().Perm() {
-		t.Fatal("journal did not restore empty resource mode", err)
 	}
 	var receipt installRecoveryReceipt
 	if err := json.Unmarshal(installReadFile(t, installOuterJournalPath(registry)+".failure.json"), &receipt); err != nil || receipt.Operation != "uninstall" || receipt.Outcome != "ROLLED_BACK" || !receipt.Recovered || receipt.StableDigest == "" {

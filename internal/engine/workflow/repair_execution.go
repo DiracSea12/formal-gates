@@ -219,10 +219,8 @@ func (s *State) repairDependenciesReady(work repairWork) bool {
 			if s.developmentResultRecord(member.task) == nil || !s.repairGatesComplete(member) {
 				return false
 			}
-			if s.NativeRoot != "" {
-				if _, _, ok := s.repairIntegrationReceipt("MERGE_FINISH", member, &work.task); !ok {
-					return false
-				}
+			if _, _, ok := s.repairIntegrationReceipt("MERGE_FINISH", member, &work.task); !ok {
+				return false
 			}
 		}
 	}
@@ -333,7 +331,7 @@ func (s *State) repairMergeParameters(work repairWork, target *TaskKey, prefix s
 }
 
 func (s *State) repairCandidateParameters(cd *definition.CompiledDefinition) (CandidateParameters, bool) {
-	if s.NativeRoot == "" || s.abortRequested() {
+	if s.abortRequested() {
 		return CandidateParameters{}, false
 	}
 	work := s.repairWork()
@@ -412,10 +410,8 @@ func (s *State) repairCompleted(w *ValidationWave, cd *definition.CompiledDefini
 		if result == nil {
 			return false
 		}
-		if s.NativeRoot != "" {
-			if _, _, integrated := s.repairFinalSource(member); !integrated {
-				return false
-			}
+		if _, _, integrated := s.repairFinalSource(member); !integrated {
+			return false
 		}
 		if !s.repairGatesComplete(member) {
 			return false
@@ -456,20 +452,12 @@ func (s *State) repairGatesComplete(work repairWork) bool {
 }
 
 func (s *State) memberGateTarget(work repairWork, gate string) (TaskKey, *ValidationTarget) {
-	var source string
-	if s.NativeRoot != "" {
-		intent, _, frozen := s.repairSource(work.task)
-		if !frozen {
-			return TaskKey{}, nil
-		}
-		source = intent.ActionID
-	} else if result := s.developmentResultRecord(work.task); result != nil {
-		source = result.ActionID
-	} else {
+	source, _, frozen := s.repairSource(work.task)
+	if !frozen {
 		return TaskKey{}, nil
 	}
 	for _, target := range work.wave.Repair.Targets {
-		if target.Task.Scope == repairGateScope(source, gate) {
+		if target.Task.Scope == repairGateScope(source.ActionID, gate) {
 			key := s.replacementFold(target.Task)
 			return key, work.wave.target(key.String())
 		}
@@ -483,16 +471,12 @@ func (s *State) ensureRepairGates(cd *definition.CompiledDefinition) bool {
 		if work.verification || work.result == nil {
 			continue
 		}
-		source := work.result.ActionID
-		if s.NativeRoot != "" {
-			intent, _, frozen := s.repairSource(work.task)
-			if !frozen {
-				continue
-			}
-			source = intent.ActionID
+		source, _, frozen := s.repairSource(work.task)
+		if !frozen {
+			continue
 		}
 		for _, gate := range s.repairGates(work) {
-			task := s.replacementFold(pipelineTask(cd, definition.HandlerGate, repairGateScope(source, gate)))
+			task := s.replacementFold(pipelineTask(cd, definition.HandlerGate, repairGateScope(source.ActionID, gate)))
 			if work.wave.Repair.Targets == nil {
 				work.wave.Repair.Targets = map[string]*ValidationTarget{}
 			}
@@ -531,12 +515,8 @@ func (s *State) repairGateBinding(task TaskKey, works []repairWork) (WorkBinding
 	if work.batch != nil {
 		b.BatchID = work.batch.ID
 	}
-	if s.NativeRoot != "" {
-		_, source, _ := s.repairSource(work.task)
-		b.Candidate = source.Identity
-	} else {
-		b.Candidate = work.result.Validation.Binding.Candidate
-	}
+	_, source, _ := s.repairSource(work.task)
+	b.Candidate = source.Identity
 	return b, true
 }
 
@@ -573,27 +553,22 @@ func (s *State) repairGateInput(b WorkBinding) *GateInput {
 	if target == nil {
 		return nil
 	}
-	candidate := qa.ValidationCandidate{Identity: b.Candidate}
-	var owned []string
-	if s.NativeRoot != "" {
-		// The original gate scope names the repair receipt it was issued for;
-		// a redone gate keeps the duty of its original task.
-		scope := s.sourceValidationTask(target.Task).Scope
-		var source acceptedCandidateReceipt
-		for _, receipt := range s.acceptedCandidateReceipts() {
-			if p := receipt.parameters; p.RepairTask != nil && p.Integration == nil && repairGateScope(receipt.intent.ActionID, target.Gate) == scope {
-				source = receipt
-				break
-			}
+	// The original gate scope names the repair receipt it was issued for;
+	// a redone gate keeps the duty of its original task.
+	scope := s.sourceValidationTask(target.Task).Scope
+	var source CandidateEvidence
+	for _, receipt := range s.acceptedCandidateReceipts() {
+		if p := receipt.parameters; p.RepairTask != nil && p.Integration == nil && repairGateScope(receipt.intent.ActionID, target.Gate) == scope {
+			source = receipt.evidence
+			break
 		}
-		if source.evidence.Identity != b.Candidate || source.evidence.GateView == nil {
-			return nil
-		}
-		candidate.Digest = source.evidence.Digest
-		owned = slices.Clone(source.evidence.GateView.TestOwnedPaths)
 	}
+	if source.Identity != b.Candidate || source.GateView == nil {
+		return nil
+	}
+	candidate := qa.ValidationCandidate{Identity: source.Identity, Digest: source.Digest}
 	_, batches := s.gateRequirementContext(b)
-	return &GateInput{Batches: batches, Gate: target.Gate, BaseSnapshot: w.Candidate.Identity, Candidate: candidate, TestOwnedPaths: owned}
+	return &GateInput{Batches: batches, Gate: target.Gate, BaseSnapshot: w.Candidate.Identity, Candidate: candidate, TestOwnedPaths: slices.Clone(source.GateView.TestOwnedPaths)}
 }
 
 func (s *State) repairFinalSource(work repairWork) (HostActionIntent, CandidateEvidence, bool) {
@@ -630,24 +605,14 @@ func (s *State) repairVerificationWork(w *ValidationWave, cd *definition.Compile
 			return nil
 		}
 		affected = affected || len(result.Validation.Development.AffectedCases) != 0
-		if s.NativeRoot != "" {
-			_, proof, ok := s.repairFinalSource(member)
-			if !ok {
-				return nil
-			}
-			final = proof
+		_, proof, ok := s.repairFinalSource(member)
+		if !ok {
+			return nil
 		}
+		final = proof
 	}
 	if !affected {
 		return nil
-	}
-	if s.NativeRoot == "" {
-		final.Identity = w.Candidate.Identity
-		var actions []string
-		for _, member := range members {
-			actions = append(actions, s.developmentResultRecord(member.task).ActionID)
-		}
-		final.Digest = digestOfCanonical(actions)
 	}
 	task := pipelineTask(cd, definition.HandlerRepairVerify, w.Repair.Task.Scope+":verification:"+strings.TrimPrefix(digestOfCanonical(struct{ Identity, Digest string }{final.Identity, final.Digest}), "sha256:"))
 	work := &repairWork{wave: w, task: s.replacementFold(task), verification: true, plan: members[0].plan, planAction: members[0].planAction}

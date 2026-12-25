@@ -103,13 +103,8 @@ const (
 	// 即 QUEUED）。
 	TaskQueued TaskStatus = "QUEUED"
 	// TaskIssued：protocol 的签发事务已登记最终 actionID、Attempt 与 pending
-	// action 并经 CAS 持久化，尚未观察到运行。
+	// action 并经 CAS 持久化。执行是否已开始由 Execution 记录。
 	TaskIssued TaskStatus = "ISSUED"
-	// TaskRunning is a supported persisted task phase. Native writer activity
-	// is recorded separately on Execution.
-	TaskRunning TaskStatus = "RUNNING"
-	// TaskValidating is a supported persisted task phase for result validation.
-	TaskValidating TaskStatus = "VALIDATING"
 	// TaskTerminal：任务终态（PASS/FAIL/RUNTIME_ERROR 等结果分类不进入
 	// 状态机）。无出边。
 	TaskTerminal TaskStatus = "TERMINAL"
@@ -123,24 +118,16 @@ type TaskEdge struct {
 
 // taskTransitionTable 是任务状态机合法转移全表。状态机只前进：
 //
-//	QUEUED    → ISSUED      protocol 签发事务登记并提交
-//	QUEUED    → TERMINAL    未签发的任务被取消或替代
-//	ISSUED    → RUNNING     持久任务状态的运行阶段
-//	ISSUED    → TERMINAL    签发后被终止（abort/reset 级联）
-//	RUNNING   → VALIDATING  worker 结果返回，进入校验
-//	RUNNING   → TERMINAL    运行期失败（RUNTIME_ERROR 类）不进结果校验
-//	VALIDATING → TERMINAL   校验完成
+//	QUEUED → ISSUED    protocol 签发事务登记并提交
+//	QUEUED → TERMINAL  未签发的任务被取消或替代
+//	ISSUED → TERMINAL  结果被接纳，或签发后被终止（abort/reset 级联）
 //
 // 任务转移表不存在回退边。重跑复用 TaskKey，以新 Attempt 承载执行；当前
 // Tasks 投影重新置为 QUEUED，已结束执行由 EndedAttempts/ObsoleteActions 留证。
 var taskEdges = []TaskEdge{
 	{TaskQueued, TaskIssued},
 	{TaskQueued, TaskTerminal},
-	{TaskIssued, TaskRunning},
 	{TaskIssued, TaskTerminal},
-	{TaskRunning, TaskValidating},
-	{TaskRunning, TaskTerminal},
-	{TaskValidating, TaskTerminal},
 }
 
 // taskAllowed 是转移表的索引视图。
@@ -153,7 +140,7 @@ var taskAllowed = func() map[TaskEdge]bool {
 }()
 
 // taskCanTransition 报告 from → to 是否合法。非法枚举值与未列出点对
-// （回退、跳过 RUNNING 直达等）一律 false。
+// （如回退）一律 false。
 func taskCanTransition(from, to TaskStatus) bool {
 	return taskAllowed[TaskEdge{From: from, To: to}]
 }

@@ -63,7 +63,7 @@ func dshControlledDevelopment(t *testing.T, work *plan.GranularityReview, editCh
 	}
 	ensureEditableConfiguration(t, root)
 	f, run, err := startWithSelectedIntake(t, StartOptions{
-		Root: root, ArtifactRoot: root, Capacity: 16, Owner: owner,
+		Root: root, ArtifactRoot: root, Owner: owner,
 		Admission: testAdmission(t, root, "candidate", "sha256:package", host.DeepSeek),
 		Request:   StartRequest{RunID: "controller-writes", Provider: host.DeepSeek, BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate},
 	})

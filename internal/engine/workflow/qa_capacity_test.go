@@ -9,7 +9,7 @@ import (
 func TestQAAdmissionQueuesAtItsLimitAndFillsIndependentTotalCapacity(t *testing.T) {
 	t.Parallel()
 	engine := &Engine{cfg: Config{Definition: compiledCanonicalWorkflow(t), Capacity: 3}}
-	state := &State{Settings: &settings.Effective{Values: settings.Values{Capacity: 3, QACapacity: 1}}}
+	state := &State{Settings: settings.Effective{Values: settings.Values{Capacity: 3, QACapacity: 1}}}
 	state.setPendingFixture("active-qa", PendingAction{Task: TaskKey{Step: "qa.design"}})
 	ready := []ReadyTask{{Task: TaskKey{Step: "qa.execution", Scope: "blackbox"}, Step: "qa.execution"}, {Task: TaskKey{Step: "development.worker", Scope: "independent"}, Step: "development.worker"}, {Task: TaskKey{Step: "development.repair", Scope: "other"}, Step: "development.repair"}}
 	plan := &Plan{Next: NextResult{Kind: KindReady, Ready: &ReadyPayload{Tasks: ready}}}

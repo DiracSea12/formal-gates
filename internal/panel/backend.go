@@ -20,7 +20,6 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
@@ -54,6 +53,8 @@ type RunSummary struct {
 	Topology      *workflow.TopologyBinding     `json:"topology,omitempty"`
 	Flow          *workflow.FlowProgress        `json:"flow,omitempty"`
 	Slices        []SliceProgress               `json:"slices,omitempty"`
+	// Error tells why this program cannot open the run; only RunID goes with it.
+	Error string `json:"error,omitempty"`
 }
 
 // SliceProgress is the read-only identity/status of one slice child run plus
@@ -147,8 +148,9 @@ func (b Backend) Requirement(intakePath, runID string) (RequirementDocument, err
 }
 
 // State reads the merged library, overlay revisions, bindings, and every
-// readable top-level run. A dangling active pointer is reported instead of
-// silently falling back.
+// top-level run. An unfinished run this program cannot open keeps its place
+// with the reason. A dangling active pointer is reported instead of silently
+// falling back.
 func (b Backend) State() (State, error) {
 	effective, options, err := settings.LoadConfigurations(b.Root, b.Home)
 	if err != nil && !errors.Is(err, settings.ErrActiveConfigurationMissing) {
@@ -189,24 +191,35 @@ func (b Backend) State() (State, error) {
 		return State{}, err
 	}
 	state.ExecutionContext = fmt.Sprintf("%x", sha256.Sum256(data))
-	entries, readErr := os.ReadDir(filepath.Join(b.Root, app.EngineNamespace))
-	if readErr != nil {
-		return state, nil
+	runs, err := b.Application.ProjectRuns(b.Root)
+	if err != nil {
+		return State{}, err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	state.Bindings = app.ConfigurationBindings(runs)
+	opened := map[string]*app.Application{}
+	for _, run := range runs {
+		opened[run.RunID] = run.Application
+	}
+	for _, entry := range runs {
+		if entry.MasterRunID != "" {
 			continue
 		}
-		run, runErr := b.openRun(b.Root, entry.Name())
-		if runErr != nil || run.MasterRunID != "" {
-			continue
+		run, err := app.Run{}, entry.Err
+		if err == nil {
+			run, err = entry.Application.Show()
 		}
-		if unfinished(run) {
-			state.Bindings[run.Configuration.Name] = append(state.Bindings[run.Configuration.Name], run.RunID)
+		if err != nil {
+			if entry.Unfinished {
+				state.Runs = append(state.Runs, RunSummary{RunID: entry.RunID, Error: err.Error()})
+			}
+			continue
 		}
 		summary := runSummary(run, effective.Values.Native, state.Installed)
 		for id, childID := range run.SliceChildren {
-			child, err := b.openRun(b.Root, childID)
+			if opened[childID] == nil {
+				continue
+			}
+			child, err := opened[childID].Show()
 			if err != nil {
 				continue
 			}
@@ -282,10 +295,6 @@ func configurationEnabledNodes(configuration settings.Configuration) map[string]
 		enabled[node.ID] = configuration.FlowNodeRuns(node.ID)
 	}
 	return enabled
-}
-
-func unfinished(run app.Run) bool {
-	return run.Status != "COMPLETE" && run.Status != "ABORTED"
 }
 
 // Save persists the value selected by the user in the panel.
@@ -379,15 +388,8 @@ func (b Backend) ExecutionDefaults(ctx context.Context, runID string, input app.
 	if err != nil {
 		return app.ExecutionOptions{}, err
 	}
-	current := libraryExecutionDefaults(admission.Provider, effective.Values)
+	current := effective.Values.ExecutionDefaults(admission.Provider)
 	return app.QueryExecutionOptions(ctx, b.Root, admission.LauncherPath, admission.Target, effective.Values.Native, current, input)
-}
-
-func libraryExecutionDefaults(provider string, values settings.Values) settings.ExecutionChoice {
-	if descriptor, err := host.Lookup(provider); err == nil {
-		provider = descriptor.ID
-	}
-	return settings.ExecutionChoice{Provider: provider, Model: values.Model, ReasoningEffort: values.ReasoningEffort}
 }
 
 // intakeReceipt loads the candidate's original confirmation receipt exactly as

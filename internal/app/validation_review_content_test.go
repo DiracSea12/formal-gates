@@ -95,6 +95,8 @@ func TestWhiteboxApprovalOutlastsTestFileChanges(t *testing.T) {
 			if set.Status != "FROZEN" || len(set.ReviewHistory) != 2 || set.ReviewHistory[0].Candidate != oldCandidate || !set.ReviewHistory[1].Review.CaseDecisions[1].Inherited {
 				t.Fatal("the approval of an unchanged case did not last", set.Status, d.run.RejectedResults)
 			}
+			// The approval starts the complete checks, which use the project until they end.
+			d.drive()
 		})
 	}
 }

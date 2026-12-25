@@ -53,14 +53,17 @@ func canarySubprocessOutput(cmd *exec.Cmd) (output []byte, err error) {
 	return cmd.CombinedOutput()
 }
 
+// assertNativeProcessTerminated allows a signalled process the moment it takes
+// to leave the process table.
 func assertNativeProcessTerminated(t *testing.T, pid int) {
 	t.Helper()
-	status, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=").Output()
-	if err == nil && strings.HasPrefix(strings.TrimSpace(string(status)), "Z") {
-		return
-	}
-	if syscall.Kill(pid, 0) == syscall.ESRCH {
-		return
+	var status []byte
+	var err error
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		status, err = exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "stat=").Output()
+		if err == nil && strings.HasPrefix(strings.TrimSpace(string(status)), "Z") || syscall.Kill(pid, 0) == syscall.ESRCH {
+			return
+		}
 	}
 	t.Fatalf("native process %d remains executing: status=%q status_error=%v", pid, strings.TrimSpace(string(status)), err)
 }
@@ -205,11 +208,12 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 		for _, key := range []string{"HOME", "DSH_HOME"} {
 			peerEnvironment[key] = environment[key].(string)
 		}
-		events := peerEvent(identity, "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": len(textOf(request["prompt"])), "outputTokens": len(answerJSON)}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": answerJSON}}}}) + "\n" + peerEvent(identity, "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
+		events := []string{peerEvent(identity, "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": len(textOf(request["prompt"])), "outputTokens": len(answerJSON)}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": answerJSON}}}}),
+			peerEvent(identity, "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})}
 		peer := peerScript{DSHDefault: map[string]any{"provider": "fixture-provider", "model": "test-model"}, Args: []string{"--profile", "acp", "--patch", filepath.Join(dir, "profile.json")}, Environment: peerEnvironment, Workspace: workspace, Echo: filepath.Join(dir, "peer-input.jsonl"), Steps: []peerStep{
 			{On: `"method":"initialize"`, Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}`},
 			{On: `"method":"session/new"`, Params: map[string]any{"cwd": workspace, "mcpServers": []any{}}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","configOptions":[{"id":"model","currentValue":"test-model","options":[{"value":"test-model"}]},{"id":"reasoning_effort","currentValue":"high","options":[{"value":"high"}]}]}}`},
-			{On: `"method":"session/prompt"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": textOf(request["prompt"])}}}, Files: []peerFile{{Path: filepath.Join(dir, "native-source.json"), Body: `{"sessionId":"` + identity + `","inputId":"input-` + identity + `","turn":1}`}, {Path: filepath.Join(dir, "session-events.jsonl"), Body: events}}, Send: `{"id":"@ID@","result":{"stopReason":"end_turn"}}`},
+			{On: `"method":"session/prompt"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": textOf(request["prompt"])}}}, DSHClaim: "input-" + identity, DSHEvents: events, Send: `{"id":"@ID@","result":{"stopReason":"end_turn"}}`},
 			{On: `"method":"session/close"`, Params: map[string]any{"sessionId": identity}, Send: `{"id":"@ID@","result":{}}`},
 		}}
 		if err := writeAtomicJSON(script, peer); err != nil {

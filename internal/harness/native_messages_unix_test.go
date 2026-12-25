@@ -184,8 +184,8 @@ func TestStandaloneNativeTurnDoesNotAcknowledgeAnUnsentSupplement(t *testing.T) 
 					return steps
 				}, nil)
 				directory, frames, request, execute = s.directory, s.echoPath, s.request, zcodeExecute
-				method, wantError = "session/send", "ZCODE_TRANSPORT: Native output closed: native output closed"
-				params = map[string]any{"sessionId": "s-1", "inputId": s.inputID, "content": zcodeTestPrompt}
+				method, wantError = "session/send", "ZCODE_TRANSPORT: Native output closed"
+				params = map[string]any{"sessionId": "s-1", "inputId": s.inputID, "content": zcodeTestPrompt, "toolDenylist": zcodeTestDeniedTools}
 			}
 			op := fixtureOperation(directory)
 			op.Provider, op.Kind, op.MessageID, op.Message = provider, workflow.ExecutionSend, "original-message", supplementaryText

@@ -293,12 +293,12 @@ func (p *Provider) VerifyRoot() error {
 }
 
 // RuntimeFiles carries the registered installation: its package directories,
-// the installed files outside them and installer-created empty resource
-// directories. Only a package directory covers the files below it.
+// the installed files outside them and the directories it keeps in a project,
+// which are no project content while empty. Only a package directory covers all
+// files below it.
 type RuntimeFiles struct {
 	Packages         []string `json:"packages,omitempty"`
 	Files            []string `json:"files,omitempty"`
-	EmptyDirectories []string `json:"emptyDirectories,omitempty"`
 	ProjectLocations []string `json:"projectLocations,omitempty"`
 	trackedPath      func(string) bool
 	runtimePath      func(string) bool
@@ -352,7 +352,7 @@ func (p *Provider) isRelativeRuntimePath(path string) bool {
 
 func (p *Provider) isEmptyRuntimeDirectory(path string) bool {
 	path = CanonicalPath(materialPath(p.root, path))
-	return slices.Contains(p.runtimeFiles.EmptyDirectories, path) || slices.Contains(p.runtimeFiles.ProjectLocations, path)
+	return slices.Contains(p.runtimeFiles.ProjectLocations, path)
 }
 
 // SamePath compares native directory identity, including a missing leaf whose

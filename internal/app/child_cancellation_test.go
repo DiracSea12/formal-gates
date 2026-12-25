@@ -11,6 +11,7 @@ import (
 
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -60,7 +61,7 @@ func TestParentAbortCancelsCurrentAndReplacedChildren(t *testing.T) {
 	for _, work := range master.run.RequirementWork {
 		pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged master obligation"})
 	}
-	request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm complete topology impact"})
+	request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm complete topology impact"})
 	if err != nil {
 		t.Fatal(err)
 	}

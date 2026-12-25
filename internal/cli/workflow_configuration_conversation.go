@@ -45,26 +45,36 @@ func runConfigurationChoice(streams IO, choice workflowConfigurationChoice) (int
 		return 1, fmt.Errorf("node and QA selections require enabled")
 	}
 	var values settings.Values
-	write := func(approve func(app.ConfigurationChange) error) error {
-		check := streams.Application.ConfigurationWriteGuard(choice.Root, approve)
+	var note string
+	text := "配置已修改并保存。"
+	err = streams.Application.ConfirmConfigurationWrite(choice.Root, func(guard settings.ConfigurationWriteGuard) error {
 		_, err := settings.EditConfiguration(choice.Root, home, scope, choice.Configuration, nil, edit.apply, func(write settings.ConfigurationWrite, hold func(func())) error {
 			values = write.Values
-			return check(write, hold)
+			return guard(write, hold)
 		})
 		return err
+	}, func(change app.ConfigurationChange) (err error) {
+		note, err = confirmConfigurationChange(streams, choice, values, change)
+		return err
+	})
+	if errors.Is(err, errConfigurationDeclined) {
+		text = "用户没有同意这次修改，配置保持不变。"
+	} else if err != nil {
+		return 1, err
 	}
-	const saved = "配置已修改并保存。"
-	err = write(nil)
-	var required *app.ConfigurationUserControlRequired
-	if !errors.As(err, &required) {
-		if err != nil {
-			return 1, err
-		}
-		return printText(streams.Stdout, saved)
+	if note != "" {
+		text += "\n用户说明：" + note
 	}
-	change := required.Change
+	return printText(streams.Stdout, text)
+}
+
+var errConfigurationDeclined = errors.New("the user declined the configuration change")
+
+// confirmConfigurationChange shows the effects of a change and reads the
+// user's answer and note from a native form.
+func confirmConfigurationChange(streams IO, choice workflowConfigurationChoice, values settings.Values, change app.ConfigurationChange) (string, error) {
 	if streams.nativeForm == nil {
-		return 1, fmt.Errorf("USER_CONTROL_REQUIRED: 当前宿主不支持表单，配置没有修改。请用户在配置面板中亲自选择并保存，或在支持表单的宿主中确认。\n%s", change.Preview())
+		return "", fmt.Errorf("USER_CONTROL_REQUIRED: 当前宿主不支持表单，配置没有修改。请用户在配置面板中亲自选择并保存，或在支持表单的宿主中确认。\n%s", change.Preview())
 	}
 	item := workflowConfirmationItem{
 		source:  map[string]string{"root": choice.Root, "configuration": choice.Configuration, "change": change.Digest},
@@ -73,34 +83,22 @@ func runConfigurationChoice(streams IO, choice workflowConfigurationChoice) (int
 		effects: change.Preview(),
 	}
 	if err := requireWorkflowConfirmation(streams, workflowInlineRun{}, values, []workflowConfirmationItem{item}); err != nil {
-		return 1, err
+		return "", err
 	}
 	message, err := workflowConfirmationCard("确认配置修改", "关闭「"+change.Name+"」配置中的部分后续职责。")
 	if err != nil {
 		message, err = workflowConfirmationCard("确认配置修改", "关闭对话列出的后续职责，已领取的工作沿用原配置。")
 	}
 	if err != nil {
-		return 1, err
+		return "", err
 	}
 	form := harness.ConfirmationForm(message)
 	action, note, err := workflowConfirmationAnswer(&form, workflowInteractionConfirmation(streams, streams.nativeForm)(&form))
 	if err != nil {
-		return 1, err
+		return "", err
 	}
-	text := "用户没有同意这次修改，配置保持不变。"
-	if action == "accept" {
-		text = saved
-		if err := write(func(current app.ConfigurationChange) error {
-			if current.Digest != change.Digest {
-				return fmt.Errorf("configuration effects changed after user confirmation; reload and retry")
-			}
-			return workflowInteractionContextError(streams)
-		}); err != nil {
-			return 1, err
-		}
+	if action != "accept" {
+		return note, errConfigurationDeclined
 	}
-	if note != "" {
-		text += "\n用户说明：" + note
-	}
-	return printText(streams.Stdout, text)
+	return note, workflowInteractionContextError(streams)
 }

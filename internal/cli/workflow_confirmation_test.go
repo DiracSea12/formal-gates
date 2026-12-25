@@ -1466,11 +1466,6 @@ func TestStartPackageRootSelectsRegisteredHost(t *testing.T) {
 		if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", platform, "--scope", "global", "--force"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 			t.Fatalf("install %s failed (rc=%d): %s%s", platform, code, stdout.String(), stderr.String())
 		}
-		stdout.Reset()
-		stderr.Reset()
-		if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", platform, "--scope", "global", "--bootstrap"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
-			t.Fatalf("bootstrap %s failed (rc=%d): %s%s", platform, code, stdout.String(), stderr.String())
-		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1598,10 +1593,6 @@ func installConfirmationHosts(t *testing.T, root string, nativeLauncher bool, ho
 			t.Fatal(err)
 		}
 		targets[hostName] = report.Targets[0].TargetPath
-		option.Bootstrap = true
-		if _, err := installation.Install(option); err != nil {
-			t.Fatal(err)
-		}
 		// Freeze native paths inside the test installation.
 		native := testkit.NativeFixturePaths(t, hostName, nativefixture.Options{Executable: executable, Home: home, ScriptDir: filepath.Dir(path)})
 		for field, value := range native {

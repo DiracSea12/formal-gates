@@ -253,31 +253,30 @@ func (h *ServiceHandle) OpenWindow(ctx context.Context, root, intakePath, runID,
 var errUnknownWindow = errors.New("window status: unknown window")
 
 // WaitWindowOn waits on the original session result without periodic polling.
-func WaitWindowOn(ctx context.Context, instance Instance, id string) (bool, *Result, error) {
-	return (&ServiceHandle{Instance: instance}).windowStatus(ctx, url.Values{"window": {id}, "wait": {"true"}})
+func WaitWindowOn(ctx context.Context, instance Instance, id string) (*Result, error) {
+	return (&ServiceHandle{Instance: instance}).windowResult(ctx, url.Values{"window": {id}, "wait": {"true"}})
 }
 
-func (h *ServiceHandle) windowStatus(ctx context.Context, query url.Values) (bool, *Result, error) {
+func (h *ServiceHandle) windowResult(ctx context.Context, query url.Values) (*Result, error) {
 	response, err := requestInstance(ctx, h.Instance, "GET", "/api/window?"+query.Encode(), nil)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
 	defer response.Body.Close()
 	var view struct {
-		Open   bool    `json:"open"`
 		Result *Result `json:"result"`
 		Error  string  `json:"error"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&view); err != nil {
-		return false, nil, err
+		return nil, err
 	}
 	if response.StatusCode == http.StatusNotFound {
-		return false, nil, errUnknownWindow
+		return nil, errUnknownWindow
 	}
 	if response.StatusCode != http.StatusOK {
-		return false, nil, fmt.Errorf("window status: %s", view.Error)
+		return nil, fmt.Errorf("window status: %s", view.Error)
 	}
-	return view.Open, view.Result, nil
+	return view.Result, nil
 }
 
 // openIntake identifies an intake on the live panel service. It neither starts
@@ -317,11 +316,11 @@ func WaitOpenIntake(ctx context.Context, root, intakePath string, waiting func()
 	}
 	service := &ServiceHandle{Instance: instance}
 	window := url.Values{"root": {identity.Root}, "intake": {identity.Intake}}
-	_, result, err := service.windowStatus(ctx, window)
+	result, err := service.windowResult(ctx, window)
 	if err == nil && result == nil {
 		waiting()
 		window.Set("wait", "true")
-		_, result, err = service.windowStatus(ctx, window)
+		result, err = service.windowResult(ctx, window)
 	}
 	if errors.Is(err, errUnknownWindow) {
 		return nil, nil

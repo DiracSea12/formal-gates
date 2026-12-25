@@ -233,7 +233,7 @@ func TestPanelDOMRequirementRunSelection(t *testing.T) {
 	admission, _ := panelAdmission(t, root, "alternate-target", host.Claude)
 	_, _, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作",
 		Request: app.StartRequest{RunID: "alternate-run", Provider: host.Claude, VCS: "git", BaseSnapshot: panelGit(t, root, "rev-parse", "HEAD"), DefinitionSource: app.DefaultDefinitionSource,
-			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "alternate-requirements.md")}, Admission: admission, Capacity: 2})
+			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "alternate-requirements.md")}, Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}

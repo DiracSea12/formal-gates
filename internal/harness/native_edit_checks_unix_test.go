@@ -24,7 +24,7 @@ import (
 
 func TestNativeEditCheckAllowsSiblingResultsAndControl(t *testing.T) {
 	t.Parallel()
-	f, _, scenario, _ := engineNativeFixtureWith(t, false, []string{"blackbox"})
+	f, scenario := engineNativeDevelopmentFixture(t, "blackbox")
 	project := scenario.workspace
 	command := `printf started > "$FORMAL_GATES_WORKSPACE/.gates/tmp/started"; while test ! -e "$FORMAL_GATES_WORKSPACE/.gates/tmp/release"; do sleep 0.02; done; printf original-check`
 	checkCommand := nativeEditFixtureCommand(command)
@@ -32,7 +32,7 @@ func TestNativeEditCheckAllowsSiblingResultsAndControl(t *testing.T) {
 	stageNativeDevelopmentReady(t, f, scenario)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	issued, err := f.AdmitAndAdvance(ctx, app.Session{})
+	issued, err := f.AdmitAndAdvance(ctx, scenario.session)
 	if err != nil || len(issued.Blocked) != 0 || len(issued.Operations) != 2 {
 		t.Fatalf("expected independent development and black-box design operations: %+v %v", issued, err)
 	}

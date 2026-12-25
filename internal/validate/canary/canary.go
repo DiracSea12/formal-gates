@@ -388,9 +388,8 @@ func runQuickE2ECanaryAt(dependencies app.Dependencies, packageRoot string, cata
 	}
 	f, run, err := dependencies.Start(app.StartOptions{
 		Owner:         app.OwnerBinding(caller.Owner),
-		Configuration: name, Settings: &configuration, Root: root, ArtifactRoot: root, Capacity: 8,
-		Request: app.StartRequest{RunID: "canary", VCS: "git", BaseSnapshot: strings.TrimSpace(base), Provider: admission.Provider,
-			DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt},
+		Configuration: name, Settings: &configuration, Root: root, ArtifactRoot: root,
+		Request: app.StartRequest{RunID: "canary", VCS: "git", BaseSnapshot: strings.TrimSpace(base), Provider: admission.Provider, IntakeConfirmationReceipt: receipt},
 		Admission: &app.Admission{RegistryPath: admission.RegistryPath, LauncherPath: admission.LauncherPath, Target: admission.Target,
 			Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID,
 			Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token},
@@ -1000,19 +999,6 @@ func addInstallChecks(root, tempRoot string, addCheck func(string, bool, string)
 			continue
 		}
 		addCheck(tc.name+"-installed-binary-regression", true, "stable launcher validated the installed target package")
-		// The install transaction commits the bootstrap receipt admission
-		// requires. Bootstrap the same registry from the same source to exercise
-		// the documented maintenance entry before the installed-binary canary
-		// starts its run.
-		if _, bootstrapErr := installation.Install(installation.InstallOptions{Source: root, Host: tc.host, Scope: "project", Project: project, ReleaseRoot: releaseRoot, BinaryTarget: launcher, RegistryPath: registry, Bootstrap: true, Force: true}); bootstrapErr != nil {
-			addCheck(tc.name+"-bootstrap", false, bootstrapErr.Error())
-			continue
-		}
-		if !isFile(registry + ".bootstrap.json") {
-			addCheck(tc.name+"-bootstrap", false, "bootstrap did not persist the registry bootstrap receipt")
-			continue
-		}
-		addCheck(tc.name+"-bootstrap", true, "registry bootstrap receipt committed for the installed target")
 		registryDoc, registryErr := installation.LoadRegistry(registry)
 		if registryErr != nil {
 			addCheck(tc.name+"-installed-binary-canary", false, registryErr.Error())

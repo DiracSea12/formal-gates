@@ -12,6 +12,9 @@ import (
 
 func (d *validationDriver) gateAction(gate string) (string, workflow.ValidationInput) {
 	d.t.Helper()
+	if len(d.run.Validation.Waves) == 0 {
+		d.t.Fatalf("no gate runs yet: next=%+v asks=%+v recoveries=%+v", d.run.Next, d.run.PendingAsks, d.run.RecoveryRecords)
+	}
 	wave := d.run.Validation.Waves[len(d.run.Validation.Waves)-1]
 	for _, target := range wave.Targets {
 		if target.Gate != gate {

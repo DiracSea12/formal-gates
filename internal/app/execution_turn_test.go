@@ -13,6 +13,7 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 )
@@ -112,7 +113,7 @@ func exerciseLiveTurnRetry(t *testing.T, abort bool) {
 		t.Fatal(err)
 	}
 	action := operation.Material.ActionID
-	staged, err := workflow.NewReviewWorkerResultEvent("original-turn-semantics", action, operation.Provider, "sha256:original-turn-semantics",
+	staged, err := testkit.NewReviewWorkerResultEvent("original-turn-semantics", action, operation.Provider, "sha256:original-turn-semantics",
 		workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: before.State.RequirementRevision(), Status: "PASS"})
 	if err != nil {
 		t.Fatal(err)

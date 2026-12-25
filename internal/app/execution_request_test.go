@@ -589,6 +589,8 @@ func TestConnectionRequestsKeepOriginalInputsWhileFormWaits(t *testing.T) {
 	for _, id := range []string{"first-input", "second-input"} {
 		fact := started
 		fact.Kind, fact.EventID = workflow.ExecutionRunning, id
+		// The program still reads the log of the observation in progress.
+		fact.Source = filepath.Join(filepath.Dir(started.Source), id+".jsonl")
 		event := executionEvent(t, fact)
 		current := session
 		current.ClaimOnly = true

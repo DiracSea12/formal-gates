@@ -120,8 +120,8 @@ func TestIntakePreviewAndGuaranteeUseTheVerifiedMaterial(t *testing.T) {
 		t.Fatal("the same intake check lost its original material sample", err)
 	}
 	activation, err := files.initialGuarantee(root, receipt)
-	if expected := workflow.NewGuaranteeActivation(receipt.RequirementRevision, receipt.SolutionRevision, *original.RequirementDocument); err != nil || !reflect.DeepEqual(activation, expected) {
-		t.Fatal("the initial guarantee did not use the same requirement projection", err)
+	if expected := workflow.NewGuaranteeActivation(receipt.RequirementRevision, receipt.SolutionRevision); err != nil || !reflect.DeepEqual(activation, expected) {
+		t.Fatal("the initial guarantee did not bind the confirmed revisions", err)
 	}
 	if _, err := CheckIntakeCandidate(root, receipt, true); err == nil || !strings.Contains(err.Error(), "artifact requirements.md revision mismatch") {
 		t.Fatalf("a new check did not reject the changed requirement: %v", err)
@@ -327,7 +327,7 @@ func TestPreparedIntakeStartBindsPrecheckedDocument(t *testing.T) {
 	if err != nil || run.Status != "ACTIVE" || !reflect.DeepEqual(run.IntakeConfirmationReceipt, &preview.IntakeCandidate) {
 		t.Fatalf("Start did not accept its prechecked candidate: %+v %v", run, err)
 	}
-	expected := workflow.NewGuaranteeActivation(preview.Revision, preview.IntakeCandidate.SolutionRevision, *preview.RequirementDocument)
+	expected := workflow.NewGuaranteeActivation(preview.Revision, preview.IntakeCandidate.SolutionRevision)
 	snapshot, err := f.engine.Load()
 	if err != nil || !reflect.DeepEqual(snapshot.State.RequirementGuarantee, expected) {
 		t.Fatal("Start did not freeze the complete confirmed guarantee", err)
@@ -377,7 +377,7 @@ func TestPreparedIntakeStartReusesGeneratedSourceIdentities(t *testing.T) {
 		t.Fatalf("confirmed semantic material failed original Start: %+v %v", run, err)
 	}
 	snapshot, err := f.engine.Load()
-	if err != nil || !reflect.DeepEqual(snapshot.State.RequirementGuarantee, workflow.NewGuaranteeActivation(preview.Revision, preview.IntakeCandidate.SolutionRevision, *document)) {
+	if err != nil || !reflect.DeepEqual(snapshot.State.RequirementGuarantee, workflow.NewGuaranteeActivation(preview.Revision, preview.IntakeCandidate.SolutionRevision)) {
 		t.Fatal("Start reparsing changed the confirmed identities or content", err)
 	}
 	if _, err = f.Drive(); err != nil {
@@ -474,7 +474,7 @@ func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.
 			want.Values.TokenCap = nil
 			want.Configuration, want.ConfigurationSource = settings.Configuration{}, ""
 			want.Revisions = nil
-			if !reflect.DeepEqual(snapshot.State.Settings, &want) || snapshot.State.TokenCapMaxTokens == nil || *snapshot.State.TokenCapMaxTokens != 77 || run.Settings.Values.TokenCap == nil || *run.Settings.Values.TokenCap != 77 {
+			if !reflect.DeepEqual(snapshot.State.Settings, want) || snapshot.State.TokenCapMaxTokens == nil || *snapshot.State.TokenCapMaxTokens != 77 || run.Settings.Values.TokenCap == nil || *run.Settings.Values.TokenCap != 77 {
 				t.Fatalf("persistent settings/common/sources/cap differ: %+v", snapshot.State.Settings)
 			}
 			before, err := os.ReadFile(filepath.Join(f.stateDir, "state.json"))
@@ -509,7 +509,7 @@ func TestStartFreezesSelectedPathsAndChildrenInheritWithoutDiscovery(t *testing.
 					t.Fatal(err)
 				}
 				state, err := child.engine.Load()
-				if err != nil || state.State.Settings == nil || !reflect.DeepEqual(state.State.Settings, parent.Settings) || state.State.TokenCapMaxTokens == nil || *state.State.TokenCapMaxTokens != 77 || state.State.Settings.Values.Capacity != 3 {
+				if err != nil || !reflect.DeepEqual(state.State.Settings, parent.Settings) || state.State.TokenCapMaxTokens == nil || *state.State.TokenCapMaxTokens != 77 || state.State.Settings.Values.Capacity != 3 {
 					t.Fatalf("child lost inherited settings/cap: %v %+v", err, state.State.Settings)
 				}
 			}
@@ -586,7 +586,7 @@ func TestStartRejectsInvalidIntakeAndResolverFailureBeforeIntent(t *testing.T) {
 	if err := host.Register(adapter); err != nil {
 		t.Fatal(err)
 	}
-	for _, invalid := range []string{"admission", "confirmation", "definition", "guarantee", "resolver"} {
+	for _, invalid := range []string{"admission", "confirmation", "guarantee", "resolver"} {
 		t.Run(invalid, func(t *testing.T) {
 			root := t.TempDir()
 			base := snapshotRepoCommits(t, root)[0]
@@ -601,8 +601,6 @@ func TestStartRejectsInvalidIntakeAndResolverFailureBeforeIntent(t *testing.T) {
 				options.Admission = nil
 			case "confirmation":
 				options.Request.IntakeConfirmationReceipt.RequirementRevision = ""
-			case "definition":
-				options.Request.DefinitionDigest = "sha256:other"
 			case "guarantee":
 				if err := os.WriteFile(filepath.Join(root, "requirements.md"), []byte("# Unstructured confirmed material\n"), 0600); err != nil {
 					t.Fatal(err)
@@ -617,7 +615,7 @@ func TestStartRejectsInvalidIntakeAndResolverFailureBeforeIntent(t *testing.T) {
 				wantCalls = 1
 			}
 			if adapter.calls != wantCalls {
-				t.Fatalf("discovery before admission/intake/definition/guarantee: %d", adapter.calls)
+				t.Fatalf("discovery before admission/intake/guarantee: %d", adapter.calls)
 			}
 			for _, path := range []string{filepath.Join(root, EngineNamespace), startIntentPath(root, options.Request.RunID), filepath.Join(root, ".gates", "tmp", options.Request.RunID)} {
 				if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -704,7 +702,7 @@ func TestNativeStartKeepsFrozenPathsAcrossExecutionReplacement(t *testing.T) {
 	want.Configuration, want.ConfigurationSource = settings.Configuration{}, ""
 	want.Revisions = nil
 	state, err := f.engine.Load()
-	if err != nil || !reflect.DeepEqual(state.State.Settings, &want) {
+	if err != nil || !reflect.DeepEqual(state.State.Settings, want) {
 		t.Fatalf("Start did not persist complete native/common/sources/files: %v %+v", err, state.State.Settings)
 	}
 	stored, err := f.store.Load()
@@ -712,7 +710,7 @@ func TestNativeStartKeepsFrozenPathsAcrossExecutionReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	var persisted workflow.State
-	if err := json.Unmarshal(stored.Content, &persisted); err != nil || !reflect.DeepEqual(persisted.Settings, &want) || persisted.Settings.Values.TokenCap != nil || persisted.TokenCapMaxTokens == nil || *persisted.TokenCapMaxTokens != 77 {
+	if err := json.Unmarshal(stored.Content, &persisted); err != nil || !reflect.DeepEqual(persisted.Settings, want) || persisted.Settings.Values.TokenCap != nil || persisted.TokenCapMaxTokens == nil || *persisted.TokenCapMaxTokens != 77 {
 		t.Fatal("state JSON lost settings or duplicated the cap", err)
 	}
 	run, err = f.Drive()

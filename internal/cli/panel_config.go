@@ -137,7 +137,7 @@ func openPanelWindowAndWait(streams IO, root, home, intake, runID, packageRoot s
 	if openErr != nil {
 		return nil, nil
 	}
-	open, result, err := panel.WaitWindowOn(ctx, handle.Instance, window.Window)
+	result, err := panel.WaitWindowOn(ctx, handle.Instance, window.Window)
 	if err != nil {
 		return nil, err
 	}
@@ -150,15 +150,8 @@ func openPanelWindowAndWait(streams IO, root, home, intake, runID, packageRoot s
 		if intake == "" {
 			return nil, nil
 		}
-		return result, nil
 	}
-	if result != nil {
-		return result, nil
-	}
-	if !open {
-		return &panel.Result{Status: "closed", Reason: panel.ReasonWindowClosed}, nil
-	}
-	return nil, fmt.Errorf("panel wait ended without a window result")
+	return result, nil
 }
 
 type panelServiceDescriptor struct {

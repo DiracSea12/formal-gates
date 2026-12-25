@@ -56,9 +56,6 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 		t.Fatal(err)
 	}
 	target := report.Targets[0].TargetPath
-	if _, err := installation.Install(installation.InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, BinaryTarget: launcher, Bootstrap: true}); err != nil {
-		t.Fatal(err)
-	}
 	admission, err := installation.ResolveEngineAdmission(project, target)
 	if err != nil {
 		t.Fatal(err)

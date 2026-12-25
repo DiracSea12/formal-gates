@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 
 	"formal-gates/internal/engine/definition"
@@ -39,7 +40,7 @@ func candidateCorrelation(p CandidateParameters) string {
 		key.DesignTasks = map[qa.ReviewKind]TaskKey{qa.ReviewWhitebox: p.DesignTasks[qa.ReviewWhitebox]}
 	case candidateStageReviewReady:
 		key.TestFiles = p.TestFiles
-		key.ReviewBase = p.ReviewBase
+		key.ReviewBase, key.ChildReceipts = p.ReviewBase, p.ChildReceipts
 		key.Base, key.Paths, key.DesignTasks, key.QAArtifacts, key.Finalize = p.Base, p.Paths, p.DesignTasks, p.QAArtifacts, p.Finalize
 	default:
 		key = p
@@ -260,7 +261,7 @@ func (s *State) nativeEffectApplicable(intent HostActionIntent, cd *definition.C
 // materialized by the engine before native source freezing.
 func (s *State) candidateSourcePaths(paths []string) []string {
 	paths = slices.Clone(paths)
-	if path := s.RequirementArtifactPath(); s.NativeRoot != "" && path != "" {
+	if path := s.RequirementArtifactPath(); path != "" {
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
@@ -288,13 +289,8 @@ func (s *State) candidateEffectApplicable(p CandidateParameters, cd *definition.
 	}
 	if p.Stage == candidateStageDevelopment {
 		sources, paths, base, complete := s.developmentSources(cd)
-		if s.NativeRoot != "" && !s.mergeMaster() {
-			if base == "" {
-				base = s.NativeResources[p.WorkspaceID].Identity
-				if base == "" {
-					base = s.NativeResources[p.WorkspaceID].Source
-				}
-			}
+		if base == "" && !s.mergeMaster() {
+			base = cmp.Or(s.NativeResources[p.WorkspaceID].Identity, s.NativeResources[p.WorkspaceID].Source)
 		}
 		return complete && sameTaskSet(p.SourceTasks, sources) && slices.Equal(p.Paths, paths) && p.Base == base
 	}
@@ -304,12 +300,12 @@ func (s *State) candidateEffectApplicable(p CandidateParameters, cd *definition.
 	}
 	switch p.Stage {
 	case candidateStageAuthoring:
-		return p.Base == s.authoringBase(s.candidateResource(p, cd))
+		return p.Base == s.candidateResource(p, cd).Source
 	case candidateStageQAArtifact:
 		set := v.Sets[qa.ReviewWhitebox]
-		return p.Base == s.authoringBase(s.candidateResource(p, cd)) && set != nil && set.Status == validationReview && s.candidateManifestCurrent(p)
+		return p.Base == s.candidateResource(p, cd).Source && set != nil && set.Status == validationReview && s.candidateManifestCurrent(p)
 	case candidateStageReviewReady:
-		if p.Base != s.DevelopmentSnapshot() || !p.Finalize || p.ReviewBase != s.BaseSnapshot {
+		if p.Base != s.DevelopmentSnapshot() || !p.Finalize || p.ReviewBase != s.BaseSnapshot || !maps.Equal(p.ChildReceipts, s.mergedDeliveries(p.Base)) {
 			return false
 		}
 		sources, paths, _, complete := s.developmentSources(cd)
@@ -618,6 +614,11 @@ func (s *State) currentCandidateParameters(cd *definition.CompiledDefinition) (C
 			params.Stage, params.Base, params.ReviewBase, params.Finalize = candidateStageReviewReady, snapshot, s.BaseSnapshot, true
 		}
 	}
+	// The final candidate records each slice delivery that it compares with. A
+	// slice delivered again needs a new comparison even for equal content.
+	if params.Stage == candidateStageReviewReady {
+		params.ChildReceipts = s.mergedDeliveries(snapshot)
+	}
 	if params.Stage == candidateStageReviewReady && s.developmentGateRepair() == nil {
 		params.QAArtifacts = map[qa.ReviewKind]CandidateArtifact{}
 		for mode, set := range v.Sets {
@@ -647,18 +648,15 @@ func (s *State) currentCandidateParameters(cd *definition.CompiledDefinition) (C
 	// A stage that freezes in an existing workspace takes its base from it.
 	switch {
 	case params.Stage == candidateStageAuthoring || params.Stage == candidateStageQAArtifact:
-		params.Base = s.authoringBase(s.candidateResource(params, cd))
-	case s.NativeRoot != "" && params.Stage == candidateStageDevelopment && !s.mergeMaster() && s.FlowNodeEnabled("development"):
+		params.Base = s.candidateResource(params, cd).Source
+	case params.Stage == candidateStageDevelopment && !s.mergeMaster() && s.FlowNodeEnabled("development"):
 		workspace := s.candidateResource(params, cd)
 		params.Base = cmp.Or(workspace.Identity, workspace.Source)
 	}
-	if s.NativeRoot != "" && params.Stage == candidateStageReviewReady && s.developmentGateRepair() == nil {
+	if params.Stage == candidateStageReviewReady && s.developmentGateRepair() == nil {
 		params.Paths = s.candidateSourcePaths(params.Paths)
 	}
-	if s.NativeRoot != "" {
-		r := s.candidateResource(params, cd)
-		params.WorkspaceID = r.ID
-	}
+	params.WorkspaceID = s.candidateResource(params, cd).ID
 	return params, true, nil
 }
 

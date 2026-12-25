@@ -1201,10 +1201,11 @@ func (c *nativeClient) receive(wait *time.Duration) (any, error) {
 			// are invalidated before the closure propagates, so the old
 			// option ids stop being authorized answers.
 			c.invalidatePendings("")
+			failure := c.blocked(reason)
 			if reason == c.hooks.closedMessageOr() {
-				return nil, fmt.Errorf("%s: %w", c.blocked(reason), errNativeOutputClosed)
+				failure.cause = errNativeOutputClosed
 			}
-			return nil, c.blocked(reason)
+			return nil, failure
 		}
 		if c.eventsFile != nil {
 			evidence := object
@@ -1833,7 +1834,7 @@ func (c *nativeClient) requestFailure(method string, value any, params map[strin
 }
 
 // blocked prefixes a transport failure so evidence names the transport.
-func (c *nativeClient) blocked(text string) error {
+func (c *nativeClient) blocked(text string) *blockedError {
 	message := text
 	if c.hooks.transportPrefix != "" {
 		message = c.hooks.transportPrefix + ": " + text

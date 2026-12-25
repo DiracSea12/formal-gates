@@ -83,7 +83,7 @@ func transferDeveloper(t *testing.T, fixture handoffDeveloper, sequence int) han
 	observe := original
 	observe.Kind = workflow.ExecutionObserve
 	fact := harness.ExecutionOperationErrorFact(observe, fmt.Errorf("original native observation unavailable"))
-	if _, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, original.Ref, fact, host.Call{Provider: host.Codex, Session: original.Parent}); err != nil {
+	if _, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, original.Ref, fact, host.Call{Provider: host.Codex, Session: original.Parent}); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := d.f.engine.Load()
@@ -178,7 +178,7 @@ func TestHandoffPreservesOriginalMessagesAndPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	ack := workflow.ExecutionObservation{Ref: initial.Ref, RequestDigest: initial.RequestDigest, Reference: current.Reference, Kind: workflow.ExecutionMessageAccepted, MessageID: sent.ID, Source: string(source)}
-	if _, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, initial.Ref, ack, host.Call{Provider: host.Codex, Session: initial.Parent}); err != nil {
+	if _, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, initial.Ref, ack, host.Call{Provider: host.Codex, Session: initial.Parent}); err != nil {
 		t.Fatal(err)
 	}
 	before, err := d.f.engine.Load()
@@ -294,7 +294,7 @@ func TestLateNativeMessageReceiptPreservesCurrentRecipient(t *testing.T) {
 	}
 	source, _ := json.Marshal(map[string]any{"method": "send_message", "arguments": map[string]any{"target": reference.AgentPath, "message": message.Text}, "returned": true, "result": ""})
 	fact := workflow.ExecutionObservation{Ref: operation.Ref, RequestDigest: operation.RequestDigest, Reference: operation.Reference, Kind: workflow.ExecutionMessageAccepted, MessageID: message.ID, Source: string(source)}
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
 		t.Fatal("late original native receipt was lost", err)
 	}
 	after, err := f.engine.Load()
@@ -310,7 +310,7 @@ func TestLateNativeMessageReceiptPreservesCurrentRecipient(t *testing.T) {
 		t.Fatal(err)
 	}
 	bytesBefore := readWorkerFile(t, filepath.Join(f.stateDir, "state.json"))
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(bytesBefore, readWorkerFile(t, filepath.Join(f.stateDir, "state.json"))) {
@@ -394,7 +394,7 @@ func TestHandoffAndOriginalMessageReceiptShareOneNativeWindow(t *testing.T) {
 	received, controlled := make(chan error, 1), make(chan error, 1)
 	go func() {
 		<-start
-		_, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, op.Ref, fact, host.Call{Provider: op.Provider, Session: op.Parent})
+		_, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, op.Ref, fact, host.Call{Provider: op.Provider, Session: op.Parent})
 		received <- err
 	}()
 	go func() { <-start; _, _, err := submitControlWithHost(t, d.f, candidate); controlled <- err }()

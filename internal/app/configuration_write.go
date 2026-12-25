@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -97,10 +98,13 @@ func (dependencies Dependencies) ConfigurationWriteGuard(root string, approve fu
 				continue
 			}
 			if owners == nil {
-				var err error
-				bindings, owners, err = dependencies.boundConfigurationRuns(root)
+				runs, err := dependencies.ProjectRuns(root)
 				if err != nil {
 					return err
+				}
+				bindings, owners = configurationRuns(runs), map[string]*Application{}
+				for _, run := range runs {
+					owners[run.RunID] = run.Application
 				}
 			}
 			runs := bindings[change.Name]
@@ -199,6 +203,26 @@ func (dependencies Dependencies) ConfigurationWriteGuard(root string, approve fu
 		}
 		return approve(preview)
 	}
+}
+
+// ConfirmConfigurationWrite makes one configuration write. A write that takes
+// pending duties away asks the user first and happens only while its effects
+// are the ones the user accepted.
+func (dependencies Dependencies) ConfirmConfigurationWrite(root string, write func(settings.ConfigurationWriteGuard) error, confirm func(ConfigurationChange) error) error {
+	err := write(dependencies.ConfigurationWriteGuard(root, nil))
+	var required *ConfigurationUserControlRequired
+	if !errors.As(err, &required) {
+		return err
+	}
+	if err := confirm(required.Change); err != nil {
+		return err
+	}
+	return write(dependencies.ConfigurationWriteGuard(root, func(current ConfigurationChange) error {
+		if current.Digest != required.Change.Digest {
+			return fmt.Errorf("configuration effects changed after user confirmation; reload and retry")
+		}
+		return nil
+	}))
 }
 
 func appendMissing(values, additional []string) []string {

@@ -100,9 +100,8 @@ func TestCleanupTerminalCommitsReceiptAndClearsIntent(t *testing.T) {
 		t.Fatalf("new store: %v", err)
 	}
 	for name, data := range map[string]string{
-		"state.json":                   "active projection\n",
-		"state.json.intent":            "commit intent\n",
-		".state.json.fixture-dead.tmp": "staged projection\n",
+		"state.json":       "active projection\n",
+		".atomic-1234.tmp": "staged projection\n",
 	} {
 		if err := os.WriteFile(filepath.Join(stateDir, name), []byte(data), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
@@ -112,7 +111,7 @@ func TestCleanupTerminalCommitsReceiptAndClearsIntent(t *testing.T) {
 	if err := store.CleanupTerminal(); err != nil {
 		t.Fatalf("cleanup terminal: %v", err)
 	}
-	for _, name := range []string{"state.json", "state.json.intent", ".state.json.fixture-dead.tmp", "cleanup.intent.json"} {
+	for _, name := range []string{"state.json", ".atomic-1234.tmp", "cleanup.intent.json"} {
 		if _, err := os.Stat(filepath.Join(stateDir, name)); !os.IsNotExist(err) {
 			t.Fatalf("terminal cleanup retained %s: %v", name, err)
 		}

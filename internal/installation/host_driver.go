@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -114,15 +113,4 @@ func retainInstalledHookPayload(target installTarget, installed PackageReceiptRe
 		return err == nil, err
 	}
 	return false, nil
-}
-
-// hookPackageEntry describes one installer-written hook file as the package
-// receipt observes it in the install target.
-func hookPackageEntry(path string, body []byte) PackageEntry {
-	mode := uint32(hostDriverFileMode)
-	if runtime.GOOS == "windows" {
-		// Windows reports writable regular files with permission bits 0666.
-		mode = 0o666
-	}
-	return PackageEntry{Path: path, Mode: mode, Size: int64(len(body)), SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
 }

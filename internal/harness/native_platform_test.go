@@ -57,7 +57,7 @@ func TestNativePlatformRegistrationCarriesAllPublicCapabilities(t *testing.T) {
 		}
 		return value.(map[string]any), nil
 	}
-	descriptor := &host.Descriptor{ID: "native-platform-peer", InstallName: "native-platform-peer", Aliases: []string{"peer-alias"}, Installable: true, Configuration: []host.ConfigField{host.StringConfig("native-platform-peerExecutable", binary)}, LifecycleRequired: true}
+	descriptor := &host.Descriptor{ID: "native-platform-peer", InstallName: "native-platform-peer", Aliases: []string{"peer-alias"}, Installable: true, Configuration: []host.ConfigField{host.StringConfig("native-platform-peerExecutable", binary)}}
 	descriptor.ReadUsage = func(reader io.Reader) (host.Usage, error) {
 		var value map[string]any
 		if err := json.NewDecoder(reader).Decode(&value); err != nil {

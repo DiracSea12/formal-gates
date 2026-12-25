@@ -13,6 +13,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
+	"formal-gates/internal/installation"
+	"formal-gates/internal/panel"
 )
 
 // projectFiles reads every file of a project, so a test can require that a
@@ -121,6 +123,66 @@ func TestWorkflowDiagnoseTellsWhetherTheRunCanGoOn(t *testing.T) {
 			for _, args := range [][]string{{"--run-id", f.RunID()}, {"--path", statePath}} {
 				if same := diagnosis(t, root, args...); same != text {
 					t.Errorf("%v describes the same run differently:\n%s\ninstead of\n%s", args, same, text)
+				}
+			}
+		})
+	}
+}
+
+// TestUnreadableRunKeepsItsReasonAcrossEntries: the panel, the run choice and
+// the diagnosis list the same unfinished run and give the same reason when it
+// cannot be opened. Such a run no longer holds its configuration.
+func TestUnreadableRunKeepsItsReasonAcrossEntries(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	nativeReviewHome(t)
+	root := t.TempDir()
+	f := startAdmittedEngineRunForOwner(t, root, host.Claude, app.OwnerBinding{Session: "owner-session"}, []string{host.Claude})
+	home := os.Getenv("HOME")
+	registry := filepath.Join(home, ".formal-gates", "registry.json")
+	var installations map[string]any
+	if err := json.Unmarshal(readNativeConsumerFile(t, registry), &installations); err != nil {
+		t.Fatal(err)
+	}
+	installations["records"] = []any{}
+	request := filepath.Join(root, app.EngineNamespace, f.RunID(), "request.json")
+	streams := testIO()
+	streams.Application.ResolveInstallation = installation.ResolveRunInstallation
+	for name, test := range map[string]struct{ path, body, reason string }{
+		"readable":           {request, string(readNativeConsumerFile(t, request)), ""},
+		"other installation": {registry, string(mustJSON(t, installations)), "no active registry record"},
+		"damaged request":    {request, `{"runId":`, "request JSON is invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			saved := string(readNativeConsumerFile(t, test.path))
+			mustWriteCLI(t, test.path, test.body)
+			defer mustWriteCLI(t, test.path, saved)
+
+			state, err := panel.Backend{Application: streams.Application, Root: root, Home: home}.State()
+			if err != nil || len(state.Runs) != 1 || state.Runs[0].RunID != f.RunID() {
+				t.Fatal("the panel lost the run", state.Runs, err)
+			}
+			choices, err := streams.workflowRunChoices(root, "")
+			if err != nil || len(choices) != 1 || choices[0].id != f.RunID() {
+				t.Fatal("the run choice lost the run", choices, err)
+			}
+			listed, text := choices[0].text(1), diagnosis(t, root)
+			if test.reason == "" {
+				if state.Runs[0].Error != "" || choices[0].openErr != nil || !strings.Contains(text, "当前程序可以读写。") || len(state.Bindings) != 1 {
+					t.Fatal("a readable run is reported unreadable", state.Runs[0].Error, listed, text, state.Bindings)
+				}
+				return
+			}
+			if len(state.Bindings) != 0 {
+				t.Error("an unreadable run holds its configuration", state.Bindings)
+			}
+			if name == "damaged request" && strings.Contains(text, "换回原来那个安装") {
+				t.Error("the diagnosis blames the installation for a damaged file", text)
+			}
+			for entry, shown := range map[string]string{"panel": state.Runs[0].Error, "choice": listed, "diagnosis": text} {
+				if !strings.Contains(shown, test.reason) {
+					t.Errorf("%s hides the reason %q: %s", entry, test.reason, shown)
 				}
 			}
 		})

@@ -302,12 +302,12 @@ func TestChildConfigurationWaitsForClaimsThenRecordsMainlineBypass(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := NewState(*view)
+	child := newRunState(*view)
 	child.RunID = "child"
 	child.SliceChild = &SliceChildBinding{MasterRunID: "master", SliceID: "core"}
 	initial := settings.DefaultConfiguration()
-	child.AppliedConfigurations = []AppliedConfiguration{{Revision: 1, Configuration: initial, Effect: &NodeContinuationDecision{AppliedRevision: 1}}}
-	parent := NewState(*view)
+	child.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, initial)}
+	parent := newRunState(*view)
 	parent.RunID = "master"
 	parent.SliceChildren = map[string]string{"core": "child"}
 	intent := HostActionIntent{ActionID: "merge-child", Adapter: &AdapterHostAction{Operation: "op.candidate", Params: map[string]any{

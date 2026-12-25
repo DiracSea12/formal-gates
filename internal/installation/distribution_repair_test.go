@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"formal-gates/internal/engine/testkit"
 	"os"
@@ -18,7 +19,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 )
 
-func TestReleaseRootBootstrapPreservesExecutableModeAndIdentity(t *testing.T) {
+func TestReleaseRootPreservesExecutableModeAndIdentity(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -32,19 +33,13 @@ func TestReleaseRootBootstrapPreservesExecutableModeAndIdentity(t *testing.T) {
 	launcher := filepath.Join(t.TempDir(), "bin", NativeBinaryName())
 	releaseRoot := filepath.Join(t.TempDir(), "releases", "v-test")
 
-	first, err := Install(InstallOptions{
+	installed, err := Install(InstallOptions{
 		Source: source, Host: "claude", Scope: "project", Project: project,
 		ReleaseRoot: releaseRoot, RegistryPath: registry, BinaryTarget: launcher, Force: true,
 	})
 	if err != nil {
 		t.Fatalf("documented release-root install failed: %v", err)
 	}
-	document, err := LoadRegistry(registry)
-	if err != nil || len(document.Records) != 1 {
-		t.Fatalf("initial registry=%+v err=%v", document, err)
-	}
-	before := document.Records[0]
-
 	sourceInfo, err := os.Stat(binary)
 	if err != nil {
 		t.Fatal(err)
@@ -56,31 +51,18 @@ func TestReleaseRootBootstrapPreservesExecutableModeAndIdentity(t *testing.T) {
 	if releaseInfo.Mode().Perm() != sourceInfo.Mode().Perm() {
 		t.Fatalf("release changed source executable mode: source=%v release=%v", sourceInfo.Mode().Perm(), releaseInfo.Mode().Perm())
 	}
-	if _, err := Install(InstallOptions{
-		Source: releaseRoot, Host: "claude", Scope: "project", Project: project,
-		ReleaseRoot: releaseRoot, RegistryPath: registry, BinaryTarget: launcher,
-		Bootstrap: true, Force: true,
-	}); err != nil {
-		t.Fatalf("release-root bootstrap rejected the registered release: %v", err)
-	}
-
-	document, err = LoadRegistry(registry)
-	if err != nil || len(document.Records) != 1 {
-		t.Fatalf("bootstrapped registry=%+v err=%v", document, err)
-	}
-	after := document.Records[0]
-	if after.ID != before.ID || after.VCSIdentity != before.VCSIdentity ||
-		after.PackageDigest != before.PackageDigest || after.InstalledDigest != before.InstalledDigest {
-		t.Fatalf("bootstrap rotated registered identity: before=%+v after=%+v", before, after)
-	}
-	restore := fixtureRegisteredInvocation(registry, first.Targets[0].TargetPath, "")
-	defer restore()
-	admission, err := ResolveEngineAdmission(project, first.Targets[0].TargetPath, registry)
+	release, err := PackageReceipt(releaseRoot)
 	if err != nil {
-		t.Fatalf("admission after release-root bootstrap failed: %v", err)
+		t.Fatal(err)
 	}
-	if admission.RecordID != before.ID || admission.PackageDigest != before.PackageDigest {
-		t.Fatalf("bootstrap admission lost installed identity: %+v", admission)
+	restore := fixtureRegisteredInvocation(registry, installed.Targets[0].TargetPath, "")
+	defer restore()
+	admission, err := ResolveEngineAdmission(project, installed.Targets[0].TargetPath, registry)
+	if err != nil {
+		t.Fatalf("release-root installation was not admitted: %v", err)
+	}
+	if admission.RecordID != installed.Targets[0].RegistryRecordID || admission.PackageDigest != release.Digest {
+		t.Fatalf("admission lost the published release identity: %+v", admission)
 	}
 }
 
@@ -199,12 +181,8 @@ func TestAdmissionRejectsStaleInstalledDigest(t *testing.T) {
 	record.RuntimeDigest = ""
 	record.InstalledDigest = strings.Repeat("0", 64)
 	repairCommitRegistry(t, registry, record)
-	receipt, err := AdmitRegistry(registry, report.Targets[0].RegistryRecordID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if receipt.Accepted || receipt.Code != "UNREGISTERED_INSTALL" || !strings.Contains(receipt.Reason, "stale") {
-		t.Fatalf("stale installed digest was admitted: %+v", receipt)
+	if err := admitRegisteredPackage(registry, report.Targets[0].RegistryRecordID); !errors.Is(err, ErrUnregisteredInstall) || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("stale installed digest was admitted: %v", err)
 	}
 }
 
@@ -288,44 +266,6 @@ func TestInstallRejectsManifestUnregisteredHostTargetBeforeTargetCreation(t *tes
 	}
 }
 
-// Start requires the committed bootstrap receipt before creating engine
-// state. The install transaction commits that receipt when it commits the
-// registry records, so start accepts a freshly installed registry directly
-// and still rejects a missing receipt.
-func TestWorkflowStartRequiresCommittedBootstrapReceipt(t *testing.T) {
-	if testkit.RunNativePackageTest(t) {
-		return
-	}
-	source := copyPackageFixture(t)
-	project := repairGitProject(t)
-	registry := filepath.Join(t.TempDir(), "registry.json")
-	launcher := filepath.Join(t.TempDir(), "bin", NativeBinaryName())
-	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true}
-	report, err := Install(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := repairStartEngine(project, report.Targets[0].TargetPath, registry, "bootstrap-receipt"); err != nil {
-		t.Fatalf("install-committed bootstrap receipt did not admit start: %v", err)
-	}
-	if err := os.Remove(registry + ".bootstrap.json"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := repairStartEngine(project, report.Targets[0].TargetPath, registry, "bootstrap-receipt-missing"); err == nil || !strings.Contains(err.Error(), "bootstrap receipt") {
-		t.Fatalf("start accepted missing bootstrap receipt: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(project, app.EngineNamespace, "bootstrap-receipt-missing")); !os.IsNotExist(err) {
-		t.Fatalf("rejected start created authority: %v", err)
-	}
-	options.Bootstrap = true
-	if _, err = Install(options); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = repairStartEngine(project, report.Targets[0].TargetPath, registry, "bootstrap-receipt-committed"); err != nil {
-		t.Fatalf("start refused committed bootstrap: %v", err)
-	}
-}
-
 // Drive checks current installation admission before writing worker materials.
 func TestEngineDriveRejectsDisabledAdmissionBeforeArtifactWrite(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
@@ -338,10 +278,6 @@ func TestEngineDriveRejectsDisabledAdmissionBeforeArtifactWrite(t *testing.T) {
 	options := InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Force: true}
 	report, err := Install(options)
 	if err != nil {
-		t.Fatal(err)
-	}
-	options.Bootstrap = true
-	if _, err = Install(options); err != nil {
 		t.Fatal(err)
 	}
 	f, run, err := repairStartEngine(project, report.Targets[0].TargetPath, registry, "hard-reject-before-write")
@@ -411,7 +347,7 @@ func repairStartEngine(project, target, registry, runID string, records ...strin
 	if err := chooseValidationIntake(project, &receipt, "", ""); err != nil {
 		return nil, app.Run{}, err
 	}
-	return validateDependencies().Start(app.StartOptions{Root: project, Capacity: 1, ArtifactRoot: project, Request: app.StartRequest{RunID: runID, VCS: "git", BaseSnapshot: base, Provider: admission.Provider, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+	return validateDependencies().Start(app.StartOptions{Root: project, ArtifactRoot: project, Request: app.StartRequest{RunID: runID, VCS: "git", BaseSnapshot: base, Provider: admission.Provider, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 }
 
 func TestManifestRejectsUnknownPackageTargetBeforeInstall(t *testing.T) {
@@ -429,7 +365,7 @@ func TestManifestRejectsUnknownPackageTargetBeforeInstall(t *testing.T) {
 	if err := os.WriteFile(manifestPath, []byte(updated), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if result := Package(source); result.OK() || !resultHasPath(result, "formal-gates.manifest.json") {
+	if result := Package(source); result.OK() || !strings.Contains(fmt.Sprint(result.Failures), "unknown-target") {
 		t.Fatalf("unknown manifest target was accepted by package validation: %#v", result.Failures)
 	}
 	project := t.TempDir()
@@ -516,33 +452,10 @@ func TestGlobalInstallRetiresDerivedAdmissionsWithoutChangingRunFiles(t *testing
 	if err != nil || len(document.Records) != 1 || document.Records[0].ID != canonical.ID {
 		t.Fatal("native install retained derived registry authority", document, err)
 	}
-	retired.ID += "-another"
-	repairCommitRegistry(t, registry, retired)
-	options.Bootstrap = true
-	if _, err := Install(options); err != nil {
-		t.Fatal(err)
-	}
-	document, err = LoadRegistry(registry)
-	if err != nil || len(document.Records) != 1 {
-		t.Fatal("native bootstrap retained derived registry authority", err)
-	}
 	if got, err := os.ReadFile(state); err != nil || string(got) != string(original) {
 		t.Fatal("retirement rewrote retained user state", err)
 	}
-	foreign := canonical
-	foreign.ID = "unrelated-global-family"
-	repairCommitRegistry(t, registry, foreign)
-	before, err := os.ReadFile(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "unaccounted registry identity") {
-		t.Fatal("unknown family bypassed normal bootstrap identity", err)
-	}
-	if after, err := os.ReadFile(registry); err != nil || string(before) != string(after) {
-		t.Fatal("unknown family rejection changed registry", err)
-	}
 	if !isFile(filepath.Join(installed.Targets[0].TargetPath, "bin", NativeBinaryName())) {
-		t.Fatal("rejected unknown family removed runtime")
+		t.Fatal("retiring a derived registration removed the runtime")
 	}
 }

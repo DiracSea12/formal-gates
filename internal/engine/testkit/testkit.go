@@ -25,6 +25,7 @@ import (
 	testWorkflow "formal-gates/internal/engine/testkit/workflow"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
+	"formal-gates/internal/settings"
 )
 
 var ErrInjected = errors.New("testkit: injected fault")
@@ -34,28 +35,25 @@ var ErrInjected = errors.New("testkit: injected fault")
 // call log is useful in tests because it proves which boundary was exercised.
 type FaultPlan struct {
 	mu        sync.Mutex
-	armed     map[persistence.FaultPoint]error
-	calls     []persistence.FaultPoint
-	triggered []persistence.FaultPoint
-	consumed  map[persistence.FaultPoint]int
+	armed     map[FaultPoint]error
+	calls     []FaultPoint
+	triggered []FaultPoint
+	consumed  map[FaultPoint]int
 }
 
 func NewFaultPlan() *FaultPlan {
 	return &FaultPlan{
-		armed:    map[persistence.FaultPoint]error{},
-		consumed: map[persistence.FaultPoint]int{},
+		armed:    map[FaultPoint]error{},
+		consumed: map[FaultPoint]int{},
 	}
 }
 
-func (p *FaultPlan) Arm(point persistence.FaultPoint) { p.ArmError(point, ErrInjected) }
+func (p *FaultPlan) Arm(point FaultPoint) { p.ArmError(point, ErrInjected) }
 
-// ArmCrash leaves persistence protocol artifacts for a subsequent Recover,
-// matching a process loss at the named boundary.
-func (p *FaultPlan) ArmCrash(point persistence.FaultPoint) {
-	p.ArmError(point, &persistence.InjectedCrashError{Point: point})
-}
+// ArmProcessLoss ends the process at the named commit boundary.
+func (p *FaultPlan) ArmProcessLoss(point FaultPoint) { p.ArmError(point, ErrProcessLost) }
 
-func (p *FaultPlan) ArmError(point persistence.FaultPoint, err error) {
+func (p *FaultPlan) ArmError(point FaultPoint, err error) {
 	if err == nil {
 		err = ErrInjected
 	}
@@ -64,7 +62,7 @@ func (p *FaultPlan) ArmError(point persistence.FaultPoint, err error) {
 	p.armed[point] = err
 }
 
-func (p *FaultPlan) Inject(point persistence.FaultPoint) error {
+func (p *FaultPlan) Inject(point FaultPoint) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, point)
@@ -78,13 +76,13 @@ func (p *FaultPlan) Inject(point persistence.FaultPoint) error {
 	return err
 }
 
-func (p *FaultPlan) Calls() []persistence.FaultPoint {
+func (p *FaultPlan) Calls() []FaultPoint {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]persistence.FaultPoint(nil), p.calls...)
+	return append([]FaultPoint(nil), p.calls...)
 }
 
-func (p *FaultPlan) Count(point persistence.FaultPoint) int {
+func (p *FaultPlan) Count(point FaultPoint) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.consumed[point]
@@ -93,14 +91,10 @@ func (p *FaultPlan) Count(point persistence.FaultPoint) int {
 // TriggeredCalls reports only armed fault points that actually interrupted a
 // boundary. Calls() intentionally remains the raw injection census for unit
 // tests; harness reports use this admission-facing view.
-func (p *FaultPlan) TriggeredCalls() []persistence.FaultPoint {
+func (p *FaultPlan) TriggeredCalls() []FaultPoint {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]persistence.FaultPoint(nil), p.triggered...)
-}
-
-func (p *FaultPlan) PersistenceInjector() func(persistence.FaultPoint) error {
-	return p.Inject
+	return append([]FaultPoint(nil), p.triggered...)
 }
 
 // FakeHost models the host side of the spawn protocol. It counts
@@ -264,7 +258,7 @@ func (w *FakeWorker) Result(actionID, outcome, payloadDigest string, class defin
 
 // ResultEvent submits a typed worker result with a caller-owned event ID.
 func (w *FakeWorker) ResultEvent(eventID workflow.EventID, actionID, outcome, payloadDigest string, class definition.FailureClass) (workflow.Acceptance, error) {
-	ev, err := workflow.NewWorkerResultEvent(eventID, actionID, w.Provider, outcome, payloadDigest, class)
+	ev, err := NewWorkerResultEvent(eventID, actionID, w.Provider, outcome, payloadDigest, class)
 	if err != nil {
 		return workflow.Acceptance{}, err
 	}
@@ -308,7 +302,7 @@ func (w *FakeWorker) ReviewResultEvent(eventID workflow.EventID, actionID string
 	if err != nil {
 		return workflow.Acceptance{}, err
 	}
-	ev, err := workflow.NewReviewWorkerResultEvent(eventID, actionID, w.Provider, payloadDigest, workflow.ReviewResultEvidence{
+	ev, err := NewReviewWorkerResultEvent(eventID, actionID, w.Provider, payloadDigest, workflow.ReviewResultEvidence{
 		Action: action, DispatchID: actionID, RequirementRevision: snapshot.State.RequirementRevision(),
 		Status: workflow.OutcomePass, Message: "fake review round",
 	})
@@ -726,6 +720,14 @@ func NewProtocolFixture(root string) (*ProtocolFixture, error) {
 	return NewProtocolFixtureWithDefinition(root, compiled, testWorkflow.Registry(), 4)
 }
 
+// RunSettings is a run's frozen settings bound to the default configuration.
+func RunSettings(capacity int) settings.Effective {
+	return settings.Effective{
+		ConfigurationName: settings.DefaultConfigurationName, Configuration: settings.DefaultConfiguration(),
+		Values: settings.Values{Capacity: capacity, QACapacity: 4},
+	}
+}
+
 // NewProtocolFixtureWithDefinition is the test-only constructor for scenarios
 // that need a small, explicit definition fixture (for example a bounded retry
 // policy). The normal harness uses the shared test workflow.
@@ -749,12 +751,12 @@ func NewProtocolFixtureWithDefinition(root string, compiled *definition.Compiled
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	store, err := persistence.NewStore(stateDir, persistence.Config{PackageDigest: HarnessPackageDigest, FaultInjector: faults.PersistenceInjector()})
+	store, err := persistence.NewStore(stateDir, persistence.Config{PackageDigest: HarnessPackageDigest, AcquireAdmission: InterruptCommits(nil, faults.Inject)})
 	if err != nil {
 		return nil, err
 	}
 	engine, err := runstate.New(store, workflow.Config{
-		Definition: compiled, Registry: registry, Capacity: capacity, InternalSteps: InternalSteps(),
+		Definition: compiled, Registry: registry, Capacity: capacity, InternalSteps: InternalSteps(), Settings: RunSettings(capacity), NativeRoot: workspace,
 	}, runstate.Sources{})
 	if err != nil {
 		return nil, err
@@ -765,13 +767,11 @@ func NewProtocolFixtureWithDefinition(root string, compiled *definition.Compiled
 	return fixture, nil
 }
 
-func (f *ProtocolFixture) Restart() (*ProtocolFixture, persistence.RecoveryReport, error) {
-	report, err := f.Store.Recover()
-	if err != nil {
-		return nil, report, err
+func (f *ProtocolFixture) Restart() (*ProtocolFixture, error) {
+	if err := f.Store.RemoveStaged(); err != nil {
+		return nil, err
 	}
-	restarted, err := NewProtocolFixtureWithDefinition(f.Root, f.Definition, f.Registry, f.Capacity)
-	return restarted, report, err
+	return NewProtocolFixtureWithDefinition(f.Root, f.Definition, f.Registry, f.Capacity)
 }
 
 // fakeIntakeConfirmation 是测试适配器为 run 预置的受理确认：审查证据必
@@ -871,9 +871,3 @@ func InternalSteps() map[definition.HandlerID]workflow.InternalStep {
 	}
 	return bindings
 }
-
-const (
-	FaultSpawnAfterAttach    persistence.FaultPoint = "spawn_after_attach"
-	FaultResultBeforeReceipt persistence.FaultPoint = "result_before_receipt"
-	FaultSubmitResponseLost  persistence.FaultPoint = "submit_response_lost"
-)

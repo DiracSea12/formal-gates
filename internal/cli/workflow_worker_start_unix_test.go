@@ -396,31 +396,23 @@ func workflowSupervisorRun(t *testing.T, provider string, gitWorkspace bool, con
 	if gitWorkspace {
 		writeWriterRequirement(t, root)
 		mustWriteCLI(t, filepath.Join(root, "README.md"), "two independent command components\n")
-		mustWriteCLI(t, filepath.Join(root, ".gitignore"), ".gates/\n.formal-gates-resources/\nsupervisor-calls\n")
+		mustWriteCLI(t, filepath.Join(root, ".gitignore"), ".gates/\nsupervisor-calls\n")
 		commitWorkflowInputs(t, root)
 		base = strings.TrimSpace(cliGit(t, root, "rev-parse", "HEAD"))
 	} else {
 		workspace = testkit.WithVCSRunner(root, frozenGitRunner{})
 	}
 	dependencies, services := workflowSupervisorDependencies()
-	var owner app.OwnerBinding
-	if gitWorkspace {
-		owner = controllerBinding(root, controller, "supervisor-controller")
-	}
 	f, _, err := dependencies.Start(app.StartOptions{
-		Root: workspace, ArtifactRoot: root, Admission: &admission, Owner: owner,
+		Root: workspace, ArtifactRoot: root, Admission: &admission, Owner: controllerBinding(root, controller, feedbackParent),
 		Request: app.StartRequest{RunID: "consumer", BaseSnapshot: base, IntakeConfirmationReceipt: writerIntakeReceipt(t, root)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	streams := IO{Application: dependencies, Services: services}
-	if gitWorkspace {
-		// The Codex controller's grant is read from its own conversation.
-		caller := runController(t, f)
-		streams.nativeCall = &caller
-	}
-	return f, root, streams
+	// A worker's grant is read from the conversation that controls the run.
+	caller := runController(t, f)
+	return f, root, IO{Application: dependencies, Services: services, nativeCall: &caller}
 }
 
 func workflowStartAdmission(t *testing.T, root, provider string) app.Admission {
@@ -607,7 +599,7 @@ func TestWorkflowSelectedPlatformFreezesNewBindingAndRetainsClaimedBinding(t *te
 				dependencies := testDependencies()
 				var owner app.OwnerBinding
 				if invocation == "controller" {
-					owner = controllerBinding(root, controller, "original-controller")
+					owner = controllerBinding(root, controller, feedbackParent)
 				}
 				f, _, err := dependencies.Start(app.StartOptions{
 					Root: testkit.WithVCSRunner(root, frozenGitRunner{}), ArtifactRoot: root, Admission: &admission, Owner: owner,
@@ -643,7 +635,7 @@ func TestWorkflowSelectedPlatformFreezesNewBindingAndRetainsClaimedBinding(t *te
 					changedHome := t.TempDir()
 					t.Setenv("HOME", changedHome)
 					t.Setenv("USERPROFILE", changedHome)
-					session.Provider, session.Parent, session.Caller = descriptor.ID, "original-controller", runController(t, f)
+					session.Provider, session.Parent, session.Caller = descriptor.ID, feedbackParent, runController(t, f)
 					session.NativeStart = func() bool { return true }
 				}
 				if invocation == "unavailable" {
@@ -912,6 +904,13 @@ func TestWorkflowPendingAskStartsSignedChildrenAfterReopen(t *testing.T) {
 			configuration.Execution[node.ID] = settings.ExecutionChoice{Provider: host.Devin}
 		}
 	})
+	// An independent runner develops only inside the sandbox its controller
+	// lends. This one passes every command through.
+	launcher, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams.nativeCall.Sandbox = &host.Confinement{Argv: []string{launcher}}
 	preparation, err := testDependencies().Open(root, "consumer")
 	if err != nil {
 		t.Fatal(err)
@@ -1409,17 +1408,23 @@ func keepWorkflowRunner(t *testing.T, ctx context.Context, op workflow.Execution
 	}
 }
 
+// advanceWorkflowOnce performs the work that is ready now. A consumer would
+// also wait for the workers it starts.
+func advanceWorkflowOnce(t *testing.T, ctx context.Context, f *app.Application, streams IO) {
+	t.Helper()
+	advanced, err := f.AdmitAndAdvance(ctx, workflowSession(streams, f))
+	if err != nil || len(advanced.Blocked) != 0 {
+		t.Fatal("workflow did not perform its ready work", advanced.Blocked, err)
+	}
+}
+
 func startWorkflowRunner(t *testing.T, ctx context.Context, f *app.Application, streams IO) workflow.ExecutionOperation {
 	t.Helper()
 	run, err := f.Drive()
 	if err != nil || len(run.WorkerMaterials) != 1 {
 		t.Fatalf("expected one ready worker, materials=%d: %v", len(run.WorkerMaterials), err)
 	}
-	streams.Context = ctx
-	consumed, err := consumeWorkflow(streams, f, f.Root(), run.RunID)
-	if err != nil || len(consumed.Blocked) != 0 {
-		t.Fatal("consumer did not start the original runner", consumed.Blocked, err)
-	}
+	advanceWorkflowOnce(t, ctx, f, streams)
 	var material workflow.WorkerMaterial
 	for _, ref := range run.WorkerMaterials {
 		material = ref
@@ -1585,9 +1590,7 @@ func TestWorkflowWorkerWaitsForOriginalExitAfterResult(t *testing.T) {
 	f, streams, op := meteredWorkflowRunner(t, ctx)
 	assertLiveWorkflowRunnerResult(t, f, op)
 	streams.Context = ctx
-	if view, err := consumeWorkflow(streams, f, f.Root(), op.Ref.RunID); err != nil || len(view.Blocked) != 0 {
-		t.Fatal("observation lost its live original worker", view.Blocked, err)
-	}
+	advanceWorkflowOnce(t, ctx, f, streams)
 	assertLiveWorkflowRunnerResult(t, f, op)
 	releaseWorkflowRunner(t, ctx, op)
 	if _, err := consumeWorkflow(streams, f, f.Root(), op.Ref.RunID); err != nil {

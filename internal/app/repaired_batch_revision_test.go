@@ -64,7 +64,7 @@ func startNativeValidationDriver(t *testing.T, name string) *validationDriver {
 		t.Fatal(err)
 	}
 	receipt := preview.IntakeCandidate
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}

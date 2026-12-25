@@ -112,6 +112,7 @@ func TestCompletedRepairMemberRetainsTheWholeGateResponsibility(t *testing.T) {
 		}
 		s.Results[record.ActionID] = record
 		recordDevelopmentChecksFixture(t, s, record.ActionID, batch)
+		freezeRepair(t, s, member.task)
 		if s.developmentResultRecord(member.task) == nil {
 			t.Fatal("member lacks its original completed contract and native check evidence")
 		}

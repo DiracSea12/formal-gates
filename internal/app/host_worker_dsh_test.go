@@ -77,7 +77,7 @@ func nativeChildFact(t *testing.T, operation workflow.ExecutionOperation, refere
 
 func admitNativeChild(t *testing.T, f *Application, operation workflow.ExecutionOperation, fact workflow.ExecutionObservation) AdvanceResult {
 	t.Helper()
-	result, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: operation.Provider, Session: operation.Parent})
+	result, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: operation.Provider, Session: operation.Parent})
 	if err != nil {
 		t.Fatal("original native callback rejected", err)
 	}
@@ -118,7 +118,7 @@ func TestDSHHostWorkerReservationClaimAndResultSurviveReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := nativeChildFact(t, operation, reference, workflow.ExecutionStarted, "", map[string]any{"id": reference.Session, "runId": reference.RunID})
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, started, host.Call{Provider: operation.Provider, Session: "another-parent"}); err == nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, started, host.Call{Provider: operation.Provider, Session: "another-parent"}); err == nil {
 		t.Fatal("foreign parent registered original child")
 	}
 	admitNativeChild(t, f, operation, started)

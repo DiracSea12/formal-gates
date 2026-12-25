@@ -15,9 +15,6 @@ func (e *Engine) acceptRequirementObservation(s *State, o *ValidationObservation
 	if o.Kind != "REQUIREMENT" {
 		return validationError("semantic validation observations require their issued worker result")
 	}
-	if !pipelineEnabled(e.cfg.Definition) {
-		return validationError("validation is not part of this definition/route")
-	}
 	if s.resetPending() {
 		return validationError("requirement inventory awaits the complete reset confirmation")
 	}
@@ -38,9 +35,6 @@ func (e *Engine) acceptRequirementObservation(s *State, o *ValidationObservation
 		s.Validation = &Validation{Sets: map[qa.ReviewKind]*CaseSet{}, Findings: map[string]*ValidationFinding{}, Problems: map[string]*ValidationProblem{}}
 	}
 	s.Validation.Document = doc
-	if s.RequirementGuarantee != nil {
-		s.RequirementGuarantee.ManifestDigest = digestOfCanonical(doc.Requirements)
-	}
 	s.Validation.RequirementRevision = o.RequirementRevision
 	s.Validation.Generation = s.requirementGeneration()
 	return s.validateConfirmedCoverage()
@@ -444,7 +438,7 @@ func (s *State) confirmedRequirementCarry() bool {
 // this exact user confirmation. An already assembled or repaired candidate is
 // owned by its own receipt and cannot borrow that authorization.
 func (s *State) RequirementAssemblySource() string {
-	if s.NativeRoot == "" || !s.confirmedRequirementCarry() || s.RequirementArtifactPath() == "" {
+	if !s.confirmedRequirementCarry() || s.RequirementArtifactPath() == "" {
 		return ""
 	}
 	prior := s.currentValidationWave()

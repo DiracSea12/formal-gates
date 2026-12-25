@@ -220,7 +220,7 @@ func TestCorrectionBeforeDispatchUsesOnlyCurrentObligation(t *testing.T) {
 			if len(f.History) != 2 || f.History[0].ProblemID != original.History[0].ProblemID || f.History[1].AcceptedRevision <= f.History[0].AcceptedRevision {
 				t.Fatal("correction lost original history or transaction order")
 			}
-			if p := d.run.Validation.Problems[original.History[0].ProblemID]; p.ResolvedWave != "" {
+			if p := d.run.Validation.Problems[original.History[0].ProblemID]; p.Resolved {
 				t.Fatal("dismissal fabricated a repair completion")
 			}
 		})

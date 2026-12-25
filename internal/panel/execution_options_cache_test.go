@@ -64,43 +64,31 @@ func installPanelRuntime(t *testing.T, home, root, provider string) *app.Admissi
 	}
 	admission.PackageDigest = receipt.Digest
 	var launcher string
-	for _, name := range []string{"registry.json", "registry.json.bootstrap.json"} {
-		path := filepath.Join(filepath.Dir(registryPath), name)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var document map[string]any
-		if err := json.Unmarshal(data, &document); err != nil {
-			t.Fatal(err)
-		}
-		for _, item := range document["records"].([]any) {
-			record := item.(map[string]any)
-			record["packageDigest"], record["installedDigest"] = receipt.Digest, receipt.Digest
-			launcher, _ = record["launcherPath"].(string)
-		}
-		if name == "registry.json.bootstrap.json" {
-			document["packageDigest"] = receipt.Digest
-		}
-		if data, err = json.Marshal(document); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(registryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range document["records"].([]any) {
+		record := item.(map[string]any)
+		record["packageDigest"], record["installedDigest"] = receipt.Digest, receipt.Digest
+		launcher, _ = record["launcherPath"].(string)
+	}
+	if data, err = json.Marshal(document); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registryPath, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	registryHome := filepath.Join(home, ".formal-gates")
 	if err := os.MkdirAll(registryHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"registry.json", "registry.json.bootstrap.json"} {
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(registryPath), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(registryHome, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(registryHome, "registry.json"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	admission.LauncherPath = launcher
 	if err := os.WriteFile(launcher, panelFixtureRuntime(t), 0o700); err != nil {

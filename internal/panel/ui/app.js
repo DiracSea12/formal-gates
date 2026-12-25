@@ -359,7 +359,7 @@ async function selectInitialRun() {
 	if (runID !== null) {
 		return;
 	}
-	const first = BOOT.mode === "intake" ? null : ((state && state.runs) || []).find(r => !isTerminalRun(r));
+	const first = BOOT.mode === "intake" ? null : ((state && state.runs) || []).find(isLiveRun);
 	if (!first) {
 		runID = "";
 		return;
@@ -386,10 +386,9 @@ function selectedRun() {
 		return null;
 	}
 	if (runID) {
-		return runs.find(r => r.runId === runID) || null;
+		return runs.find(r => r.runId === runID && !r.error) || null;
 	}
-	const live = runs.filter(r => !isTerminalRun(r));
-	return live[0] || null;
+	return runs.find(isLiveRun) || null;
 }
 function option(name) {
 	return (state.configurations || []).find(o => o.name === name);
@@ -404,6 +403,9 @@ function shortRunId(id) {
 	return (id || "").replace(/^run-/, "").slice(0, 12) || "?";
 }
 function runLabel(r) {
+	if (r && r.error) {
+		return `run ${shortRunId(r.runId)} · 无法读取`;
+	}
 	const t = r && r.startedAt ? new Date(r.startedAt) : null;
 	const when = t && !isNaN(t) ? `${t.getMonth() + 1}-${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}` : "";
 	const st = !r || isTerminalRun(r) ? "已结束" : r.status;
@@ -421,16 +423,21 @@ function currentName() {
 	return run ? run.configuration : state.active;
 }
 // Node obligations belong to the selected run only when editing its bound
-// configuration; other edits are library drafts without a lock story.
+// configuration; other edits are library drafts without a lock story, and a
+// finished run no longer holds its configuration.
 function nodeState(id) {
 	const run = selectedRun();
-	if (!run || editing !== run.configuration) {
+	if (!run || isTerminalRun(run) || editing !== run.configuration) {
 		return null;
 	}
 	return (run.nodes || []).find(n => n.node === id) || null;
 }
 function isTerminalRun(run) {
 	return run.status === "COMPLETE" || run.status === "ABORTED";
+}
+// A run that cannot be read is listed with its reason and cannot be selected.
+function isLiveRun(run) {
+	return !run.error && !isTerminalRun(run);
 }
 function selectedRunTerminal() {
 	const r = ((state && state.runs) || []).find(x => x.runId === runID);
@@ -1209,7 +1216,7 @@ function nodeStatusText(resp, gateStatus, preview, batch) {
 		return { DISABLED: "未启用", NOT_APPLICABLE: "不适用", QUEUED: "待验证", RUNNING: "运行中", PASS: "已通过", FAIL: "未通过" }[gateStatus] || "";
 	}
 	if (batch) {
-		return batch.running ? "运行中" : batch.waitingReason ? "等待" : ({ QUEUED: "待执行", ISSUED: "已派发", RUNNING: "已派发", VALIDATING: "验证中", TERMINAL: "已完成" }[batch.status] || "");
+		return batch.running ? "运行中" : batch.waitingReason ? "等待" : ({ QUEUED: "待执行", ISSUED: "已派发", TERMINAL: "已完成" }[batch.status] || "");
 	}
 	const st = nodeState(resp);
 	if (!st) {
@@ -3310,9 +3317,16 @@ $("#save").onclick = async () => {
 function renderRunSelector() {
 	const s = $("#runSel");
 	const runs = (state && state.runs) || [];
+	const reasons = $("#runErrors");
+	reasons.textContent = "";
 	if (BOOT.mode === "intake" || !runs.length) {
 		s.style.display = "none";
 		return;
+	}
+	for (const r of runs.filter(r => r.error)) {
+		const reason = el("div", "", `${runLabel(r)}：${r.error}`);
+		reason.title = reason.textContent;
+		reasons.appendChild(reason);
 	}
 	s.style.display = "";
 	const cur = s.value;
@@ -3320,7 +3334,8 @@ function renderRunSelector() {
 	s.appendChild(new Option("配置库（不选 run）", "", false, runID === ""));
 	for (const r of runs) {
 		const opt = new Option(runLabel(r), r.runId, false, r.runId === (runID || (selectedRun() || {}).runId));
-		opt.title = r.runId;
+		opt.title = r.error ? `${r.runId}：${r.error}` : r.runId;
+		opt.disabled = !!r.error;
 		s.appendChild(opt);
 	}
 	const eff = s.value;

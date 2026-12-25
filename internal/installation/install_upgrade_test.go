@@ -108,22 +108,6 @@ func TestUpgradeRetainsAdmittedDerivedGlobalRecord(t *testing.T) {
 	related := document.Records[0]
 	related.ID += "-project-admitted"
 	repairCommitRegistry(t, options.RegistryPath, related)
-	document, err = LoadRegistry(options.RegistryPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var bootstrap BootstrapReceipt
-	data, err := os.ReadFile(options.RegistryPath + ".bootstrap.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &bootstrap); err != nil {
-		t.Fatal(err)
-	}
-	bootstrap.Records, bootstrap.Epoch = document.Records, document.Epoch
-	if err := writeJSONAtomically(options.RegistryPath+".bootstrap.json", bootstrap); err != nil {
-		t.Fatal(err)
-	}
 	original, run, err := repairStartEngine(project, related.Target, options.RegistryPath, "related-active", related.ID)
 	if err != nil {
 		t.Fatal("valid registered derived record did not admit the original run", err)
@@ -164,7 +148,7 @@ func TestUpgradeRetainsAdmittedDerivedGlobalRecord(t *testing.T) {
 	}
 	reopened, err := validateDependencies().Open(project, run.RunID)
 	if err != nil {
-		t.Fatal("new registry and bootstrap did not admit the original run", err)
+		t.Fatal("new registry did not admit the original run", err)
 	}
 	current, err := reopened.Drive()
 	if err != nil || current.Envelope != run.Envelope {

@@ -39,19 +39,47 @@ import (
 
 func engineNativeFixture(t *testing.T, installed ...bool) (*app.Application, workflow.WorkerMaterial, *codexScenario, string) {
 	t.Helper()
-	return engineNativeFixtureWith(t, len(installed) > 0 && installed[0], nil)
+	return engineNativeProject(t, host.WorkBuddy, len(installed) > 0 && installed[0], nil)
 }
 
-func engineNativeFixtureWith(t *testing.T, installed bool, qaModes []string) (*app.Application, workflow.WorkerMaterial, *codexScenario, string) {
+// engineNativeDevelopmentFixture is controlled by a DSH conversation that lends
+// its sandbox: a Codex runner develops only under its controller's permission.
+func engineNativeDevelopmentFixture(t *testing.T, qaModes ...string) (*app.Application, *codexScenario) {
 	t.Helper()
-	return engineNativeProject(t, installed, qaModes, true)
+	f, _, s, _ := engineNativeProject(t, host.DeepSeek, false, qaModes)
+	return f, s
 }
 
-func engineNativeProject(t *testing.T, installed bool, qaModes []string, existingCommand bool) (*app.Application, workflow.WorkerMaterial, *codexScenario, string) {
+// lendFixtureSandbox binds s to a DSH conversation whose sandbox passes every
+// command through and permits writes below the fixture's own directory.
+func lendFixtureSandbox(t *testing.T, s *codexScenario) app.OwnerBinding {
 	t.Helper()
-	// Independent Codex adapter calls require a different controlling platform.
-	const controller = host.WorkBuddy
+	launcher, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	owner := app.OwnerBinding{Provider: host.DeepSeek, Session: "fixture-controller", Transcript: filepath.Join(directory, "controller.jsonl")}
+	if err := os.WriteFile(owner.Transcript, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	caller := host.Call{Provider: owner.Provider, Session: owner.Session, Owner: host.CallOwner{Transcript: owner.Transcript},
+		NativeCommandPolicy: filepath.Join(directory, "permissions.json"), Sandbox: &host.Confinement{Argv: []string{launcher}}}
+	if err := writeAtomicJSON(caller.NativeCommandPolicy, map[string]any{"session": owner.Session, "transcript": owner.Transcript,
+		"mode": "workspace-write", "workspaceRoot": filepath.Dir(s.workspace), "sandbox": caller.Sandbox, "pid": os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	s.session = app.Session{Provider: owner.Provider, Parent: owner.Session, Caller: caller}
+	return owner
+}
+
+func engineNativeProject(t *testing.T, controller string, installed bool, qaModes []string) (*app.Application, workflow.WorkerMaterial, *codexScenario, string) {
+	t.Helper()
 	s := newCodexScenario(t)
+	var owner app.OwnerBinding
+	if controller == host.DeepSeek {
+		owner = lendFixtureSandbox(t, s)
+	}
 	s.runID = "native-execution"
 	dependencies := harnessDependencies()
 	dependencies.NativeExecutionBinding = NativeBinding
@@ -60,10 +88,8 @@ func engineNativeProject(t *testing.T, installed bool, qaModes []string, existin
 	if err := os.WriteFile(filepath.Join(project, "requirements.md"), []byte(document), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if existingCommand {
-		if err := os.WriteFile(filepath.Join(project, "app.go"), []byte("package main\nfunc main() {}\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(project, "app.go"), []byte("package main\nfunc main() {}\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(project, ".gitignore"), []byte(".gates/\n.codebuddy/\nCODEBUDDY.md\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -129,29 +155,9 @@ func engineNativeProject(t *testing.T, installed bool, qaModes []string, existin
 		t.Fatal(err)
 	}
 	if installed {
-		candidate := t.TempDir()
-		inventory, err := installation.PackageReceipt(source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range inventory.Entries {
-			body, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(entry.Path)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			out := filepath.Join(candidate, filepath.FromSlash(entry.Path))
-			if err := os.MkdirAll(filepath.Dir(out), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(out, body, os.FileMode(entry.Mode)); err != nil {
-				t.Fatal(err)
-			}
-		}
+		candidate := testkit.SourcePackage(t, source)
 		body, err := os.ReadFile(binary)
 		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(candidate, "bin"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(candidate, "bin", "formal-gates"), body, 0700); err != nil {
@@ -159,10 +165,6 @@ func engineNativeProject(t *testing.T, installed bool, qaModes []string, existin
 		}
 		binary = filepath.Join(s.home, ".local", "bin", "formal-gates")
 		options := installation.InstallOptions{Source: candidate, Host: controller, Scope: "project", Project: project, BinaryTarget: binary, RegistryPath: filepath.Join(s.home, ".formal-gates", "registry.json"), Force: true, SkipHooks: true}
-		if _, err := installation.Install(options); err != nil {
-			t.Fatal(err)
-		}
-		options.Bootstrap = true
 		report, err := installation.Install(options)
 		if err != nil {
 			t.Fatal(err)
@@ -243,7 +245,7 @@ func engineNativeProject(t *testing.T, installed bool, qaModes []string, existin
 		}
 		expectedReceipt.Confirmation = "conversation"
 	} else {
-		_, _, err = dependencies.Start(app.StartOptions{Root: project, Request: app.StartRequest{RunID: s.runID, VCS: "git", Provider: controller, BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &admission, Settings: &effective, Capacity: 2})
+		_, _, err = dependencies.Start(app.StartOptions{Root: project, ArtifactRoot: project, Owner: owner, Caller: s.session.Caller, Request: app.StartRequest{RunID: s.runID, VCS: "git", Provider: controller, BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &admission, Settings: &effective})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +260,7 @@ func engineNativeProject(t *testing.T, installed bool, qaModes []string, existin
 	if err != nil {
 		t.Fatal(err)
 	}
-	issued, err := f.AdmitAndAdvance(context.Background(), app.Session{})
+	issued, err := f.AdmitAndAdvance(context.Background(), s.session)
 	if err != nil || len(issued.Blocked) != 0 || len(issued.Operations) != 1 {
 		t.Fatalf("fixture did not issue one original worker: operations=%+v blocked=%v err=%v", issued.Operations, issued.Blocked, err)
 	}
@@ -291,6 +293,11 @@ func engineNativeProject(t *testing.T, installed bool, qaModes []string, existin
 		t.Fatal("independent native fixture did not retain its original runner and material", start.Provider, operation)
 	}
 	s.useIssuedExecution(t, operation)
+	t.Cleanup(func() {
+		if t.Failed() {
+			logNativeFixtureEvidence(t, operation.Directory)
+		}
+	})
 	s.peer.Answer = codexPlain(t, map[string]any{"interruptionReason": "The local peer needs an explicit user decision"}).(map[string]any)
 	if profile := os.Getenv("CODEX_PERMISSION_PROFILE"); profile != "" {
 		s.peer.Configuration["activePermissionProfile"] = map[string]any{"id": profile}
@@ -325,14 +332,14 @@ func nativePeerTurns(t *testing.T, s *codexScenario) int {
 	return count
 }
 
-func nativeFixtureOperation(t *testing.T, f *app.Application, material workflow.WorkerMaterial) workflow.ExecutionOperation {
+func nativeFixtureOperation(t *testing.T, f *app.Application, s *codexScenario, material workflow.WorkerMaterial) workflow.ExecutionOperation {
 	t.Helper()
-	result, err := f.AdmitAndAdvance(context.Background(), app.Session{})
+	result, err := f.AdmitAndAdvance(context.Background(), s.session)
 	if err != nil || len(result.Blocked) != 0 {
 		t.Fatalf("issue original fixture execution: %v, blocked=%v", err, result.Blocked)
 	}
 	for _, operation := range result.Operations {
-		if operation.Material == material && operation.Ref.AttemptID == material.AttemptID && operation.Ref.RunID == result.Run.RunID && operation.Provider == host.Codex && operation.Parent == "" {
+		if operation.Material == material && operation.Ref.AttemptID == material.AttemptID && operation.Ref.RunID == f.RunID() && operation.Provider == host.Codex && operation.Parent == "" {
 			return operation
 		}
 	}
@@ -397,6 +404,8 @@ func TestEngineNativeRejectsChangedInputsBeforeTurn(t *testing.T) {
 func TestWorkflowDefaultConsumesNativeAndSingleStepDoesNot(t *testing.T) {
 	t.Parallel()
 	_, _, s, binary := engineNativeFixture(t, true)
+	s.peer.Answer = map[string]any{"findings": []any{}}
+	s.save(t)
 	call := func(args ...string) []byte {
 		t.Helper()
 		if args[0] == "workflow" {
@@ -414,15 +423,12 @@ func TestWorkflowDefaultConsumesNativeAndSingleStepDoesNot(t *testing.T) {
 		t.Fatal("diagnostic step started a model turn")
 	}
 	body := call("workflow", "drive", "--root", s.workspace, "--run-id", s.runID)
-	var consumed struct {
-		Boundary string  `json:"boundary"`
-		Run      app.Run `json:"run"`
-	}
+	var consumed nativeFixtureView
 	if err := json.Unmarshal(body, &consumed); err != nil {
 		t.Fatal(err)
 	}
-	if nativePeerTurns(t, s) != 1 || consumed.Boundary != "ASK" || len(consumed.Run.PendingAsks) == 0 {
-		t.Fatalf("default did not consume then stop for the actual decision: %s", body)
+	if nativePeerTurns(t, s) != 1 || len(consumed.Blocked) != 0 || len(consumed.Run.ReviewVerifications) != 1 {
+		t.Fatalf("default did not consume then stop for the main agent's verification: %s", body)
 	}
 	call("workflow", "drive", "--root", s.workspace, "--run-id", s.runID)
 	call("harness", "native", s.directory)
@@ -646,60 +652,6 @@ func TestWorkflowFailedNativeReachesRecoveryAndKeepsOriginalProof(t *testing.T) 
 	}
 }
 
-func TestWorkflowInvalidSemanticResultUsesOriginalFiniteAttempt(t *testing.T) {
-	t.Parallel()
-	_, ref, s, binary := engineNativeFixture(t, true)
-	s.peer.Mode = "workflow-invalid-review"
-	s.peer.Answer = nil
-	s.save(t)
-	for range 2 {
-		out, err := s.command(binary, "workflow", "drive", "--root", s.workspace, "--run-id", s.runID, "--machine").CombinedOutput()
-		if err != nil {
-			t.Fatalf("invalid semantic routing: %v %s", err, out)
-		}
-		var response struct {
-			Run      app.Run           `json:"run"`
-			Boundary string            `json:"boundary"`
-			Blocked  map[string]string `json:"blocked"`
-		}
-		if err := json.Unmarshal(out, &response); err != nil {
-			t.Fatal(err)
-		}
-		if response.Boundary != "BLOCKED" || len(response.Blocked) != 0 || len(response.Run.PendingAsks) != 0 {
-			t.Fatalf("invalid source-verified body remained blocked: %s", out)
-		}
-		rejected := response.Run.RejectedResults[ref.ActionID]
-		if rejected.Status != "REJECTED_INVALID_RESULT" || rejected.AttemptID != ref.AttemptID || !strings.Contains(rejected.Reason, "severity must be P0-P3 and message non-empty") || rejected.Payload.Review == nil || len(rejected.Payload.Review.Findings) != 1 || rejected.Payload.Review.Findings[0].Severity != "P9" || rejected.Payload.InvalidReason != "" {
-			t.Fatalf("original invalid result reason/attempt lost: %+v", rejected)
-		}
-		exhausted := false
-		for _, attempt := range response.Run.EndedAttempts {
-			exhausted = exhausted || attempt.BudgetExhausted() && attempt.BusinessFailures == attempt.MaxAttempts
-		}
-		if !exhausted {
-			t.Fatalf("original finite invalid-result policy was not exhausted: ended=%+v attempts=%+v asks=%+v", response.Run.EndedAttempts, response.Run.Attempts, response.Run.PendingAsks)
-		}
-		invalid := 0
-		for _, result := range response.Run.RejectedResults {
-			if result.Status == "REJECTED_INVALID_RESULT" && strings.Contains(result.Reason, "severity must be P0-P3 and message non-empty") {
-				invalid++
-			}
-		}
-		if invalid != 2 {
-			t.Fatalf("both original attempts must be rejected: %d", invalid)
-		}
-		if stop := stoppedNativeWork(response.Run); stop == nil || stop.Failures != 2 {
-			t.Fatal("finite exhaustion does not await its judgment", stop)
-		}
-		if nativePeerTurns(t, s) != 2 {
-			t.Fatalf("finite policy did not execute exactly original two attempts: %d", nativePeerTurns(t, s))
-		}
-	}
-	if _, err := NativeJobSource("codex", s.directory, ExecutionServices{}); err != nil {
-		t.Fatal("invalid semantic source must remain valid transport", err)
-	}
-}
-
 func TestEngineNativeOriginalJobOwnsConcurrentTurns(t *testing.T) {
 	t.Parallel()
 	_, _, s, binary := engineNativeFixture(t)
@@ -709,8 +661,7 @@ func TestEngineNativeOriginalJobOwnsConcurrentTurns(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := s.command(binary, "harness", "native", s.directory).CombinedOutput()
-			errors <- err
+			errors <- s.command(binary, "harness", "supervise", s.directory).Run()
 		}()
 	}
 	wg.Wait()
@@ -733,7 +684,20 @@ func TestEngineNativeOriginalJobOwnsConcurrentTurns(t *testing.T) {
 func TestEngineNativeUnknownOwnerNeverStartsTurn(t *testing.T) {
 	t.Parallel()
 	_, _, s, binary := engineNativeFixture(t)
-	if err := os.WriteFile(filepath.Join(s.directory, "owner"), nil, 0600); err != nil {
+	request, err := readJSONFile(filepath.Join(s.directory, "request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := proofcodec.CanonicalDigest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	supervisor := exec.Command("git", "--version")
+	if err := supervisor.Run(); err != nil {
+		t.Fatal(err)
+	}
+	stopped := map[string]any{"pid": supervisor.Process.Pid, "pgid": supervisor.Process.Pid, "started_at": time.Now().Unix(), "request_digest": digest}
+	if err := writeAtomicJSON(filepath.Join(s.directory, "process.json"), stopped); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.command(binary, "harness", "native", s.directory).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("UNKNOWN")) {
@@ -755,7 +719,7 @@ func TestRunnerRereadsOnlyOriginalClaim(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, material, scenario, _ := engineNativeFixture(t, !test.originalClaim)
-			operation := nativeFixtureOperation(t, f, material)
+			operation := nativeFixtureOperation(t, f, scenario, material)
 			scenario.peer.Mode = "wait"
 			scenario.save(t)
 			unrelated := filepath.Join(filepath.Dir(operation.Directory), "unrelated")
@@ -817,7 +781,7 @@ func TestRunnerRereadsOnlyOriginalClaim(t *testing.T) {
 func TestWorkflowReportsRejectedSupervisorBeforeNativeTurn(t *testing.T) {
 	t.Parallel()
 	f, material, s, binary := engineNativeFixture(t, true)
-	operation := nativeFixtureOperation(t, f, material)
+	operation := nativeFixtureOperation(t, f, s, material)
 	directory := operation.Directory
 	supervised, err := readJSONFile(filepath.Join(directory, "request.json"))
 	if err != nil {
@@ -836,10 +800,11 @@ func TestWorkflowReportsRejectedSupervisorBeforeNativeTurn(t *testing.T) {
 	}
 	const reason = "supervisor differs from original execution"
 	attempt := response.Run.Attempts[operation.Ref.Task]
+	blocked := response.Blocked[operation.Ref.ExecutionID]
 	if response.Boundary != "ASK" || len(response.Run.PendingAsks) != 1 || len(response.Run.RecoveryRecords) != 1 ||
 		response.Run.RecoveryRecords[0].ActionID != material.ActionID || response.Run.RecoveryRecords[0].Action != workflow.RecoveryAsk ||
 		attempt.ID != operation.Ref.AttemptID || attempt.BusinessFailures != 0 || len(attempt.Executions) != 1 ||
-		!strings.Contains(response.Blocked[material.ActionID], reason) {
+		!strings.Contains(blocked, reason) {
 		t.Fatal("missing original supervisor failure", response.Boundary, response.Run.RecoveryRecords, response.Blocked)
 	}
 	termination := attempt.Executions[0].Termination()
@@ -870,6 +835,54 @@ type nativeFixtureView struct {
 	Boundary string            `json:"boundary"`
 	Run      app.Run           `json:"run"`
 	Blocked  map[string]string `json:"blocked"`
+}
+
+// startNativeFixtureDrive drives in the background, because a drive holds its
+// caller while the original worker still runs.
+func startNativeFixtureDrive(t *testing.T, scenario *codexScenario, binary string) <-chan nativeFixtureView {
+	t.Helper()
+	command := scenario.command(binary, "workflow", "drive", "--root", scenario.workspace, "--run-id", scenario.runID, "--machine")
+	var out bytes.Buffer
+	command.Stdout, command.Stderr = &out, &out
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan nativeFixtureView, 1)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		defer close(done)
+		if err := command.Wait(); err != nil {
+			t.Errorf("drive original run: %v %s", err, out.Bytes())
+			return
+		}
+		var view nativeFixtureView
+		if err := json.Unmarshal(out.Bytes(), &view); err != nil {
+			t.Errorf("decode original run projection: %v %s", err, out.Bytes())
+			return
+		}
+		done <- view
+	}()
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		<-exited
+	})
+	return done
+}
+
+// awaitNativeFixtureTurn returns the identity of the acknowledged native turn.
+func awaitNativeFixtureTurn(t *testing.T, operation workflow.ExecutionOperation) string {
+	t.Helper()
+	for deadline := time.Now().Add(40 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		identity, err := nativeFixtureTurnIdentity(operation)
+		if err == nil {
+			return identity
+		}
+		if NativeJobStopped(operation.Directory) || time.Now().After(deadline) {
+			logNativeFixtureEvidence(t, operation.Directory)
+			t.Fatal("original execution did not acknowledge its native turn", err)
+		}
+	}
 }
 
 func driveNativeFixture(t *testing.T, scenario *codexScenario, binary string) nativeFixtureView {
@@ -937,83 +950,90 @@ func stageNativeReviewsWithEdit(t *testing.T, f *app.Application, s *codexScenar
 		}
 	}
 	for _, role := range []review.Action{review.ProductReview, review.StartReadiness} {
-		run, err := f.Drive()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ref workflow.WorkerMaterial
-		for id, pending := range run.PendingActions {
-			if pending.ReviewSeries == role {
-				ref = run.WorkerMaterials[id]
-			}
-		}
-		var material worker.Material
-		body, err := os.ReadFile(ref.Path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(body, &material); err != nil {
-			t.Fatal(err)
-		}
-		if material.Input.Pending.ActionID != ref.ActionID || material.Input.Provider != "codex" || material.Input.Review == nil || material.Input.Review.Action != role || material.Input.Intake == nil || material.Input.Review.RequirementRevision != material.Input.Intake.RequirementRevision || material.Input.RequirementDocument.Content != strings.ReplaceAll(string(readTestFileBytes(t, filepath.Join(s.workspace, material.Input.Intake.RequirementSource))), "\r\n", "\n") {
-			t.Fatal("synthetic review differs from its original action and complete confirmed input")
-		}
-		operation := nativeFixtureOperation(t, f, ref)
-		submitFixtureExecutionObservation(t, f, operation, workflow.ExecutionStarted, "")
-		evidence := workflow.ReviewResultEvidence{Action: role, DispatchID: ref.ActionID, RequirementRevision: material.Input.Review.RequirementRevision, Status: "PASS", Findings: []review.Finding{}}
-		if role == review.StartReadiness {
-			for i := range plan.Batches {
-				if plan.Batches[i].Owner == "" || plan.Batches[i].Owner == "master-merge" {
-					plan.Batches[i].RequirementPoints = requirement.PointIDs(material.Input.RequirementPoints)
-				}
-			}
-			evidence.GranularityReview = plan
-		}
-		evidenceBody, err := json.Marshal(evidence)
-		if err != nil {
-			t.Fatal(err)
-		}
-		event, err := workflow.NewReviewWorkerResultEvent(workflow.EventID("setup-result:"+ref.ActionID), ref.ActionID, operation.Provider, definition.Digest(evidenceBody), evidence)
-		if err != nil {
-			t.Fatal(err)
-		}
-		event.Result.Execution = operation.Ref
-		accepted, _, err := f.Submit(event)
-		if err != nil || accepted.Status != "STAGED" || accepted.ActionID != ref.ActionID {
-			t.Fatal("original synthetic review did not wait for its termination", accepted, err)
-		}
-		_, run = submitFixtureExecutionObservation(t, f, operation, workflow.ExecutionEnded, workflow.ExecutionCompleted)
-		if len(run.ReviewVerifications) != 1 || run.ReviewVerifications[0].Execution != operation.Ref ||
-			run.ReviewVerifications[0].PayloadDigest != definition.Digest(evidenceBody) ||
-			run.ReviewVerifications[0].Review == nil || !reflect.DeepEqual(*run.ReviewVerifications[0].Review, evidence) || len(evidence.Findings) != 0 {
-			t.Fatal("independent actor did not receive the exact original zero-finding fixture", run.ReviewVerifications)
-		}
-		if role == review.StartReadiness {
-			if err := developmentplan.ValidateGranularity(plan); err != nil {
-				t.Fatal(err)
-			}
-			if err := developmentplan.ValidateProjectChecks(plan); err != nil {
-				t.Fatal(err)
-			}
-		}
-		candidate, err := f.PrepareControl(app.ControlInput{ReviewVerification: &app.ReviewVerificationInput{Digest: run.ReviewVerifications[0].Digest, Findings: []workflow.ReviewFindingVerification{}, Verification: []string{
-			"Compared the original Codex action and current confirmed revision in its exact issued material.",
-			"The original synthetic report has no findings; readiness preserves complete finite duties and passes project-check validation.",
-			"Read the complete original confirmed document and compared the retained raw report with the submitted fixture.",
-			"The original zero-finding report has no locations; its complete confirmed source bytes were compared directly.",
-			"The fixture's native Git input contains app.go; its declared command entry and component artifacts supply the normal responsibility.",
-			"Readiness assigns the original points to command or master integration while component DoD remains explicit.",
-			"The checked content concerns the issued product or readiness action and its confirmed input only.",
-			"The original report has zero findings, so no severity or user disposition is introduced.",
-		}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if accepted, _, err := confirmFacadeFixtureControl(t, f, candidate); err != nil || accepted.Status != "ACCEPTED" {
-			t.Fatal("independent synthetic review acceptance failed", accepted, err)
-		}
+		acceptFixtureReview(t, f, s, role, plan)
 	}
 	return plan
+}
+
+// acceptFixtureReview passes the issued review with a zero-finding report;
+// readiness reports the given plan.
+func acceptFixtureReview(t *testing.T, f *app.Application, s *codexScenario, role review.Action, plan *developmentplan.GranularityReview) {
+	t.Helper()
+	run, err := f.Drive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref workflow.WorkerMaterial
+	for id, pending := range run.PendingActions {
+		if pending.ReviewSeries == role {
+			ref = run.WorkerMaterials[id]
+		}
+	}
+	var material worker.Material
+	body, err := os.ReadFile(ref.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &material); err != nil {
+		t.Fatal(err)
+	}
+	if material.Input.Pending.ActionID != ref.ActionID || material.Input.Provider != "codex" || material.Input.Review == nil || material.Input.Review.Action != role || material.Input.Intake == nil || material.Input.Review.RequirementRevision != material.Input.Intake.RequirementRevision || material.Input.RequirementDocument.Content != strings.ReplaceAll(string(readTestFileBytes(t, filepath.Join(s.workspace, material.Input.Intake.RequirementSource))), "\r\n", "\n") {
+		t.Fatal("synthetic review differs from its original action and complete confirmed input")
+	}
+	operation := nativeFixtureOperation(t, f, s, ref)
+	submitFixtureExecutionObservation(t, f, operation, workflow.ExecutionStarted, "")
+	evidence := workflow.ReviewResultEvidence{Action: role, DispatchID: ref.ActionID, RequirementRevision: material.Input.Review.RequirementRevision, Status: "PASS", Findings: []review.Finding{}}
+	if role == review.StartReadiness {
+		for i := range plan.Batches {
+			if plan.Batches[i].Owner == "" || plan.Batches[i].Owner == "master-merge" {
+				plan.Batches[i].RequirementPoints = requirement.PointIDs(material.Input.RequirementPoints)
+			}
+		}
+		evidence.GranularityReview = plan
+	}
+	evidenceBody, err := json.Marshal(evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := testkit.NewReviewWorkerResultEvent(workflow.EventID("setup-result:"+ref.ActionID), ref.ActionID, operation.Provider, definition.Digest(evidenceBody), evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Result.Execution = operation.Ref
+	accepted, _, err := f.Submit(event)
+	if err != nil || accepted.Status != "STAGED" || accepted.ActionID != ref.ActionID {
+		t.Fatal("original synthetic review did not wait for its termination", accepted, err)
+	}
+	_, run = submitFixtureExecutionObservation(t, f, operation, workflow.ExecutionEnded, workflow.ExecutionCompleted)
+	if len(run.ReviewVerifications) != 1 || run.ReviewVerifications[0].Execution != operation.Ref ||
+		run.ReviewVerifications[0].PayloadDigest != definition.Digest(evidenceBody) ||
+		run.ReviewVerifications[0].Review == nil || !reflect.DeepEqual(*run.ReviewVerifications[0].Review, evidence) || len(evidence.Findings) != 0 {
+		t.Fatal("independent actor did not receive the exact original zero-finding fixture", run.ReviewVerifications)
+	}
+	if role == review.StartReadiness {
+		if err := developmentplan.ValidateGranularity(plan); err != nil {
+			t.Fatal(err)
+		}
+		if err := developmentplan.ValidateProjectChecks(plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidate, err := f.PrepareControl(app.ControlInput{ReviewVerification: &app.ReviewVerificationInput{Digest: run.ReviewVerifications[0].Digest, Findings: []workflow.ReviewFindingVerification{}, Verification: []string{
+		"Compared the original Codex action and current confirmed revision in its exact issued material.",
+		"The original synthetic report has no findings; readiness preserves complete finite duties and passes project-check validation.",
+		"Read the complete original confirmed document and compared the retained raw report with the submitted fixture.",
+		"The original zero-finding report has no locations; its complete confirmed source bytes were compared directly.",
+		"The fixture's native Git input contains app.go; its declared command entry and component artifacts supply the normal responsibility.",
+		"Readiness assigns the original points to command or master integration while component DoD remains explicit.",
+		"The checked content concerns the issued product or readiness action and its confirmed input only.",
+		"The original report has zero findings, so no severity or user disposition is introduced.",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted, _, err := f.SubmitControl(host.Call{}, candidate, nil); err != nil || accepted.Status != "ACCEPTED" {
+		t.Fatal("independent synthetic review acceptance failed", accepted, err)
+	}
 }
 
 func stageNativeDevelopment(t *testing.T, f *app.Application, s *codexScenario) (workflow.WorkerMaterial, workflow.WorkerInput) {
@@ -1063,14 +1083,8 @@ func confirmFixtureReviewDecisions(t *testing.T, f *app.Application) app.Run {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted, _, err := f.SubmitUserControl(host.Call{}, candidate, func(value any) error {
-		if !reflect.DeepEqual(value, candidate) {
-			return fmt.Errorf("fixture user confirmation changed the original grouped review decisions")
-		}
-		return nil
-	})
-	if err != nil || accepted.Status != "ACCEPTED" || accepted.EventID != string(candidate.Event.ID) {
-		t.Fatal("original grouped review decisions were not accepted", accepted, err)
+	if _, _, err := confirmFacadeFixtureControl(t, f, candidate); err != nil {
+		t.Fatal("original grouped review decisions were not accepted", err)
 	}
 	run, err := f.Drive()
 	if err != nil {
@@ -1081,9 +1095,9 @@ func confirmFixtureReviewDecisions(t *testing.T, f *app.Application) app.Run {
 
 func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 	t.Parallel()
-	f, _, s, binary := engineNativeFixture(t, true)
+	f, s := engineNativeDevelopmentFixture(t)
 	ref, input := stageNativeDevelopment(t, f, s)
-	operation := nativeFixtureOperation(t, f, ref)
+	operation := nativeFixtureOperation(t, f, s, ref)
 	if !vcs.SamePath(operation.Workspace, input.Validation.Workspace.Path) {
 		t.Fatal("development execution did not retain the original workspace", operation.Workspace)
 	}
@@ -1095,24 +1109,20 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 	s.peer.Answer = nil
 	s.peer.Configuration["sandbox"] = map[string]any{"type": "workspaceWrite"}
 	s.save(t)
-	cmd := s.command(binary, "workflow", "drive", "--root", fRoot(ref), "--run-id", s.runID, "--machine")
-	out, err := cmd.CombinedOutput()
-	if err := os.WriteFile(filepath.Join(s.config, "consumer.json"), out, 0600); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	for current := &operation; current != nil; {
+		advanced := consumeFixtureExecution(t, ctx, f, s, *current, workflow.ExecutionEnded)
+		current = nil
+		for _, next := range advanced.Operations {
+			if next.Material.ActionID == ref.ActionID {
+				current = &next
+			}
+		}
 	}
+	run, err := f.Show()
 	if err != nil {
-		t.Fatalf("automatic continuation: %v %s", err, out)
-	}
-	var response struct {
-		Boundary string            `json:"boundary"`
-		Run      app.Run           `json:"run"`
-		Blocked  map[string]string `json:"blocked"`
-	}
-	if err := json.Unmarshal(out, &response); err != nil {
 		t.Fatal(err)
-	}
-	if response.Boundary != "ASK" || len(response.Blocked) != 0 {
-		t.Fatalf("original continuation did not reach its actual next decision: %s", out)
 	}
 	actionRoot := filepath.Dir(operation.Directory)
 	entries, err := os.ReadDir(actionRoot)
@@ -1122,8 +1132,8 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 	entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
 		return !entry.IsDir()
 	})
-	if len(entries) != 3 {
-		t.Fatalf("wanted two partials and complete in one action: %d", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("wanted a partial and its completion in one action: %d", len(entries))
 	}
 	identity := ""
 	digests := map[string]bool{}
@@ -1152,13 +1162,13 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 		}
 		digests[textOf(material["digest"])] = true
 	}
-	if len(digests) != 3 || nativePeerTurns(t, s) != 4 {
-		t.Fatalf("native task progress or independent gate counts differ: materials=%d turns=%d", len(digests), nativePeerTurns(t, s))
+	if len(digests) != 1 || nativePeerTurns(t, s) != 2 {
+		t.Fatalf("native task progress differs: materials=%d turns=%d", len(digests), nativePeerTurns(t, s))
 	}
 	var envelope struct {
 		Content workflow.State `json:"content"`
 	}
-	stateBody, err := os.ReadFile(filepath.Join(fRoot(ref), app.EngineNamespace, s.runID, "state.json"))
+	stateBody, err := os.ReadFile(filepath.Join(f.Root(), app.EngineNamespace, s.runID, "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1169,213 +1179,147 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, recorded := envelope.Content.Cost.Dispatches[ref.ActionID]
-	if !recorded || entry.InputCacheMissTokens != usage.InputCacheMissTokens || entry.InputCacheHitTokens != usage.InputCacheHitTokens || entry.OutputTokens != usage.OutputTokens {
-		t.Fatalf("original dispatch cost lost native continuation usage: ledger=%+v actual=%+v", entry, usage)
+	attempt, _, err := envelope.Content.Execution(operation.Ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, record := range response.Run.RecoveryRecords {
+	var metered workflow.DispatchCost
+	for _, execution := range attempt.Executions {
+		entry := envelope.Content.Cost.Dispatches[execution.ID]
+		metered.InputCacheMissTokens += entry.InputCacheMissTokens
+		metered.InputCacheHitTokens += entry.InputCacheHitTokens
+		metered.OutputTokens += entry.OutputTokens
+	}
+	if metered.InputCacheMissTokens != usage.InputCacheMissTokens || metered.InputCacheHitTokens != usage.InputCacheHitTokens || metered.OutputTokens != usage.OutputTokens {
+		t.Fatalf("original dispatch cost lost native continuation usage: ledger=%+v actual=%+v", metered, usage)
+	}
+	for _, record := range run.RecoveryRecords {
 		if record.ActionID == ref.ActionID {
 			t.Fatal("normal unfinished work was routed as a recovery attempt")
+		}
+	}
+	// Let the checks that follow the completed development finish.
+	for range 2 {
+		if advanced, err := f.AdmitAndAdvance(ctx, s.session); err != nil || len(advanced.Blocked) != 0 {
+			t.Fatal("completed development did not reach its checks", advanced.Blocked, err)
 		}
 	}
 	t.Logf("original_action=%s original_attempt=%s native_identity=%s material_count=%d real_turns=%d", ref.ActionID, ref.AttemptID, identity, len(digests), nativePeerTurns(t, s))
 }
 
-func TestWorkflowCarriesOriginalLiveNativeTask(t *testing.T) {
-	t.Parallel()
-	f, _, s, binary := engineNativeFixture(t, true)
-	ref, input := stageNativeDevelopment(t, f, s)
-	operation := nativeFixtureOperation(t, f, ref)
-	if !vcs.SamePath(operation.Workspace, input.Validation.Workspace.Path) {
-		t.Fatal("live execution did not retain the original workspace", operation.Workspace)
-	}
-	s.useIssuedExecution(t, operation)
-	s.workspace = operation.Workspace
-	directory := operation.Directory
-	s.peer.Mode, s.peer.WorkerAction, s.peer.WorkerAttempt, s.peer.Answer = "workflow-held", ref.ActionID, ref.AttemptID, nil
-	s.peer.Configuration["sandbox"] = map[string]any{"type": "workspaceWrite"}
-	s.save(t)
-	cmd := s.command(binary, "workflow", "drive", "--root", fRoot(ref), "--run-id", s.runID, "--machine")
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	state := func() workflow.State {
-		t.Helper()
-		var envelope struct {
-			Content workflow.State `json:"content"`
+// consumeFixtureExecution performs an issued execution until it reports the
+// wanted fact and admits that fact.
+func consumeFixtureExecution(t *testing.T, ctx context.Context, f *app.Application, s *codexScenario, operation workflow.ExecutionOperation, wanted workflow.ExecutionObservationKind) app.AdvanceResult {
+	t.Helper()
+	t.Cleanup(func() { _ = StopNativeJob(operation.Directory) })
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		fact, err := PerformExecution(ctx, operation, ExecutionServices{})
+		if err != nil || fact.Ref != operation.Ref || fact.RequestDigest != operation.RequestDigest {
+			logNativeFixtureEvidence(t, operation.Directory)
+			t.Fatalf("original execution was not observed: %+v %v", fact, err)
 		}
-		body, err := os.ReadFile(filepath.Join(fRoot(ref), app.EngineNamespace, s.runID, "state.json"))
+		operation.Kind = workflow.ExecutionObserve
+		if fact.Kind != wanted {
+			continue
+		}
+		event, err := workflow.NewExecutionObservationEvent(fact)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(body, &envelope); err != nil {
-			t.Fatal(err)
+		advanced, err := f.AdmitAndAdvance(ctx, s.session, event)
+		if err != nil || advanced.Acceptance == nil || advanced.Acceptance.Status != "ACCEPTED" || len(advanced.Blocked) != 0 {
+			logNativeFixtureEvidence(t, operation.Directory)
+			t.Fatalf("original execution was not admitted: %+v %+v %v %v", fact, advanced.Acceptance, advanced.Blocked, err)
 		}
-		return envelope.Content
+		return advanced
 	}
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-	release := func() {
-		if err := os.WriteFile(filepath.Join(s.config, "release-turn"), nil, 0600); err != nil {
-			t.Error(err)
-		}
-	}
-	defer release()
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("consumer ended before original held turn: %v %s", err, out.Bytes())
-		default:
-		}
-		snapshot := state()
-		_, execution, err := snapshot.Execution(operation.Ref)
-		if err == nil && execution.Observed != nil && execution.Observed.Ref == operation.Ref && execution.Observed.Kind == workflow.ExecutionRunning {
-			if _, err := NativeStartEvidence(operation.Provider, directory, ExecutionServices{}); err == nil {
-				break
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	documentPath := filepath.Join(fRoot(ref), filepath.FromSlash(input.Intake.RequirementSource))
-	documentBytes, err := os.ReadFile(documentPath)
+}
+
+func TestWorkflowCarriesOriginalLiveNativeTask(t *testing.T) {
+	t.Parallel()
+	f, s := engineNativeDevelopmentFixture(t)
+	ref, _ := stageNativeDevelopment(t, f, s)
+	operation := nativeFixtureOperation(t, f, s, ref)
+	directory := operation.Directory
+	s.useIssuedExecution(t, operation)
+	s.workspace = operation.Workspace
+	s.peer.Mode, s.peer.WorkerAction, s.peer.WorkerAttempt, s.peer.Answer = "workflow-held", ref.ActionID, ref.AttemptID, nil
+	s.peer.Configuration["sandbox"] = map[string]any{"type": "workspaceWrite"}
+	s.save(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	consumeFixtureExecution(t, ctx, f, s, operation, workflow.ExecutionRunning)
+	operation.Kind = workflow.ExecutionObserve
+	identity := awaitNativeFixtureTurn(t, operation)
+	change, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlRequestRequirementChange})
 	if err != nil {
 		t.Fatal(err)
 	}
-	documentBytes = append(documentBytes, '\n')
-	run, err := f.Show()
-	if err != nil {
-		t.Fatal(err)
+	_, asked, err := f.SubmitConversationControl(host.Call{}, change)
+	if err != nil || len(asked.PendingAsks) != 1 || !NativeJobAlive(directory) || nativePeerTurns(t, s) != 1 {
+		t.Fatal("the requirement Ask lost its independent original job", asked.PendingAsks, err)
 	}
+	documentPath := filepath.Join(f.Root(), "requirements.md")
+	documentBytes := append(readTestFileBytes(t, documentPath), '\n')
 	if err := os.WriteFile(documentPath, documentBytes, 0600); err != nil {
 		t.Fatal(err)
 	}
-	intake, err := app.PrepareIntake(fRoot(ref), input.Intake.RequirementSource, input.Intake.SolutionSource, nil, true)
+	intake, err := app.PrepareIntake(f.Root(), "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var choices []app.WorkChoice
-	for _, work := range run.RequirementWork {
+	for _, work := range asked.RequirementWork {
 		choices = append(choices, app.WorkChoice{Disposition: workflow.RequirementWorkCarry, Reason: "Formatting preserves this original duty " + work.ActionID})
 	}
-	impact := &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, TransitiveImpacts: []string{}, CarryReasons: []string{"same original inputs and obligations"}}
-	change, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlRequestRequirementChange, Requirement: &app.RequirementChangeInput{Classification: workflow.RequirementClassificationPreserved, Work: choices, Impact: *impact}})
+	carry, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlRequestRequirementChange, Ask: 1, Requirement: &app.RequirementChangeInput{Classification: workflow.RequirementClassificationPreserved, Work: choices,
+		Impact: workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, CarryReasons: []string{"same original inputs and obligations"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err = confirmFacadeFixtureControl(t, f, change)
+	_, run, err := confirmFacadeFixtureControl(t, f, carry)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for {
-		run, err = f.Show()
-		if err != nil {
-			t.Fatal(err)
-		}
-		ask := run.PendingRequirementAsk
-		if ask == nil {
-			t.Fatal("original requirement ask missing")
-		}
-		askPosition := slices.IndexFunc(run.PendingAsks, func(pending app.PendingAskFace) bool {
-			return pending.RequestID == ask.RequestID
-		}) + 1
-		confirmation, err := f.PrepareControl(app.ControlInput{Ask: askPosition, Choice: "proceed", Reason: "Explicitly carry every unchanged original duty"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, run, err = confirmFacadeFixtureControl(t, f, confirmation)
-		if err == nil {
-			break
-		}
-		var rejected *workflow.RejectedError
-		if !errors.As(err, &rejected) || rejected.Code != workflow.CodeStaleFreshness {
-			t.Fatal(err)
-		}
+	if run.WorkerMaterials[ref.ActionID] != ref {
+		t.Fatal("explicit carry replaced the live worker's issued material", run.WorkerMaterials)
 	}
-	carried, ok := run.WorkerMaterials[ref.ActionID]
-	if !ok || carried.AttemptID != ref.AttemptID || carried.Digest == ref.Digest {
-		t.Fatal("explicit carry did not preserve logical identity with new material")
+	if state := readNativeFixtureState(t, f.Root(), s.runID); state.RequirementRevision() != intake.Revision ||
+		!bytes.Equal(readTestFileBytes(t, documentPath), documentBytes) {
+		t.Fatal("confirmed carry differs from its source document", state.RequirementRevision())
 	}
-	confirmedBytes, err := os.ReadFile(documentPath)
-	if err != nil || !bytes.Equal(confirmedBytes, documentBytes) {
-		t.Fatal("confirmed carry changed its original source document", err)
-	}
-	materialBytes, err := os.ReadFile(carried.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var material worker.Material
-	if err := json.Unmarshal(materialBytes, &material); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(material.Input.RequirementDocument, *intake.RequirementDocument) || !reflect.DeepEqual(material.Input.Intake.Artifacts, intake.IntakeCandidate.Artifacts) || !reflect.DeepEqual(material.Input.Materials, intake.Materials) {
-		t.Fatal("carried material differs from its confirmed source document", material.Input.Intake.Artifacts, material.Input.Materials)
-	}
-	// Keep the actual host turn active across foreground polling of the carried input.
-	time.Sleep(300 * time.Millisecond)
 	if !NativeJobAlive(directory) {
 		t.Fatal("original turn ended before carry was exercised")
 	}
-	release()
-	if err := <-done; err != nil {
-		t.Fatalf("carried consumer: %v %s", err, out.Bytes())
-	}
-	// The requirement Ask returns foreground control while the original job
-	// runs. Its confirmed carry is collected by the same public consumer.
-	collected, err := s.command(binary, "workflow", "drive", "--root", fRoot(ref), "--run-id", s.runID, "--machine").CombinedOutput()
-	if err != nil {
-		t.Fatalf("collect original carried job: %v %s", err, collected)
-	}
-	out.Reset()
-	out.Write(collected)
-	var response struct {
-		Boundary string            `json:"boundary"`
-		Run      app.Run           `json:"run"`
-		Blocked  map[string]string `json:"blocked"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+	if err := os.WriteFile(filepath.Join(s.config, "release-turn"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if response.Boundary != "ASK" || len(response.Blocked) != 0 {
-		t.Fatalf("carried original task blocked: %s", out.Bytes())
+	consumeFixtureExecution(t, ctx, f, s, operation, workflow.ExecutionEnded)
+	var source map[string]any
+	for range 2 {
+		if advanced, err := f.AdmitAndAdvance(ctx, s.session); err != nil || len(advanced.Blocked) != 0 {
+			t.Fatal("original development did not reach its checks", advanced.Blocked, err)
+		}
+		recovered, err := NativeJobSource("codex", directory, ExecutionServices{})
+		if err != nil || recovered["identity"] != identity || source != nil && !proofcodec.ValuesEqual(recovered, source) {
+			t.Fatal("collection or replay changed the original source", err)
+		}
+		source = recovered
+		entries, err := os.ReadDir(filepath.Dir(directory))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return !entry.IsDir() })
+		if len(entries) != 1 || nativePeerTurns(t, s) != 1 {
+			t.Fatalf("carried live duty started another invocation: %d turns=%d", len(entries), nativePeerTurns(t, s))
+		}
 	}
-	entries, err := os.ReadDir(filepath.Dir(directory))
-	if err != nil {
+	if readNativeFixtureState(t, f.Root(), s.runID).Results[ref.ActionID].Outcome != workflow.OutcomePass {
+		t.Fatal("original carried result was not accepted")
+	}
+	if _, err := NativeWorkerResultEvidence("codex", directory, source, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
-		return !entry.IsDir()
-	})
-	if len(entries) != 1 {
-		t.Fatalf("carried live logical duty started another invocation: %d", len(entries))
-	}
-	source, err := NativeJobSource("codex", directory, ExecutionServices{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := NativeResultEvidence("codex", directory, source, ExecutionServices{}); err != nil {
-		t.Fatal(err)
-	}
-	if state().Results[ref.ActionID].Outcome != workflow.OutcomePass {
-		t.Fatal("original carried result not accepted")
-	}
-	if nativePeerTurns(t, s) != 2 {
-		t.Fatalf("original developer plus independent gate turns=%d", nativePeerTurns(t, s))
-	}
-	if _, err := s.command(binary, "workflow", "drive", "--root", fRoot(ref), "--run-id", s.runID, "--machine").CombinedOutput(); err != nil {
-		t.Fatal(err)
-	}
-	if nativePeerTurns(t, s) != 2 {
-		t.Fatal("repeat drive replayed carried native task")
-	}
-	t.Logf("action=%s attempt=%s material_before=%s material_after=%s original_identity=%s", ref.ActionID, ref.AttemptID, ref.Digest, carried.Digest, source["identity"])
-}
-
-func fRoot(ref workflow.WorkerMaterial) string {
-	return filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(ref.Path)))))
 }
 
 func TestWorkflowExecutesOnlyOriginalSignedResumeAndTermination(t *testing.T) {
@@ -1642,36 +1586,13 @@ func nativeFixtureRPCRequests(t *testing.T, s *codexScenario, method string) []a
 func TestWorkflowCancelsOriginalAcknowledgedNativeTurn(t *testing.T) {
 	t.Parallel()
 	f, ref, s, binary := engineNativeFixture(t, true)
-	operation := nativeFixtureOperation(t, f, ref)
+	operation := nativeFixtureOperation(t, f, s, ref)
 	s.useIssuedExecution(t, operation)
 	s.peer.Mode = "wait"
 	s.save(t)
 	t.Cleanup(func() { _ = StopNativeJob(operation.Directory) })
-	started := driveNativeFixture(t, s, binary)
-	if started.Boundary != "WAIT" || started.Run.RunID != s.runID {
-		t.Fatal("consumer did not leave its original worker running", started.Boundary, started.Blocked)
-	}
-	deadline := time.Now().Add(40 * time.Second)
-	var identity string
-	for {
-		run, err := f.Show()
-		if err != nil {
-			t.Fatal(err)
-		}
-		attempt := run.Attempts[operation.Ref.Task]
-		if execution, ok := attempt.CurrentExecution(); ok && execution.Observed != nil &&
-			execution.Observed.Ref == operation.Ref && execution.Observed.RequestDigest == operation.RequestDigest &&
-			execution.Observed.Kind == workflow.ExecutionRunning {
-			if identity, err = nativeFixtureTurnIdentity(operation); err == nil {
-				break
-			}
-		}
-		if !NativeJobAlive(operation.Directory) || time.Now().After(deadline) {
-			logNativeFixtureEvidence(t, operation.Directory)
-			t.Fatal("original execution did not acknowledge its native turn", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	foreground := startNativeFixtureDrive(t, s, binary)
+	identity := awaitNativeFixtureTurn(t, operation)
 	candidate, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlAbort, Reason: "Abort the active native fixture"})
 	if err != nil {
 		t.Fatal(err)
@@ -1696,8 +1617,8 @@ func TestWorkflowCancelsOriginalAcknowledgedNativeTurn(t *testing.T) {
 		accepted.Status != "ACCEPTED" || accepted.EventID != string(candidate.Event.ID) {
 		t.Fatal("conversation control did not retain the original candidate", accepted, err)
 	}
-	response := driveNativeFixture(t, s, binary)
-	deadline = time.Now().Add(40 * time.Second)
+	response := <-foreground
+	deadline := time.Now().Add(40 * time.Second)
 	for response.Boundary == "WAIT" && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 		response = driveNativeFixture(t, s, binary)
@@ -1809,7 +1730,7 @@ func TestNativeStartEvidenceUsesActualAcknowledgement(t *testing.T) {
 
 func TestWorkflowConsumesReleasedChildAndShowsOriginalPlan(t *testing.T) {
 	t.Parallel()
-	f, _, s, _ := engineNativeFixtureWith(t, true, []string{"blackbox"})
+	f, s := engineNativeDevelopmentFixture(t, "blackbox")
 	plan := stageNativeReviews(t, f, s, "core", "tooling", "master-merge")
 	run, err := f.Show()
 	if err != nil || !reflect.DeepEqual(run.Review.ReadinessProposal, plan) {
@@ -1824,7 +1745,7 @@ func TestWorkflowConsumesReleasedChildAndShowsOriginalPlan(t *testing.T) {
 	}
 	start := func(owner *app.Application, material workflow.WorkerMaterial) workflow.ExecutionOperation {
 		t.Helper()
-		operation := nativeFixtureOperation(t, owner, material)
+		operation := nativeFixtureOperation(t, owner, s, material)
 		s.useIssuedExecution(t, operation)
 		s.workspace = operation.Workspace
 		s.save(t)
@@ -1861,7 +1782,17 @@ func TestWorkflowConsumesReleasedChildAndShowsOriginalPlan(t *testing.T) {
 		t.Fatal("confirmed plan did not issue its independent merge duty")
 	}
 	s.peer.Mode = "workflow-held"
-	s.peer.Answer = nil
+	mergeCase := func(scenario, arguments string) map[string]any {
+		return map[string]any{
+			"scenario": scenario, "publicEntry": "go run app.go", "preconditions": "the merged workspace",
+			"steps": "run the program once", "oracle": "exit code 0 and one line of completion text",
+			"operations": []any{map[string]any{"kind": "SHELL", "command": "go run app.go" + arguments}},
+		}
+	}
+	s.peer.Answer = codexPlain(t, map[string]any{
+		"cases":    []any{mergeCase("SUCCESS", ""), mergeCase("BOUNDARY", " unused")},
+		"coverage": [][]int{{1, 2}},
+	}).(map[string]any)
 	s.peer.Configuration["sandbox"] = map[string]any{"type": "workspaceWrite"}
 	mergeOperation := start(f, merge)
 	deadline := time.Now().Add(20 * time.Second)
@@ -1886,39 +1817,40 @@ func TestWorkflowConsumesReleasedChildAndShowsOriginalPlan(t *testing.T) {
 	if len(childRun.WorkerMaterials) != 1 {
 		t.Fatal("child did not receive its original development duty", childRun.WorkerMaterials)
 	}
-	s.peer.Mode = "workflow-decision"
+	s.peer.Mode, s.peer.Answer = "workflow-decision", nil
 	var operation workflow.ExecutionOperation
 	for _, material := range childRun.WorkerMaterials {
 		operation = start(child, material)
 	}
 	source := waitForSource(operation)
-	_, digest, identity, err := NativeResultEvidence(operation.Provider, operation.Directory, source, ExecutionServices{})
+	evidence, err := NativeWorkerResultEvidence(operation.Provider, operation.Directory, source, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if acknowledged, err := NativeStartEvidence(operation.Provider, operation.Directory, ExecutionServices{}); err != nil ||
-		acknowledged != identity || source["provider"] != operation.Provider {
+		acknowledged != evidence.Identity || source["provider"] != operation.Provider {
 		t.Fatal("child source differs from its original native acknowledgement", err)
 	}
+	observer := s.session
+	observer.ObserveOnly = true
 	observe := func() app.Run {
 		t.Helper()
 		deadline := time.Now().Add(20 * time.Second)
 		for {
-			response, err := f.AdmitAndAdvance(context.Background(), app.Session{ObserveOnly: true})
+			response, err := f.AdmitAndAdvance(context.Background(), observer)
 			childView, found := response.Children[childRun.RunID]
-			if err == nil && found && len(response.Children) == 2 && len(childView.PendingAsks) == 1 && nativePeerTurns(t, s) == 2 {
+			if err == nil && found && len(response.Children) == 2 && len(childView.RecoveryRecords) == 1 && nativePeerTurns(t, s) == 2 {
 				return childView
 			}
 			if err != nil || time.Now().After(deadline) {
-				t.Fatal("parent did not retain the original child decision once", response.Blocked, err)
+				t.Fatal("parent did not retain the original child interruption once", response.Blocked, childView.RecoveryRecords, err)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	childView := observe()
-	ask := childView.PendingAsks[0]
-	if ask.Control != workflow.ControlRecovery || !NativeJobAlive(mergeOperation.Directory) {
-		t.Fatal("child recovery decision interrupted the original independent parent duty", ask)
+	if !NativeJobAlive(mergeOperation.Directory) {
+		t.Fatal("child interruption stopped the original independent parent duty")
 	}
 	var envelope struct {
 		Content workflow.State `json:"content"`
@@ -1939,22 +1871,19 @@ func TestWorkflowConsumesReleasedChildAndShowsOriginalPlan(t *testing.T) {
 		t.Fatal("child execution lost its exact inherited plan", err)
 	}
 	const reason = "The gate peer needs an explicit user decision"
-	results := envelope.Content.RecoverableResults[operation.Material.ActionID]
-	if !slices.ContainsFunc(results, func(result workflow.WorkerResult) bool {
-		return result.Execution == operation.Ref && result.PayloadDigest == digest &&
-			result.FailureClass == definition.FailureUserActionRequired && result.InterruptionReason == reason
-	}) || !slices.ContainsFunc(envelope.Content.RecoveryRecords, func(record workflow.RecoveryRecord) bool {
-		return record.ActionID == operation.Material.ActionID && record.RequestID == ask.RequestID &&
-			record.Class == definition.FailureUserActionRequired && record.InterruptionReason == reason
+	result, found := envelope.Content.WorkerSubmission(operation.Ref, evidence.Digest, evidence.SourceResult)
+	if !found || result.FailureClass != definition.FailureAgentRecoverable || result.InterruptionReason != reason || !slices.ContainsFunc(envelope.Content.RecoveryRecords, func(record workflow.RecoveryRecord) bool {
+		return record.ActionID == operation.Material.ActionID && record.AttemptID == operation.Ref.AttemptID &&
+			record.Class == definition.FailureAgentRecoverable && record.InterruptionReason == reason
 	}) {
-		t.Fatal("child Ask lost its original native result, cause or request")
+		t.Fatal("child interruption lost its original native result, cause or attempt", result, envelope.Content.RecoveryRecords)
 	}
 	if err := os.WriteFile(filepath.Join(s.config, "release-turn"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	waitForSource(mergeOperation)
-	if replayed := observe(); replayed.PendingAsks[0].RequestID != ask.RequestID {
-		t.Fatal("parent replay changed its original child decision")
+	if replayed := observe(); !reflect.DeepEqual(replayed.RecoveryRecords, childView.RecoveryRecords) {
+		t.Fatal("parent replay changed its original child interruption")
 	}
 }
 
@@ -1966,22 +1895,8 @@ func TestWorkflowSupplementaryDeliveryRetainsAcknowledgementAfterResultFailure(t
 	s.peer.Mode, s.peer.Answer, s.peer.MessageText = "workflow-retry", nil, message
 	s.save(t)
 	retainOriginalNativeRetry(t, operation)
-	if first := driveNativeFixture(t, s, binary); len(first.Blocked) != 0 {
-		t.Fatal("original native worker could not start", first.Blocked)
-	}
-	deadline := time.Now().Add(25 * time.Second)
-	var thread string
-	for {
-		var err error
-		thread, err = nativeFixtureTurnIdentity(operation)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) || NativeJobStopped(operation.Directory) {
-			t.Fatal("original native turn did not acknowledge startup", err)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	foreground := startNativeFixtureDrive(t, s, binary)
+	thread := awaitNativeFixtureTurn(t, operation)
 	originalAck := readTestFileBytes(t, filepath.Join(operation.Directory, "native-source.json"))
 	source, err := decodeNativeJSON(originalAck)
 	if err != nil {
@@ -1993,6 +1908,9 @@ func TestWorkflowSupplementaryDeliveryRetainsAcknowledgementAfterResultFailure(t
 	if err != nil || json.Unmarshal(out, &queued) != nil || queued.ID == "" || queued.Text != message ||
 		queued.ActionID != material.ActionID || queued.AttemptID != material.AttemptID {
 		t.Fatalf("could not queue the original supplementary input: %v %s", err, out)
+	}
+	if stopped := <-foreground; len(stopped.Blocked) != 0 {
+		t.Fatal("original native worker did not reach its judgment", stopped.Blocked)
 	}
 	waitForStoppedNativeWork(t, f, operation)
 	run, err := f.Show()

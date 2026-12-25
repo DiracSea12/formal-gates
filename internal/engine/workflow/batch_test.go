@@ -24,7 +24,7 @@ func TestBatchCompleteDerivation(t *testing.T) {
 		t.Error("all-terminal members must derive batch complete")
 	}
 	// 任一成员未终态（各非终态状态逐一验证）→ 未完成。
-	for _, s := range []TaskStatus{TaskQueued, TaskIssued, TaskRunning, TaskValidating} {
+	for _, s := range []TaskStatus{TaskQueued, TaskIssued} {
 		statuses := map[TaskKey]TaskStatus{impl: TaskTerminal, qa: s}
 		if b.Complete(statuses) {
 			t.Errorf("member status %s must keep batch incomplete", s)

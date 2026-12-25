@@ -35,22 +35,22 @@ func (e *Engine) businessTask(key TaskKey) bool {
 // A transient host failure, whether observed at termination or reported by the
 // worker, consumes no business attempt (formal-flow.md 开发与快照), nor does a
 // report of what keeps the worker from going on.
-func (s *State) endInvalidAttempt(actionID, status string, rejection *RejectedError, record WorkerResult, nextRevision uint64) error {
+func (s *State) endInvalidAttempt(actionID, status string, rejection *RejectedError, record WorkerResult, nextRevision uint64) (resultCompletion, error) {
 	reason := rejection.Detail
 	transient := record.Outcome == OutcomeRuntimeError && record.FailureClass == definition.FailureTransientEngine && record.InvalidReason == ""
 	counted := false
 	if record.Execution.ExecutionID != "" {
 		_, execution, err := s.Execution(record.Execution)
 		if err != nil {
-			return err
+			return resultCompletion{}, err
 		}
 		if execution.Termination() == nil {
-			return rejection
+			return resultCompletion{}, rejection
 		}
 		if execution.externallyInterrupted() || execution.frozenWrite() != nil && record.Outcome == OutcomeRuntimeError &&
 			record.FailureClass == definition.FailureAgentRecoverable && record.InvalidReason == "" {
 			s.archiveObsoleteResult(record)
-			return s.retireStoppedExecution(record.Execution, reason)
+			return resultCompletion{}, s.retireStoppedExecution(record.Execution, reason)
 		}
 		counted = execution.countedTerminalTurn()
 	}
@@ -60,14 +60,14 @@ func (s *State) endInvalidAttempt(actionID, status string, rejection *RejectedEr
 		pending = PendingAction{ActionID: actionID, Task: attempt.Task, Step: string(attempt.Step), AttemptID: attempt.ID}
 	}
 	if !ok {
-		return &RejectedError{Code: CodeUnknownAction, Detail: "invalid result has no current dispatch"}
+		return resultCompletion{}, &RejectedError{Code: CodeUnknownAction, Detail: "invalid result has no current dispatch"}
 	}
 	s.RejectedResults[actionID] = RejectedResult{ActionID: actionID, AttemptID: attempt.ID, Task: pending.Task, Status: status, Reason: reason, ActualError: rejection.ActualError, DeferralImpact: rejection.DeferralImpact, SuggestedChange: rejection.SuggestedChange, Payload: record}
 	if !counted && !transient && record.BlockingFact == "" {
 		attempt.consume()
 	}
 	s.endBusinessAttempt(pending, attempt, status+": "+reason, nextRevision)
-	return nil
+	return resultCompletion{Recovery: RecoveryWait}, nil
 }
 
 // endBusinessAttempt owns finite execution completion; wire evidence stays in

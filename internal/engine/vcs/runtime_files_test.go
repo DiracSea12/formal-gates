@@ -19,15 +19,11 @@ func TestRegisteredRuntimeFilesPreserveUserAndTrackedChanges(t *testing.T) {
 				p, _ = nativeFixture(t, name)
 			}
 			tool := ".zcode/skills/formal-gates/prompts/action.md"
-			resources := ".formal-gates-resources"
 			writeRuntimeStatusFile(t, p.root, tool, "installed tool\n")
-			if err := os.MkdirAll(filepath.Join(p.root, resources), 0700); err != nil {
-				t.Fatal(err)
-			}
 			if err := p.VerifyReady(); err == nil {
 				t.Fatal("unbound names were treated as tool ownership")
 			}
-			inventory := RuntimeFiles{Files: []string{CanonicalPath(filepath.Join(p.root, tool))}, EmptyDirectories: []string{CanonicalPath(filepath.Join(p.root, resources))}}
+			inventory := RuntimeFiles{Files: []string{CanonicalPath(filepath.Join(p.root, tool))}}
 			p.WithRuntimeFiles(inventory)
 			for _, current := range []*Provider{p, p.At(p.root)} {
 				if err := current.VerifyReady(); err != nil {
@@ -37,7 +33,7 @@ func TestRegisteredRuntimeFilesPreserveUserAndTrackedChanges(t *testing.T) {
 					t.Fatalf("tool changed paths=%v error=%v", paths, err)
 				}
 			}
-			users := []string{".zcode/skills/formal-gates/prompts/user.md", ".zcode/another-skill/user.md", ".gates/token-cap.json", resources + "/user.md"}
+			users := []string{".zcode/skills/formal-gates/prompts/user.md", ".zcode/another-skill/user.md", ".gates/token-cap.json"}
 			for _, path := range users {
 				writeRuntimeStatusFile(t, p.root, path, "user bytes: "+path+"\n")
 			}

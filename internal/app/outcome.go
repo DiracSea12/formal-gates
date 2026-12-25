@@ -57,7 +57,7 @@ func (f *Application) outcome(run Run) (Outcome, error) {
 }
 
 func (f *Application) deliveredOutcome(s *workflow.State) (Outcome, error) {
-	outcome := Outcome{Version: vcs.Revision(s.PromotedSnapshot), Batches: s.ConfirmedDeliverables(), Cases: s.CaseTallies()}
+	outcome := Outcome{Version: vcs.Revision(s.PromotedSnapshot()), Batches: s.ConfirmedDeliverables(), Cases: s.CaseTallies()}
 	summary, err := f.readSummary()
 	if err != nil {
 		return outcome, err
@@ -67,7 +67,7 @@ func (f *Application) deliveredOutcome(s *workflow.State) (Outcome, error) {
 		return outcome, err
 	}
 	outcome.ElapsedMillis = elapsedMillis(s.StartedAt, completed)
-	outcome.Committed, err = f.changedFiles(s.BaseSnapshot, s.PromotedSnapshot)
+	outcome.Committed, err = f.changedFiles(s.BaseSnapshot, s.PromotedSnapshot())
 	return outcome, err
 }
 

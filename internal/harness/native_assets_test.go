@@ -31,30 +31,9 @@ func nativeInstallSource(t *testing.T) (source, candidate string) {
 	}
 	repository := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 	candidate = supervisorBinary(t)
-	receipt, err := installation.PackageReceipt(repository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source = t.TempDir()
-	for _, entry := range receipt.Entries {
-		rel := filepath.FromSlash(entry.Path)
-		data, err := os.ReadFile(filepath.Join(repository, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(source, rel)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, os.FileMode(entry.Mode)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	source = testkit.SourcePackage(t, repository)
 	data, err := os.ReadFile(candidate)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(source, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(source, "bin", installation.NativeBinaryName()), data, 0o700); err != nil {
@@ -173,14 +152,6 @@ func TestInstalledNativeHostScripts(t *testing.T) {
 				}
 				run(launcher, args...)
 				run(launcher, args...)
-				if host == "dsh" && scope == "project" {
-					args[2] = args[len(args)-1]
-				}
-				bootstrapSource, err := installation.PackageReceipt(args[2])
-				if err != nil {
-					t.Fatal(err)
-				}
-				run(launcher, append(args, "--bootstrap")...)
 				registryPath := filepath.Join(home, ".formal-gates", "registry.json")
 				registry, err := installation.LoadRegistry(registryPath)
 				if err != nil || len(registry.Records) != 1 {
@@ -203,17 +174,6 @@ func TestInstalledNativeHostScripts(t *testing.T) {
 				installed, err := installation.PackageReceipt(target, source)
 				if err != nil || installed.Digest != record.InstalledDigest {
 					t.Fatalf("installed receipt does not bind registered target: %+v err=%v", installed, err)
-				}
-				bootstrap, err := os.ReadFile(registryPath + ".bootstrap.json")
-				if err != nil {
-					t.Fatal(err)
-				}
-				var admitted installation.BootstrapReceipt
-				if err := json.Unmarshal(bootstrap, &admitted); err != nil || !admitted.Accepted ||
-					admitted.PackageDigest != bootstrapSource.Digest || len(admitted.Records) != 1 ||
-					admitted.Records[0].ID != record.ID || admitted.Records[0].PackageDigest != record.PackageDigest ||
-					admitted.Records[0].InstalledDigest != record.InstalledDigest {
-					t.Fatalf("bootstrap did not admit installed identity: %+v err=%v", admitted, err)
 				}
 				artifact, err := os.ReadFile(registryPath + ".install.json")
 				if err != nil {

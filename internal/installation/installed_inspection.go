@@ -11,12 +11,12 @@ import (
 // InstalledRuntimeIssue reports a mismatch with the declared installed runtime or host driver.
 func InstalledRuntimeIssue(report InstallReport) string {
 	for _, target := range report.Targets {
-		files, err := installPackageFiles(target.TargetPath, true)
+		installed, err := PackageReceipt(target.TargetPath)
 		if err != nil {
 			return err.Error()
 		}
 		declared := map[string]bool{}
-		for _, file := range files {
+		for _, file := range installed.Entries {
 			declared[file.Path] = true
 		}
 		if target.Host != "" && target.HookConfig != "" {

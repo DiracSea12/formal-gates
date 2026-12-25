@@ -93,18 +93,10 @@ func e2eRegistryRecord(id, target, launcher, scope, host, project, status string
 	target = vcs.CanonicalPath(target)
 	launcher = vcs.CanonicalPath(launcher)
 	project = vcs.CanonicalPath(project)
-	state := vcs.CanonicalPath(filepath.Join(project, ".gates"))
-	resources := vcs.CanonicalPath(filepath.Join(project, ".formal-gates-resources"))
-	runtime := vcs.CanonicalPath(filepath.Dir(target))
 	return RegistryRecord{
 		ID: id, Target: target, LauncherPath: launcher, Scope: scope, Host: host,
-		ProjectRoot: project, StateRoot: state, ResourceRoot: resources,
-		RuntimeSibling: runtime, Status: status,
+		ProjectRoot: project, Status: status,
 		VCSIdentity: "fixture-native", PackageDigest: "sha256:fixture-source", InstalledDigest: "sha256:fixture-target",
-		CanonicalPaths: map[string]string{
-			"target": target, "launcher": launcher, "projectRoot": project,
-			"stateRoot": state, "resourceRoot": resources, "runtimeSibling": runtime,
-		},
 	}
 }
 
@@ -190,20 +182,11 @@ func e2eRunInstallLockChild(t *testing.T, target, mode string) string {
 
 func TestPackageReceiptDeterminismAndIsolation(t *testing.T) {
 	t.Parallel()
-	// 夹具必须是真实 git 仓库：PackageReceipt 用 git ls-files --ignored 识
-	// 别被忽略的本地数据，只放一个文件的假 .git 目录会让 git 以退出码
-	// 128 失败。.gitignore 忽略 .gates/ 运行数据并忽略自身，收据清单因此
-	// 只剩两个被提交跟踪的包输入。
 	root := t.TempDir()
+	e2eWriteFile(t, filepath.Join(root, "formal-gates.manifest.json"), `{"name":"formal-gates","package_parts":["z.txt","nested/"]}`, 0o600)
 	e2eWriteFile(t, filepath.Join(root, "z.txt"), "z\n", 0o600)
 	e2eWriteFile(t, filepath.Join(root, "nested", "a.txt"), "a\n", 0o640)
-	e2eWriteFile(t, filepath.Join(root, ".gitignore"), ".gates/\n.gitignore\n", 0o600)
-	e2eWriteFile(t, filepath.Join(root, ".gates", "ignored"), "runtime\n", 0o600)
-	e2eRun(t, root, "git", "init")
-	e2eRun(t, root, "git", "config", "user.email", "formal-gates@example.invalid")
-	e2eRun(t, root, "git", "config", "user.name", "Formal Gates Test")
-	e2eRun(t, root, "git", "add", "z.txt", filepath.Join("nested", "a.txt"))
-	e2eRun(t, root, "git", "commit", "-m", "baseline")
+	e2eWriteFile(t, filepath.Join(root, "local.txt"), "not part of the package\n", 0o600)
 
 	first, err := PackageReceipt(root)
 	if err != nil {
@@ -241,84 +224,11 @@ func TestPackageReceiptDeterminismAndIsolation(t *testing.T) {
 	}
 	outside := t.TempDir()
 	e2eWriteFile(t, filepath.Join(outside, "payload"), "outside\n", 0o600)
-	if err := os.Symlink(filepath.Join(outside, "payload"), filepath.Join(root, "live-link")); err != nil {
+	if err := os.Symlink(filepath.Join(outside, "payload"), filepath.Join(root, "nested", "live-link")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	if _, err := PackageReceipt(root); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("live package symlink was accepted: %v", err)
-	}
-}
-
-func TestBaselineReceiptBindsAllIdentities(t *testing.T) {
-	source := t.TempDir()
-	installed := t.TempDir()
-	e2eWriteFile(t, filepath.Join(source, "payload"), "same bytes\n", 0o600)
-	e2eWriteFile(t, filepath.Join(installed, "payload"), "same bytes\n", 0o600)
-	canonical := t.TempDir()
-	alias := filepath.Join(t.TempDir(), "canonical-alias")
-	if err := os.Symlink(canonical, alias); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	receipt, err := BuildBaselineReceipt("  git:abc123  ", source, installed, map[string]string{
-		"hostConfig": alias,
-		"empty":      "",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	canonicalReal, err := filepath.EvalSymlinks(canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if receipt.VCSIdentity != "git:abc123" || receipt.PackageDigest == "" || receipt.InstalledTargetDigest == "" {
-		t.Fatalf("baseline identity fields are incomplete: %+v", receipt)
-	}
-	if receipt.PackageDigest != receipt.InstalledTargetDigest {
-		t.Fatalf("identical source/install copies received different digests: %+v", receipt)
-	}
-	if receipt.CanonicalPaths["hostConfig"] != filepath.Clean(canonicalReal) {
-		t.Fatalf("canonical path was not resolved: %+v", receipt.CanonicalPaths)
-	}
-	if _, exists := receipt.CanonicalPaths["empty"]; exists {
-		t.Fatal("empty canonical path was recorded")
-	}
-
-	output := filepath.Join(t.TempDir(), "baseline.json")
-	if err := WriteBaselineReceipt(output, receipt); err != nil {
-		t.Fatal(err)
-	}
-	var persisted BaselineReceipt
-	if err := json.Unmarshal([]byte(e2eReadFile(t, output)), &persisted); err != nil {
-		t.Fatal(err)
-	}
-	if persisted.VCSIdentity != receipt.VCSIdentity || persisted.SourceRoot != receipt.SourceRoot || persisted.PackageDigest != receipt.PackageDigest || persisted.InstalledTarget != receipt.InstalledTarget || persisted.InstalledTargetDigest != receipt.InstalledTargetDigest || len(persisted.CanonicalPaths) != len(receipt.CanonicalPaths) || persisted.CanonicalPaths["hostConfig"] != receipt.CanonicalPaths["hostConfig"] {
-		t.Fatalf("persisted baseline lost identities: %+v", persisted)
-	}
-	data := e2eReadFile(t, output)
-	if !strings.HasPrefix(data, "{") || !strings.HasSuffix(data, "}\n") {
-		t.Fatalf("baseline receipt was not persisted as one complete JSON document: %q", data)
-	}
-	entries, err := os.ReadDir(filepath.Dir(output))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".state-") {
-			t.Fatalf("atomic baseline write left a temporary file: %s", entry.Name())
-		}
-	}
-	if err := WriteBaselineReceipt(filepath.Join(t.TempDir(), "invalid.json"), BaselineReceipt{}); err == nil {
-		t.Fatal("baseline receipt without VCS/package identity was persisted")
-	}
-	invalidVCS := receipt
-	invalidVCS.VCSIdentity = ""
-	if err := WriteBaselineReceipt(filepath.Join(t.TempDir(), "invalid-vcs.json"), invalidVCS); err == nil {
-		t.Fatal("baseline receipt without VCS identity was persisted")
-	}
-	invalidPackage := receipt
-	invalidPackage.PackageDigest = ""
-	if err := WriteBaselineReceipt(filepath.Join(t.TempDir(), "invalid-package.json"), invalidPackage); err == nil {
-		t.Fatal("baseline receipt without package identity was persisted")
 	}
 }
 
@@ -337,7 +247,7 @@ func TestRegistryTransactionOwnerPreservesRecords(t *testing.T) {
 	replacement := initial
 	replacement.Status = "disabled"
 	doc = e2eCommitRegistry(t, path, replacement)
-	if doc.Epoch != 2 || len(doc.Records) != 1 || doc.Records[0].ID != replacement.ID || doc.Records[0].Status != replacement.Status || doc.Records[0].Target != replacement.Target || doc.Records[0].RuntimeSibling != replacement.RuntimeSibling || len(doc.Records[0].CanonicalPaths) == 0 || doc.Records[0].CanonicalPaths["target"] != replacement.CanonicalPaths["target"] {
+	if doc.Epoch != 2 || len(doc.Records) != 1 || doc.Records[0].ID != replacement.ID || doc.Records[0].Status != replacement.Status || doc.Records[0].Target != replacement.Target {
 		t.Fatalf("same-id transaction appended or lost the epoch: %+v", doc)
 	}
 
@@ -360,106 +270,11 @@ func TestRegistryTransactionOwnerPreservesRecords(t *testing.T) {
 			secondLoaded = record
 		}
 	}
-	if replacementLoaded == nil || replacementLoaded.Target != replacement.Target || replacementLoaded.Scope != replacement.Scope || replacementLoaded.Host != replacement.Host || replacementLoaded.ProjectRoot != replacement.ProjectRoot || replacementLoaded.StateRoot != replacement.StateRoot || replacementLoaded.ResourceRoot != replacement.ResourceRoot || replacementLoaded.Status != replacement.Status || replacementLoaded.RuntimeSibling != replacement.RuntimeSibling || len(replacementLoaded.CanonicalPaths) == 0 || replacementLoaded.CanonicalPaths["target"] != replacement.CanonicalPaths["target"] {
+	if replacementLoaded == nil || replacementLoaded.Target != replacement.Target || replacementLoaded.Scope != replacement.Scope || replacementLoaded.Host != replacement.Host || replacementLoaded.ProjectRoot != replacement.ProjectRoot || replacementLoaded.Status != replacement.Status {
 		t.Fatalf("replacement fields were not persisted on reload: %+v", loaded)
 	}
-	if secondLoaded == nil || secondLoaded.Target != second.Target || secondLoaded.Scope != second.Scope || secondLoaded.Host != second.Host || secondLoaded.ProjectRoot != second.ProjectRoot || secondLoaded.StateRoot != second.StateRoot || secondLoaded.ResourceRoot != second.ResourceRoot || secondLoaded.RuntimeSibling != second.RuntimeSibling || !strings.EqualFold(secondLoaded.Status, "active") || len(secondLoaded.CanonicalPaths) == 0 || secondLoaded.CanonicalPaths["target"] != second.CanonicalPaths["target"] {
+	if secondLoaded == nil || secondLoaded.Target != second.Target || secondLoaded.Scope != second.Scope || secondLoaded.Host != second.Host || secondLoaded.ProjectRoot != second.ProjectRoot || !strings.EqualFold(secondLoaded.Status, "active") {
 		t.Fatalf("new record fields were not persisted on reload: %+v", loaded)
-	}
-}
-
-func TestInstallBootstrapReceiptBindsRecordAndCreatesNoState(t *testing.T) {
-	t.Parallel()
-	source := e2eInstallSource(t)
-	project := t.TempDir()
-	registry := filepath.Join(t.TempDir(), "registry.json")
-	launcher := filepath.Join(t.TempDir(), "stable", NativeBinaryName())
-	e2eWriteFile(t, launcher, e2eReadFile(t, filepath.Join(source, "bin", NativeBinaryName())), 0o700)
-	targets, err := resolveInstallTarget("claude", "project", project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []installTarget{targets} {
-		prepareInstalledRuntimeFixture(t, source, target, launcher)
-	}
-	codexTargets, err := resolveInstallTarget("codex", "project", project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []installTarget{codexTargets} {
-		prepareInstalledRuntimeFixture(t, source, target, launcher)
-	}
-	beforeTarget, err := PackageReceipt(targets.targetPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := Install(InstallOptions{
-		Source:       source,
-		Host:         "claude",
-		Scope:        "project",
-		Project:      project,
-		RegistryPath: registry,
-		BinaryTarget: launcher,
-		Bootstrap:    true,
-	})
-	if err != nil {
-		t.Fatalf("native bootstrap failed: %v", err)
-	}
-	if report.BootstrapReceiptPath != filepath.ToSlash(registry+".bootstrap.json") || report.ReceiptPath != report.BootstrapReceiptPath {
-		t.Fatalf("bootstrap report did not expose its durable receipt: %+v", report)
-	}
-	afterTarget, err := PackageReceipt(targets.targetPath)
-	if err != nil || afterTarget.Digest != beforeTarget.Digest {
-		t.Fatalf("bootstrap mutated the existing runtime: before=%s after=%s err=%v", beforeTarget.Digest, afterTarget.Digest, err)
-	}
-	if _, err := os.Stat(filepath.Join(project, ".gates")); !os.IsNotExist(err) {
-		t.Fatalf("bootstrap created workflow state root: %v", err)
-	}
-	doc, err := LoadRegistry(registry)
-	if err != nil || len(doc.Records) != 1 {
-		t.Fatalf("bootstrap registry record missing: doc=%+v err=%v", doc, err)
-	}
-	record := doc.Records[0]
-	if record.Generation == 0 || record.Lease == "" || record.Token == "" || record.HookConfig == "" || !validRegistryRecord(record) {
-		t.Fatalf("bootstrap registry identity is incomplete: %+v", record)
-	}
-	var receipt struct {
-		PackageDigest string           `json:"packageDigest"`
-		Records       []RegistryRecord `json:"records"`
-		StateCreated  bool             `json:"stateCreated"`
-	}
-	if err := json.Unmarshal([]byte(e2eReadFile(t, report.BootstrapReceiptPath)), &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if receipt.PackageDigest == "" || len(receipt.Records) != 1 || receipt.Records[0].Generation == 0 || receipt.Records[0].Lease == "" || receipt.Records[0].Token == "" || receipt.StateCreated {
-		t.Fatalf("bootstrap receipt lost identity or state boundary: %+v", receipt)
-	}
-	firstEpoch := doc.Epoch
-	firstIdentity := record
-	if _, err := Install(InstallOptions{Source: source, Host: "claude", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Bootstrap: true}); err != nil {
-		t.Fatalf("idempotent bootstrap failed: %v", err)
-	}
-	doc, err = LoadRegistry(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc.Epoch != firstEpoch || len(doc.Records) != 1 || doc.Records[0].Generation != firstIdentity.Generation || doc.Records[0].Lease != firstIdentity.Lease || doc.Records[0].Token != firstIdentity.Token {
-		t.Fatalf("idempotent bootstrap replaced its existing admission identity: %+v", doc)
-	}
-	if _, err := Install(InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, RegistryPath: registry, BinaryTarget: launcher, Bootstrap: true}); err != nil {
-		t.Fatalf("second target bootstrap failed: %v", err)
-	}
-	doc, err = LoadRegistry(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doc.Epoch != firstEpoch+1 || len(doc.Records) != 2 {
-		t.Fatalf("second target bootstrap replaced the registry instead of merging: %+v", doc)
-	}
-	for _, current := range doc.Records {
-		if current.ID == firstIdentity.ID && (current.Generation != firstIdentity.Generation || current.Lease != firstIdentity.Lease || current.Token != firstIdentity.Token) {
-			t.Fatalf("second target bootstrap changed the unrelated record: %+v", current)
-		}
 	}
 }
 
@@ -494,28 +309,12 @@ func TestAdmissionRejectsIncompleteDisabledAndMissingRecords(t *testing.T) {
 	if _, err := commitRegistryRecordsUnlocked(path, doc, []RegistryRecord{{ID: "incomplete", Status: "active"}}); err == nil {
 		t.Fatal("semantic registry owner accepted an incomplete record")
 	}
-	accepted, err := AdmitRegistry(path, complete.ID)
-	if err != nil {
-		t.Fatal(err)
+	if err := admitRegisteredPackage(path, complete.ID); err != nil {
+		t.Fatalf("complete active registration was not admitted: %v", err)
 	}
-	if !accepted.Accepted || accepted.Code != "ADMITTED" {
-		t.Fatalf("complete active registration was not admitted: %+v", accepted)
-	}
-
 	for _, id := range []string{"disabled", "missing"} {
-		receipt, err := AdmitRegistry(path, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if receipt.Accepted || receipt.Code != "UNREGISTERED_INSTALL" || receipt.Reason == "" {
-			t.Fatalf("%s registration was not rejected with a stable receipt: %+v", id, receipt)
-		}
-		var persisted AdmissionReceipt
-		if err := json.Unmarshal([]byte(e2eReadFile(t, path+".admission.json")), &persisted); err != nil {
-			t.Fatal(err)
-		}
-		if persisted.RecordID != id || persisted.Code != "UNREGISTERED_INSTALL" || persisted.Accepted {
-			t.Fatalf("denial receipt does not match attempted registration %q: %+v", id, persisted)
+		if err := admitRegisteredPackage(path, id); !errors.Is(err, ErrUnregisteredInstall) || !errors.Is(err, errNoEngineAdmission) {
+			t.Fatalf("%s registration was not rejected: %v", id, err)
 		}
 	}
 }
@@ -830,7 +629,7 @@ func TestInstallReceiptBindsAllRuntimeRoots(t *testing.T) {
 	if len(report.Targets) != 1 || report.ReceiptPath != filepath.ToSlash(registry+".install.json") {
 		t.Fatalf("install receipt/report shape is incomplete: %+v", report)
 	}
-	for _, key := range []string{"sourceRoot", "target", "launcher", "projectRoot", "stateRoot", "resourceRoot", "runtimeSibling", "registry", "releaseRoot", "hookConfig", "managedRule"} {
+	for _, key := range []string{"sourceRoot", "target", "launcher", "projectRoot", "stateRoot", "runtimeSibling", "registry", "releaseRoot", "hookConfig", "managedRule"} {
 		value := report.Targets[0].CanonicalPaths[key]
 		if value == "" || !filepath.IsAbs(value) {
 			t.Fatalf("install receipt is missing canonical %s: %+v", key, report.Targets[0].CanonicalPaths)

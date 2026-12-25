@@ -290,7 +290,7 @@ func TestDelayedRegistrationRetainsMeteredExecutionIdentity(t *testing.T) {
 			transcript := filepath.Join(operation.Directory, "native-usage.jsonl")
 			writeTranscript(t, transcript, []string{`{"type":"assistant","uuid":"original","message":{"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":1}}}`})
 			bindMeteredSource(t, d.f, operation, transcript)
-			result, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "sha256:result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{}})
+			result, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "sha256:result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -728,7 +728,7 @@ func TestStagedNativeCostObservationSettlesThroughDrive(t *testing.T) {
 			d, operation := meteredReview(t)
 			action := operation.Material.ActionID
 			d.receipt(action)
-			result, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "sha256:result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{}})
+			result, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "sha256:result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -749,7 +749,7 @@ func TestStagedNativeCostObservationSettlesThroughDrive(t *testing.T) {
 				return
 			}
 			if source == "READY_BARRIER" {
-				request, err := workflow.NewRequirementRequestEvent("source-barrier", workflow.RequirementDecisionPackage{CandidateRevision: "sha256:new-document", DeltaDigest: "sha256:clarification", ImpactDigest: "sha256:preserved", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+				request, err := testkit.NewRequirementRequestEvent("source-barrier", workflow.RequirementDecisionPackage{CandidateRevision: "sha256:new-document", DeltaDigest: "sha256:clarification", ImpactDigest: "sha256:preserved", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -771,7 +771,7 @@ func TestStagedNativeCostObservationSettlesThroughDrive(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				decision, err := workflow.NewDecideEvent("source-barrier-decision", "source-barrier", token, "abort")
+				decision, err := testkit.NewDecideEvent("source-barrier-decision", "source-barrier", token, "abort")
 				if err != nil {
 					t.Fatal(err)
 				}

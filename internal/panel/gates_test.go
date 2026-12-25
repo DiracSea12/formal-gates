@@ -20,6 +20,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
@@ -80,25 +81,17 @@ func useGlobalGateFixture(t *testing.T, b Backend) {
 	t.Helper()
 	// A global fixture serves two project roots from the same package and
 	// user gate directories.
-	for _, name := range []string{"registry.json", "registry.json.bootstrap.json"} {
-		path := filepath.Join(b.Home, ".formal-gates", name)
-		var doc map[string]any
-		if err := json.Unmarshal([]byte(readText(t, path)), &doc); err != nil {
-			t.Fatal(err)
-		}
-		for _, item := range doc["records"].([]any) {
-			record := item.(map[string]any)
-			record["scope"] = "global"
-			record["projectRoot"] = b.Home
-			record["stateRoot"] = filepath.Join(b.Home, ".gates")
-			record["resourceRoot"] = filepath.Join(b.Home, ".formal-gates-resources")
-			canonical := record["canonicalPaths"].(map[string]any)
-			for _, key := range []string{"projectRoot", "stateRoot", "resourceRoot"} {
-				canonical[key] = record[key]
-			}
-		}
-		putJSON(t, path, mustJSON(t, doc))
+	path := filepath.Join(b.Home, ".formal-gates", "registry.json")
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(readText(t, path)), &doc); err != nil {
+		t.Fatal(err)
 	}
+	for _, item := range doc["records"].([]any) {
+		record := item.(map[string]any)
+		record["scope"] = "global"
+		record["projectRoot"] = vcs.CanonicalPath(b.Home)
+	}
+	putJSON(t, path, mustJSON(t, doc))
 }
 
 func TestPanelConcurrentGateSavesRejectStaleRevision(t *testing.T) {
@@ -735,7 +728,7 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "init")
 	base := panelGit(t, root, "rev-parse", "HEAD")
 	admission, _ := panelAdmission(t, root, "retained-panel", provider)
-	f, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Request: app.StartRequest{RunID: "retained", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission, Capacity: 2})
+	f, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Request: app.StartRequest{RunID: "retained", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,7 @@ func TestSVNProjectStartsFromItsIntake(t *testing.T) {
 	setIntakePanelPreference(t, root, false)
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Start an SVN project."))
 	svn("svn", "add", filepath.Join(root, "requirements.md"))
-	svn("svn", "propset", "svn:ignore", ".devin\n.formal-gates-resources\nAGENTS.md", root)
+	svn("svn", "propset", "svn:ignore", ".devin\nAGENTS.md", root)
 	svn("svn", "commit", "-m", "requirement", root)
 	svn("svn", "update", root)
 	elicitation := 0

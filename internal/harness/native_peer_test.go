@@ -38,6 +38,13 @@ type peerStep struct {
 	IgnoreEOF   bool       `json:"ignore_eof,omitempty"`
 	ExitCode    int        `json:"exitcode,omitempty"`
 	Files       []peerFile `json:"files,omitempty"`
+	// DSHClaim makes the DSH host claim the received prompt as this input. Its
+	// later tool calls name that turn.
+	DSHClaim string `json:"dshClaim,omitempty"`
+	// DSHEvents are the session events the DSH host records after the tool call.
+	DSHEvents []string `json:"dshEvents,omitempty"`
+
+	toolMetadata []map[string]any
 }
 
 // peerFile is a file the peer writes into the evidence directory when its step
@@ -74,8 +81,14 @@ func TestScriptedPeer(t *testing.T) {
 	if scriptPath == "" {
 		return
 	}
+	// A client whose expected frame never comes sees its host close instead of
+	// waiting forever.
+	time.AfterFunc(scriptedPeerLifetime, func() { os.Exit(92) })
 	os.Exit(runScriptedPeer(scriptPath))
 }
+
+// scriptedPeerLifetime exceeds every scripted turn, including its pauses.
+const scriptedPeerLifetime = 3 * time.Minute
 
 func runScriptedPeer(scriptPath string) int {
 	body, err := os.ReadFile(scriptPath)
@@ -210,6 +223,12 @@ func runScriptedPeer(scriptPath string) int {
 			if step.IgnoreEOF {
 				ignoreEOF = true
 			}
+			if step.DSHClaim != "" {
+				step.toolMetadata = []map[string]any{claimPeerPrompt(step, line)}
+				for j := range script.Steps {
+					script.Steps[j].toolMetadata = step.toolMetadata
+				}
+			}
 			applyPeerStep(step, line)
 		}
 		if err != nil {
@@ -239,6 +258,21 @@ func zcodeAdmittedJob(params any) string {
 	return ""
 }
 
+// claimPeerPrompt records the DSH host's claim of the received prompt and
+// returns the metadata of that turn's tool calls.
+func claimPeerPrompt(step peerStep, line string) map[string]any {
+	frame, err := decodeNativeJSON([]byte(line))
+	if err != nil {
+		panic(err)
+	}
+	params := getOf(frame, "params")
+	metadata, err := recordDSHClaim(step.SemanticJob, textOf(getOf(params, "sessionId")), step.DSHClaim, getOf(params, "prompt"))
+	if err != nil {
+		panic(err)
+	}
+	return metadata
+}
+
 func applyPeerStep(step peerStep, line string) {
 	if step.SleepSecs > 0 {
 		time.Sleep(time.Duration(step.SleepSecs * float64(time.Second)))
@@ -252,7 +286,12 @@ func applyPeerStep(step peerStep, line string) {
 		}
 	}
 	if step.Semantics != nil {
-		peerSubmitSemantics(step.SemanticJob, step.Semantics)
+		peerSubmitSemantics(step.SemanticJob, step.Semantics, step.toolMetadata...)
+	}
+	if len(step.DSHEvents) != 0 {
+		if err := appendLines(filepath.Join(step.SemanticJob, nativeSessionEventsFile), step.DSHEvents...); err != nil {
+			panic(err)
+		}
 	}
 	send := step.Send
 	if line != "" && (strings.Contains(send, "@ID@") || strings.Contains(send, "@CONTENT_ITEMS@") || strings.Contains(send, "@SUCCESS@")) {

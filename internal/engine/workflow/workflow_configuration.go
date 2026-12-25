@@ -38,23 +38,17 @@ type AppliedConfiguration struct {
 
 // ConfigurationName is the run's binding into the configuration library.
 func (s *State) ConfigurationName() string {
-	if s.Settings == nil {
-		return settings.DefaultConfigurationName
-	}
 	return s.Settings.ConfigurationName
 }
 
-// AppliedConfiguration is the latest value of the applied-value history.
+// AppliedConfiguration is the latest value of the applied-value history. The
+// configuration a run starts with is never bypassed.
 func (s *State) AppliedConfiguration() settings.Configuration {
-	if len(s.AppliedConfigurations) == 0 {
-		return settings.Configuration{}
+	latest := len(s.AppliedConfigurations) - 1
+	for s.AppliedConfigurations[latest].Bypassed {
+		latest--
 	}
-	for i := len(s.AppliedConfigurations) - 1; i >= 0; i-- {
-		if !s.AppliedConfigurations[i].Bypassed {
-			return s.AppliedConfigurations[i].Configuration
-		}
-	}
-	return settings.Configuration{}
+	return s.AppliedConfigurations[latest].Configuration
 }
 
 func (e *Engine) configurationReconciliationEnabled(s *State) bool {
@@ -160,7 +154,7 @@ func (e *Engine) bindConfiguredWorkflow(s *State) (bool, error) {
 func (s *State) configurationAuthority() *AppliedConfiguration {
 	for i := len(s.AppliedConfigurations) - 1; i >= 0; i-- {
 		entry := s.AppliedConfigurations[i]
-		if !entry.Bypassed && entry.RouteChanged && entry.Effect != nil && entry.Effect.AppliedRevision != 0 {
+		if !entry.Bypassed && entry.RouteChanged && entry.Effect.AppliedRevision != 0 {
 			return &entry
 		}
 	}
@@ -226,9 +220,6 @@ func (s *State) selectConfiguration(configuration settings.Configuration, gates 
 			s.SelectedGates = slices.DeleteFunc(s.SelectedGates, func(gate string) bool { return gate == settings.MergeQAID })
 		}
 	}
-	if !slices.Contains(s.SelectedGates, settings.BlackboxQAID) {
-		s.QAWorktree = ""
-	}
 }
 
 func configurationRequest(revision uint64) string {
@@ -238,12 +229,9 @@ func configurationRequest(revision uint64) string {
 // advanceConfiguration keeps claimed work on its original business path. Only
 // unclaimed work may be retired by a configuration application.
 func (e *Engine) advanceConfiguration(s *State, revision uint64, gates []string, parents []Snapshot) (bool, error) {
-	if len(s.AppliedConfigurations) == 0 {
-		return false, nil
-	}
 	index := len(s.AppliedConfigurations) - 1
 	entry := s.AppliedConfigurations[index]
-	if entry.Bypassed || entry.Effect == nil || entry.Effect.AppliedRevision != 0 {
+	if entry.Bypassed || entry.Effect.AppliedRevision != 0 {
 		return false, nil
 	}
 	preview, err := e.configurationPreview(s, ConfigurationSelection{Configuration: entry.Configuration}, gates, revision, parents...)
@@ -386,7 +374,7 @@ func configurationChanges(previous, current settings.Configuration) []string {
 // holdUnavailableConfiguration replaces new dispatch with a reported wait while
 // the bound configuration is unavailable. Issued work still advances.
 func (e *Engine) holdUnavailableConfiguration(s *State, plan *Plan, nodes []ExecutionNodeState) error {
-	if !e.controlFacts().Sources.Configuration || s.Phase == PhaseTerminal || plan.Next.Kind == KindComplete || plan.Next.Kind == KindHostAction {
+	if !e.controlFacts().Sources.Configuration || plan.Next.Kind == KindComplete || plan.Next.Kind == KindHostAction {
 		return nil
 	}
 	var unavailable *ConfigurationUnavailable

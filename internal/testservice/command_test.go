@@ -60,15 +60,21 @@ func TestServiceLifetime(t *testing.T) {
 	})
 }
 
-func TestCommandDeadlineReapsProcess(t *testing.T) {
+func TestCancelledCommandReapsProcess(t *testing.T) {
+	directory := t.TempDir()
 	cmd := serviceCommand()
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	cmd.Env = append(cmd.Env, "FORMAL_GATES_SERVICE_TREE="+directory)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := CombinedOutput(t, ctx, cmd); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("deadline error: %v", err)
+	done := make(chan error, 1)
+	go func() { _, err := CombinedOutput(t, ctx, cmd); done <- err }()
+	exited := observeProcess(t, publishedDescendant(t, directory))
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation error: %v", err)
 	}
-	if cmd.ProcessState == nil {
-		t.Fatal("command was not reaped")
+	if !exited() {
+		t.Fatal("cancelled command left its descendant running")
 	}
 }
 
@@ -89,6 +95,18 @@ func TestCommandReleasesDirectoryBeforeFixtureCleanup(t *testing.T) {
 	}
 }
 
+func publishedDescendant(t *testing.T, directory string) uint32 {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		body, _ := os.ReadFile(filepath.Join(directory, "pid"))
+		if pid, _ := strconv.Atoi(string(body)); pid != 0 {
+			return uint32(pid)
+		}
+	}
+	t.Fatal("descendant was not published")
+	return 0
+}
+
 func TestServiceJoinsDescendants(t *testing.T) {
 	for _, exit := range []string{"normal", "stop"} {
 		t.Run(exit, func(t *testing.T) {
@@ -100,17 +118,7 @@ func TestServiceJoinsDescendants(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = service.Stop() })
-			var pid int
-			deadline := time.Now().Add(5 * time.Second)
-			for pid == 0 {
-				if time.Now().After(deadline) {
-					t.Fatal("descendant was not published")
-				}
-				body, _ := os.ReadFile(filepath.Join(directory, "pid"))
-				pid, _ = strconv.Atoi(string(body))
-				time.Sleep(10 * time.Millisecond)
-			}
-			exited := observeProcess(t, uint32(pid))
+			exited := observeProcess(t, publishedDescendant(t, directory))
 			if exit == "normal" {
 				if err := os.WriteFile(filepath.Join(directory, "release"), nil, 0600); err != nil {
 					t.Fatal(err)

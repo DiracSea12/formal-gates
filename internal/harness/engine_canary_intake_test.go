@@ -44,15 +44,12 @@ func TestCanaryCanonicalIntakeBindsCompleteDocument(t *testing.T) {
 func (c *engineCanary) assertCanonicalGuarantee(final app.Run, confirmed ...*workflow.GuaranteeActivation) {
 	c.t.Helper()
 	terminal := final.Termination
-	projection, err := requirement.ParseRequirementProjection("requirements.md", c.doc)
-	if err != nil {
-		c.fail("confirmed terminal document: %v", err)
-	}
-	expected := workflow.NewGuaranteeActivation(c.revision, c.revision, projection)
+	expected := workflow.NewGuaranteeActivation(c.revision, c.revision)
 	if len(confirmed) > 0 && confirmed[0] != nil {
 		expected = confirmed[0]
 	}
 	receipt := c.confirmedIntake()
+	var err error
 	receipt.Digest, err = app.IntakeDigest(receipt)
 	if err != nil {
 		c.fail("canonical confirmation digest: %v", err)

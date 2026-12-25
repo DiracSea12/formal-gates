@@ -54,7 +54,6 @@ func TestLocalUpgradeCandidateRequiresRegisteredLauncherAndRunApproval(t *testin
 	before := readInstallTestFile(t, report.Registry)
 	reject("UNREGISTERED_INSTALL")
 	reject("UNREGISTERED_INSTALL", "--binary-target", candidate)
-	reject("UNREGISTERED_INSTALL", "--binary-target", launcher, "--bootstrap")
 	state := installRunFixture(t, project, "local-upgrade-active", report.Registry, document.Records[0])
 	originalState := readInstallTestFile(t, state)
 	reject("INSTALL_ACTIVE_RUN", "--binary-target", launcher)

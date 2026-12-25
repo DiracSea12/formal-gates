@@ -135,10 +135,6 @@ cp "$INSTALL_RELEASE_ARTIFACTS/$input" "$output"
 				if info, err := os.Lstat(launcher); err != nil || !info.Mode().IsRegular() {
 					t.Fatalf("published launcher is not a regular file: %+v %v", info, err)
 				}
-				var admission BootstrapReceipt
-				if err := json.Unmarshal(installReadFile(t, registry+".bootstrap.json"), &admission); err != nil || !admission.Accepted || admission.StateCreated {
-					t.Fatalf("stable bootstrap did not admit the installed release: %+v %v", admission, err)
-				}
 				if output, err := run(); err != nil {
 					t.Fatalf("repeat release installation failed: %v\n%s", err, output)
 				}
@@ -149,8 +145,8 @@ cp "$INSTALL_RELEASE_ARTIFACTS/$input" "$output"
 			})
 		}
 	}
-	// A release installer cannot gain bootstrap or arbitrary launcher rights.
-	for _, change := range []string{"no-force", "no-release", "bootstrap", "source-mismatch", "custom-launcher", "no-launcher"} {
+	// A release installer cannot gain arbitrary launcher rights.
+	for _, change := range []string{"no-force", "no-release", "source-mismatch", "custom-launcher", "no-launcher"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
@@ -166,8 +162,6 @@ cp "$INSTALL_RELEASE_ARTIFACTS/$input" "$output"
 				args = append(args, "--release-root", filepath.Join(home, ".formal-gates", "releases", "release"))
 			}
 			switch change {
-			case "bootstrap":
-				args = append(args, "--bootstrap")
 			case "source-mismatch":
 				args[2] = t.TempDir()
 			case "custom-launcher":
@@ -193,14 +187,19 @@ func releaseSourceArchive(t *testing.T, source, path string) {
 	}
 	archive := zip.NewWriter(file)
 	err = filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil {
 			return err
 		}
 		relative, err := filepath.Rel(source, path)
 		if err != nil {
 			return err
 		}
-		writer, err := archive.Create("package/" + filepath.ToSlash(relative))
+		name := "package/" + filepath.ToSlash(relative)
+		if entry.IsDir() {
+			_, err := archive.Create(name + "/")
+			return err
+		}
+		writer, err := archive.Create(name)
 		if err != nil {
 			return err
 		}

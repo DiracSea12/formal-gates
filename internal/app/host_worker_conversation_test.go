@@ -82,7 +82,7 @@ func TestInterruptedControllerKeepsUnknownReservationUntilNativeEvidence(t *test
 		t.Fatal(err)
 	}
 	fact := harness.ExecutionOperationErrorFact(operation, errors.New("original controller connection interrupted"))
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

@@ -12,7 +12,9 @@ import (
 func harnessDependencies() app.Dependencies {
 	return app.Dependencies{
 		ResolveInstallation: testkit.FixtureInstallation[app.Admission],
+		VerifyController:    VerifyController,
 		NativeConfigRoot:    NativeConfigRoot,
+		NativeUsageSource:   NativeUsageSource,
 		NativeStartVerifier: VerifyNativeStart,
 		WorkerTools:         WorkerToolDeclarations,
 		NativeJobAlive:      NativeJobAlive,

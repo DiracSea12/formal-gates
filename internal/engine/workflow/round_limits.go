@@ -28,7 +28,7 @@ func (s *State) roundLimit(node string) int {
 }
 
 func (s *State) roundLimitInterval(node string) review.LimitInterval {
-	entry := review.LimitInterval{Value: settings.Configuration{}.RoundLimit(node)}
+	var entry review.LimitInterval
 	for _, applied := range s.AppliedConfigurations {
 		if applied.Bypassed {
 			continue

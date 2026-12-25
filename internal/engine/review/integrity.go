@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Validate 重算 Set 内两条 series 的全部投影与身份链并逐项比对：动作与激
-// 活绑定、四本账非空壳、授权身份/绑定/背书、候选与 finding 身份、决定链
+// Validate 重算 Set 内两条 series 的全部投影与身份链并逐项比对：动作
+// 绑定、四本账非空壳、授权身份/绑定/背书、候选与 finding 身份、决定链
 // （supersedes 指向、old/new 值、EffectiveRevision 唯一）、容量与计轮投影、
 // effective 投影与下游标记。任一不符即拒绝，用于接纳前的防篡改前置校验。
 func Validate(runID string, set Set) error {
@@ -23,9 +23,6 @@ func (s Series) validate(runID string, action Action) error {
 	}
 	if s.Action != action {
 		return fail("action binding is %q", s.Action)
-	}
-	if s.ActivationSource != activationWorkflowStart {
-		return fail("activation source is %q, want %q", s.ActivationSource, activationWorkflowStart)
 	}
 	if err := ValidateLimits(s.LimitHistory); err != nil {
 		return fail("%v", err)

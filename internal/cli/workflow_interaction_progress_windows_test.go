@@ -36,13 +36,7 @@ func registerWorkflowPeer(t *testing.T, root, runID string) {
 		t.Fatal(err)
 	}
 	record := &registry.Records[0]
-	manifest, err := os.ReadFile(filepath.Join("..", "..", "formal-gates.manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(record.Target, "formal-gates.manifest.json"), manifest, 0600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteCLI(t, filepath.Join(record.Target, "formal-gates.manifest.json"), `{"package_parts":["formal-gates.manifest.json","bin/"]}`)
 	program, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +56,6 @@ func registerWorkflowPeer(t *testing.T, root, runID string) {
 	}
 	record.InstalledDigest = artifact.Digest
 	if err := os.WriteFile(original.AdmissionRegistryPath, mustJSON(t, registry), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(original.AdmissionRegistryPath+".bootstrap.json", mustJSON(t, installation.BootstrapReceipt{Accepted: true, PackageDigest: record.PackageDigest, Records: registry.Records}), 0600); err != nil {
 		t.Fatal(err)
 	}
 	argument := os.Args[0]

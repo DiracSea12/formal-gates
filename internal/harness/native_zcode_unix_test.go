@@ -11,6 +11,7 @@ package harness
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,8 +95,10 @@ func newZcodeScenario(t *testing.T, steps func(inputID string) []peerStep, custo
 		if !slices.ContainsFunc(script, func(step peerStep) bool { return step.On == zcodeLegacyPermissionCapabilities.On }) {
 			script = append([]peerStep{zcodeLegacyPermissionCapabilities}, script...)
 		}
+		location := mustCanonical(t, map[string]any{"workspacePath": workspace, "workspaceKey": workspace})
 		for i := range script {
 			script[i].SemanticJob = directory
+			script[i].Send = strings.ReplaceAll(script[i].Send, "@WORKSPACE@", location)
 		}
 	}
 	executable, echoPath := startPeer(t, peerScript{Steps: script})
@@ -148,10 +151,23 @@ const zcodeSettings = `{"model": {"current": {"providerId": "p1", "modelId": "m1
 	`"thoughtLevel": {"current": "low"}, "mode": {"current": "default"}}`
 
 // zcodeSnapshotFrame is one create/resume response carrying the handshake, the
-// session id and the settings block.
+// session id with the scenario's workspace and the settings block.
 func zcodeSnapshotFrame(sessionID, settings string) string {
 	return `{"id": "@ID@", "result": {"protocol": {"name": "ZCode Protocol", "version": 1}, ` +
-		`"session": {"sessionId": "` + sessionID + `"}, "settings": ` + settings + `}}`
+		`"session": {"sessionId": "` + sessionID + `", "workspace": @WORKSPACE@}, "settings": ` + settings + `}}`
+}
+
+// continueSession executes the scenario's request as the continuation of an
+// earlier execution's session s-1 in the same workspace.
+func (scenario *zcodeScenario) continueSession() error {
+	issued := maps.Clone(scenario.request)
+	issued["engine"], issued["sourceResult"] = map[string]any{"execution": map[string]any{"executionId": "current"}}, "earlier-result"
+	issued["continuation"] = map[string]any{"provider": "zcode", "payload": map[string]any{
+		"sessionId": "s-1", "inputId": "earlier-input", "turnId": "earlier-turn", "workspace": scenario.workspace,
+		"selection": map[string]any{"model": `{"modelId":"m1","providerId":"p1"}`, "reasoning_effort": "low"},
+	}}
+	_, err := zcodeNative.run(issued, scenario.directory, ExecutionServices{})
+	return err
 }
 
 // zcodeEventLine renders one session/event notification for the fake host.
@@ -241,7 +257,8 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 	}
 	if !proofcodec.ValuesEqual(identityRecord, map[string]any{
 		"identity": "s-1", "provider": "zcode", "workspace": scenario.workspace,
-		"acknowledgement": map[string]any{"protocol": map[string]any{"name": "ZCode Protocol", "version": 1}, "session": map[string]any{"sessionId": "s-1"}},
+		"acknowledgement": map[string]any{"protocol": map[string]any{"name": "ZCode Protocol", "version": 1}, "session": map[string]any{"sessionId": "s-1",
+			"workspace": map[string]any{"workspacePath": scenario.workspace, "workspaceKey": scenario.workspace}}},
 		"selection": map[string]any{
 			"model":            `{"modelId":"m1","providerId":"p1"}`,
 			"reasoning_effort": "low"},
@@ -265,7 +282,8 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 		"selection": map[string]any{
 			"model":            `{"modelId":"m1","providerId":"p1"}`,
 			"reasoning_effort": "low"},
-		"permission_mode": "default",
+		"permission_mode":     "default",
+		"sendAcknowledgement": map[string]any{"sessionId": "s-1", "accepted": true},
 	}) {
 		t.Fatalf("native-source.json = %v", source)
 	}
@@ -284,8 +302,8 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 	if !strings.Contains(echo, `"persistence":"immediate"`) {
 		t.Fatalf("create must persist immediately:\n%s", echo)
 	}
-	if !strings.Contains(echo, `"toolAllowlist":["mcp__gatetasks__workspace","mcp__gatetasks__submit_semantics","AskUserQuestion"]`) || !strings.Contains(echo, `"mcpServers":[`) || strings.Contains(echo, "titleGenerationEnabled") {
-		t.Fatalf("a writable action must register managed tools without a probe flag:\n%s", echo)
+	if strings.Contains(echo, `"toolAllowlist"`) || !strings.Contains(echo, `"mcpServers":[`) || strings.Contains(echo, "titleGenerationEnabled") {
+		t.Fatalf("a writable action keeps the host's own tools beside the managed ones and names no probe flag:\n%s", echo)
 	}
 	if !strings.Contains(echo, `"deliveryKind":"desktop-continuous"`) {
 		t.Fatalf("subscribe frame:\n%s", echo)
@@ -515,8 +533,7 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 	t.Run("resume keeps the snapshot mode", func(t *testing.T) {
 		steps := func(inputID string) []peerStep {
 			return []peerStep{
-				{On: `"method":"session/resume"`, Send: zcodeSnapshotFrame("s-1",
-					`{"model": {"current": {"providerId": "p1", "modelId": "m1"}}, "mode": {"current": "paused"}}`)},
+				{On: `"method":"session/resume"`, Send: zcodeSnapshotFrame("s-1", strings.Replace(zcodeSettings, `"current": "default"`, `"current": "paused"`, 1))},
 				{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
 				{On: `"method":"session/send"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "accepted": true}}`},
 				{On: `"method":"session/send"`, Send: zcodeEventLine("s-1", 1, "turn.started", "t-9",
@@ -528,13 +545,9 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 		}
 		scenario := newZcodeScenario(t, steps, func(request map[string]any) {
 			request["read_only"] = false
-			request["identity"] = "s-1"
 		})
-		var errout strings.Builder
-		code := 0
-		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
-		if code != 0 {
-			t.Fatalf("code = %d, stderr = %q", code, errout.String())
+		if err := scenario.continueSession(); err != nil {
+			t.Fatal(err)
 		}
 		echo := readTestFile(t, scenario.echoPath)
 		if strings.Contains(echo, `"method":"session/setMode"`) {
@@ -599,17 +612,6 @@ func TestZcodeExecuteSelection(t *testing.T) {
 			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 		}
 	}
-	// An empty catalogue waits for a populated report or the original connection failure.
-	nothingAdvertisedSettings := `{"model": {"current": {"providerId": "p1", "modelId": "m0"}, "available": []}, ` +
-		`"thoughtLevel": {"current": "low"}, "mode": {"current": "default"}}`
-	nothingAdvertisedSteps := func(string) []peerStep {
-		return []peerStep{
-			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", nothingAdvertisedSettings)},
-			{On: `"method":"session/read"`, Send: zcodeSnapshotFrame("s-1", nothingAdvertisedSettings)},
-			{On: `"method":"session/read"`, SleepSecs: 0.01, Close: true},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
-		}
-	}
 
 	t.Run("applied with the advertised level", func(t *testing.T) {
 		scenario := newZcodeScenario(t, appliedSteps(setModelApplied, setThoughtApplied),
@@ -664,13 +666,6 @@ func TestZcodeExecuteSelection(t *testing.T) {
 				request["model"] = `{"providerId": "p9", "modelId": "m9"}`
 			},
 			"RuntimeBlocked: ZCODE_CONFIG: requested exact provider/model is not advertised; no fallback",
-			"session/setModel"},
-		{"empty catalogue preserves connection failure", nothingAdvertisedSteps,
-			func(request map[string]any) {
-				request["read_only"] = false
-				request["model"] = `{"providerId": "p1", "modelId": "m1"}`
-			},
-			"RuntimeBlocked: ZCODE_TRANSPORT: Native output closed",
 			"session/setModel"},
 		{"model not applied", appliedSteps(setModelIgnored, setThoughtApplied),
 			func(request map[string]any) {
@@ -742,7 +737,7 @@ func TestZcodeExecuteDeliverAccountProviders(t *testing.T) {
 	baseSteps := func(reply string) func(string) []peerStep {
 		return func(inputID string) []peerStep {
 			return []peerStep{
-				{On: `"method":"runtime/capabilities"`, Send: `{"id": "@ID@", "result": {"independentPlanState": true}}`},
+				zcodeLegacyPermissionCapabilities,
 				{On: `"method":"provider/updateAccountConfig"`, Send: reply},
 				{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
 				{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
@@ -850,7 +845,7 @@ func TestZcodeExecuteInteractionHeldAndInvalidated(t *testing.T) {
 	scenario := newZcodeScenario(t, steps, func(request map[string]any) { request["probe"] = true })
 	var errout strings.Builder
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %q", code, errout.String())
 	}
@@ -876,10 +871,6 @@ func TestZcodeExecuteInteractionHeldAndInvalidated(t *testing.T) {
 	if textOf(record["toolName"]) != "Bash" || !proofcodec.ValuesEqual(record["input"], map[string]any{"command": "ls"}) {
 		t.Fatalf("the operation must persist verbatim: %s", mustCanonical(t, record))
 	}
-	// The probe report itself records the held request's lifecycle.
-	if !strings.Contains(stdout, `"request_id":"req-1"`) {
-		t.Fatalf("probe report = %s", stdout)
-	}
 }
 
 // TestZcodeExecuteRuntimeHeadersCredential pins the one machine-answered
@@ -892,7 +883,7 @@ func TestZcodeExecuteRuntimeHeadersCredential(t *testing.T) {
 	}
 	steps := func(string) []peerStep {
 		return []peerStep{
-			{Send: `{"id": "hdr-1", "method": "interaction/requestProviderRuntimeHeaders", "params": {"providerId": "p1"}}`},
+			{Send: `{"id": "hdr-1", "method": "interaction/requestProviderRuntimeHeaders", "params": {"providerId": "p1", "accountAccess": {"type": "zhipu-account", "accountType": "zhipu", "mode": "coding-plan", "entitled": true}}}`},
 			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
 			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 		}
@@ -929,7 +920,7 @@ func TestZcodeExecuteRuntimeHeadersCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapperBody := "#!/bin/sh\ncase \"$1\" in\n" + quote(helper) + ")\n" +
-		"[ \"$#\" -eq 7 ] && [ \"$2\" = p1 ] && [ \"$3\" = " + quote(store) + " ] && [ -z \"$4\" ] && [ \"$5\" = " + quote(script) + " ] && [ -z \"$6\" ] && [ \"$7\" = " + quote(string(format)) + " ] || exit 91\n" +
+		"[ \"$#\" -eq 7 ] && [ \"$2\" = p1 ] && [ \"$3\" = " + quote(store) + " ] && [ \"$4\" = zhipu ] && [ \"$5\" = " + quote(script) + " ] && [ \"$6\" = coding-plan ] && [ \"$7\" = " + quote(string(format)) + " ] || exit 91\n" +
 		"exec " + quote(resolveNativePath(node)) + " \"$@\"\n;;\n" + quote(script) + ")\n" +
 		"[ \"$#\" -eq 4 ] && [ \"$2\" = --cwd ] && [ \"$3\" = " + quote(scenario.workspace) + " ] && [ \"$4\" = app-server ] || exit 91\n" +
 		"exec " + quote(peer) + " \"$@\"\n;;\n*) exit 91 ;;\nesac\n"
@@ -1062,12 +1053,6 @@ func TestZcodeExecuteRefusals(t *testing.T) {
 			{On: `"method":"session/create"`, Send: `{"id": "@ID@", "result": {"protocol": {"name": "ZCode Protocol", "version": 1}, "session": {}}}`},
 		}
 	}
-	changedIdentity := func(string) []peerStep {
-		return []peerStep{
-			{On: `"method":"session/resume"`, Send: zcodeSnapshotFrame("s-9", zcodeSettings)},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
-		}
-	}
 	subscribeDiffers := zcodeWithStep(zcodeSuccessSteps, 1,
 		peerStep{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-9"}}`})
 	inputRefused := zcodeWithStep(zcodeSuccessSteps, 2,
@@ -1083,9 +1068,6 @@ func TestZcodeExecuteRefusals(t *testing.T) {
 			`RuntimeBlocked: ZCODE_PROTOCOL: the app-server does not speak ZCode Protocol v1: {"name":"Other Protocol","version":1}`},
 		{"identity missing", missingIdentity, nil,
 			"RuntimeBlocked: ZCODE_BINDING: missing or changed identity"},
-		{"identity changed on resume", changedIdentity, func(request map[string]any) {
-			request["identity"] = "s-1"
-		}, "RuntimeBlocked: ZCODE_BINDING: missing or changed identity"},
 		{"subscription identity differs", subscribeDiffers, func(request map[string]any) {
 			request["read_only"] = false
 		}, "RuntimeBlocked: ZCODE_BINDING: subscription identity differs"},
@@ -1107,6 +1089,17 @@ func TestZcodeExecuteRefusals(t *testing.T) {
 			}
 		})
 	}
+	t.Run("identity changed on resume", func(t *testing.T) {
+		scenario := newZcodeScenario(t, func(string) []peerStep {
+			return []peerStep{
+				{On: `"method":"session/resume"`, Send: zcodeSnapshotFrame("s-9", zcodeSettings)},
+				{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
+			}
+		}, nil)
+		if got := blockedText(t, scenario.continueSession()); got != "ZCODE_BINDING: missing or changed identity" {
+			t.Fatalf("error = %q", got)
+		}
+	})
 }
 
 // TestZcodeExecuteLongStreamTurn pins the event-release fix end to end: a
@@ -1154,13 +1147,19 @@ func TestZcodeExecuteLongStreamTurn(t *testing.T) {
 		t.Fatalf("answer.json = %s", body)
 	}
 	events := readTestFile(t, filepath.Join(scenario.directory, "native-events.jsonl"))
-	if lines := strings.Count(events, "\n"); lines != streamEvents+2 {
-		t.Fatalf("native-events.jsonl lines = %d, want %d", lines, streamEvents+2)
-	}
+	recorded := 0
 	for _, line := range strings.Split(strings.TrimSpace(events), "\n") {
-		if decoded := decodeTestJSON(t, line); !proofcodec.ValuesEqual(objectOrEmpty(decoded)["sessionId"], "s-1") {
+		message := decodeTestJSON(t, line)
+		if getOf(message, "method") != "session/event" {
+			continue
+		}
+		recorded++
+		if getOf(getOf(message, "params"), "sessionId") != "s-1" {
 			t.Fatalf("foreign event recorded: %s", line)
 		}
+	}
+	if recorded != streamEvents+2 {
+		t.Fatalf("native-events.jsonl events = %d, want %d", recorded, streamEvents+2)
 	}
 }
 
@@ -1201,30 +1200,26 @@ func TestZcodeProbeAccountOverlayMatchesNativeLoginState(t *testing.T) {
 	}
 	catalogue := zcodeTestCatalogue(t, "7")
 	for _, tc := range []struct {
-		name, document, previous string
-		entitled                 bool
+		name, document string
+		entitled       bool
 	}{
-		{"login", `{"account-provider:p1:identity":"old","account-provider:coding-plan:p1:account:old:api-key":"old-credential"}`, "", true},
-		{"account-switch", `{"account-provider:p1:identity":"current","account-provider:coding-plan:p1:account:old:api-key":"old-credential","account-provider:coding-plan:p1:account:current:api-key":"current-credential"}`, "s-1", true},
-		{"logout", `{"account-provider:coding-plan:p1:account:old:api-key":"old-credential"}`, "s-1", false},
+		{"login", `{"account-provider:p1:identity":"old","account-provider:coding-plan:p1:account:old:api-key":"old-credential"}`, true},
+		{"account-switch", `{"account-provider:p1:identity":"current","account-provider:coding-plan:p1:account:old:api-key":"old-credential","account-provider:coding-plan:p1:account:current:api-key":"current-credential"}`, true},
+		{"logout", `{"account-provider:coding-plan:p1:account:old:api-key":"old-credential"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(store, []byte(tc.document), 0600); err != nil {
 				t.Fatal(err)
 			}
 			scenario := newZcodeScenario(t, func(string) []peerStep {
-				method := "session/create"
-				if tc.previous != "" {
-					method = "session/resume"
-				}
 				return []peerStep{
 					{On: `"method":"runtime/capabilities"`, Send: `{"id":"@ID@","result":{}}`},
 					{On: `"method":"provider/updateAccountConfig"`, Send: `{"id":"@ID@","result":{"status":"received","providerCount":1}}`},
-					{On: `"method":"` + method + `"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
+					{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
 					{On: `"method":"session/close"`, Send: `{"id":"@ID@","result":{}}`},
 				}
 			}, func(request map[string]any) {
-				request["probe"], request["identity"] = true, tc.previous
+				request["probe"] = true
 			})
 			binding := zcodeTestNodePeer(t, scenario, data, helper)
 			binding["cataloguePinned"] = true

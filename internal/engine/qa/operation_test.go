@@ -102,12 +102,12 @@ func TestManifestDigestBindsCaseAndSharedOperations(t *testing.T) {
 		} else {
 			c.Manifests[0].Cases[0].Operations = operations
 		}
-		before, err := c.ManifestDigest()
+		before, err := c.manifestDigest()
 		if err != nil {
 			t.Fatal(err)
 		}
 		operations[0].Argv[1] = "second"
-		after, err := c.ManifestDigest()
+		after, err := c.manifestDigest()
 		if err != nil {
 			t.Fatal(err)
 		}

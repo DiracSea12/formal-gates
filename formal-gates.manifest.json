@@ -4,113 +4,43 @@
   "hosts": [
     {
       "name": "Devin",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "supported",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "strict-json-nested-hooks",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "Native execution runs the devin acp child as an independent runner with the native model catalogue; there is no same-host child dispatch and no transcript usage parser. Commented JSONC configuration is rejected. Hook enforcement requires a live canary on Devin."
+      "support": "host-target"
     },
     {
       "name": "Claude Code",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "supported",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "bundled-command-hook-guidance",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "Install the installable skill subset as a Claude skill; command hook support requires configured settings and a live canary on Claude Code."
+      "support": "host-target"
     },
     {
       "name": "Codex",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "supported",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "bundled-pretooluse-command-hook-guidance",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "Install the installable skill subset as a Codex skill. PreToolUse hook enforcement still requires a live canary on Codex. This package does not claim Codex plugin distribution."
+      "support": "host-target"
     },
     {
       "name": "Cursor",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "project-rule-or-markdown-guidance",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "bundled-hooks-json-guidance",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "Install Cursor hook support through hooks.json; hook enforcement requires a live canary on Cursor."
+      "support": "host-target"
     },
     {
       "name": "DeepSeek Harness",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "supported",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "bundled-cordis-patch-guidance",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "Install the skill under the DeepSeek Harness home and mount a small bundled Cordis plugin through the home cordis.patch.yml; hook enforcement requires a live canary on DeepSeek Harness."
+      "support": "host-target"
     },
     {
       "name": "ZCode",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "supported",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "bundled-global-cli-hook-guidance",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "ZCode write-block hooks are configured at user level because current ZCode ignores project-level hook configuration; hook enforcement requires a live canary on ZCode."
+      "support": "host-target"
     },
     {
       "name": "WorkBuddy",
-      "support": "host-target",
-      "capabilities": {
-        "readable_skill_support": "supported",
-        "install_guidance": "bundled-installer",
-        "hook_configuration": "native-action-tools-without-global-hooks",
-        "hook_blocking_live_canary": "not-claimed-without-same-host-canary"
-      },
-      "caveat": "WorkBuddy uses its native print-mode CLI, persistent session store and engine MCP tool boundary. Installation adds its skill and CODEBUDDY.md instructions without global hooks. Paid native workflow verification requires confirmed available quota."
+      "support": "host-target"
     },
     {
       "name": "Gemini",
-      "support": "explanation-level",
-      "capabilities": {
-        "readable_skill_support": "manual-markdown-adaptation",
-        "install_guidance": "not-bundled",
-        "hook_configuration": "not-bundled",
-        "hook_blocking_live_canary": "not-claimed"
-      },
-      "caveat": "Gemini may use the readable workflow guidance if its environment supports equivalent instruction loading; this package ships no Gemini installer or hook target."
+      "support": "explanation-level"
     },
     {
       "name": "OpenCode",
-      "support": "explanation-level",
-      "capabilities": {
-        "readable_skill_support": "manual-markdown-adaptation",
-        "install_guidance": "not-bundled",
-        "hook_configuration": "not-bundled",
-        "hook_blocking_live_canary": "not-claimed"
-      },
-      "caveat": "OpenCode may use the readable workflow guidance if its environment supports equivalent instruction loading; this package ships no OpenCode installer or hook target."
+      "support": "explanation-level"
     },
     {
       "name": "Windsurf",
-      "support": "explanation-level",
-      "capabilities": {
-        "readable_skill_support": "manual-markdown-adaptation",
-        "install_guidance": "not-bundled",
-        "hook_configuration": "not-bundled",
-        "hook_blocking_live_canary": "not-claimed"
-      },
-      "caveat": "Windsurf may use the readable workflow guidance if its environment supports equivalent instruction loading; this package ships no Windsurf installer or hook target."
+      "support": "explanation-level"
     }
   ],
   "package_parts": [
@@ -142,62 +72,5 @@
     "internal/validate/dsh_plugin.mjs",
     "internal/validate/dsh_plugin.json",
     "internal/validate/dsh_client.js"
-  ],
-  "install_commands": [
-    "./install.command --version vX.Y.Z --host claude --scope global --force",
-    "./install.command --version vX.Y.Z --host codex --scope project --project <project> --force",
-    "./install.command --version vX.Y.Z --host cursor --scope project --project <project> --force",
-    "./install.command --version vX.Y.Z --host dsh --scope global --force",
-    "./install.command --version vX.Y.Z --host dsh --scope project --project <project> --force",
-    "./install.command --version vX.Y.Z --host zcode --scope global --force",
-    "./install.command --version vX.Y.Z --host zcode --scope project --project <project> --force",
-    "./install.command --version vX.Y.Z --host devin --scope global --force",
-    "./install.command --version vX.Y.Z --host devin --scope project --project <project> --force",
-    "./install.command --version vX.Y.Z --host workbuddy --scope global --force",
-    "install.bat -Version vX.Y.Z -TargetHost claude -Scope global -Force",
-    "$HOME/.local/bin/formal-gates uninstall --host claude --scope global",
-    "$HOME/.local/bin/formal-gates uninstall --host codex --scope project --project <project>",
-    "$HOME/.local/bin/formal-gates uninstall --host cursor --scope project --project <project>",
-    "$HOME/.local/bin/formal-gates uninstall --host dsh --scope global",
-    "$HOME/.local/bin/formal-gates uninstall --host dsh --scope project --project <project>",
-    "$HOME/.local/bin/formal-gates uninstall --host zcode --scope global",
-    "$HOME/.local/bin/formal-gates uninstall --host zcode --scope project --project <project>",
-    "$HOME/.local/bin/formal-gates uninstall --host devin --scope global",
-    "$HOME/.local/bin/formal-gates uninstall --host devin --scope project --project <project>",
-    "$HOME/.local/bin/formal-gates uninstall --host workbuddy --scope global"
-  ],
-  "verification_commands": [
-    "bin\\formal-gates.exe package validate --root .",
-    "bin\\formal-gates.exe canary portable --root .",
-    "bin/formal-gates package validate --root .",
-    "bin/formal-gates canary portable --root ."
-  ],
-  "validation_notes": [
-    "The built formal-gates native binary is the installed package and artifact validation entrypoint for Windows, macOS, and Linux.",
-    "The native canary command validates package shape, the file-driven prompt catalog, hook decisions, workflow state, and install shape without PowerShell.",
-    "GateRunner loads the shared reviewer base and every valid package-local gate prompt from the prompt catalog without a per-gate manifest or Go registry.",
-    "Native workflow commands resolve and verify immutable identities through the selected Git, SVN, or P4 command while reviewers inspect native comparisons directly.",
-    "Native install copies the verifiable installable package subset, including prompts and gates, without PS1/Python script runtime files and writes each selected host's native hook configuration.",
-    "Native install and uninstall use the single marker-delimited host-instruction block from SKILL.md for the applicable Claude Code, Codex, Cursor, DeepSeek Harness, ZCode, WorkBuddy, and Devin guidance files; Cursor global has no host-instruction file.",
-    "Source checkout builds are read-only candidate validation inputs for workflow. A verified release installer may perform an explicit forced upgrade of an existing default stable launcher through the same native installation transaction; bootstrap, uninstall and workflow writes retain the stable launcher admission boundary.",
-    "The native Codex hook canary uses formal-gates canary codex-hook; same-host hook blocking still requires live canary evidence.",
-    "verification_commands contains only repo-local commands runnable from this package root.",
-    "Native install also writes the DeepSeek Harness skill under .dsh/skills and mounts the bundled minimal Cordis hook plugin through the DSH home cordis.patch.yml; project-scope DSH installs skills and AGENTS.md instructions only because DSH loads only the home-level patch layer.",
-    "The native DeepSeek Harness hook path uses the same generic hook decide protocol through the bundled dsh_plugin.mjs adapter and still requires live canary evidence before claiming blocking.",
-    "Native ZCode installs the skill under .zcode/skills and configures the user-level .zcode/cli/config.json hook; project-scope ZCode installs the skill and AGENTS.md guidance only because current ZCode ignores project-level hooks.",
-    "Native engine execution owns worker identity, start verification, and completion evidence through the selected host adapter; installer hooks enforce the write boundary.",
-    "Native installation owns the immutable release copy, cross-process lock, one recovery journal, backup, stable launcher, host configuration, and registry commit; shell and PowerShell bootstrap entries only download, verify, stage the fixed launcher, and invoke that owner.",
-    "Package validation uses Lstat/realpath and deterministic SHA-256 receipts and rejects package entries that resolve through a symlink to a mutable worktree."
-  ],
-  "support_caveats": [
-    "Core skill documents may be read by other Agent Skill compatible runtimes, but the native host registry declares the bundled installer and hook capabilities, including WorkBuddy.",
-    "Registered native hosts and other skill-compatible runtimes are described by readable-skill, install-guidance, hook-configuration, and live-canary-proven blocking capability levels.",
-    "Hook enforcement claims require live canary evidence on the specific host.",
-    "A passing canary on one host does not prove another host. Do not claim Codex or DeepSeek Harness plugin distribution from this package."
-  ],
-  "release_trust": [
-    "CI is configured to produce CI artifacts and platform-specific SHA256 checksum files, and to upload them when a GitHub Release is published.",
-    "This package does not ship artifact attestation, npm provenance, signing, or equivalent third-party release-trust evidence.",
-    "Signing, provenance, or equivalent release-trust evidence must be defined and implemented before public release claims rely on those controls."
   ]
 }

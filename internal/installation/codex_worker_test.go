@@ -29,11 +29,11 @@ func TestCodexWorkerCandidateRejectsSourceBuildMismatch(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build candidate: %v\n%s", err, output)
 	}
-	if _, err := validateInstallPackage(source); err != nil {
+	if err := validateInstallPackage(source); err != nil {
 		t.Fatalf("matching candidate package was rejected: %v", err)
 	}
 	mustWriteValidateTest(t, filepath.Join(source, "internal", "validate", "codex_worker.js"), "source changed after candidate build\n")
-	if _, err := validateInstallPackage(source); err == nil || !strings.Contains(err.Error(), "Codex worker source differs from embedded native program") {
+	if err := validateInstallPackage(source); err == nil || !strings.Contains(err.Error(), "Codex worker source differs from embedded native program") {
 		t.Fatalf("actual candidate did not reject source/build mismatch: %v", err)
 	}
 	project := t.TempDir()

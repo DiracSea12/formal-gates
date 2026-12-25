@@ -15,10 +15,6 @@ import (
 )
 
 func (s *State) projectValidationBoundary(view *PlanningState, cd *definition.CompiledDefinition, executable map[string]HostActionIntent) {
-	if !pipelineEnabled(cd) {
-		return
-	}
-
 	for _, step := range cd.Steps {
 		p, ok := step.Payload.(definition.CompiledHostActionStep)
 		if !ok || p.Operation != "op.candidate" {
@@ -156,7 +152,7 @@ func (e *Engine) advanceValidation(s *State, nextRevision uint64) (changed bool,
 		return changed, err
 	}
 	changed = changed || bound
-	if pipelineEnabled(e.cfg.Definition) && s.RouteConfirmationDue(e.cfg.Definition) && !s.workflowChoiceBlocked(e.cfg.Definition) {
+	if s.RouteConfirmationDue(e.cfg.Definition) && !s.workflowChoiceBlocked(e.cfg.Definition) {
 		plan, err := e.currentChildPlan(s)
 		if err != nil {
 			return changed, err
@@ -169,7 +165,7 @@ func (e *Engine) advanceValidation(s *State, nextRevision uint64) (changed bool,
 			changed = true
 		}
 	}
-	if !pipelineEnabled(e.cfg.Definition) || !s.validationRequirementCurrent() || s.Topology == nil || !s.RouteConfirmed {
+	if !s.validationRequirementCurrent() || s.Topology == nil || !s.RouteConfirmed {
 		return changed, nil
 	}
 	if s.DeliveryComplete(e.cfg.Definition) {
@@ -200,12 +196,6 @@ func (e *Engine) advanceValidation(s *State, nextRevision uint64) (changed bool,
 			continue
 		}
 		changed = s.settleCaseReview(mode) || changed
-		// A frozen blackbox set retires its design-role projection; its resource
-		// remains registered until native cleanup proves removal.
-		if mode == qa.ReviewBlackbox && set.Status == validationFrozen && s.QAWorktree != "" {
-			s.QAWorktree = ""
-			changed = true
-		}
 	}
 	w := s.currentValidationWave()
 	changed = s.resolveValidationProblems(w, e.cfg.Definition) || changed
@@ -311,11 +301,6 @@ func (e *Engine) advanceValidation(s *State, nextRevision uint64) (changed bool,
 			return changed, nil
 		}
 	}
-	set := v.Sets[qa.ReviewWhitebox]
-	if s.NativeRoot == "" && set != nil && set.Status == validationReview && set.Candidate == "" && len(set.Paths) == 0 {
-		set.Candidate = s.DevelopmentSnapshot()
-		changed = true
-	}
 	params, ready, err := s.currentCandidateParameters(e.cfg.Definition)
 	if err != nil || !ready {
 		return changed, err
@@ -328,19 +313,17 @@ func (e *Engine) advanceValidation(s *State, nextRevision uint64) (changed bool,
 			return e.freezeValidationWave(s, qa.ScopeFull, "", params.SourceTasks), nil
 		}
 	}
-	if s.NativeRoot != "" {
-		if params.Stage == candidateStageQAArtifact {
-			base := s.resource("candidate", params.Base, "ownership:"+candidateCorrelation(params)+":"+strconv.FormatUint(s.Validation.Generation, 10))
-			if r, ok := s.NativeResources[base.ID]; !ok || r.Status != resourceReady || s.ResourceCleanupPending(base.ID) {
-				made, err := e.ensureWorkspace(s, base, nextRevision)
-				return changed || made, err
-			}
-		}
-		r := s.candidateResource(params, e.cfg.Definition)
-		if registered, ok := s.NativeResources[r.ID]; !ok || registered.Status != resourceReady || !s.resourceUsable(r.ID) {
-			made, err := e.ensureWorkspace(s, r, nextRevision)
+	if params.Stage == candidateStageQAArtifact {
+		base := s.resource("candidate", params.Base, "ownership:"+candidateCorrelation(params)+":"+strconv.FormatUint(s.Validation.Generation, 10))
+		if r, ok := s.NativeResources[base.ID]; !ok || r.Status != resourceReady || s.ResourceCleanupPending(base.ID) {
+			made, err := e.ensureWorkspace(s, base, nextRevision)
 			return changed || made, err
 		}
+	}
+	r := s.candidateResource(params, e.cfg.Definition)
+	if registered, ok := s.NativeResources[r.ID]; !ok || registered.Status != resourceReady || !s.resourceUsable(r.ID) {
+		made, err := e.ensureWorkspace(s, r, nextRevision)
+		return changed || made, err
 	}
 	intent, err := e.prepareAdapterIntent(s, nextRevision, "op.candidate", params, "")
 	if err != nil {
@@ -1054,7 +1037,6 @@ func (e *Engine) applyPromotionReceipt(s *State, intent HostActionIntent, params
 			s.NativeResources[id] = resource
 		}
 	}
-	s.PromotedSnapshot, s.PromotedDigest = p.Final, p.FinalDigest
 	for _, step := range e.cfg.Definition.Steps {
 		if payload, ok := step.Payload.(definition.CompiledHostActionStep); ok && payload.Operation == "op.candidate" && !slices.Contains(s.Completed, step.Header.ID) {
 			if err := s.CompleteStep(step.Header.ID, e.cfg.Definition); err != nil {

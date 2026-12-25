@@ -101,7 +101,7 @@ func TestConfirmedMaterialsReachOriginalWorkerReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 2, Request: StartRequest{RunID: "confirmed-material", Provider: host.Claude, VCS: "git", BaseSnapshot: strings.TrimSpace(string(head)), DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "material-runtime", "sha256:package", host.Claude)})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "confirmed-material", Provider: host.Claude, VCS: "git", BaseSnapshot: strings.TrimSpace(string(head)), DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate}, Admission: testAdmission(t, root, "material-runtime", "sha256:package", host.Claude)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestSettledFindingReachesReadinessMaterial(t *testing.T) {
 	if preview.RequirementDocument == nil || !reflect.DeepEqual(*preview.RequirementDocument, document) {
 		t.Fatal("typed intake differs from the standard document parser")
 	}
-	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 2,
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root,
 		Request:   StartRequest{RunID: "settled-material", Provider: host.Claude, VCS: "git", BaseSnapshot: identities[0], DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: preview.IntakeCandidate},
 		Admission: testAdmission(t, root, "material-runtime", "sha256:package", host.Claude),
 	})
@@ -338,7 +338,7 @@ func TestSettledFindingReachesReadinessMaterial(t *testing.T) {
 	// facts. No host process or real model call is performed by this test.
 	d.meteredSpawn(root, productRef.ActionID)
 	finding := review.Finding{Title: "输入示例约束", Severity: "P2", Message: "输入示例是否需要额外约束", Requirement: "REQ-001 / AC-001", NormalPath: "阅读已确认输入验收", ActualError: "需要核实示例是否形成额外约束", DeferralImpact: "示例若形成额外约束，会使后续技术审误解正常输入范围", SuggestedChange: "核对已确认验收条件是否已覆盖示例，无额外约束时保留原需求", Locations: []string{"requirements.md:5"}}
-	event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), productRef.ActionID, host.Claude, "sha256:semantic-evidence", workflow.ReviewResultEvidence{
+	event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), productRef.ActionID, host.Claude, "sha256:semantic-evidence", workflow.ReviewResultEvidence{
 		Action: productMaterial.Input.Review.Action, DispatchID: productRef.ActionID, RequirementRevision: productMaterial.Input.Review.RequirementRevision, Status: "PASS", Message: "完整产品审已核实",
 		Findings: []review.Finding{finding},
 	})

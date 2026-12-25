@@ -6,7 +6,6 @@ import (
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/validate"
 	"os"
-	"slices"
 
 	"path/filepath"
 	"runtime"
@@ -16,87 +15,15 @@ import (
 	"formal-gates/internal/lifecycle"
 )
 
-var requiredFiles = []string{
-	"SKILL.md",
-	"README.md",
-	"README_EN.md",
-	"formal-gates.manifest.json",
-	"definitions/workflow.json",
-	"agents/openai.yaml",
-	"prompts/reviewer-base.md",
-	"references/install-and-hooks.md",
-	"references/user-configuration.md",
-	"references/local-validation.md",
-	"references/vcs-snapshots.md",
-}
-
-var requiredDirs = []string{
-	"agents",
-	"prompts",
-	"prompts/actions",
-	"gates",
-	"bin",
-	"cmd",
-	"internal",
-	"references",
-	"definitions",
-}
-
-var requiredPublishedDocuments = []string{
-	"CHANGELOG.md",
-	"LICENSE",
-	"openspec/changes/orchestration-pipeline-engine/master-requirements.md",
-	"refactor-plan/final-implementation-draft.md",
-	"refactor-plan/adr-001-typed-authoring-compiled-canonical-definitions.md",
-	"refactor-plan/adr-002-development-batching-and-verification-tiers.md",
-}
-
-var knownManifestParts = []string{
-	"go.mod", ".github/workflows/portable-validation.yml",
-	"SKILL.md",
-	"README.md",
-	"README_EN.md",
-	"formal-gates.manifest.json",
-	"bin/",
-	"references/",
-	"cmd/",
-	"internal/",
-	"agents/",
-	"prompts/",
-	"gates/",
-	"definitions/",
-}
-
-func nativePackageFiles() []string {
-	files := []string{
-		"internal/harness/native_dsh.mjs",
-		"internal/harness/zcode_credential.mjs",
-		"internal/harness/native_workbuddy.mjs",
-	}
-	for _, adapter := range platformAdapters {
-		for _, driver := range adapter.hook.drivers {
-			files = append(files, driver.source)
-		}
-	}
-	slices.Sort(files)
-	return slices.Compact(files)
-}
-
 type manifest struct {
-	Name     string         `json:"name"`
-	Hosts    []manifestHost `json:"hosts"`
-	Parts    []string       `json:"package_parts"`
-	Installs []string       `json:"install_commands"`
-	Commands []string       `json:"verification_commands"`
-	Notes    []string       `json:"validation_notes"`
-	Caveats  []string       `json:"support_caveats"`
+	Name  string         `json:"name"`
+	Hosts []manifestHost `json:"hosts"`
+	Parts []string       `json:"package_parts"`
 }
 
 type manifestHost struct {
-	Name         string            `json:"name"`
-	Support      string            `json:"support"`
-	Capabilities map[string]string `json:"capabilities"`
-	Caveat       string            `json:"caveat"`
+	Name    string `json:"name"`
+	Support string `json:"support"`
 }
 
 func Package(root string) Result {
@@ -108,26 +35,14 @@ func Package(root string) Result {
 func ValidatePackage(root string) (PackageReceiptReport, Result) {
 	root = lifecycle.CleanRoot(root)
 	var result Result
-	// A package is an immutable input to installation.  Walk it with Lstat and
-	// reject symlink entries before any normal content checks so prompts/gates
-	// cannot silently point back to a mutable development worktree.
+	// A package is an immutable input to installation. The receipt reads every
+	// declared file with Lstat, so a missing file or a symlink back to a mutable
+	// development worktree is reported before the content checks.
 	receipt, err := PackageReceipt(root)
 	if err != nil {
 		result.add("package", fmt.Sprintf("immutable package validation failed: %v", err))
 	}
 
-	for _, dir := range requiredDirs {
-		path := filepath.Join(root, filepath.FromSlash(dir))
-		if !isDir(path) {
-			result.add(dir, "required package directory is missing")
-		}
-	}
-	for _, file := range slices.Concat(requiredFiles, requiredPublishedDocuments, nativePackageFiles()) {
-		path := filepath.Join(root, filepath.FromSlash(file))
-		if !isFile(path) {
-			result.add(file, "required package file is missing")
-		}
-	}
 	if body, err := readText(filepath.Join(root, filepath.FromSlash(codexWorkerDriver.source))); err == nil && body != validate.CodexWorkerProgram() {
 		result.add(codexWorkerDriver.source, "Codex worker source differs from embedded native program; rebuild the candidate binary")
 	}
@@ -193,54 +108,15 @@ func validateManifest(root string, result *Result) {
 	for _, host := range unknownManifestHosts(doc.Hosts) {
 		result.add("formal-gates.manifest.json", fmt.Sprintf("manifest lists unsupported host target %q", host))
 	}
-	knownParts := slices.Concat(knownManifestParts, requiredPublishedDocuments, nativePackageFiles())
-	for _, part := range doc.Parts {
-		if !slices.Contains(knownParts, part) {
-			result.add("formal-gates.manifest.json", fmt.Sprintf("package_parts lists unsupported target %q", part))
-		}
-	}
-	for _, part := range knownParts {
-		if !slices.Contains(doc.Parts, part) {
-			result.add("formal-gates.manifest.json", "package_parts missing "+part)
-		}
-	}
-	if len(doc.Commands) == 0 {
-		result.add("formal-gates.manifest.json", "verification_commands must include a repo-local command")
-	}
-	if !slices.Contains(doc.Installs, nativeInstallCommandExample()) {
-		result.add("formal-gates.manifest.json", "install_commands must include the release bootstrap entry")
-	}
-	if !slices.Contains(doc.Commands, nativeBinaryCommand()) {
-		result.add("formal-gates.manifest.json", "verification_commands must include the built native binary package validation command")
-	}
-	if slices.Contains(doc.Commands, "go run ./cmd/formal-gates package validate --root .") {
-		result.add("formal-gates.manifest.json", "verification_commands must not use go run as the installed/package validation proof")
-	}
 	for _, host := range requiredManifestHosts() {
-		found := findHost(doc.Hosts, host)
-		if found == nil {
+		if findHost(doc.Hosts, host) == nil {
 			result.add("formal-gates.manifest.json", "hosts missing "+host)
-			continue
 		}
-		for _, key := range []string{"readable_skill_support", "install_guidance", "hook_configuration", "hook_blocking_live_canary"} {
-			if strings.TrimSpace(found.Capabilities[key]) == "" {
-				result.add("formal-gates.manifest.json", fmt.Sprintf("host %s missing capability %s", host, key))
-			}
-		}
-		if strings.TrimSpace(found.Caveat) == "" {
-			result.add("formal-gates.manifest.json", "host "+host+" missing caveat")
-		}
-		if strings.Contains(strings.ToLower(found.Capabilities["hook_blocking_live_canary"]), "proven") {
-			result.add("formal-gates.manifest.json", "host "+host+" must not claim proven hook blocking without an evidence path")
-		}
-	}
-	if !containsText(doc.Caveats, "live canary") {
-		result.add("formal-gates.manifest.json", "support_caveats must preserve live canary wording")
 	}
 }
 
-// Manifest directory parts include their descendants. Directory traversal may
-// also reach an explicitly declared file under an ignored parent directory.
+// Manifest directory parts include their descendants. A directory is also part
+// of the package when a declared file lies below it.
 func manifestContainsPath(parts []string, path string, directory bool) bool {
 	for _, part := range parts {
 		if path == strings.TrimSuffix(part, "/") || strings.HasSuffix(part, "/") && strings.HasPrefix(path, part) || directory && strings.HasPrefix(part, path+"/") {
@@ -300,36 +176,12 @@ func unregisteredManifestInstallHosts(hosts []manifestHost, targets []installTar
 	return unregistered
 }
 
-func nativeBinaryCommand() string {
-	if runtime.GOOS == "windows" {
-		return "bin\\formal-gates.exe package validate --root ."
-	}
-	return "bin/formal-gates package validate --root ."
-}
-
-func nativeInstallCommandExample() string {
-	if runtime.GOOS == "windows" {
-		return "install.bat -Version vX.Y.Z -TargetHost claude -Scope global -Force"
-	}
-	return "./install.command --version vX.Y.Z --host claude --scope global --force"
-}
-
 // NativeBinaryName returns the package and launcher executable name for this platform.
 func NativeBinaryName() string {
 	if runtime.GOOS == "windows" {
 		return "formal-gates.exe"
 	}
 	return "formal-gates"
-}
-
-func containsText(values []string, expected string) bool {
-	expected = strings.ToLower(expected)
-	for _, value := range values {
-		if strings.Contains(strings.ToLower(value), expected) {
-			return true
-		}
-	}
-	return false
 }
 
 func findHost(hosts []manifestHost, name string) *manifestHost {

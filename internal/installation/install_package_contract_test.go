@@ -174,9 +174,6 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustWriteValidateTest(t, filepath.Join(root, "contract.json"), string(data))
-		if Package(root).OK() {
-			t.Fatal("fixture does not differ from the installer's compiled package contract")
-		}
 		return root
 	}
 	t.Run("release_launcher_journal", func(t *testing.T) {
@@ -273,15 +270,15 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			target := vcs.CanonicalPath(report.Targets[0].TargetPath)
-			expected, err := installPackageFiles(candidate, true)
+			expected, err := PackageReceipt(candidate)
 			if err != nil {
 				t.Fatal(err)
 			}
-			actual, err := PackageReceipt(target, candidate)
+			actual, err := installedTreeReceipt(target, candidate)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !sameInstallPackageFiles(expected, actual.Entries) {
+			if expected.Digest != actual.Digest {
 				t.Fatal("installed paths, modes, lengths or hashes differ from the source manifest")
 			}
 			if actual.Digest != report.Targets[0].InstalledDigest {
@@ -335,7 +332,7 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		target := vcs.CanonicalPath(report.Targets[0].TargetPath)
-		before, err := PackageReceipt(target)
+		before, err := installedTreeReceipt(target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +349,7 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 		if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "candidate rejects installed root") {
 			t.Fatalf("actual installed validation failure did not reject: %v", err)
 		}
-		after, err := PackageReceipt(target)
+		after, err := installedTreeReceipt(target)
 		if err != nil || before.Digest != after.Digest {
 			t.Fatalf("rollback changed target bytes: %v", err)
 		}
@@ -390,7 +387,7 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 		if _, err := Install(options); err != nil {
 			t.Fatal(err)
 		}
-		committed, err := PackageReceipt(target)
+		committed, err := installedTreeReceipt(target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -409,7 +406,7 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 		if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "deterministic install fault") {
 			t.Fatalf("restart did not reconcile before new install: %v", err)
 		}
-		after, err := PackageReceipt(target)
+		after, err := installedTreeReceipt(target)
 		if err != nil || after.Digest != committed.Digest {
 			t.Fatalf("response-loss recovery restored obsolete package: %v", err)
 		}
@@ -422,36 +419,6 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 		}
 		if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
 			t.Fatalf("committed journal remains: %v", err)
-		}
-	})
-	t.Run("bootstrap_rejects_another_version", func(t *testing.T) {
-		t.Parallel()
-		prior, future := source(t, false), source(t, true)
-		options := InstallOptions{Source: future, Host: "claude", Scope: "project", Project: t.TempDir(), RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "launcher", NativeBinaryName()), Force: true, SkipHooks: true}
-		report, err := Install(options)
-		if err != nil {
-			t.Fatal(err)
-		}
-		target := report.Targets[0].TargetPath
-		before, err := PackageReceipt(target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		registryBefore, err := os.ReadFile(options.RegistryPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		options.Source, options.Bootstrap = prior, true
-		if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "bootstrap target differs from source package") {
-			t.Fatalf("bootstrap admitted another source version: %v", err)
-		}
-		after, err := PackageReceipt(target)
-		if err != nil || after.Digest != before.Digest {
-			t.Fatalf("bootstrap rejection changed installed package: %v", err)
-		}
-		registryAfter, err := os.ReadFile(options.RegistryPath)
-		if err != nil || !bytes.Equal(registryBefore, registryAfter) {
-			t.Fatalf("bootstrap rejection changed registry: %v", err)
 		}
 	})
 	t.Run("checkout_ignored_binary_is_source_identity", func(t *testing.T) {
@@ -487,12 +454,8 @@ func TestInstallUsesCandidatePackageContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		target := report.Targets[0].TargetPath
-		expected, err := installPackageFiles(root, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		actual, err := PackageReceipt(target)
-		if err != nil || !sameInstallPackageFiles(expected, actual.Entries) {
+		actual, err := installedTreeReceipt(target)
+		if err != nil || actual.Digest != receipt.Digest {
 			t.Fatalf("checkout source identity differs from actual installed bytes: %v", err)
 		}
 		if report.PackageDigest != receipt.Digest || report.Targets[0].InstalledDigest != actual.Digest {

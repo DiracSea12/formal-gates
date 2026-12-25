@@ -564,7 +564,7 @@ func TestHostMessagesKeepOriginalReadAndDeliveryAcrossReplacement(t *testing.T) 
 		} else {
 			fact = harness.ExecutionOperationErrorFact(sending, errors.New("original message acknowledgement unavailable"))
 		}
-		if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: operation.Provider, Session: operation.Parent}); err != nil {
+		if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: operation.Provider, Session: operation.Parent}); err != nil {
 			t.Fatal(err)
 		}
 		original, _ := f.engine.Load()

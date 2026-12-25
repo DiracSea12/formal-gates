@@ -683,46 +683,6 @@ func TestInstallationRejectsSemanticAndBindingChangesBeforeWriting(t *testing.T)
 	}
 }
 
-func TestSameInstallationRecoversOriginalStoreIntent(t *testing.T) {
-	for _, point := range []persistence.FaultPoint{persistence.FaultExecuteBefore, persistence.FaultExecuteAfter} {
-		t.Run(string(point), func(t *testing.T) {
-			d := startValidationDriver(t, nil)
-			dependencies, _, _ := continuationInstallation(t, d.f.admission)
-			snapshot, err := d.f.engine.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cap := int64(321)
-			snapshot.State.TokenCapMaxTokens = &cap
-			store, err := persistence.NewStore(d.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: d.f.envelope.PackageDigest, DefinitionSource: d.f.envelope.DefinitionSource, InstalledTargetIdentity: d.f.envelope.InstalledTargetIdentity, AcquireAdmission: d.f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-				if at == point {
-					return &persistence.InjectedCrashError{Point: at}
-				}
-				return nil
-			}}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			fingerprint, _ := (workflow.Facts{}).Digest()
-			_, err = store.Save(persistence.Transaction{ExpectedRevision: snapshot.Revision, ExpectedFingerprint: fingerprint, CollectFingerprint: (workflow.Facts{}).Digest, Content: snapshot.State})
-			if !errors.Is(err, persistence.ErrInjectedCrash) {
-				t.Fatal(err)
-			}
-			opened, err := dependencies.Open(d.f.root, d.f.runID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := opened.store.Recover(); err != nil {
-				t.Fatal(err)
-			}
-			recovered, err := opened.engine.Load()
-			if err != nil || recovered.Revision != snapshot.Revision+1 || recovered.State.TokenCapMaxTokens == nil || *recovered.State.TokenCapMaxTokens != cap || opened.envelope != d.f.envelope {
-				t.Fatal("recovery lost original state/source", err)
-			}
-		})
-	}
-}
-
 func TestSameInstallationRecoversOriginalStartAndTerminalIntents(t *testing.T) {
 	t.Run("start", func(t *testing.T) {
 		root := t.TempDir()
@@ -754,7 +714,7 @@ func TestSameInstallationRecoversOriginalStartAndTerminalIntents(t *testing.T) {
 				token = ask.Token
 			}
 		}
-		decide, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
+		decide, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -764,7 +724,7 @@ func TestSameInstallationRecoversOriginalStartAndTerminalIntents(t *testing.T) {
 			t.Fatalf("terminal premise: %s", d.run.Status)
 		}
 		dependencies, _, _ := continuationInstallation(t, d.f.admission)
-		summary := summaryForRun(d.run, ownerInterval{})
+		summary := d.f.terminalSummary(workflow.Snapshot{State: d.run.Termination, Revision: d.run.Revision}, ownerInterval{})
 		if err := writeJSONAtomic(terminalIntentPath(d.f.stateDir), summary); err != nil {
 			t.Fatal(err)
 		}
@@ -790,29 +750,13 @@ func TestSameInstallationRecoversOriginalStartAndTerminalIntents(t *testing.T) {
 	})
 }
 
-func TestReinstalledIdentityRejectsActiveRunAndPendingStoreRecovery(t *testing.T) {
+func TestReinstalledIdentityRejectsActiveRunAndItsStagedState(t *testing.T) {
 	for _, changed := range []string{"credentials", "package"} {
 		t.Run(changed, func(t *testing.T) {
 			d := startValidationDriver(t, nil)
 			dependencies, current, _ := continuationInstallation(t, d.f.admission)
-			snapshot, err := d.f.engine.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cap := int64(321)
-			snapshot.State.TokenCapMaxTokens = &cap
-			store, err := persistence.NewStore(d.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: d.f.envelope.PackageDigest, DefinitionSource: d.f.envelope.DefinitionSource, InstalledTargetIdentity: d.f.envelope.InstalledTargetIdentity, AcquireAdmission: d.f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-				if at == persistence.FaultExecuteBefore {
-					return &persistence.InjectedCrashError{Point: at}
-				}
-				return nil
-			}}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			fingerprint, _ := (workflow.Facts{}).Digest()
-			_, err = store.Save(persistence.Transaction{ExpectedRevision: snapshot.Revision, ExpectedFingerprint: fingerprint, CollectFingerprint: (workflow.Facts{}).Digest, Content: snapshot.State})
-			if !errors.Is(err, persistence.ErrInjectedCrash) {
+			store := d.f.store
+			if err := os.WriteFile(filepath.Join(d.f.stateDir, ".atomic-1234.tmp"), []byte("staged"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			before := installationFiles(t, d.f.stateDir)
@@ -832,11 +776,11 @@ func TestReinstalledIdentityRejectsActiveRunAndPendingStoreRecovery(t *testing.T
 			if _, _, err := related.openRelated(d.f.runID); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("a run of the new installation adopted active state or returned wrong code: %v", err)
 			}
-			if _, err := store.Recover(); !errors.Is(err, errStaleFencingToken) {
+			if err := store.RemoveStaged(); !errors.Is(err, errStaleFencingToken) {
 				t.Fatal("old store was not fenced", err)
 			}
 			if after := installationFiles(t, d.f.stateDir); !reflect.DeepEqual(before, after) {
-				t.Fatal("rejected recovery changed original state or intent")
+				t.Fatal("rejected installation changed original state or staging file")
 			}
 		})
 	}
@@ -860,7 +804,7 @@ func TestReinstalledIdentityRejectsInterruptedStart(t *testing.T) {
 	}
 	before := installationFiles(t, filepath.Join(root, EngineNamespace))
 	*current = replaceContinuationPackage(t, *current)
-	if _, err := dependencies.recoverStartIntent(root, id, testReceipt()); err == nil {
+	if err := dependencies.recoverStartIntent(root, id, testReceipt()); err == nil {
 		t.Fatal("reinstalled identity recovered interrupted start")
 	}
 	if after := installationFiles(t, filepath.Join(root, EngineNamespace)); !reflect.DeepEqual(before, after) {
@@ -880,7 +824,7 @@ func TestReinstalledIdentityOnlyReadsFullyRetiredTerminal(t *testing.T) {
 					token = ask.Token
 				}
 			}
-			decisionEvent, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
+			decisionEvent, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
 			if err != nil {
 				t.Fatal(err)
 			}

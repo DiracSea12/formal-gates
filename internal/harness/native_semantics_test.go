@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
@@ -138,6 +139,31 @@ func nativeSemanticToolRoundTrip(t *testing.T, value any) (any, error) {
 	return decodeNativeJSON(body)
 }
 
+// peerFinding is a complete minor finding whose message identifies its author.
+func peerFinding(message string) map[string]any {
+	return map[string]any{"title": "Peer finding", "severity": "P3", "message": message,
+		"actualError": "The label is unclear.", "deferralImpact": "Readers pause on the label.", "suggestedChange": "Rename the label."}
+}
+
+// issuedEngine is what the run adds to a request: the execution and the material
+// of the review or development action it serves.
+func issuedEngine(t *testing.T, execution string, readOnly bool) map[string]any {
+	t.Helper()
+	input := semanticAdmissionInput(definition.HandlerDevelopmentBatch)
+	if readOnly {
+		input = semanticAdmissionInput(definition.HandlerReviewWorker)
+		input.Validation, input.Review = nil, &workflow.WorkerReviewInput{Action: review.ProductReview, RequirementRevision: "confirmed"}
+	}
+	path := filepath.Join(t.TempDir(), "material.json")
+	if err := writeAtomicJSON(path, worker.Material{ReadOnly: readOnly, Input: input}); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{
+		"execution":      map[string]any{"executionId": execution},
+		"workerMaterial": map[string]any{"path": path, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID},
+	}
+}
+
 // Scripted hosts invoke the original MCP boundary, never write result facts.
 func peerSubmitSemantics(directory string, value any, metadata ...map[string]any) {
 	params := map[string]any{"name": nativeSemanticTool, "arguments": value}
@@ -149,7 +175,10 @@ func peerSubmitSemantics(directory string, value any, metadata ...map[string]any
 		panic(err)
 	}
 	var out, errout bytes.Buffer
-	services := ExecutionServices{AdmitWorkspace: func(string, map[string]any) (worker.WorkspaceAccess, error) {
+	services := ExecutionServices{AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
+		if getOf(getOf(request, "engine"), "workerMaterial") != nil {
+			return nativeToolAdmission(directory, request)
+		}
 		return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
 	}}
 	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, services); code != 0 {

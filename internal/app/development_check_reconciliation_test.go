@@ -39,7 +39,7 @@ func replacedCheckFixture(t *testing.T) (*Application, workflow.HostActionIntent
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := FullTestChecks(run)
+	checks := fullTestChecks(run)
 	if len(checks) != 1 {
 		t.Fatalf("expected the original check, got %d", len(checks))
 	}

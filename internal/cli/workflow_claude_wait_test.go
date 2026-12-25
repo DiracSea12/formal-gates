@@ -43,13 +43,11 @@ func claudeConsumerAt(t *testing.T, root string) (*app.Application, string, IO) 
 	}
 	receipt := writerIntakeReceipt(t, root)
 	registry, target, generation, lease, token := testkit.Installation(t, root, "native-runtime", "sha256:package", host.Claude)
-	for _, suffix := range []string{"", ".bootstrap.json"} {
-		body, err := os.ReadFile(registry + suffix)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWriteCLI(t, filepath.Join(home, ".formal-gates", "registry.json"+suffix), string(body))
+	body, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
 	}
+	mustWriteCLI(t, filepath.Join(home, ".formal-gates", "registry.json"), string(body))
 	catalog, err := prompts.LoadPromptCatalog(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

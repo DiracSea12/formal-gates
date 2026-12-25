@@ -74,7 +74,7 @@ func TestDSHCreationAcknowledgementRecovery(t *testing.T) {
 	}
 	retainState("creation-unregistered")
 	for _, fact := range []workflow.ExecutionObservation{facts.Blocked, facts.Unknown} {
-		view, err := f.ObserveExecution(context.Background(), session, op.Ref, fact, caller)
+		view, err := observeExecution(f, context.Background(), session, op.Ref, fact, caller)
 		if err != nil {
 			t.Fatal("recovered creation did not reach common admission", err)
 		}
@@ -95,7 +95,7 @@ func TestDSHCreationAcknowledgementRecovery(t *testing.T) {
 	results := make(chan observationResult, len(facts.Concurrent))
 	for _, fact := range facts.Concurrent {
 		go func() {
-			view, err := f.ObserveExecution(context.Background(), session, op.Ref, fact, caller)
+			view, err := observeExecution(f, context.Background(), session, op.Ref, fact, caller)
 			results <- observationResult{view, err}
 		}()
 	}
@@ -116,7 +116,7 @@ func TestDSHCreationAcknowledgementRecovery(t *testing.T) {
 		t.Fatal("lost creation acknowledgement did not preserve its original duty and unique successor", starts, op, next)
 	}
 	for _, fact := range []workflow.ExecutionObservation{facts.Ended, facts.Blocked, facts.Ended} {
-		view, err := f.ObserveExecution(context.Background(), session, op.Ref, fact, caller)
+		view, err := observeExecution(f, context.Background(), session, op.Ref, fact, caller)
 		if err != nil || len(view.Operations) != 1 || view.Operations[0].Ref != next.Ref || view.Operations[0].Kind != workflow.ExecutionObserve {
 			t.Fatal("late original creation evidence duplicated recovery", view.Operations, err)
 		}

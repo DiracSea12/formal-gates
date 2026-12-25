@@ -50,7 +50,7 @@ func TestConfirmedDevelopmentOutputUsesOriginalReferencedMaterial(t *testing.T) 
 		t.Fatal(err)
 	}
 	deps := testDependencies()
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "validation", Provider: fixtureProvider, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}}, deps)
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "validation", Provider: fixtureProvider, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}}, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestConfirmedDevelopmentOutputUsesOriginalReferencedMaterial(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged, err := workflow.NewWorkerResultEvent(d.eventID(), action, original.Provider, workflow.OutcomeRuntimeError, "original-incomplete-result", definition.FailureAgentRecoverable)
+	staged, err := testkit.NewWorkerResultEvent(d.eventID(), action, original.Provider, workflow.OutcomeRuntimeError, "original-incomplete-result", definition.FailureAgentRecoverable)
 	if err != nil {
 		t.Fatal(err)
 	}

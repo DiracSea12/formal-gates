@@ -84,7 +84,7 @@ func TestClaudeWorkerAdmitsOriginalIdentityBeforeModelContinuation(t *testing.T)
 			t.Fatal(err)
 		}
 		fixture.Engine, err = runstate.New(fixture.Store, workflow.Config{Definition: fixture.Definition, Registry: fixture.Registry, Capacity: 4,
-			InternalSteps: testkit.InternalSteps(), Settings: &settings.Effective{Values: settings.Values{Model: "original-model", ReasoningEffort: "high"}}}, runstate.Sources{})
+			InternalSteps: testkit.InternalSteps(), Settings: settings.Effective{Values: settings.Values{Model: "original-model", ReasoningEffort: "high"}}}, runstate.Sources{})
 		if err != nil {
 			t.Fatal(err)
 		}

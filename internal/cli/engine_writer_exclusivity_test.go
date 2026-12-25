@@ -126,8 +126,8 @@ func TestLegacyWritersCannotReachEngineRunState(t *testing.T) {
 	}
 }
 
-// startAdmittedEngineRun 建立可经公开 CLI 打开的 engine run：真实 install/bootstrap
-// 产出稳定注册表与回执，Start 的 Admission 身份取自解析出的注册表记录（公开
+// startAdmittedEngineRun 建立可经公开 CLI 打开的 engine run：真实 install
+// 产出稳定注册表，Start 的 Admission 身份取自解析出的注册表记录（公开
 // CLI 打开 engine run 的唯一合法通道）。
 func startAdmittedEngineRun(t *testing.T, root string, nativeBase ...string) *app.Application {
 	return startAdmittedEngineRunWithProviders(t, root, nil, nativeBase...)
@@ -143,7 +143,7 @@ func startAdmittedEngineRunForHost(t *testing.T, root, provider string, provider
 	return startAdmittedEngineRunForOwner(t, root, provider, app.OwnerBinding{}, providers, nativeBase...)
 }
 
-// installFixtureHost installs and bootstraps the fixture package for one host.
+// installFixtureHost installs the fixture package for one host.
 func installFixtureHost(t *testing.T, dependencies app.Dependencies, provider string, scope ...string) {
 	t.Helper()
 	source := writeInstallSource(t, "source")
@@ -163,11 +163,6 @@ func installFixtureHost(t *testing.T, dependencies app.Dependencies, provider st
 	var stdout, stderr bytes.Buffer
 	if code := Run("formal-gates", append([]string{"install", "--source", source, "--host", provider, "--force"}, scope...), IO{Application: dependencies, Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("install failed (rc=%d): %s%s", code, stdout.String(), stderr.String())
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := Run("formal-gates", append([]string{"install", "--source", source, "--host", provider, "--bootstrap"}, scope...), IO{Application: dependencies, Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
-		t.Fatalf("bootstrap failed (rc=%d): %s%s", code, stdout.String(), stderr.String())
 	}
 }
 

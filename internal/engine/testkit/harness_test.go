@@ -207,7 +207,7 @@ func TestHarnessResultBeforeReceiptSettlesAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Acceptances) != 3 || report.Acceptances[0].Status != "STAGED" || report.Recovery.Outcome != persistence.RecoveryClean {
+	if len(report.Acceptances) != 3 || report.Acceptances[0].Status != "STAGED" {
 		t.Fatalf("result-before-receipt report = %+v", report)
 	}
 	if report.Summary.PendingResults != 0 || report.Summary.Results != 1 || report.SideEffects["fakeHost.spawn"] != 1 {
@@ -293,8 +293,8 @@ func TestHarnessTerminalSummaryRequiresVersionEnvelope(t *testing.T) {
 
 func TestHarnessReplaceAfterRecoveryPreservesFakeVCSCount(t *testing.T) {
 	root := t.TempDir()
-	crashed, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "fault", Fault: string(persistence.FaultExecuteAfter)})
-	if !errors.Is(err, persistence.ErrInjectedCrash) {
+	crashed, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "fault", Fault: string(FaultAfterCommit)})
+	if !errors.Is(err, ErrProcessLost) {
 		t.Fatalf("replace-after error = %v", err)
 	}
 	if crashed.SideEffects["fakeVCS.fault-replace-after"] != 1 {
@@ -304,7 +304,7 @@ func TestHarnessReplaceAfterRecoveryPreservesFakeVCSCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if recovered.Recovery.Outcome != persistence.RecoveryCommitted || recovered.SideEffects["fakeVCS.fault-replace-after"] != 1 {
+	if recovered.Snapshot == nil || recovered.Snapshot.Revision != crashed.Snapshot.Revision || recovered.SideEffects["fakeVCS.fault-replace-after"] != 1 {
 		t.Fatalf("recovery report = %+v", recovered)
 	}
 	continued, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-request", EventID: "after-recovery"})
@@ -315,9 +315,9 @@ func TestHarnessReplaceAfterRecoveryPreservesFakeVCSCount(t *testing.T) {
 		t.Fatalf("continued report = %+v", continued)
 	}
 	// write.lock 是持久的目录互斥工件（内核文件锁永不删除），不属于协议
-	// 残留；.tmp 与 intent 才是必须清除的协议字节。
+	// 残留；.tmp 才是必须清除的协议字节。
 	for _, path := range continued.Paths {
-		if filepath.Ext(path) == ".tmp" || path == "engine-state/state.json.intent" {
+		if filepath.Ext(path) == ".tmp" {
 			t.Fatalf("recovery left protocol artifact %q", path)
 		}
 	}
@@ -459,17 +459,11 @@ func TestHarnessRegisteredScenarioCensus(t *testing.T) {
 }
 
 func TestHarnessNamedFaultCensus(t *testing.T) {
-	persistencePoints := []persistence.FaultPoint{
-		persistence.FaultIntentBefore, persistence.FaultIntentAfter,
-		persistence.FaultTempSyncBefore, persistence.FaultTempSyncAfter,
-		persistence.FaultExecuteBefore, persistence.FaultExecuteAfter,
-		persistence.FaultObserveBefore,
-		persistence.FaultCommitResponseLost,
-	}
+	persistencePoints := []FaultPoint{FaultBeforeCommit, FaultAfterCommit}
 	for _, point := range persistencePoints {
 		t.Run(string(point), func(t *testing.T) {
 			root := t.TempDir()
-			if _, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "fault", Fault: string(point)}); !errors.Is(err, persistence.ErrInjectedCrash) {
+			if _, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "fault", Fault: string(point)}); !errors.Is(err, ErrProcessLost) {
 				t.Fatalf("fault %s error = %v", point, err)
 			}
 			recovered, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "recover"})
@@ -477,13 +471,13 @@ func TestHarnessNamedFaultCensus(t *testing.T) {
 				t.Fatalf("recover %s: %v", point, err)
 			}
 			for _, path := range recovered.Paths {
-				if filepath.Ext(path) == ".tmp" || path == "engine-state/state.json.intent" {
+				if filepath.Ext(path) == ".tmp" {
 					t.Fatalf("fault %s left artifact %q", point, path)
 				}
 			}
 		})
 	}
-	for _, point := range []persistence.FaultPoint{
+	for _, point := range []FaultPoint{
 		FaultSpawnAfterAttach, FaultResultBeforeReceipt,
 		FaultSubmitResponseLost,
 	} {

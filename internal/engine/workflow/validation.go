@@ -273,9 +273,9 @@ func (a FindingResolution) noRepairDuty() bool {
 }
 
 type ValidationProblem struct {
-	ResolvedWave string   `json:"resolvedWave,omitempty"`
-	ID           string   `json:"id"`
-	FindingIDs   []string `json:"findingIds"`
+	Resolved   bool     `json:"resolved,omitempty"`
+	ID         string   `json:"id"`
+	FindingIDs []string `json:"findingIds"`
 }
 
 // ValidationObservation carries semantic facts. It cannot authorize a retry,
@@ -311,6 +311,7 @@ type CandidateParameters struct {
 	ReviewCases         map[string]string                   `json:"reviewCases,omitempty"`
 	SourceTasks         []TaskKey                           `json:"sourceTasks,omitempty"`
 	SourceResults       map[string]string                   `json:"sourceResults,omitempty"`
+	ChildReceipts       map[string]string                   `json:"childReceipts,omitempty"`
 	DesignTasks         map[qa.ReviewKind]TaskKey           `json:"designTasks,omitempty"`
 	RouteScope          string                              `json:"routeScope,omitempty"`
 	QAArtifacts         map[qa.ReviewKind]CandidateArtifact `json:"qaArtifacts,omitempty"`
@@ -393,10 +394,6 @@ func pipelineStep(cd *definition.CompiledDefinition, handler string) (definition
 		}
 	}
 	return definition.CompiledStep{}, false
-}
-func pipelineEnabled(cd *definition.CompiledDefinition) bool {
-	_, ok := pipelineStep(cd, definition.HandlerDevelopmentBatch)
-	return ok
 }
 func pipelineTask(cd *definition.CompiledDefinition, handler, scope string) TaskKey {
 	step, _ := pipelineStep(cd, handler)
@@ -601,15 +598,14 @@ func (s *State) validationExecutionReady() bool {
 }
 
 func (s *State) projectValidationTasks(view *PlanningState, cd *definition.CompiledDefinition) {
-	if !pipelineEnabled(cd) {
-		return
-	}
 	for _, step := range cd.Steps {
 		if validationHandler(step) != "" {
 			view.RequiredTasks[step.Header.ID] = nil
 		}
 	}
-	s.projectDevelopmentPlanTasks(view, cd)
+	for _, task := range s.developmentPlanTasks(cd) {
+		view.RequiredTasks[task.Task.Step] = append(view.RequiredTasks[task.Task.Step], task)
+	}
 	if !s.validationExecutionReady() {
 		return
 	}
@@ -627,9 +623,7 @@ func (s *State) projectValidationTasks(view *PlanningState, cd *definition.Compi
 		view.RequiredTasks[key.Step] = append(view.RequiredTasks[key.Step], RequiredTask{Task: key, BlockedBy: reason})
 	}
 	if input := s.validationObservationInput(); input != nil {
-		if _, registered := pipelineStep(cd, definition.HandlerValidationObservation); registered {
-			add(definition.HandlerValidationObservation, observationTask(cd, input).Scope, false)
-		}
+		add(definition.HandlerValidationObservation, observationTask(cd, input).Scope, false)
 	}
 	s.projectDevelopmentTasks(view, cd)
 	s.projectRepairGates(view, cd)

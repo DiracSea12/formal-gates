@@ -19,7 +19,8 @@ func richState(t *testing.T) *State {
 	if err != nil {
 		t.Fatalf("new view: %v", err)
 	}
-	state := NewState(*view)
+	state := newRunState(*view)
+	state.Settings.Values.Native = map[string]string{}
 	// 单元测试没有 compiled definition 在手，完成集直接登记（CompleteStep
 	// 的定义内校验由 decision 包自己的测试覆盖）。
 	state.Completed = append(state.Completed, definition.StepID("entry.parse"))
@@ -129,7 +130,7 @@ func TestStateJSONEmptyCollections(t *testing.T) {
 		t.Fatalf("new view: %v", err)
 	}
 	// canonicalJSON 是实际落盘形态（2 空格缩进）；空集编码为 [] 而非 null。
-	data, err := canonicalJSON(NewState(*view))
+	data, err := canonicalJSON(newRunState(*view))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}

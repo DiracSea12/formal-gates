@@ -135,7 +135,7 @@ func TestTerminalReadsRetainReviewFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decided, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
+	decided, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(request.ID), token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,11 +308,11 @@ func TestTerminalAbortDecisionSurvivesLaterHostFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if summary.LastEvent == nil || summary.LastEvent.Digest != digest || !reflect.DeepEqual(summary.LastEvent.Acceptance, original) {
-				t.Fatalf("original terminal business receipt replaced: %+v", summary.LastEvent)
-			}
 			if summary.Termination == nil {
 				t.Fatal("terminal summary lost the State event ledger")
+			}
+			if record, aborted := summary.Termination.AbortEvent(); !aborted || record.Digest != digest || !reflect.DeepEqual(record.Acceptance, original) {
+				t.Fatalf("original terminal business receipt replaced: %+v", record)
 			}
 			for id, original := range snapshot.State.Events {
 				if !reflect.DeepEqual(summary.Termination.Events[id], original) {
@@ -476,15 +476,16 @@ func TestTerminalEventReceiptSurvivesCleanup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if summary.LastEvent == nil || summary.LastEvent.Digest != digest || summary.LastEvent.Acceptance.EventID != string(final.ID) {
-				t.Fatalf("summary lost original final identity: %+v", summary.LastEvent)
+			if summary.Termination == nil {
+				t.Fatal("summary lost original termination event evidence")
 			}
-			raw, _ := json.Marshal(summary.LastEvent.Acceptance)
+			record, aborted := summary.Termination.AbortEvent()
+			if !aborted || record.Digest != digest || record.Acceptance.EventID != string(final.ID) {
+				t.Fatalf("summary lost original final identity: %+v", record)
+			}
+			raw, _ := json.Marshal(record.Acceptance)
 			if string(raw) != string(expected) {
 				t.Fatal("summary lost final stable acceptance content")
-			}
-			if summary.Termination == nil || summary.Termination.Events[string(final.ID)].Digest != digest {
-				t.Fatal("summary lost original termination event evidence")
 			}
 			if got, _ := json.Marshal(summary.Termination.Events[string(request.ID)].Acceptance); string(got) != string(previousWant) {
 				t.Fatal("summary lost earlier event acceptance content")

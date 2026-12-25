@@ -63,7 +63,7 @@ func TestNewSetInitializesBothSeries(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s series is missing", action)
 		}
-		if series.Action != action || series.ActivationSource != "WORKFLOW_START" {
+		if series.Action != action {
 			t.Fatalf("%s binding is wrong: %#v", action, series)
 		}
 		if series.AutomaticLimit != 3 || series.CurrentLimit() != 3 || series.RemainingAutomatic() != 3 || series.RemainingCapacity() != 3 {

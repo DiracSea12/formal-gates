@@ -9,14 +9,15 @@ import (
 	"slices"
 	"testing"
 
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/plan"
-	definition "formal-gates/internal/engine/testkit/workflow"
 )
 
 func TestSliceChildInheritsTopologyAndSelectsQAFreeRoute(t *testing.T) {
 	t.Parallel()
 	// 候选含内建 QA 的路线 Ask 在接纳处拒绝（普通 QA 不进 child 候选）。
 	engine, _ := sliceChildEngine(t)
+	offerChildPlan(t, engine)
 	observedInput := fixtureObservation{}
 	for name, gates := range map[string][]string{
 		"with-blackbox": {"blackbox", "gate.quality"},
@@ -31,7 +32,8 @@ func TestSliceChildInheritsTopologyAndSelectsQAFreeRoute(t *testing.T) {
 
 	// QA-free explicit 子集按候选全集顺序归一落账并推进开发段。
 	engine, _ = sliceChildEngine(t)
-	askAndDecide(t, engine, ControlSelectRoute, "req-child-route", routeOptions(), "approve", &ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: []string{"gate.quality", "gate.security", "gate.release"}, Selected: []string{"gate.release", "gate.quality"}}})
+	offered := offerChildPlan(t, engine)
+	askAndDecide(t, engine, ControlSelectRoute, "req-child-route", routeOptions(), "approve", &ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: []string{"gate.quality", "gate.security", "gate.release"}, Selected: []string{"gate.release", "gate.quality"}, DevelopmentPlan: offered}})
 	snap := engine.LoadMustSucceed(t)
 	if !snap.State.RouteConfirmed || len(snap.State.SelectedGates) != 2 ||
 		snap.State.SelectedGates[0] != "gate.quality" || snap.State.SelectedGates[1] != "gate.release" {
@@ -50,6 +52,7 @@ func TestSliceChildInheritsTopologyAndSelectsQAFreeRoute(t *testing.T) {
 func TestSliceChildPendingRouteUsesCurrentConfiguration(t *testing.T) {
 	t.Parallel()
 	engine, _ := sliceChildEngine(t)
+	offered := offerChildPlan(t, engine)
 	gates := []string{"gate.quality", "gate.security"}
 	observedInput := fixtureObservation{}
 	route := &plan.RouteDecision{Gates: gates, Selected: []string{"gate.quality"}}
@@ -64,7 +67,7 @@ func TestSliceChildPendingRouteUsesCurrentConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding, err := NewReviewDecideEvent("evt-child-bind", "req-child-bind", token, "approve", ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: []string{"gate.quality"}}})
+	binding, err := NewReviewDecideEvent("evt-child-bind", "req-child-bind", token, "approve", ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: []string{"gate.quality"}, DevelopmentPlan: offered}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +86,9 @@ func TestSliceChildPendingRouteUsesCurrentConfiguration(t *testing.T) {
 func TestSliceChildCanSelectEveryDiscoveredGate(t *testing.T) {
 	t.Parallel()
 	engine, _ := sliceChildEngine(t)
+	offered := offerChildPlan(t, engine)
 	gates := []string{"gate.quality", "gate.security", "gate.delivery"}
-	askAndDecide(t, engine, ControlSelectRoute, "req-child-route", routeOptions(), "approve", &ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: gates}})
+	askAndDecide(t, engine, ControlSelectRoute, "req-child-route", routeOptions(), "approve", &ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: gates, DevelopmentPlan: offered}})
 	snap := engine.LoadMustSucceed(t)
 	if !snap.State.RouteConfirmed || !slices.Equal(snap.State.SelectedGates, gates) || !snap.State.routeHasNoQAModes() {
 		t.Fatalf("child gate selection = %t %v", snap.State.RouteConfirmed, snap.State.SelectedGates)
@@ -99,12 +103,12 @@ func TestSliceChildCanSelectEveryDiscoveredGate(t *testing.T) {
 func sliceChildEngine(t *testing.T) (*fixtureEngine, string) {
 	t.Helper()
 	dir := t.TempDir()
-	cd, reg := reviewStepsFixture(t, "product.review", "start.readiness")
-	engine, err := newFixtureEngine(mustStore(t, dir), Config{InternalSteps: fixtureInternalSteps(), Definition: cd, Registry: reg, Capacity: 4})
+	cd, reg := compiledCanonicalWorkflow(t), definition.WorkflowRegistry()
+	engine, err := newFixtureEngine(mustStore(t, dir), Config{Definition: cd, Registry: reg, Capacity: 4})
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
-	view, err := NewPlanningState(definition.Version, PhaseTopologyAndRoute)
+	view, err := NewPlanningState(cd.Version, PhaseTopologyAndRoute)
 	if err != nil {
 		t.Fatalf("new view: %v", err)
 	}

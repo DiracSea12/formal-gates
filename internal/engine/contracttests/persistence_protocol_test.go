@@ -24,12 +24,9 @@ const (
 	protocolProvider      = "protocol-fixture-host"
 )
 
-func protocolStore(t *testing.T, dir string, injector func(persistence.FaultPoint) error) *persistence.Store {
+func protocolStore(t *testing.T, dir string) *persistence.Store {
 	t.Helper()
-	store, err := persistence.NewStore(dir, persistence.Config{
-		PackageDigest: protocolPackageDigest,
-		FaultInjector: injector,
-	})
+	store, err := persistence.NewStore(dir, persistence.Config{PackageDigest: protocolPackageDigest})
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -52,7 +49,7 @@ func protocolSave(t *testing.T, store *persistence.Store, revision uint64, conte
 
 func protocolEngine(t *testing.T, collect func() (string, error)) (*runstate.Control, runstate.Observation) {
 	t.Helper()
-	store := protocolStore(t, t.TempDir(), nil)
+	store := protocolStore(t, t.TempDir())
 	compiled, err := definition.Compile(testWorkflow.Workflow(), testWorkflow.Registry())
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
@@ -61,6 +58,7 @@ func protocolEngine(t *testing.T, collect func() (string, error)) (*runstate.Con
 		Definition: compiled,
 		Registry:   testWorkflow.Registry(),
 		Capacity:   2,
+		Settings:   testkit.RunSettings(2),
 	}, runstate.Sources{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
@@ -98,7 +96,7 @@ func protocolRejectionCode(t *testing.T, err error) string {
 // mismatched values must be classified before fingerprint collection or protocol writes.
 func TestEngineBaseEnvelopeIdentityRejectsEachFieldBeforeWrite(t *testing.T) {
 	seedDir := t.TempDir()
-	seedStore := protocolStore(t, seedDir, nil)
+	seedStore := protocolStore(t, seedDir)
 	stableCollect := func() (string, error) { return protocolFingerprint, nil }
 	protocolSave(t, seedStore, 0, map[string]string{"value": "seed"}, stableCollect)
 	seedBytes, err := os.ReadFile(filepath.Join(seedDir, "state.json"))
@@ -152,7 +150,7 @@ func TestEngineBaseEnvelopeIdentityRejectsEachFieldBeforeWrite(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read invalid state before Save: %v", err)
 			}
-			store := protocolStore(t, dir, nil)
+			store := protocolStore(t, dir)
 			collectCalls := 0
 			_, err = store.Save(persistence.Transaction{
 				ExpectedRevision:    1,
@@ -194,74 +192,58 @@ func TestEngineBaseEnvelopeIdentityRejectsEachFieldBeforeWrite(t *testing.T) {
 	}
 }
 
-// Each named crash window must recover to one whole revision: either the
-// previous committed state or the complete next state, never a partial mix.
-func TestEngineEveryDurableCrashWindowConverges(t *testing.T) {
-	cases := []struct {
-		point          persistence.FaultPoint
-		outcome        persistence.RecoveryOutcome
-		revision       uint64
-		committedValue string
-	}{
-		{persistence.FaultTempSyncBefore, persistence.RecoveryClean, 1, "baseline"},
-		{persistence.FaultTempSyncAfter, persistence.RecoveryClean, 1, "baseline"},
-		{persistence.FaultIntentBefore, persistence.RecoveryClean, 1, "baseline"},
-		{persistence.FaultIntentAfter, persistence.RecoveryRecovered, 2, "candidate"},
-		{persistence.FaultExecuteBefore, persistence.RecoveryRecovered, 2, "candidate"},
-		{persistence.FaultExecuteAfter, persistence.RecoveryCommitted, 2, "candidate"},
-		{persistence.FaultObserveBefore, persistence.RecoveryCommitted, 2, "candidate"},
-		{persistence.FaultCommitResponseLost, persistence.RecoveryClean, 2, "candidate"},
-	}
-	for _, tc := range cases {
-		t.Run(string(tc.point), func(t *testing.T) {
-			dir := t.TempDir()
-			stableCollect := func() (string, error) { return protocolFingerprint, nil }
-			protocolSave(t, protocolStore(t, dir, nil), 0, map[string]string{"value": "baseline"}, stableCollect)
-			faultedStore := protocolStore(t, dir, func(point persistence.FaultPoint) error {
-				if point == tc.point {
-					return &persistence.InjectedCrashError{Point: point}
+// A process can end with its commit staged and not replaced, or replaced and not
+// returned. Replaying the original event admits it once from either side.
+func TestEngineReplaysAnInterruptedCommitOnce(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "staged, not replaced", true: "replaced, not returned"}[replaced], func(t *testing.T) {
+			fixture, err := testkit.NewProtocolFixture(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fixture.PrepareReady(); err != nil {
+				t.Fatal(err)
+			}
+			input, err := fixture.VCS.Observe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(fixture.Root, "engine-state")
+			statePath := filepath.Join(dir, "state.json")
+			before, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, err := fixture.Engine.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := testkit.RequestEvent("interrupted-event", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Keep running"})
+			accepted := protocolSubmit(t, fixture.Engine, input, event)
+			if !replaced {
+				if err := os.Rename(statePath, filepath.Join(dir, ".atomic-1234.tmp")); err != nil {
+					t.Fatal(err)
 				}
-				return nil
-			})
-			_, err := faultedStore.Save(persistence.Transaction{
-				ExpectedRevision:    1,
-				ExpectedFingerprint: protocolFingerprint,
-				CollectFingerprint:  stableCollect,
-				Content:             map[string]string{"value": "candidate"},
-			})
-			if !errors.Is(err, persistence.ErrInjectedCrash) {
-				t.Fatalf("Save error = %v, want injected crash", err)
+				if err := os.WriteFile(statePath, before, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			cleanStore := protocolStore(t, dir, nil)
-			report, err := cleanStore.Recover()
+
+			restarted, err := fixture.Restart()
 			if err != nil {
-				t.Fatalf("Recover: %v", err)
+				t.Fatal(err)
 			}
-			if report.Outcome != tc.outcome || report.Revision != tc.revision {
-				t.Fatalf("recovery report = %+v, want outcome=%s revision=%d", report, tc.outcome, tc.revision)
+			for range 2 {
+				if replay := protocolSubmit(t, restarted.Engine, input, event); !reflect.DeepEqual(replay, accepted) {
+					t.Fatalf("replay = %+v, want %+v", replay, accepted)
+				}
 			}
-			snapshot, err := cleanStore.Load()
-			if err != nil {
-				t.Fatalf("Load after recovery: %v", err)
+			after, err := restarted.Engine.Load()
+			if err != nil || after.Revision != base.Revision+1 || len(after.State.Events) != len(base.State.Events)+1 {
+				t.Fatalf("replay admitted the event more than once: revision %d after %d, %v", after.Revision, base.Revision, err)
 			}
-			var content map[string]string
-			if err := json.Unmarshal(snapshot.Content, &content); err != nil {
-				t.Fatalf("decode recovered content: %v", err)
-			}
-			if snapshot.Revision != tc.revision || content["value"] != tc.committedValue {
-				t.Fatalf("recovered snapshot = revision %d content %v", snapshot.Revision, content)
-			}
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				t.Fatalf("read recovered directory: %v", err)
-			}
-			names := make([]string, 0, len(entries))
-			for _, entry := range entries {
-				names = append(names, entry.Name())
-			}
-			sort.Strings(names)
-			if !reflect.DeepEqual(names, persistenceFixtureStateArtifacts) {
-				t.Fatalf("recovery left protocol artifacts: %v", names)
+			if names := persistenceFixtureArtifactNames(t, dir); !reflect.DeepEqual(names, persistenceFixtureStateArtifacts) {
+				t.Fatalf("restart left staging files: %v", names)
 			}
 		})
 	}
@@ -294,7 +276,7 @@ func TestEngineFailureRoutingIsClosedAndNonAgentByDefault(t *testing.T) {
 		}
 	}
 
-	if _, err := workflow.NewWorkerResultEvent("protocol-missing-failure-class", "action", protocolProvider, workflow.OutcomeFail, "sha256:result", ""); err == nil {
+	if _, err := testkit.NewWorkerResultEvent("protocol-missing-failure-class", "action", protocolProvider, workflow.OutcomeFail, "sha256:result", ""); err == nil {
 		t.Fatal("failed worker result without explicit failure class was accepted")
 	}
 
@@ -324,7 +306,7 @@ func TestEngineProviderAndAttemptRejectionsAreZeroWrite(t *testing.T) {
 
 	spawn := nativeFixtureEvent(t, operation, "protocol-wrong-provider-spawn", workflow.ExecutionStarted, "agent", "")
 	spawn.Execution.Reference.Provider = "wrong-provider"
-	result, err := workflow.NewWorkerResultEvent(
+	result, err := testkit.NewWorkerResultEvent(
 		"protocol-wrong-provider-result", action.ActionID, "wrong-provider", workflow.OutcomePass, "sha256:result", "")
 	if err != nil {
 		t.Fatalf("NewWorkerResultEvent: %v", err)
@@ -431,7 +413,7 @@ func TestEngineEngineWritesStayInsideExplicitIsolationRoot(t *testing.T) {
 // facts or creating any persistence protocol artifacts.
 func TestEngineCASConflictSkipsFingerprintAndArtifacts(t *testing.T) {
 	dir := t.TempDir()
-	store := protocolStore(t, dir, nil)
+	store := protocolStore(t, dir)
 	stableCollect := func() (string, error) { return protocolFingerprint, nil }
 	protocolSave(t, store, 0, map[string]string{"value": "committed"}, stableCollect)
 
@@ -439,7 +421,7 @@ func TestEngineCASConflictSkipsFingerprintAndArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read committed state: %v", err)
 	}
-	store = protocolStore(t, dir, nil)
+	store = protocolStore(t, dir)
 	collectCalls := 0
 	_, err = store.Save(persistence.Transaction{
 		ExpectedRevision:    0,
@@ -475,86 +457,6 @@ func TestEngineCASConflictSkipsFingerprintAndArtifacts(t *testing.T) {
 	sort.Strings(names)
 	if !reflect.DeepEqual(names, persistenceFixtureStateArtifacts) {
 		t.Fatalf("revision conflict left protocol artifacts: %v", names)
-	}
-}
-
-// Recovery may only rename a staged document after validating the staged
-// runtime envelope. A foreign staged package is residual, not a new state.
-func TestEngineRecoveryQuarantinesStagedEnvelopeMismatch(t *testing.T) {
-	dir := t.TempDir()
-	stableCollect := func() (string, error) { return protocolFingerprint, nil }
-	store := protocolStore(t, dir, nil)
-	protocolSave(t, store, 0, map[string]string{"value": "baseline"}, stableCollect)
-
-	crashing := protocolStore(t, dir, func(point persistence.FaultPoint) error {
-		if point == persistence.FaultIntentAfter {
-			return &persistence.InjectedCrashError{Point: point}
-		}
-		return nil
-	})
-	_, err := crashing.Save(persistence.Transaction{
-		ExpectedRevision:    1,
-		ExpectedFingerprint: protocolFingerprint,
-		CollectFingerprint:  stableCollect,
-		Content:             map[string]string{"value": "uncommitted"},
-	})
-	if !errors.Is(err, persistence.ErrInjectedCrash) {
-		t.Fatalf("faulted Save error = %v, want injected crash", err)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read crashed state directory: %v", err)
-	}
-	stagedPath := ""
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), ".state.json.") &&
-			strings.HasSuffix(entry.Name(), ".tmp") {
-			stagedPath = filepath.Join(dir, entry.Name())
-			break
-		}
-	}
-	if stagedPath == "" {
-		t.Fatal("crash after intent did not leave a staged document")
-	}
-	stagedBytes, err := os.ReadFile(stagedPath)
-	if err != nil {
-		t.Fatalf("read staged document: %v", err)
-	}
-	var staged map[string]any
-	if err := json.Unmarshal(stagedBytes, &staged); err != nil {
-		t.Fatalf("decode staged document: %v", err)
-	}
-	staged["packageDigest"] = "sha256:foreign-runtime"
-	stagedBytes, err = json.MarshalIndent(staged, "", "  ")
-	if err != nil {
-		t.Fatalf("encode foreign staged document: %v", err)
-	}
-	if err := os.WriteFile(stagedPath, append(stagedBytes, '\n'), 0o600); err != nil {
-		t.Fatalf("write foreign staged document: %v", err)
-	}
-
-	store = protocolStore(t, dir, nil)
-	report, err := store.Recover()
-	if err != nil {
-		t.Fatalf("Recover: %v", err)
-	}
-	if report.Outcome != persistence.RecoveryResidual || report.Revision != 1 {
-		t.Fatalf("recovery report = %+v, want residual at revision 1", report)
-	}
-	snapshot, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load recovered state: %v", err)
-	}
-	var content map[string]string
-	if err := json.Unmarshal(snapshot.Content, &content); err != nil {
-		t.Fatalf("decode recovered content: %v", err)
-	}
-	if snapshot.Revision != 1 || !reflect.DeepEqual(content, map[string]string{"value": "baseline"}) {
-		t.Fatalf("foreign staged envelope replaced committed state: revision=%d content=%v", snapshot.Revision, content)
-	}
-	if names := persistenceFixtureArtifactNames(t, dir); !reflect.DeepEqual(names, persistenceFixtureStateArtifacts) {
-		t.Fatalf("residual recovery did not clean protocol artifacts: %v", names)
 	}
 }
 
@@ -660,7 +562,7 @@ func TestEngineNewEventIDDuplicatePayloadIsDurablyOccupied(t *testing.T) {
 	} else if code := protocolRejectionCode(t, err); code != workflow.CodeDuplicateEventMismatch {
 		t.Fatalf("occupied ID conflict code = %s", code)
 	}
-	decide, err := workflow.NewDecideEvent(
+	decide, err := testkit.NewDecideEvent(
 		"protocol-freshness-decision", "protocol-freshness-request", token, "keep")
 	if err != nil {
 		t.Fatalf("NewDecideEvent: %v", err)
@@ -674,7 +576,7 @@ func TestEngineNewEventIDDuplicatePayloadIsDurablyOccupied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Freshness after duplicate: %v", err)
 	}
-	freshDecide, err := workflow.NewDecideEvent(
+	freshDecide, err := testkit.NewDecideEvent(
 		"protocol-freshness-decision-fresh", "protocol-freshness-request", freshToken, "keep")
 	if err != nil {
 		t.Fatalf("NewDecideEvent fresh: %v", err)
@@ -772,7 +674,7 @@ func TestEngineUnknownObservationPreservesCurrentAttempt(t *testing.T) {
 	if accepted.RecoveryAction != "" {
 		t.Fatal("missing observation manufactured a recovery decision")
 	}
-	restarted, _, err := fixture.Restart()
+	restarted, err := fixture.Restart()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,7 +694,7 @@ func TestEngineUnknownObservationPreservesCurrentAttempt(t *testing.T) {
 
 func TestEngineIntegrityMismatchFencesEveryStateOperation(t *testing.T) {
 	dir := t.TempDir()
-	store := protocolStore(t, dir, nil)
+	store := protocolStore(t, dir)
 	stableCollect := func() (string, error) { return protocolFingerprint, nil }
 	protocolSave(t, store, 0, map[string]string{"value": "trusted"}, stableCollect)
 
@@ -846,8 +748,6 @@ func TestEngineIntegrityMismatchFencesEveryStateOperation(t *testing.T) {
 	if collectCalls != 0 {
 		t.Fatalf("integrity failure collected external facts %d times", collectCalls)
 	}
-	_, err = store.Recover()
-	assertIntegrity("Recover", err)
 
 	after, err := os.ReadFile(statePath)
 	if err != nil {
@@ -861,12 +761,11 @@ func TestEngineIntegrityMismatchFencesEveryStateOperation(t *testing.T) {
 	}
 }
 
-// External facts are checked on both sides of the atomic replacement. A
-// pre-write change is zero-write; a post-write change reports that the whole
-// new revision committed and requires re-observation rather than rollback.
-func TestEngineFingerprintChangesDistinguishRejectedAndCommittedWrites(t *testing.T) {
+// External facts are re-read right before the atomic replacement; a change
+// there writes nothing.
+func TestEngineFingerprintChangeRejectsTheWrite(t *testing.T) {
 	dir := t.TempDir()
-	store := protocolStore(t, dir, nil)
+	store := protocolStore(t, dir)
 	stableCollect := func() (string, error) { return protocolFingerprint, nil }
 	protocolSave(t, store, 0, map[string]string{"value": "baseline"}, stableCollect)
 	statePath := filepath.Join(dir, "state.json")
@@ -886,7 +785,7 @@ func TestEngineFingerprintChangesDistinguishRejectedAndCommittedWrites(t *testin
 		Content: map[string]string{"value": "must-not-commit"},
 	})
 	var changedBefore *persistence.FingerprintChangedError
-	if !errors.As(err, &changedBefore) || changedBefore.Phase != persistence.FingerprintPhaseBefore || changedBefore.Committed {
+	if !errors.As(err, &changedBefore) {
 		t.Fatalf("pre-write fingerprint error = %v", err)
 	}
 	if beforeCalls != 1 {
@@ -911,41 +810,6 @@ func TestEngineFingerprintChangesDistinguishRejectedAndCommittedWrites(t *testin
 	// 被拒路径不落协议字节；目录里只有 state.json 与持久的锁工件。
 	if !reflect.DeepEqual(names, []string{"state.json", "write.lock"}) {
 		t.Fatalf("pre-write fingerprint rejection left protocol artifacts: %v", names)
-	}
-
-	afterCalls := 0
-	result, err := store.Save(persistence.Transaction{
-		ExpectedRevision:    1,
-		ExpectedFingerprint: protocolFingerprint,
-		CollectFingerprint: func() (string, error) {
-			afterCalls++
-			if afterCalls == 1 {
-				return protocolFingerprint, nil
-			}
-			return "sha256:changed-after", nil
-		},
-		Content: map[string]string{"value": "candidate"},
-	})
-	var changedAfter *persistence.FingerprintChangedError
-	if !errors.As(err, &changedAfter) || changedAfter.Phase != persistence.FingerprintPhaseAfter || !changedAfter.Committed {
-		t.Fatalf("post-write fingerprint error = %v", err)
-	}
-	if result.Revision != 2 || afterCalls != 2 {
-		t.Fatalf("post-write result = %+v collector calls = %d", result, afterCalls)
-	}
-	snapshot, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load committed candidate: %v", err)
-	}
-	var content map[string]string
-	if err := json.Unmarshal(snapshot.Content, &content); err != nil {
-		t.Fatalf("decode committed candidate: %v", err)
-	}
-	if snapshot.Revision != 2 || content["value"] != "candidate" {
-		t.Fatalf("post-write state = revision %d content %v", snapshot.Revision, content)
-	}
-	if names := persistenceFixtureArtifactNames(t, dir); !reflect.DeepEqual(names, persistenceFixtureStateArtifacts) {
-		t.Fatalf("post-write fingerprint path left protocol artifacts: %v", names)
 	}
 }
 
@@ -1017,7 +881,7 @@ func TestEngineInterveningCommitInvalidatesFreshnessToken(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(execution.Observed, observation.Execution) {
 		t.Fatal("intervening observation was not recorded for the original execution", execution, err)
 	}
-	staleDecision, err := workflow.NewDecideEvent(
+	staleDecision, err := testkit.NewDecideEvent(
 		"protocol-stale-decision", "protocol-stale-request", staleToken, "cancel")
 	if err != nil {
 		t.Fatalf("NewDecideEvent stale: %v", err)
@@ -1042,7 +906,7 @@ func TestEngineInterveningCommitInvalidatesFreshnessToken(t *testing.T) {
 	if currentToken == staleToken {
 		t.Fatal("intervening commit did not rotate freshness token")
 	}
-	freshDecision, err := workflow.NewDecideEvent(
+	freshDecision, err := testkit.NewDecideEvent(
 		"protocol-fresh-decision", "protocol-stale-request", currentToken, "cancel")
 	if err != nil {
 		t.Fatalf("NewDecideEvent fresh: %v", err)
@@ -1140,12 +1004,9 @@ func TestEngineResultBeforeReceiptSurvivesRestartAndSettlesOnce(t *testing.T) {
 		t.Fatalf("result-before-receipt acceptance = %+v", staged)
 	}
 
-	restarted, report, err := fixture.Restart()
+	restarted, err := fixture.Restart()
 	if err != nil {
 		t.Fatalf("Restart: %v", err)
-	}
-	if report.Outcome != persistence.RecoveryClean {
-		t.Fatalf("restart recovery = %+v, want clean", report)
 	}
 	afterRestart, err := restarted.Engine.Load()
 	if err != nil {
@@ -1224,7 +1085,7 @@ func TestEngineReplacementExecutionArchivesLateResult(t *testing.T) {
 	if _, err := fixture.Host.Finish("external-stop", action, workflow.ExecutionInterrupted); err != nil {
 		t.Fatal(err)
 	}
-	restarted, _, err := fixture.Restart()
+	restarted, err := fixture.Restart()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1236,7 +1097,7 @@ func TestEngineReplacementExecutionArchivesLateResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []workflow.EventID{"late-original", "late-original-repeated"} {
-		late, err := workflow.NewWorkerResultEvent(id, action, "fake-host", workflow.OutcomePass, "sha256:late-result", "")
+		late, err := testkit.NewWorkerResultEvent(id, action, "fake-host", workflow.OutcomePass, "sha256:late-result", "")
 		if err != nil {
 			t.Fatal(err)
 		}

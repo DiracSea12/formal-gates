@@ -40,12 +40,16 @@ func TestLoadDuringStatePublication(t *testing.T) {
 	saveOne(t, store, map[string]any{"value": "original"})
 	content := []byte(`{"value":"published","padding":"完整状态"}`)
 	doc := newDocument(store.cfg, 2, contentDigestOf(content), content)
-	tempName, err := store.writeTempDocument(doc)
+	data, err := definition.CanonicalJSON(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := openPublishedState(t, filepath.Join(store.dir, tempName), windows.DELETE)
-	if err := store.executeCommit(tempName); err != nil {
+	staged := filepath.Join(store.dir, ".atomic-1234.tmp")
+	if err := os.WriteFile(staged, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	publisher := openPublishedState(t, staged, windows.DELETE)
+	if err := atomicfile.Replace(staged, store.statePath()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.ReadFile(store.statePath()); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
@@ -66,74 +70,36 @@ func TestLoadDuringStatePublication(t *testing.T) {
 	}
 }
 
-func TestStateCommitAndRecoveryKeepOpenReadersOnCompleteSnapshots(t *testing.T) {
-	for _, recovery := range []bool{false, true} {
-		name := "save"
-		if recovery {
-			name = "recover"
-		}
-		t.Run(name, func(t *testing.T) {
-			store := newTestStore(t)
-			saveOne(t, store, map[string]any{"value": "original", "padding": "原始完整状态"})
-			original, err := atomicfile.ReadFile(store.statePath())
-			if err != nil {
-				t.Fatal(err)
-			}
-			reader := openPublishedState(t, store.statePath(), windows.GENERIC_READ)
-			if recovery {
-				store.cfg.FaultInjector = func(point FaultPoint) error {
-					if point == FaultExecuteBefore {
-						return &InjectedCrashError{Point: point}
-					}
-					return nil
-				}
-			}
-			content := map[string]any{"value": "committed", "padding": "替换完整状态"}
-			tx := Transaction{ExpectedRevision: 1, ExpectedFingerprint: "fp", CollectFingerprint: staticFingerprint("fp"), Content: content}
-			result, err := store.Save(tx)
-			if recovery {
-				if !errors.Is(err, ErrInjectedCrash) {
-					t.Fatalf("interrupted save = %+v, %v", result, err)
-				}
-				reopened, err := NewStore(store.dir, Config{PackageDigest: testPackageDigest})
-				if err != nil {
-					t.Fatal(err)
-				}
-				store = reopened
-				report, err := store.Recover()
-				if err != nil || report.Outcome != RecoveryRecovered || report.Revision != 2 {
-					t.Fatalf("recover while original reader open = %+v, %v", report, err)
-				}
-			} else if err != nil || result.Revision != 2 {
-				t.Fatalf("save while original reader open = %+v, %v", result, err)
-			}
-			oldBytes, err := io.ReadAll(reader)
-			if err != nil || !bytes.Equal(oldBytes, original) {
-				t.Fatalf("original open reader changed bytes = %q, %v; want %q", oldBytes, err, original)
-			}
-			wantContent := []byte(`{"padding":"替换完整状态","value":"committed"}`)
-			wantDocument, err := definition.CanonicalJSON(newDocument(store.cfg, 2, contentDigestOf(wantContent), wantContent))
-			if err != nil {
-				t.Fatal(err)
-			}
-			current, err := atomicfile.ReadFile(store.statePath())
-			if err != nil || !bytes.Equal(current, wantDocument) {
-				t.Fatalf("current complete state bytes = %q, %v; want %q", current, err, wantDocument)
-			}
-			if _, err := store.Save(tx); !errors.As(err, new(*RevisionConflictError)) {
-				t.Fatalf("repeated stale save = %v, want revision conflict", err)
-			}
-			report, err := store.Recover()
-			if err != nil || report.Outcome != RecoveryClean || report.Revision != 2 {
-				t.Fatalf("repeated recovery = %+v, %v", report, err)
-			}
-			after, err := atomicfile.ReadFile(store.statePath())
-			if err != nil || !bytes.Equal(after, wantDocument) {
-				t.Fatalf("repeated operations changed committed bytes = %q, %v", after, err)
-			}
-			assertStateDirExact(t, store.dir, stateFileName, lockFileName)
-		})
+func TestStateCommitKeepsOpenReadersOnCompleteSnapshots(t *testing.T) {
+	store := newTestStore(t)
+	saveOne(t, store, map[string]any{"value": "original", "padding": "原始完整状态"})
+	original, err := atomicfile.ReadFile(store.statePath())
+	if err != nil {
+		t.Fatal(err)
 	}
+	reader := openPublishedState(t, store.statePath(), windows.GENERIC_READ)
+	content := map[string]any{"value": "committed", "padding": "替换完整状态"}
+	tx := Transaction{ExpectedRevision: 1, ExpectedFingerprint: "fp", CollectFingerprint: staticFingerprint("fp"), Content: content}
+	if result, err := store.Save(tx); err != nil || result.Revision != 2 {
+		t.Fatalf("save while original reader open = %+v, %v", result, err)
+	}
+	oldBytes, err := io.ReadAll(reader)
+	if err != nil || !bytes.Equal(oldBytes, original) {
+		t.Fatalf("original open reader changed bytes = %q, %v; want %q", oldBytes, err, original)
+	}
+	wantContent := []byte(`{"padding":"替换完整状态","value":"committed"}`)
+	wantDocument, err := definition.CanonicalJSON(newDocument(store.cfg, 2, contentDigestOf(wantContent), wantContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(tx); !errors.As(err, new(*RevisionConflictError)) {
+		t.Fatalf("repeated stale save = %v, want revision conflict", err)
+	}
+	current, err := atomicfile.ReadFile(store.statePath())
+	if err != nil || !bytes.Equal(current, wantDocument) {
+		t.Fatalf("current complete state bytes = %q, %v; want %q", current, err, wantDocument)
+	}
+	assertStateDirExact(t, store.dir, stateFileName, lockFileName)
 }
 
 // A replacement can hide the state name from a concurrent open; Load observes

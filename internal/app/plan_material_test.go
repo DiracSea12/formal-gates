@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/app/runstate"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
@@ -64,7 +65,7 @@ func startDraftedRun(t *testing.T, draft *developmentplan.GranularityReview, dis
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 8, Request: StartRequest{RunID: "technical-plan-remedy", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider)})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Request: StartRequest{RunID: "technical-plan-remedy", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestFindingRevisionAlsoRevisesThePlan(t *testing.T) {
 				proposal.Batches[0].Risk = "Missed validation changes the response"
 				proposal.Batches[1].DoD[0].Description = "Record the output in the developer log"
 			}
-			event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "technical-plan-review", workflow.ReviewResultEvidence{
+			event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "technical-plan-review", workflow.ReviewResultEvidence{
 				GranularityReview: proposal, Action: review.StartReadiness, DispatchID: action, RequirementRevision: d.revision, Status: "PASS",
 				Findings: []review.Finding{
 					{Severity: "P2", Category: "acceptance-entry", Title: "分片检查缺少完整构建", Message: "The slice checks should run the full project build", NormalPath: "Build in each owned workspace", ActualError: "Each owner compiles only one file", DeferralImpact: "The slice can miss cross-package failures", SuggestedChange: "Run the full build for each slice"},
@@ -422,7 +423,7 @@ func TestCarriedTechnicalReviewKeepsTheRevisedDraft(t *testing.T) {
 	if d.run.Review.RequirementRevision == d.revision || d.run.PendingActions[action].ActionID != action {
 		t.Fatal("the confirmed change did not carry the issued review")
 	}
-	event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "carried-technical-review", workflow.ReviewResultEvidence{
+	event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "carried-technical-review", workflow.ReviewResultEvidence{
 		GranularityReview: draft, Action: review.StartReadiness, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{},
 	})
 	if err != nil {
@@ -477,7 +478,7 @@ func TestRequirementRevisionChecksTheDraftOnlyWhileItIsThePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	proposal.Batches[0].Deliverable = "Command explains why it rejects an input"
-	event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "technical-review", workflow.ReviewResultEvidence{
+	event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "technical-review", workflow.ReviewResultEvidence{
 		GranularityReview: proposal, Action: review.StartReadiness, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{},
 	})
 	if err != nil {
@@ -517,7 +518,7 @@ func TestSliceDisplaysOnlyItsInheritedReviewedAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ensureEditableConfiguration(t, root)
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "allocated-slices", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "allocated-slices", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}

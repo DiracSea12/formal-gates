@@ -25,7 +25,10 @@ func workflowStateText(runs []app.Run) string {
 			if run.Configuration.Name != "" {
 				lines = append(lines, "配置："+run.Configuration.Name)
 			}
-			lines = append(lines, workflowPlanProgressText(runs))
+			// A finished run lists its batches with what it delivered.
+			if run.Status != "COMPLETE" && run.Status != "ABORTED" {
+				lines = append(lines, workflowPlanProgressText(runs))
+			}
 		}
 		if explained, _ := workflowReviewDecisionText(run); explained != "" {
 			lines = append(lines, explained)

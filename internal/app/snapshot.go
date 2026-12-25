@@ -20,19 +20,17 @@ import (
 // guard 不持第二套判据：交付内容与历
 // 史形状的核验统一由 verifyDelivered 单点持有。无 provider＝明确报错，不静默跳
 // 过校验。
-func (f *Application) terminalSnapshotGuard(run Run) (func() error, error) {
-	if run.Status != "COMPLETE" {
+func (f *Application) terminalSnapshotGuard(summary TerminalSummary) (func() error, error) {
+	if summary.Status != "COMPLETE" {
 		return func() error { return nil }, nil
-	}
-	if f.vcs == nil {
-		return nil, fmt.Errorf("engine terminal: run %q has no native VCS provider for snapshot verification", f.runID)
 	}
 	head, err := f.vcs.Resolve()
 	if err != nil {
 		return nil, err
 	}
-	if head != run.PromotedSnapshot {
-		return nil, fmt.Errorf("engine terminal: native VCS identity %s does not match the promoted snapshot %s", head, run.PromotedSnapshot)
+	promoted := summary.Termination.PromotedSnapshot()
+	if head != promoted {
+		return nil, fmt.Errorf("engine terminal: native VCS identity %s does not match the promoted snapshot %s", head, promoted)
 	}
 	return func() error {
 		after, err := f.vcs.Resolve()
@@ -157,7 +155,7 @@ func (f *Application) prepareCandidate() (string, error) {
 				break
 			}
 		}
-		if s.NativeRoot != "" && p.SourceWorkspace == "" {
+		if p.SourceWorkspace == "" {
 			return "", fmt.Errorf("candidate promotion requires its registered source workspace")
 		}
 		if err := f.engine.OpenPromotion(p, f.promotionObservation(p.TargetStart, read)); err != nil {

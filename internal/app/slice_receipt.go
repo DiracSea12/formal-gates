@@ -34,9 +34,6 @@ func (f *Application) acceptSliceReceipt(receipt workflow.SliceReceipt) error {
 		return err
 	}
 	defer unlock()
-	if _, err := f.store.Recover(); err != nil {
-		return err
-	}
 	return f.engine.AcceptSliceReceipt(receipt, runstate.Observation{})
 }
 

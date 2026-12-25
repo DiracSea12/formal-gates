@@ -152,7 +152,6 @@ type Descriptor struct {
 	// ConfigurationKeys are user configuration variables the host reads, such as
 	// its config directory. Runs isolated from the user clear them as well.
 	ConfigurationKeys []string `json:"-"`
-	LifecycleRequired bool
 	// Confirmation selects the verified ordinary-operation permission contract.
 	// Business form support alone is not permission-policy support. HostPermission
 	// admits only the current exact tool call; later operations need their own
@@ -183,9 +182,8 @@ var descriptors = []*Descriptor{
 			GlobalBase: ".claude/skills", GlobalHookConfig: ".claude/settings.json", GlobalManaged: ".claude/CLAUDE.md",
 			ProjectBase: ".claude/skills", ProjectHookConfig: ".claude/settings.json", ProjectManaged: "CLAUDE.md",
 		},
-		Hook:              HookSpec{Kind: HookNested, Protocol: ProtocolGeneric, GateEvent: "PreToolUse", GateMatcher: "*", BindProvider: true},
-		LifecycleRequired: true,
-		Confirmation:      ConfirmationHostPermission,
+		Hook:         HookSpec{Kind: HookNested, Protocol: ProtocolGeneric, GateEvent: "PreToolUse", GateMatcher: "*", BindProvider: true},
+		Confirmation: ConfirmationHostPermission,
 		Children: &ChildWorkers{
 			Observe:          Invocation.observeClaude,
 			ReportsWorkspace: true,
@@ -209,8 +207,7 @@ var descriptors = []*Descriptor{
 			GlobalBase: ".codex/skills", GlobalHookConfig: ".codex/hooks.json", GlobalManaged: ".codex/AGENTS.md",
 			ProjectBase: ".codex/skills", ProjectHookConfig: ".codex/hooks.json", ProjectManaged: "AGENTS.md",
 		},
-		Hook:              HookSpec{Kind: HookNested, Protocol: ProtocolCodex, GateEvent: "PreToolUse", GateMatcher: ".*", GateTimeout: true, TurnEndEvent: "Stop", BindProvider: true},
-		LifecycleRequired: true,
+		Hook: HookSpec{Kind: HookNested, Protocol: ProtocolCodex, GateEvent: "PreToolUse", GateMatcher: ".*", GateTimeout: true, TurnEndEvent: "Stop", BindProvider: true},
 		Children: &ChildWorkers{
 			Observe:           Invocation.observeCodex,
 			StopTargetActive:  Invocation.codexStopTargetActive,
@@ -231,9 +228,8 @@ var descriptors = []*Descriptor{
 			GlobalBase: ".cursor", GlobalHookConfig: ".cursor/hooks.json",
 			ProjectBase: ".cursor", ProjectHookConfig: ".cursor/hooks.json", ProjectManaged: ".cursor/rules/formal-gates.mdc",
 		},
-		Hook:              HookSpec{Kind: HookFlat, Protocol: ProtocolGeneric, GateEvent: "preToolUse", GateMatcher: "*", BindProvider: true},
-		LifecycleRequired: true,
-		Confirmation:      ConfirmationHostPermission,
+		Hook:         HookSpec{Kind: HookFlat, Protocol: ProtocolGeneric, GateEvent: "preToolUse", GateMatcher: "*", BindProvider: true},
+		Confirmation: ConfirmationHostPermission,
 	},
 	{
 		ID: DeepSeek, ReadCall: readDSHCall, ReadUsage: parseDSHTranscript, DelegateNativeCommands: true, EnvironmentKeys: []string{"DSH_SESSION_ID", "FORMAL_GATES_DSH_PLUGIN"}, ConfigurationKeys: []string{"DSH_HOME"},
@@ -250,7 +246,6 @@ var descriptors = []*Descriptor{
 		Installable:                    true,
 		Paths:                          PathLayout{ProjectManaged: "AGENTS.md"},
 		Hook:                           HookSpec{Kind: HookDSH, Protocol: ProtocolGeneric, GateEvent: "PreToolUse", GateMatcher: "*", BindProvider: true},
-		LifecycleRequired:              true,
 		Confirmation:                   ConfirmationHostPermission,
 		Children:                       &ChildWorkers{Observe: Invocation.observeDSH, StopRetryTarget: Invocation.dshStopRetryTarget, RequiresRootToolAuthority: true, CapturedSession: true, ReportsWorkspace: true},
 		// The ACP session reports efforts for the model it is asked about.
@@ -267,10 +262,9 @@ var descriptors = []*Descriptor{
 			GlobalBase: ".zcode/skills", GlobalHookConfig: ".zcode/cli/config.json", GlobalManaged: ".zcode/AGENTS.md",
 			ProjectBase: ".zcode/skills", ProjectHookConfig: ".zcode/config.json", ProjectManaged: "AGENTS.md",
 		},
-		PagedFormClient:   "zcode",
-		Hook:              HookSpec{Kind: HookZCode, Protocol: ProtocolZCode, GateEvent: "PreToolUse", GateMatcher: ".*", TurnEndEvent: "Stop", LimitsTurnEnds: true, BindProvider: true},
-		LifecycleRequired: true,
-		Confirmation:      ConfirmationHostPermission,
+		PagedFormClient: "zcode",
+		Hook:            HookSpec{Kind: HookZCode, Protocol: ProtocolZCode, GateEvent: "PreToolUse", GateMatcher: ".*", TurnEndEvent: "Stop", LimitsTurnEnds: true, BindProvider: true},
+		Confirmation:    ConfirmationHostPermission,
 
 		DelegateNativeCommands: true,
 	},
@@ -280,11 +274,10 @@ var descriptors = []*Descriptor{
 		ConfirmationOutlet:     "在当前回复里直接输出",
 		DelegateNativeCommands: true,
 		Aliases:                []string{"workbuddy", "codebuddy", "cbc"}, Installable: true,
-		Paths:             PathLayout{GlobalBase: ".codebuddy/skills", GlobalManaged: ".codebuddy/CODEBUDDY.md", ProjectBase: ".codebuddy/skills", ProjectManaged: "CODEBUDDY.md"},
-		LifecycleRequired: true,
-		Configuration:     []ConfigField{ExecutableConfig("workbuddyExecutable", "codebuddy"), StringConfig("workbuddyProductConfig", ""), StringConfig("workbuddyHome", "")},
-		Hook:              HookSpec{BindProvider: true},
-		Confirmation:      ConfirmationHostPermission,
+		Paths:         PathLayout{GlobalBase: ".codebuddy/skills", GlobalManaged: ".codebuddy/CODEBUDDY.md", ProjectBase: ".codebuddy/skills", ProjectManaged: "CODEBUDDY.md"},
+		Configuration: []ConfigField{ExecutableConfig("workbuddyExecutable", "codebuddy"), StringConfig("workbuddyProductConfig", ""), StringConfig("workbuddyHome", "")},
+		Hook:          HookSpec{BindProvider: true},
+		Confirmation:  ConfirmationHostPermission,
 	},
 	{
 		ID: Devin, InstallName: "devin", ManifestName: "Devin",

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"reflect"
 	"testing"
@@ -24,7 +25,7 @@ func TestReadinessContentUsesFiniteOriginalAttempt(t *testing.T) {
 					if plan != nil {
 						fixturePlanRequirements(plan, input.RequirementPoints)
 					}
-					event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, fixtureProvider, string(d.eventID()), workflow.ReviewResultEvidence{Action: kind, DispatchID: id, RequirementRevision: input.Review.RequirementRevision, Status: "PASS", GranularityReview: plan, Findings: []review.Finding{}})
+					event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, fixtureProvider, string(d.eventID()), workflow.ReviewResultEvidence{Action: kind, DispatchID: id, RequirementRevision: input.Review.RequirementRevision, Status: "PASS", GranularityReview: plan, Findings: []review.Finding{}})
 					if err != nil {
 						t.Fatal(err)
 					}

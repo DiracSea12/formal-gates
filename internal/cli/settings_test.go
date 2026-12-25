@@ -301,20 +301,13 @@ func settingsCommandUserConfirmed(t *testing.T, root, home string, args ...strin
 	t.Helper()
 	var out, stderr bytes.Buffer
 	command := append([]string{args[0], "--root", root, "--home", home}, args[1:]...)
-	if _, err := runSettingsCommand(command, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, nil, nil); err != nil {
-		var required *app.ConfigurationUserControlRequired
-		if !errors.As(err, &required) || required.Change.Scope != "user" {
-			t.Fatalf("settings %v: %v %s", args, err, stderr.String())
+	if _, err := runSettingsCommand(command, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, func(change app.ConfigurationChange) error {
+		if change.Scope != "user" {
+			return fmt.Errorf("the %s scope asked for a user decision", change.Scope)
 		}
-		out.Reset()
-		if _, err := runSettingsCommand(command, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr, Stdin: strings.NewReader("")}, func(change app.ConfigurationChange) error {
-			if change.Digest != required.Change.Digest {
-				return errors.New("confirmed change differs from the previewed change")
-			}
-			return nil
-		}, nil); err != nil {
-			t.Fatalf("settings %v after user confirmation: %v %s", args, err, stderr.String())
-		}
+		return nil
+	}); err != nil {
+		t.Fatalf("settings %v: %v %s", args, err, stderr.String())
 	}
 	return out.Bytes()
 }

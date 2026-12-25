@@ -231,12 +231,6 @@ func openDSHTurn(t *testing.T, directory, session string) map[string]any {
 	}
 	ack := map[string]any{"sessionId": session}
 	params := acpPromptParams(session, nativeSelectionString(getOf(request, "prompt")))
-	claim := map[string]any{"sessionId": session, "inputId": "original-input", "turn": 1}
-	source := map[string]any{"content": params["prompt"], "transcriptPath": ""}
-	maps.Copy(source, claim)
-	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), source); err != nil {
-		t.Fatal(err)
-	}
 	identity := filepath.Join(directory, "identity.json")
 	if _, err := os.Stat(identity); os.IsNotExist(err) {
 		if err := writeAtomicJSON(identity, map[string]any{"identity": session, "workspace": getOf(request, "workspace"), "acknowledgement": ack}); err != nil {
@@ -246,9 +240,24 @@ func openDSHTurn(t *testing.T, directory, session string) map[string]any {
 	appendTestLines(t, filepath.Join(directory, "native-events.jsonl"),
 		string(mustJSON(t, map[string]any{"id": "new", "result": ack})),
 		string(mustJSON(t, map[string]any{"request": map[string]any{"id": "prompt", "method": "session/prompt", "params": params}})))
-	appendTestLines(t, filepath.Join(directory, nativeSessionEventsFile),
-		peerEvent(session, dshClaimEvent, map[string]any{"inputId": claim["inputId"], "turn": claim["turn"], "content": params["prompt"]}))
-	return map[string]any{nativeToolTurnMetadata: claim}
+	metadata, err := recordDSHClaim(directory, session, "original-input", params["prompt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return metadata
+}
+
+// recordDSHClaim writes what the host plugin records when the session's first
+// turn claims a prompt, and returns the metadata of that turn's tool calls.
+func recordDSHClaim(directory, session, inputID string, content any) (map[string]any, error) {
+	claim := map[string]any{"sessionId": session, "inputId": inputID, "turn": 1}
+	source := map[string]any{"content": content, "transcriptPath": ""}
+	maps.Copy(source, claim)
+	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), source); err != nil {
+		return nil, err
+	}
+	event := peerEvent(session, dshClaimEvent, map[string]any{"inputId": inputID, "turn": 1, "content": content})
+	return map[string]any{nativeToolTurnMetadata: claim}, appendLines(filepath.Join(directory, nativeSessionEventsFile), event)
 }
 
 // endDSHTurn records the turn's remaining session events and the prompt's reply.
@@ -267,16 +276,23 @@ func completeDSHTurn(t *testing.T, directory, session string) {
 
 func appendTestLines(t *testing.T, path string, lines ...string) {
 	t.Helper()
+	if err := appendLines(path, lines...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendLines(path string, lines ...string) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer file.Close()
 	for _, line := range lines {
 		if _, err := fmt.Fprintln(file, line); err != nil {
-			t.Fatal(err)
+			return err
 		}
 	}
+	return nil
 }
 
 // TestObserveNativeRefusals pins the refusal texts of the evidence scan. A

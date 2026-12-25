@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -63,14 +64,11 @@ func TestTerminalRunRetainsOnlyDurableEvidenceAndReplaysReadOnly(t *testing.T) {
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
 		t.Fatalf("terminal drive retained active state: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "state.json.intent")); !os.IsNotExist(err) {
-		t.Fatalf("terminal drive retained protocol file state.json.intent: %v", err)
-	}
 	// write.lock 是持久的锁工件（内核文件锁，永不删除），保留是预期。
 	if _, err := os.Stat(filepath.Join(stateDir, "write.lock")); err != nil {
 		t.Fatalf("terminal drive lost the persistent lock file: %v", err)
 	}
-	if temps, err := filepath.Glob(filepath.Join(stateDir, ".state.json.*.tmp")); err != nil {
+	if temps, err := filepath.Glob(filepath.Join(stateDir, ".atomic-*.tmp")); err != nil {
 		t.Fatal(err)
 	} else if len(temps) != 0 {
 		t.Fatalf("terminal drive retained protocol temp files: %v", temps)
@@ -90,7 +88,7 @@ func TestTerminalRunRetainsOnlyDurableEvidenceAndReplaysReadOnly(t *testing.T) {
 	if err := json.Unmarshal(data, &summary); err != nil {
 		t.Fatal(err)
 	}
-	if summary.Status != "COMPLETE" || string(summary.Next.Kind) != "COMPLETE" {
+	if summary.Status != "COMPLETE" || second.Next.Kind != workflow.KindComplete {
 		t.Fatalf("summary = %+v", summary)
 	}
 	firstSummary := string(data)
@@ -451,8 +449,8 @@ func TestStartCanonicalizesArtifactsAndChecksSolutionDigest(t *testing.T) {
 	if err := json.Unmarshal(data, &summary); err != nil {
 		t.Fatal(err)
 	}
-	if got := summary.IntakeReceipt.Confirmation.Artifacts[0].Path; got != "design.md" {
-		t.Fatalf("summary artifact order = %+v", summary.IntakeReceipt.Confirmation.Artifacts)
+	if got := summary.Termination.IntakeReceipt.Confirmation.Artifacts[0].Path; got != "design.md" {
+		t.Fatalf("summary artifact order = %+v", summary.Termination.IntakeReceipt.Confirmation.Artifacts)
 	}
 
 	badRoot := t.TempDir()
@@ -492,7 +490,7 @@ func newEngineRouteFacade(t *testing.T, runID string) *Application {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	engine, err := runstate.New(store, workflow.Config{Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4}, runstate.Sources{})
+	engine, err := runstate.New(store, workflow.Config{Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4, Settings: testkit.RunSettings(4), NativeRoot: root}, runstate.Sources{})
 	if err != nil {
 		t.Fatalf("engine: %v", err)
 	}
@@ -519,7 +517,7 @@ func newEngineRouteFacade(t *testing.T, runID string) *Application {
 	}
 	f := &Application{
 		root: root, runID: runID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"),
-		store: store, engine: engine, envelope: Envelope{DefinitionDigest: definition.Digest(payload)}, definition: cd, definitionPayload: payload, admission: *admission,
+		vcs: vcs.New(root, nil), store: store, engine: engine, envelope: Envelope{DefinitionDigest: definition.Digest(payload)}, definition: cd, definitionPayload: payload, admission: *admission,
 	}
 	// 预建 promotion 锁文件：生产的等待式开锁不自建文件（正常由 Start 建立）。
 	release, err := coordination.AcquirePath(f.promotionLockPath(), promotionLockDescription)
@@ -541,7 +539,7 @@ func TestFacadeProjectsThePendingRequirementAsk(t *testing.T) {
 		CandidateRevision: "rev-2", DeltaDigest: "sha256:delta-face", ImpactDigest: "sha256:impact-face",
 		Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved,
 	}
-	askEvent, err := workflow.NewRequirementRequestEvent("req-face-ask", pkg,
+	askEvent, err := testkit.NewRequirementRequestEvent("req-face-ask", pkg,
 		workflow.AskOption{ID: "proceed", Label: "确认变更包"}, workflow.AskOption{ID: "abort", Label: "放弃变更"})
 	if err != nil {
 		t.Fatalf("ask event: %v", err)
@@ -591,7 +589,7 @@ func TestFacadeProjectsThePendingRequirementAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("freshness: %v", err)
 	}
-	abort, err := workflow.NewDecideEvent("evt-face-ask", "req-face-ask", token, "abort")
+	abort, err := testkit.NewDecideEvent("evt-face-ask", "req-face-ask", token, "abort")
 	if err != nil {
 		t.Fatalf("abort event: %v", err)
 	}
@@ -760,9 +758,6 @@ func storedRunCapacity(t *testing.T, f *Application) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.State.Settings == nil {
-		t.Fatal("run has no stored settings")
-	}
 	return snapshot.State.Settings.Values.Capacity
 }
 
@@ -820,7 +815,7 @@ func decideAbort(t *testing.T, f *Application) Run {
 	if token == "" {
 		t.Fatal("abort request did not raise a pending ask")
 	}
-	decide, err := workflow.NewDecideEvent("abort-decide", "abort-request", token, "abort")
+	decide, err := testkit.NewDecideEvent("abort-decide", "abort-request", token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}

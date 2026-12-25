@@ -79,14 +79,6 @@ func TestSkipHooksKeepsRegisteredHostPayload(t *testing.T) {
 			if err != nil || len(document.Records) != 1 || !document.Records[0].SkipHooks {
 				t.Fatalf("skip was not retained in the active registration: %+v %v", document, err)
 			}
-			bootstrap := options
-			bootstrap.Bootstrap = true
-			if _, err := Install(bootstrap); err != nil {
-				t.Fatalf("bootstrap did not accept the retained payload: %v", err)
-			}
-			if got := readInstallTestFile(t, options.RegistryPath); !bytes.Equal(got, before) {
-				t.Fatal("bootstrap changed active registration")
-			}
 			t.Setenv("FORMAL_GATES_INSTALL_FAULT", "pointer")
 			if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "pointer") {
 				t.Fatalf("expected native transaction fault at launcher publication: %v", err)
@@ -150,10 +142,6 @@ func TestSkipHooksRepairsRegisteredHookWithoutPayload(t *testing.T) {
 				if !bytes.Equal(published, source) {
 					t.Fatalf("recovered asset does not match candidate %s", driver.source)
 				}
-			}
-			options.Bootstrap = true
-			if _, err := Install(options); err != nil {
-				t.Fatalf("bootstrap rejected recovered package: %v", err)
 			}
 			if after := readInstallTestFile(t, target.hookConfig); !bytes.Equal(after, before) {
 				t.Fatal("recovery rewrote the original external hook")

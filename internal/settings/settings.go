@@ -268,11 +268,6 @@ func applyOverlay(e *Effective, configurations *configurationSet, path string, d
 	return nil
 }
 
-// NativeString reads an adapter-owned option from resolved settings.
-func (v Values) NativeString(name string) string {
-	return v.Native[name]
-}
-
 // The flat JSON wire carries common values and all adapter-owned strings.
 func (v Values) MarshalJSON() ([]byte, error) {
 	type common Values

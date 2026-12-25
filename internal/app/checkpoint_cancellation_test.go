@@ -88,7 +88,7 @@ func TestCheckpointCancellationRetiresItsPublishedEvidence(t *testing.T) {
 				if run.MasterRunID != master.f.runID || run.SliceID != plan.SliceID {
 					t.Fatal("child summary lost its original parent or slice", run.MasterRunID, run.SliceID)
 				}
-				if !reflect.DeepEqual(run.lastEvent, &authority) {
+				if event, aborted := run.Termination.AbortEvent(); !aborted || !reflect.DeepEqual(event, authority) {
 					t.Fatal("child summary lost accepted parent authority")
 				}
 				if _, copied := run.Termination.Events[string(event.ID)]; copied {

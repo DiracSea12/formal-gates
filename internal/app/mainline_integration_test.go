@@ -206,8 +206,10 @@ func (r *mergeInterruption) Run(dir, command string, args ...string) (string, er
 	}
 	out, err := r.Runner.Run(dir, command, args...)
 	merge := command == "git" && slices.Contains(args, "--no-commit")
-	committed := command == "git" && slices.Contains(args, "commit")
-	commit := committed && strings.Contains(strings.Join(args, " "), "formal-gates merge ")
+	commits := func(operation string) bool {
+		return command == "git" && slices.Contains(args, "commit") && strings.Contains(strings.Join(args, " "), "formal-gates "+operation+" ")
+	}
+	candidate, commit := commits("candidate"), commits("merge")
 	promotion := dir == r.root && command == "git" && len(args) > 1 && args[0] == "update-ref" && args[1] == "HEAD"
 	resolution := command == "git" && len(args) > 0 && args[0] == "add" && slices.Contains(args, "app.go")
 	cleanup := command == "git" && len(args) > 1 && args[0] == "worktree" && args[1] == "remove"
@@ -217,7 +219,7 @@ func (r *mergeInterruption) Run(dir, command string, args ...string) (string, er
 	if commit {
 		r.commits++
 	}
-	if err == nil && !r.interrupted && (r.point == "merge" && merge || r.point == "commit" && commit || r.point == "later-commit" && commit && r.commits == 2 || r.point == "resolution" && resolution || r.point == "promotion" && promotion || r.point == "cleanup" && cleanup) {
+	if err == nil && !r.interrupted && (r.point == "candidate" && candidate || r.point == "merge" && merge || r.point == "commit" && commit || r.point == "later-commit" && commit && r.commits == 2 || r.point == "resolution" && resolution || r.point == "promotion" && promotion || r.point == "cleanup" && cleanup) {
 		r.interrupted = true
 		if r.point == "cleanup" {
 			r.cleanupDirectory, r.cleanupArguments = dir, slices.Clone(args)
@@ -482,6 +484,17 @@ func TestMainlineIntegratesFixedOrderWithFrozenCasesAndFullChildGates(t *testing
 		t.Fatal("resumed retirement rewrote the published checkpoint summary", err)
 	}
 	assertNoMainlineResources(t, master)
+	requireEnabledNodesCompleted(t, master.run.NodeStates)
+	finished := []*Application{master.f}
+	for _, child := range children {
+		run, err := child.f.Show()
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEnabledNodesCompleted(t, run.NodeStates)
+		finished = append(finished, child.f)
+	}
+	requireFinishedRunsStandAlone(t, master.f.root, finished...)
 }
 
 func TestMainlineConflictWorkerHasExactContentAuthority(t *testing.T) {
@@ -1554,7 +1567,7 @@ func (r *answeredRun) assertDelivered(merges int, files map[string]string) {
 			r.t.Errorf("final %s = %q, want %q (%v)", path, body, want, err)
 		}
 	}
-	if r.run.Termination.PromotedDigest != wave.Candidate.Digest {
+	if r.run.Termination.PromotedDigest() != wave.Candidate.Digest {
 		r.t.Error("the delivered content is not the validated one")
 	}
 	finished := 0

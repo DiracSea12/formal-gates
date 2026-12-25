@@ -115,7 +115,7 @@ func TestPortableCanaryKeepsAmbientSettings(t *testing.T) {
 	}
 	want := map[string]bool{"package-validate": true, "prompt-catalog": true, "write-block-hook": true}
 	for _, hostName := range host.InstallableNames() {
-		for _, suffix := range []string{"", "-installed-binary-regression", "-bootstrap", "-installed-binary-canary", "-candidate-install-fenced", "-candidate-workflow-fenced", "-installed-binary-fault-recovery", "-uninstall"} {
+		for _, suffix := range []string{"", "-installed-binary-regression", "-installed-binary-canary", "-candidate-install-fenced", "-candidate-workflow-fenced", "-installed-binary-fault-recovery", "-uninstall"} {
 			want["install-"+hostName+"-native-runtime"+suffix] = true
 		}
 	}
@@ -151,10 +151,6 @@ func TestPortableEngineWorkflowUsesInstalledFullRoute(t *testing.T) {
 	options := installation.InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, RegistryPath: filepath.Join(t.TempDir(), "registry.json"), BinaryTarget: filepath.Join(t.TempDir(), "bin", installation.NativeBinaryName()), Force: true, SkipHooks: true}
 	report, err := installation.Install(options)
 	if err != nil {
-		t.Fatal(err)
-	}
-	options.Bootstrap = true
-	if _, err = installation.Install(options); err != nil {
 		t.Fatal(err)
 	}
 	target := report.Targets[0]

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -249,7 +250,7 @@ func TestMultipleRepairRedosKeepCausalOrderAndActualBases(t *testing.T) {
 			}
 			priorPlan := driverState(t, d).ReadinessProposal()
 			pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "formatting", ImpactDigest: "two original corrections", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, Impact: &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, CarryReasons: []string{"unaffected original correction obligations remain applicable"}}, RedoStartReadiness: true, RedoRoute: true, WorkDecisions: choices}
-			request, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
+			request, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
 			if err != nil {
 				t.Fatal(err)
 			}

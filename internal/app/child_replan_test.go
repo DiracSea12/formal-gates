@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/app/runstate"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -65,7 +66,7 @@ func proposeReplacementPlan(t *testing.T, master *validationDriver, replacement 
 	for _, work := range master.run.RequirementWork {
 		change.WorkDecisions = append(change.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkRedo, Reason: "Apply the revised workspace plan."})
 	}
-	request, err := workflow.NewRequirementRequestEvent(master.eventID(), change, workflow.AskOption{ID: "proceed", Label: "Confirm the workspace replacement"})
+	request, err := testkit.NewRequirementRequestEvent(master.eventID(), change, workflow.AskOption{ID: "proceed", Label: "Confirm the workspace replacement"})
 	if err != nil {
 		t.Fatal(err)
 	}

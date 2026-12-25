@@ -134,7 +134,7 @@ func ownedExecutionApplication(t *testing.T, owner, provider string, runProvider
 	if _, err := SelectIntake(context.Background(), root, intakePath, "execution", func(IntakeSelection, settings.Effective, IntakePreview) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := dependencies.Start(StartOptions{Root: root, Capacity: 2, Admission: admission, Owner: controllerBinding(t, runProvider, owner), Request: StartRequest{RunID: "execution-run", Provider: runProvider, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+	f, _, err := dependencies.Start(StartOptions{Root: root, Admission: admission, Owner: controllerBinding(t, runProvider, owner), Request: StartRequest{RunID: "execution-run", Provider: runProvider, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,7 +664,7 @@ func TestExecutionControlErrorsRetainWriterAndOriginalFeedback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decision, err := workflow.NewDecideEvent("abort-original-decision", "abort-original", token, "abort")
+	decision, err := testkit.NewDecideEvent("abort-original-decision", "abort-original", token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}

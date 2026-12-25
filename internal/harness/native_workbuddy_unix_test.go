@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/host"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,7 +78,11 @@ func TestWorkBuddyCLI(t *testing.T) {
 	reader := bufio.NewReader(os.Stdin)
 	initialize, err := reader.ReadBytes('\n')
 	var control map[string]any
-	if err != nil || json.Unmarshal(initialize, &control) != nil || control["type"] != "control_request" || !proofcodec.ValuesEqual(control["request"], map[string]any{"subtype": "initialize", "capabilities": map[string]any{"askUserQuestion": true, "elicitation": map[string]any{"form": true}}}) {
+	capabilities := map[string]any{"subtype": "initialize", "capabilities": map[string]any{"askUserQuestion": true, "elicitation": map[string]any{"form": true}}}
+	if values["--resume"] != "" {
+		capabilities["hasPrompt"] = true
+	}
+	if err != nil || json.Unmarshal(initialize, &control) != nil || control["type"] != "control_request" || !proofcodec.ValuesEqual(control["request"], capabilities) {
 		fail("wrong native question capability")
 	}
 	json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": control["request_id"], "response": map[string]any{}}})
@@ -132,22 +137,22 @@ func TestWorkBuddyCLI(t *testing.T) {
 		fail(err.Error())
 	}
 	encoder := json.NewEncoder(os.Stdout)
-	initialization := map[string]any{"type": "system", "subtype": "init", "session_id": identity, "uuid": identity, "cwd": cwd, "model": "selected-model", "effort": "high", "__timestamp": "2026-01-01T00:00:00Z"}
+	initialization := map[string]any{"type": "system", "subtype": "init", "session_id": identity, "uuid": identity, "cwd": cwd, "model": "selected-model", "effort": "high", "permissionMode": "default", "__timestamp": "2026-01-01T00:00:00Z"}
 	encoder.Encode(initialization)
 	if expected["wait"] == "true" {
 		time.Sleep(time.Hour)
 	}
-	itemID := "response-start"
+	itemID, resultID := "response-start", "01a1f55a-3495-7418-a04c-f3aef208be63"
 	nativeUsage := map[string]any{"inputTokens": 11, "outputTokens": 7, "inputTokensDetails": []any{map[string]any{"cached_tokens": 2}}}
 	printUsage := map[string]any{"input_tokens": 11, "output_tokens": 7, "cache_read_input_tokens": 2}
 	providerData := map[string]any{"usage": nativeUsage}
 	if values["--resume"] != "" {
-		itemID = "response-resume"
+		itemID, resultID = "response-resume", "01a1f55a-4237-7d65-baff-500429f77c4b"
 		nativeUsage = map[string]any{"inputTokens": 4, "outputTokens": 5, "inputTokensDetails": []any{}}
 		printUsage = map[string]any{"input_tokens": 4, "output_tokens": 5, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 3}
 		providerData = map[string]any{"usage": nativeUsage, "rawUsage": printUsage}
 	}
-	encoder.Encode(map[string]any{"type": "assistant", "uuid": itemID, "session_id": identity, "message": map[string]any{"usage": printUsage}})
+	encoder.Encode(map[string]any{"type": "assistant", "uuid": itemID, "session_id": identity, "_requestId": getOf(input["_meta"], "codebuddy.ai/conversationRequestId"), "message": map[string]any{"usage": printUsage}})
 	file, err := os.OpenFile(filepath.Join(store, identity+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		fail(err.Error())
@@ -159,8 +164,8 @@ func TestWorkBuddyCLI(t *testing.T) {
 		fail(err.Error())
 	}
 	server := getOf(getOf(config, "mcpServers"), "gatetasks")
-	peerSubmitSemantics(textOf(listOf(getOf(server, "args"))[2]), map[string]any{"summary": "native " + identity})
-	encoder.Encode(map[string]any{"type": "result", "subtype": "success", "uuid": "result-" + identity, "session_id": identity, "is_error": false, "structured_output": map[string]any{"summary": "native " + identity}})
+	peerSubmitSemantics(textOf(listOf(getOf(server, "args"))[2]), map[string]any{"findings": []any{peerFinding("native " + identity)}})
+	encoder.Encode(map[string]any{"type": "result", "subtype": "success", "uuid": resultID, "session_id": identity, "_requestId": getOf(input["_meta"], "codebuddy.ai/conversationRequestId"), "is_error": false, "usage": printUsage, "structured_output": map[string]any{"summary": "native " + identity}})
 	initialization["__timestamp"] = "2026-01-01T00:00:01Z"
 	encoder.Encode(initialization)
 	os.Exit(0)
@@ -267,9 +272,15 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed := t.TempDir()
-	request["identity"] = identity
-	writeAtomicJSON(filepath.Join(resumed, "native-request.json"), request)
-	continued, err := workbuddyNative.run(request, resumed, ExecutionServices{})
+	continuation, err := workbuddyContinuationEvidence(job, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	continuing := maps.Clone(request)
+	continuing["engine"] = issuedEngine(t, "continued", true)
+	continuing["sourceResult"], continuing["continuation"] = "original-result", codexPlain(t, continuation)
+	writeAtomicJSON(filepath.Join(resumed, "native-request.json"), continuing)
+	continued, err := workbuddyNative.run(continuing, resumed, ExecutionServices{})
 	if err != nil || getOf(continued, "identity") != identity {
 		t.Fatalf("resume=%v err=%v", continued, err)
 	}
@@ -309,8 +320,8 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 	}
 	missing := t.TempDir()
 	os.Remove(filepath.Join(cliRoot, "projects", "native-project", identity+".jsonl"))
-	writeAtomicJSON(filepath.Join(missing, "native-request.json"), request)
-	if _, err := workbuddyNative.run(request, missing, ExecutionServices{}); err == nil {
+	writeAtomicJSON(filepath.Join(missing, "native-request.json"), continuing)
+	if _, err := workbuddyNative.run(continuing, missing, ExecutionServices{}); err == nil {
 		t.Fatal("missing original native session did not block resume")
 	}
 	if _, err := os.Stat(filepath.Join(missing, "native-process.json")); !os.IsNotExist(err) {
@@ -327,11 +338,8 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 	owned := t.TempDir()
 	cancelled := filepath.Join(owned, "action", "call")
 	os.MkdirAll(cancelled, 0700)
-	delete(request, "identity")
-	materialPath := filepath.Join(owned, "material.json")
-	material := worker.Material{ReadOnly: true, Input: workflow.WorkerInput{Pending: workflow.PendingAction{ActionID: "native-cancel", AttemptID: "native-attempt"}}}
-	writeAtomicJSON(materialPath, material)
-	ref := map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": "native-cancel", "attemptId": "native-attempt"}}
+	ref := issuedEngine(t, "", true)
+	delete(ref, "execution")
 	request["engine"] = ref
 	writeAtomicJSON(filepath.Join(cancelled, "native-request.json"), request)
 	bin := filepath.Join(owned, "formal-gates")

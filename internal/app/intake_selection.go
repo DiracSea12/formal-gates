@@ -304,39 +304,21 @@ func validateIntakeSelection(root string, receipt IntakeConfirmationReceipt, eff
 // reads the startup binding retained by established runs, including terminal
 // runs. Incomplete startup prefixes do not consume an intake.
 func IntakeRun(root, identity string) (string, error) {
-	directory := filepath.Join(root, filepath.FromSlash(EngineNamespace))
-	entries, err := os.ReadDir(directory)
-	if os.IsNotExist(err) {
-		return "", nil
-	}
+	ids, err := RunDirectories(root, EngineNamespace)
 	if err != nil {
 		return "", err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		stateDir := filepath.Join(directory, entry.Name())
-		established, err := runDirectoryEstablished(stateDir)
+	for _, id := range ids {
+		established, err := RunEstablished(root, id)
 		if err != nil {
 			return "", err
 		}
 		if !established {
 			continue
 		}
-		body, err := os.ReadFile(filepath.Join(stateDir, "request.json"))
-		// A directory without a request provides no intake binding.
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		var request StartRequest
-		if err := json.Unmarshal(body, &request); err != nil {
-			return "", err
-		}
-		if request.IntakeSelection != nil && request.IntakeSelection.IntakeID == identity {
+		// A run without a readable request provides no intake binding.
+		request, err := ReadRunRequest(root, id)
+		if err == nil && request.IntakeSelection != nil && request.IntakeSelection.IntakeID == identity {
 			return request.RunID, nil
 		}
 	}

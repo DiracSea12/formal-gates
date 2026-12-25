@@ -48,7 +48,7 @@ func TestBoundConfigurationRejectsInvalidRouteThroughPanelAndCLI(t *testing.T) {
 	_, cliErr := runSettingsCommand(args, streams, func(app.ConfigurationChange) error {
 		t.Fatal("an invalid route should not proceed to user approval")
 		return nil
-	}, nil)
+	})
 	candidate := settings.CloneConfiguration(run.Configuration.Configuration)
 	candidate.SetFlowNodeEnabled("development", false)
 	backend := panel.Backend{Application: testDependencies(), Root: root, Home: os.Getenv("HOME")}

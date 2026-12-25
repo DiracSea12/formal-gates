@@ -18,7 +18,6 @@ func peerExecutable(t *testing.T, dir, scriptPath string) string {
 	return path
 }
 
-// assertPeerDead waits briefly for the recorded pid to leave the table.
 func assertPeerDead(t *testing.T, pid int) {
 	t.Helper()
 	assertNativeProcessTerminated(t, pid)

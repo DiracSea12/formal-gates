@@ -68,7 +68,7 @@ func observeHostWorker(f *Application, operation workflow.ExecutionOperation, re
 		return AdvanceResult{}, err
 	}
 	fact := workflow.ExecutionObservation{Ref: operation.Ref, RequestDigest: operation.RequestDigest, Reference: workflow.NativeHandle{Provider: operation.Provider, Payload: handle}}
-	return f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: operation.Provider, Session: operation.Parent})
+	return observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: operation.Provider, Session: operation.Parent})
 }
 
 func bindHostWorkerDependencies(f *Application) {
@@ -405,7 +405,7 @@ func TestHostWorkerInterruptionRetainsMessagesAndOriginalDuty(t *testing.T) {
 		t.Fatal(err)
 	}
 	ack := workflow.ExecutionObservation{Ref: operation.Ref, RequestDigest: operation.RequestDigest, Reference: current.Reference, Kind: workflow.ExecutionMessageAccepted, MessageID: flight.ID, Source: string(source)}
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, ack, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, ack, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
 		t.Fatal("late original send acknowledgement lost its recipient", err)
 	}
 	snapshot, _ = f.engine.Load()
@@ -552,4 +552,14 @@ func TestHostWorkerRejectsUnsupportedOptionsBeforeNativeClaim(t *testing.T) {
 			}
 		}
 	}
+}
+
+// observeExecution admits an observed native fact and advances the run, as the
+// worker entry does.
+func observeExecution(f *Application, ctx context.Context, session Session, ref workflow.ExecutionRef, fact workflow.ExecutionObservation, caller host.Call) (AdvanceResult, error) {
+	event, err := f.ExecutionObservation(ref, fact, caller)
+	if err != nil {
+		return AdvanceResult{}, err
+	}
+	return f.AdmitAndAdvance(ctx, session, event)
 }

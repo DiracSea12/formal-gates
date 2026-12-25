@@ -152,7 +152,7 @@ func fixtureControlPosition(t *testing.T, root, owner string, candidate app.Cont
 func confirmInstalledFixtureControl(t *testing.T, command *exec.Cmd, root, owner string, candidate app.ControlCandidate) ([]byte, error) {
 	t.Helper()
 	position := fixtureControlPosition(t, root, owner, candidate)
-	body, err := installedConfirmationFixture(t, command, "confirm_control", map[string]any{"root": root, "candidate": position}, func(map[string]any) {
+	body, err := installedConfirmationFixture(t, command, "confirm_conversation", map[string]any{"root": root, "candidate": position}, func(map[string]any) {
 		paths, err := app.OriginalPayloadPaths(filepath.Join(root, app.EngineNamespace, owner, "payloads", "control"))
 		if err != nil {
 			t.Fatal(err)
@@ -190,6 +190,9 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 		return app.Run{}, err
 	}
 	if err := app.IdentifyIntake(&preview.IntakeCandidate); err != nil {
+		return app.Run{}, err
+	}
+	if err := app.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
 		return app.Run{}, err
 	}
 	intakePath, position, err := app.SaveOriginalCandidate(filepath.Join(root, ".gates", "tmp", "intake"), preview.IntakeCandidate)
@@ -270,63 +273,22 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	return run, nil
 }
 
+// confirmFacadeFixtureControl accepts a control the way a user does in the
+// host's window, which shows the complete original candidate.
 func confirmFacadeFixtureControl(t *testing.T, f *app.Application, candidate app.ControlCandidate) (workflow.Acceptance, app.Run, error) {
 	t.Helper()
-	serverInput, hostOutput, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer serverInput.Close()
-	defer hostOutput.Close()
-	hostInput, serverOutput, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hostInput.Close()
-	defer serverOutput.Close()
-	var acceptance workflow.Acceptance
-	var run app.Run
-	var submitErr error
-	done := make(chan int, 1)
-	go func() {
-		var errors bytes.Buffer
-		code := serveContextTools(serverInput, serverOutput, &errors, nil, func(name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-			var selected, original any
-			expected, _ := json.Marshal(candidate)
-			_ = json.Unmarshal(expected, &original)
-			if name != "facade_control" || json.Unmarshal(raw, &selected) != nil || !reflect.DeepEqual(selected, original) {
-				return nil, fmt.Errorf("facade fixture changed the original control request")
-			}
-			acceptance, run, submitErr = f.SubmitControl(host.Call{}, candidate, func(value any) error {
-				confirmed, err := json.Marshal(value)
-				if err != nil || !bytes.Equal(confirmed, expected) {
-					return fmt.Errorf("facade confirmation changed the complete original candidate")
-				}
-				return confirm(value)
-			})
-			return map[string]any{"acceptance": acceptance, "run": run}, submitErr
-		}, nil)
-		_ = serverOutput.Close()
-		_ = serverInput.Close()
-		done <- code
-	}()
-	_, exchangeErr := exchangeConfirmationFixture(t, hostInput, hostOutput, "facade_control", candidate, func(displayed map[string]any) {
-		if displayed["title"] != "确认当前操作" {
-			t.Fatal("facade window exposed candidate details", displayed)
+	accepted, run, err := f.SubmitUserControl(host.Call{}, candidate, func(value any) error {
+		if !bytes.Equal(mustJSON(t, value), mustJSON(t, candidate)) {
+			return fmt.Errorf("fixture user confirmation changed the original candidate")
 		}
+		return nil
 	})
-	_ = hostOutput.Close()
-	if code := <-done; code != 0 {
-		return acceptance, run, fmt.Errorf("facade confirmation service exit %d", code)
+	if err != nil {
+		return accepted, run, err
 	}
-	if submitErr != nil {
-		return acceptance, run, submitErr
+	if accepted.Status != "ACCEPTED" || accepted.EventID != string(candidate.Event.ID) {
+		t.Fatal("facade confirmation accepted a different event", accepted)
 	}
-	if exchangeErr == nil {
-		if acceptance.EventID != string(candidate.Event.ID) || acceptance.Status != "ACCEPTED" {
-			t.Fatal("facade confirmation accepted a different event", acceptance)
-		}
-		checkFixtureControlReplay(t, f, candidate)
-	}
-	return acceptance, run, exchangeErr
+	checkFixtureControlReplay(t, f, candidate)
+	return accepted, run, nil
 }

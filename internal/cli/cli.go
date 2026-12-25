@@ -19,7 +19,6 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/atomicfile"
-	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
@@ -175,8 +174,6 @@ func run(program string, args []string, streams IO) (int, error) {
 		return runGate(program, args[1:], streams)
 	case "canary":
 		return runCanary(program, args[1:], streams)
-	case "coverage":
-		return runCoverage(program, args[1:], streams)
 	default:
 		printUsage(streams.Stdout, program)
 		return 1, fmt.Errorf("unknown command: %s", args[0])
@@ -192,10 +189,6 @@ func runPackage(args []string, streams IO) (int, error) {
 	case "validate":
 		fs := newFlagSet("package validate", streams)
 		root := fs.String("root", ".", "formal-gates package root")
-		installed := fs.String("installed-target", "", "optional installed target root to bind in the validation receipt")
-		vcs := fs.String("vcs-identity", "", "optional immutable VCS identity to bind in the validation receipt")
-		pathFlags := stringListFlag{}
-		fs.Var(&pathFlags, "path", "canonical path as name=PATH; repeat as needed")
 		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 			return code, err
 		}
@@ -203,27 +196,6 @@ func runPackage(args []string, streams IO) (int, error) {
 		code, err := printValidationResult(streams.Stdout, "package", result)
 		if code != 0 || err != nil {
 			return code, err
-		}
-		if strings.TrimSpace(*installed) != "" || strings.TrimSpace(*vcs) != "" || len(pathFlags) != 0 {
-			if strings.TrimSpace(*installed) == "" || strings.TrimSpace(*vcs) == "" {
-				return 1, fmt.Errorf("package validate identity output requires --installed-target and --vcs-identity together")
-			}
-			canonical, err := parseNamedPaths(pathFlags)
-			if err != nil {
-				return 1, err
-			}
-			baseline, baselineErr := receipt.Baseline(*vcs, *installed, canonical)
-			if baselineErr != nil {
-				return 1, baselineErr
-			}
-			receipt.InstalledTarget = baseline.InstalledTarget
-			receipt.InstalledTargetDigest = baseline.InstalledTargetDigest
-			receipt.VCSIdentity = baseline.VCSIdentity
-			receipt.Disjoint = baseline.Disjoint
-			receipt.CanonicalPaths = baseline.CanonicalPaths
-			receipt.PathIdentities = baseline.PathIdentities
-			receipt.HookConfigDigest = baseline.HookConfigDigest
-			receipt.ManagedRuleDigest = baseline.ManagedRuleDigest
 		}
 		return printJSON(streams.Stdout, receipt)
 	case "route-candidates":
@@ -235,29 +207,6 @@ func runPackage(args []string, streams IO) (int, error) {
 		candidates, err := prompts.PackageRouteCandidates(*root)
 		candidates = append(slices.Clone(settings.QAModes), candidates...)
 		return printValue(streams.Stdout, candidates, err)
-	case "baseline":
-		fs := newFlagSet("package baseline", streams)
-		root := fs.String("root", ".", "package root")
-		installed := fs.String("installed-target", "", "installed target root to digest")
-		vcs := fs.String("vcs-identity", "", "immutable VCS identity")
-		output := fs.String("output", "", "baseline receipt output path")
-		pathFlags := stringListFlag{}
-		fs.Var(&pathFlags, "path", "canonical path as name=PATH; repeat as needed")
-		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
-			return code, err
-		}
-		if strings.TrimSpace(*vcs) == "" || strings.TrimSpace(*output) == "" {
-			return 1, fmt.Errorf("package baseline requires --vcs-identity and --output")
-		}
-		canonical, err := parseNamedPaths(pathFlags)
-		if err != nil {
-			return 1, err
-		}
-		receipt, err := installation.BuildBaselineReceipt(*vcs, *root, *installed, canonical)
-		if err == nil {
-			err = installation.WriteBaselineReceipt(*output, receipt)
-		}
-		return printValue(streams.Stdout, receipt, err)
 	default:
 		return 1, fmt.Errorf("unknown package subcommand: %s", subcommand)
 	}
@@ -270,24 +219,6 @@ func runRegistry(args []string, streams IO) (int, error) {
 	}
 	subcommand, args := args[0], args[1:]
 	switch subcommand {
-	case "admit":
-		fs := newFlagSet("registry admit", streams)
-		path := fs.String("path", "", "registry JSON path")
-		recordID := fs.String("record-id", "", "registry record id")
-		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
-			return code, err
-		}
-		if strings.TrimSpace(*path) == "" || strings.TrimSpace(*recordID) == "" {
-			return 1, fmt.Errorf("registry admit requires --path and --record-id")
-		}
-		receipt, err := installation.AdmitRegistry(*path, *recordID)
-		if printCode, printErr := printValue(streams.Stdout, receipt, err); printErr != nil {
-			return printCode, printErr
-		}
-		if !receipt.Accepted {
-			return 1, fmt.Errorf("%s: %s", receipt.Code, receipt.Reason)
-		}
-		return 0, nil
 	case "show":
 		fs := newFlagSet("registry show", streams)
 		path := fs.String("path", "", "registry JSON path")
@@ -314,10 +245,9 @@ func runInstall(args []string, streams IO) (int, error) {
 	host := fs.String("host", "", "target host: "+installHostHelp())
 	scope := fs.String("scope", "", "install scope: global or project")
 	project := fs.String("project", "", "project path for project installs")
-	releaseRoot := fs.String("release-root", "", "native transaction release root (bootstrap use)")
+	releaseRoot := fs.String("release-root", "", "native transaction release root (used by the release installer)")
 	binaryTarget := fs.String("binary-target", "", "stable launcher path (use the registered path for an upgrade)")
 	printLauncher := fs.Bool("print-launcher", false, "print the selected target's stable launcher without changing the installation")
-	bootstrap := fs.Bool("bootstrap", false, "register the selected target in the installation registry without installing runtime files")
 	force := fs.Bool("force", false, "replace an existing target")
 	upgradeRuns := fs.Bool("upgrade-runs", false, "request a user-confirmed compatible upgrade of unfinished runs")
 	skipHooks := fs.Bool("skip-hooks", false, "install without changing native host hooks")
@@ -327,7 +257,7 @@ func runInstall(args []string, streams IO) (int, error) {
 	if fs.NArg() != 0 {
 		return 1, fmt.Errorf("install does not accept positional arguments")
 	}
-	options := installation.InstallOptions{Context: streams.Context, Source: *source, Host: *host, Scope: *scope, Project: *project, ReleaseRoot: *releaseRoot, BinaryTarget: *binaryTarget, Bootstrap: *bootstrap, UpgradeRuns: *upgradeRuns, Force: *force, SkipHooks: *skipHooks}
+	options := installation.InstallOptions{Context: streams.Context, Source: *source, Host: *host, Scope: *scope, Project: *project, ReleaseRoot: *releaseRoot, BinaryTarget: *binaryTarget, UpgradeRuns: *upgradeRuns, Force: *force, SkipHooks: *skipHooks}
 	if *printLauncher {
 		path, err := installation.ResolveInstallLauncher(options)
 		if err != nil {
@@ -373,7 +303,7 @@ func runInstall(args []string, streams IO) (int, error) {
 			fmt.Fprintf(streams.Stdout, "formal-gates host instruction block written for %s: %s\n", target.Host, target.ManagedRulePath)
 		}
 	}
-	// Keep the friendly lines above for interactive bootstrap users, and also
+	// Keep the friendly lines above for interactive users, and also
 	// emit the complete immutable receipt so callers can bind source/installed
 	// digests, manifests and hook/rule paths without scraping prose.
 	if len(report.ReboundRuns) != 0 {
@@ -653,7 +583,7 @@ func runWorkflowStart(args []string, streams IO) (code int, err error) {
 	if err != nil {
 		return 1, err
 	}
-	f, run, err := streams.Application.Start(app.StartOptions{Root: *root, Configuration: *configuration, Settings: configured, Owner: owner, Caller: caller, Request: app.StartRequest{VCS: *vcsName, RunID: strings.TrimSpace(*runID), BaseSnapshot: *base, Provider: admission.Provider, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, ArtifactRoot: *root, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+	f, run, err := streams.Application.Start(app.StartOptions{Root: *root, Configuration: *configuration, Settings: configured, Owner: owner, Caller: caller, Request: app.StartRequest{VCS: *vcsName, RunID: strings.TrimSpace(*runID), BaseSnapshot: *base, Provider: admission.Provider, IntakeConfirmationReceipt: receipt}, ArtifactRoot: *root, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 	if err == nil {
 		data, repairErr := os.ReadFile(filepath.Join(*root, receipt.RequirementSource))
 		var binding *app.RepairBinding
@@ -1640,14 +1570,8 @@ func readWorkflowInput(path string, stdin io.Reader, value any) error {
 		defer file.Close()
 		reader = file
 	}
-	return decodeJSON(reader, value, true)
-}
-
-func decodeJSON(reader io.Reader, value any, strict bool) error {
 	decoder := json.NewDecoder(reader)
-	if strict {
-		decoder.DisallowUnknownFields()
-	}
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
 		return err
 	}
@@ -1685,9 +1609,22 @@ func readEngineIntakeReceipt(input string) (app.IntakeConfirmationReceipt, error
 }
 
 func (streams IO) openEngineIfPresent(root, runID string) (*app.Application, bool, error) {
-	root, request, found, err := readEngineRunRequest(root, runID)
-	if err != nil || !found {
-		return nil, found, err
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(runID) == "" {
+		return nil, false, nil
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := os.Stat(filepath.Join(root, app.EngineNamespace, runID)); err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, true, err
+	}
+	request, err := app.ReadRunRequest(root, runID)
+	if err != nil {
+		return nil, true, err
 	}
 	// The original record selects one binding even when the launcher owns
 	// multiple projects, and that launcher must be the one running.
@@ -1696,32 +1633,6 @@ func (streams IO) openEngineIfPresent(root, runID string) (*app.Application, boo
 	}
 	f, err := streams.Application.Open(root, runID)
 	return f, true, err
-}
-
-func readEngineRunRequest(root, runID string) (string, *app.StartRequest, bool, error) {
-	if strings.TrimSpace(root) == "" || strings.TrimSpace(runID) == "" {
-		return "", nil, false, nil
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return "", nil, false, err
-	}
-	dir := filepath.Join(root, app.EngineNamespace, runID)
-	if _, err := os.Stat(dir); err != nil {
-		if os.IsNotExist(err) {
-			return root, nil, false, nil
-		}
-		return root, nil, true, err
-	}
-	requestData, err := os.ReadFile(filepath.Join(dir, "request.json"))
-	if err != nil {
-		return root, nil, true, err
-	}
-	var request app.StartRequest
-	if err := json.Unmarshal(requestData, &request); err != nil {
-		return root, nil, true, fmt.Errorf("UNREGISTERED_INSTALL: engine request is invalid: %w", err)
-	}
-	return root, &request, true, nil
 }
 
 func newFlagSet(name string, streams IO) *flag.FlagSet {
@@ -1798,15 +1709,11 @@ func parseFlagSet(fs *flag.FlagSet, args []string, help io.Writer) (int, error, 
 }
 
 func printUsage(w io.Writer, program string) {
-	fmt.Fprintf(w, "Usage: %s <command>\n\nCommands:\n  package validate|route-candidates|baseline\n  registry admit|show\n  install\n  uninstall\n  workflow %s\n  requirement show|append|edit|remove\n  settings show|save|set|remove|use|delete|rename|execution-options\n  config [--root DIR]  open the flow-configuration panel\n  native show|respond\n  coverage validate|project-whitelist|reconcile-execution\n  gate run <ids...>|report\n  hook decide\n  lifecycle verify\n  canary portable|fault-matrix|codex-hook|codex-hook-probe\n", program, workflowCommandNames())
-}
-
-func printCoverageUsage(w io.Writer, program string) {
-	fmt.Fprintf(w, "Usage: %s coverage <subcommand>\n\nSubcommands:\n  validate             validate a coverage contract JSON document from stdin\n  project-whitelist    project an approved whitelist from contract/reviews JSON on stdin\n  reconcile-execution  reconcile execution JSON against a contract and whitelist on stdin\n\nAll commands emit JSON on stdout; contract failures return a non-zero exit code and {code,path,message}.\n", program)
+	fmt.Fprintf(w, "Usage: %s <command>\n\nCommands:\n  package validate|route-candidates\n  registry show\n  install\n  uninstall\n  workflow %s\n  requirement show|append|edit|remove\n  settings show|save|set|remove|use|delete|rename|execution-options\n  config [--root DIR]  open the flow-configuration panel\n  native show|respond\n  gate run <ids...>|report\n  hook decide\n  lifecycle verify\n  canary portable|fault-matrix|codex-hook|codex-hook-probe\n", program, workflowCommandNames())
 }
 
 func printRegistryUsage(w io.Writer, program string) {
-	fmt.Fprintf(w, "Usage: %s registry <subcommand>\n\nSubcommands:\n  admit --path PATH --record-id ID\n  show --path PATH\n\nRegistry mutation is owned by install --bootstrap/install/uninstall.\n", program)
+	fmt.Fprintf(w, "Usage: %s registry <subcommand>\n\nSubcommands:\n  show --path PATH\n\nRegistry mutation is owned by install/uninstall.\n", program)
 }
 
 func printWorkflowUsage(w io.Writer, program string) {
@@ -2110,18 +2017,6 @@ func runWorkflowReplan(args []string, streams IO) (int, error) {
 		return 1, err
 	}
 	return printWorkflowCandidate(streams, f, candidate, position)
-}
-
-func parseNamedPaths(values []string) (map[string]string, error) {
-	paths := map[string]string{}
-	for _, value := range values {
-		name, path, ok := strings.Cut(value, "=")
-		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(path) == "" {
-			return nil, fmt.Errorf("--path must use name=PATH")
-		}
-		paths[name] = path
-	}
-	return paths, nil
 }
 
 func saveControlCandidate(root, runID, path string, candidate app.ControlCandidate) (int, error) {

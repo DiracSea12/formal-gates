@@ -37,9 +37,41 @@ func TestPackageRejectsInvalidGatePrompt(t *testing.T) {
 	}
 }
 
-func TestPackageRequiresNativeHostFiles(t *testing.T) {
+// nativePackageFiles are the scripts the program loads from its own package:
+// the drivers the hosts load and the helpers the native transports run.
+func nativePackageFiles() []string {
+	files := []string{
+		"internal/harness/native_dsh.mjs",
+		"internal/harness/zcode_credential.mjs",
+		"internal/harness/native_workbuddy.mjs",
+	}
+	for _, adapter := range platformAdapters {
+		for _, driver := range adapter.hook.drivers {
+			files = append(files, driver.source)
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files)
+}
+
+// A declared directory leaves scripts out, so the manifest has to name each
+// script the installed program loads.
+func TestPackageManifestDeclaresLoadedScripts(t *testing.T) {
 	t.Parallel()
+	doc, err := loadPackageManifest(repoRootValidateTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, rel := range nativePackageFiles() {
+		if !slices.Contains(doc.Parts, rel) {
+			t.Errorf("package_parts omits %s", rel)
+		}
+	}
+}
+
+func TestPackageReportsMissingDeclaredFile(t *testing.T) {
+	t.Parallel()
+	for _, rel := range append(nativePackageFiles(), "LICENSE", "go.mod") {
 		t.Run(filepath.Base(rel), func(t *testing.T) {
 			root := copyPackageFixture(t)
 			if result := validateSourcePackage(root); !result.OK() {
@@ -48,24 +80,9 @@ func TestPackageRequiresNativeHostFiles(t *testing.T) {
 			if err := os.Remove(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
 				t.Fatal(err)
 			}
-			result := validateSourcePackage(root)
-			if result.OK() || !resultHasPath(result, rel) {
-				t.Fatalf("package accepted a missing native host file %s: %+v", rel, result.Failures)
-			}
-		})
-	}
-}
-
-func TestPackageManifestRequiresNativeHostFiles(t *testing.T) {
-	t.Parallel()
-	for _, rel := range nativePackageFiles() {
-		t.Run(filepath.Base(rel), func(t *testing.T) {
-			root := copyPackageFixture(t)
-			// Remove only the package_parts member, keeping the actual file.
-			mutateFile(t, root, "formal-gates.manifest.json", ",\n    \""+rel+"\"", "")
-			result := validateSourcePackage(root)
-			if result.OK() || !resultHasPath(result, "formal-gates.manifest.json") {
-				t.Fatalf("manifest accepted an omitted native host file %s: %+v", rel, result.Failures)
+			result := Package(root)
+			if !slices.ContainsFunc(result.Failures, func(failure Failure) bool { return strings.Contains(failure.Message, rel) }) {
+				t.Fatalf("package accepted a missing declared file %s: %+v", rel, result.Failures)
 			}
 		})
 	}
@@ -244,33 +261,29 @@ func copyPackageFixture(t *testing.T) string {
 	t.Helper()
 	source := repoRootValidateTest(t)
 	target := t.TempDir()
-	for _, rel := range requiredDirs {
-		if err := os.MkdirAll(filepath.Join(target, filepath.FromSlash(rel)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, rel := range slices.Concat(requiredFiles, requiredPublishedDocuments, nativePackageFiles(), []string{"go.mod", ".github/workflows/portable-validation.yml"}) {
-		copyValidateTestFile(t, source, target, rel)
-	}
-	gates, err := os.ReadDir(filepath.Join(source, "gates"))
+	doc, err := loadPackageManifest(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, gate := range gates {
-		if gate.Type().IsRegular() {
-			copyValidateTestFile(t, source, target, filepath.ToSlash(filepath.Join("gates", gate.Name())))
+	for _, part := range doc.Parts {
+		directory, isDirectory := strings.CutSuffix(part, "/")
+		if !isDirectory {
+			copyValidateTestFile(t, source, target, part)
+			continue
 		}
-	}
-	// Action prompts name shared blocks, so both directories travel together.
-	for _, dir := range []string{"actions", "shared"} {
-		entries, err := os.ReadDir(filepath.Join(source, "prompts", dir))
+		if err := os.MkdirAll(filepath.Join(target, directory), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The program sources are declared, but no installation behavior reads them.
+		if slices.Contains([]string{"bin", "cmd", "internal"}, directory) {
+			continue
+		}
+		files, err := treeFiles(source, directory)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, entry := range entries {
-			if entry.Type().IsRegular() {
-				copyValidateTestFile(t, source, target, filepath.ToSlash(filepath.Join("prompts", dir, entry.Name())))
-			}
+		for _, file := range files {
+			copyValidateTestFile(t, source, target, file)
 		}
 	}
 	for _, rel := range []string{"install.command", "install.ps1", "install.bat"} {
@@ -388,6 +401,5 @@ func validateSourcePackage(root string) Result {
 	result := Package(root)
 	validateCI(root, &result)
 	validateBootstrapScripts(root, &result)
-	validateManifestNotes(root, &result)
 	return result
 }

@@ -282,8 +282,6 @@ func (e *Engine) advanceReset(s *State, nextRevision uint64) (bool, error) {
 	configuration := s.AppliedConfiguration()
 	s.ReviewSeries = review.NewSetWithLimits(configuration.RoundLimit("product-review"), configuration.RoundLimit("tech-review"), nextRevision)
 	s.SliceReceipt = nil
-	s.PromotedSnapshot = ""
-	s.PromotedDigest = ""
 	s.CandidatePromotion = nil
 	s.Expected = nil
 	s.Completed = nil

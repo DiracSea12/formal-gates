@@ -3,7 +3,6 @@ package testkit
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/installation/registry"
@@ -27,15 +26,11 @@ func FixtureInstallation[A any](admission A) (A, vcs.RuntimeFiles, error) {
 	if err := json.Unmarshal(fields["installedTargetIdentity"], &recordID); err != nil {
 		return admission, vcs.RuntimeFiles{}, err
 	}
-	data, err = os.ReadFile(registryPath)
+	document, err := registry.Load(registryPath)
 	if err != nil {
 		return admission, vcs.RuntimeFiles{}, err
 	}
-	var registry struct{ Records []registry.RegistryRecord }
-	if err := json.Unmarshal(data, &registry); err != nil {
-		return admission, vcs.RuntimeFiles{}, err
-	}
-	for _, record := range registry.Records {
+	for _, record := range document.Records {
 		if record.ID == recordID {
 			fields["launcherPath"], _ = json.Marshal(record.LauncherPath)
 			data, err = json.Marshal(fields)

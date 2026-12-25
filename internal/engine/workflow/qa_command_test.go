@@ -168,9 +168,9 @@ func TestDefectiveQAInvocationWaitsWithCasesThatReturn(t *testing.T) {
 	defect := addQAOperationReceipt(t, s, plans[0], "wrong test input", 19)
 	addQACommandCheckpoint(s, ValidationResult{Binding: binding, QACommandIssues: []QACommandIssue{{CaseID: "case", ActionID: defect.ActionID, Reason: "wrong test input"}}})
 	duty := s.qaCommandRepairTasks(target, cd)[0]
-	// The signed work keeps its workspace; the correction needs none of its own.
 	s.setAttemptFixture(target.Task, Attempt{IssuedAction: IssuedAction{ActionID: "qa", Task: target.Task}, ID: "qa", Work: &binding, MaxAttempts: definition.BusinessAttemptLimit}, true)
-	s.NativeRoot = ""
+	s.BaseSnapshot = "base"
+	prepareWorkspace(t, s, duty, cd)
 	correction := func() RequiredTask {
 		t.Helper()
 		view := PlanningState{RequiredTasks: map[definition.StepID][]RequiredTask{}}

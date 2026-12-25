@@ -159,7 +159,7 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 		if !found || gate.Content != strings.TrimSpace(string(gateBody)) {
 			t.Fatal("upgraded catalog did not discover the preserved local gate")
 		}
-		actual, err := PackageReceipt(target)
+		actual, err := installedTreeReceipt(target)
 		if err != nil || upgraded.Targets[0].InstalledDigest != actual.Digest {
 			t.Fatalf("installation receipt no longer describes actual installed bytes: %v", err)
 		}
@@ -178,12 +178,12 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, gatePath), []byte("# 发布新增同名门\n不同约束。\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	beforeCollision, _ := PackageReceipt(target)
+	beforeCollision, _ := installedTreeReceipt(target)
 	registryBeforeCollision, _ := os.ReadFile(options.RegistryPath)
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), filepath.Join(target, gatePath)) {
 		t.Fatalf("different local and published additions did not report the gate conflict: %v", err)
 	}
-	afterCollision, _ := PackageReceipt(target)
+	afterCollision, _ := installedTreeReceipt(target)
 	registryAfterCollision, _ := os.ReadFile(options.RegistryPath)
 	if beforeCollision.Digest != afterCollision.Digest || !bytes.Equal(registryBeforeCollision, registryAfterCollision) {
 		t.Fatal("gate addition conflict changed installed files or registry")
@@ -191,21 +191,11 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 	if err := os.Remove(filepath.Join(source, gatePath)); err != nil {
 		t.Fatal(err)
 	}
-	bootstrap := options
-	bootstrap.Bootstrap = true
 	local = append(local, []byte("\n安装后继续修改。\n")...)
 	if err := os.WriteFile(filepath.Join(target, rel), local, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	identityBefore, _ := LoadRegistry(options.RegistryPath)
-	if _, err := Install(bootstrap); err != nil {
-		t.Fatalf("bootstrap rejected an edited admitted prompt: %v", err)
-	}
-	identityAfter, _ := LoadRegistry(options.RegistryPath)
-	if identityBefore.Epoch != identityAfter.Epoch || !sameRegistryIdentity(identityBefore.Records[0], identityAfter.Records[0]) {
-		t.Fatal("bootstrap replaced the original installation identity after an MD edit")
-	}
-	before, _ := PackageReceipt(target)
+	before, _ := installedTreeReceipt(target)
 	registryBefore, _ := os.ReadFile(options.RegistryPath)
 	if err := os.WriteFile(filepath.Join(source, rel), append(original, []byte("\n发布版也更改了职责。\n")...), 0o600); err != nil {
 		t.Fatal(err)
@@ -213,7 +203,7 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), filepath.Join(target, rel)) {
 		t.Fatalf("two-sided prompt change did not report the exact conflict: %v", err)
 	}
-	after, _ := PackageReceipt(target)
+	after, _ := installedTreeReceipt(target)
 	registryAfter, _ := os.ReadFile(options.RegistryPath)
 	if before.Digest != after.Digest || !bytes.Equal(registryBefore, registryAfter) {
 		t.Fatal("conflict changed installed files or registry")
@@ -225,7 +215,7 @@ func TestPromptUpgradePreservesLocalContentAndRejectsConflicts(t *testing.T) {
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "deterministic install fault") {
 		t.Fatalf("replacement was not interrupted: %v", err)
 	}
-	after, _ = PackageReceipt(target)
+	after, _ = installedTreeReceipt(target)
 	registryAfter, _ = os.ReadFile(options.RegistryPath)
 	if before.Digest != after.Digest || !bytes.Equal(registryBefore, registryAfter) {
 		t.Fatal("rollback did not restore the edited prompts and registered identity")
@@ -329,12 +319,12 @@ func TestGateUpgradeRejectsConcurrentChanges(t *testing.T) {
 			if err := os.WriteFile(published, []byte("# Published gate\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			before, _ := PackageReceipt(target)
+			before, _ := installedTreeReceipt(target)
 			registryBefore, _ := os.ReadFile(options.RegistryPath)
 			if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), local) {
 				t.Fatalf("two-sided change did not report %s: %v", local, err)
 			}
-			after, _ := PackageReceipt(target)
+			after, _ := installedTreeReceipt(target)
 			registryAfter, _ := os.ReadFile(options.RegistryPath)
 			if before.Digest != after.Digest || !bytes.Equal(registryBefore, registryAfter) {
 				t.Fatal("conflict changed installed files or registry")
@@ -414,7 +404,7 @@ func TestGateUpgradePreservesDeletedDirectoryWithBaseline(t *testing.T) {
 	if err := os.WriteFile(published, append(publishedBody, []byte("\n发布规则更新。\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before, err := PackageReceipt(target)
+	before, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +415,7 @@ func TestGateUpgradePreservesDeletedDirectoryWithBaseline(t *testing.T) {
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "PROMPT_CONFLICT") || !strings.Contains(err.Error(), gate) {
 		t.Fatalf("published change did not conflict with the local deletion: %v", err)
 	}
-	after, err := PackageReceipt(target)
+	after, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,11 +448,11 @@ func TestGateUpgradeRejectsUnknownDeletionBaseline(t *testing.T) {
 	if err := os.Remove(options.RegistryPath + ".install.json"); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := PackageReceipt(target)
+	before, _ := installedTreeReceipt(target)
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "baseline is unavailable") || !strings.Contains(err.Error(), path) {
 		t.Fatalf("unknown deletion baseline did not report the affected gate: %v", err)
 	}
-	after, _ := PackageReceipt(target)
+	after, _ := installedTreeReceipt(target)
 	if before.Digest != after.Digest {
 		t.Fatal("unknown deletion baseline changed installed files")
 	}
@@ -487,7 +477,7 @@ func TestGateUpgradeRejectsUnknownDeletedDirectory(t *testing.T) {
 	if err := os.Remove(options.RegistryPath + ".install.json"); err != nil {
 		t.Fatal(err)
 	}
-	before, err := PackageReceipt(target)
+	before, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +485,7 @@ func TestGateUpgradeRejectsUnknownDeletedDirectory(t *testing.T) {
 	if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "baseline is unavailable") || !strings.Contains(err.Error(), gate) {
 		t.Fatalf("missing directory and baseline did not report the affected gate: %v", err)
 	}
-	after, err := PackageReceipt(target)
+	after, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}

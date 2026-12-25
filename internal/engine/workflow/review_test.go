@@ -121,7 +121,7 @@ func reviewEngine(t *testing.T, cd *definition.CompiledDefinition, reg *definiti
 func reviewEngineCapacity(t *testing.T, cd *definition.CompiledDefinition, reg *definition.Registry, capacity int) (*fixtureEngine, string) {
 	t.Helper()
 	dir := t.TempDir()
-	engine, err := newFixtureEngine(mustStore(t, dir), Config{InternalSteps: fixtureInternalSteps(), Definition: cd, Registry: reg, Capacity: capacity, FlowSelection: &FlowSelection{Disabled: []string{"development"}}})
+	engine, err := newFixtureEngine(mustStore(t, dir), Config{InternalSteps: fixtureInternalSteps(), Definition: cd, Registry: reg, Capacity: capacity, Settings: selectedNodes(&FlowSelection{Disabled: []string{"development"}})})
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
@@ -264,6 +264,32 @@ func controlRequestEvent(t *testing.T, control ControlKind, requestID string, pa
 		ev.Request.Review, ev.Request.Adoption = payload, &ControlAdoption{}
 	}
 	return ev
+}
+
+// offerChildPlan gives the child a confirmed parent whose plan for its slice
+// awaits the child's confirmation.
+func offerChildPlan(t *testing.T, child *fixtureEngine) *plan.DevelopmentPlanConfirmation {
+	t.Helper()
+	state := child.LoadMustSucceed(t).State
+	proposal := ownedDevelopmentPlan()
+	for i := range proposal.Batches {
+		if owner := proposal.Batches[i].Owner; owner != plan.MasterMergeOwner {
+			proposal.Batches[i].Owner = "lane-" + owner
+		}
+	}
+	parent := &State{RunID: state.SliceChild.MasterRunID, RouteConfirmed: true, Topology: state.Topology,
+		FlowSelection:             &FlowSelection{Disabled: []string{"product-review", "start-readiness"}},
+		IntakeConfirmationReceipt: state.IntakeConfirmationReceipt,
+		SliceChildren:             map[string]string{state.SliceChild.SliceID: state.RunID},
+		ChildCreation:             &ChildCreation{RequirementRevision: state.RequirementRevision(), Topology: *state.Topology},
+	}
+	parent.acceptDevelopmentPlan(proposal, "")
+	child.parentReader = func(string) (Snapshot, error) { return Snapshot{State: parent}, nil }
+	inherited, err := parent.SliceDevelopmentPlan(state.SliceChild.SliceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &plan.DevelopmentPlanConfirmation{Digest: plan.ContractDigest(inherited), Proposal: inherited}
 }
 
 func configureRouteChange(t *testing.T, e *fixtureEngine, route *plan.RouteDecision) {
@@ -459,6 +485,7 @@ func TestRouteGateSetPinnedOnAskBindsRequestAndDecision(t *testing.T) {
 	t.Parallel()
 	t.Run("request without the gate list is rejected without state writes", func(t *testing.T) {
 		engine, dir := sliceChildEngine(t)
+		offerChildPlan(t, engine)
 		observedInput := fixtureObservation{}
 		// 字面构造事件绕开构造器前置校验，让引擎在接纳处拒绝。
 		request := requestEvent(EventID("req-route-nogates"), ControlSelectRoute, routeOptions()...)
@@ -475,6 +502,7 @@ func TestRouteGateSetPinnedOnAskBindsRequestAndDecision(t *testing.T) {
 
 	t.Run("request gate list carrying merge or a duplicate is rejected without state writes", func(t *testing.T) {
 		engine, dir := sliceChildEngine(t)
+		offerChildPlan(t, engine)
 		observedInput := fixtureObservation{}
 		// 保留字全集（merge/merge-gate/merge-qa，命名权威 internal/validate/
 		// catalog.go:28-31）一律拒绝零写。
@@ -500,6 +528,7 @@ func TestRouteGateSetPinnedOnAskBindsRequestAndDecision(t *testing.T) {
 	t.Run("different candidate list leaves the original slice decision pending", func(t *testing.T) {
 		engine, dir := sliceChildEngine(t)
 		pinned := []string{"gate.quality", "gate.security"}
+		offered := offerChildPlan(t, engine)
 		configureRouteChange(t, engine, &plan.RouteDecision{Selected: pinned, Gates: pinned})
 		request, err := NewRouteRequestEvent("slice-plan", pinned, routeOptions()...)
 		if err != nil {
@@ -514,7 +543,7 @@ func TestRouteGateSetPinnedOnAskBindsRequestAndDecision(t *testing.T) {
 		}
 		before := stateBytesOf(t, dir)
 		for _, gates := range [][]string{{"gate.quality"}, {"gate.quality", "gate.security", "gate.extra"}} {
-			event, err := NewReviewDecideEvent("incorrect-selection", "slice-plan", token, "approve", ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: gates}})
+			event, err := NewReviewDecideEvent("incorrect-selection", "slice-plan", token, "approve", ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: gates, DevelopmentPlan: offered}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -523,7 +552,7 @@ func TestRouteGateSetPinnedOnAskBindsRequestAndDecision(t *testing.T) {
 			}
 		}
 		gates := []string{"gate.security", "gate.quality"}
-		corrected, err := NewReviewDecideEvent("confirmed-selection", "slice-plan", token, "approve", ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: gates}})
+		corrected, err := NewReviewDecideEvent("confirmed-selection", "slice-plan", token, "approve", ReviewDecisionPayload{Route: &plan.RouteDecision{Gates: gates, Selected: gates, DevelopmentPlan: offered}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2109,7 +2138,7 @@ func fixtureIndependentReview(t *testing.T, state *State, source WorkerResult) (
 
 func TestReviewFindingDispositionOptionsAreBinary(t *testing.T) {
 	for _, action := range []review.Action{review.ProductReview, review.StartReadiness} {
-		set, _, err := review.RecordCandidate(review.NewSet(), "review-options", action, review.Dispatch{ID: "review-source", RequirementRevision: "rev-1"}, review.Result{Status: "PASS", Findings: []review.Finding{{Title: "选项说明", Severity: "P2", Category: "acceptance-entry", Message: "Original suggestion"}}}, reviewVerification())
+		set, _, err := review.RecordCandidate(review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0), "review-options", action, review.Dispatch{ID: "review-source", RequirementRevision: "rev-1"}, review.Result{Status: "PASS", Findings: []review.Finding{{Title: "选项说明", Severity: "P2", Category: "acceptance-entry", Message: "Original suggestion"}}}, reviewVerification())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2137,7 +2166,7 @@ func TestReviewFindingAsksStayWithTheirOriginalReport(t *testing.T) {
 	const runID = "review-report-ownership"
 	advisory := review.Finding{Title: "示例标题", Severity: "P3", Message: "Use a shorter title for the optional example"}
 	action := review.ProductReview
-	set, _, err := review.RecordCandidate(review.NewSet(), runID, action, review.Dispatch{ID: "advisory-report", RequirementRevision: "rev-1"}, review.Result{Status: "PASS", Findings: []review.Finding{advisory}}, reviewVerification())
+	set, _, err := review.RecordCandidate(review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0), runID, action, review.Dispatch{ID: "advisory-report", RequirementRevision: "rev-1"}, review.Result{Status: "PASS", Findings: []review.Finding{advisory}}, reviewVerification())
 	if err != nil {
 		t.Fatal(err)
 	}

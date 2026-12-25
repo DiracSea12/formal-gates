@@ -2,7 +2,6 @@ package installation
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,7 +81,7 @@ func TestDshAdmissionSelectsTheCallingHomeOnASharedLauncher(t *testing.T) {
 	}
 }
 
-func TestDshBootstrapChecksInstalledHookPayload(t *testing.T) {
+func TestDshReinstallRestoresHookPayload(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -127,7 +126,7 @@ func TestDshBootstrapChecksInstalledHookPayload(t *testing.T) {
 			} else if !os.IsNotExist(err) {
 				t.Fatalf("hook-free installation contains a plugin: %v", err)
 			}
-			before, err := PackageReceipt(target)
+			before, err := installedTreeReceipt(target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,68 +134,17 @@ func TestDshBootstrapChecksInstalledHookPayload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			registryBefore, err := os.ReadFile(options.RegistryPath)
-			if err != nil {
-				t.Fatal(err)
+			if hasPlugin {
+				mustWriteValidateTest(t, plugin, string(candidate)+"\nchanged\n")
 			}
-			options.Bootstrap = true
-			for attempt := 0; attempt < 2; attempt++ {
-				bootstrap, err := Install(options)
-				if err != nil {
-					t.Fatalf("bootstrap rejected installed DSH package: %v", err)
-				}
-				data, err := os.ReadFile(bootstrap.BootstrapReceiptPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var receipt BootstrapReceipt
-				if err := json.Unmarshal(data, &receipt); err != nil {
-					t.Fatal(err)
-				}
-				if !receipt.Accepted || receipt.StateCreated || receipt.PackageDigest != report.PackageDigest || len(receipt.Records) != 1 || receipt.Records[0].InstalledDigest != before.Digest {
-					t.Fatalf("bootstrap did not bind original package and installed bytes: %+v", receipt)
-				}
+			if _, err := Install(options); err != nil {
+				t.Fatalf("reinstalling the DSH package failed: %v", err)
 			}
-			if after, err := PackageReceipt(target); err != nil || after.Digest != before.Digest {
-				t.Fatalf("bootstrap changed installed bytes: %v", err)
+			if after, err := installedTreeReceipt(target); err != nil || after.Digest != before.Digest {
+				t.Fatalf("reinstall did not restore the published bytes: %v", err)
 			}
-			for path, want := range map[string][]byte{patch: patchBefore, options.RegistryPath: registryBefore} {
-				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
-					t.Fatalf("bootstrap changed %s: %v", path, err)
-				}
-			}
-			if !hasPlugin {
-				return
-			}
-			selfOptions := options
-			selfOptions.Source = target
-			if _, err := Install(selfOptions); err != nil {
-				t.Fatalf("bootstrap rejected already registered local package: %v", err)
-			}
-			if got, err := os.ReadFile(options.RegistryPath); err != nil || !bytes.Equal(got, registryBefore) {
-				t.Fatalf("bootstrap from registered package changed installation identity: %v", err)
-			}
-			selfOptions.RegistryPath = filepath.Join(home, "self-bootstrap-registry.json")
-			if _, err := Install(selfOptions); err != nil {
-				t.Fatalf("bootstrap rejected its own installed DSH package: %v", err)
-			}
-			if err := os.WriteFile(plugin, []byte(string(candidate)+"\nchanged\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "bootstrap target differs from source package") {
-				t.Fatalf("bootstrap admitted altered plugin bytes: %v", err)
-			}
-			selfOptions.RegistryPath = filepath.Join(home, "altered-self-bootstrap-registry.json")
-			if _, err := Install(selfOptions); err == nil || !strings.Contains(err.Error(), "bootstrap target differs from source package") {
-				t.Fatalf("self bootstrap admitted altered plugin bytes: %v", err)
-			}
-			if got, err := os.ReadFile(plugin); err != nil || string(got) != string(candidate)+"\nchanged\n" {
-				t.Fatalf("rejected bootstrap changed plugin bytes: %v", err)
-			}
-			for path, want := range map[string][]byte{patch: patchBefore, options.RegistryPath: registryBefore} {
-				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
-					t.Fatalf("rejected bootstrap changed %s: %v", path, err)
-				}
+			if got, err := os.ReadFile(patch); err != nil || !bytes.Equal(got, patchBefore) {
+				t.Fatalf("reinstall changed %s: %v", patch, err)
 			}
 		})
 	}

@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/settings"
 )
 
 func TestFindingSeverityCorrectionKeepsConfirmedRemedy(t *testing.T) {
@@ -27,7 +29,7 @@ func TestFindingSeverityCorrectionKeepsConfirmedRemedy(t *testing.T) {
 		t.Fatal("product review missing")
 	}
 	d.receipt(id)
-	raw, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), "original-source", workflow.ReviewResultEvidence{
+	raw, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), "original-source", workflow.ReviewResultEvidence{
 		Action: review.ProductReview, DispatchID: id, RequirementRevision: d.revision, Status: "PASS",
 		Findings: []review.Finding{{Severity: "P2", Title: "命令标题缺少输入行为", Message: "Clarify the requirement title to identify its input command behavior", NormalPath: "Read the confirmed command requirement", ActualError: "The title does not identify the command behavior"}},
 	})
@@ -99,7 +101,7 @@ func TestFindingSeverityCorrectionKeepsConfirmedRemedy(t *testing.T) {
 	other := raw.Result.Review.Findings[0]
 	other.Message = "Clarify the command's output description"
 	other.ActualError = "The output description does not identify its result format"
-	set, _, err := review.RecordCandidate(review.NewSet(), state.RunID, review.ProductReview,
+	set, _, err := review.RecordCandidate(review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0), state.RunID, review.ProductReview,
 		review.Dispatch{ID: source.DispatchID, RequirementRevision: source.RequirementRevision},
 		review.Result{Status: "PASS", Findings: []review.Finding{other}},
 		review.OperatorVerification{Checks: source.OperatorVerification.Checks, Evidence: "The distinct output-description finding differs from the input-title finding in message and observed error; the title delta cannot establish its remedy"})

@@ -42,10 +42,10 @@ func TestPanelDOMEveryGraphNodeOpensOwnInformation(t *testing.T) {
 					{Node: "judgement", Enabled: true, Editable: true, Waiting: true, WaitingReason: "等待验证结果"},
 				},
 				Flow: &workflow.FlowProgress{PlanConfirmed: true, DevelopmentBatches: []workflow.DevelopmentBatchProgress{
-					{DevelopmentBatch: plan.DevelopmentBatch{ID: "alpha"}, Required: true, Status: workflow.TaskRunning},
+					{DevelopmentBatch: plan.DevelopmentBatch{ID: "alpha"}, Required: true, Status: workflow.TaskIssued},
 					{DevelopmentBatch: plan.DevelopmentBatch{ID: "beta", DependsOn: []string{"alpha"}}, Required: true, Status: workflow.TaskQueued},
 				}},
-				Slices: []SliceProgress{{ID: "core", RunID: "node-core", Status: "RUNNING", Flow: &workflow.FlowProgress{PlanConfirmed: true, DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: plan.DevelopmentBatch{ID: "member"}, Required: true, Status: workflow.TaskRunning}}}}},
+				Slices: []SliceProgress{{ID: "core", RunID: "node-core", Status: "RUNNING", Flow: &workflow.FlowProgress{PlanConfirmed: true, DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: plan.DevelopmentBatch{ID: "member"}, Required: true, Status: workflow.TaskIssued}}}}},
 			}
 			var writes atomic.Int32
 			recordWrites := func(next http.Handler) http.Handler {

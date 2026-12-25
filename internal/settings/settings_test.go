@@ -38,7 +38,7 @@ func TestConfigurationOverlaysPreserveProjectCapAndSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value.Values.TokenCap == nil || *value.Values.TokenCap != 40 || value.Values.Capacity != 3 || value.Values.QACapacity != 2 || value.Values.Model != "chosen" || value.Values.ReasoningEffort != "high" || value.Values.NativeString("workbuddyExecutable") != "cbc" {
+	if value.Values.TokenCap == nil || *value.Values.TokenCap != 40 || value.Values.Capacity != 3 || value.Values.QACapacity != 2 || value.Values.Model != "chosen" || value.Values.ReasoningEffort != "high" || value.Values.Native["workbuddyExecutable"] != "cbc" {
 		t.Fatalf("effective=%+v", value)
 	}
 	for _, field := range []string{"capacity", "qaCapacity", "model", "reasoningEffort", "workbuddyExecutable"} {
@@ -54,7 +54,7 @@ func TestConfigurationOverlaysPreserveProjectCapAndSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value.Values.Capacity != 5 || value.Values.QACapacity != 2 || value.Values.TokenCap == nil || *value.Values.TokenCap != 60 || value.Values.Model != "chosen" || value.Values.ReasoningEffort != "high" || value.Values.NativeString("workbuddyExecutable") != "cbc" || value.Values.NativeString("codexExecutable") != "/native/codex" {
+	if value.Values.Capacity != 5 || value.Values.QACapacity != 2 || value.Values.TokenCap == nil || *value.Values.TokenCap != 60 || value.Values.Model != "chosen" || value.Values.ReasoningEffort != "high" || value.Values.Native["workbuddyExecutable"] != "cbc" || value.Values.Native["codexExecutable"] != "/native/codex" {
 		t.Fatalf("effective=%+v", value)
 	}
 	for _, field := range []string{"capacity", "tokenCap", "codexExecutable"} {

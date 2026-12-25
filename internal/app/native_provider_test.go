@@ -222,10 +222,8 @@ func nativeProviderFixture(t *testing.T, name string) (string, string, *nativePr
 			t.Fatal("private p4d did not start")
 		}
 		const password = "Fixture-Local-73!Password"
-		if _, err := runner.RunRaw("", "p4", []byte(password+"\n"+password+"\n"), "passwd"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := runner.RunRaw("", "p4", []byte(password+"\n"), "login"); err != nil {
+		p4 := func(input []byte, args ...string) ([]byte, error) { return runner.RunRaw("", "p4", input, args...) }
+		if err := testservice.AuthenticatePerforceUser(p4, runner.user, password); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(root, 0755); err != nil {
@@ -272,7 +270,7 @@ func startNativeProviderDriver(t *testing.T, name string) (*validationDriver, *n
 	if err := CompleteIntakeClarification(&receipt); err != nil {
 		t.Fatal(err)
 	}
-	f, run, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+	f, run, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{VCS: name, RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +338,7 @@ func TestStartPersistsSelectedVCS(t *testing.T) {
 					t.Fatal(err)
 				}
 				runID := fmt.Sprintf("selected-%s-%d", name, i)
-				f, _, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Capacity: 16, Admission: admission, Request: StartRequest{VCS: input, RunID: runID, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+				f, _, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Admission: admission, Request: StartRequest{VCS: input, RunID: runID, BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 				if err != nil {
 					t.Fatalf("start with VCS %q: %v", input, err)
 				}
@@ -612,7 +610,7 @@ func TestNativeProviderPublicCandidatePromotionAndCleanup(t *testing.T) {
 					}
 				}
 				state := driverState(t, d)
-				if state.CandidatePromotion == nil || state.CandidatePromotion.Provider != name || state.PromotedDigest != digest {
+				if state.CandidatePromotion == nil || state.CandidatePromotion.Provider != name || state.PromotedDigest() != digest {
 					t.Fatal("promotion receipt lost native provider/full digest")
 				}
 				proof := state.CandidatePromotion
@@ -861,7 +859,7 @@ func TestP4PublicDeletionPreservesCandidateAndDelivery(t *testing.T) {
 			if err := CompleteIntakeClarification(&receipt); err != nil {
 				t.Fatal(err)
 			}
-			f, run, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), Capacity: 16, Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{VCS: "p4", RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
+			f, run, err := startWithSelectedIntake(t, StartOptions{Root: testkit.WithVCSRunner(root, runner), Admission: testAdmission(t, root, "candidate", "sha256:package", fixtureProvider), Request: StartRequest{VCS: "p4", RunID: "validation", Provider: fixtureProvider, BaseSnapshot: base, IntakeConfirmationReceipt: receipt}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1159,7 +1157,7 @@ func nativeSplitDelivery(t *testing.T, name string, lost bool) {
 		completeSliceGates(t, child)
 		promoted := driverState(t, child)
 		promotion := promoted.CandidatePromotion
-		if promotion == nil || promoted.Validation.Candidate == nil || promotion.Provider != name || promotion.Source != promoted.Validation.Candidate.Identity || promotion.SourceDigest != promoted.Validation.Candidate.Digest || promotion.Final != promoted.PromotedSnapshot || promotion.FinalDigest != promoted.PromotedDigest {
+		if promotion == nil || promoted.Validation.Candidate == nil || promotion.Provider != name || promotion.Source != promoted.Validation.Candidate.Identity || promotion.SourceDigest != promoted.Validation.Candidate.Digest || promotion.Final != promoted.PromotedSnapshot() || promotion.FinalDigest != promoted.PromotedDigest() {
 			t.Fatal("automatic slice delivery lost its original native promotion proof")
 		}
 		child.drive()
@@ -1206,7 +1204,7 @@ func nativeSplitDelivery(t *testing.T, name string, lost bool) {
 	}
 	passMainlineTargets(t, master)
 	master.drive()
-	if master.run.Status != "COMPLETE" || master.run.Termination.PromotedDigest != candidate.Digest {
+	if master.run.Status != "COMPLETE" || master.run.Termination.PromotedDigest() != candidate.Digest {
 		t.Fatal("native split promotion/cleanup did not complete")
 	}
 	for childID, receipt := range receipts {
@@ -1228,7 +1226,7 @@ func nativeSplitDelivery(t *testing.T, name string, lost bool) {
 		}
 	}
 	for path, want := range entries {
-		got, err := master.f.vcs.Entry(master.run.Termination.PromotedSnapshot, path)
+		got, err := master.f.vcs.Entry(master.run.Termination.PromotedSnapshot(), path)
 		if err != nil || got != want {
 			t.Fatal("final promotion changed complete slice content", err)
 		}

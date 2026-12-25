@@ -204,7 +204,7 @@ func TestInitialSnapshotAndFieldLevelHistory(t *testing.T) {
 	cd := compiledCanonicalWorkflow(t)
 	initial := settings.Configuration{QAModes: []string{"blackbox"}, Execution: map[string]ExecutionChoice{"development": {Model: "dev-model"}}}
 	library := &boundLibrary{name: "甲", value: initial}
-	effective := &settings.Effective{ConfigurationName: "甲", Configuration: initial, ConfigurationSource: "/project/.gates/config.json"}
+	effective := settings.Effective{ConfigurationName: "甲", Configuration: initial, ConfigurationSource: "/project/.gates/config.json"}
 	e, err := newFixtureEngine(mustStore(t, dir), Config{Settings: effective, Definition: cd, Registry: definition.WorkflowRegistry(), Capacity: 4})
 	if err != nil {
 		t.Fatal(err)
@@ -304,13 +304,13 @@ func TestMergeQAExecutionFollowsSelectedQAModes(t *testing.T) {
 		want  ExecutionChoice
 	}{{[]string{"whitebox"}, white}, {[]string{"blackbox", "whitebox"}, white}, {[]string{"blackbox"}, black}} {
 		state := &State{RunProvider: host.Codex, SliceChild: &SliceChildBinding{MasterRunID: "master", SliceID: "core"}, SelectedGates: []string{settings.MergeQAID}, Validation: &Validation{Generation: 1}}
-		state.AppliedConfigurations = []AppliedConfiguration{{Configuration: settings.Configuration{QAModes: sample.modes, Execution: map[string]ExecutionChoice{"qa-blackbox": black, "qa-whitebox": white}}}}
+		state.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.Configuration{QAModes: sample.modes, Execution: map[string]ExecutionChoice{"qa-blackbox": black, "qa-whitebox": white}})}
 		task := pipelineTask(cd, "engine.qa.design.v6", state.nextDesignScope(qa.ReviewMerge, cd))
 		if node := state.ExecutionNode(task, cd); !state.EffectiveExecutionChoice(node).Equal(sample.want) {
 			t.Fatalf("merge QA with modes %v used %q %+v", sample.modes, node, state.EffectiveExecutionChoice(node))
 		}
 	}
-	if (&State{}).ExecutionNode(TaskKey{}, cd) != "" {
+	if newRunState(PlanningState{}).ExecutionNode(TaskKey{}, cd) != "" {
 		t.Fatal("unknown task invented a major node")
 	}
 }
@@ -332,8 +332,8 @@ func TestUnclaimedExecutionBindingsPreserveFieldPresence(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := richState(t)
-			s.Settings = &settings.Effective{Values: settings.Values{Model: "gpt-6.1-sol", ReasoningEffort: "high"}}
-			s.AppliedConfigurations = []AppliedConfiguration{{Configuration: executionLibrary("product-review", ExecutionChoice{Provider: host.Codex, Model: "future-model", ReasoningEffort: "low"})}}
+			s.Settings = settings.Effective{Values: settings.Values{Model: "gpt-6.1-sol", ReasoningEffort: "high"}}
+			s.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, executionLibrary("product-review", ExecutionChoice{Provider: host.Codex, Model: "future-model", ReasoningEffort: "low"}))}
 			pending := s.PendingActions()[reviewAction]
 			bindings.Task, bindings.Responsibility = pending.Task, host.Claude
 			attempt := s.ActiveAttempts()[pending.Task]
@@ -369,7 +369,7 @@ func TestPlatformSelectionPreservesNativeOmissionAfterRestart(t *testing.T) {
 	t.Parallel()
 	e, dir := readyReviewEngine(t)
 	snapshot := e.LoadMustSucceed(t)
-	snapshot.State.Settings = &settings.Effective{ConfigurationName: settings.DefaultConfigurationName, Values: settings.Values{Model: "gpt-6.1-sol", ReasoningEffort: "high"}}
+	snapshot.State.Settings = settings.Effective{ConfigurationName: settings.DefaultConfigurationName, Values: settings.Values{Model: "gpt-6.1-sol", ReasoningEffort: "high"}}
 	if _, err := e.seedState(snapshot.State, snapshot.Revision, fixtureObservation{}); err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +501,7 @@ func TestReplacementWorkerKeepsOriginalChoiceAndExactStop(t *testing.T) {
 	started := executionFact(current, ExecutionStarted, "")
 	started.Reference.Provider = choice.Provider
 	acceptExecutionFact(t, e, s, started)
-	s.AppliedConfigurations = append(s.AppliedConfigurations, AppliedConfiguration{Revision: 4, Configuration: executionLibrary("development", ExecutionChoice{Provider: host.Codex, Model: "future-model"})})
+	s.AppliedConfigurations = append(s.AppliedConfigurations, appliedAt(4, executionLibrary("development", ExecutionChoice{Provider: host.Codex, Model: "future-model"})))
 	input, err := s.WorkerExecutionIdentity(current, e.cfg.Definition)
 	if err != nil || !input.Execution.Equal(choice) {
 		t.Fatal("replacement lost its original execution selection", input.Execution, err)
@@ -619,7 +619,7 @@ func TestConfigurationExecutionInheritsOnlyTheSelectedPlatformDefaults(t *testin
 		{"different-effort", ExecutionChoice{Provider: host.Claude, ReasoningEffort: "low"}, ExecutionChoice{Provider: host.Claude, ReasoningEffort: "low"}},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			state := State{RunProvider: host.Codex, Settings: &settings.Effective{Values: settings.Values{Model: "run-model", ReasoningEffort: "high"}}, AppliedConfigurations: []AppliedConfiguration{{Configuration: executionLibrary("qa-blackbox", sample.configured)}}}
+			state := State{RunProvider: host.Codex, Settings: settings.Effective{Values: settings.Values{Model: "run-model", ReasoningEffort: "high"}}, AppliedConfigurations: []AppliedConfiguration{appliedAt(1, executionLibrary("qa-blackbox", sample.configured))}}
 			body, err := json.Marshal(state)
 			if err != nil {
 				t.Fatal(err)

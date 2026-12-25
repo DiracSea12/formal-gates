@@ -239,7 +239,7 @@ func TestControlAskProjectionsKeepTheirSnapshot(t *testing.T) {
 	for _, work := range d.run.RequirementWork {
 		pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged behavior retains this dispatch"})
 	}
-	request, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+	request, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestControlAskProjectionsKeepTheirSnapshot(t *testing.T) {
 	controlFound := false
 	for _, face := range d.run.PendingAsks {
 		if face.RequestID == string(abort.ID) {
-			current, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(face.RequestID), face.Token, "cancel")
+			current, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(face.RequestID), face.Token, "cancel")
 			if err != nil {
 				t.Fatal(err)
 			}

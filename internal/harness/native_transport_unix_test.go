@@ -9,6 +9,7 @@ package harness
 // group assertions are POSIX machinery.
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -138,7 +139,7 @@ func TestTransportEOFClosesOutput(t *testing.T) {
 	}}, nil)
 	defer client.close()
 	_, err := client.request("initialize", map[string]any{})
-	if blockedText(t, err) != "DSH_TRANSPORT: native ACP process closed its output" {
+	if blockedText(t, err) != "DSH_TRANSPORT: native ACP process closed its output" || !errors.Is(err, errNativeOutputClosed) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -209,8 +210,7 @@ func TestTransportReverseRequestDefaultReply(t *testing.T) {
 
 // TestTransportRequestPermissionIsHeld pins the reverse permission hold at the
 // transport: the reverse permission request sends no frame and fails nothing,
-// the pending record lands with the host's original options, and the
-// interactions log gains the request's pending entry. A re-announced request
+// and the pending record lands with the host's original options. A re-announced request
 // (same logical id, fresh frame id) re-aims the held reply frame without a
 // second record.
 func TestTransportRequestPermissionIsHeld(t *testing.T) {
@@ -264,11 +264,6 @@ func TestTransportRequestPermissionIsHeld(t *testing.T) {
 	client.stateMu.Unlock()
 	if holds != 1 {
 		t.Fatalf("one request is one hold, got %d", holds)
-	}
-	status := readTestFile(t, filepath.Join(directory, "interaction-status.json"))
-	if !strings.Contains(status, `"method":"session/request_permission"`) ||
-		!strings.Contains(status, `"request_id":"3"`) || !strings.Contains(status, `"status":"pending"`) {
-		t.Fatalf("interaction-status = %s", status)
 	}
 }
 

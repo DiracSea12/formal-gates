@@ -92,6 +92,16 @@ func fixtureRegisteredInvocation(registry, target, recordID string) func() {
 	return func() { os.Args[0] = original }
 }
 
+// admitRegisteredPackage admits one registered installation by the checks a new
+// run makes: its active record, then the content the record binds.
+func admitRegisteredPackage(registry, recordID string) error {
+	admission, err := resolveEngineAdmissionBinding("", "", recordID, false, "", registry)
+	if err != nil {
+		return err
+	}
+	return admission.VerifyPackage()
+}
+
 func writeInstalledHookFixture(target installTarget, source PackageReceiptReport) (bool, error) {
 	files, err := installHookPayload(target, source, PackageReceiptReport{}, nil, false)
 	if err != nil {
@@ -117,21 +127,17 @@ func prepareInstalledRuntimeFixture(t *testing.T, source string, target installT
 	if err := os.RemoveAll(target.targetPath); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := installPackageFiles(source, true)
+	receipt, err := PackageReceipt(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := copyInstallPackageFiles(source, target.targetPath, entries); err != nil {
+	if err := copyInstallPackageFiles(source, target.targetPath, receipt.Entries); err != nil {
 		t.Fatal(err)
 	}
 	if target.hookConfig == "" {
 		return
 	}
 	target.launcherPath = stableLauncherPath(launcher)
-	receipt, err := PackageReceipt(source)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := writeInstalledHookFixture(target, receipt); err != nil {
 		t.Fatal(err)
 	}

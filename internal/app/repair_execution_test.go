@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	commandfixture "formal-gates/internal/engine/testkit/command"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
@@ -55,7 +56,7 @@ func TestRepairMemberRedoUsesCurrentSourceClosure(t *testing.T) {
 		choices = append(choices, workflow.RequirementWorkDecision{Work: item, Disposition: disposition, Reason: "repeat selected implementation under confirmed document"})
 	}
 	pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "formatting", ImpactDigest: "member-source", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, RedoStartReadiness: true, RedoRoute: true, Impact: &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, CarryReasons: []string{"public command and unaffected execution inputs remain unchanged"}}, WorkDecisions: choices}
-	event, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
+	event, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +493,7 @@ func TestRepairNativeGateFailureKeepsFrozenSource(t *testing.T) {
 		t.Fatalf("required affected validation did not complete: %+v", last)
 	}
 	problem := state.Validation.Findings[finding].History[0].ProblemID
-	if state.Validation.Problems[problem].ResolvedWave == "" {
+	if !state.Validation.Problems[problem].Resolved {
 		t.Fatal("completed member source problem stayed open")
 	}
 	for _, input := range d.run.ValidationInputs {

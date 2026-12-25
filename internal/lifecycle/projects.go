@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +37,8 @@ func projectKey(root string) string {
 	if os.PathSeparator == '\\' {
 		root = strings.ToLower(root)
 	}
-	return digest(root)
+	sum := sha256.Sum256([]byte(root))
+	return hex.EncodeToString(sum[:])
 }
 
 func RegisterProjectLocation(directory, root string) error {

@@ -278,9 +278,9 @@ func TestCaseReviewLimitAppliesAtItsBoundaries(t *testing.T) {
 
 func TestCaseReviewLimitsAreIndependentAndMergeFollowsWhitebox(t *testing.T) {
 	s, set := caseReviewState(t, 1)
-	s.ReviewSeries = review.NewSet()
+	s.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 	configuration := settings.Configuration{RoundLimits: map[string]int{"qa-blackbox": 1, "qa-whitebox": 64}}
-	s.AppliedConfigurations = []AppliedConfiguration{{Revision: 1, Configuration: settings.CloneConfiguration(configuration)}}
+	s.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.CloneConfiguration(configuration))}
 	set.LimitHistory = nil
 	for _, mode := range []qa.ReviewKind{qa.ReviewWhitebox, qa.ReviewMerge} {
 		other := *set
@@ -306,11 +306,11 @@ func TestCaseReviewLimitsAreIndependentAndMergeFollowsWhitebox(t *testing.T) {
 
 func TestRepairLimitChangesRetireOnlyUnneededOffersAndRetainGrantedWork(t *testing.T) {
 	e, s := guardRepairFixture(t)
-	s.ReviewSeries = review.NewSet()
+	s.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 	wave := &s.Validation.Waves[0]
 	wave.Counted = true
 	configuration := settings.Configuration{RoundLimits: map[string]int{"repair": 1}}
-	s.AppliedConfigurations = []AppliedConfiguration{{Revision: 1, Configuration: settings.CloneConfiguration(configuration)}}
+	s.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.CloneConfiguration(configuration))}
 	s.applyRoundLimits(configuration, 1)
 	work := s.nextRepairWork()
 	if work == nil || !s.repairRoundBlocked(work) {
@@ -328,14 +328,14 @@ func TestRepairLimitChangesRetireOnlyUnneededOffersAndRetainGrantedWork(t *testi
 		t.Fatal("repair authorization summary ignored the configured limit", face)
 	}
 	configuration.RoundLimits["repair"] = 5
-	s.AppliedConfigurations = append(s.AppliedConfigurations, AppliedConfiguration{Revision: 3, Configuration: settings.CloneConfiguration(configuration)})
+	s.AppliedConfigurations = append(s.AppliedConfigurations, appliedAt(3, settings.CloneConfiguration(configuration)))
 	s.applyRoundLimits(configuration, 3)
 	s.reconcileValidationRemedyAsks(3, nil)
 	if !s.PendingAsks[askID].Resolved || s.repairRoundBlocked(work) || s.repairAskDetail(ValidationRequest{Target: wave.ID}).RemainingAutomatic != 4 {
 		t.Fatal("raised repair limit retained a blocking authorization request")
 	}
 	configuration.RoundLimits["repair"] = 1
-	s.AppliedConfigurations = append(s.AppliedConfigurations, AppliedConfiguration{Revision: 4, Configuration: settings.CloneConfiguration(configuration)})
+	s.AppliedConfigurations = append(s.AppliedConfigurations, appliedAt(4, settings.CloneConfiguration(configuration)))
 	s.applyRoundLimits(configuration, 4)
 	s.Decisions[askID] = RecordedDecision{Choice: "approve"}
 	if s.repairRoundBlocked(work) {

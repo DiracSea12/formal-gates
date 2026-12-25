@@ -15,12 +15,13 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/settings"
 )
 
 // TestReviewFaceProjectsLedgerAndBindings：投影纯函数逐项断言。
 func TestReviewFaceProjectsLedgerAndBindings(t *testing.T) {
 	t.Parallel()
-	set := review.NewSet()
+	set := review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 	set, _, err := review.RecordCandidate(set, "run-face", review.ProductReview,
 		review.Dispatch{ID: "dispatch-1", RequirementRevision: "rev-1"},
 		review.Result{Status: "FAIL", Message: "Complete original review conclusion", Findings: []review.Finding{{Severity: "P1", Message: "blocker"}}},
@@ -104,7 +105,7 @@ func TestReviewFaceProjectsLedgerAndBindings(t *testing.T) {
 // 于裁决输入；纠正后重投影把有效裁决如实带出面。
 func TestReviewFaceComposesTheCorrectionInput(t *testing.T) {
 	t.Parallel()
-	set := review.NewSet()
+	set := review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 	set, _, err := review.RecordCandidate(set, "run-compose", review.ProductReview,
 		review.Dispatch{ID: "dispatch-compose", RequirementRevision: "rev-1"},
 		review.Result{Status: "FAIL", Findings: []review.Finding{{Severity: "P1", Message: "compose blocker"}}},
@@ -156,6 +157,7 @@ func TestReviewFaceMarksCandidatesWhoseFindingsCanStillChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := workflow.NewState(*view)
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	record := func(dispatch, revision string) {
 		t.Helper()
 		state.ReviewSeries, _, err = review.RecordCandidate(state.ReviewSeries, runID, review.ProductReview,
@@ -200,7 +202,7 @@ func TestReviewFaceMarksCandidatesWhoseFindingsCanStillChange(t *testing.T) {
 func TestReviewFaceBindsSuccessiveCorrectionsToEachFinding(t *testing.T) {
 	t.Parallel()
 	const runID = "run-finding-decisions"
-	set, _, err := review.RecordCandidate(review.NewSet(), runID, review.ProductReview,
+	set, _, err := review.RecordCandidate(review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0), runID, review.ProductReview,
 		review.Dispatch{ID: "dispatch-findings", RequirementRevision: "rev-1"},
 		review.Result{Status: "FAIL", Findings: []review.Finding{
 			{Severity: "P1", Message: "first blocker"},
@@ -285,6 +287,7 @@ func TestReviewFaceProjectsRequirementState(t *testing.T) {
 		t.Fatalf("new view: %v", err)
 	}
 	state := workflow.NewState(*view)
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	state.RunID = "run-requirement-face"
 	state.IntakeConfirmationReceipt = &workflow.IntakeConfirmationReceipt{RequirementRevision: "rev-1"}
 
@@ -387,7 +390,7 @@ func TestReviewFaceProjectsGrantProvenance(t *testing.T) {
 		Checks:   []string{"binding", "completeness", "evidence", "locations", "normal-entry", "requirement-match", "scope", "severity"},
 		Evidence: "operator verified the dispatch",
 	}
-	set := review.NewSet()
+	set := review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 	for round := 1; round <= 3; round++ {
 		next, _, err := review.RecordCandidate(set, runID, review.ProductReview,
 			review.Dispatch{ID: "dispatch-" + string(rune('0'+round)), RequirementRevision: "rev-1"},
@@ -516,6 +519,7 @@ func TestReviewProjectionRetiresUnadmittedReportAfterLaterResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := workflow.NewState(*view)
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	report := func(id string, issued uint64) workflow.WorkerResult {
 		state.DispatchIssueRevisions[id] = issued
 		return workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: id, Review: &workflow.ReviewResultEvidence{Action: review.StartReadiness, Status: "FAIL", GranularityReview: commandPlan()}}}
@@ -550,6 +554,7 @@ func TestReviewProjectionKeepsOriginalReportsBeforeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := workflow.NewState(*view)
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	state.Results["source-report"] = workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: "source-report", Review: &workflow.ReviewResultEvidence{Action: review.ProductReview, RequirementRevision: "reviewed-revision", Status: "PASS", Message: "Complete original conclusion without findings"}}}
 	state.StagedResults["metered-report"] = workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: "metered-report", Review: &workflow.ReviewResultEvidence{Action: review.StartReadiness, RequirementRevision: "other-revision", Status: "FAIL", GranularityReview: commandPlan(), Message: "Original report while source accounting settles", Findings: []review.Finding{{Severity: "P1", Message: "Original concern"}}}}}
 	face := reviewFace(state)

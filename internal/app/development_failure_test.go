@@ -180,7 +180,7 @@ func TestObservedWorkerDeathPreservesContinuedObligation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{})
+				result, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -288,7 +288,7 @@ func TestDevelopmentNativeFailureRetainsFrozenPredecessor(t *testing.T) {
 				t.Fatal("native request lost the originally issued predecessor")
 			}
 			for _, wrong := range []string{"", "another-predecessor"} {
-				invalid, err := workflow.NewWorkerResultEvent(d.eventID(), action, current.Provider, workflow.OutcomeRuntimeError, "unrelated-result", definition.FailureUserActionRequired)
+				invalid, err := testkit.NewWorkerResultEvent(d.eventID(), action, current.Provider, workflow.OutcomeRuntimeError, "unrelated-result", definition.FailureUserActionRequired)
 				if err != nil {
 					t.Fatal(err)
 				}

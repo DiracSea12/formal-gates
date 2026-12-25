@@ -7,30 +7,22 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/plan"
+	"formal-gates/internal/settings"
 )
 
-func TestChildStartInheritsIndependentFlowSelection(t *testing.T) {
+func TestChildWithDisabledReviewsStartsWithoutReviewEvidence(t *testing.T) {
 	t.Parallel()
 	confirmation := reviewConfirmation()
 	child := ChildPreparation{SliceID: "core", RunID: "child", ResourceID: "workspace"}
-	parent := &State{RunID: "master", FlowSelection: &FlowSelection{Disabled: []string{"product-review", "start-readiness", "development"}}, IntakeConfirmationReceipt: confirmation,
-		NativeResources: map[string]NativeResource{"workspace": {}}, SliceChildren: map[string]string{"core": "child"},
+	parent := &State{RunID: "master", FlowSelection: &FlowSelection{Disabled: []string{"product-review", "start-readiness", "development"}}, Settings: settings.Effective{ConfigurationName: settings.DefaultConfigurationName}, IntakeConfirmationReceipt: confirmation,
+		NativeResources: map[string]NativeResource{"workspace": {Path: "project"}}, SliceChildren: map[string]string{"core": "child"},
 		ChildCreation: &ChildCreation{RequirementRevision: confirmation.RequirementRevision, Intake: confirmation, Topology: TopologyBinding{Decision: plan.TopologySplit, SplitCount: 2, Slices: []string{"core", "tools"}, Parallel: "two slices"}, Children: []ChildPreparation{child}}}
 	start, err := parent.ChildStart(child)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &FlowSelection{Disabled: append([]string{}, parent.FlowSelection.Disabled...)}
-	start.FlowSelection.Disabled[0] = "repair"
-	if !reflect.DeepEqual(parent.FlowSelection, want) {
-		t.Fatal("child start selection shared parent memory")
-	}
-	start, err = parent.ChildStart(child)
-	if err != nil {
-		t.Fatal(err)
-	}
 	cd := compiledCanonicalWorkflow(t)
-	engine, err := newFixtureEngine(mustStore(t, t.TempDir()), Config{FlowSelection: &FlowSelection{Disabled: []string{"repair"}}, Definition: cd, Registry: definition.WorkflowRegistry()})
+	engine, err := newFixtureEngine(mustStore(t, t.TempDir()), Config{Settings: selectedNodes(parent.FlowSelection), Definition: cd, Registry: definition.WorkflowRegistry()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +33,11 @@ func TestChildStartInheritsIndependentFlowSelection(t *testing.T) {
 	if err := engine.InitWithMetadata(view, testProvider, fixtureObservation{}, child.RunID, confirmation, "", "", start); err != nil {
 		t.Fatal(err)
 	}
-	start.FlowSelection.Disabled[0] = "repair"
 	if err := engine.SyncParentRequirement(parent, fixtureObservation{}); err != nil {
 		t.Fatal(err)
 	}
 	s := engine.LoadMustSucceed(t).State
-	if !reflect.DeepEqual(s.FlowSelection, want) || s.SliceChild.ParentReviewPending || s.dualReviewPass() || !s.PreDevelopmentReviewsSatisfied() {
+	if !reflect.DeepEqual(s.FlowSelection, parent.FlowSelection) || s.SliceChild.ParentReviewPending || s.dualReviewPass() || !s.PreDevelopmentReviewsSatisfied() {
 		t.Fatal("child lost selection or manufactured inherited PASS", s.FlowSelection, s.SliceChild)
 	}
 	if s.ReviewSeries.ProductReview.Completed() != 0 || s.ReviewSeries.StartReadiness.Completed() != 0 || len(s.ReviewSeries.ProductReview.RawCandidates) != 0 || len(s.ReviewSeries.StartReadiness.RawCandidates) != 0 {

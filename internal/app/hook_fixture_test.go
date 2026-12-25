@@ -27,7 +27,7 @@ func hookExecutionFixture(t *testing.T, state *workflow.State, action, identity,
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(host.Invocation{Provider: descriptor.ID, Session: identity, Parent: state.OwnerSession})
-		state.Tasks[task] = workflow.Task{Status: workflow.TaskRunning, Generation: 1, AttemptID: id}
+		state.Tasks[task] = workflow.Task{Status: workflow.TaskIssued, Generation: 1, AttemptID: id}
 		state.Attempts[id] = workflow.Attempt{ID: id, Generation: 1, IssuedAction: workflow.IssuedAction{ActionID: action, Task: task, Step: step.Header.ID}, Executions: []workflow.Execution{{ID: "execution:" + action, ClaimRevision: 1, Parent: state.OwnerSession, Reference: workflow.NativeHandle{Provider: descriptor.ID, Payload: payload}}}}
 		return workflow.ExecutionRef{RunID: state.RunID, Task: task, Generation: 1, AttemptID: id, ExecutionID: "execution:" + action}
 	}

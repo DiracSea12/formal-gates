@@ -45,22 +45,18 @@ type ExecutionOptions struct {
 	// ModelScoped marks a catalogue that differs by requested model; any
 	// other answer serves every model of its platform.
 	ModelScoped bool `json:"modelScoped"`
-	// Installed reports, per execution platform name, whether its own
-	// executable resolution succeeds on PATH. The API surface fills it; the
-	// catalogue query itself never probes.
 }
 
-func executionNode(value string) (definition.FlowNode, error) {
-	nodes := definition.ExecutionNodes()
-	if n, err := strconv.Atoi(value); err == nil {
-		return position(nodes, n, "执行节点")
-	}
-	for _, node := range nodes {
-		if value == node.ID || value == node.Description {
+// SelectFlowNode finds one of the listed nodes by its ID, name or position.
+func SelectFlowNode(nodes []definition.FlowNode, value string) (definition.FlowNode, error) {
+	var ids []string
+	for index, node := range nodes {
+		if value == node.ID || value == node.Description || value == strconv.Itoa(index+1) {
 			return node, nil
 		}
+		ids = append(ids, node.ID)
 	}
-	return definition.FlowNode{}, fmt.Errorf("unknown execution node %q (available: %v)", value, workflow.ExecutionNodeIDs())
+	return definition.FlowNode{}, fmt.Errorf("unknown node %q (available: %v)", value, ids)
 }
 
 func selectionPlatform(value string) (host.Descriptor, error) {
@@ -157,7 +153,7 @@ func selectionModel(catalogue host.SelectionCatalogue, value string) (host.Model
 // QueryExecutionOptions reads the native catalogue for configuration editing.
 // Current carries the caller's effective tuple.
 func QueryExecutionOptions(ctx context.Context, root, launcherPath, runtimeTarget string, native map[string]string, current workflow.ExecutionChoice, input ExecutionSelectionInput) (ExecutionOptions, error) {
-	node, err := executionNode(strings.TrimSpace(input.Node))
+	node, err := SelectFlowNode(definition.ExecutionNodes(), strings.TrimSpace(input.Node))
 	if err != nil {
 		return ExecutionOptions{}, err
 	}
@@ -210,11 +206,7 @@ func (f *Application) executionContext(node string) (workflow.ExecutionChoice, m
 	if err != nil {
 		return workflow.ExecutionChoice{}, nil, err
 	}
-	var native map[string]string
-	if snap.State.Settings != nil {
-		native = snap.State.Settings.Values.Native
-	}
-	return snap.State.EffectiveExecutionChoice(node), native, nil
+	return snap.State.EffectiveExecutionChoice(node), snap.State.Settings.Values.Native, nil
 }
 
 // FrozenExecutionDefaults reads the run's original execution choice without a native query.
@@ -228,25 +220,16 @@ func (f *Application) FrozenExecutionDefaults() (workflow.ExecutionChoice, error
 
 // QueryExecutionDefaults uses the run's frozen base without a node override.
 func (f *Application) QueryExecutionDefaults(ctx context.Context, input ExecutionSelectionInput) (ExecutionOptions, error) {
-	if retired, ok, err := f.RetiredTerminal(); err != nil {
-		return ExecutionOptions{}, err
-	} else if ok {
-		var native map[string]string
-		if retired.Termination.Settings != nil {
-			native = retired.Termination.Settings.Values.Native
-		}
-		return QueryExecutionOptions(ctx, f.root, f.admission.LauncherPath, f.admission.Target, native, retired.Termination.EffectiveExecutionChoice(""), input)
-	}
-	current, native, err := f.executionContext("")
+	snapshot, err := f.currentOrTerminalState()
 	if err != nil {
 		return ExecutionOptions{}, err
 	}
-	return QueryExecutionOptions(ctx, f.root, f.admission.LauncherPath, f.admission.Target, native, current, input)
+	return QueryExecutionOptions(ctx, f.root, f.admission.LauncherPath, f.admission.Target, snapshot.State.Settings.Values.Native, snapshot.State.EffectiveExecutionChoice(""), input)
 }
 
 // QueryExecutionOptions reads native choices without recording a decision.
 func (f *Application) QueryExecutionOptions(ctx context.Context, input ExecutionSelectionInput) (ExecutionOptions, error) {
-	node, err := executionNode(strings.TrimSpace(input.Node))
+	node, err := SelectFlowNode(definition.ExecutionNodes(), strings.TrimSpace(input.Node))
 	if err != nil {
 		return ExecutionOptions{}, err
 	}

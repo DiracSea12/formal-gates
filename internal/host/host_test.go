@@ -88,7 +88,7 @@ func TestDevinDescriptorExposesItsExecutableAndHostContract(t *testing.T) {
 	if d.Confirmation != ConfirmationHostPermission {
 		t.Fatalf("devin confirmation channel: %q", d.Confirmation)
 	}
-	if d.ReadUsage != nil || d.LifecycleRequired {
+	if d.ReadUsage != nil {
 		t.Fatalf("unsupported capabilities advertised: %+v", d)
 	}
 	if len(d.Configuration) != 1 || d.Configuration[0].Name != "devinExecutable" || d.Configuration[0].Default != "devin" {
@@ -122,7 +122,7 @@ func TestWorkBuddyDescriptorProvidesNativeInstallationWithoutGlobalHooks(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if descriptor.Paths.GlobalBase != ".codebuddy/skills" || descriptor.Paths.ProjectManaged != "CODEBUDDY.md" || descriptor.Paths.GlobalHookConfig != "" || descriptor.Paths.ProjectHookConfig != "" || !descriptor.LifecycleRequired {
+	if descriptor.Paths.GlobalBase != ".codebuddy/skills" || descriptor.Paths.ProjectManaged != "CODEBUDDY.md" || descriptor.Paths.GlobalHookConfig != "" || descriptor.Paths.ProjectHookConfig != "" {
 		t.Fatalf("native WorkBuddy install contract=%+v", descriptor)
 	}
 }

@@ -188,7 +188,7 @@ func TestDeferredStartPreservesOriginalParentAndConfirmedAbort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			decision, err := workflow.NewDecideEvent("capacity-abort-confirmed", workflow.RequestID(ask.ID), freshness, "abort")
+			decision, err := testkit.NewDecideEvent("capacity-abort-confirmed", workflow.RequestID(ask.ID), freshness, "abort")
 			if err != nil {
 				t.Fatal(err)
 			}

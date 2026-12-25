@@ -18,7 +18,7 @@ const (
 	artifactID     = "formal-gates.workflow"
 	// StateSchemaVersion binds persisted data and its event, receipt and recovery
 	// interpretation. Incompatible interpretation requires a different version.
-	StateSchemaVersion       = "9"
+	StateSchemaVersion       = "10"
 	artifactWriter           = "engine"
 	artifactTransactionOwner = "engine"
 )

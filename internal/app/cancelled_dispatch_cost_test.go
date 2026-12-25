@@ -105,7 +105,7 @@ func TestCancelledExecutionRetainsOriginalCost(t *testing.T) {
 				}
 				if control == workflow.ControlAbort {
 					summary, err := reopened.readSummary()
-					if err != nil || !reflect.DeepEqual(before, summary.Cost) {
+					if err != nil || !reflect.DeepEqual(before, summary.Termination.Cost) {
 						t.Fatal("terminal publication lost original cost", err)
 					}
 				}

@@ -10,6 +10,7 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/settings"
 )
 
 func TestQuarantinedResultsReturnEveryIssuedRefill(t *testing.T) {
@@ -96,8 +97,8 @@ func TestParentDeclineKeepsOriginalResultsBehindTheLocalReset(t *testing.T) {
 	t.Parallel()
 	confirmation := reviewConfirmation()
 	child := ChildPreparation{SliceID: "core", RunID: "child", ResourceID: "workspace"}
-	parent := &State{RunID: "master", FlowSelection: &FlowSelection{Disabled: []string{"product-review", "start-readiness"}}, IntakeConfirmationReceipt: confirmation,
-		NativeResources: map[string]NativeResource{"workspace": {}}, SliceChildren: map[string]string{"core": "child"},
+	parent := &State{RunID: "master", FlowSelection: &FlowSelection{Disabled: []string{"product-review", "start-readiness"}}, Settings: settings.Effective{ConfigurationName: settings.DefaultConfigurationName}, IntakeConfirmationReceipt: confirmation,
+		NativeResources: map[string]NativeResource{"workspace": {Path: "project"}}, SliceChildren: map[string]string{"core": "child"},
 		ChildCreation: &ChildCreation{RequirementRevision: confirmation.RequirementRevision, Intake: confirmation, Topology: TopologyBinding{Decision: plan.TopologySplit, SplitCount: 2, Slices: []string{"core", "tools"}, Parallel: "two slices"}, Children: []ChildPreparation{child}}}
 	start, err := parent.ChildStart(child)
 	if err != nil {
@@ -119,6 +120,11 @@ func TestParentDeclineKeepsOriginalResultsBehindTheLocalReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := engine.RecordIntakeReceipt(IntakeReceipt{Confirmation: *confirmation, IntakeDigest: "original-intake"}, fixtureObservation{}); err != nil {
+		t.Fatal(err)
+	}
+	initialized := engine.LoadMustSucceed(t)
+	initialized.State.Validation = &Validation{RequirementRevision: confirmation.RequirementRevision, Generation: initialized.State.requirementGeneration()}
+	if _, err := engine.seedState(initialized.State, initialized.Revision, fixtureObservation{}); err != nil {
 		t.Fatal(err)
 	}
 	action := issueReady(t, engine)[0]
@@ -340,6 +346,7 @@ func TestNextWorkspaceStepFollowsTheSettledCommit(t *testing.T) {
 		PlanningState: *view,
 		RunID:         "delivery", RunProvider: testProvider, NativeRoot: t.TempDir(), InitialSnapshot: "admitted", BaseSnapshot: "admitted",
 		IntakeConfirmationReceipt: &IntakeConfirmationReceipt{RequirementRevision: "confirmed"},
+		AppliedConfigurations:     []AppliedConfiguration{appliedAt(1, settings.DefaultConfiguration())},
 		ReviewSeries: review.Set{StartReadiness: review.Series{
 			Action:        review.StartReadiness,
 			RawCandidates: []review.RawCandidate{{DispatchID: "readiness", ResultDigest: "ready", RawStatus: OutcomePass}},

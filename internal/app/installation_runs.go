@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/app/runstate"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,67 +24,58 @@ type InstallationRun struct {
 
 func InstallationRuns(root string, installations []Admission) ([]InstallationRun, error) {
 	directory := filepath.Join(root, filepath.FromSlash(EngineNamespace))
-	entries, err := engineRunEntries(root)
+	ids, err := RunDirectories(root, EngineNamespace)
 	if err != nil {
 		return nil, err
 	}
 	var bound []InstallationRun
-	matches := func(admission Admission) bool {
-		return slices.ContainsFunc(installations, func(current Admission) bool { return sameInstallationCredentials(admission, current) })
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			id, ok := strings.CutSuffix(entry.Name(), startIntentSuffix)
-			if !ok {
-				continue
-			}
-			established, err := runDirectoryEstablished(filepath.Join(directory, id))
-			if err != nil {
-				return nil, err
-			}
-			if established {
-				continue
-			}
-			path := filepath.Join(directory, entry.Name())
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return nil, err
-			}
-			var intent startIntent
-			if err := json.Unmarshal(data, &intent); err != nil {
-				return nil, err
-			}
-			if intent.RunID != id {
-				return nil, fmt.Errorf("engine start intent run id mismatch: %s", path)
-			}
-			if matches(intent.Admission) {
-				bound = append(bound, InstallationRun{Root: root, RunID: id, Path: path})
-			}
-			continue
+	add := func(admission Admission, id, path string) {
+		if slices.ContainsFunc(installations, func(current Admission) bool { return sameInstallationCredentials(admission, current) }) {
+			bound = append(bound, InstallationRun{Root: root, RunID: id, Path: path})
 		}
-		id := entry.Name()
-		stateDir := filepath.Join(directory, id)
-		path, err := unfinishedRunPath(stateDir)
+	}
+	for _, id := range ids {
+		path, err := unfinishedRunPath(filepath.Join(directory, id))
 		if err != nil {
 			return nil, err
 		}
 		if path == "" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(stateDir, "request.json"))
+		request, err := ReadRunRequest(root, id)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		var request StartRequest
-		if err := json.Unmarshal(data, &request); err != nil {
+		add(admissionFromRequest(request), id, path)
+	}
+	intents, err := fs.Glob(os.DirFS(directory), "*"+startIntentSuffix)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range intents {
+		path, id := filepath.Join(directory, name), strings.TrimSuffix(name, startIntentSuffix)
+		established, err := RunEstablished(root, id)
+		if err != nil {
 			return nil, err
 		}
-		if matches(admissionFromRequest(request)) {
-			bound = append(bound, InstallationRun{Root: root, RunID: id, Path: path})
+		if established {
+			continue
 		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		var intent startIntent
+		if err := json.Unmarshal(data, &intent); err != nil {
+			return nil, err
+		}
+		if intent.RunID != id {
+			return nil, fmt.Errorf("engine start intent run id mismatch: %s", path)
+		}
+		add(intent.Admission, id, path)
 	}
 	return bound, nil
 }

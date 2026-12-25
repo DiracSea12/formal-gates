@@ -180,7 +180,7 @@ func newClaudeScenario(t *testing.T, identity string, readOnly bool) *claudeScen
 		"identity": "", "model": "claude-fixture-model", "reasoning_effort": "high", "prompt": prompt}
 	init := map[string]any{"type": "system", "subtype": "init", "session_id": identity, "cwd": workspace,
 		"model": "claude-fixture-model", "effort": "high", "uuid": "init-" + identity}
-	answer := map[string]any{"findings": []any{map[string]any{"severity": "P3", "message": "native answer " + identity}}}
+	answer := map[string]any{"findings": []any{peerFinding("native answer " + identity)}}
 	terminal := map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": identity,
 		"uuid": "result-" + identity, "num_turns": 3, "result": "Completed the semantic tool submission.",
 		"usage": map[string]any{"input_tokens": 12, "output_tokens": 3}, "modelUsage": map[string]any{"claude-fixture-model": map[string]any{"inputTokens": 12}}}
@@ -313,7 +313,7 @@ func TestClaudeNativeRefusals(t *testing.T) {
 		{"wrong-effort", "effort selection was not applied", func(s *claudeScenario) { objectOrEmpty(s.peer.Events[0])["effort"] = "low" }},
 		{"mixed-session", "mixed native session identities", func(s *claudeScenario) { objectOrEmpty(s.peer.Events[1])["session_id"] = "foreign-session" }},
 		{"after-terminal", "root message after terminal", func(s *claudeScenario) { s.peer.Events = append(s.peer.Events, s.peer.Events[0]) }},
-		{"invalid-protocol", "native message is not an object", func(s *claudeScenario) { s.peer.Events = append(s.peer.Events[:1], []any{1}) }},
+		{"invalid-protocol", "terminal result is missing", func(s *claudeScenario) { s.peer.Events = append(s.peer.Events[:1], []any{1}) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

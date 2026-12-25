@@ -280,7 +280,7 @@ func (e *Engine) prepareReviewResult(state *State, result WorkerResult) error {
 	if err := review.ValidateResult(evidence.Action, review.Result{Status: evidence.Status, Message: evidence.Message, Findings: evidence.Findings}); err != nil {
 		return &RejectedError{Code: CodeReviewEvidenceRejected, Detail: err.Error()}
 	}
-	if pipelineEnabled(e.cfg.Definition) && evidence.Action == review.StartReadiness {
+	if evidence.Action == review.StartReadiness {
 		if !state.FlowNodeEnabled("development") {
 			if evidence.GranularityReview != nil {
 				return &RejectedError{Code: CodeReviewEvidenceRejected, Detail: "a disabled development node does not prepare a development plan"}
@@ -441,27 +441,18 @@ func (e *Engine) admitReviewDecision(state *State, ask PendingAsk, requestID str
 		if _, err := e.reconcileConfiguration(state, nextRevision); err != nil {
 			return err
 		}
-		if pipelineEnabled(e.cfg.Definition) {
-			plan, err := e.changedChildPlan(state)
-			if err != nil {
-				return err
-			}
-			if plan == nil || route.DevelopmentPlan == nil || route.DevelopmentPlan.Digest != plan.Digest {
-				return validationError("a slice child route must confirm its exact inline slice development plan")
-			}
-			if err := state.validatePlanRequirementCoverage(plan.Proposal, true); err != nil {
-				return err
-			}
-			state.acceptDevelopmentPlan(plan.Proposal, "")
-			return e.confirmConfiguredRoute(state)
+		plan, err := e.changedChildPlan(state)
+		if err != nil {
+			return err
 		}
-		before := state.validationRouteDigest(true)
-		state.selectConfiguration(state.AppliedConfiguration(), ask.RouteGates)
-		state.RouteConfirmed = true
-		if before != state.validationRouteDigest(true) {
-			e.rebindValidationRoute(state)
+		if plan == nil || route.DevelopmentPlan == nil || route.DevelopmentPlan.Digest != plan.Digest {
+			return validationError("a slice child route must confirm its exact inline slice development plan")
 		}
-		return nil
+		if err := state.validatePlanRequirementCoverage(plan.Proposal, true); err != nil {
+			return err
+		}
+		state.acceptDevelopmentPlan(plan.Proposal, "")
+		return e.confirmConfiguredRoute(state)
 	}
 	return &RejectedError{Code: CodeEventSchemaInvalid, Detail: fmt.Sprintf("control %s is not a review control", ask.Control)}
 }
@@ -775,7 +766,8 @@ func (e *Engine) acceptReviewVerification(s *State, observation *OperatorObserva
 	}
 	if strings.TrimSpace(judgment.InvalidReason) != "" {
 		rejection := &RejectedError{Detail: judgment.InvalidReason}
-		return "REJECTED_INVALID_RESULT", s.endInvalidAttempt(result.ActionID, "REJECTED_INVALID_RESULT", rejection, result, nextRevision)
+		_, err := s.endInvalidAttempt(result.ActionID, "REJECTED_INVALID_RESULT", rejection, result, nextRevision)
+		return "REJECTED_INVALID_RESULT", err
 	}
 	evidence := *result.Review
 	verification := judgment.Verification
@@ -873,7 +865,7 @@ func (e *Engine) reconcileReviewAsks(s *State) bool {
 			}
 		}
 	}
-	if action, proposal := s.unsettledProposal(); proposal != nil && pipelineEnabled(e.cfg.Definition) {
+	if action, proposal := s.unsettledProposal(); proposal != nil {
 		if id := planAdoptionPrefix + action; s.recordedChoice(id) == "" {
 			offers[id] = dispositionOptions(action)
 		}

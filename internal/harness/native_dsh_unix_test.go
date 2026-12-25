@@ -43,13 +43,8 @@ func newDSHScenario(t *testing.T, steps []peerStep, customize func(request map[s
 	t.Helper()
 	workspace := resolveNativePath(t.TempDir())
 	directory := resolveNativePath(t.TempDir())
-	// The evidence files the peer writes are resolved into the directory the
-	// command itself will resolve, before the script is serialised.
 	for i := range steps {
 		steps[i].SemanticJob = directory
-		for j := range steps[i].Files {
-			steps[i].Files[j].Path = filepath.Join(directory, steps[i].Files[j].Path)
-		}
 	}
 	executable, echoPath := startPeer(t, peerScript{DSHDefault: map[string]any{"provider": "fixture-provider", "model": "fixture-model"}, Steps: steps})
 	proof, err := fileProofOf(executable)
@@ -82,23 +77,20 @@ func newDSHScenario(t *testing.T, steps []peerStep, customize func(request map[s
 // with a different current model, a set_config_option readback, a completed
 // turn's evidence and the close.
 func successSteps() []peerStep {
-	events := peerEvent("s-1", "assistant/message", map[string]any{"turn": 1, "step": 0,
+	events := []string{peerEvent("s-1", "assistant/message", map[string]any{"turn": 1, "step": 0,
 		"usage": map[string]any{"inputTokens": 12, "outputTokens": 3},
 		"message": map[string]any{"content": []any{
 			map[string]any{"type": "text", "text": "```json\n"},
 			map[string]any{"type": "tool_use", "id": "t-1"},
 			map[string]any{"type": "text", "text": dshTestAnswerJSON},
 			map[string]any{"type": "text", "text": "\n```"},
-		}}}) + "\n" +
-		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
+		}}}),
+		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})}
 	return []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
 		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "other-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}, {"id": "reasoning_effort", "currentValue": "high", "options": [{"value":"high"}]}]}}`},
 		{On: `"method":"session/set_config_option"`, Send: `{"id": "@ID@", "result": {"configOptions": [{"id": "model", "currentValue": "test-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}, {"id": "reasoning_effort", "currentValue": "high", "options": [{"value":"high"}]}]}}`},
-		{On: `"method":"session/prompt"`, Semantics: map[string]any{"status": "PASS", "summary": "observed", "findings": []any{}, "check_reviews": map[string]any{}}, Files: []peerFile{
-			{Path: "native-source.json", Body: `{"sessionId": "s-1", "inputId": "in-1", "turn": 1, "transcriptPath": "/t/root.jsonl"}`},
-			{Path: "session-events.jsonl", Body: events},
-		}, Send: `{"id": "@ID@", "result": {"stopReason": "end_turn"}}`},
+		{On: `"method":"session/prompt"`, Semantics: map[string]any{"status": "PASS", "summary": "observed", "findings": []any{}, "check_reviews": map[string]any{}}, DSHClaim: "in-1", DSHEvents: events, Send: `{"id": "@ID@", "result": {"stopReason": "end_turn"}}`},
 		{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 	}
 }
@@ -469,8 +461,8 @@ func TestDSHNativeUsageFollowsEachOriginalExecution(t *testing.T) {
 			"llmStreamCall": true, "usage": map[string]any{"inputTokens": 3, "cacheReadTokens": 2, "outputTokens": 1},
 		}}})
 	firstSteps[3].Params = map[string]any{"sessionId": "s-1", "prompt": []any{map[string]any{"type": "text", "text": dshTestPrompt}}}
-	firstSteps[3].Files[1].Body = message + "\n" + message + "\n" + compaction + "\n" + compaction + "\n" +
-		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
+	firstSteps[3].DSHEvents = []string{message, message, compaction, compaction,
+		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})}
 	first := newDSHScenario(t, firstSteps, func(request map[string]any) {
 		request["model"], request["reasoning_effort"] = "test-model", "high"
 	})
@@ -486,8 +478,9 @@ func TestDSHNativeUsageFollowsEachOriginalExecution(t *testing.T) {
 	const prompt = "Review the exact second task."
 	steps[2].Semantics = map[string]any{"status": "PASS", "summary": "observed second task", "findings": []any{}, "check_reviews": map[string]any{}}
 	steps[2].Params = map[string]any{"sessionId": "s-2", "prompt": []any{map[string]any{"type": "text", "text": prompt}}}
-	steps[2].Files[0].Body = `{"sessionId":"s-2","inputId":"in-2","turn":1,"transcriptPath":"/t/root.jsonl"}`
-	steps[2].Files[1].Body = meteredMessage("s-2", 1, 23, 6, 5) + "\n" + peerEvent("s-2", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
+	steps[2].DSHClaim = "in-2"
+	steps[2].DSHEvents = []string{meteredMessage("s-2", 1, 23, 6, 5),
+		peerEvent("s-2", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})}
 	steps[3].Params = map[string]any{"sessionId": "s-2"}
 	second := newDSHScenario(t, steps, func(request map[string]any) {
 		request["workspace"], request["prompt"] = first.workspace, prompt

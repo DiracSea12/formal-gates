@@ -1,25 +1,26 @@
 package app
 
-import (
-	"os"
-	"path/filepath"
-
-	"formal-gates/internal/engine/workflow"
-)
+import "formal-gates/internal/engine/workflow"
 
 // BoundConfigurations maps each configuration name to the unfinished runs
-// bound to it. A slice child counts under its master run; runs the engine
-// cannot open are not counted.
+// bound to it.
 func (dependencies Dependencies) BoundConfigurations(root string) (map[string][]string, error) {
-	bindings, _, err := dependencies.boundConfigurationRuns(root)
+	runs, err := dependencies.ProjectRuns(root)
 	if err != nil {
 		return nil, err
 	}
+	return ConfigurationBindings(runs), nil
+}
+
+// ConfigurationBindings maps each configuration name to the unfinished runs
+// bound to it. A slice child counts under its master run; runs the engine
+// cannot open are not counted.
+func ConfigurationBindings(runs []ProjectRun) map[string][]string {
 	bound := map[string][]string{}
-	for name, runs := range bindings {
-		bound[name] = runs.masters
+	for name, bindings := range configurationRuns(runs) {
+		bound[name] = bindings.masters
 	}
-	return bound, nil
+	return bound
 }
 
 type configurationBindings struct {
@@ -27,47 +28,31 @@ type configurationBindings struct {
 	children map[string][]string
 }
 
-func (dependencies Dependencies) boundConfigurationRuns(root string) (map[string]*configurationBindings, map[string]*Application, error) {
+func configurationRuns(runs []ProjectRun) map[string]*configurationBindings {
 	bindings := map[string]*configurationBindings{}
-	owners := map[string]*Application{}
-	entries, err := os.ReadDir(filepath.Join(root, EngineNamespace))
-	if os.IsNotExist(err) {
-		return bindings, owners, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		f, snapshot, err := dependencies.open(root, entry.Name(), dependencies.ResolveInstallation)
-		if err != nil {
-			continue
-		}
-		owners[f.runID] = f
-		state := snapshot.State
+	for _, run := range runs {
+		state := run.state
 		if state == nil || state.Phase == workflow.PhaseTerminal {
 			continue
 		}
-		master := f.runID
+		master := run.RunID
 		if state.SliceChild != nil {
 			master = state.SliceChild.MasterRunID
 		}
 		name := state.ConfigurationName()
-		runs := bindings[name]
-		if runs == nil {
-			runs = &configurationBindings{children: map[string][]string{}}
-			bindings[name] = runs
+		bound := bindings[name]
+		if bound == nil {
+			bound = &configurationBindings{children: map[string][]string{}}
+			bindings[name] = bound
 		}
-		children, seen := runs.children[master]
+		children, seen := bound.children[master]
 		if !seen {
-			runs.masters = append(runs.masters, master)
+			bound.masters = append(bound.masters, master)
 		}
 		if state.SliceChild != nil {
-			children = append(children, f.runID)
+			children = append(children, run.RunID)
 		}
-		runs.children[master] = children
+		bound.children[master] = children
 	}
-	return bindings, owners, nil
+	return bindings
 }

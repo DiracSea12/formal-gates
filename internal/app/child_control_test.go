@@ -1051,7 +1051,7 @@ func TestTerminalMaterialsFinishBeforeSeal(t *testing.T) {
 		t.Fatal("same terminal handler did not recover")
 	}
 	summary, err := master.f.readSummary()
-	if err != nil || summary.SliceGuarantee == nil || len(summary.NotGuaranteed) != 0 {
+	if err != nil || summary.SliceGuarantee == nil || len(summary.Termination.ValidationExceptions().NotGuaranteed) != 0 {
 		t.Fatal("active guarantee was omitted", err)
 	}
 	data, err := os.ReadFile(summary.SliceGuarantee.Path)
@@ -1115,7 +1115,7 @@ func TestTopologyRebuildPreservesCarriedChildOrigin(t *testing.T) {
 	for _, work := range master.run.RequirementWork {
 		pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged master obligation"})
 	}
-	request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm complete topology impact"})
+	request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm complete topology impact"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1261,7 +1261,7 @@ func TestParentRequirementRedoRequalifiesChildReceipt(t *testing.T) {
 	for _, work := range master.run.RequirementWork {
 		pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged master inputs"})
 	}
-	request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm child revalidation"})
+	request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm child revalidation"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1276,7 +1276,7 @@ func TestParentRequirementRedoRequalifiesChildReceipt(t *testing.T) {
 		t.Fatal("redo lost frozen evidence or retained its successful qualification")
 	}
 	redo := driverState(t, child)
-	if redo.AcceptedNativeSnapshot() != physical.AcceptedNativeSnapshot() || !reflect.DeepEqual(redo.CandidatePromotion, physical.CandidatePromotion) || redo.PromotedSnapshot != physical.PromotedSnapshot || redo.PromotedDigest != physical.PromotedDigest || redo.FinalValidationComplete(child.f.definition) || redo.DeliveryComplete(child.f.definition) || redo.SliceReceipt != nil {
+	if redo.AcceptedNativeSnapshot() != physical.AcceptedNativeSnapshot() || !reflect.DeepEqual(redo.CandidatePromotion, physical.CandidatePromotion) || redo.PromotedSnapshot() != physical.PromotedSnapshot() || redo.PromotedDigest() != physical.PromotedDigest() || redo.FinalValidationComplete(child.f.definition) || redo.DeliveryComplete(child.f.definition) || redo.SliceReceipt != nil {
 		t.Fatal("child redo confused accepted physical facts with current validation qualification")
 	}
 	if redo.ResetPreview().Current != physical.AcceptedNativeSnapshot() {
@@ -1537,7 +1537,7 @@ func TestParentRequirementReferencedMaterialsReachChildWithoutTextChange(t *test
 	for _, work := range master.run.RequirementWork {
 		pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged implementation"})
 	}
-	request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm reference materials"})
+	request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm reference materials"})
 	if err != nil {
 		t.Fatal(err)
 	}

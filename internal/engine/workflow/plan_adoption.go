@@ -213,7 +213,7 @@ func (s *State) planAnswer(entry ConfirmedRevision) *bool {
 // planProposal presents the current proposal while the user has to decide it.
 func (s *State) planProposal() *PlanProposal {
 	action, proposal := s.unsettledProposal()
-	if proposal == nil || s.recordedChoice(planAdoptionPrefix+action) != "" {
+	if proposal == nil || s.abortRequested() || s.recordedChoice(planAdoptionPrefix+action) != "" {
 		return nil
 	}
 	current := s.currentPlan()
@@ -339,7 +339,7 @@ func (e *Engine) adoptDevelopmentPlan(s *State, decisions []DecidePayload, relea
 	if proposal == nil || s.SliceChild != nil || !s.FlowNodeEnabled("development") || s.developmentPlanConfirmed() || !s.proposalSettled(action) {
 		return nil
 	}
-	ready := pipelineEnabled(e.cfg.Definition) && s.PreDevelopmentReviewsSatisfied() && s.readinessPreparationReady()
+	ready := s.PreDevelopmentReviewsSatisfied() && s.readinessPreparationReady()
 	deciding := slices.ContainsFunc(decisions, func(d DecidePayload) bool {
 		return strings.HasPrefix(string(d.Request), planAdoptionPrefix)
 	})

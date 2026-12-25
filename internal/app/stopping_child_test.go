@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
@@ -213,7 +214,7 @@ func TestChildAndIndependentRunnerRecordOneContinuationAlike(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := workflow.NewReviewWorkerResultEvent("second-turn-result", operation.Material.ActionID, operation.Provider, "sha256:second-turn-result",
+	result, err := testkit.NewReviewWorkerResultEvent("second-turn-result", operation.Material.ActionID, operation.Provider, "sha256:second-turn-result",
 		workflow.ReviewResultEvidence{Action: "product-review", DispatchID: operation.Material.ActionID, RequirementRevision: current.State.RequirementRevision(), Status: "PASS"})
 	if err != nil {
 		t.Fatal(err)

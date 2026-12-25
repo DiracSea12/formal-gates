@@ -35,7 +35,7 @@ func unfinishedDevelopmentState(t *testing.T, role string) (*fixtureEngine, *Sta
 	s.RecoverableResults = map[string][]WorkerResult{}
 	s.ObsoleteActions = map[string]ObsoleteAction{}
 	s.DispatchIssueRevisions = map[string]uint64{pending.ActionID: 1}
-	s.setTaskStatus(task, TaskRunning)
+	s.setTaskStatus(task, TaskIssued)
 	s.Validation.Document = requirement.FrozenRequirementProjection{Content: "confirmed requirement"}
 	bindings, err := bindInternalSteps(cd, definition.WorkflowRegistry(), nil)
 	if err != nil {
@@ -269,7 +269,7 @@ func TestDevelopmentContinuationPreservesFrozenRepairPlan(t *testing.T) {
 	pending.Task = member.task
 	s.setPendingFixture(pending.ActionID, pending)
 	s.setAttemptFixture(member.task, attempt, false)
-	s.setTaskStatus(member.task, TaskRunning)
+	s.setTaskStatus(member.task, TaskIssued)
 	binding := s.DispatchBindings[pending.ActionID]
 	binding.Task, binding.PlanRequest, binding.BatchID = member.task, "plan", member.batch.ID
 	s.DispatchBindings[pending.ActionID] = binding
@@ -354,7 +354,7 @@ func TestDevelopmentContinuationRetainsPreparedEditCalls(t *testing.T) {
 	s.releaseAttempt(originalTask, false)
 	s.setAttemptFixture(pending.Task, attempt, false)
 	delete(s.Tasks, originalTask)
-	s.setTaskStatus(pending.Task, TaskRunning)
+	s.setTaskStatus(pending.Task, TaskIssued)
 	s.setPendingFixture(pending.ActionID, pending)
 	receipt := executionForAction(t, s, pending.ActionID)
 	fact := *receipt.Observed

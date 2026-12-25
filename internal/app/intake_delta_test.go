@@ -29,7 +29,7 @@ func materialFindingDriver(t *testing.T, severity string) *validationDriver {
 		t.Fatal("missing original product review")
 	}
 	d.receipt(id)
-	event, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), "actual-review-evidence", workflow.ReviewResultEvidence{
+	event, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), "actual-review-evidence", workflow.ReviewResultEvidence{
 		Action: review.ProductReview, DispatchID: id, RequirementRevision: d.revision, Status: "PASS",
 		Findings: []review.Finding{{Severity: severity, Title: "方案说明不完整", Message: "已确认文档的说明需要修订", Requirement: "REQ-001", NormalPath: "阅读需求与独立方案", ActualError: "说明文本不完整", Locations: []string{"solution.md:2"}}},
 	})

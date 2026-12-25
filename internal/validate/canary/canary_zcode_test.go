@@ -25,10 +25,6 @@ func TestPortableZCodeInstalledWorkflowCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Bootstrap = true
-	if _, err := installation.Install(options); err != nil {
-		t.Fatal(err)
-	}
 	target := report.Targets[0]
 	restore := fixtureRegisteredInvocation(report.Registry, target.TargetPath, target.RegistryRecordID)
 	defer restore()

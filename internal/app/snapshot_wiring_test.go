@@ -29,9 +29,6 @@ import (
 
 // PrepareCandidate exercises the signed promotion handler within its native window.
 func (f *Application) PrepareCandidate(_ string) (string, error) {
-	if f.vcs == nil {
-		return "", fmt.Errorf("candidate promotion requires a run with a native VCS provider")
-	}
 	unlock, err := f.acquireWriteWindow()
 	if err != nil {
 		return "", err
@@ -281,8 +278,8 @@ func TestCandidatePromotionSquashesMultiCommitRangeAndCompletesTerminal(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound.State.PromotedDigest != promotedTree {
-		t.Fatalf("promoted digest = %s, want the verified tree %s", bound.State.PromotedDigest, promotedTree)
+	if bound.State.PromotedDigest() != promotedTree {
+		t.Fatalf("promoted digest = %s, want the verified tree %s", bound.State.PromotedDigest(), promotedTree)
 	}
 	// 晋升绑定后收口：等待事实消失，真实 Drive 到达终态并发布摘要。
 	run, err := d.f.Drive()
@@ -314,7 +311,7 @@ func TestCandidatePromotionSquashesMultiCommitRangeAndCompletesTerminal(t *testi
 	}
 	// 终态快照边界消费真实 Drive 结果：晋升后区间单提交，guard 通过且发布
 	// 段身份恒等。
-	guard, err := d.f.terminalSnapshotGuard(run)
+	guard, err := d.f.terminalSnapshotGuard(summary)
 	if err != nil {
 		t.Fatalf("guard after promotion: %v", err)
 	}
@@ -331,7 +328,7 @@ func TestCandidatePromotionSquashesMultiCommitRangeAndCompletesTerminal(t *testi
 	if _, err := runner.Run(root, "git", "commit", "-q", "-m", "late commit"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.f.terminalSnapshotGuard(run); err == nil || !strings.Contains(err.Error(), "does not match the promoted snapshot") {
+	if _, err := d.f.terminalSnapshotGuard(summary); err == nil || !strings.Contains(err.Error(), "does not match the promoted snapshot") {
 		t.Fatalf("guard accepted a drifted publication baseline: %v", err)
 	}
 }
@@ -390,7 +387,11 @@ func TestSingleCommitDeliveryTellsWhatChanged(t *testing.T) {
 	if run.PromotedSnapshot != promoted {
 		t.Fatalf("promoted snapshot = %s, want %s", run.PromotedSnapshot, promoted)
 	}
-	if _, err := d.f.terminalSnapshotGuard(run); err != nil {
+	summary, err := d.f.readSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.f.terminalSnapshotGuard(summary); err != nil {
 		t.Fatalf("single-commit guard: %v", err)
 	}
 }
@@ -523,7 +524,7 @@ func (d *validationDriver) reviewPass(plan *developmentplan.GranularityReview) {
 			d.t.Fatalf("missing %s dispatch: %+v", action, d.run)
 		}
 		d.receipt(id)
-		e, err := workflow.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), string(d.eventID()), workflow.ReviewResultEvidence{GranularityReview: func() *developmentplan.GranularityReview {
+		e, err := testkit.NewReviewWorkerResultEvent(d.eventID(), id, d.host(), string(d.eventID()), workflow.ReviewResultEvidence{GranularityReview: func() *developmentplan.GranularityReview {
 			if action == review.StartReadiness {
 				input, ok := driverState(d.t, d).WorkerInput(id, d.f.definition)
 				if !ok {
@@ -556,7 +557,7 @@ func TestQAWorktreeClearsWhenBlackboxSetFreezes(t *testing.T) {
 		t.Fatal(err)
 	}
 	resource := snap.State.NativeResources[input.Binding.WorkspaceID]
-	if resource.ID != input.Binding.WorkspaceID || resource.Role != "blackbox-design" || resource.Owner != d.run.RunID || resource.Path == "" || resource.Source != base || resource.Identity != base || resource.Status != "READY" || snap.State.QAWorktree != resource.Path {
+	if resource.ID != input.Binding.WorkspaceID || resource.Role != "blackbox-design" || resource.Owner != d.run.RunID || resource.Path == "" || resource.Source != base || resource.Identity != base || resource.Status != "READY" || snap.State.QAWorktree(d.f.definition) != resource.Path {
 		t.Fatalf("active design resource: %+v", resource)
 	}
 	if set := snap.State.Validation.Sets[qa.ReviewBlackbox]; set != nil && set.Status == "FROZEN" {
@@ -940,8 +941,8 @@ func TestPromotionIntentSurvivesExecuteCrashAndReentryConverges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pendingPromotionSource(bound.State) != "" || bound.State.PromotedSnapshot != squashed {
-		t.Fatalf("reentry did not converge: pending=%q promoted=%q", pendingPromotionSource(bound.State), bound.State.PromotedSnapshot)
+	if pendingPromotionSource(bound.State) != "" || bound.State.PromotedSnapshot() != squashed {
+		t.Fatalf("reentry did not converge: pending=%q promoted=%q", pendingPromotionSource(bound.State), bound.State.PromotedSnapshot())
 	}
 	run, err := d.f.Drive()
 	if err != nil || run.Status != "COMPLETE" {
@@ -1215,8 +1216,8 @@ func TestRequirementChangeAdmissionWaitsForThePromotionWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.State.PromotedSnapshot != promoted || snap.State.PromotedDigest != promotedTree {
-		t.Fatalf("barrier admission disturbed the recorded promotion: promoted=%q digest=%q", snap.State.PromotedSnapshot, snap.State.PromotedDigest)
+	if snap.State.PromotedSnapshot() != promoted || snap.State.PromotedDigest() != promotedTree {
+		t.Fatalf("barrier admission disturbed the recorded promotion: promoted=%q digest=%q", snap.State.PromotedSnapshot(), snap.State.PromotedDigest())
 	}
 	if pendingPromotionSource(snap.State) != "" {
 		t.Fatalf("window kept a pending promotion intent: %q", pendingPromotionSource(snap.State))
@@ -1312,8 +1313,8 @@ func TestAbortDecisionAdmissionWaitsForThePromotionWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.State.PromotedSnapshot != promoted || pendingPromotionSource(snap.State) != "" {
-		t.Fatalf("abort admission disturbed the recorded promotion: promoted=%q pending=%q", snap.State.PromotedSnapshot, pendingPromotionSource(snap.State))
+	if snap.State.PromotedSnapshot() != promoted || pendingPromotionSource(snap.State) != "" {
+		t.Fatalf("abort admission disturbed the recorded promotion: promoted=%q pending=%q", snap.State.PromotedSnapshot(), pendingPromotionSource(snap.State))
 	}
 	if _, aborted := snap.State.AbortDecision(); !aborted {
 		t.Fatal("abort decision was not recorded")
@@ -1357,8 +1358,8 @@ func TestPromotionFrozenByAbortDecisionLeavesHistoryUntouched(t *testing.T) {
 	if state.Phase != workflow.PhaseTerminal || !state.ResourcesCleaned() || len(state.PendingHostActions) != 0 {
 		t.Fatalf("published Abort has phase %s, resources cleaned %t, and %d pending host actions", state.Phase, state.ResourcesCleaned(), len(state.PendingHostActions))
 	}
-	if state.CandidatePromotion != nil || state.PromotedSnapshot != "" {
-		t.Fatalf("Abort recorded a promotion: receipt=%+v snapshot=%q", state.CandidatePromotion, state.PromotedSnapshot)
+	if state.CandidatePromotion != nil || state.PromotedSnapshot() != "" {
+		t.Fatalf("Abort recorded a promotion: receipt=%+v snapshot=%q", state.CandidatePromotion, state.PromotedSnapshot())
 	}
 	if decision, ok := state.AbortDecision(); !ok || !reflect.DeepEqual(decision, originalDecision) {
 		t.Fatal("terminal publication lost the original Abort decision", decision)
@@ -1444,16 +1445,16 @@ func TestPromotionResumeAfterResetInterruptionBindsOrganizedHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pendingPromotionSource(snap.State) != "" || snap.State.PromotedSnapshot != organized {
-		t.Fatalf("resumed promotion did not bind: pending=%q promoted=%q", pendingPromotionSource(snap.State), snap.State.PromotedSnapshot)
+	if pendingPromotionSource(snap.State) != "" || snap.State.PromotedSnapshot() != organized {
+		t.Fatalf("resumed promotion did not bind: pending=%q promoted=%q", pendingPromotionSource(snap.State), snap.State.PromotedSnapshot())
 	}
 	digest, err := vcs.New(root, nil).TreeDigest(organized)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wave := d.run.Validation.Waves[len(d.run.Validation.Waves)-1]
-	if digest != wave.Candidate.Digest || snap.State.PromotedDigest != digest {
-		t.Fatalf("organized tree %s does not bind the verified candidate %s (promoted digest %s)", digest, wave.Candidate.Digest, snap.State.PromotedDigest)
+	if digest != wave.Candidate.Digest || snap.State.PromotedDigest() != digest {
+		t.Fatalf("organized tree %s does not bind the verified candidate %s (promoted digest %s)", digest, wave.Candidate.Digest, snap.State.PromotedDigest())
 	}
 	if err := vcs.New(root, nil).VerifyReady(); err != nil {
 		t.Fatalf("resumed promotion left the worktree dirty: %v", err)
@@ -1533,16 +1534,16 @@ func TestPromotionResumeAfterCommitFailureBindsOrganizedHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pendingPromotionSource(snap.State) != "" || snap.State.PromotedSnapshot != organized {
-		t.Fatalf("resumed promotion did not bind the original intent: pending=%q promoted=%q", pendingPromotionSource(snap.State), snap.State.PromotedSnapshot)
+	if pendingPromotionSource(snap.State) != "" || snap.State.PromotedSnapshot() != organized {
+		t.Fatalf("resumed promotion did not bind the original intent: pending=%q promoted=%q", pendingPromotionSource(snap.State), snap.State.PromotedSnapshot())
 	}
 	digest, err := vcs.New(root, nil).TreeDigest(organized)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wave := d.run.Validation.Waves[len(d.run.Validation.Waves)-1]
-	if digest != wave.Candidate.Digest || snap.State.PromotedDigest != digest {
-		t.Fatalf("organized tree %s does not bind the verified candidate %s (promoted digest %s)", digest, wave.Candidate.Digest, snap.State.PromotedDigest)
+	if digest != wave.Candidate.Digest || snap.State.PromotedDigest() != digest {
+		t.Fatalf("organized tree %s does not bind the verified candidate %s (promoted digest %s)", digest, wave.Candidate.Digest, snap.State.PromotedDigest())
 	}
 	if err := vcs.New(root, nil).VerifyReady(); err != nil {
 		t.Fatalf("resumed promotion left the worktree dirty: %v", err)
@@ -1612,8 +1613,8 @@ func TestPromotionRejectsUserWorkspaceChangesUntilCleaned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pendingPromotionSource(snap.State) != "" || snap.State.PromotedSnapshot != organized {
-		t.Fatalf("cleaned re-entry did not bind: pending=%q promoted=%q", pendingPromotionSource(snap.State), snap.State.PromotedSnapshot)
+	if pendingPromotionSource(snap.State) != "" || snap.State.PromotedSnapshot() != organized {
+		t.Fatalf("cleaned re-entry did not bind: pending=%q promoted=%q", pendingPromotionSource(snap.State), snap.State.PromotedSnapshot())
 	}
 	run, err := d.f.Drive()
 	if err != nil || run.Status != "COMPLETE" {

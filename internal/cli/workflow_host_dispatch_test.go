@@ -132,13 +132,11 @@ func TestWorkflowConsumerDispatchesOriginalNativeResultToReviewVerification(t *t
 	}
 	receipt := writerIntakeReceipt(t, root)
 	registry, target, generation, lease, token := testkit.Installation(t, root, "native-child-runtime", "sha256:package", "dsh")
-	for _, suffix := range []string{"", ".bootstrap.json"} {
-		body, err := os.ReadFile(registry + suffix)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWriteCLI(t, filepath.Join(home, ".formal-gates", "registry.json"+suffix), string(body))
+	body, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
 	}
+	mustWriteCLI(t, filepath.Join(home, ".formal-gates", "registry.json"), string(body))
 	catalog, err := prompts.LoadPromptCatalog(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +256,7 @@ func TestWorkflowConsumerDispatchesOriginalNativeResultToReviewVerification(t *t
 		if err := publish(reference.UsageTranscript, nil); err != nil {
 			return nil, err
 		}
-		if _, err := f.ObserveExecution(ctx, app.Session{ObserveOnly: true}, input.Ref, fact(workflow.ExecutionStarted, ""), host.Call{Provider: host.DeepSeek, Session: parent}); err != nil {
+		if _, err := observeExecution(f, ctx, app.Session{ObserveOnly: true}, input.Ref, fact(workflow.ExecutionStarted, ""), host.Call{Provider: host.DeepSeek, Session: parent}); err != nil {
 			return nil, err
 		}
 		reopened, err := testDependencies().Open(root, input.Ref.RunID)

@@ -15,7 +15,7 @@ func TestPreparedChildBindsOriginAndConfigurationName(t *testing.T) {
 	resource := NativeResource{ID: plan.ResourceID, Path: "child-root", Handle: vcs.WorkspaceHandle{Source: "native-origin"}}
 	parent := &State{
 		RunID: "master", VCSName: "git", BaseSnapshot: "base", Topology: &topology,
-		Settings:                  &settings.Effective{ConfigurationName: "shared"},
+		Settings:                  settings.Effective{ConfigurationName: "shared"},
 		NativeResources:           map[string]NativeResource{resource.ID: resource},
 		IntakeConfirmationReceipt: confirmation,
 		ChildCreation:             &ChildCreation{RequirementRevision: "requirement", Intake: confirmation, Coverage: &CoverageInventory{}, Topology: topology, Children: []ChildPreparation{plan}},
@@ -28,7 +28,7 @@ func TestPreparedChildBindsOriginAndConfigurationName(t *testing.T) {
 		RunID: plan.RunID, VCSName: "git", BaseSnapshot: parent.BaseSnapshot,
 		NativeRoot: resource.Path, NativeHandle: resource.Handle,
 		SliceChild: &start.Binding, Topology: &start.Topology, IntakeConfirmationReceipt: confirmation,
-		Settings:      &settings.Effective{ConfigurationName: "shared"},
+		Settings:      settings.Effective{ConfigurationName: "shared"},
 		FlowSelection: &FlowSelection{Disabled: []string{"repair"}},
 	}
 	if !parent.preparedChild(plan, actual) {
@@ -54,7 +54,7 @@ func TestPreparedChildBindsOriginAndConfigurationName(t *testing.T) {
 		{"initial-intake", func(s *State) { s.IntakeConfirmationReceipt.RequirementRevision = "other-initial-intake" }},
 		{"missing-initial-intake", func(s *State) { s.IntakeConfirmationReceipt = nil }},
 		{"configuration-name", func(s *State) { s.Settings.ConfigurationName = "other-binding" }},
-		{"missing-named-settings", func(s *State) { s.Settings = nil }},
+		{"missing-named-settings", func(s *State) { s.Settings = settings.Effective{} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			wrong, err := cloneState(actual)
@@ -66,9 +66,5 @@ func TestPreparedChildBindsOriginAndConfigurationName(t *testing.T) {
 				t.Fatal("a different immutable child origin was accepted")
 			}
 		})
-	}
-	parent.Settings, actual.Settings = nil, nil
-	if !parent.preparedChild(plan, actual) {
-		t.Fatal("standalone default-bound child initialization was rejected")
 	}
 }

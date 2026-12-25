@@ -18,6 +18,7 @@ import (
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/review"
 	testWorkflow "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/settings"
 )
 
 // requirementOptions 是 REQUEST_REQUIREMENT_CHANGE 的标准选项集（choice id
@@ -1304,10 +1305,10 @@ func TestCarryValidityBindsToTheConfirmedLedger(t *testing.T) {
 		if err != nil {
 			t.Fatalf("new view: %v", err)
 		}
-		state := NewState(*view)
+		state := newRunState(*view)
 		state.RunID = "run-carry"
 		state.IntakeConfirmationReceipt = &IntakeConfirmationReceipt{RequirementRevision: "rev-1"}
-		set := review.NewSet()
+		set := review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 		set, _, err = review.RecordCandidate(set, "run-carry", review.ProductReview,
 			review.Dispatch{ID: "dispatch-" + revision, RequirementRevision: revision},
 			review.Result{Status: "PASS", Message: "bound to " + revision}, reviewVerification())

@@ -44,7 +44,7 @@ func TestChildConfirmedParentDocumentPreservesRecoveryAndReviewBoundary(t *testi
 			for _, work := range master.run.RequirementWork {
 				pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged master inputs"})
 			}
-			request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm current child material"})
+			request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm current child material"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +94,7 @@ func TestChildConfirmedParentDocumentPreservesRecoveryAndReviewBoundary(t *testi
 				}
 				plan := splitCommandPlan()
 				fixturePlanRequirements(plan, input.RequirementPoints)
-				result, err := workflow.NewReviewWorkerResultEvent(master.eventID(), id, master.host(), string(master.eventID()), workflow.ReviewResultEvidence{GranularityReview: plan, Action: review.StartReadiness, DispatchID: id, RequirementRevision: revision, Status: "PASS", Findings: []review.Finding{}})
+				result, err := testkit.NewReviewWorkerResultEvent(master.eventID(), id, master.host(), string(master.eventID()), workflow.ReviewResultEvidence{GranularityReview: plan, Action: review.StartReadiness, DispatchID: id, RequirementRevision: revision, Status: "PASS", Findings: []review.Finding{}})
 				if err != nil {
 					t.Fatal(err)
 				}

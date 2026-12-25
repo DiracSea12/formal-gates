@@ -245,9 +245,9 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 	s.request["read_only"] = true
 	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.qa.execution.v4", Provider: "codex", Pending: workflow.PendingAction{ActionID: "qa-action", AttemptID: "qa-attempt"}, Validation: &workflow.ValidationInput{CommandCases: []string{"normal"}, Manifest: qa.AcceptanceManifest{Cases: []qa.AcceptanceCase{{CaseID: "normal", Steps: "Print accepted", Oracle: "stdout is accepted"}}}}}
 	commands := map[string]any{"commands": []any{map[string]any{"case": 1, "operations": []any{map[string]any{"kind": "ARGV", "argv": []any{"printf", "accepted"}}}}}}
-	prepare := func() {
+	prepare := func(prompt string) {
 		t.Helper()
-		material := worker.Material{Input: input, ReadOnly: true, Prompt: "Compare only the current approved duty"}
+		material := worker.Material{Input: input, ReadOnly: true, Prompt: prompt}
 		path := filepath.Join(s.directory, "material.json")
 		if err := os.MkdirAll(s.directory, 0700); err != nil {
 			t.Fatal(err)
@@ -278,7 +278,7 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 		}
 		return source
 	}
-	prepare()
+	prepare("Write the commands of the approved cases")
 	s.peer.Answer = codexPlain(t, commands).(map[string]any)
 	originalDirectory := s.directory
 	original := execute()
@@ -309,13 +309,13 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 	input.Validation.Whitelist = &qa.ApprovedWhitelist{Entries: []qa.WhitelistEntry{{CaseID: "normal"}}}
 	input.Validation.RequiredCases, input.Validation.PendingCases = []string{"normal"}, []string{"normal"}
 	input.Validation.ExecutionFacts = []workflow.ExecutionFact{{CaseID: "normal", Operations: []workflow.ExecutionOperationFact{{ActionID: "original-execution", Parameters: workflow.CheckParameters{QA: &workflow.QACheckParameters{CaseID: "normal", Source: "case:normal", Operation: qa.Operation{Kind: qa.OperationArgv, Argv: []string{"printf", "accepted"}}}}, Evidence: workflow.CheckEvidence{ExitCode: 0, StdoutText: "accepted", Invocation: `["printf","accepted"]`}}}}}
-	prepare()
+	prepare("Compare only the current approved duty")
 	oldBody, _ := json.Marshal(commands)
 	_, oldError := worker.DecodeSubmission(input, oldBody, nil, nil)
 	if oldError == nil {
 		t.Fatal("old command body remained valid in the comparison phase")
 	}
-	errorBody, _ := json.Marshal(map[string]any{"error": oldError.Error(), "requirementRejected": false})
+	errorBody, _ := json.Marshal(map[string]any{"error": oldError.Error(), "requirementRejected": true})
 	s.peer.Reverse = []any{map[string]any{"method": "item/tool/call", "params": map[string]any{"callId": "old-command", "tool": nativeSemanticTool, "arguments": commands}}}
 	s.peer.Replies = []any{map[string]any{"success": false, "contentItems": []any{map[string]any{"type": "inputText", "text": string(errorBody)}}}}
 	s.peer.Answer = map[string]any{"records": []any{map[string]any{"case": 1, "result": "EXECUTED_PASS", "comparison": "Original stdout accepted and exit zero match the approved oracle"}}}

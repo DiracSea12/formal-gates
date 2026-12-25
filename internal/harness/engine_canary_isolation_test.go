@@ -128,8 +128,10 @@ func TestCanaryPreparedHomeSeparatesSourceAndProfile(t *testing.T) {
 			if err := os.MkdirAll(source, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(source, "source.txt"), []byte("source sentinel\n"), 0o600); err != nil {
-				t.Fatal(err)
+			for name, body := range map[string]string{"source.txt": "source sentinel\n", "formal-gates.manifest.json": `{"package_parts":["source.txt"]}`} {
+				if err := os.WriteFile(filepath.Join(source, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			writeCanaryHostFixture(t, candidate, "profile-provider")
 			actualSource, actualHome := source, candidate
@@ -202,7 +204,7 @@ func TestCanaryPreparationPreservesNativeSelection(t *testing.T) {
 		{"no-preference", `{}`, "", "p2", "provisioning-order", true, true},
 		{"host-preference", preference, "", "p1", "host-selected-plan", true, true},
 		{"requested", preference, `{"providerId":"p2","modelId":"m1"}`, "p2", "requested", true, true},
-		{"no-provisioning", "", "", "", "", false, false},
+		{"no-provisioning", "", "", "", "", false, true},
 		{"provisioned-needs-catalogue", "", "", "", "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,7 +237,7 @@ func TestCanaryPreparationPreservesNativeSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			overlay, err := zcodeAccountProviderConfiguration(c.hostPaths()["catalogue"], wanted, zcodeTestAccountClient(t, c.home))
-			if tc.provisioned && !tc.catalogue {
+			if !tc.catalogue {
 				if err == nil || err.Error() != "ZCODE_ACCOUNT_CONFIG: cannot read provider rules from "+c.hostPaths()["catalogue"] {
 					t.Fatalf("native catalogue requirement: %v", err)
 				}
@@ -704,13 +706,15 @@ func canaryNativeCatalogue(t *testing.T, revision int, name string) string {
 	}})
 }
 
+// canaryNativePublicBinding names the real ZCode only when the caller chose
+// one: a ZCode that is merely installed on the machine is never started.
 func canaryNativePublicBinding(t *testing.T) map[string]any {
 	t.Helper()
+	if os.Getenv("FORMAL_GATES_ZCODE_SCRIPT") == "" {
+		t.Skip("starts a real ZCode: set FORMAL_GATES_ZCODE_SCRIPT to its app-server script (zcode.cjs) to run")
+	}
 	binding, err := zcodePaths.capture()
 	if err != nil {
-		if os.Getenv("FORMAL_GATES_ZCODE_SCRIPT") == "" {
-			t.Skipf("native ZCode app-server is not available: %v", err)
-		}
 		t.Fatal(err)
 	}
 	return binding
@@ -1017,29 +1021,8 @@ func TestCanaryCandidateBuildPreservesSourceInputs(t *testing.T) {
 	if output, err := clone.CombinedOutput(); err != nil {
 		t.Fatalf("clone immutable source: %v %s", err, output)
 	}
-	packageRoot := t.TempDir()
-	receipt, err := installation.PackageReceipt(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range receipt.Entries {
-		rel := filepath.FromSlash(entry.Path)
-		data, err := os.ReadFile(filepath.Join(source, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		target := filepath.Join(packageRoot, rel)
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(target, data, os.FileMode(entry.Mode)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	packageRoot := testkit.SourcePackage(t, source)
 	binary := filepath.Join(packageRoot, "bin", "formal-gates")
-	if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
-		t.Fatal(err)
-	}
 	baseline := &engineCanary{t: t, binary: binary}
 	baseline.buildInstalledCandidate(source)
 	wantBytes := readTestFileBytes(t, binary)

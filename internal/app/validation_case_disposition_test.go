@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	commandfixture "formal-gates/internal/engine/testkit/command"
 	"formal-gates/internal/engine/workflow"
 	"reflect"
@@ -137,7 +137,7 @@ func TestFaultyCaseIsReturnedWhenItsSiblingIsWaived(t *testing.T) {
 			if string(raw) != string(executionAfter) {
 				t.Fatal("returning a case rewrote actual execution evidence")
 			}
-			if d.run.Validation.Problems[problem].ResolvedWave != "" {
+			if d.run.Validation.Problems[problem].Resolved {
 				t.Fatal("waiver pretended the implementation problem was repaired")
 			}
 		})
@@ -174,7 +174,7 @@ func TestResolvedProblemDoesNotDisposeCurrentCaseFailure(t *testing.T) {
 			var original string
 			for id, p := range d.run.Validation.Problems {
 				original = id
-				t.Logf("prior problem=%s resolved=%s", id, p.ResolvedWave)
+				t.Logf("prior problem=%s resolved=%t", id, p.Resolved)
 			}
 
 			priorProblem, _ := json.Marshal(d.run.Validation.Problems[original])
@@ -255,7 +255,7 @@ func TestResolvedProblemDoesNotDisposeCurrentCaseFailure(t *testing.T) {
 			if err := json.Unmarshal(priorProblem, &beforeProblem); err != nil {
 				t.Fatal(err)
 			}
-			if afterProblem.ResolvedWave != beforeProblem.ResolvedWave || afterProblem.ResolvedWave == "" {
+			if !beforeProblem.Resolved || !afterProblem.Resolved {
 				t.Fatal("the new failure altered the completed problem")
 			}
 			before, err := d.f.engine.Load()
@@ -282,13 +282,11 @@ func TestDispositionRecoversLostCommitResponse(t *testing.T) {
 		Request: workflow.RequestID(ask.RequestID), Token: ask.Token, Choice: "decline",
 	}})
 	d.reopen()
-	installGateClaimFault(t, d, func(point persistence.FaultPoint) error {
-		if point == persistence.FaultCommitResponseLost {
-			return &persistence.InjectedCrashError{Point: point}
-		}
-		return nil
-	})
-	if _, err := d.f.RequestWorkflowChoice(); !errors.Is(err, persistence.ErrInjectedCrash) {
+	interruptNextCommit(t, d.f, testkit.FaultAfterCommit)
+	if err := testkit.UntilProcessLost(func() error {
+		_, err := d.f.RequestWorkflowChoice()
+		return err
+	}); !errors.Is(err, testkit.ErrProcessLost) {
 		t.Fatal("expected to lose the disposition commit response", err)
 	}
 	d.reopen()

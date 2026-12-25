@@ -6,9 +6,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"formal-gates/internal/coordination"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/validate/nativefixture"
 )
 
@@ -27,9 +29,9 @@ func ShortRoot(t testing.TB) string {
 	return root
 }
 
-// Installation supplies the registry identity and accepted bootstrap material
-// for an isolated project. Its files live outside the project so native VCS
-// fixtures see only the files their business scenarios create.
+// Installation supplies the registration of an isolated project's installation.
+// Its files live outside the project so native VCS fixtures see only the files
+// their business scenarios create.
 func Installation(t testing.TB, root, recordID, packageDigest, provider string) (registryPath, target string, generation uint64, lease, token string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -40,28 +42,17 @@ func Installation(t testing.TB, root, recordID, packageDigest, provider string) 
 		launcherName += ".exe"
 	}
 	record := map[string]any{
-		"id": recordID, "target": target, "host": provider, "scope": "project", "projectRoot": root,
-		"launcherPath": filepath.Join(dir, launcherName), "stateRoot": filepath.Join(root, ".gates"),
-		"resourceRoot": filepath.Join(root, ".formal-gates-resources"), "runtimeSibling": filepath.Join(dir, "runtime"),
-		"status": "active", "packageDigest": packageDigest, "installedDigest": packageDigest, "vcsIdentity": "fixture-native",
+		"id": recordID, "target": target, "host": provider, "scope": "project", "projectRoot": vcs.CanonicalPath(root),
+		"launcherPath": filepath.Join(dir, launcherName),
+		"status":       "active", "packageDigest": packageDigest, "installedDigest": packageDigest, "vcsIdentity": "fixture-native",
 		"generation": generation, "lease": lease, "token": token,
 	}
-	canonical := map[string]string{}
-	for key, field := range map[string]string{"target": "target", "launcher": "launcherPath", "projectRoot": "projectRoot", "stateRoot": "stateRoot", "resourceRoot": "resourceRoot", "runtimeSibling": "runtimeSibling"} {
-		canonical[key] = canonicalInstallPath(record[field].(string))
+	data, err := json.Marshal(map[string]any{"schemaVersion": 1, "epoch": 1, "records": []any{record}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	record["canonicalPaths"] = canonical
-	for path, value := range map[string]any{
-		registryPath:                     map[string]any{"schemaVersion": 1, "epoch": 1, "records": []any{record}},
-		registryPath + ".bootstrap.json": map[string]any{"accepted": true, "stateCreated": false, "packageDigest": packageDigest, "records": []any{record}},
-	} {
-		data, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(registryPath, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	release, err := coordination.AcquirePath(registryPath+".lock", "registry")
 	if err != nil {
@@ -71,27 +62,51 @@ func Installation(t testing.TB, root, recordID, packageDigest, provider string) 
 	return
 }
 
-// canonicalInstallPath resolves aliases in the nearest existing ancestor: the
-// fixture's target paths do not exist yet, while its registry record must carry
-// the canonical roots an installer writes for the same layout.
-func canonicalInstallPath(path string) string {
-	abs, err := filepath.Abs(path)
+// SourcePackage copies the parts a checkout's manifest declares into a new
+// package root. Its bin/ stays empty: a checkout holds no program, so the
+// caller supplies the one under test.
+func SourcePackage(t testing.TB, repository string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repository, "formal-gates.manifest.json"))
 	if err != nil {
-		return filepath.Clean(path)
+		t.Fatal(err)
 	}
-	abs = filepath.Clean(abs)
-	for current := abs; ; current = filepath.Dir(current) {
-		if resolved, err := filepath.EvalSymlinks(current); err == nil {
-			rel, err := filepath.Rel(current, abs)
-			if err != nil || rel == "." {
-				return filepath.Clean(resolved)
-			}
-			return filepath.Join(resolved, rel)
+	var manifest struct {
+		Parts []string `json:"package_parts"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	var files []string
+	for _, part := range manifest.Parts {
+		directory, isDirectory := strings.CutSuffix(part, "/")
+		if !isDirectory {
+			files = append(files, filepath.FromSlash(part))
+			continue
 		}
-		if filepath.Dir(current) == current {
-			return abs
+		if directory == "bin" {
+			err = os.Mkdir(filepath.Join(root, directory), 0o700)
+		} else {
+			err = os.CopyFS(filepath.Join(root, directory), os.DirFS(filepath.Join(repository, directory)))
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
+	for _, file := range files {
+		body, err := os.ReadFile(filepath.Join(repository, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, file), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }
 
 // NativeFixturePaths binds the fixture values for one test host.

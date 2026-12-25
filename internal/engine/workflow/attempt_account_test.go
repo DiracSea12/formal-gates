@@ -122,7 +122,7 @@ func TestUnlimitedAttemptPolicySurvivesInvalidResult(t *testing.T) {
 	attempt.MaxAttempts, attempt.BusinessFailures = 0, 5
 	state.Attempts[attempt.ID] = attempt
 	acceptExecutionFact(t, e, state, executionFact(ref, ExecutionEnded, ExecutionCompleted))
-	if err := state.endInvalidAttempt(attempt.ActionID, "REJECTED", &RejectedError{Code: CodeUnknownAction, Detail: "invalid model evidence"}, WorkerResult{WorkerResultPayload: WorkerResultPayload{Execution: ref}}, 2); err != nil {
+	if _, err := state.endInvalidAttempt(attempt.ActionID, "REJECTED", &RejectedError{Code: CodeUnknownAction, Detail: "invalid model evidence"}, WorkerResult{WorkerResultPayload: WorkerResultPayload{Execution: ref}}, 2); err != nil {
 		t.Fatal(err)
 	}
 	ended := state.Attempts[attempt.ID]

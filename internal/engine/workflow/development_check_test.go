@@ -9,6 +9,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/settings"
 )
 
 func developmentCheckState(t *testing.T, configure ...func(*developmentplan.GranularityReview)) (*State, developmentplan.DevelopmentBatch, TaskKey) {
@@ -25,6 +26,8 @@ func developmentCheckState(t *testing.T, configure ...func(*developmentplan.Gran
 	binding := WorkBinding{Task: task, PlanRequest: developmentplan.ContractDigest(plan), BatchID: batch.ID, RequirementRevision: "req", Generation: 1, WorkspaceID: "edit"}
 	source := WorkerResult{WorkerResultPayload: WorkerResultPayload{ActionID: "edit-action", Outcome: OutcomePass, Validation: &ValidationResult{Binding: binding, Status: "PASS", Development: &DevelopmentEvidence{Paths: []string{"app.txt"}, Completion: &developmentplan.DevelopmentCompletion{Handoff: "ready"}}}}}
 	s := &State{RunID: "run", NativeRoot: t.TempDir(), Validation: &Validation{RequirementRevision: "req", Generation: 1}, Results: map[string]WorkerResult{"edit-action": source, "readiness": {WorkerResultPayload: WorkerResultPayload{ActionID: "readiness", Outcome: OutcomePass, Review: &ReviewResultEvidence{Action: review.StartReadiness, GranularityReview: plan}}}}, DispatchBindings: map[string]WorkBinding{"edit-action": binding}, NativeResources: map[string]NativeResource{"edit": {ID: "edit", Owner: "run", Status: "READY", Identity: "base"}}, PendingHostActions: map[string]HostActionIntent{}, HostActionReceipts: map[string]HostActionReceipt{}}
+	s.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.DefaultConfiguration())}
+	s.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 	s.Decisions = map[string]RecordedDecision{}
 	s.Tasks = map[TaskKey]Task{task: {Status: TaskTerminal, Generation: 1}}
 	s.RequirementRevisions = []ConfirmedRevision{{Revision: "req"}}
@@ -225,8 +228,8 @@ func TestDevelopmentCheckSharedFrontierFreezesAfterWriters(t *testing.T) {
 	}
 	dependent := s.currentPlanTask(cd, plan, "consumer")
 	blocked := s.currentPlanTask(cd, plan, "blocked")
-	// Native workspaces are orthogonal to the dependency verdict in this projection.
-	s.NativeRoot = ""
+	s.InitialSnapshot = "base"
+	prepareWorkspace(t, s, dependent, cd)
 	view := PlanningState{RequiredTasks: map[definition.StepID][]RequiredTask{}}
 	s.projectDevelopmentTasks(&view, cd)
 	found := map[TaskKey]WaitReason{}
@@ -469,7 +472,7 @@ func TestIssuedProjectCheckWaitsForOwnReceiptAcrossRecovery(t *testing.T) {
 			s.PendingHostActions[intent.ActionID] = intent
 			delete(s.HostActionReceipts, intent.ActionID)
 			s.setPendingActionsFixture(map[string]PendingAction{action: {ActionID: action, Task: task}})
-			s.setTaskStatus(task, TaskRunning)
+			s.setTaskStatus(task, TaskIssued)
 			engine := &Engine{cfg: Config{Definition: compiledCanonicalWorkflow(t)}}
 			for range 2 {
 				if checksPassed(s, result) || s.developmentResult(task) != nil {
@@ -478,7 +481,7 @@ func TestIssuedProjectCheckWaitsForOwnReceiptAcrossRecovery(t *testing.T) {
 				if changed, err := engine.advanceDevelopmentChecks(s, 2); changed || err != nil {
 					t.Fatal("pending own execution terminalized development or issued another check", changed, err)
 				}
-				if s.TaskStatusOf(task) != TaskRunning || len(s.PendingActions()) != 1 {
+				if s.TaskStatusOf(task) != TaskIssued || len(s.PendingActions()) != 1 {
 					t.Fatal("pending own execution released the original task")
 				}
 				body, err := json.Marshal(s)

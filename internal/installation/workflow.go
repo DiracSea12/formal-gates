@@ -9,7 +9,7 @@ func verifyRegisteredTargetIdentity(record RegistryRecord) error {
 	if err := assertInstallSource(record.Target); err != nil {
 		return fmt.Errorf("UNREGISTERED_INSTALL: registered target is not an installed artifact: %w", err)
 	}
-	observed, err := PackageReceipt(record.Target)
+	observed, err := installedTreeReceipt(record.Target)
 	if err != nil {
 		return fmt.Errorf("UNREGISTERED_INSTALL: registered target identity cannot be read: %w", err)
 	}

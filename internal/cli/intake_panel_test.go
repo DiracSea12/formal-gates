@@ -115,10 +115,6 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			option.Bootstrap = true
-			if _, err := installation.Install(option); err != nil {
-				t.Fatal(err)
-			}
 			setIntakePanelPreference(t, root, true)
 			mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Keep the original input and return the documented result."))
 			commitWorkflowInputs(t, root)
@@ -228,7 +224,7 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 					t.Fatal(err)
 				}
 			}
-			if _, result, err := panel.WaitWindowOn(ctx, service.Instance, peer.window.ID); err != nil || result == nil {
+			if result, err := panel.WaitWindowOn(ctx, service.Instance, peer.window.ID); err != nil || result == nil {
 				t.Fatal("original window did not resolve", result, err)
 			}
 

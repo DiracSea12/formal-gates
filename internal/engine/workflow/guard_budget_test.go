@@ -40,7 +40,7 @@ func guardPipelineFixture(t *testing.T) (*fixtureEngine, *State, TaskKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := NewState(*view)
+	state := newRunState(*view)
 	state.RunID = "guard-run"
 	state.RunProvider = testProvider
 	state.IntakeReceipt = &IntakeReceipt{
@@ -457,7 +457,7 @@ func TestGuardBasisKeepsEstablishedRepairAcrossWaveRegression(t *testing.T) {
 func TestGuardEnvelopeLeavesSeriesCountersSole(t *testing.T) {
 	t.Parallel()
 	engine, state, qaTask := guardPipelineFixture(t)
-	state.ReviewSeries = review.NewSet()
+	state.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0)
 	originalAttempt := state.ActiveAttempts()[qaTask]
 	if err := engine.refreshGuardBudget(state); err != nil {
 		t.Fatalf("refresh: %v", err)
@@ -800,7 +800,7 @@ func guardedFunnelFixture(t *testing.T) (*fixtureEngine, *State, TaskKey) {
 	if err := view.CompleteStep("prep.parse", cd); err != nil {
 		t.Fatal(err)
 	}
-	state := NewState(*view)
+	state := newRunState(*view)
 	state.RunID = "guard-run"
 	state.RunProvider = testProvider
 	state.IntakeReceipt = &IntakeReceipt{

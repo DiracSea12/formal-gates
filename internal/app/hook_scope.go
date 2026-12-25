@@ -61,7 +61,7 @@ func activeRunScope(cwd string, loaded map[string]runScope) runScope {
 
 func readRunScope(root string) runScope {
 	var scope runScope
-	states, _ := nativeRunStates(root, "")
+	states, _ := nativeRunStates(root)
 	known := make(map[string]hookRun, len(states))
 	for _, id := range slices.Sorted(maps.Keys(states)) {
 		state := states[id]

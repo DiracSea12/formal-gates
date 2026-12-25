@@ -24,10 +24,9 @@ func TestSupervisedTransportCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := map[string]any{
-				"kind":   "native",
-				"engine": map[string]any{},
-				"argv":   []string{executable, "-test.run=^TestNativeTransportCleanup$"},
-				"cwd":    root,
+				"kind": "native",
+				"argv": []any{executable, "-test.run=^TestNativeTransportCleanup$"},
+				"cwd":  root,
 				"environment": map[string]any{
 					"OWNED_HELPER_ROLE":      "transport-supervised",
 					"TRANSPORT_CLEANUP_ROOT": root,

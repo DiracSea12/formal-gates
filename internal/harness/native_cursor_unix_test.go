@@ -114,12 +114,13 @@ func TestCursorManagedToolsUseOriginalWorkspaceAndPolicy(t *testing.T) {
 				}
 				return result["permission"] == "allow"
 			}
+			// Only a job that may write runs Cursor's own tools.
 			for _, tool := range []string{"Read", "Write", "Shell", "Grep", "Glob", "LS", "SemanticSearch"} {
-				if permission("preToolUse", tool, "", workspace) {
-					t.Fatalf("builtin %s was allowed", tool)
+				if allowed := permission("preToolUse", tool, "", workspace); allowed == readOnly {
+					t.Fatalf("builtin %s permission = %t", tool, allowed)
 				}
 			}
-			if permission("preToolUse", "MCP:workspace", "", t.TempDir()) {
+			if permission("beforeMCPExecution", "workspace", registeredServer, t.TempDir()) {
 				t.Fatal("another workspace was allowed")
 			}
 			call := func(server string, arguments any) map[string]any {
@@ -462,7 +463,7 @@ func newCursorScenario(t *testing.T, uuid, model, effort string, readOnly bool) 
 	}
 	nativeConfig := map[string]any{"model": map[string]any{"modelId": model, "displayModelId": model, "displayName": display, "aliases": []any{"model-alias"}}, "selectedModel": map[string]any{"modelId": model, "parameters": parameters}, "apiKey": "secret-not-evidence"}
 	init := map[string]any{"type": "system", "subtype": "init", "session_id": uuid, "cwd": workspace, "model": display, "permissionMode": "default"}
-	answer := map[string]any{"findings": []any{map[string]any{"severity": "P3", "message": "native " + uuid + " " + model}}}
+	answer := map[string]any{"findings": []any{peerFinding("native " + uuid + " " + model)}}
 	terminal := map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": uuid, "request_id": "request-" + uuid, "result": "Semantic result submitted.", "usage": map[string]any{"inputTokens": len(uuid), "outputTokens": len(model)}}
 	sum := md5.Sum([]byte(workspace))
 	store := filepath.Join(config, "chats", hex.EncodeToString(sum[:]), uuid, "store.db")
@@ -509,11 +510,37 @@ func cursorCalls(t *testing.T, s *cursorScenario) int {
 	}
 	return bytes.Count(body, []byte("\n"))
 }
+
+// continueFrom issues the request that carries on from a completed execution.
+func (s *cursorScenario) continueFrom(t *testing.T, continuation any) {
+	t.Helper()
+	s.request["engine"] = issuedEngine(t, "continued", s.request["read_only"] == true)
+	s.request["sourceResult"] = "original-result"
+	s.request["continuation"] = continuation
+}
+
+// execute runs the scenario's request in this process, which stands in for the
+// supervisor that owns a job once its run admitted it.
+func (s *cursorScenario) execute() (map[string]any, error) {
+	if err := writeAtomicJSON(filepath.Join(s.directory, "process.json"), map[string]any{"pid": os.Getpid()}); err != nil {
+		return nil, err
+	}
+	return cursorNative.run(s.request, s.directory, ExecutionServices{WorkspacePaths: func(map[string]any) ([]string, error) { return []string{}, nil }})
+}
+
+// resume prepares the scenario to continue its own completed execution.
 func (s *cursorScenario) resume(t *testing.T) {
 	t.Helper()
-	s.request["identity"] = s.peer.UUID
-	s.request["native_store"] = s.peer.Store
+	continuation, err := cursorContinuationEvidence(s.directory, s.peer.UUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.continueFrom(t, codexPlain(t, continuation))
+	if s.request["read_only"] != true {
+		s.peer.Semantics = map[string]any{"interruptionReason": "The task needs a user decision"}
+	}
 	s.peer.ExpectedContext = s.peer.UUID + ":completed"
+	objectOrEmpty(s.peer.Events[len(s.peer.Events)-1])["request_id"] = "continued-" + s.peer.UUID
 	s.directory = filepath.Join(filepath.Dir(s.directory), "continued")
 	os.MkdirAll(s.directory, 0o755)
 	s.save(t)
@@ -595,7 +622,7 @@ func TestCursorNewResumeAndOriginalObservation(t *testing.T) {
 				}
 			}
 			s.resume(t)
-			continued, err := runNativeJob(s.directory, ExecutionServices{})
+			continued, err := s.execute()
 			if err != nil || continued["identity"] != uuid {
 				t.Fatalf("resume %v %v", continued, err)
 			}
@@ -629,7 +656,7 @@ func TestCursorDefaultSelectionAndFreshIdentity(t *testing.T) {
 		t.Fatal("default request invented a native model override")
 	}
 	first.resume(t)
-	if _, err := runNativeJob(first.directory, ExecutionServices{}); err != nil {
+	if _, err := first.execute(); err != nil {
 		t.Fatal(err)
 	}
 	second := newCursorScenario(t, "22222222-2222-4222-8222-222222222222", "model-b", "low", false)
@@ -683,7 +710,7 @@ func TestCursorDirectEntryCarriesEveryCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.resume(t)
-	if _, err := runNativeJob(s.directory, ExecutionServices{}); err != nil {
+	if _, err := s.execute(); err != nil {
 		t.Fatal(err)
 	}
 	if cursorCalls(t, s) != 3 {
@@ -740,7 +767,7 @@ func TestCursorNativeRefusals(t *testing.T) {
 		{"repeated-init", "native init", func(s *cursorScenario) {
 			s.peer.Events = []any{s.peer.Events[0], s.peer.Events[0], s.peer.Events[1]}
 		}},
-		{"no-init", "CURSOR_RESULT", func(s *cursorScenario) { s.peer.Events = s.peer.Events[1:] }},
+		{"no-init", "lacks its original session/request identity", func(s *cursorScenario) { s.peer.Events = s.peer.Events[1:] }},
 		{"no-terminal", "terminal result is missing", func(s *cursorScenario) { s.peer.Events = s.peer.Events[:1] }},
 		{"hook-only", "terminal result is missing", func(s *cursorScenario) {
 			s.peer.Events = []any{map[string]any{"hook_event_name": "subagentStop", "conversation_id": s.peer.UUID, "subagent_id": "child", "summary": "PASS"}}
@@ -776,9 +803,8 @@ func TestCursorNativeRefusals(t *testing.T) {
 		{"stale-parameter-model", "model and parameters differ", func(s *cursorScenario) { getOf(s.peer.Config, "selectedModel").(map[string]any)["modelId"] = "other" }},
 		{"conflicting-effort", "conflicting effort", func(s *cursorScenario) { s.request["model"] = "model-a[effort=low]" }},
 		{"effort-without-model", "requires an explicit model", func(s *cursorScenario) { s.request["model"] = "" }},
-		{"wrong-resume-store", "saved native store", func(s *cursorScenario) {
-			s.request["identity"] = s.peer.UUID
-			s.request["native_store"] = "/another/store.db"
+		{"wrong-resume-store", "original session store differs", func(s *cursorScenario) {
+			s.continueFrom(t, map[string]any{"provider": "cursor", "payload": map[string]any{"sessionId": s.peer.UUID, "requestId": "request-" + s.peer.UUID, "store": "/another/store.db"}})
 		}},
 		{"missing-submission", "NATIVE_RESULT", func(s *cursorScenario) { s.peer.Semantics = nil }},
 	}
@@ -787,7 +813,7 @@ func TestCursorNativeRefusals(t *testing.T) {
 			s := newCursorScenario(t, "11111111-1111-4111-8111-111111111111", "model-a", "high", true)
 			tc.change(s)
 			s.save(t)
-			_, err := runNativeJob(s.directory, ExecutionServices{})
+			_, err := s.execute()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error %v want %s", err, tc.want)
 			}
@@ -834,7 +860,7 @@ func TestCursorBracketParametersAndAlias(t *testing.T) {
 	s.resume(t)
 	s.request["model"] = "model-alias"
 	s.save(t)
-	if _, err := runNativeJob(s.directory, ExecutionServices{}); err != nil {
+	if _, err := s.execute(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1031,8 +1057,6 @@ func TestCursorOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(s.directory, "source.json")); !os.IsNotExist(err) {
 					t.Fatal("cancelled native trajectory published an accepted source")
 				}
-				s.request["identity"] = s.peer.UUID
-				s.request["native_store"] = s.peer.Store
 				s.peer.ExpectedContext = s.peer.UUID + ":initialized"
 				s.peer.Wait = false
 				s.peer.BeforeInit = ""
@@ -1069,7 +1093,7 @@ func TestCursorAbsentModelOptionsUseNativeSelection(t *testing.T) {
 		t.Fatalf("absent native overrides: %v %v argv=%q", source, err, s.peer.Args)
 	}
 	s.resume(t)
-	continued, err := runNativeJob(s.directory, ExecutionServices{})
+	continued, err := s.execute()
 	if err != nil || continued["identity"] != source["identity"] || continued["native_store"] != source["native_store"] || getOf(continued["selection"], "model") != "native-default" || cursorCalls(t, s) != 3 {
 		t.Fatalf("absent native continuation: %v %v", continued, err)
 	}
@@ -1183,6 +1207,7 @@ func cursorInvocationServices(directory string) ExecutionServices {
 			}
 			return worker.WorkspaceAccess{}, nil
 		},
+		RecordToolWrite: func(string, map[string]any, map[string]any) error { return nil },
 	}
 }
 
@@ -1296,7 +1321,7 @@ func TestCursorPathFreezePreservesIndependentRootsAndSiblingProofs(t *testing.T)
 		t.Setenv(key, value)
 	}
 	cap := int64(4000)
-	effective := settings.Effective{Values: settings.Values{Native: map[string]string{"workbuddyExecutable": "/missing/unselected", "zcodeExecutable": "/missing/unselected"}, Model: "chosen", ReasoningEffort: "high", Capacity: 3, QACapacity: 2, TokenCap: &cap}, Sources: map[string]string{"cursorExecutable": "default", "cursorHome": "default", "model": "project-config"}, Files: []string{"project-config"}}
+	effective := settings.Effective{Values: settings.Values{Native: map[string]string{"cursorExecutable": "cursor-agent", "workbuddyExecutable": "/missing/unselected", "zcodeExecutable": "/missing/unselected"}, Model: "chosen", ReasoningEffort: "high", Capacity: 3, QACapacity: 2, TokenCap: &cap}, Sources: map[string]string{"cursorExecutable": "default", "cursorHome": "default", "model": "project-config"}, Files: []string{"project-config"}}
 	frozen, err := settings.Freeze("cursor", effective)
 	if err != nil {
 		t.Fatal(err)
@@ -1444,7 +1469,7 @@ func TestCursorPathFreezeProbeConsumesRestoredEnvironment(t *testing.T) {
 	for key, value := range s.peer.Environment {
 		t.Setenv(key, value)
 	}
-	frozen, err := settings.Freeze("cursor", settings.Effective{})
+	frozen, err := settings.Freeze("cursor", settings.Effective{Values: loadedNativeValues(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

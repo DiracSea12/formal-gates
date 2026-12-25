@@ -11,10 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
@@ -61,8 +59,8 @@ func TestGateAdmissionSerializesSourcePublicationThroughClaim(t *testing.T) {
 	writeGateBody(t, project, "quality", "body at entry")
 	entered := make(chan struct{})
 	resume := make(chan struct{})
-	installGateClaimFault(t, d, func(point persistence.FaultPoint) error {
-		if point != persistence.FaultIntentBefore {
+	interruptCommits(t, d.f, func(point testkit.FaultPoint) error {
+		if point != testkit.FaultBeforeCommit {
 			return nil
 		}
 		snapshot, err := d.f.engine.Load()
@@ -234,23 +232,6 @@ func TestGateAdmissionRejectsSupersededUnclaimedMaterial(t *testing.T) {
 	if !bytes.Equal(original, readWorkerFile(t, preview.Path)) {
 		t.Fatal("claim rewrote original preview evidence")
 	}
-}
-
-func installGateClaimFault(t *testing.T, d *validationDriver, inject func(persistence.FaultPoint) error) {
-	t.Helper()
-	f := d.f
-	store, err := persistence.NewStore(f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: f.envelope.PackageDigest, DefinitionSource: f.envelope.DefinitionSource, InstalledTargetIdentity: f.envelope.InstalledTargetIdentity, AcquireAdmission: f.admission.acquire, FaultInjector: inject}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	configuration := workflow.Config{}
-	configuration.Definition, configuration.Registry = f.definition, definition.WorkflowRegistry()
-	configuration.NativeRoot, configuration.Capacity = f.root, storedRunCapacity(t, f)
-	engine, err := runstate.New(store, configuration, f.dependencies.runSources(f.root, f.admission, f.runtimeFiles))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.store, f.engine = store, engine
 }
 
 func writeGateBody(t *testing.T, directory, id, body string) {

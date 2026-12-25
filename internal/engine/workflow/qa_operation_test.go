@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
 	commandfixture "formal-gates/internal/engine/testkit/command"
+	"formal-gates/internal/settings"
 )
 
 func qaOperationState(t *testing.T) (*State, *definition.CompiledDefinition, *ValidationTarget) {
@@ -1119,6 +1120,8 @@ func TestRepairComparisonStopsAfterGoTestDidNotExecute(t *testing.T) {
 			s.Results[original.ActionID] = edit
 			s.DispatchBindings[original.ActionID] = edit.Validation.Binding
 
+			s.AppliedConfigurations = []AppliedConfiguration{appliedAt(1, settings.DefaultConfiguration())}
+			s.ReviewSeries = review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 1)
 			s.normalizeCollections()
 			store := mustStore(t, t.TempDir())
 			engine, err := newFixtureEngine(store, Config{Definition: cd, Registry: definition.WorkflowRegistry()})

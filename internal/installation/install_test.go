@@ -37,7 +37,7 @@ func TestInstallRestoresNativeHostScriptsAfterInterruptedReplacement(t *testing.
 				t.Fatal(err)
 			}
 			target := installed.Targets[0].TargetPath
-			before, err := PackageReceipt(target)
+			before, err := installedTreeReceipt(target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -51,7 +51,7 @@ func TestInstallRestoresNativeHostScriptsAfterInterruptedReplacement(t *testing.
 			if _, err := Install(options); err == nil || !strings.Contains(err.Error(), "deterministic install fault") {
 				t.Fatalf("replacement was not interrupted at %s: %v", fault, err)
 			}
-			after, err := PackageReceipt(target)
+			after, err := installedTreeReceipt(target)
 			if err != nil || after.Digest != before.Digest {
 				t.Fatalf("interrupted replacement changed installed bytes: before=%s after=%s err=%v", before.Digest, after.Digest, err)
 			}
@@ -78,7 +78,7 @@ func TestInstallRestoresNativeHostScriptsAfterInterruptedReplacement(t *testing.
 	}
 }
 
-func TestFirstInstallAllowsUnboundRunAndBootstrapPreservesIdentity(t *testing.T) {
+func TestFirstInstallAllowsUnboundRun(t *testing.T) {
 	t.Parallel()
 	source := copyPackageFixture(t)
 	project := t.TempDir()
@@ -113,31 +113,6 @@ func TestFirstInstallAllowsUnboundRunAndBootstrapPreservesIdentity(t *testing.T)
 	if string(afterState) != string(beforeState) {
 		t.Fatal("install changed the active run state")
 	}
-
-	bootstrapProject := t.TempDir()
-	bootstrapRegistry := filepath.Join(t.TempDir(), "registry.json")
-	bootstrapLauncher := filepath.Join(t.TempDir(), "bin", NativeBinaryName())
-	if _, err := Install(InstallOptions{
-		Source: source, Host: "claude", Scope: "project", Project: bootstrapProject,
-		RegistryPath: bootstrapRegistry, BinaryTarget: bootstrapLauncher, Force: true, SkipHooks: true,
-	}); err != nil {
-		t.Fatalf("bootstrap fixture install failed: %v", err)
-	}
-	bootstrapState := filepath.Join(bootstrapProject, ".gates", "tmp", "active-run", "state.json")
-	if err := os.MkdirAll(filepath.Dir(bootstrapState), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(bootstrapState, []byte(`{"runId":"active-run","status":"ACTIVE"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := Install(InstallOptions{
-		Source: source, Host: "claude", Scope: "project", Project: bootstrapProject,
-		RegistryPath: bootstrapRegistry, BinaryTarget: bootstrapLauncher, Bootstrap: true,
-		Force: true, SkipHooks: true,
-	}); err != nil {
-		t.Fatalf("bootstrap was unexpectedly fenced by an active run: %v", err)
-	}
 }
 
 func TestInstallRejectsActiveRunFromRelatedRegistryRecord(t *testing.T) {
@@ -165,19 +140,9 @@ func TestInstallRejectsActiveRunFromRelatedRegistryRecord(t *testing.T) {
 	}
 
 	project := t.TempDir()
-	stateRoot := filepath.Join(project, ".gates")
 	related := document.Records[0]
 	related.ID += "-project-related"
 	related.ProjectRoot = project
-	related.StateRoot = stateRoot
-	related.ResourceRoot = filepath.Join(project, ".formal-gates-resources")
-	related.CanonicalPaths = make(map[string]string, len(document.Records[0].CanonicalPaths))
-	for key, value := range document.Records[0].CanonicalPaths {
-		related.CanonicalPaths[key] = value
-	}
-	related.CanonicalPaths["projectRoot"] = vcs.CanonicalPath(related.ProjectRoot)
-	related.CanonicalPaths["stateRoot"] = vcs.CanonicalPath(related.StateRoot)
-	related.CanonicalPaths["resourceRoot"] = vcs.CanonicalPath(related.ResourceRoot)
 	registryUnlock, err := acquireRegistryLock(registry)
 	if err != nil {
 		t.Fatal(err)

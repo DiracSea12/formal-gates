@@ -193,7 +193,7 @@ func TestNativeCompletionWithoutSubmissionPreservesIssuedEvidence(t *testing.T) 
 			d.f.dependencies.VerifyExecutionObservation = verify
 			observe := func() AdvanceResult {
 				t.Helper()
-				result, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, *ended.Execution, host.Call{})
+				result, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, operation.Ref, *ended.Execution, host.Call{})
 				if err != nil || result.Acceptance == nil || result.Acceptance.Status != "ACCEPTED" {
 					t.Fatalf("original completion was not accepted: %+v %v", result.Acceptance, err)
 				}
@@ -242,7 +242,7 @@ func TestNativeCompletionWithoutSubmissionPreservesIssuedEvidence(t *testing.T) 
 				}
 				wrong := *ended.Execution
 				wrong.RequestDigest = "different-original-request"
-				if _, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, wrong, host.Call{}); err == nil || !bytes.Equal(saved, readWorkerFile(t, statePath)) {
+				if _, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, operation.Ref, wrong, host.Call{}); err == nil || !bytes.Equal(saved, readWorkerFile(t, statePath)) {
 					t.Fatal("mismatched native completion changed authoritative state", err)
 				}
 			}

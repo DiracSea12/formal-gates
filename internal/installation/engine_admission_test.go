@@ -25,7 +25,7 @@ func TestResolveEngineAdmissionUsesCanonicalGlobalBinding(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	target, packageDigest := installedAdmissionTarget(t)
-	installed, err := PackageReceipt(target)
+	installed, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,11 +43,6 @@ func TestResolveEngineAdmissionUsesCanonicalGlobalBinding(t *testing.T) {
 	doc := RegistryDocument{SchemaVersion: RegistrySchemaVersion, Epoch: 1, Records: []RegistryRecord{global}}
 	data, _ := json.Marshal(doc)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	receipt := BootstrapReceipt{Accepted: true, PackageDigest: global.PackageDigest, Records: []RegistryRecord{global}}
-	receiptData, _ := json.Marshal(receipt)
-	if err := os.WriteFile(path+".bootstrap.json", receiptData, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, project := range []string{projectOne, projectTwo} {
@@ -342,7 +337,7 @@ func TestEngineAdmissionNormalizesRegisteredHostAliases(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	target, packageDigest := installedAdmissionTarget(t)
-	installed, err := PackageReceipt(target)
+	installed, err := installedTreeReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,17 +355,12 @@ func TestEngineAdmissionNormalizesRegisteredHostAliases(t *testing.T) {
 		for _, alias := range descriptor.Aliases {
 			t.Run(descriptor.ID+"/"+alias, func(t *testing.T) {
 				record.Host = " " + strings.ToUpper(alias) + " "
-				for filename, value := range map[string]any{
-					path:                     RegistryDocument{SchemaVersion: RegistrySchemaVersion, Epoch: 1, Records: []RegistryRecord{record}},
-					path + ".bootstrap.json": BootstrapReceipt{Accepted: true, PackageDigest: record.PackageDigest, Records: []RegistryRecord{record}},
-				} {
-					data, err := json.Marshal(value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filename, data, 0o600); err != nil {
-						t.Fatal(err)
-					}
+				data, err := json.Marshal(RegistryDocument{SchemaVersion: RegistrySchemaVersion, Epoch: 1, Records: []RegistryRecord{record}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
 				}
 				admission, err := ResolveEngineAdmission(t.TempDir(), target)
 				if err != nil || admission.Provider != descriptor.ID || admission.RecordID != record.ID {
@@ -386,13 +376,10 @@ func TestEngineAdmissionNormalizesRegisteredHostAliases(t *testing.T) {
 }
 
 func admissionRepairRecord(target, launcher, project string) RegistryRecord {
-	stateRoot := filepath.Join(project, ".gates")
-	resourceRoot := filepath.Join(project, ".formal-gates-resources")
 	return RegistryRecord{
 		ID: "claude-global-target", Target: target, LauncherPath: launcher, Scope: "global", Host: "claude",
-		ProjectRoot: project, StateRoot: stateRoot, ResourceRoot: resourceRoot, RuntimeSibling: filepath.Dir(target), Status: "active",
+		ProjectRoot: vcs.CanonicalPath(project), Status: "active",
 		VCSIdentity: "git:test", Generation: 1, Lease: "lease", Token: "token",
-		CanonicalPaths: map[string]string{"target": vcs.CanonicalPath(target), "launcher": vcs.CanonicalPath(launcher), "projectRoot": vcs.CanonicalPath(project), "stateRoot": vcs.CanonicalPath(stateRoot), "resourceRoot": vcs.CanonicalPath(resourceRoot), "runtimeSibling": vcs.CanonicalPath(filepath.Dir(target))},
 	}
 }
 
@@ -442,7 +429,7 @@ func TestProjectRuntimeFilesCollectsInstalledHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, target := range targets {
-			installed, err := PackageReceipt(target)
+			installed, err := installedTreeReceipt(target)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -32,6 +32,8 @@ type stagedInstallTree struct {
 	Destination string
 	Temp        string
 	Digest      string
+	// RuntimeOnly marks the tree a host runs, whose gate files stay locked while
+	// it is switched. The journal format fixes the field name.
 	RuntimeOnly bool
 	binary      *os.File
 	gateUnlock  func()
@@ -48,19 +50,15 @@ func prepareInstallTree(candidate stagedInstallTree, source PackageReceiptReport
 	if err := os.MkdirAll(filepath.Dir(candidate.Destination), 0o700); err != nil {
 		return stagedInstallTree{}, err
 	}
-	entries, err := selectInstallPackageFiles(source, candidate.RuntimeOnly)
-	if err != nil {
+	if err := copyInstallPackageFiles(candidate.Source, candidate.Temp, source.Entries); err != nil {
 		return stagedInstallTree{}, err
 	}
-	if err := copyInstallPackageFiles(candidate.Source, candidate.Temp, entries); err != nil {
-		return stagedInstallTree{}, err
-	}
-	receipt, err := PackageReceipt(candidate.Temp, candidate.Source)
+	receipt, err := installedTreeReceipt(candidate.Temp, candidate.Source)
 	if err != nil {
 		_ = os.RemoveAll(candidate.Temp)
 		return stagedInstallTree{}, fmt.Errorf("prepared install package validation failed: %w", err)
 	}
-	if !sameInstallPackageFiles(entries, receipt.Entries) {
+	if !sameInstallPackageFiles(source.Entries, receipt.Entries) {
 		_ = os.RemoveAll(candidate.Temp)
 		return stagedInstallTree{}, fmt.Errorf("prepared install package differs from source package")
 	}
@@ -81,7 +79,7 @@ func preserveStagedPrompts(candidate stagedInstallTree, prompts preservedPrompts
 		}
 	}
 	if len(prompts.entries) != 0 || len(prompts.deleted) != 0 {
-		receipt, err := PackageReceipt(candidate.Temp, candidate.Source)
+		receipt, err := installedTreeReceipt(candidate.Temp, candidate.Source)
 		if err != nil {
 			return candidate, err
 		}
@@ -136,7 +134,7 @@ func discardPreparedInstall(path string, journal outerInstallJournal) error {
 	if err := persistOuterJournal(path, journal); err != nil {
 		return err
 	}
-	return cleanupOuterJournal(path, journal)
+	return cleanupOuterJournal(path, journal, true)
 }
 
 // Reservations reject existing runtime readers and prevent new executable
@@ -246,9 +244,12 @@ func verifySwitchedInstallTree(candidate stagedInstallTree) error {
 			return err
 		}
 	}
-	installed, err := validateInstallPackage(candidate.Destination, candidate.Source)
-	if err != nil {
+	if err := validateInstallPackage(candidate.Destination); err != nil {
 		return fmt.Errorf("switched install package validation failed: %w", err)
+	}
+	installed, err := installedTreeReceipt(candidate.Destination, candidate.Source)
+	if err != nil {
+		return err
 	}
 	if installed.Digest != candidate.Digest {
 		return fmt.Errorf("switched install package digest mismatch: prepared %s, installed %s", candidate.Digest, installed.Digest)
@@ -260,38 +261,11 @@ func verifySwitchedInstallTree(candidate stagedInstallTree) error {
 	return nil
 }
 
-// PackageReceipt owns the immutable input set. The package manifest selects
-// which of those files belong in a host installation.
-func installPackageFiles(source string, runtimeOnly bool) ([]PackageEntry, error) {
-	receipt, err := PackageReceipt(source)
-	if err != nil {
-		return nil, err
-	}
-	return selectInstallPackageFiles(receipt, runtimeOnly)
-}
-
-func selectInstallPackageFiles(receipt PackageReceiptReport, runtimeOnly bool) ([]PackageEntry, error) {
-	doc, err := loadPackageManifest(receipt.Root)
-	if err != nil {
-		return nil, err
-	}
-	if !runtimeOnly {
-		return receipt.Entries, nil
-	}
-	selected := make([]PackageEntry, 0)
-	for _, entry := range receipt.Entries {
-		if manifestContainsPath(doc.Parts, entry.Path, false) && (!isScriptRuntimeExtension(entry.Path) || slices.Contains(doc.Parts, entry.Path)) {
-			selected = append(selected, entry)
-		}
-	}
-	return selected, nil
-}
-
 // Installed identity covers the declared package and installer-owned host
 // files. The observed receipt also carries host-created runtime files for
 // project discovery; those files are not published package inputs.
 func installedPackageReceipt(root, host string, disjointFrom ...string) (observed, identity PackageReceiptReport, err error) {
-	observed, err = PackageReceipt(root, disjointFrom...)
+	observed, err = installedTreeReceipt(root, disjointFrom...)
 	if err != nil {
 		return observed, identity, err
 	}
@@ -349,11 +323,7 @@ func copyInstallPackageFiles(source, target string, entries []PackageEntry) erro
 	}
 	// Declared empty directories are package shape; file receipts own bytes.
 	for _, part := range doc.Parts {
-		local := filepath.FromSlash(strings.TrimSuffix(part, "/"))
-		if !filepath.IsLocal(local) || local == "." || filepath.ToSlash(filepath.Clean(local)) != strings.TrimSuffix(part, "/") {
-			return fmt.Errorf("manifest package part is not a package-local path: %q", part)
-		}
-		if strings.HasSuffix(part, "/") && !excludedPackagePath(strings.TrimSuffix(part, "/"), true) {
+		if strings.HasSuffix(part, "/") {
 			if err := os.MkdirAll(filepath.Join(target, filepath.FromSlash(part)), 0o700); err != nil {
 				return err
 			}
@@ -694,19 +664,16 @@ type outerFileSnapshot struct {
 }
 
 type outerTargetSnapshot struct {
-	TargetPath      string              `json:"targetPath"`
-	HookPath        string              `json:"hookPath,omitempty"`
-	HookStatePath   string              `json:"hookStatePath,omitempty"`
-	RulePath        string              `json:"rulePath,omitempty"`
-	ResourcePath    string              `json:"resourcePath,omitempty"`
-	ResourceExisted bool                `json:"resourceExisted,omitempty"`
-	ResourceMode    uint32              `json:"resourceMode,omitempty"`
-	Tree            outerTreeSnapshot   `json:"tree"`
-	Hook            outerFileSnapshot   `json:"hook"`
-	HookState       outerFileSnapshot   `json:"hookState"`
-	Rule            outerFileSnapshot   `json:"rule"`
-	Control         *outerFileSnapshot  `json:"control,omitempty"`
-	Controls        []outerFileSnapshot `json:"controls,omitempty"`
+	TargetPath    string              `json:"targetPath"`
+	HookPath      string              `json:"hookPath,omitempty"`
+	HookStatePath string              `json:"hookStatePath,omitempty"`
+	RulePath      string              `json:"rulePath,omitempty"`
+	Tree          outerTreeSnapshot   `json:"tree"`
+	Hook          outerFileSnapshot   `json:"hook"`
+	HookState     outerFileSnapshot   `json:"hookState"`
+	Rule          outerFileSnapshot   `json:"rule"`
+	Control       *outerFileSnapshot  `json:"control,omitempty"`
+	Controls      []outerFileSnapshot `json:"controls,omitempty"`
 }
 
 func installOuterJournalPath(registryPath string) string {
@@ -739,8 +706,11 @@ func (journal outerInstallJournal) publicationPayload(index int) string {
 
 func finishInstallPublication(path string, journal outerInstallJournal) error {
 	first := 0
-	if journal.PreparedInstall != nil {
-		first = journal.PreparedInstall.HostFiles
+	if plan := journal.PreparedInstall; plan != nil {
+		first = plan.HostFiles
+		for _, record := range plan.Registry.Records {
+			removeEmptyDirectory(record.ResourceRoot())
+		}
 	}
 	if err := publishInstallFiles(journal, first, len(journal.Publication)); err != nil {
 		return err
@@ -749,7 +719,7 @@ func finishInstallPublication(path string, journal outerInstallJournal) error {
 	if err := persistOuterJournal(path, journal); err != nil {
 		return err
 	}
-	return cleanupOuterJournal(path, journal)
+	return cleanupOuterJournal(path, journal, true)
 }
 
 type installPublicationConflict struct{ path string }
@@ -1087,16 +1057,6 @@ func restoreOuterJournal(path string, journal outerInstallJournal, recovered boo
 				}
 			}
 		}
-		if journal.Operation == "uninstall" && target.ResourceExisted && target.ResourcePath != "" {
-			if err := os.MkdirAll(target.ResourcePath, os.FileMode(target.ResourceMode)); err != nil && firstErr == nil {
-				firstErr = err
-			}
-			if err := os.Chmod(target.ResourcePath, os.FileMode(target.ResourceMode)); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		} else if !target.ResourceExisted {
-			removeEmptyDirectory(target.ResourcePath)
-		}
 	}
 	if err := restoreOuterTree(path, &journal, journal.Release); err != nil && firstErr == nil {
 		firstErr = err
@@ -1132,79 +1092,86 @@ func restoreOuterJournal(path string, journal outerInstallJournal, recovered boo
 	return discardPreparedInstall(path, journal)
 }
 
-func cleanupOuterJournal(path string, journal outerInstallJournal) error {
-	if journal.Operation == "uninstall" {
-		for _, target := range journal.Targets {
-			if target.Tree.Path == "" || exists(target.Tree.Path) {
-				continue
-			}
-			lock, err := prompts.PackageGateLockPath(target.Tree.Path)
-			if err != nil {
-				return err
-			}
-			if err := coordination.RetirePath(lock); err != nil && !os.IsNotExist(err) {
+const installCleanupErrorName = "cleanup.error.log"
+
+// cleanupOuterJournal removes what a committed transaction leaves behind. Its
+// result stands whatever happens here: a path that cannot be removed yet keeps
+// the journal for the next maintenance, start or advancement, with the reason in
+// the transaction directory. Only a journal that cannot be written is an error.
+// scheduleOnExit also lets the platform continue once this process has exited.
+func cleanupOuterJournal(path string, journal outerInstallJournal, scheduleOnExit bool) error {
+	var unfinished error
+	if journal.ReleaseToRetire != "" {
+		if unfinished = retireCommittedRelease(&journal); unfinished == nil {
+			if err := persistOuterJournal(path, journal); err != nil {
 				return err
 			}
 		}
 	}
-	return cleanRetiredInstallation(path, journal, true)
+	if journal.Operation == "uninstall" {
+		unfinished = errors.Join(unfinished, retireUninstalledGateLocks(journal.Targets))
+	}
+	for _, staged := range journal.Staged {
+		unfinished = errors.Join(unfinished, removeStagedPath(staged))
+	}
+	if unfinished == nil {
+		unfinished = os.RemoveAll(journal.TransactionRoot)
+	}
+	if unfinished == nil {
+		unfinished = os.Remove(path)
+	}
+	if unfinished == nil {
+		return nil
+	}
+	// The continuation removes staged paths only, so a release still under its
+	// registered name waits for the next entry.
+	if scheduleOnExit && journal.ReleaseToRetire == "" {
+		unfinished = errors.Join(unfinished, deferOuterCleanup(path, journal))
+	}
+	if err := os.MkdirAll(journal.TransactionRoot, 0o700); err == nil {
+		_ = os.WriteFile(filepath.Join(journal.TransactionRoot, installCleanupErrorName), []byte(unfinished.Error()+"\n"), 0o600)
+	}
+	return nil
 }
 
-func cleanRetiredInstallation(path string, journal outerInstallJournal, scheduleOnExit bool) error {
-	if err := retireCommittedRelease(path, &journal); err != nil {
-		if !scheduleOnExit && installBinaryInUse(journal.ReleaseToRetire, err) {
-			return nil
-		}
-		return err
-	}
-	deferred := false
-	for _, staged := range journal.Staged {
-		info, err := os.Lstat(staged)
-		if os.IsNotExist(err) {
+func retireUninstalledGateLocks(targets []outerTargetSnapshot) error {
+	for _, target := range targets {
+		if target.Tree.Path == "" || exists(target.Tree.Path) {
 			continue
 		}
+		lock, err := prompts.PackageGateLockPath(target.Tree.Path)
 		if err != nil {
 			return err
 		}
-		if info.IsDir() {
-			binary := filepath.Join(staged, "bin", NativeBinaryName())
-			if err := removeInstallBinary(binary); err != nil {
-				if installBinaryInUse(binary, err) && validateBinaryFormat(binary) == nil {
-					deferred = true
-					continue
-				}
-				return err
-			}
-			err = os.RemoveAll(staged)
-		} else {
-			err = removeInstallBinary(staged)
-		}
-		if err != nil {
-			if info.Mode().IsRegular() && installBinaryInUse(staged, err) && validateBinaryFormat(staged) == nil {
-				deferred = true
-				continue
-			}
+		if err := coordination.RetirePath(lock); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
-	if deferred {
-		if scheduleOnExit {
-			return deferOuterCleanup(path, journal)
-		}
-		return nil
-	}
-	if err := os.RemoveAll(journal.TransactionRoot); err != nil {
-		return err
-	}
-	return os.Remove(path)
+	return nil
 }
 
-// Only the transaction-owned name can be inherited by another installation.
-func retireCommittedRelease(path string, journal *outerInstallJournal) error {
-	source := journal.ReleaseToRetire
-	if journal.Phase != "committed" || source == "" {
+// removeStagedPath removes the executable of a tree first, so that a package
+// whose program still runs stays complete.
+func removeStagedPath(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := removeInstallBinary(filepath.Join(path, "bin", NativeBinaryName())); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(path)
+}
+
+// retireCommittedRelease moves the superseded release to its transaction-owned
+// name. Only that name can be inherited by another installation.
+func retireCommittedRelease(journal *outerInstallJournal) error {
+	source := journal.ReleaseToRetire
 	retired := retiredInstallTreePath(source, journal.Token)
 	if _, err := os.Lstat(retired); os.IsNotExist(err) {
 		if sourceInfo, err := os.Lstat(source); err == nil && sourceInfo.IsDir() && vcs.CanonicalPath(source) == source {
@@ -1219,7 +1186,7 @@ func retireCommittedRelease(path string, journal *outerInstallJournal) error {
 	}
 	journal.Staged = append(journal.Staged, retired)
 	journal.ReleaseToRetire = ""
-	return persistOuterJournal(path, *journal)
+	return nil
 }
 
 func cleanupAtomicTemps(dir string) {
@@ -1320,7 +1287,7 @@ func reconcileOuterInstallJournal(path string, journal outerInstallJournal, publ
 	if publishingOnly {
 		if !pending {
 			if journal.Phase == "committed" && journal.Operation == "install" && launcherInvocationMatches(journal.Binary.Path) {
-				return recovered, cleanRetiredInstallation(path, journal, false)
+				return recovered, cleanupOuterJournal(path, journal, false)
 			}
 			return recovered, nil
 		}
@@ -1338,7 +1305,7 @@ func reconcileOuterInstallJournal(path string, journal outerInstallJournal, publ
 		}
 	} else if journal.Phase == "committed" {
 		recovered.uninstalled = journal.Operation == "uninstall"
-		if err := cleanupOuterJournal(path, journal); err != nil {
+		if err := cleanupOuterJournal(path, journal, true); err != nil {
 			return recovered, err
 		}
 	} else {

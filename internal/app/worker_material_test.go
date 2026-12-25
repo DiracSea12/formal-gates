@@ -130,7 +130,7 @@ func workerMaterialHostFacade(t *testing.T, provider string, owner OwnerBinding)
 	run("add", "--", ".gates/config.json")
 	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Configured execution")
 	base := run("rev-parse", "HEAD")
-	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: owner, Request: StartRequest{RunID: "worker-material", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: admission, Capacity: 2})
+	f, _, err := startWithSelectedIntake(t, StartOptions{Root: root, Owner: owner, Request: StartRequest{RunID: "worker-material", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestRequirementChangeBeforeFirstDrivePreservesConfirmationBarrier(t *testin
 	document := validationDocument + "\n"
 	sum := sha256.Sum256([]byte(document))
 	pkg := workflow.RequirementDecisionPackage{CandidateRevision: hex.EncodeToString(sum[:]), DeltaDigest: "sha256:document-formatting", ImpactDigest: "sha256:unchanged-command", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved}
-	event, err := workflow.NewRequirementRequestEvent("document-confirmation", pkg, workflow.AskOption{ID: "proceed", Label: "Confirm complete document"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+	event, err := testkit.NewRequirementRequestEvent("document-confirmation", pkg, workflow.AskOption{ID: "proceed", Label: "Confirm complete document"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 	if err != nil {
 		t.Fatal(err)
 	}

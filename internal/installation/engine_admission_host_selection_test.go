@@ -62,10 +62,6 @@ func TestEngineAdmissionSelectsCallingHostBeforeProjectScope(t *testing.T) {
 	}
 	codexGlobal, claudeGlobal := records[host.Codex+"/global"], records[host.Claude+"/global"]
 	dshProject, codexProject := records[host.DeepSeek+"/project"], records[host.Codex+"/project"]
-	bootstrap, err := os.ReadFile(registry + ".bootstrap.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, test := range []struct {
 		name, current, selection string
 		candidates               []RegistryRecord
@@ -115,11 +111,8 @@ func TestEngineAdmissionSelectsCallingHostBeforeProjectScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() {
-				for path, expected := range map[string][]byte{registry: data, registry + ".bootstrap.json": bootstrap} {
-					observed, err := os.ReadFile(path)
-					if err != nil || !bytes.Equal(observed, expected) {
-						t.Errorf("admission changed %s: %v", path, err)
-					}
+				if observed, err := os.ReadFile(registry); err != nil || !bytes.Equal(observed, data) {
+					t.Errorf("admission changed %s: %v", registry, err)
 				}
 			}()
 			resolve := func() (EngineAdmission, error) {
@@ -208,19 +201,6 @@ func TestEngineAdmissionSelectsCallingHostBeforeProjectScope(t *testing.T) {
 		fixtureLauncherInvocation(t, filepath.Join(home, "another-launcher"))
 		if _, err := ResolveEngineAdmission(project, codexGlobal.Target); err == nil || !strings.Contains(err.Error(), "stable launcher") {
 			t.Fatalf("another launcher admitted the installed target: %v", err)
-		}
-	})
-	t.Run("bootstrap receipt remains required", func(t *testing.T) {
-		if err := os.Remove(registry + ".bootstrap.json"); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := os.WriteFile(registry+".bootstrap.json", bootstrap, 0600); err != nil {
-				t.Error(err)
-			}
-		}()
-		if _, err := ResolveEngineAdmission(project, codexGlobal.Target); err == nil || !strings.Contains(err.Error(), "bootstrap receipt is unavailable") {
-			t.Fatalf("target admitted without bootstrap receipt: %v", err)
 		}
 	})
 	t.Run("a new run verifies the installed identity", func(t *testing.T) {

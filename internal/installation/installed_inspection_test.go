@@ -12,12 +12,12 @@ import (
 func installedScriptRuntimeFixture(t *testing.T) string {
 	t.Helper()
 	source := copyPackageFixture(t)
-	entries, err := installPackageFiles(source, true)
+	receipt, err := PackageReceipt(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := t.TempDir()
-	if err := copyInstallPackageFiles(source, target, entries); err != nil {
+	if err := copyInstallPackageFiles(source, target, receipt.Entries); err != nil {
 		t.Fatal(err)
 	}
 	return target
@@ -26,13 +26,13 @@ func installedScriptRuntimeFixture(t *testing.T) string {
 func TestInstalledScriptRuntimeAllowsDeclaredHostAssets(t *testing.T) {
 	t.Parallel()
 	root := installedScriptRuntimeFixture(t)
-	entries, err := installPackageFiles(root, true)
+	receipt, err := PackageReceipt(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, relative := range []string{"internal/harness/native_dsh.mjs", "internal/harness/zcode_credential.mjs", "internal/harness/native_workbuddy.mjs", claudeWorkerDriver.source, codexWorkerDriver.source, dshPluginDriver.source} {
 		declared := false
-		for _, entry := range entries {
+		for _, entry := range receipt.Entries {
 			if entry.Path == relative {
 				declared = true
 				break

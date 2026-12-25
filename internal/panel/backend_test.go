@@ -253,7 +253,7 @@ func panelRun(t *testing.T, home string) (string, *app.Application, app.Run) {
 		Request: app.StartRequest{RunID: "panel-run", Provider: host.Claude, VCS: "git",
 			BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
-		Admission: admission, Capacity: 2})
+		Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func panelBoundRun(t *testing.T, root, home, runID, configName string) app.Run {
 		Request: app.StartRequest{RunID: runID, Provider: host.Claude, VCS: "git",
 			BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
-		Admission: admission, Capacity: 2})
+		Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
 	_, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: settings.FullConfigurationName,
 		Request: app.StartRequest{RunID: "full-route-run", Provider: host.Claude, VCS: "git", BaseSnapshot: base,
 			DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
-		Admission: admission, Capacity: 2})
+		Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +693,7 @@ func TestPanelBuiltinOverwriteRemainsBoundAcrossReopen(t *testing.T) {
 		Request: app.StartRequest{RunID: "builtin-run", Provider: host.Claude, VCS: "git",
 			BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
-		Admission: admission, Capacity: 2})
+		Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -795,41 +795,32 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	var launcher string
-	for _, name := range []string{"registry.json", "registry.json.bootstrap.json"} {
-		path := filepath.Join(filepath.Dir(registryPath), name)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var document map[string]any
-		if err := json.Unmarshal(data, &document); err != nil {
-			t.Fatal(err)
-		}
-		for _, item := range document["records"].([]any) {
-			record := item.(map[string]any)
-			record["packageDigest"], record["installedDigest"] = receipt.Digest, receipt.Digest
-			launcher, _ = record["launcherPath"].(string)
-		}
-		data, err = json.Marshal(document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	data, err := os.ReadFile(registryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range document["records"].([]any) {
+		record := item.(map[string]any)
+		record["packageDigest"], record["installedDigest"] = receipt.Digest, receipt.Digest
+		launcher, _ = record["launcherPath"].(string)
+	}
+	data, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registryPath, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	registryHome := filepath.Join(home, ".formal-gates")
 	if err := os.MkdirAll(registryHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"registry.json", "registry.json.bootstrap.json"} {
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(registryPath), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(registryHome, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(registryHome, "registry.json"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	original := os.Args[0]
 	os.Args[0] = launcher
@@ -920,7 +911,7 @@ func TestPanelSaveChecksEveryRunBoundToTheName(t *testing.T) {
 		t.Fatal(err)
 	}
 	admission, _ := panelAdmission(t, root, "shared-target", host.Claude)
-	second, secondRun, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Request: app.StartRequest{RunID: "shared-run", Provider: host.Claude, VCS: "git", BaseSnapshot: panelGit(t, root, "rev-parse", "HEAD"), DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission, Capacity: 2})
+	second, secondRun, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Request: app.StartRequest{RunID: "shared-run", Provider: host.Claude, VCS: "git", BaseSnapshot: panelGit(t, root, "rev-parse", "HEAD"), DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission})
 	if err != nil {
 		t.Fatal(err)
 	}

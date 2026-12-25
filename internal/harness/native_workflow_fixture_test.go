@@ -17,6 +17,7 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
@@ -204,41 +205,22 @@ func (c *engineCanary) install(base string, intake app.IntakeConfirmationReceipt
 		c.fail("binary directory: %v", err)
 	}
 	c.buildInstalledCandidate(root)
-	receipt, err := installation.PackageReceipt(root)
+	source := testkit.SourcePackage(c.t, root)
+	program, err := os.ReadFile(c.binary)
 	if err != nil {
-		c.fail("package receipt: %v", err)
+		c.fail("read installed candidate: %v", err)
 	}
-	source := c.t.TempDir()
-	copyFile := func(from, to string, mode os.FileMode) {
-		data, err := os.ReadFile(from)
-		if err != nil {
-			c.fail("read package: %v", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(to), 0700); err != nil {
-			c.fail("package directory: %v", err)
-		}
-		if err := os.WriteFile(to, data, mode); err != nil {
-			c.fail("package copy: %v", err)
-		}
+	if err := os.WriteFile(filepath.Join(source, "bin", "formal-gates"), program, 0755); err != nil {
+		c.fail("package the installed candidate: %v", err)
 	}
-	for _, entry := range receipt.Entries {
-		rel := filepath.FromSlash(entry.Path)
-		copyFile(filepath.Join(root, rel), filepath.Join(source, rel), os.FileMode(entry.Mode))
-	}
-	copyFile(c.binary, filepath.Join(source, "bin", "formal-gates"), 0755)
 	args := []string{"install", "--source", source, "--host", c.nativeName(), "--scope", "global", "--binary-target", c.binary, "--force"}
 	output := c.cli(nil, args...)
 	begin := bytes.Index(output, []byte("\n{")) + 1
 	if begin == 0 || json.Unmarshal(output[begin:], &c.installed) != nil || len(c.installed.Targets) != 1 {
 		c.fail("install returned no single target report: %s", output)
 	}
-	for name, data := range map[string][]byte{
-		"install.json":   output,
-		"bootstrap.json": c.cli(nil, append(args, "--bootstrap")...),
-	} {
-		if err := os.WriteFile(filepath.Join(c.jobs, name), data, 0o600); err != nil {
-			c.fail("save %s: %v", name, err)
-		}
+	if err := os.WriteFile(filepath.Join(c.jobs, "install.json"), output, 0o600); err != nil {
+		c.fail("save install.json: %v", err)
 	}
 	if c.installed.Targets[0].Host != c.nativeName() || c.installed.PackageDigest == "" || c.installed.Targets[0].InstalledDigest == "" {
 		c.fail("installed host/package identity lost: %+v", c.installed)
@@ -475,7 +457,9 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		"PATH": searchPath,
 	}
 	for _, key := range lifecycle.ProviderEnvironmentKeys() {
-		environment[key] = ""
+		if _, pinned := environment[key]; !pinned {
+			environment[key] = ""
+		}
 	}
 	return environment
 }

@@ -245,7 +245,7 @@ func TestReopenKeepsFrozenValuesAndAppliedConfiguration(t *testing.T) {
 }
 
 func TestChildSettingsCarryTheBoundNameWithoutAFrozenSuite(t *testing.T) {
-	parent := &workflow.State{Settings: &settings.Effective{ConfigurationName: "工作", Values: settings.Values{Model: "frozen-default"}}}
+	parent := &workflow.State{Settings: settings.Effective{ConfigurationName: "工作", Values: settings.Values{Model: "frozen-default"}}}
 	inherited := stateSettings(parent)
 	if inherited.ConfigurationName != parent.ConfigurationName() || !reflect.DeepEqual(inherited.Configuration, settings.Configuration{}) || inherited.Values.Model != "frozen-default" {
 		t.Fatal("child settings did not preserve the sole binding and frozen defaults")

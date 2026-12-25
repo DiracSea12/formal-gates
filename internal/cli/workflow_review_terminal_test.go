@@ -91,7 +91,7 @@ func terminalReviewVerification(t *testing.T, f *app.Application, action review.
 		evidence.Findings = []review.Finding{}
 		verified = []workflow.ReviewFindingVerification{}
 	}
-	event, err := workflow.NewReviewWorkerResultEvent(workflow.EventID("terminal-review-result:"+id), id, provider, "terminal-original-result", evidence)
+	event, err := testkit.NewReviewWorkerResultEvent(workflow.EventID("terminal-review-result:"+id), id, provider, "terminal-original-result", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,7 +59,7 @@ func TestSliceCheckpointRetainsUnavailableControllerCost(t *testing.T) {
 	child := promotedSlice(t, "selected", OwnerBinding{})
 	state := driverState(t, child)
 	entry := workflow.OwnerCost{Source: workflow.CostUnavailable, Reason: "additional controlling conversation has no bound usage interval"}
-	if err := child.f.engine.CheckpointSlice(state.PromotedSnapshot, state.PromotedDigest, &entry, "", runstate.Observation{}); err != nil {
+	if err := child.f.engine.CheckpointSlice(state.PromotedSnapshot(), state.PromotedDigest(), &entry, "", runstate.Observation{}); err != nil {
 		t.Fatal("checkpoint dropped the unavailable controller cost", err)
 	}
 	snapshot, err := child.f.engine.Load()

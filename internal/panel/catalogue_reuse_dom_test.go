@@ -589,7 +589,7 @@ const nodeProgressFocusProbe = `
 	try {
 		await wait(() => q('.node[data-resp="development"]'));
 		closeDrawer();
-		const batch = { id: "work", required: true, status: "RUNNING" };
+		const batch = { id: "work", required: true, status: "ISSUED" };
 		state.runs = [{ runId: "batch-progress", status: "RUNNING", configuration: editing, nodes: [{ node: "development", enabled: true, editable: true }], flow: { planConfirmed: true, developmentBatches: [batch] } }];
 		runID = "batch-progress";
 		render();
@@ -599,14 +599,14 @@ const nodeProgressFocusProbe = `
 		field.focus();
 		field.value = "uncommitted-model";
 		const draft = JSON.stringify(work), selected = selKey;
-		batch.status = "VALIDATING";
+		batch.running = true;
 		render();
-		ok("same native graph node receives its real progress text", graph.nodes.find(n => n.key === selected).sub.includes("验证中"));
+		ok("same native graph node receives its real progress text", graph.nodes.find(n => n.key === selected).sub.includes("运行中"));
 		ok("progress preserves the original focused uncommitted input", q('#insp input[data-f="exec:model"]') === field && document.activeElement === field && field.value === "uncommitted-model");
 		ok("progress does not commit the input or change selection", JSON.stringify(work) === draft && selKey === selected);
 		field.blur();
 		await renderInspector();
-		ok("leaving the field displays current progress information", q("#insp").textContent.includes("验证中"));
+		ok("leaving the field displays current progress information", q("#insp").textContent.includes("运行中"));
 	}
 	catch (e) {
 		ok(e.stack, false);

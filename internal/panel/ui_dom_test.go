@@ -466,8 +466,9 @@ func TestPanelDOMPollingKeepsUnchangedContent(t *testing.T) {
 	}
 	keepDomWindowAlive(t, server, intake.ID)
 	domResults(t, cdpDOM(t, browser, intake.URL+"&probe=polling", 1440, 900))
+	unreadable := RunSummary{RunID: "unreadable-run", Error: "request JSON is invalid"}
 	ended := RunSummary{RunID: "ended-run", Status: "COMPLETE", Configuration: "备选"}
-	library, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{ended}, nil))
+	library, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{unreadable, ended}, nil))
 	window, err := library.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -1132,7 +1133,7 @@ func TestPanelDOMZoomFloorKeepsClickedNode(t *testing.T) {
 			PlanConfirmed: true,
 			DevelopmentBatches: []workflow.DevelopmentBatchProgress{
 				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b1"}, Required: true, Status: workflow.TaskTerminal},
-				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b2", DependsOn: []string{"b1"}}, Required: true, Status: workflow.TaskRunning},
+				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b2", DependsOn: []string{"b1"}}, Required: true, Status: workflow.TaskIssued},
 				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "ab", Owner: "a", DependsOn: []string{"za"}}, Required: false},
 				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "za", Owner: "z"}, Required: false},
 			},
@@ -1620,7 +1621,7 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 		}},
 		Slices: []SliceProgress{
 			{ID: "core", RunID: "flow-core", Status: "RUNNING", Flow: &workflow.FlowProgress{PlanConfirmed: true,
-				DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "sb1"}, Required: true, Status: workflow.TaskRunning, Running: true, Gate: &workflow.DevelopmentGateProgress{Status: "RUNNING", Selected: []string{"quality"}}}}}},
+				DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "sb1"}, Required: true, Status: workflow.TaskIssued, Running: true, Gate: &workflow.DevelopmentGateProgress{Status: "RUNNING", Selected: []string{"quality"}}}}}},
 		},
 	}
 	server, _ := startDomServer(t, backend, nil,

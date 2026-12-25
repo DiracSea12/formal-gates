@@ -46,7 +46,7 @@ func TestInstallUpgradeContinuesBothRunningWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, _, err := first.Dependencies().Start(app.StartOptions{
-		Root: root, Capacity: 2, Admission: binding,
+		Root: root, Admission: binding,
 		Owner:   controllerBinding(root, session.Provider, session.Parent),
 		Request: app.StartRequest{RunID: "another-run", VCS: "git", IntakeConfirmationReceipt: writerIntakeReceipt(t, root)},
 	})

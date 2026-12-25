@@ -20,6 +20,7 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
@@ -88,29 +89,9 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 	intake := c.confirmedIntake()
 	t.Logf("authorized_test_input_revision=%s complete_document=%s", c.revision, nativeTextRequirement)
 	c.buildInstalledCandidate(source)
-	inventory, err := installation.PackageReceipt(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate := filepath.Join(c.home, "candidate")
-	for _, entry := range inventory.Entries {
-		body, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(entry.Path)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(candidate, filepath.FromSlash(entry.Path))
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, body, os.FileMode(entry.Mode)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	candidate := testkit.SourcePackage(t, source)
 	body, err := os.ReadFile(c.binary)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(candidate, "bin"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(candidate, "bin", "formal-gates"), body, 0700); err != nil {
@@ -122,10 +103,6 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 	options := installation.InstallOptions{Source: candidate, Host: "zcode", Scope: "project", Project: c.project, BinaryTarget: c.binary, Force: true, SkipHooks: true}
 	c.installed, err = installation.Install(options)
 	if err != nil {
-		t.Fatal(err)
-	}
-	options.Bootstrap = true
-	if _, err := installation.Install(options); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.captureBinding(); err != nil {
@@ -333,10 +310,6 @@ func runAutomaticNativeFlow(t *testing.T, packageRoot, provider, topology string
 	var err error
 	c.installed, err = installation.Install(options)
 	if err != nil {
-		t.Fatal(err)
-	}
-	options.Bootstrap = true
-	if _, err := installation.Install(options); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.captureBinding(); err != nil {
@@ -712,7 +685,7 @@ func (f *automaticNativeFlow) assertConfirmedTerminalRequirement(terminal *workf
 	if err != nil || !canaryValuesEqual(projection, *candidate.Intake.RequirementDocument) {
 		f.t.Fatal("confirmed candidate projection differs from its complete original content", err)
 	}
-	return workflow.NewGuaranteeActivation(candidate.Intake.Revision, f.intake.SolutionRevision, projection)
+	return workflow.NewGuaranteeActivation(candidate.Intake.Revision, f.intake.SolutionRevision)
 }
 
 func (f *automaticNativeFlow) assertNativeSources() {

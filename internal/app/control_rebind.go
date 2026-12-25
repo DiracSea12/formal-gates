@@ -62,7 +62,7 @@ func (candidate ControlCandidate) scopeCurrent(state *workflow.State) error {
 	switch {
 	case state.RequirementRevision() != candidate.Run.Review.RequirementRevision:
 		return staleControl("待决定的需求已变化，请重新查看后决定")
-	case state.PromotedSnapshot != candidate.Run.PromotedSnapshot:
+	case state.PromotedSnapshot() != candidate.Run.PromotedSnapshot:
 		return staleControl("交付快照已变化，请重新查看后决定")
 	case controlDigest(displayed) != controlDigest(current):
 		return staleControl("保存配置已变化，请重新查看后决定")

@@ -186,7 +186,7 @@ func TestSameAsFreezesTheDispositionTheProblemHasWhenAccepted(t *testing.T) {
 	f.s.Decisions["waive"] = RecordedDecision{Choice: "waive", Validation: &ValidationDecision{Reason: "accepted risk", Remedy: "DISMISS"}}
 	f.mustAdjudicate("second", "waived-repeat", FindingSameAs, problem, "P1", "repeat after the waiver")
 	delete(f.s.Decisions, "waive")
-	f.s.Validation.Problems[problem].ResolvedWave = "first"
+	f.s.Validation.Problems[problem].Resolved = true
 	f.mustAdjudicate("second", "resolved-repeat", FindingSameAs, problem, "P1", "repeat after the fix")
 	for finding, want := range map[string]string{"open-repeat": "", "waived-repeat": "waived", "resolved-repeat": "resolved"} {
 		if got := f.s.Validation.Findings[finding].History[0].Inherited; got != want {

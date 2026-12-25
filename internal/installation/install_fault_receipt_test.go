@@ -59,47 +59,6 @@ func faultRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
 }
 
-// faultCopyPackage 按生产的包输入口径把源仓库复制成无 .git 的包夹具：
-// Git 是输入集的唯一权威——tracked 文件（即使命中 ignore 规则）与未跟踪
-// 且未被 ignore 的文件都是包输入；生产 PackageReceipt 无条件排除的本地
-// 运行根 .git/.gates 同样排除。逐条目复制并要求常规文件，夹具
-// 因此不会携带符号链接等执行器工件。
-func faultCopyPackage(t *testing.T, source, target string) {
-	t.Helper()
-	command := exec.Command("git", "-C", source, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	out, err := command.Output()
-	if err != nil {
-		t.Fatalf("%s: %v", strings.Join(command.Args, " "), err)
-	}
-	for _, relative := range strings.Split(string(out), "\x00") {
-		if relative == "" {
-			continue
-		}
-		if root, _, _ := strings.Cut(relative, "/"); root == ".git" || root == ".gates" {
-			continue
-		}
-		sourcePath := filepath.Join(source, filepath.FromSlash(relative))
-		info, err := os.Lstat(sourcePath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !info.Mode().IsRegular() {
-			t.Fatalf("package fixture entry is not a regular file: %s", relative)
-		}
-		data, err := os.ReadFile(sourcePath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		destination := filepath.Join(target, filepath.FromSlash(relative))
-		if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(destination, data, info.Mode().Perm()); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func faultPathWithin(parent, path string) bool {
 	parent, path = vcs.CanonicalPath(parent), vcs.CanonicalPath(path)
 	relative, err := filepath.Rel(parent, path)
@@ -241,8 +200,7 @@ func TestInstallFaultMatrixRecoveryReceiptIdentity(t *testing.T) {
 func TestInstalledPackageInventoryAndHelp(t *testing.T) {
 	t.Parallel()
 	root := faultRepoRoot(t)
-	packageRoot := t.TempDir()
-	faultCopyPackage(t, root, packageRoot)
+	packageRoot := copyPackageFixture(t)
 	installedBinary := filepath.Join(packageRoot, "bin", NativeBinaryName())
 	faultRun(t, root, "go", "build", "-o", installedBinary, "./cmd/formal-gates")
 
@@ -280,7 +238,7 @@ func TestInstalledPackageInventoryAndHelp(t *testing.T) {
 		t.Fatalf("install report has unexpected target count: %+v", report)
 	}
 	target := filepath.FromSlash(report.Targets[0].TargetPath)
-	installedReceipt, err := PackageReceipt(target, packageRoot)
+	installedReceipt, err := installedTreeReceipt(target, packageRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +268,6 @@ func TestInstalledPackageInventoryAndHelp(t *testing.T) {
 		{[]string{"package", "--help"}, "package validate"},
 		{[]string{"package", "validate", "--help"}, "package validate"},
 		{[]string{"package", "route-candidates", "--help"}, "package route-candidates"},
-		{[]string{"package", "baseline", "--help"}, "package baseline"},
 		{[]string{"workflow", "--help"}, "subcommands:"},
 		{[]string{"workflow", "start", "--help"}, "workflow start"},
 		{[]string{"workflow", "show", "--help"}, "workflow show"},
@@ -320,7 +277,6 @@ func TestInstalledPackageInventoryAndHelp(t *testing.T) {
 		{[]string{"workflow", "status", "--help"}, "workflow status"},
 		{[]string{"workflow", "next", "--help"}, "workflow next"},
 		{[]string{"workflow", "guard-preview", "--help"}, "workflow guard-preview"},
-		{[]string{"registry", "admit", "--help"}, "registry admit"},
 		{[]string{"registry", "show", "--help"}, "registry show"},
 		{[]string{"registry", "--help"}, "subcommands:"},
 		{[]string{"install", "--help"}, "usage of install"},

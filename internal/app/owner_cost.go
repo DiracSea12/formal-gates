@@ -91,20 +91,17 @@ type ownerPeer struct {
 }
 
 func scanOwnerPeers(root, runID, transcript string) ([]ownerPeer, error) {
-	entries, err := os.ReadDir(filepath.Join(root, EngineNamespace))
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+	ids, err := RunDirectories(root, EngineNamespace)
 	if err != nil {
 		return nil, err
 	}
 	var peers []ownerPeer
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == runID {
+	for _, id := range ids {
+		if id == runID {
 			continue
 		}
-		directory := filepath.Join(root, EngineNamespace, entry.Name())
-		peer := ownerPeer{id: entry.Name()}
+		directory := filepath.Join(root, EngineNamespace, id)
+		peer := ownerPeer{id: id}
 		data, err := persistence.ReadState(directory)
 		var envelope struct {
 			Content struct {

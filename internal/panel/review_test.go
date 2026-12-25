@@ -44,7 +44,7 @@ func panelReviewFixture(t *testing.T, status, severity string) (Backend, *app.Ap
 		DeferralImpact: "The original consequence remains visible\n" + strings.Repeat("Complete original consequence remains readable without horizontal overflow. ", 70), Locations: []string{"requirements.md"},
 		Verification: review.FindingVerification{Scope: "documented option", Severity: "option unusable", Causality: "wording absent", Reproduction: "read the option", Classification: "requirement"},
 	}}}
-	result, err := workflow.NewReviewWorkerResultEvent("review-result", id, host.Claude, "original-product-report", evidence)
+	result, err := testkit.NewReviewWorkerResultEvent("review-result", id, host.Claude, "original-product-report", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}

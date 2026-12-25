@@ -492,7 +492,7 @@ func TestRunnerInterruptionBeforeAdmissionRecoversOriginalDuty(t *testing.T) {
 	}
 	// The original start reply was never admitted. Recovery must discover the
 	// original process's termination through the public observation boundary.
-	view, err := f.ObserveExecution(context.Background(), app.Session{ObserveOnly: true}, op.Ref, workflow.ExecutionObservation{}, host.Call{})
+	view, err := observeExecution(f, context.Background(), app.Session{ObserveOnly: true}, op.Ref, workflow.ExecutionObservation{}, host.Call{})
 	if err != nil {
 		t.Fatal("original interrupted runner was not recoverable", err)
 	}
@@ -622,7 +622,7 @@ func TestRunnerAdmissionFailurePreservesBusinessAllowance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		view, err := f.ObserveExecution(context.Background(), app.Session{ObserveOnly: true}, op.Ref, workflow.ExecutionObservation{}, host.Call{})
+		view, err := observeExecution(f, context.Background(), app.Session{ObserveOnly: true}, op.Ref, workflow.ExecutionObservation{}, host.Call{})
 		if err != nil {
 			t.Fatal("original pre-child error did not recover", err)
 		}

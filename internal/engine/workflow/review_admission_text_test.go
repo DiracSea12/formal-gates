@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/settings"
 )
 
 func TestReviewAdmissionExplainsItsActualCauseAndCorrection(t *testing.T) {
@@ -17,7 +18,7 @@ func TestReviewAdmissionExplainsItsActualCauseAndCorrection(t *testing.T) {
 		{"old redo task", "决定重做审查之前的任务", "重做后由程序签发"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			state := State{ReviewSeries: review.NewSet(), IntakeConfirmationReceipt: &IntakeConfirmationReceipt{RequirementRevision: "confirmed-material"}}
+			state := State{ReviewSeries: review.NewSetWithLimits(settings.DefaultRoundLimit, settings.DefaultRoundLimit, 0), IntakeConfirmationReceipt: &IntakeConfirmationReceipt{RequirementRevision: "confirmed-material"}}
 			evidence := ReviewResultEvidence{Action: review.ProductReview, DispatchID: "original-task", RequirementRevision: "unconfirmed-material"}
 			if scenario.name == "wrong task" {
 				evidence.DispatchID = "other-task"

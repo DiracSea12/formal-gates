@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"formal-gates/internal/installation/registry"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,7 +41,6 @@ const (
 	terminalIntentName        = "terminal-summary.intent.json"
 	DefaultDefinitionSource   = "definitions/workflow.json"
 	RuntimeEngine             = "engine"
-	DefaultProvider           = host.Default
 	UnregisteredInstall       = "UNREGISTERED_INSTALL"
 	InvalidIntakeConfirmation = "INVALID_INTAKE_CONFIRMATION"
 )
@@ -95,23 +93,22 @@ type Envelope = persistence.Envelope
 // Run is the read-only façade projection returned by show/status/next.
 type Run struct {
 	// Blocked projects diagnostics for this application call and current execution.
-	Blocked              map[string]string                    `json:"blocked,omitempty"`
-	ExecutionOutages     []ExecutionOutage                    `json:"executionOutages,omitempty"`
-	NodeStates           []workflow.ExecutionNodeState        `json:"nodeStates,omitempty"`
-	FlowProgress         workflow.FlowProgress                `json:"flowProgress,omitempty"`
-	Configuration        workflow.ConfigurationSelection      `json:"configuration"`
-	FlowSelection        *workflow.FlowSelection              `json:"flowSelection,omitempty"`
-	FlowNodes            []FlowNodeFace                       `json:"flowNodes,omitempty"`
-	ExecutionNodes       []ExecutionNodeFace                  `json:"executionNodes,omitempty"`
-	TaskMessages         map[string]workflow.TaskMessage      `json:"taskMessages,omitempty"`
-	Settings             *settings.Effective                  `json:"settings,omitempty"`
-	MasterRunID          string                               `json:"masterRunId,omitempty"`
-	SliceID              string                               `json:"sliceId,omitempty"`
-	ParentRequirement    *workflow.ParentRequirementAuthority `json:"parentRequirement,omitempty"`
-	RequirementGuarantee *workflow.GuaranteeActivation        `json:"requirementGuarantee,omitempty"`
-	RequirementChildren  []workflow.ChildRequirementDecision  `json:"requirementChildren,omitempty"`
-	RecoveryRecords      []workflow.RecoveryRecord            `json:"recoveryRecords,omitempty"`
-	lastEvent            *workflow.EventRecord
+	Blocked              map[string]string                     `json:"blocked,omitempty"`
+	ExecutionOutages     []ExecutionOutage                     `json:"executionOutages,omitempty"`
+	NodeStates           []workflow.ExecutionNodeState         `json:"nodeStates,omitempty"`
+	FlowProgress         workflow.FlowProgress                 `json:"flowProgress,omitempty"`
+	Configuration        workflow.ConfigurationSelection       `json:"configuration"`
+	FlowSelection        *workflow.FlowSelection               `json:"flowSelection,omitempty"`
+	FlowNodes            []FlowNodeFace                        `json:"flowNodes,omitempty"`
+	ExecutionNodes       []ExecutionNodeFace                   `json:"executionNodes,omitempty"`
+	TaskMessages         map[string]workflow.TaskMessage       `json:"taskMessages,omitempty"`
+	Settings             *settings.Effective                   `json:"settings,omitempty"`
+	MasterRunID          string                                `json:"masterRunId,omitempty"`
+	SliceID              string                                `json:"sliceId,omitempty"`
+	ParentRequirement    *workflow.ParentRequirementAuthority  `json:"parentRequirement,omitempty"`
+	RequirementGuarantee *workflow.GuaranteeActivation         `json:"requirementGuarantee,omitempty"`
+	RequirementChildren  []workflow.ChildRequirementDecision   `json:"requirementChildren,omitempty"`
+	RecoveryRecords      []workflow.RecoveryRecord             `json:"recoveryRecords,omitempty"`
 	Termination          *workflow.State                       `json:"termination,omitempty"`
 	ValidationDecisions  map[string]workflow.RecordedDecision  `json:"validationDecisions,omitempty"`
 	ValidationRequests   map[string]workflow.PendingAsk        `json:"validationRequests,omitempty"`
@@ -147,7 +144,6 @@ type Run struct {
 	IntakeConfirmationReceipt *IntakeConfirmationReceipt     `json:"intakeConfirmationReceipt,omitempty"`
 	IntakeReceipt             *IntakeReceipt                 `json:"intakeReceipt,omitempty"`
 	Next                      workflow.NextResult            `json:"next"`
-	AvailableActions          []string                       `json:"availableActions,omitempty"`
 	BusinessNodes             []workflow.BusinessNode        `json:"businessNodes,omitempty"`
 	NodeContinuation          *workflow.NodeContinuationView `json:"nodeContinuation,omitempty"`
 	// Review 是开发前审查的只读投影面：分动作的轮次/容量/
@@ -186,7 +182,6 @@ type Run struct {
 	GuardBudget *workflow.GuardBudget `json:"guardBudget,omitempty"`
 	SummaryPath string                `json:"summaryPath,omitempty"`
 
-	rulingsUntold          bool
 	awaitingNativeCheck    bool
 	checkExits             []string
 	awaitingCommandReceipt bool
@@ -497,32 +492,21 @@ func reviewActionFace(state *workflow.State, series review.Series) ReviewActionF
 	}
 }
 
-// TerminalSummary is immutable and supports terminal replay without reopening
-// the active writer. An aborted run retains its original State here after cleanup.
 type TerminalMaterial struct {
 	Path   string `json:"path"`
 	Digest string `json:"digest"`
 }
+
+// TerminalSummary is immutable and retains the complete final State after its
+// writer is retired. Everything shown about the finished run is projected from it.
 type TerminalSummary struct {
-	Settings            *settings.Effective                  `json:"settings,omitempty"`
-	SliceGuarantee      *TerminalMaterial                    `json:"sliceGuarantee,omitempty"`
-	LastEvent           *workflow.EventRecord                `json:"lastEvent,omitempty"`
-	Termination         *workflow.State                      `json:"termination,omitempty"`
-	ValidationDecisions map[string]workflow.RecordedDecision `json:"validationDecisions,omitempty"`
-	ValidationRequests  map[string]workflow.PendingAsk       `json:"validationRequests,omitempty"`
-	NotGuaranteed       []string                             `json:"notGuaranteedReasons,omitempty"`
-	DeferredProblems    []workflow.ProblemDisposition        `json:"deferredProblems,omitempty"`
-	WaivedProblems      []workflow.ProblemDisposition        `json:"waivedProblems,omitempty"`
-	RunID               string                               `json:"runId"`
-	Runtime             string                               `json:"runtime"`
-	Status              string                               `json:"status"`
-	Revision            uint64                               `json:"revision"`
-	Envelope            Envelope                             `json:"envelope"`
-	IntakeReceipt       *IntakeReceipt                       `json:"intakeReceipt,omitempty"`
-	Next                workflow.NextResult                  `json:"next"`
-	Cost                *workflow.RunCost                    `json:"cost,omitempty"`
-	GuardBudget         *workflow.GuardBudget                `json:"guardBudget,omitempty"`
-	CompletedAt         string                               `json:"completedAt"`
+	SliceGuarantee *TerminalMaterial `json:"sliceGuarantee,omitempty"`
+	Termination    *workflow.State   `json:"termination,omitempty"`
+	RunID          string            `json:"runId"`
+	Status         string            `json:"status"`
+	Revision       uint64            `json:"revision"`
+	Envelope       Envelope          `json:"envelope"`
+	CompletedAt    string            `json:"completedAt"`
 	// Owner 区间端点随终态摘要留存，供 engine run 判定区间相交。
 	// endedAt 在终态 owner 协调锁段内与量取同时点盖下。
 	OwnerTranscript string `json:"ownerTranscript,omitempty"`
@@ -549,7 +533,6 @@ type StartOptions struct {
 	ArtifactRoot string
 	Admission    *Admission
 	Definition   *definition.CompiledDefinition
-	Capacity     int
 	// Owner 是主代理（owner）计量来源声明（transcript＋provider，两者同
 	// 时非空才承诺 owner 计量）。
 	Owner OwnerBinding
@@ -634,9 +617,6 @@ func (dependencies Dependencies) startRun(options StartOptions, sliceStart *work
 		effective = &loaded
 	}
 	if sliceStart == nil {
-		if req.FlowSelection != nil {
-			return nil, Run{}, fmt.Errorf("start node overrides are not supported; edit the selected configuration")
-		}
 		if err := ValidateStartConfiguration(effective.Configuration); err != nil {
 			return nil, Run{}, err
 		}
@@ -712,14 +692,8 @@ func (dependencies Dependencies) startRun(options StartOptions, sliceStart *work
 		return nil, Run{}, err
 	}
 	defer runUnlock()
-	recoveredDefinition, err := dependencies.recoverStartIntent(root, req.RunID, req.IntakeConfirmationReceipt)
-	if err != nil {
+	if err := dependencies.recoverStartIntent(root, req.RunID, req.IntakeConfirmationReceipt); err != nil {
 		return nil, Run{}, err
-	}
-	if recoveredDefinition != nil {
-		options.Definition = recoveredDefinition.Definition
-		req.DefinitionDigest = definition.Digest(recoveredDefinition.Payload)
-		req.DefinitionSource = DefaultDefinitionSource
 	}
 	// Reject IDs occupied by retained run files before creating engine files.
 	retainedDir := filepath.Join(root, ".gates", "tmp", req.RunID)
@@ -784,12 +758,6 @@ func (dependencies Dependencies) startRun(options StartOptions, sliceStart *work
 		}
 		initialSnapshot = current
 	}
-	if strings.TrimSpace(req.PackageDigest) != "" && admissionFromRequest(req).PackageDigest != options.Admission.PackageDigest {
-		return nil, Run{}, fmt.Errorf("UNREGISTERED_INSTALL: package digest does not match admitted target")
-	}
-	if strings.TrimSpace(req.InstalledTargetIdentity) != "" && req.InstalledTargetIdentity != options.Admission.InstalledTargetIdentity {
-		return nil, Run{}, fmt.Errorf("UNREGISTERED_INSTALL: installed target identity does not match admitted target")
-	}
 	req.AdmissionRegistryPath = admission.RegistryPath
 	req.AdmissionTarget = admission.Target
 	req.AdmissionRoot = admission.Root
@@ -807,27 +775,6 @@ func (dependencies Dependencies) startRun(options StartOptions, sliceStart *work
 	if strings.TrimSpace(req.InstalledTargetIdentity) == "" {
 		return nil, Run{}, fmt.Errorf("UNREGISTERED_INSTALL: installed target identity is required")
 	}
-	if strings.TrimSpace(req.DefinitionSource) == "" {
-		req.DefinitionSource = DefaultDefinitionSource
-	}
-	if strings.TrimSpace(req.DefinitionDigest) == "" {
-		req.DefinitionDigest = definition.WorkflowDefinitionDigest
-	}
-	if options.Capacity < 0 {
-		return nil, Run{}, fmt.Errorf("engine start: capacity must be non-negative")
-	}
-	if options.Capacity != 0 {
-		copy := *effective
-		copy.Values.Capacity = options.Capacity
-		copy.Sources = maps.Clone(effective.Sources)
-		copy.Sources["capacity"] = "start option"
-		effective = &copy
-	}
-	// A child carries the master's flow selection in its start binding.
-	if req.FlowSelection == nil && sliceStart == nil {
-		req.FlowSelection = effective.Configuration.FlowSelection
-	}
-	options.Capacity = effective.Values.Capacity
 	tokenCap := effective.Values.TokenCap
 	frozen := *effective
 	frozen.Values.TokenCap = nil
@@ -846,12 +793,7 @@ func (dependencies Dependencies) startRun(options StartOptions, sliceStart *work
 	if err != nil {
 		return nil, Run{}, err
 	}
-	if req.DefinitionDigest != definition.Digest(definitionPayload) {
-		return nil, Run{}, unsupported("definitionDigest", definition.Digest(definitionPayload), req.DefinitionDigest)
-	}
-	if req.DefinitionSource != DefaultDefinitionSource {
-		return nil, Run{}, unsupported("definitionSource", DefaultDefinitionSource, req.DefinitionSource)
-	}
+	req.DefinitionSource, req.DefinitionDigest = DefaultDefinitionSource, definition.Digest(definitionPayload)
 	stateDir := filepath.Join(root, filepath.FromSlash(EngineNamespace), req.RunID)
 	// already-exists 与恢复共用同一成立判据：活动 state 或终态证据任一在
 	// 即拒——已完成 run 不可重启，终态证据不动。
@@ -1013,15 +955,14 @@ func (dependencies Dependencies) startRun(options StartOptions, sliceStart *work
 		return nil, Run{}, cleanupFailedStart(err)
 	}
 	cfg := workflow.Config{}
-	cfg.FlowSelection = req.FlowSelection
-	cfg.Settings = &frozen
+	cfg.Settings = frozen
 	cfg.VCSName = req.VCS
 	cfg.NativeHandle = req.NativeHandle
 	cfg.RequirementGuarantee = activation
 	cfg.NativeRoot = nativeRoot
 	cfg.Definition = cd
 	cfg.Registry = reg
-	cfg.Capacity = options.Capacity
+	cfg.Capacity = effective.Values.Capacity
 	eng, err := runstate.New(store, cfg, dependencies.runSources(root, admission, runtimeFiles))
 	if err != nil {
 		return nil, Run{}, cleanupFailedStart(err)
@@ -1138,7 +1079,7 @@ func (dependencies Dependencies) open(root, runID string, resolve func(Admission
 	}
 	f := &Application{dependencies: dependencies, admission: admission, root: root, runID: runID, masterRunID: req.MasterRunID, stateDir: stateDir, metadata: filepath.Join(stateDir, "request.json"), store: loaded.store, engine: loaded.engine, envelope: env, definition: resolved.Definition, definitionPayload: resolved.Payload, vcs: dependencies.projectVCSProvider(root, loaded.nativeRoot, req, runtimeFiles), runtimeFiles: runtimeFiles}
 	if installationErr != nil {
-		_, retired, err := f.RetiredTerminal()
+		_, retired, err := f.retiredSummary()
 		if err != nil {
 			return nil, workflow.Snapshot{}, err
 		}
@@ -1149,38 +1090,47 @@ func (dependencies Dependencies) open(root, runID string, resolve func(Admission
 	return f, loaded.snapshot, nil
 }
 
-// RetiredTerminal reads a fully retired run under the native publication window.
-// Incomplete cleanup retains its original admitted writer.
+// RetiredTerminal reads a fully retired run. Incomplete cleanup retains its
+// original admitted writer.
 func (f *Application) RetiredTerminal() (Run, bool, error) {
 	if f == nil || f.engine == nil {
 		return Run{}, false, fmt.Errorf("engine terminal read: nil façade")
 	}
+	summary, retired, err := f.retiredSummary()
+	if err != nil || !retired {
+		return Run{}, false, err
+	}
+	run, err := f.projectSummary(summary)
+	return run, err == nil, err
+}
+
+// retiredSummary reads the summary of a fully retired run under the native
+// publication window.
+func (f *Application) retiredSummary() (TerminalSummary, bool, error) {
 	if _, err := f.engine.Load(); !isMissingEngineState(err) {
-		return Run{}, false, nil
+		return TerminalSummary{}, false, nil
 	}
 	unlock, err := coordination.AcquireExistingPathWaiting(f.promotionLockPath(), promotionLockDescription)
 	if err != nil {
-		return Run{}, false, err
+		return TerminalSummary{}, false, err
 	}
 	// Only a fully retired run is a pure read. Recheck its current authority
 	// under the window; unfinished cleanup must enter the admitted writer.
 	defer unlock()
-	return f.retiredTerminalInWindow()
+	summary, retired := f.retiredSummaryInWindow()
+	return summary, retired, nil
 }
 
-func (f *Application) retiredTerminalInWindow() (Run, bool, error) {
+func (f *Application) retiredSummaryInWindow() (TerminalSummary, bool) {
 	if _, err := f.engine.Load(); !isMissingEngineState(err) {
-		return Run{}, false, nil
+		return TerminalSummary{}, false
 	}
 	summary, err := f.readSummary()
-	path, pendingErr := unfinishedRunPath(f.stateDir)
-	if pendingErr != nil {
-		return Run{}, false, nil
+	if err != nil || !f.terminalEvidenceComplete(summary) {
+		return TerminalSummary{}, false
 	}
-	if err == nil && f.terminalEvidenceComplete(summary) && path == "" {
-		return f.runFromSummary(summary), true, nil
-	}
-	return Run{}, false, nil
+	pending, err := unfinishedRunPath(f.stateDir)
+	return summary, err == nil && pending == ""
 }
 
 // Drive performs Observe → Decide → SelectIssued.  A run whose enabled nodes
@@ -1242,10 +1192,8 @@ func (f *Application) recordIntakeReceipt(s *workflow.State) error {
 // When window is the parent write window, an unestablished child start
 // releases it before startRun and acquires it again before the parent writes.
 func (f *Application) driveInWindow(window *heldWindow, enqueueChild func(*Application, uint64)) (Run, error) {
-	if run, retired, err := f.retiredTerminalInWindow(); err != nil {
-		return Run{}, err
-	} else if retired {
-		return run, nil
+	if summary, retired := f.retiredSummaryInWindow(); retired {
+		return f.projectSummary(summary)
 	}
 	if err := f.ensureDefinitionPayload(); err != nil {
 		return Run{}, err
@@ -1253,21 +1201,13 @@ func (f *Application) driveInWindow(window *heldWindow, enqueueChild func(*Appli
 	if err := f.syncResetRequirement(); err != nil {
 		return Run{}, err
 	}
-	// Recovery is a write-side reconciliation step: it may create/remove the
-	// protocol lock and orphan temp files.  Keep it out of Open/Show/Status/Next
-	// so those read-only paths cannot mutate directory metadata.
 	if err := f.recoverTerminalIntent(); err != nil {
 		return Run{}, err
 	}
-	if statErr := persistence.ObserveState(f.stateDir, func(path string) error {
-		_, err := os.Stat(path)
-		return err
-	}); statErr == nil {
-		if _, recoverErr := f.store.Recover(); recoverErr != nil {
-			return Run{}, recoverErr
-		}
-	} else if !errors.Is(statErr, fs.ErrNotExist) {
-		return Run{}, statErr
+	// Removing staging files writes to the run directory, so the read-only
+	// Open/Show/Status/Next paths leave them in place.
+	if err := f.store.RemoveStaged(); err != nil {
+		return Run{}, err
 	}
 	snap, err := f.engine.Load()
 	if err != nil {
@@ -1275,7 +1215,7 @@ func (f *Application) driveInWindow(window *heldWindow, enqueueChild func(*Appli
 			return Run{}, err
 		}
 		if summary, sumErr := f.readSummary(); sumErr == nil {
-			return f.runFromSummary(summary), nil
+			return f.projectSummary(summary)
 		}
 		return Run{}, err
 	}
@@ -1320,10 +1260,8 @@ func (f *Application) driveInWindow(window *heldWindow, enqueueChild func(*Appli
 			if sampleErr != nil {
 				return Run{}, sampleErr
 			}
-			if run, retired, err := f.retiredTerminalInWindow(); err != nil {
-				return Run{}, err
-			} else if retired {
-				return run, nil
+			if summary, retired := f.retiredSummaryInWindow(); retired {
+				return f.projectSummary(summary)
 			}
 			plan, _, err = f.engine.Drive(input)
 			if err != nil {
@@ -1340,7 +1278,7 @@ func (f *Application) driveInWindow(window *heldWindow, enqueueChild func(*Appli
 			if loadErr != nil {
 				return Run{}, loadErr
 			}
-			if current.State.NativeRoot != "" && !current.State.DeliveryComplete(f.definition) && current.State.FinalValidationComplete(f.definition) {
+			if !current.State.DeliveryComplete(f.definition) && current.State.FinalValidationComplete(f.definition) {
 				if _, promoteErr := f.prepareCandidate(); promoteErr != nil {
 					return Run{}, promoteErr
 				}
@@ -1390,39 +1328,45 @@ func (f *Application) driveInWindow(window *heldWindow, enqueueChild func(*Appli
 		}
 		currentSnapshot = &current
 	}
+	if currentSnapshot.State.Phase == workflow.PhaseTerminal {
+		return f.publishTerminal()
+	}
 	materials, originals, err := f.workerMaterials(currentSnapshot.State, true)
 	if err != nil {
 		return Run{}, err
 	}
-	run, err := f.projectWithWorkerMaterials(currentSnapshot, materials, originals)
+	projection, err := f.engine.ProjectSnapshot(*currentSnapshot, runstate.Observation{})
 	if err != nil {
 		return Run{}, err
 	}
-	if run.terminal() {
-		// 终态发布前在 owner 协调锁内重扫区间并量取 owner 终态差值（幂等；
-		// 只作报告），区间端点随终态摘要留存。摘要不可变：重入的 Drive 不改写
-		// 已落盘字节。
-		interval, err := f.finishOwnerCost()
-		if err != nil {
+	return f.projectRun(projection, materials, originals)
+}
+
+// publishTerminal 在终态发布前于 owner 协调锁内重扫区间并量取 owner 终态差值
+// （幂等；只作报告），区间端点随终态摘要留存。摘要不可变：重入的 Drive 不改写
+// 已落盘字节。
+func (f *Application) publishTerminal() (Run, error) {
+	interval, err := f.finishOwnerCost()
+	if err != nil {
+		return Run{}, err
+	}
+	snapshot, err := f.engine.Load()
+	if err != nil {
+		return Run{}, err
+	}
+	if _, aborted := snapshot.State.AbortDecision(); aborted {
+		if err := f.engine.FreezeAbortedSlice(interval.endedAt, runstate.Observation{}); err != nil {
 			return Run{}, err
 		}
-		if run.Status == "ABORTED" {
-			if err := f.engine.FreezeAbortedSlice(interval.endedAt, runstate.Observation{}); err != nil {
-				return Run{}, err
-			}
-		}
-		if run, err = f.project(nil); err != nil {
-			return Run{}, err
-		}
-		if run.Status == "ABORTED" || run.Status == "COMPLETE" && run.Termination.NativeRoot != "" {
-			if err := f.finalizeTerminal(run, interval); err != nil {
-				return Run{}, err
-			}
-		} else if err := f.writeSummaryValue(summaryForRun(run, interval)); err != nil {
+		if snapshot, err = f.engine.Load(); err != nil {
 			return Run{}, err
 		}
 	}
-	return run, nil
+	summary := f.terminalSummary(snapshot, interval)
+	if err := f.finalizeTerminal(summary); err != nil {
+		return Run{}, err
+	}
+	return f.projectSummary(summary)
 }
 
 // sealDelivered sends the shared native delivery proof to ordinary run sealing.
@@ -1451,10 +1395,6 @@ func (f *Application) sealDelivered() error {
 		if err != nil {
 			return err
 		}
-		run, err := f.project(nil)
-		if err != nil {
-			return err
-		}
 		data, err := json.Marshal(snapshot.State)
 		if err != nil {
 			return err
@@ -1464,11 +1404,7 @@ func (f *Application) sealDelivered() error {
 			return err
 		}
 		terminal.Phase = workflow.PhaseTerminal
-		run.Termination = &terminal
-		run.Status = "COMPLETE"
-		run.Revision++
-		run.Next = workflow.NextResult{Kind: workflow.KindComplete}
-		summary = summaryForRun(run, interval)
+		summary = f.terminalSummary(workflow.Snapshot{State: &terminal, Revision: snapshot.Revision + 1}, interval)
 		summary.SliceGuarantee, err = f.materializeSliceGuarantee(snapshot.State)
 		if err != nil {
 			return err
@@ -1494,9 +1430,6 @@ func (f *Application) sealDelivered() error {
 // verifyDelivered observes the promoted native snapshot and tree, the clean
 // worktree and its baseline ancestry. Both seal and child checkpoint use it.
 func (f *Application) verifyDelivered() (string, string, error) {
-	if f.vcs == nil {
-		return "", "", fmt.Errorf("engine delivery: run %q has no native VCS provider for delivery verification", f.runID)
-	}
 	snap, err := f.engine.Load()
 	if err != nil {
 		return "", "", err
@@ -1508,8 +1441,8 @@ func (f *Application) verifyDelivered() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if head != snap.State.PromotedSnapshot {
-		return "", "", fmt.Errorf("engine delivery: native VCS identity %s does not match the promoted snapshot %s", head, snap.State.PromotedSnapshot)
+	if head != snap.State.PromotedSnapshot() {
+		return "", "", fmt.Errorf("engine delivery: native VCS identity %s does not match the promoted snapshot %s", head, snap.State.PromotedSnapshot())
 	}
 	native, err := f.deliveryWorkspace(snap.State)
 	if err != nil {
@@ -1531,8 +1464,8 @@ func (f *Application) verifyDelivered() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if tree != snap.State.PromotedDigest {
-		return "", "", fmt.Errorf("engine delivery: native tree %s does not match the verified promoted tree %s", tree, snap.State.PromotedDigest)
+	if tree != snap.State.PromotedDigest() {
+		return "", "", fmt.Errorf("engine delivery: native tree %s does not match the verified promoted tree %s", tree, snap.State.PromotedDigest())
 	}
 	return head, tree, nil
 }
@@ -1577,9 +1510,6 @@ func (f *Application) checkpointDeliveredInWindow() error {
 func (f *Application) publishSliceReceipt(receipt *workflow.SliceReceipt) error {
 	if receipt == nil || receipt.Digest != receipt.Receipt.CanonicalDigest() {
 		return fmt.Errorf("engine slice checkpoint: frozen receipt is unavailable or inconsistent")
-	}
-	if f.vcs == nil {
-		return fmt.Errorf("engine slice checkpoint: Git provider is required")
 	}
 	if err := f.vcs.Verify(receipt.Receipt.Snapshot); err != nil {
 		return err
@@ -1855,7 +1785,8 @@ func (dependencies Dependencies) runSources(root string, admission Admission, fi
 		if err != nil || snapshot.State != nil {
 			return snapshot, err
 		}
-		return parent.engine.Load()
+		summary, _, err := parent.readTerminalProjection()
+		return workflow.Snapshot{State: summary.Termination, Revision: summary.Revision}, err
 	}}
 }
 
@@ -1876,33 +1807,35 @@ func (f *Application) loadStateOrSummary() (workflow.Snapshot, *TerminalSummary,
 	return workflow.Snapshot{State: summary.Termination, Revision: summary.Revision}, &summary, nil
 }
 
+// projectOrSummary projects the live State, or the terminal one a finished run
+// retains. A finished run settles once its summary is published.
 func (f *Application) projectOrSummary(snapshot *workflow.Snapshot) (Run, error) {
-	return f.withTerminalSummary(f.project(snapshot))
-}
-
-func (f *Application) withTerminalSummary(run Run, err error) (Run, error) {
-	if err == nil && !run.terminal() {
-		return run, nil
+	if snapshot == nil {
+		current, err := f.engine.Load()
+		if err == nil {
+			snapshot = &current
+		} else if !isMissingEngineState(err) {
+			return Run{}, err
+		}
 	}
-	if err != nil && !isMissingEngineState(err) {
-		return Run{}, err
+	if snapshot != nil && snapshot.State.Phase != workflow.PhaseTerminal {
+		return f.project(snapshot)
 	}
 	var summary TerminalSummary
 	var published bool
-	if err == nil {
-		summary, err = f.readSummary()
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return Run{}, err
-		}
-		published = err == nil
-	} else {
+	var err error
+	if snapshot == nil {
 		summary, published, err = f.readTerminalProjection()
-		if err != nil {
-			return Run{}, err
-		}
+	} else {
+		summary = f.terminalSummary(*snapshot, ownerInterval{})
+		published, err = f.terminalSummaryPublished(summary)
 	}
-	if err == nil {
-		run = f.runFromSummary(summary)
+	if err != nil {
+		return Run{}, err
+	}
+	run, err := f.projectSummary(summary)
+	if err != nil {
+		return Run{}, err
 	}
 	if published {
 		run.SummaryPath = terminalSummaryPath(f.stateDir)
@@ -1910,6 +1843,22 @@ func (f *Application) withTerminalSummary(run Run, err error) (Run, error) {
 	}
 	run.Status = "FINALIZING_CLEANUP"
 	run.Next = workflow.NextResult{Kind: workflow.KindWait, Wait: &workflow.WaitPayload{Reason: workflow.WaitEngineInternal}}
+	return run, nil
+}
+
+// projectSummary projects the archived State of a finished run. It stands on
+// the configuration the run applied: later library edits no longer concern it,
+// and a retired slice checkpoint can no longer be continued.
+func (f *Application) projectSummary(summary TerminalSummary) (Run, error) {
+	projection, err := f.engine.ProjectArchived(workflow.Snapshot{State: summary.Termination, Revision: summary.Revision})
+	if err != nil {
+		return Run{}, err
+	}
+	run, err := f.projectRun(projection, nil, nil)
+	if err != nil {
+		return Run{}, err
+	}
+	run.Termination, run.BusinessNodes = summary.Termination, nil
 	return run, nil
 }
 
@@ -1922,10 +1871,6 @@ func isMissingEngineState(err error) bool {
 }
 
 func (f *Application) project(snapshot *workflow.Snapshot) (Run, error) {
-	return f.projectWithWorkerMaterials(snapshot, nil, nil)
-}
-
-func (f *Application) projectWithWorkerMaterials(snapshot *workflow.Snapshot, materials map[string]workflow.WorkerMaterial, originals map[workflow.WorkerMaterial]worker.Material) (Run, error) {
 	var projection workflow.Projection
 	var err error
 	if snapshot == nil {
@@ -1936,6 +1881,13 @@ func (f *Application) projectWithWorkerMaterials(snapshot *workflow.Snapshot, ma
 	if err != nil {
 		return Run{}, err
 	}
+	return f.projectRun(projection, nil, nil)
+}
+
+// projectRun builds the façade view of an engine projection. Absent worker
+// materials are read for it.
+func (f *Application) projectRun(projection workflow.Projection, materials map[string]workflow.WorkerMaterial, originals map[workflow.WorkerMaterial]worker.Material) (Run, error) {
+	var err error
 	snap, plan, work := projection.Snapshot, projection.Plan, projection.RequirementWork
 	// COMPLETE 的单一权威是引擎 phase TERMINAL：decide 的 COMPLETE 边界在
 	// SealTerminal 相变前保持 ACTIVE（交付核验失败可恢复）。
@@ -1994,8 +1946,8 @@ func (f *Application) projectWithWorkerMaterials(snapshot *workflow.Snapshot, ma
 		Revision:                   snap.Revision,
 		Envelope:                   f.envelope,
 		BaseSnapshot:               snap.State.BaseSnapshot,
-		PromotedSnapshot:           snap.State.PromotedSnapshot,
-		QAWorktree:                 snap.State.QAWorktree,
+		PromotedSnapshot:           snap.State.PromotedSnapshot(),
+		QAWorktree:                 snap.State.QAWorktree(f.definition),
 		Next:                       plan.Next,
 		Review:                     reviewFace(snap.State),
 		ReviewVerifications:        snap.State.PendingReviewVerifications(),
@@ -2024,24 +1976,7 @@ func (f *Application) projectWithWorkerMaterials(snapshot *workflow.Snapshot, ma
 			run.Blocked[outage.Execution.ExecutionID] = outage.Reason
 		}
 	}
-	if status == "SLICE_READY" {
-		run.SummaryPath = ""
-	}
-
-	for _, event := range snap.State.Events {
-		switch workflow.EventKind(event.Acceptance.Kind) {
-		case workflow.KindHostActionReceipt, workflow.KindExecutionObservation:
-			continue
-		}
-		if run.lastEvent == nil || event.Acceptance.Revision > run.lastEvent.Acceptance.Revision {
-			record := event
-			run.lastEvent = &record
-		}
-	}
-	if record, aborted := snap.State.AbortEvent(); aborted {
-		run.lastEvent = &record
-		run.Termination = snap.State
-	} else if snap.State.Phase == workflow.PhaseTerminal {
+	if _, aborted := snap.State.AbortEvent(); aborted || snap.State.Phase == workflow.PhaseTerminal {
 		run.Termination = snap.State
 	}
 	run.ValidationDecisions = map[string]workflow.RecordedDecision{}
@@ -2107,14 +2042,8 @@ func (f *Application) projectWithWorkerMaterials(snapshot *workflow.Snapshot, ma
 			run.RevisionNotes = snap.State.RevisionNotes()
 		}
 	}
-	if plan.Next.Kind == workflow.KindAsk {
-		run.AvailableActions = []string{"submit"}
-	}
 	run.BusinessNodes = snap.State.BusinessNodes(f.definition, parentSnapshot)
 	run.NodeContinuation = snap.State.NodeContinuation(f.definition)
-	if len(run.BusinessNodes) != 0 {
-		run.AvailableActions = append(run.AvailableActions, "CONTINUE_NODE")
-	}
 	return run, nil
 }
 
@@ -2200,8 +2129,20 @@ func terminalIntentPath(stateDir string) string {
 	return filepath.Join(stateDir, terminalIntentName)
 }
 
-func summaryForRun(run Run, interval ownerInterval) TerminalSummary {
-	return TerminalSummary{Settings: run.Settings, LastEvent: run.lastEvent, RunID: run.RunID, Runtime: run.Runtime, Status: run.Status, Termination: run.Termination, ValidationDecisions: run.ValidationDecisions, ValidationRequests: run.ValidationRequests, NotGuaranteed: run.NotGuaranteed, DeferredProblems: run.DeferredProblems, WaivedProblems: run.WaivedProblems, Revision: run.Revision, Envelope: run.Envelope, IntakeReceipt: run.IntakeReceipt, Next: run.Next, Cost: run.Cost, GuardBudget: run.GuardBudget, CompletedAt: time.Now().UTC().Format(time.RFC3339Nano), OwnerTranscript: interval.transcript, OwnerStartedAt: interval.startedAt, OwnerEndedAt: interval.endedAt}
+// terminalSummary records how a run ended with its final State. Cleanup writes
+// it before the State reaches its last phase.
+func (f *Application) terminalSummary(snapshot workflow.Snapshot, interval ownerInterval) TerminalSummary {
+	status := "COMPLETE"
+	if _, aborted := snapshot.State.AbortDecision(); aborted {
+		status = "ABORTED"
+	} else if snapshot.State.Phase == workflow.PhaseSliceReady {
+		status = "SLICE_READY"
+	}
+	return TerminalSummary{
+		RunID: f.runID, Status: status, Termination: snapshot.State, Revision: snapshot.Revision, Envelope: f.envelope,
+		CompletedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		OwnerTranscript: interval.transcript, OwnerStartedAt: interval.startedAt, OwnerEndedAt: interval.endedAt,
+	}
 }
 
 func (f *Application) writeSummaryValue(summary TerminalSummary) error {
@@ -2287,8 +2228,8 @@ func (f *Application) terminalEvidenceComplete(summary TerminalSummary) bool {
 		return false
 	}
 	if _, abort := s.AbortDecision(); abort {
-		record, ok := s.AbortEvent()
-		return ok && summary.Status == "ABORTED" && summary.LastEvent != nil && record.Digest == summary.LastEvent.Digest && reflect.DeepEqual(record.Acceptance, summary.LastEvent.Acceptance)
+		_, recorded := s.AbortEvent()
+		return recorded && summary.Status == "ABORTED"
 	}
 	return summary.Status == "COMPLETE" && s.DeliveryComplete(f.definition)
 }
@@ -2324,7 +2265,7 @@ func (f *Application) commitTerminalCleanup(summary TerminalSummary) error {
 	if err := f.store.CleanupTerminal(); err != nil {
 		return err
 	}
-	snapshotGuard, err := f.terminalSnapshotGuard(f.runFromSummary(summary))
+	snapshotGuard, err := f.terminalSnapshotGuard(summary)
 	if err != nil {
 		return err
 	}
@@ -2366,12 +2307,7 @@ func (f *Application) cleanupCheckpoints(summary TerminalSummary) error {
 				if !exists || checkpoint.SliceReceipt == nil || checkpoint.SliceReceipt.Digest != accepted.Digest {
 					return fmt.Errorf("terminal checkpoint differs from the master's accepted child receipt")
 				}
-				run, err := child.project(&snapshot)
-				if err != nil {
-					return err
-				}
-				run.Termination = checkpoint
-				retained := summaryForRun(run, ownerInterval{})
+				retained := child.terminalSummary(snapshot, ownerInterval{})
 				if !child.terminalEvidenceComplete(retained) {
 					return fmt.Errorf("terminal publication requires the actual cleaned slice checkpoint")
 				}
@@ -2399,17 +2335,11 @@ func (f *Application) freezeCleanupSummary(s *workflow.State) error {
 	if err != nil {
 		return err
 	}
-	run, err := f.project(nil)
+	snapshot, err := f.engine.Load()
 	if err != nil {
 		return err
 	}
-	run.Termination = s
-	run.Status = "COMPLETE"
-	if _, aborted := s.AbortDecision(); aborted {
-		run.Status = "ABORTED"
-	}
-	run.Next = workflow.NextResult{Kind: workflow.KindComplete}
-	summary := summaryForRun(run, interval)
+	summary := f.terminalSummary(workflow.Snapshot{State: s, Revision: snapshot.Revision}, interval)
 	if !s.RequirementBarrierActive() && !s.ResetPending() {
 		summary.SliceGuarantee, err = f.materializeSliceGuarantee(s)
 		if err != nil {
@@ -2419,8 +2349,7 @@ func (f *Application) freezeCleanupSummary(s *workflow.State) error {
 	return f.admission.write(func() error { return writeJSONAtomic(terminalIntentPath(f.stateDir), summary) })
 }
 
-func (f *Application) finalizeTerminal(run Run, interval ownerInterval) error {
-	summary := summaryForRun(run, interval)
+func (f *Application) finalizeTerminal(summary TerminalSummary) error {
 	existing, err := f.readTerminalIntent()
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -2447,35 +2376,6 @@ func (f *Application) readSummary() (TerminalSummary, error) {
 		return TerminalSummary{}, err
 	}
 	return f.decodeTerminalSummary(data, false)
-}
-
-func (f *Application) runFromSummary(summary TerminalSummary) Run {
-	run := Run{Settings: summary.Settings, lastEvent: summary.LastEvent, Termination: summary.Termination, ValidationDecisions: summary.ValidationDecisions, ValidationRequests: summary.ValidationRequests, NotGuaranteed: summary.NotGuaranteed, DeferredProblems: summary.DeferredProblems, WaivedProblems: summary.WaivedProblems, RunID: summary.RunID, Runtime: summary.Runtime, Status: summary.Status, Revision: summary.Revision, Envelope: summary.Envelope, IntakeReceipt: summary.IntakeReceipt, Next: summary.Next, Cost: summary.Cost, GuardBudget: summary.GuardBudget, SummaryPath: ""}
-	if s := summary.Termination; s != nil {
-		if s.SliceChild != nil {
-			run.MasterRunID = s.SliceChild.MasterRunID
-			run.SliceID = s.SliceChild.SliceID
-		}
-		run.SliceChildren = s.SliceChildren
-		run.ReplacedChildRunIDs = s.ReplacedChildRunIDs()
-		run.StartedAt = s.StartedAt
-		run.IntakeConfirmationReceipt = s.CurrentIntakeConfirmation()
-		run.Configuration = s.EffectiveConfiguration()
-		run.FlowSelection = s.FlowSelection
-		run.FlowNodes = flowNodeFaces(s)
-		run.ExecutionNodes = executionNodeFaces(s)
-		run.Review = reviewFace(s)
-		run.ReviewVerifications = s.PendingReviewVerifications()
-		run.Adjudication = s.PendingAdjudication(f.definition)
-		run.TaskMessages = s.TaskMessages
-		run.SliceReceipt = s.SliceReceipt
-		run.BaseSnapshot = s.BaseSnapshot
-		run.PromotedSnapshot = s.PromotedSnapshot
-		run.Validation = s.Validation
-		run.DispatchBindings = s.DispatchBindings
-		run.RecoveryRecords = s.RecoveryRecords
-	}
-	return run
 }
 
 func IntakeDigest(receipt IntakeConfirmationReceipt) (string, error) {
@@ -2655,65 +2555,62 @@ func startIntentPath(root, runID string) string {
 // （request.json 只是 StartRequest 的纯投影——无 state 即无 run，「request
 // 先于 state」的不变量不受影响），stateDir 内容与 intent 一并清除，让同
 // 一 bootstrap 路径重建。
-func (dependencies Dependencies) recoverStartIntent(root, runID string, confirmation IntakeConfirmationReceipt) (*ruleDefinition, error) {
+func (dependencies Dependencies) recoverStartIntent(root, runID string, confirmation IntakeConfirmationReceipt) error {
 	path := startIntentPath(root, runID)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var intent startIntent
 	if err := json.Unmarshal(data, &intent); err != nil {
-		return nil, fmt.Errorf("engine start intent is invalid: %w", err)
+		return fmt.Errorf("engine start intent is invalid: %w", err)
 	}
 	if intent.RunID != runID {
-		return nil, fmt.Errorf("engine start intent run id mismatch")
+		return fmt.Errorf("engine start intent run id mismatch")
 	}
 	stateDir := filepath.Join(root, filepath.FromSlash(EngineNamespace), runID)
 	established, err := runDirectoryEstablished(stateDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !intent.Admission.matchesRoot(root) {
-		return nil, fmt.Errorf("UNREGISTERED_INSTALL: start intent root does not match its admitted root")
+		return fmt.Errorf("UNREGISTERED_INSTALL: start intent root does not match its admitted root")
 	}
-	var recovered *ruleDefinition
 	version := intent.DefinitionVersion
 	if established {
 		env, err := originalEnvelope(stateDir)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		version = env.WorkflowDefinitionVersion
 	}
 	if intent.DefinitionSource != DefaultDefinitionSource {
-		return nil, unsupported("definitionSource", DefaultDefinitionSource, intent.DefinitionSource)
+		return unsupported("definitionSource", DefaultDefinitionSource, intent.DefinitionSource)
 	}
-	resolved, err := resolveDefinitionPayload(stateDir, Envelope{Writer: persistence.Writer, WorkflowDefinitionVersion: version, DefinitionDigest: intent.DefinitionDigest})
-	if err != nil {
-		return nil, err
+	if _, err := resolveDefinitionPayload(stateDir, Envelope{Writer: persistence.Writer, WorkflowDefinitionVersion: version, DefinitionDigest: intent.DefinitionDigest}); err != nil {
+		return err
 	}
 	if !established {
 		if data, err := os.ReadFile(filepath.Join(stateDir, "request.json")); err == nil {
 			var original StartRequest
 			if err := json.Unmarshal(data, &original); err != nil {
-				return nil, err
+				return err
 			}
 			if !reflect.DeepEqual(original.IntakeConfirmationReceipt, confirmation) {
-				return nil, fmt.Errorf("engine start retry differs from the original confirmed intake")
+				return fmt.Errorf("engine start retry differs from the original confirmed intake")
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+			return err
 		}
-		recovered = &resolved
 	}
 	admission, _, err := dependencies.currentInstallation(intent.Admission)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	err = admission.write(func() error {
+	return admission.write(func() error {
 		if !established {
 			if err := os.RemoveAll(stateDir); err != nil {
 				return err
@@ -2721,7 +2618,6 @@ func (dependencies Dependencies) recoverStartIntent(root, runID string, confirma
 		}
 		return os.Remove(path)
 	})
-	return recovered, err
 }
 
 var errStaleFencingToken = registry.ErrStaleFencingToken
@@ -2797,15 +2693,9 @@ func (admission Admission) verify(journalState func(string) (registry.JournalSta
 	if journal.Pending {
 		return registry.ErrPublicationPending
 	}
-	data, err := os.ReadFile(admission.RegistryPath)
+	doc, err := registry.Load(admission.RegistryPath)
 	if err != nil {
 		return fmt.Errorf("UNREGISTERED_INSTALL: admission registry cannot be read: %w", err)
-	}
-	var doc struct {
-		Records []registry.RegistryRecord `json:"records"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return fmt.Errorf("UNREGISTERED_INSTALL: admission registry is invalid: %w", err)
 	}
 	for _, record := range doc.Records {
 		if record.ID != admission.InstalledTargetIdentity {
@@ -2822,15 +2712,8 @@ func (admission Admission) verify(journalState func(string) (registry.JournalSta
 			(record.Scope != "project" && record.Scope != "global") {
 			return fmt.Errorf("UNREGISTERED_INSTALL: owning installation binding does not match registry record")
 		}
-		if record.Scope == "project" {
-			root, rootErr := filepath.EvalSymlinks(admission.Root)
-			project, projectErr := filepath.EvalSymlinks(record.ProjectRoot)
-			if rootErr != nil || projectErr != nil {
-				return fmt.Errorf("UNREGISTERED_INSTALL: project binding cannot be resolved: %w", errors.Join(rootErr, projectErr))
-			}
-			if root != project {
-				return fmt.Errorf("UNREGISTERED_INSTALL: registry project root does not match owning run")
-			}
+		if record.Scope == "project" && record.ProjectRoot != vcs.CanonicalPath(admission.Root) {
+			return fmt.Errorf("UNREGISTERED_INSTALL: registry project root does not match owning run")
 		}
 		return nil
 	}
@@ -2872,10 +2755,7 @@ func (dependencies Dependencies) projectVCSProvider(configRoot, root string, req
 // stateSettings adds the existing cost owner's cap only to disposable settings
 // views. Frozen Values do not carry a second token-cap control value.
 func stateSettings(state *workflow.State) *settings.Effective {
-	if state.Settings == nil {
-		return nil
-	}
-	effective := *state.Settings
+	effective := state.Settings
 	effective.Values.TokenCap = state.TokenCapMaxTokens
 	return &effective
 }

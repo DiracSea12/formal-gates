@@ -34,7 +34,7 @@ func TestAdoptedFindingRevisionKeepsDiscardedWorkInConversation(t *testing.T) {
 			for _, effect := range []string{"started work", "completed work", "child work"} {
 				t.Run(effect, func(t *testing.T) {
 					change := workflow.RequirementDecisionPackage{Source: source, Classification: workflow.RequirementClassificationChanged, FindingDigests: []string{digest}, WorkDecisions: []workflow.RequirementWorkDecision{work}}
-					state.Tasks[task] = workflow.Task{Status: workflow.TaskRunning}
+					state.Tasks[task] = workflow.Task{Status: workflow.TaskIssued}
 					delete(state.Results, "worker")
 					if effect == "completed work" {
 						state.Tasks[task] = workflow.Task{Status: workflow.TaskTerminal}
@@ -188,7 +188,7 @@ func TestRequirementConversationUsesCompletedBusinessFacts(t *testing.T) {
 	choice := workflow.RequirementWorkDecision{Disposition: workflow.RequirementWorkRedo, Work: workflow.RequirementWork{Task: task, ActionID: "worker", ResultDigest: "quarantined-result"}}
 	change := workflow.RequirementDecisionPackage{Source: workflow.RequirementSourceUserInitiated, WorkDecisions: []workflow.RequirementWorkDecision{choice}}
 	state := &workflow.State{Results: map[string]workflow.WorkerResult{}}
-	state.Tasks = map[workflow.TaskKey]workflow.Task{task: {Status: workflow.TaskRunning}}
+	state.Tasks = map[workflow.TaskKey]workflow.Task{task: {Status: workflow.TaskIssued}}
 	f := &Application{definition: &definition.CompiledDefinition{}}
 	check := func(want bool) {
 		t.Helper()

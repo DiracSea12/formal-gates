@@ -127,7 +127,7 @@ func (dependencies Dependencies) callingCodexRegistration(roots []string, runID 
 
 func (dependencies Dependencies) codexHome(run ParentRun) (string, error) {
 	var values settings.Values
-	if state := run.snapshot.State; state != nil && state.Settings != nil {
+	if state := run.snapshot.State; state != nil {
 		values = state.Settings.Values
 	}
 	return dependencies.NativeConfigRoot(host.Codex, values)

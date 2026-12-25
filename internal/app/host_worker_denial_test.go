@@ -61,7 +61,7 @@ func TestClaudeCreationDenialSurvivesPublicAdmissionRecoveryAndAbort(t *testing.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Claude, Session: operation.Parent}); err != nil {
+			if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, fact, host.Call{Provider: host.Claude, Session: operation.Parent}); err != nil {
 				t.Error("original refusal was not admitted", err)
 			}
 		}()

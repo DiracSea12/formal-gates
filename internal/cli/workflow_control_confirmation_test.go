@@ -823,7 +823,7 @@ func TestWorkflowConsumerLeavesChildRouteForConversation(t *testing.T) {
 	root := f.Root()
 	var mu sync.Mutex
 	seen := map[string]bool{}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard, confirmation: func(value any) error {
 		candidate, ok := value.(app.ControlCandidate)

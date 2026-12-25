@@ -232,7 +232,7 @@ func TestPanelWaitCancellationLeavesWindowAndServiceShutdownReturnsResult(t *tes
 	waiterCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := WaitWindowOn(waiterCtx, instance, window.ID)
+		_, err := WaitWindowOn(waiterCtx, instance, window.ID)
 		done <- err
 	}()
 	<-requests
@@ -249,7 +249,7 @@ func TestPanelWaitCancellationLeavesWindowAndServiceShutdownReturnsResult(t *tes
 	var result *Result
 	var waitErr error
 	go func() {
-		_, result, waitErr = WaitWindowOn(context.Background(), instance, window.ID)
+		result, waitErr = WaitWindowOn(context.Background(), instance, window.ID)
 		close(resultDone)
 	}()
 	<-requests

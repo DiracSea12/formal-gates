@@ -113,12 +113,82 @@ func runDirectoryEstablished(dir string) (bool, error) {
 	return err == nil, err
 }
 
-func engineRunEntries(root string) ([]os.DirEntry, error) {
-	entries, err := os.ReadDir(filepath.Join(root, EngineNamespace))
+// RunDirectories names the runs recorded under a project namespace, in
+// directory order.
+func RunDirectories(root, namespace string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(namespace)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	return entries, err
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			ids = append(ids, entry.Name())
+		}
+	}
+	return ids, nil
+}
+
+// ProjectRun is one run recorded in a project. A run this program cannot open
+// has no Application, and Err tells why.
+type ProjectRun struct {
+	RunID       string
+	MasterRunID string
+	Unfinished  bool
+	Application *Application
+	Err         error
+
+	state *workflow.State
+}
+
+// ProjectRuns opens every run recorded in a project.
+func (dependencies Dependencies) ProjectRuns(root string) ([]ProjectRun, error) {
+	ids, err := RunDirectories(root, EngineNamespace)
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]ProjectRun, 0, len(ids))
+	for _, id := range ids {
+		path, err := unfinishedRunPath(filepath.Join(root, EngineNamespace, id))
+		if err != nil {
+			return nil, err
+		}
+		run := ProjectRun{RunID: id, Unfinished: path != ""}
+		f, snapshot, err := dependencies.open(root, id, dependencies.ResolveInstallation)
+		if err != nil {
+			run.Err, run.MasterRunID = err, RunParent(root, id)
+		} else {
+			run.Application, run.state, run.MasterRunID = f, snapshot.State, f.masterRunID
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
+// ReadRunRequest reads the immutable request a run was started with.
+func ReadRunRequest(root, runID string) (StartRequest, error) {
+	var request StartRequest
+	data, err := os.ReadFile(filepath.Join(root, EngineNamespace, runID, "request.json"))
+	if err != nil {
+		return request, err
+	}
+	if err := json.Unmarshal(data, &request); err != nil {
+		return request, fmt.Errorf("engine open: request JSON is invalid: %w", err)
+	}
+	return request, nil
+}
+
+// RunParent reads the master a run was started for from its immutable request.
+// It is empty for a top-level run and for an unreadable request.
+func RunParent(root, runID string) string {
+	request, err := ReadRunRequest(root, runID)
+	if err != nil {
+		return ""
+	}
+	return request.MasterRunID
 }
 
 // nativeRunState is a read-only discovery snapshot, without installation admission.
@@ -146,22 +216,15 @@ func readNativeRunState(root, id string) (nativeRunState, error) {
 	return nativeRunState{State: document.Content, envelope: document.Envelope}, nil
 }
 
-func nativeRunStates(root, runID string) (map[string]nativeRunState, error) {
-	entries, err := engineRunEntries(root)
+func nativeRunStates(root string) (map[string]nativeRunState, error) {
+	ids, err := RunDirectories(root, EngineNamespace)
 	if err != nil {
 		return nil, err
 	}
 	states := map[string]nativeRunState{}
-	for _, entry := range entries {
-		if !entry.IsDir() || runID != "" && entry.Name() != runID {
-			continue
-		}
-		state, err := readNativeRunState(root, entry.Name())
-		if err != nil && runID != "" && !isMissingEngineState(err) {
-			return nil, err
-		}
-		if err == nil {
-			states[entry.Name()] = state
+	for _, id := range ids {
+		if state, err := readNativeRunState(root, id); err == nil {
+			states[id] = state
 		}
 	}
 	return states, nil
@@ -170,24 +233,21 @@ func nativeRunStates(root, runID string) (map[string]nativeRunState, error) {
 // RunIDs enumerates original runs in directory order. An unfinished run needs
 // its admitted writer. A published terminal summary is read-only.
 func RunIDs(root string, includeTerminal bool) (unfinished, terminal []string, err error) {
-	entries, err := engineRunEntries(root)
+	ids, err := RunDirectories(root, EngineNamespace)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		dir := filepath.Join(root, EngineNamespace, entry.Name())
+	for _, id := range ids {
+		dir := filepath.Join(root, EngineNamespace, id)
 		path, err := unfinishedRunPath(dir)
 		if err != nil {
 			return nil, nil, err
 		}
 		if path != "" {
-			unfinished = append(unfinished, entry.Name())
+			unfinished = append(unfinished, id)
 		} else if includeTerminal {
 			if _, err := os.Stat(terminalSummaryPath(dir)); err == nil {
-				terminal = append(terminal, entry.Name())
+				terminal = append(terminal, id)
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return nil, nil, err
 			}
@@ -227,12 +287,8 @@ func UnfinishedRunAdmission(root, runID string) (*Admission, error) {
 	if path == "" || err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "request.json"))
+	request, err := ReadRunRequest(root, runID)
 	if err != nil {
-		return nil, err
-	}
-	var request StartRequest
-	if err := json.Unmarshal(data, &request); err != nil {
 		return nil, err
 	}
 	admission := admissionFromRequest(request)
@@ -249,12 +305,12 @@ func loadOriginalRun(root, runID string) (originalRun, error) {
 		return original, fmt.Errorf("engine open: run id %q is invalid", runID)
 	}
 	original.root, original.dir = root, filepath.Join(root, filepath.FromSlash(EngineNamespace), runID)
-	data, err := os.ReadFile(filepath.Join(original.dir, "request.json"))
-	if err != nil {
+	original.request, err = ReadRunRequest(root, runID)
+	if errors.As(err, new(*fs.PathError)) {
 		return original, fmt.Errorf("%s: intake receipt is unavailable", InvalidIntakeConfirmation)
 	}
-	if err := json.Unmarshal(data, &original.request); err != nil {
-		return original, fmt.Errorf("engine open: request JSON is invalid: %w", err)
+	if err != nil {
+		return original, err
 	}
 	req := original.request
 	if req.InstalledTargetIdentity == "" || req.PackageDigest == "" {
@@ -298,9 +354,7 @@ func (original originalRun) loadState(cfg workflow.Config, acquire func() (func(
 			return result, err
 		}
 		revision = stored.Revision
-		if state.Settings != nil {
-			cfg.Capacity = state.Settings.Values.Capacity
-		}
+		cfg.Capacity = state.Settings.Values.Capacity
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return result, err
 	} else {
@@ -325,7 +379,6 @@ func (original originalRun) loadState(cfg workflow.Config, acquire func() (func(
 		result.nativeRoot = state.NativeRoot
 	}
 	cfg.Definition, cfg.Registry = original.rules.Definition, definition.WorkflowRegistry()
-	cfg.NativeRoot = result.nativeRoot
 	result.engine, err = runstate.New(store, cfg, sources)
 	if err != nil {
 		return result, err

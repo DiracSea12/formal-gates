@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"formal-gates/internal/engine/definition"
@@ -53,19 +52,6 @@ func staticFingerprint(fp string) func() (string, error) {
 	return func() (string, error) { return fp, nil }
 }
 
-// flipFingerprint 第一次调用返回 expected、之后返回 changed，模拟写后
-// 外部事实变化。
-func flipFingerprint(expected, changed string) func() (string, error) {
-	first := true
-	return func() (string, error) {
-		if first {
-			first = false
-			return expected, nil
-		}
-		return changed, nil
-	}
-}
-
 // stateBytes 读取当前 state.json 原始字节（断言“绝不写状态”用）。
 func stateBytes(t *testing.T, store *Store) []byte {
 	t.Helper()
@@ -79,14 +65,11 @@ func stateBytes(t *testing.T, store *Store) []byte {
 	return data
 }
 
-// assertNothingWritten 断言被拒路径既没写状态文件也没留 intent。
+// assertNothingWritten 断言被拒路径没有改动状态文件。
 func assertNothingWritten(t *testing.T, store *Store, before []byte) {
 	t.Helper()
 	if after := stateBytes(t, store); !reflect.DeepEqual(before, after) {
 		t.Fatalf("state file changed on rejected path:\nbefore %q\nafter  %q", before, after)
-	}
-	if _, err := os.Stat(store.intentPath()); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("intent record exists after rejection: %v", err)
 	}
 }
 
@@ -445,137 +428,6 @@ func TestRevisionCASConflict(t *testing.T) {
 	assertNothingWritten(t, store, stateBytes(t, store))
 }
 
-// A new writer reconciles durable input before CAS, so stale content cannot
-// replace it. Save and Recover share that boundary under concurrent entry.
-func TestSaveReconcilesPendingCommitBeforeCAS(t *testing.T) {
-	for _, point := range []FaultPoint{FaultIntentAfter, FaultExecuteBefore, FaultExecuteAfter} {
-		for _, concurrent := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/concurrent=%t", point, concurrent), func(t *testing.T) {
-				store := newTestStore(t)
-				baseline := saveOne(t, store, map[string]any{"request": "baseline"})
-				original := map[string]any{"request": "original", "barrier": true, "work": "retained"}
-				store.cfg.FaultInjector = func(at FaultPoint) error {
-					if at == point {
-						return &InjectedCrashError{Point: at}
-					}
-					return nil
-				}
-				_, err := store.Save(Transaction{ExpectedRevision: baseline.Revision, ExpectedFingerprint: "fp", CollectFingerprint: staticFingerprint("fp"), Content: original})
-				if !errors.Is(err, ErrInjectedCrash) {
-					t.Fatalf("original save: %v", err)
-				}
-				intentBytes, err := os.ReadFile(store.intentPath())
-				if err != nil {
-					t.Fatal(err)
-				}
-				var intent intentRecord
-				if err := json.Unmarshal(intentBytes, &intent); err != nil {
-					t.Fatal(err)
-				}
-				if intent.ExpectedRevision != baseline.Revision || intent.NextRevision != baseline.Revision+1 {
-					t.Fatalf("intent revisions: %+v", intent)
-				}
-				store.cfg.FaultInjector = nil
-				writers := 1
-				if concurrent {
-					writers = 2
-				}
-				start := make(chan struct{})
-				results := make(chan error, writers+1)
-				recoverObserved := make(chan struct{})
-				recoveryStore := store
-				processLock := transactionLock(store.dir)
-				if concurrent {
-					cfg := store.cfg
-					cfg.AcquireAdmission = func() (func(), error) {
-						close(recoverObserved)
-						return func() {}, nil
-					}
-					recoveryStore, err = NewStore(store.dir, cfg)
-					if err != nil {
-						t.Fatal(err)
-					}
-					// Hold writers until Recover has observed the durable intent;
-					// its clean read path is outside the transaction lock.
-					processLock.Lock()
-				}
-				var group sync.WaitGroup
-				for i := 0; i < writers; i++ {
-					group.Add(1)
-					go func() {
-						defer group.Done()
-						<-start
-						_, err := store.Save(Transaction{ExpectedRevision: baseline.Revision, ExpectedFingerprint: "fp", CollectFingerprint: func() (string, error) {
-							return "", fmt.Errorf("stale transaction reached fingerprint collection")
-						}, Content: map[string]any{"request": "independent"}})
-						var conflict *RevisionConflictError
-						if !errors.As(err, &conflict) || conflict.Expected != baseline.Revision || conflict.Observed != intent.NextRevision {
-							results <- fmt.Errorf("stale save: %v, want CAS %d/%d", err, baseline.Revision, intent.NextRevision)
-						}
-					}()
-				}
-				if concurrent {
-					group.Add(1)
-					go func() {
-						defer group.Done()
-						<-start
-						report, err := recoveryStore.Recover()
-						if err != nil || report.Revision != intent.NextRevision {
-							results <- fmt.Errorf("concurrent recover: %+v %v", report, err)
-						}
-					}()
-				}
-				close(start)
-				if concurrent {
-					<-recoverObserved
-					processLock.Unlock()
-				}
-				group.Wait()
-				close(results)
-				for err := range results {
-					t.Error(err)
-				}
-				snapshot, err := store.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				var content map[string]any
-				if err := json.Unmarshal(snapshot.Content, &content); err != nil {
-					t.Fatal(err)
-				}
-				if snapshot.Revision != intent.NextRevision || snapshot.ContentDigest != intent.ContentDigest || !reflect.DeepEqual(content, original) {
-					t.Fatalf("original durable input changed: %+v content=%v", snapshot, content)
-				}
-				assertStateDirExact(t, store.dir, stateFileName, lockFileName)
-				before := stateBytes(t, store)
-				for i := 0; i < 2; i++ {
-					report, err := store.Recover()
-					if err != nil || report.Outcome != RecoveryClean || report.Revision != snapshot.Revision {
-						t.Fatalf("repeat recovery: %+v %v", report, err)
-					}
-				}
-				assertNothingWritten(t, store, before)
-				content["independent"] = "accepted after fresh read"
-				result, err := store.Save(Transaction{ExpectedRevision: snapshot.Revision, ExpectedFingerprint: "fp", CollectFingerprint: staticFingerprint("fp"), Content: content})
-				if err != nil || result.Revision != snapshot.Revision+1 {
-					t.Fatalf("fresh save: %+v %v", result, err)
-				}
-				after, err := store.Load()
-				if err != nil {
-					t.Fatal(err)
-				}
-				var actual map[string]any
-				if err := json.Unmarshal(after.Content, &actual); err != nil {
-					t.Fatal(err)
-				}
-				if after.Revision != result.Revision || !reflect.DeepEqual(actual, content) {
-					t.Fatalf("fresh save lost original or independent content: %v", actual)
-				}
-			})
-		}
-	}
-}
-
 // TestFingerprintBeforeWriteRejects：写前重验发现外部事实已变，直接拒绝，
 // 目录内不落任何协议字节。
 func TestFingerprintBeforeWriteRejects(t *testing.T) {
@@ -590,51 +442,8 @@ func TestFingerprintBeforeWriteRejects(t *testing.T) {
 	if !errors.As(err, &changed) {
 		t.Fatalf("error is %v, want *FingerprintChangedError", err)
 	}
-	if changed.Committed {
-		t.Fatal("before-write rejection must not be committed")
-	}
-	if changed.Phase != FingerprintPhaseBefore {
-		t.Fatalf("phase = %q, want %q", changed.Phase, FingerprintPhaseBefore)
-	}
 	// 被拒路径不落协议字节；只有持久的锁文件留在目录里。
 	assertStateDirExact(t, store.dir, lockFileName)
-}
-
-// TestFingerprintAfterWriteCommitsAndReports：写后重验发现外部事实已变，
-// 提交仍原子完整（revision 推进、内容落盘、intent 清除），以
-// Committed=true 报告对账路径。
-func TestFingerprintAfterWriteCommitsAndReports(t *testing.T) {
-	store := newTestStore(t)
-	res, err := store.Save(Transaction{
-		ExpectedRevision:    0,
-		ExpectedFingerprint: "fp-observed",
-		CollectFingerprint:  flipFingerprint("fp-observed", "fp-drifted"),
-		Content:             map[string]any{"v": 1},
-	})
-	var changed *FingerprintChangedError
-	if !errors.As(err, &changed) {
-		t.Fatalf("error is %v, want *FingerprintChangedError", err)
-	}
-	if !changed.Committed {
-		t.Fatal("after-write change must report committed")
-	}
-	if changed.Phase != FingerprintPhaseAfter {
-		t.Fatalf("phase = %q, want %q", changed.Phase, FingerprintPhaseAfter)
-	}
-	if res.Revision != 1 {
-		t.Fatalf("committed revision = %d, want 1", res.Revision)
-	}
-	// 对账路径的实态：状态在档、可读、内容正确、无协议残留。
-	snap, err := store.Load()
-	if err != nil {
-		t.Fatalf("load after committed fingerprint change: %v", err)
-	}
-	if snap.Revision != 1 {
-		t.Fatalf("snapshot revision = %d, want 1", snap.Revision)
-	}
-	if _, err := os.Stat(store.intentPath()); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("intent remains after committed fingerprint change: %v", err)
-	}
 }
 
 // TestFingerprintCollectErrorAbortsBeforeWrite：写前收集失败按可重试错误
@@ -677,85 +486,7 @@ func TestSaveAtomicReplaceLeavesNoPartialState(t *testing.T) {
 			t.Fatalf("load after round %d: %v", revision, err)
 		}
 	}
-	// 目录里只有最终文件：没有遗留 temp，也没有 intent。
-	matches, err := filepath.Glob(filepath.Join(store.dir, tempPrefix+"*"+tempSuffix))
-	if err != nil {
-		t.Fatalf("glob temps: %v", err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("leftover temp files: %v", matches)
-	}
-}
-
-// TestSaveFaultBoundariesRecoverDeterministically：每个持久边界注入一次
-// 进程丢失，重启后的 Recover 必须把状态归入可证明的 clean、recovered
-// 或 committed 结论，不能留下不可读的半写状态。
-func TestSaveFaultBoundariesRecoverDeterministically(t *testing.T) {
-	cases := []struct {
-		point    FaultPoint
-		outcome  RecoveryOutcome
-		revision uint64
-	}{
-		{FaultIntentBefore, RecoveryClean, 0},
-		{FaultTempSyncBefore, RecoveryClean, 0},
-		{FaultTempSyncAfter, RecoveryClean, 0},
-		{FaultIntentAfter, RecoveryRecovered, 1},
-		{FaultExecuteBefore, RecoveryRecovered, 1},
-		{FaultExecuteAfter, RecoveryCommitted, 1},
-		{FaultObserveBefore, RecoveryCommitted, 1},
-		{FaultCommitResponseLost, RecoveryClean, 1},
-	}
-	for _, tc := range cases {
-		t.Run(string(tc.point), func(t *testing.T) {
-			dir := t.TempDir()
-			store, err := NewStore(dir, Config{
-				PackageDigest: testPackageDigest,
-				FaultInjector: func(point FaultPoint) error {
-					if point == tc.point {
-						return &InjectedCrashError{Point: point}
-					}
-					return nil
-				},
-			})
-			if err != nil {
-				t.Fatalf("new faulting store: %v", err)
-			}
-			_, saveErr := store.Save(Transaction{
-				ExpectedRevision:    0,
-				ExpectedFingerprint: "fp",
-				CollectFingerprint:  staticFingerprint("fp"),
-				Content:             map[string]any{"point": tc.point},
-			})
-			if !errors.Is(saveErr, ErrInjectedCrash) {
-				t.Fatalf("save error = %v, want injected crash", saveErr)
-			}
-
-			restarted, err := NewStore(dir, testStoreConfig())
-			if err != nil {
-				t.Fatalf("new restarted store: %v", err)
-			}
-			report, err := restarted.Recover()
-			if err != nil {
-				t.Fatalf("recover: %v", err)
-			}
-			if report.Outcome != tc.outcome || report.Revision != tc.revision {
-				t.Fatalf("recovery report = %+v, want outcome=%s revision=%d", report, tc.outcome, tc.revision)
-			}
-			if tc.revision == 0 {
-				if _, err := restarted.Load(); !errors.Is(err, fs.ErrNotExist) {
-					t.Fatalf("load after discarded intent = %v, want fs.ErrNotExist", err)
-				}
-				return
-			}
-			snapshot, err := restarted.Load()
-			if err != nil {
-				t.Fatalf("load recovered state: %v", err)
-			}
-			if snapshot.Revision != tc.revision {
-				t.Fatalf("snapshot revision = %d, want %d", snapshot.Revision, tc.revision)
-			}
-		})
-	}
+	assertStateDirExact(t, store.dir, stateFileName, lockFileName)
 }
 
 func TestCleanupTerminalRefusesUnknownResidue(t *testing.T) {

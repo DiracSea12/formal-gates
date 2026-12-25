@@ -8,9 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
@@ -205,38 +203,20 @@ func TestTerminalCheckpointRecoveryDoesNotDoubleAttributeInterval(t *testing.T) 
 	first := startIntervalRun(t, root, "first", path)
 	originalEngine := first.engine
 	reachedTerminal := false
-	store, err := persistence.NewStore(first.stateDir, runPersistenceConfig(persistence.Config{
-		PackageDigest:           first.envelope.PackageDigest,
-		DefinitionSource:        first.envelope.DefinitionSource,
-		InstalledTargetIdentity: first.envelope.InstalledTargetIdentity,
-		AcquireAdmission:        first.admission.acquire,
-		FaultInjector: func(at persistence.FaultPoint) error {
-			if at != persistence.FaultCommitResponseLost {
-				return nil
-			}
-			snap, err := originalEngine.Load()
-			if err != nil {
-				return err
-			}
-			if snap.State.Phase == workflow.PhaseTerminal {
-				reachedTerminal = true
-				return &persistence.InjectedCrashError{Point: at}
-			}
+	interruptCommits(t, first, func(at testkit.FaultPoint) error {
+		if at != testkit.FaultAfterCommit {
 			return nil
-		},
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	engineConfiguration := workflow.Config{}
-	engineConfiguration.Definition = first.definition
-	engineConfiguration.Registry = definition.WorkflowRegistry()
-	engineConfiguration.Capacity = storedRunCapacity(t, first)
-	engine, err := runstate.New(store, engineConfiguration, testDependencies().runSources(first.root, first.admission, first.runtimeFiles))
-	if err != nil {
-		t.Fatal(err)
-	}
-	first.store, first.engine = store, engine
+		}
+		snap, err := originalEngine.Load()
+		if err != nil {
+			return err
+		}
+		if snap.State.Phase == workflow.PhaseTerminal {
+			reachedTerminal = true
+			return testkit.ErrProcessLost
+		}
+		return nil
+	})
 	// abort 决定的接纳事务已推进到 TERMINAL 提交点——注入崩溃恰好在持久
 	// 终态写落盘、响应丢失处中断，owner 尚未量取。
 	ask := testkit.RequestEvent("abort-request", workflow.ControlAbort, workflow.AskOption{ID: "abort", Label: "abort"})
@@ -253,14 +233,20 @@ func TestTerminalCheckpointRecoveryDoesNotDoubleAttributeInterval(t *testing.T) 
 	if token == "" {
 		t.Fatal("abort request did not raise a pending ask")
 	}
-	decide, err := workflow.NewDecideEvent("abort-decide", "abort-request", token, "abort")
+	decide, err := testkit.NewDecideEvent("abort-decide", "abort-request", token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := submitDirectUser(t, first, decide); !errors.Is(err, persistence.ErrInjectedCrash) || !reachedTerminal {
+	if err := testkit.UntilProcessLost(func() error {
+		_, _, err := submitDirectUser(t, first, decide)
+		return err
+	}); !errors.Is(err, testkit.ErrProcessLost) || !reachedTerminal {
 		t.Fatalf("terminal commit interruption: %v, reached terminal=%t", err, reachedTerminal)
 	}
-	if _, err := first.Drive(); !errors.Is(err, persistence.ErrInjectedCrash) {
+	if err := testkit.UntilProcessLost(func() error {
+		_, err := first.Drive()
+		return err
+	}); !errors.Is(err, testkit.ErrProcessLost) {
 		t.Fatalf("terminal checkpoint drive: %v", err)
 	}
 	checkpoint, err := originalEngine.Load()

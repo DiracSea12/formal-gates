@@ -1451,14 +1451,6 @@ func (f *Application) verifyExecutionObservation(operation workflow.ExecutionOpe
 	return event, err
 }
 
-func (f *Application) ObserveExecution(ctx context.Context, session Session, ref workflow.ExecutionRef, fact workflow.ExecutionObservation, caller host.Call) (AdvanceResult, error) {
-	event, err := f.ExecutionObservation(ref, fact, caller)
-	if err != nil {
-		return AdvanceResult{}, err
-	}
-	return f.AdmitAndAdvance(ctx, session, event)
-}
-
 // WorkerExecution admits only the registered current execution to managed tools.
 func (f *Application) WorkerExecution(ref workflow.ExecutionRef, caller host.Call) (workflow.ExecutionOperation, error) {
 	if ref == (workflow.ExecutionRef{}) {
@@ -1565,7 +1557,7 @@ func (dependencies Dependencies) callingWorker(roots []string, runID string, cal
 		root = roots[0]
 	} else {
 		for _, project := range roots {
-			states, err := nativeRunStates(project, "")
+			states, err := nativeRunStates(project)
 			if err != nil {
 				return ParentRun{}, workflow.ExecutionOperation{}, err
 			}
@@ -1690,7 +1682,7 @@ func (dependencies Dependencies) parentRuns(root, parent, runID string, workerLo
 		return []ParentRun{opened[runID].ParentRun}, nil
 	}
 
-	states, err := nativeRunStates(root, "")
+	states, err := nativeRunStates(root)
 	if err != nil {
 		return nil, err
 	}

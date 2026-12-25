@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"formal-gates/internal/engine/review"
-	"formal-gates/internal/requirement"
 )
 
 // 需求修订来源与含义分类的封闭词汇（持久化契约的一部分）。INTAKE 是账本
@@ -675,7 +674,6 @@ func (e *Engine) admitRequirementDecision(state *State, ask PendingAsk, requestI
 		if receipt := state.CurrentIntakeConfirmation(); receipt != nil {
 			state.RequirementGuarantee.SolutionRevision = receipt.SolutionRevision
 		}
-		state.RequirementGuarantee.ManifestDigest = ""
 	}
 	// 每条重走的审查系列只接纳本次决定之后的派发。开发主运行从已采纳计划绑定
 	// 拓扑与路线，无开发的运行按绑定配置恢复路线，原合并职责和子计划按修订范围处置。
@@ -808,17 +806,15 @@ func verifyRequirementLedger(state *State) error {
 // GuaranteeActivation is the finite requirement activation envelope. Validation
 // owns all approved cases and execution records; they are never duplicated here.
 type GuaranteeActivation struct {
-	ActivationSource    string `json:"activationSource"`
 	RequirementRevision string `json:"requirementRevision"`
 	SolutionRevision    string `json:"solutionRevision"`
-	ManifestDigest      string `json:"manifestDigest"`
 }
 
-func NewGuaranteeActivation(revision, solution string, document requirement.FrozenRequirementProjection) *GuaranteeActivation {
-	return &GuaranteeActivation{ActivationSource: "EXPLICIT_REQUIREMENT_CONFIRMATION", RequirementRevision: revision, SolutionRevision: solution, ManifestDigest: digestOfCanonical(document.Requirements)}
+func NewGuaranteeActivation(revision, solution string) *GuaranteeActivation {
+	return &GuaranteeActivation{RequirementRevision: revision, SolutionRevision: solution}
 }
 func (s *State) GuaranteeActive() bool {
-	return s.RequirementGuarantee != nil && s.RequirementGuarantee.RequirementRevision == s.RequirementRevision() && s.RequirementGuarantee.ManifestDigest != "" && s.RouteConfirmed && !s.routeHasNoQAModes() && !s.ValidationNotGuaranteed()
+	return s.RequirementGuarantee != nil && s.RequirementGuarantee.RequirementRevision == s.RequirementRevision() && s.validationRequirementCurrent() && s.RouteConfirmed && !s.routeHasNoQAModes() && !s.ValidationNotGuaranteed()
 }
 
 func requirementRedoScope(pkg RequirementDecisionPackage) []string {

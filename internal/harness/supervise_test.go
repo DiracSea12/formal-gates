@@ -19,6 +19,11 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// Commands the program writes for a host name the running executable, which
+	// is this test binary.
+	if len(os.Args) > 1 && os.Args[1] == "harness" {
+		os.Exit(RunCommand(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, ExecutionServices{}))
+	}
 	if log := os.Getenv("FORMAL_GATES_CODEX_PROFILE_PEER"); log != "" {
 		codexProfilePeer(log)
 		return

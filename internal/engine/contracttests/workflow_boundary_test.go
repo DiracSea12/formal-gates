@@ -112,36 +112,24 @@ func TestFacadeAdmissionAndPreWriteInputFence(t *testing.T) {
 
 	rows := []struct {
 		name   string
-		mutate func(app.StartRequest, *app.StartOptions) app.StartRequest
+		mutate func(app.StartRequest) app.StartRequest
 		want   string
 	}{
-		{name: "package digest mismatch", mutate: func(req app.StartRequest, _ *app.StartOptions) app.StartRequest {
-			req.PackageDigest = "sha256:caller-selected"
-			return req
-		}, want: app.UnregisteredInstall},
-		{name: "target identity mismatch", mutate: func(req app.StartRequest, _ *app.StartOptions) app.StartRequest {
-			req.InstalledTargetIdentity = "caller-selected-target"
-			return req
-		}, want: app.UnregisteredInstall},
-		{name: "invalid run id", mutate: func(req app.StartRequest, _ *app.StartOptions) app.StartRequest {
+		{name: "invalid run id", mutate: func(req app.StartRequest) app.StartRequest {
 			req.RunID = "bad/run"
 			return req
 		}, want: "run id"},
-		{name: "invalid base snapshot", mutate: func(req app.StartRequest, _ *app.StartOptions) app.StartRequest {
+		{name: "invalid base snapshot", mutate: func(req app.StartRequest) app.StartRequest {
 			req.BaseSnapshot = "unknown-commit"
 			return req
 		}, want: "snapshot"},
-		{name: "negative capacity", mutate: func(req app.StartRequest, options *app.StartOptions) app.StartRequest {
-			options.Capacity = -1
-			return req
-		}, want: "capacity must be non-negative"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			caseRoot := t.TempDir()
 			verifiedStartFixture(t, caseRoot)
 			options := app.StartOptions{Root: testkit.WithVCSRunner(caseRoot, testkit.NewFrozenGitRepo()), Admission: fixtureAdmission(t, caseRoot, admission.PackageDigest, admission.InstalledTargetIdentity)}
-			request := row.mutate(verticalStartRequest("reject-"+strings.ReplaceAll(row.name, " ", "-"), workflowIntakeReceipt()), &options)
+			request := row.mutate(verticalStartRequest("reject-"+strings.ReplaceAll(row.name, " ", "-"), workflowIntakeReceipt()))
 			options.Request = request
 			if _, _, err := applicationDependencies().Start(options); err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(row.want)) {
 				t.Fatalf("start error = %v, want substring %q", err, row.want)
@@ -208,7 +196,7 @@ func TestProtocolIntakeReceiptIsExactlyOnce(t *testing.T) {
 		t.Fatalf("compile definition: %v", err)
 	}
 	fp := runstate.Observation{}
-	engine, err := runstate.New(store, workflow.Config{InternalSteps: testkit.InternalSteps(), Definition: compiled, Registry: definition.WorkflowRegistry(), Capacity: 0}, runstate.Sources{})
+	engine, err := runstate.New(store, workflow.Config{InternalSteps: testkit.InternalSteps(), Definition: compiled, Registry: definition.WorkflowRegistry(), Settings: testkit.RunSettings(0)}, runstate.Sources{})
 	if err != nil {
 		t.Fatalf("new protocol engine: %v", err)
 	}
@@ -366,7 +354,7 @@ func TestSubmitFencesUnknownKindAndProviderBeforeWrite(t *testing.T) {
 	if _, err := fixture.Engine.Submit(rogue, observedInput); err == nil || !strings.Contains(err.Error(), workflow.CodeUnknownEventKind) {
 		t.Fatalf("unknown event error = %v, want %s", err, workflow.CodeUnknownEventKind)
 	}
-	worker, err := workflow.NewWorkerResultEvent("qa-provider-mismatch", "act:review/review.worker", "wrong-provider", workflow.OutcomePass, "sha256:payload", "")
+	worker, err := testkit.NewWorkerResultEvent("qa-provider-mismatch", "act:review/review.worker", "wrong-provider", workflow.OutcomePass, "sha256:payload", "")
 	if err != nil {
 		t.Fatalf("construct provider mismatch event: %v", err)
 	}

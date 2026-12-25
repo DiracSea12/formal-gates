@@ -2,28 +2,13 @@ package app
 
 import (
 	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/settings"
 )
-
-func TestStartRejectsPerRunFlowOverridesBeforeWriting(t *testing.T) {
-	for _, disabled := range [][]string{{"product-review"}, {"unknown"}} {
-		root := t.TempDir()
-		_, _, err := testDependencies().Start(StartOptions{Root: root, Request: StartRequest{RunID: "overridden-start", FlowSelection: &workflow.FlowSelection{Disabled: disabled}}})
-		if err == nil || !strings.Contains(err.Error(), "overrides") {
-			t.Fatal("per-run flow override was not rejected", err)
-		}
-		if _, err := os.Stat(filepath.Join(root, EngineNamespace)); !os.IsNotExist(err) {
-			t.Fatal("rejected override wrote run state", err)
-		}
-	}
-}
 
 func TestResetKeepsTheAppliedNodeSelection(t *testing.T) {
 	requireEndToEnd(t)

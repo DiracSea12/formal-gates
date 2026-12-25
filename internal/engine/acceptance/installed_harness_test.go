@@ -3,7 +3,6 @@ package acceptance_test
 import (
 	"bytes"
 	"encoding/json"
-	"formal-gates/internal/installation"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,19 +10,17 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
 type installedHarnessReport struct {
-	Status   string                     `json:"status"`
-	Phase    string                     `json:"phase"`
-	Recovery persistence.RecoveryReport `json:"recovery"`
-	Summary  testkit.StateSummary       `json:"summary"`
-	Paths    []string                   `json:"paths"`
-	Terminal *testkit.TerminalSummary   `json:"terminal"`
-	Next     []testkit.NextRecord       `json:"next"`
+	Status   string                   `json:"status"`
+	Phase    string                   `json:"phase"`
+	Summary  testkit.StateSummary     `json:"summary"`
+	Paths    []string                 `json:"paths"`
+	Terminal *testkit.TerminalSummary `json:"terminal"`
+	Next     []testkit.NextRecord     `json:"next"`
 }
 
 func buildInstalledHarnessBinary(t *testing.T, root, packagePath, name string) string {
@@ -103,7 +100,7 @@ func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
 		t.Fatalf("installed harness restart process: %v\n%s", err, secondOutput)
 	}
 	second := decodeHarnessReport(t, secondOutput)
-	if second.Status != "PASS" || second.Phase != "restart" || second.Recovery.Outcome != persistence.RecoveryClean {
+	if second.Status != "PASS" || second.Phase != "restart" {
 		t.Fatalf("second harness report = %+v", second)
 	}
 	if !reflect.DeepEqual(first.Summary, second.Summary) || !reflect.DeepEqual(first.Paths, second.Paths) {
@@ -187,28 +184,13 @@ func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
 // bin as the candidate executable.
 func isolatedInstallSource(t *testing.T, root, candidate string) string {
 	t.Helper()
-	receipt, err := installation.PackageReceipt(root)
+	source := testkit.SourcePackage(t, root)
+	program, err := os.ReadFile(candidate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := t.TempDir()
-	copyFile := func(from, to string, mode os.FileMode) {
-		t.Helper()
-		data, err := os.ReadFile(from)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(to, data, mode); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(source, "bin", filepath.Base(candidate)), program, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	for _, entry := range receipt.Entries {
-		rel := filepath.FromSlash(entry.Path)
-		copyFile(filepath.Join(root, rel), filepath.Join(source, rel), os.FileMode(entry.Mode))
-	}
-	copyFile(candidate, filepath.Join(source, "bin", filepath.Base(candidate)), 0o700)
 	return source
 }

@@ -49,16 +49,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Install Subversion (Linux)
+      - name: Install Subversion and a virtual display (Linux)
         if: matrix.check != 'canary' && runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y subversion
+          sudo apt-get install -y subversion xvfb
+          # The configuration panel opens in a desktop browser window.
+          google-chrome --version
+          nohup Xvfb :99 -screen 0 1280x1024x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
       - name: Install Subversion (macOS)
         if: matrix.check != 'canary' && runner.os == 'macOS'
         shell: bash
-        run: brew install subversion
+        run: |
+          # Homebrew has no Intel binaries for Subversion; conda-forge serves both architectures.
+          case "$(uname -m)" in arm64) platform=osx-arm64 ;; *) platform=osx-64 ;; esac
+          conda="$RUNNER_TEMP/subversion"
+          tools="$RUNNER_TEMP/subversion-tools"
+          mkdir -p "$conda" "$tools"
+          curl -fsSL "https://micro.mamba.pm/api/micromamba/$platform/latest" | tar -xj -C "$conda" bin/micromamba
+          "$conda/bin/micromamba" create -y -r "$conda/root" -p "$conda/env" -c conda-forge subversion
+          # Expose only Subversion, so the environment's other programs stay off PATH.
+          for name in svn svnadmin; do
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$conda/env/bin/$name" > "$tools/$name"
+            chmod +x "$tools/$name"
+          done
+          "$tools/svn" --version --quiet
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Install native VCS tools (Windows)
         if: matrix.check != 'canary' && runner.os == 'Windows'
         shell: pwsh
@@ -128,14 +146,15 @@ jobs:
           echo "FORMAL_GATES_ARCHIVE_ROOT=$archive_root" >> "$GITHUB_ENV"
       - name: Run Go tests
         if: matrix.check == 'tests'
-        run: go test -json -count=1 -timeout=0 -tags=qastructure,e2e -parallel=20 ./cmd/... ./internal/...
+        # The longest package, internal/app, takes about an hour on the Linux machine.
+        run: go test -json -count=1 -timeout=150m "-tags=qastructure,e2e" -parallel=20 ./cmd/... ./internal/...
       - name: Run go vet
         if: matrix.check == 'tests'
         run: go vet ./cmd/... ./internal/...
       - name: Run Go race tests (Unix)
         if: matrix.check == 'race' && runner.os != 'Windows'
         shell: bash
-        run: go test -json -count=1 -timeout=0 -race ./internal/installation ./internal/validate/... ./internal/cli ./internal/harness
+        run: go test -json -count=1 -timeout=150m -race ./internal/installation ./internal/validate/... ./internal/cli ./internal/harness
       - name: Validate package (Windows)
         if: matrix.check == 'canary' && runner.os == 'Windows'
         shell: cmd

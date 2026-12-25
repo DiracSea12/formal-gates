@@ -97,7 +97,7 @@ func TestNativeFailureAdmissionPreservesExecutionProgress(t *testing.T) {
 			saved := readWorkerFile(t, statePath)
 			wrong := *ended.Execution
 			wrong.RequestDigest = "another-native-request"
-			if _, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, wrong, host.Call{}); err == nil || !bytes.Equal(saved, readWorkerFile(t, statePath)) {
+			if _, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, operation.Ref, wrong, host.Call{}); err == nil || !bytes.Equal(saved, readWorkerFile(t, statePath)) {
 				t.Fatal("unrelated terminal evidence changed persisted state", err)
 			}
 			var staged workflow.WorkerResult
@@ -123,7 +123,7 @@ func TestNativeFailureAdmissionPreservesExecutionProgress(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				reply, err := d.f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, *ended.Execution, host.Call{})
+				reply, err := observeExecution(d.f, context.Background(), Session{ObserveOnly: true}, operation.Ref, *ended.Execution, host.Call{})
 				if err != nil || reply.Acceptance == nil || reply.Acceptance.Status != "ACCEPTED" {
 					t.Fatalf("original termination was not accepted: %+v %v", reply.Acceptance, err)
 				}

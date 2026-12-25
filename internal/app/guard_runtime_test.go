@@ -118,7 +118,7 @@ func TestCostPublicChainHoldsPendingThenRecordsExactUsage(t *testing.T) {
 			t.Fatal("live original writer's cost was prematurely settled", source)
 		}
 	}
-	result, err := workflow.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "sha256:result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{}})
+	result, err := testkit.NewReviewWorkerResultEvent(d.eventID(), action, d.host(), "sha256:result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: d.revision, Status: "PASS", Findings: []review.Finding{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,8 +186,9 @@ func TestOwnerBaselineAndTerminalDelta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Cost.Owner == nil || second.Cost.Owner == nil || *first.Cost.Owner != *second.Cost.Owner {
-		t.Fatalf("terminal owner recording is not idempotent: %+v vs %+v", first.Cost.Owner, second.Cost.Owner)
+	firstCost, secondCost := first.Termination.Cost, second.Termination.Cost
+	if firstCost.Owner == nil || secondCost.Owner == nil || *firstCost.Owner != *secondCost.Owner {
+		t.Fatalf("terminal owner recording is not idempotent: %+v vs %+v", firstCost.Owner, secondCost.Owner)
 	}
 }
 

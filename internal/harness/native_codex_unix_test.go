@@ -40,22 +40,21 @@ import (
 )
 
 type codexPeerInput struct {
-	Workspace           string         `json:"workspace"`
-	Home                string         `json:"home"`
-	Config              string         `json:"config"`
-	ThreadParams        map[string]any `json:"thread_params"`
-	ToolArgument        string         `json:"tool_argument"`
-	TurnParams          map[string]any `json:"turn_params"`
-	Configuration       map[string]any `json:"configuration"`
-	Mode                string         `json:"mode"`
-	MessageText         string         `json:"message_text,omitempty"`
-	Reverse             []any          `json:"reverse"`
-	Answer              map[string]any `json:"answer,omitempty"`
-	Replies             []any          `json:"replies"`
-	WorkerAction        string         `json:"worker_action,omitempty"`
-	WorkerAttempt       string         `json:"worker_attempt,omitempty"`
-	WorkerMaterial      string         `json:"-"`
-	WaitAfterSubmission bool           `json:"wait_after_submission,omitempty"`
+	Workspace      string         `json:"workspace"`
+	Home           string         `json:"home"`
+	Config         string         `json:"config"`
+	ThreadParams   map[string]any `json:"thread_params"`
+	ToolArgument   string         `json:"tool_argument"`
+	TurnParams     map[string]any `json:"turn_params"`
+	Configuration  map[string]any `json:"configuration"`
+	Mode           string         `json:"mode"`
+	MessageText    string         `json:"message_text,omitempty"`
+	Reverse        []any          `json:"reverse"`
+	Answer         map[string]any `json:"answer,omitempty"`
+	Replies        []any          `json:"replies"`
+	WorkerAction   string         `json:"worker_action,omitempty"`
+	WorkerAttempt  string         `json:"worker_attempt,omitempty"`
+	WorkerMaterial string         `json:"-"`
 }
 
 func codexPeerID(text string) string {
@@ -89,7 +88,7 @@ func TestCodexRPCPeer(t *testing.T) {
 	}
 	cwd, _ := os.Getwd()
 	workflowRetry := peer.Mode == "workflow-retry"
-	workflow := workflowRetry || peer.Mode == "workflow-progress" || peer.Mode == "workflow-decision" || peer.Mode == "workflow-invalid-review" || peer.Mode == "workflow-held" || peer.Mode == "workflow-disconnected"
+	workflow := workflowRetry || peer.Mode == "workflow-progress" || peer.Mode == "workflow-decision" || peer.Mode == "workflow-held" || peer.Mode == "workflow-disconnected"
 	var workflowRequest map[string]any
 	if workflow {
 		decodeCommand := func(argument string) string {
@@ -247,26 +246,24 @@ func TestCodexRPCPeer(t *testing.T) {
 	}
 	originalThread := thread
 	nativeThread := map[string]any{"id": thread, "sessionId": codexPeerID("shared tree"), "cliVersion": "0.154.0", "createdAt": 1, "updatedAt": 1, "cwd": cwd, "ephemeral": false, "modelProvider": "peer", "preview": "peer history", "projectId": nil, "source": "appServer", "status": map[string]any{"type": "idle"}, "turns": []any{}, "path": historyPath(thread)}
-	var retryTranscript *json.Encoder
+	var rollout *os.File
 	if workflow {
 		transcript := filepath.Join(peer.Config, thread+".jsonl")
 		nativeThread["path"] = transcript
-		if workflowRetry {
-			file, err := os.OpenFile(transcript, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err != nil {
-				panic(err)
-			}
-			defer file.Close()
-			retryTranscript = json.NewEncoder(file)
+		var err error
+		rollout, err = os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
+		if err != nil {
+			panic(err)
 		}
+		defer rollout.Close()
 	}
-	recordRetry := func(kind string, payload map[string]any) {
-		if err := retryTranscript.Encode(map[string]any{"type": kind, "payload": payload}); err != nil {
+	recordRollout := func(kind string, payload map[string]any) {
+		if err := json.NewEncoder(rollout).Encode(map[string]any{"type": kind, "payload": payload}); err != nil {
 			panic(err)
 		}
 	}
-	recordRetryUsage := func(turn string, input, output int) {
-		recordRetry("token_usage_record", map[string]any{"thread_id": thread, "turn_id": turn,
+	recordRolloutUsage := func(turn string, input, output int) {
+		recordRollout("token_usage_record", map[string]any{"thread_id": thread, "turn_id": turn,
 			"response_id": "response-" + turn, "model": "peer-default",
 			"usage": map[string]any{"input_tokens": input, "cached_input_tokens": 0, "output_tokens": output}})
 	}
@@ -356,7 +353,7 @@ func TestCodexRPCPeer(t *testing.T) {
 		check(getOf(request, "params"), map[string]any{"threadId": thread, "turnId": turn})
 		reply(request, map[string]any{})
 	}
-	if peer.Mode == "workflow-disconnected" || peer.Mode == "workflow-held" && !peer.WaitAfterSubmission {
+	if peer.Mode == "workflow-disconnected" || peer.Mode == "workflow-held" {
 		holdTurn()
 		if peer.Mode == "workflow-disconnected" {
 			os.Exit(0)
@@ -389,7 +386,12 @@ func TestCodexRPCPeer(t *testing.T) {
 			panic(err)
 		}
 		input := material.Input
-		check(material.Prompt, workflowRequest["prompt"])
+		// A continuation keeps its original material and asks for the progress.
+		if len(history) == 1 {
+			check(material.Prompt, workflowRequest["prompt"])
+		} else if prompt == material.Prompt {
+			panic("native continuation repeated the original task from its start")
+		}
 		check(material.ReadOnly, workflowRequest["read_only"])
 		ref := getOf(getOf(workflowRequest, "engine"), "workerMaterial")
 		check(input.Pending.ActionID, getOf(ref, "actionId"))
@@ -405,24 +407,28 @@ func TestCodexRPCPeer(t *testing.T) {
 			panic(err)
 		}
 		check(expected, wire)
-		if !workflowRetry && peer.Mode != "workflow-invalid-review" && (input.Validation == nil || input.Validation.Workspace == nil || resolveNativePath(input.Validation.Workspace.Path) != resolveNativePath(cwd)) {
+		if input.Review == nil && (input.Validation == nil || input.Validation.Workspace == nil || resolveNativePath(input.Validation.Workspace.Path) != resolveNativePath(cwd)) {
 			panic("native worker workspace differs from original input")
 		}
 		if peer.Mode != "workflow-decision" && (input.Pending.ActionID == "" || input.Pending.AttemptID == "" || input.Provider != "codex") {
 			panic("native worker has no original dispatch identity")
 		}
 		domain := map[string]any{"interruptionReason": "The gate peer needs an explicit user decision"}
+		if info, err := rollout.Stat(); err != nil {
+			panic(err)
+		} else if info.Size() == 0 {
+			recordRollout("session_meta", map[string]any{"id": thread, "session_id": nativeThread["sessionId"], "source": "appServer"})
+		}
+		recordRollout("event_msg", map[string]any{"type": "task_started", "turn_id": turn})
 		if workflowRetry {
 			if input.Review == nil || input.Review.Action != "product-review" || !material.ReadOnly {
 				panic("retry fixture received another duty or write access")
 			}
-			recordRetry("session_meta", map[string]any{"id": thread, "session_id": nativeThread["sessionId"], "source": "appServer"})
-			recordRetry("event_msg", map[string]any{"type": "task_started", "turn_id": turn})
 			for index := 1; index <= definition.BusinessAttemptLimit; index++ {
 				diagnostic := map[string]any{"message": fmt.Sprintf("tool input is invalid JSON\noriginal review failure %d", index), "codexErrorInfo": "other"}
 				failure := map[string]any{"id": turn, "status": "failed", "error": diagnostic}
-				recordRetryUsage(turn, len(prompt), index)
-				recordRetry("event_msg", map[string]any{"type": "turn_aborted", "turn_id": turn, "reason": "failed"})
+				recordRolloutUsage(turn, len(prompt), index)
+				recordRollout("event_msg", map[string]any{"type": "turn_aborted", "turn_id": turn, "reason": "failed"})
 				emit(map[string]any{"method": "error", "params": map[string]any{"threadId": thread, "turnId": turn, "error": diagnostic, "willRetry": false}})
 				emit(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": thread, "turn": failure}})
 				frame = read()
@@ -452,16 +458,13 @@ func TestCodexRPCPeer(t *testing.T) {
 				check(getOf(frame, "params"), next)
 				turn = codexPeerID(thread + prompt)
 				history = append(history, prompt)
-				recordRetry("event_msg", map[string]any{"type": "task_started", "turn_id": turn})
+				recordRollout("event_msg", map[string]any{"type": "task_started", "turn_id": turn})
 				reply(frame, map[string]any{"turn": map[string]any{"id": turn, "items": []any{}, "status": "inProgress"}})
 			}
 			domain = map[string]any{"findings": []any{}}
 		}
-		if peer.Mode == "workflow-invalid-review" {
-			if input.Review == nil || input.Handler != "engine.review.worker.v3" {
-				panic("invalid review fixture received another duty")
-			}
-			domain = map[string]any{"findings": []any{map[string]any{"severity": "P9", "message": "The review finding has an unclassified severity"}}}
+		if peer.Mode == "workflow-held" && input.Review != nil {
+			domain = map[string]any{"findings": []any{}}
 		}
 		if peer.Mode == "workflow-held" && input.Handler == "engine.development.batch.v6" {
 			check(input.Pending.ActionID, peer.WorkerAction)
@@ -479,13 +482,13 @@ func TestCodexRPCPeer(t *testing.T) {
 		if input.Handler == "engine.development.batch.v6" && peer.Mode == "workflow-progress" {
 			check(input.Pending.ActionID, peer.WorkerAction)
 			check(input.Pending.AttemptID, peer.WorkerAttempt)
-			if len(history) > 1 && (input.Validation.Development.Result == nil || input.Validation.Development.Result.Validation == nil || input.Validation.Development.Result.Validation.Development == nil || input.Validation.Development.Result.Validation.Development.RemainingWork == "") {
-				panic("native continuation lost original remaining work")
-			}
-			if len(history) <= 2 {
-				domain = map[string]any{"summary": fmt.Sprintf("Completed part %d of the same task", len(history)), "remainingWork": "Finish the same app.go delivery"}
+			if len(history) == 1 {
+				if err := os.WriteFile(filepath.Join(cwd, "app.go"), []byte("package main\n\n// The completion message is still to be written.\nfunc main() {}\n"), 0600); err != nil {
+					panic(err)
+				}
+				domain = map[string]any{"summary": "Completed the first part of the same task", "remainingWork": "Finish the same app.go delivery"}
 			} else {
-				if len(history) != 3 {
+				if len(history) != 2 {
 					panic("native worker repeated completed scope")
 				}
 				if err := os.WriteFile(filepath.Join(cwd, "app.go"), []byte("package main\nfunc main() { println(\"completed\") }\n"), 0600); err != nil {
@@ -531,9 +534,6 @@ func TestCodexRPCPeer(t *testing.T) {
 		if getOf(getOf(accepted, "result"), "success") != true {
 			panic("semantic submission rejected: " + textOf(accepted))
 		}
-		if peer.WaitAfterSubmission {
-			holdTurn()
-		}
 	}
 	text := []byte("Completed the semantic tool submission.")
 	if peer.Mode == "bad_json" {
@@ -556,43 +556,22 @@ func TestCodexRPCPeer(t *testing.T) {
 	}
 	emit(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": eventThread, "turnId": eventTurn, "item": item, "completedAtMs": 2}})
 	usage := map[string]any{"last": map[string]any{"inputTokens": len(prompt), "cachedInputTokens": 0, "outputTokens": len(text), "reasoningOutputTokens": 0, "totalTokens": len(prompt) + len(text)}, "total": map[string]any{"inputTokens": len(strings.Join(history, "")), "cachedInputTokens": 0, "outputTokens": len(text), "reasoningOutputTokens": 0, "totalTokens": len(prompt) + len(text)}, "modelContextWindow": 10000}
-	if workflowRetry {
-		recordRetryUsage(turn, len(prompt), len(text))
-		recordRetry("event_msg", map[string]any{"type": "task_complete", "turn_id": turn})
-	} else if workflow {
-		path := filepath.Join(peer.Config, thread+".jsonl")
-		previousOutput := 0
-		if body, err := os.ReadFile(path); err == nil {
-			for _, line := range bytes.Split(body, []byte{'\n'}) {
-				if len(line) == 0 {
-					continue
-				}
-				record, err := decodeNativeJSON(line)
-				if err != nil {
-					panic(err)
-				}
-				previousOutput += intOf(getOf(getOf(getOf(record, "payload"), "usage"), "output_tokens"))
+	if workflow {
+		body, err := os.ReadFile(rollout.Name())
+		if err != nil {
+			panic(err)
+		}
+		recordRolloutUsage(turn, len(prompt), len(text))
+		recordRollout("event_msg", map[string]any{"type": "task_complete", "turn_id": turn})
+		cumulativeOutput := len(text)
+		for _, line := range bytes.Split(bytes.TrimSpace(body), []byte{'\n'}) {
+			record, err := decodeNativeJSON(line)
+			if err != nil {
+				panic(err)
 			}
-		} else if !os.IsNotExist(err) {
-			panic(err)
+			cumulativeOutput += intOf(getOf(getOf(getOf(record, "payload"), "usage"), "output_tokens"))
 		}
-		cumulativeOutput := previousOutput + len(text)
 		usage["total"] = map[string]any{"inputTokens": len(strings.Join(history, "")), "cachedInputTokens": 0, "outputTokens": cumulativeOutput, "reasoningOutputTokens": 0, "totalTokens": len(strings.Join(history, "")) + cumulativeOutput}
-		record := map[string]any{"type": "token_usage_record", "payload": map[string]any{"response_id": turn, "model": "peer-default", "usage": map[string]any{"input_tokens": len(prompt), "cached_input_tokens": 0, "output_tokens": len(text)}, "thread_token_usage": map[string]any{"input_tokens": len(strings.Join(history, "")), "cached_input_tokens": 0, "output_tokens": cumulativeOutput}}}
-		line, err := json.Marshal(record)
-		if err != nil {
-			panic(err)
-		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			panic(err)
-		}
-		if _, err := file.Write(append(line, '\n')); err != nil {
-			panic(err)
-		}
-		if err := file.Close(); err != nil {
-			panic(err)
-		}
 	}
 	for i := 0; i < 2; i++ {
 		emit(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": eventThread, "turnId": eventTurn, "tokenUsage": usage}})
@@ -614,6 +593,8 @@ type codexScenario struct {
 	directory, workspace, home, config string
 	runtime, runID                     string
 	issued                             engineWorkflow.ExecutionOperation
+	// session is the controlling conversation's connection.
+	session app.Session
 }
 
 func (s *codexScenario) useIssuedExecution(t *testing.T, operation engineWorkflow.ExecutionOperation) {
@@ -664,7 +645,7 @@ func newCodexScenario(t *testing.T) *codexScenario {
 	quote := func(s string) string {
 		return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 	}
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nCODEX_PEER_SCRIPT=\"${CODEX_HOME}/peer.json\" exec "+quote(executable)+" -test.run=^TestCodexRPCPeer$ -- \"$@\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nCODEX_PEER_SCRIPT=\"${CODEX_PEER_SCRIPT:-$CODEX_HOME/peer.json}\" exec "+quote(executable)+" -test.run=^TestCodexRPCPeer$ -- \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	binding, err := buildCaptureBinding("codex", map[string]any{"executable": script})
@@ -709,7 +690,21 @@ func newCodexScenario(t *testing.T) *codexScenario {
 func (s *codexScenario) configurePeerInputs(t *testing.T) {
 	t.Helper()
 	s.peer.Config = s.config
-	s.peer.ThreadParams = map[string]any{"cwd": s.workspace, "config": map[string]any{"bypass_hook_trust": true, "features.shell_tool": nativeCommands(s.request), "features.unified_exec": nativeCommands(s.request), "tools.view_image": false, "web_search": "disabled"}}
+	commands := nativeCommands(s.request)
+	var material *worker.Material
+	if path := nativeSelectionString(getOf(getOf(getOf(codexPlain(t, s.request), "engine"), "workerMaterial"), "path")); path != "" {
+		if body, err := os.ReadFile(path); err == nil {
+			var original worker.Material
+			if json.Unmarshal(body, &original) == nil {
+				material = &original
+			}
+		}
+	}
+	config := map[string]any{"bypass_hook_trust": true, "features.shell_tool": commands, "features.unified_exec": commands, "tools.view_image": false, "web_search": "disabled"}
+	if material != nil && !commands {
+		config["features.code_mode.direct_only_tool_namespaces"] = []string{"functions"}
+	}
+	s.peer.ThreadParams = map[string]any{"cwd": s.workspace, "config": config}
 	executable := s.runtime
 	if executable == "" {
 		var err error
@@ -726,20 +721,15 @@ func (s *codexScenario) configurePeerInputs(t *testing.T) {
 	if model, _ := s.request["model"].(string); model != "" {
 		s.peer.ThreadParams["model"] = model
 	}
-	if id, _ := s.request["identity"].(string); id != "" {
-		s.peer.ThreadParams["threadId"] = id
+	continuation, err := codexContinuationBinding(s.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if continuation != nil {
+		s.peer.ThreadParams["threadId"] = continuation["threadId"]
 		s.peer.ThreadParams["excludeTurns"] = true
 	} else {
 		s.peer.ThreadParams["ephemeral"] = false
-		var material *worker.Material
-		if path := textOf(getOf(getOf(getOf(codexPlain(t, s.request), "engine"), "workerMaterial"), "path")); path != "" && path != "null" {
-			if body, err := os.ReadFile(path); err == nil {
-				var original worker.Material
-				if json.Unmarshal(body, &original) == nil {
-					material = &original
-				}
-			}
-		}
 		declarations, err := (&nativeWorkspaceTools{readOnly: s.request["read_only"] == true, material: material}).projectedSchemas(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1052,7 +1042,7 @@ func TestCodexManagedToolsRetainIssuedFactsAfterProcessLoss(t *testing.T) {
 		t.Fatalf("lost process was not an interrupted execution: %+v", ended)
 	}
 	admit(ended)
-	replacement := nativeFixtureOperation(t, f, ref)
+	replacement := nativeFixtureOperation(t, f, s, ref)
 	if replacement.Kind != engineWorkflow.ExecutionStart || replacement.Ref.ExecutionID == original.Ref.ExecutionID ||
 		replacement.Ref.Task != original.Ref.Task || replacement.Ref.AttemptID != original.Ref.AttemptID ||
 		replacement.Ref.Generation != original.Ref.Generation || replacement.Material != original.Material ||
@@ -1470,8 +1460,8 @@ func TestCodexNativeInteractionReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, record := range records {
-		if getOf(record, "status") != "observed" {
-			t.Fatalf("not observed: %v", record)
+		if getOf(record, "status") != "delivered" {
+			t.Fatalf("not delivered: %v", record)
 		}
 	}
 }

@@ -30,7 +30,7 @@ func validateCIText(text string, result *Result) {
 		"macos-arm64",
 		"macos-amd64",
 		"ubuntu-latest",
-		"go test -json -count=1 -timeout=0 -tags=qastructure,e2e -parallel=20 ./cmd/... ./internal/...",
+		`go test -json -count=1 -timeout=0 "-tags=qastructure,e2e" -parallel=20 ./cmd/... ./internal/...`,
 		"go vet ./cmd/... ./internal/...",
 		"go build -o",
 		"git archive --format=",
@@ -316,23 +316,4 @@ func grantsContentsWrite(permissions map[string]string) bool {
 func isReleaseEventCondition(condition string) bool {
 	normalized := strings.ReplaceAll(condition, " ", "")
 	return normalized == "github.event_name=='release'" || normalized == "${{github.event_name=='release'}}"
-}
-
-func validateManifestNotes(root string, result *Result) {
-	doc, err := loadPackageManifest(root)
-	if err != nil {
-		return
-	}
-	if !containsText(doc.Notes, "prompt catalog") {
-		result.add("formal-gates.manifest.json", "validation_notes must mention the prompt catalog")
-	}
-	if !containsText(doc.Notes, "native install") {
-		result.add("formal-gates.manifest.json", "validation_notes must mention native install")
-	}
-	if !containsText(doc.Notes, "native canary") {
-		result.add("formal-gates.manifest.json", "validation_notes must mention native canary")
-	}
-	if !containsText(doc.Notes, "hook canary") {
-		result.add("formal-gates.manifest.json", "validation_notes must mention native hook canary boundary")
-	}
 }

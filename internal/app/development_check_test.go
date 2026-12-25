@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"reflect"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"formal-gates/internal/app/runstate"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/qa"
 	commandfixture "formal-gates/internal/engine/testkit/command"
@@ -56,11 +58,8 @@ func developmentCheckFixture(t *testing.T, checks ...developmentplan.Development
 	if err := os.WriteFile(filepath.Join(input.Workspace.Path, "app.go"), []byte("package main // delivered input\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	d.business(action, workflow.ValidationResult{Binding: input.Binding, Status: "PASS", Development: batchEvidence(input)})
-	if _, err := d.f.Drive(); err != nil {
-		t.Fatal(err)
-	}
-	state := driverState(t, d)
+	d.recordBusinessResult(action, workflow.ValidationResult{Binding: input.Binding, Status: "PASS", Development: batchEvidence(input)})
+	state := issuedCheckState(t, d.f)
 	t.Cleanup(func() {
 		checks := filepath.Join(d.f.stateDir, "checks")
 		entries, err := os.ReadDir(checks)
@@ -122,6 +121,31 @@ func developmentCheckFixture(t *testing.T, checks ...developmentplan.Development
 		}
 	})
 	return d.f, state, base
+}
+
+// issuedCheckState advances the run to its first check and stops before the
+// program launches it, so a test starts and observes that check itself.
+func issuedCheckState(t *testing.T, f *Application) *workflow.State {
+	t.Helper()
+	unlock, err := f.acquireNativeWindow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	for {
+		if _, _, err := f.engine.Drive(runstate.Observation{}); err != nil {
+			t.Fatal(err)
+		}
+		state := driverStateOf(t, f)
+		for _, intent := range state.PendingHostActions {
+			if intent.Adapter != nil && intent.Adapter.Operation == "op.check" {
+				return state
+			}
+		}
+		if progress, err := f.driveNative(nil); err != nil || !progress {
+			t.Fatal("the run issued no check for its delivered batch", err)
+		}
+	}
 }
 
 func developmentCheckIntent(t *testing.T, f *Application, s *workflow.State, base, action, command string) workflow.HostActionIntent {
@@ -987,7 +1011,7 @@ func TestFullTestKeepsParallelQA(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if checks := FullTestChecks(d.run); len(checks) == 1 {
+		if checks := fullTestChecks(d.run); len(checks) == 1 {
 			intent = checks[0]
 		}
 		if time.Now().After(deadline) {
@@ -1061,4 +1085,22 @@ func checkRequestDocument(t *testing.T, request *checkExecutionRequest) map[stri
 		t.Fatal(err)
 	}
 	return document
+}
+
+// fullTestChecks lists pending complete-project test invocations.
+func fullTestChecks(run Run) []workflow.HostActionIntent {
+	var checks []workflow.HostActionIntent
+	for _, intent := range run.AdapterIntents {
+		if intent.Adapter == nil || intent.Adapter.Operation != "op.check" {
+			continue
+		}
+		var parameters workflow.CheckParameters
+		if decodeNativeParams(intent, &parameters) == nil && parameters.Check.Purpose == developmentplan.CheckFullTests {
+			checks = append(checks, intent)
+		}
+	}
+	slices.SortFunc(checks, func(a, b workflow.HostActionIntent) int {
+		return strings.Compare(a.ActionID, b.ActionID)
+	})
+	return checks
 }

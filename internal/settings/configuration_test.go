@@ -44,7 +44,7 @@ func TestNamedConfigurationsPreserveWorkflowChoicesAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	effective, _, err = LoadConfigurations(root, home)
-	if err != nil || effective.ConfigurationName != "我的 配置" || effective.ConfigurationSource != user || effective.Values.Capacity != 7 || *effective.Values.TokenCap != 29 || effective.Values.NativeString("codexExecutable") != "configured-cli" {
+	if err != nil || effective.ConfigurationName != "我的 配置" || effective.ConfigurationSource != user || effective.Values.Capacity != 7 || *effective.Values.TokenCap != 29 || effective.Values.Native["codexExecutable"] != "configured-cli" {
 		t.Fatalf("selected user configuration: %+v %v", effective, err)
 	}
 	frozen, err := json.Marshal(effective)

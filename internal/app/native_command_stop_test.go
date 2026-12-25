@@ -58,7 +58,7 @@ func TestAbortCancelsTheLiveNativeCommandInteraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decision, err := workflow.NewDecideEvent("accept-command-run-cancellation", workflow.RequestID(request.ID), token, "abort")
+	decision, err := testkit.NewDecideEvent("accept-command-run-cancellation", workflow.RequestID(request.ID), token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}

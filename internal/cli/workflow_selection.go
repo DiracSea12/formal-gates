@@ -3,12 +3,10 @@ package cli
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -144,10 +142,7 @@ func (streams IO) workflowRunChoices(root, replySession string) ([]workflowRunCh
 	for _, id := range ids {
 		f, run, err := streams.openRunChoice(root, id, terminal, opened)
 		if err != nil {
-			// Its immutable request identifies children.
-			body, readErr := os.ReadFile(filepath.Join(root, app.EngineNamespace, id, "request.json"))
-			var request app.StartRequest
-			if readErr == nil && json.Unmarshal(body, &request) == nil && request.MasterRunID != "" {
+			if app.RunParent(root, id) != "" {
 				continue
 			}
 		} else if run.MasterRunID != "" {
@@ -423,7 +418,7 @@ func workflowIntakeSelectionDetails(selected settings.Effective, provider string
 		"启用节点：" + strings.Join(nodes, "、") + "。",
 		"QA：" + qaModes + "。质量门：" + configuredGatesText(configured) + "。",
 	}
-	defaults := settings.ExecutionChoice{Provider: provider, Model: selected.Values.Model, ReasoningEffort: selected.Values.ReasoningEffort}
+	defaults := selected.Values.ExecutionDefaults(provider)
 	var rounds, inheriting []string
 	for _, node := range definition.ExecutionNodes() {
 		if key := settings.RoundLimitKey(node.ID); slices.Contains(settings.RoundLimitNodes, key) {

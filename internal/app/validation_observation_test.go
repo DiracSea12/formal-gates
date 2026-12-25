@@ -130,7 +130,7 @@ func TestConfirmedInventoryRebindsOnlyAfterRequirementBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	pkg := workflow.RequirementDecisionPackage{Intake: &intake.IntakeCandidate, CandidateRevision: revision, DeltaDigest: "sha256:editorial", ImpactDigest: "sha256:unchanged-work", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, Impact: &workflow.RequirementImpact{ChangedItems: []string{"document formatting"}, CarryReasons: []string{"same inventory and execution obligations"}}, RedoStartReadiness: true, RedoRoute: true, WorkDecisions: work}
-	request, err := workflow.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
+	request, err := testkit.NewRequirementRequestEvent(d.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm"}, workflow.AskOption{ID: "abort", Label: "Keep requirement"})
 	if err != nil {
 		t.Fatal(err)
 	}

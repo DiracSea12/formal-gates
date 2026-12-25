@@ -181,7 +181,7 @@ func TestWorkflowReviewRetainsActualEmptyFailedResult(t *testing.T) {
 	if _, _, err := f.Submit(workflowExecutionEvent(t, operation, workflow.ExecutionStarted, "")); err != nil {
 		t.Fatal(err)
 	}
-	event, err := workflow.NewReviewWorkerResultEvent("empty-failed-report", action, provider, "failed-original-result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: run.Review.RequirementRevision, Status: "FAIL", Message: "The review returned FAIL without an actionable finding.", Findings: []review.Finding{}})
+	event, err := testkit.NewReviewWorkerResultEvent("empty-failed-report", action, provider, "failed-original-result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: run.Review.RequirementRevision, Status: "FAIL", Message: "The review returned FAIL without an actionable finding.", Findings: []review.Finding{}})
 	if err != nil {
 		t.Fatal(err)
 	}

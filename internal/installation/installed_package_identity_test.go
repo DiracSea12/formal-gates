@@ -24,7 +24,6 @@ func TestInstalledIdentitySurvivesHostTypeGeneration(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	source := copyPackageFixture(t)
-	mustWriteValidateTest(t, filepath.Join(source, "source-note.md"), "complete release input\n")
 	sourceReceipt, err := PackageReceipt(source)
 	if err != nil {
 		t.Fatal(err)
@@ -49,10 +48,7 @@ func TestInstalledIdentitySurvivesHostTypeGeneration(t *testing.T) {
 	if err != nil || releaseReceipt.Digest != sourceReceipt.Digest || record.PackageDigest != sourceReceipt.Digest {
 		t.Fatalf("complete release source identity changed: %+v (%v)", releaseReceipt, err)
 	}
-	if _, err := os.Stat(filepath.Join(target, "source-note.md")); !os.IsNotExist(err) {
-		t.Fatalf("source-only file entered runtime subset: %v", err)
-	}
-	installedReceipt, err := PackageReceipt(target)
+	installedReceipt, err := installedTreeReceipt(target)
 	if err != nil || record.InstalledDigest != installedReceipt.Digest || record.RuntimeDigest != runtimePackageDigest(installedReceipt.Entries) {
 		t.Fatalf("installation changed the registered digest format: %+v (%v)", record, err)
 	}
@@ -63,10 +59,6 @@ func TestInstalledIdentitySurvivesHostTypeGeneration(t *testing.T) {
 	}
 	assertAdmitted := func(t *testing.T) {
 		t.Helper()
-		admission, err := AdmitRegistry(options.RegistryPath, record.ID)
-		if err != nil || !admission.Accepted {
-			t.Fatalf("registry admission: %+v (%v)", admission, err)
-		}
 		started, err := ResolveEngineAdmission(options.Project, target, options.RegistryPath)
 		if err != nil {
 			t.Fatalf("engine admission: %v", err)
@@ -131,10 +123,6 @@ func TestInstalledIdentitySurvivesHostTypeGeneration(t *testing.T) {
 				t.Fatal(readErr)
 			}
 			mustWriteValidateTest(t, path, string(body)+"\nchanged installed program\n")
-			admission, err := AdmitRegistry(options.RegistryPath, record.ID)
-			if err != nil || admission.Accepted || !strings.Contains(admission.Reason, "stale") {
-				t.Fatalf("changed payload admitted: %+v (%v)", admission, err)
-			}
 			if recovered, _, err := ResolveRunInstallation(original); err != nil || !reflect.DeepEqual(original, recovered) {
 				t.Fatalf("a run already on the installation lost it: %+v (%v)", recovered, err)
 			}
@@ -162,21 +150,11 @@ func TestInstalledIdentitySurvivesHostTypeGeneration(t *testing.T) {
 	if err := os.Remove(hook); err != nil {
 		t.Fatal(err)
 	}
-	admission, err := AdmitRegistry(options.RegistryPath, record.ID)
-	if err != nil || admission.Accepted || !strings.Contains(admission.Reason, "stale") {
-		t.Fatalf("deleted installer payload admitted: %+v (%v)", admission, err)
+	if err := admitRegisteredPackage(options.RegistryPath, record.ID); !errors.Is(err, ErrUnregisteredInstall) || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("deleted installer payload admitted: %v", err)
 	}
 	if err := os.WriteFile(hook, body, hostDriverFileMode); err != nil {
 		t.Fatal(err)
-	}
-	options.Bootstrap = true
-	options.Source = options.ReleaseRoot
-	if _, err := Install(options); err != nil {
-		t.Fatalf("bootstrap rejected host generation: %v", err)
-	}
-	afterBootstrap, err := LoadRegistry(options.RegistryPath)
-	if err != nil || !reflect.DeepEqual(document.Records, afterBootstrap.Records) {
-		t.Fatalf("bootstrap changed installation identity: %+v (%v)", afterBootstrap, err)
 	}
 	assertAdmitted(t)
 	for path, want := range generated {
@@ -218,9 +196,8 @@ func TestInstalledManifestProtectsDeclaredHostMetadata(t *testing.T) {
 	for _, relative := range paths {
 		path := filepath.Join(report.Targets[0].TargetPath, filepath.FromSlash(relative))
 		mustWriteValidateTest(t, path, "host overwrite\n")
-		admission, err := AdmitRegistry(options.RegistryPath, report.Targets[0].RegistryRecordID)
-		if err != nil || admission.Accepted || !strings.Contains(admission.Reason, "stale") {
-			t.Fatalf("published metadata lost protection: %s: %+v (%v)", relative, admission, err)
+		if err := admitRegisteredPackage(options.RegistryPath, report.Targets[0].RegistryRecordID); !errors.Is(err, ErrUnregisteredInstall) || !strings.Contains(err.Error(), "stale") {
+			t.Fatalf("published metadata lost protection: %s: %v", relative, err)
 		}
 		mustWriteValidateTest(t, path, "published contents\n")
 	}

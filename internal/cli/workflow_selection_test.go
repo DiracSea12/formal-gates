@@ -119,15 +119,8 @@ func TestWorkflowUpgradeSelectsUnfinishedRunsAndEditedInstallKeepsThemReadable(t
 		t.Fatal(initialError.String())
 	}
 	oldBefore := snapshotEngineRunTree(t, root, oldID)
-	for _, bootstrap := range []bool{false, true} {
-		args := []string{"install", "--source", source, "--host", host.Claude, "--scope", "global", "--force"}
-		if bootstrap {
-			args = append(args, "--bootstrap")
-		}
-		var out, stderr bytes.Buffer
-		if code := Run("formal-gates", args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code != 0 {
-			t.Fatal("normal installation update failed", stderr.String())
-		}
+	if code := Run("formal-gates", []string{"install", "--source", source, "--host", host.Claude, "--scope", "global", "--force"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &initial, Stderr: &initialError}); code != 0 {
+		t.Fatal("normal installation update failed", initialError.String())
 	}
 	// Retired runs retain their original terminal authority after an update.
 	for _, entry := range []string{"show", "status", "next", "drive"} {
@@ -232,15 +225,9 @@ func TestWorkflowRetiredRunReplaysAfterInstallationUpdate(t *testing.T) {
 	}
 	source := report.Targets[0].SourceRoot
 	mustWriteCLI(t, filepath.Join(source, "README.md"), "Updated installed documentation.\n")
-	for _, bootstrap := range []bool{false, true} {
-		args := []string{"install", "--source", source, "--host", host.Claude, "--scope", "global", "--force"}
-		if bootstrap {
-			args = append(args, "--bootstrap")
-		}
-		var out, stderr bytes.Buffer
-		if code := Run("formal-gates", args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code != 0 {
-			t.Fatal(stderr.String())
-		}
+	var installOut, installError bytes.Buffer
+	if code := Run("formal-gates", []string{"install", "--source", source, "--host", host.Claude, "--scope", "global", "--force"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &installOut, Stderr: &installError}); code != 0 {
+		t.Fatal(installError.String())
 	}
 	for _, entry := range []string{"show", "status", "next", "drive"} {
 		var out, stderr bytes.Buffer

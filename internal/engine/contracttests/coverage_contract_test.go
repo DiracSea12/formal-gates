@@ -3,6 +3,7 @@ package contracttests
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -33,8 +34,8 @@ func coverageContract() qa.CoverageContract {
 			{PointID: "POINT-B", ObservableBehavior: "the map is projected", Oracle: "all edges remain addressable"},
 		},
 		Cases: []qa.AcceptanceCase{
-			{CaseID: "CASE-A", PublicEntry: "formal-gates coverage validate", Preconditions: "a JSON contract is available", Steps: "invoke the documented coverage entry", Oracle: "the result reports valid=true"},
-			{CaseID: "CASE-B", PublicEntry: "formal-gates coverage project-whitelist", Preconditions: "a valid manifest review is available", Steps: "invoke the documented whitelist entry", Oracle: "the result contains approved entries"},
+			{CaseID: "CASE-A", PublicEntry: "formal-gates package validate", Preconditions: "a JSON contract is available", Steps: "invoke the documented coverage entry", Oracle: "the result reports valid=true"},
+			{CaseID: "CASE-B", PublicEntry: "formal-gates registry show", Preconditions: "a valid manifest review is available", Steps: "invoke the documented whitelist entry", Oracle: "the result contains approved entries"},
 		},
 		Edges: []qa.CoverageEdge{
 			{SourceID: "REQ-A", PointID: "POINT-A", CaseID: "CASE-A"},
@@ -79,19 +80,11 @@ func coverageWhitelistAndFullReport(t *testing.T) (qa.CoverageContract, qa.Appro
 	if err != nil {
 		t.Fatalf("project whitelist: %v", err)
 	}
-	digests, err := c.Digests()
-	if err != nil {
-		t.Fatalf("contract digests: %v", err)
-	}
-	whitelistDigest, err := w.WhitelistDigest()
-	if err != nil {
-		t.Fatalf("whitelist digest: %v", err)
-	}
 	report := qa.ExecutionReport{Binding: qa.ExecutionBinding{
-		RequiredSourcesDigest: digests.RequiredSourcesDigest,
-		ManifestDigest:        digests.ManifestDigest,
-		MapDigest:             digests.MapDigest,
-		WhitelistDigest:       whitelistDigest,
+		RequiredSourcesDigest: w.RequiredSourcesDigest,
+		ManifestDigest:        w.ManifestDigest,
+		MapDigest:             w.MapDigest,
+		WhitelistDigest:       w.Digest,
 		Candidate:             qa.ValidationCandidate{Identity: "candidate-current", Digest: "sha256:candidate"},
 		Scope:                 qa.ScopeFull,
 		ExpectedCaseIDs:       []string{"CASE-A", "CASE-B"},
@@ -252,7 +245,7 @@ func TestManifestGraphRejectsOrphanObjects(t *testing.T) {
 			c.Manifests[0].Points = append(c.Manifests[0].Points, qa.AcceptancePoint{PointID: "POINT-ORPHAN", ObservableBehavior: "unused", Oracle: "must be rejected"})
 		}, code: qa.CodeMissingCoverage},
 		{name: "case without edge", mutate: func(c *qa.CoverageContract) {
-			c.Manifests[0].Cases = append(c.Manifests[0].Cases, qa.AcceptanceCase{CaseID: "CASE-ORPHAN", PublicEntry: "formal-gates coverage validate", Preconditions: "input", Steps: "invoke", Oracle: "valid"})
+			c.Manifests[0].Cases = append(c.Manifests[0].Cases, qa.AcceptanceCase{CaseID: "CASE-ORPHAN", PublicEntry: "formal-gates package validate", Preconditions: "input", Steps: "invoke", Oracle: "valid"})
 		}, code: qa.CodeMissingCoverage},
 		{name: "unknown source", mutate: func(c *qa.CoverageContract) { c.Manifests[0].Sources[0] = "REQ-UNKNOWN" }, code: qa.CodeUnknownID},
 		{name: "non-QA source in manifest", mutate: func(c *qa.CoverageContract) {
@@ -299,7 +292,7 @@ func TestCaseBindingVariantsAreClosed(t *testing.T) {
 		if kind == qa.ReviewWhitebox {
 			m.Cases[0].TestRef = "internal/engine/contracttests/coverage_contract_test.go::TestCaseBindingVariantsAreClosed"
 		} else {
-			m.Cases[0].PublicEntry = "formal-gates coverage validate"
+			m.Cases[0].PublicEntry = "formal-gates package validate"
 			m.Cases[0].Preconditions = "JSON fixture"
 			m.Cases[0].Steps = "invoke entry"
 		}
@@ -333,7 +326,7 @@ func TestCaseBindingVariantsAreClosed(t *testing.T) {
 		mutate func(*qa.AcceptanceCase)
 	}{
 		{name: "whitebox missing ref", mutate: func(q *qa.AcceptanceCase) { q.TestRef = "" }},
-		{name: "whitebox carries public fields", mutate: func(q *qa.AcceptanceCase) { q.PublicEntry = "formal-gates coverage validate" }},
+		{name: "whitebox carries public fields", mutate: func(q *qa.AcceptanceCase) { q.PublicEntry = "formal-gates package validate" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := coverageContract()
@@ -444,7 +437,7 @@ func TestCanonicalDigestsIgnoreInputOrder(t *testing.T) {
 		Cases:   []qa.AcceptanceCase{{CaseID: "CASE-W", TestRef: "internal/engine/contracttests/coverage_contract_test.go::TestCanonicalDigestsIgnoreInputOrder", Oracle: "PASS"}},
 		Edges:   []qa.CoverageEdge{{ReviewKind: qa.ReviewWhitebox, SourceID: "REQ-A", PointID: "POINT-W", CaseID: "CASE-W"}},
 	})
-	checkedDigests := func() qa.ContractDigests {
+	project := func() qa.ApprovedWhitelist {
 		t.Helper()
 		before, err := json.Marshal(c)
 		if err != nil {
@@ -453,9 +446,9 @@ func TestCanonicalDigestsIgnoreInputOrder(t *testing.T) {
 		if _, err := definition.CanonicalJSON(c); err != nil {
 			t.Fatalf("CanonicalJSON: %v", err)
 		}
-		digests, err := c.Digests()
+		whitelist, err := c.ValidateReviews([]qa.ReviewResult{coveragePassReview(c, 0), coveragePassReview(c, 1)})
 		if err != nil {
-			t.Fatalf("contract digests: %v", err)
+			t.Fatalf("project whitelist: %v", err)
 		}
 		after, err := json.Marshal(c)
 		if err != nil {
@@ -464,9 +457,9 @@ func TestCanonicalDigestsIgnoreInputOrder(t *testing.T) {
 		if string(before) != string(after) {
 			t.Fatal("digest calculation changed caller-owned contract")
 		}
-		return digests
+		return whitelist
 	}
-	first := checkedDigests()
+	first := project()
 	sort.Slice(c.RequiredSources.Sources, func(i, j int) bool {
 		return c.RequiredSources.Sources[i].SourceID > c.RequiredSources.Sources[j].SourceID
 	})
@@ -477,8 +470,8 @@ func TestCanonicalDigestsIgnoreInputOrder(t *testing.T) {
 		return coverageEdgeKey(c.Manifests[0].Edges[i]) > coverageEdgeKey(c.Manifests[0].Edges[j])
 	})
 	sort.Slice(c.Manifests, func(i, j int) bool { return c.Manifests[i].Binding.ReviewKind > c.Manifests[j].Binding.ReviewKind })
-	second := checkedDigests()
-	if first != second {
+	second := project()
+	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("canonical digest changed after reordering: first=%+v second=%+v", first, second)
 	}
 	if !strings.HasPrefix(first.RequiredSourcesDigest, "sha256:") || !strings.HasPrefix(first.ManifestDigest, "sha256:") || !strings.HasPrefix(first.MapDigest, "sha256:") {
@@ -503,7 +496,7 @@ func TestFullExecutionRequiresExactExecutedPartition(t *testing.T) {
 	}{
 		{name: "missing edge record", mutate: func(r *qa.ExecutionReport) { r.Records = r.Records[:len(r.Records)-1] }, code: qa.CodeExecutionSetMismatch},
 		{name: "unknown execution edge", mutate: func(r *qa.ExecutionReport) { r.Records[0].ReviewKind = qa.ReviewWhitebox }, code: qa.CodeUnknownID},
-		{name: "executed result is not pass", mutate: func(r *qa.ExecutionReport) { r.Records[0].Result = qa.ExecutedFail }, code: qa.CodeExecutionNotPass},
+		{name: "executed result is not a judgment", mutate: func(r *qa.ExecutionReport) { r.Records[0].Result = qa.ExecutedUnknown }, code: qa.CodeExecutionNotPass},
 		{name: "executed record carries inheritance evidence", mutate: func(r *qa.ExecutionReport) { r.Records[0].InheritedFromCandidate = "candidate-old" }, code: qa.CodeExecutionSetMismatch},
 		{name: "inherited provenance", mutate: func(r *qa.ExecutionReport) {
 			r.Records[0].Provenance = qa.ProvenanceInherited
@@ -523,10 +516,10 @@ func TestFullExecutionRequiresExactExecutedPartition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, w, report := coverageWhitelistAndFullReport(t)
 			tc.mutate(&report)
-			coverageCode(t, c.ValidateExecution(w, report), tc.code)
+			coverageCode(t, w.ReconcileResults(c.Candidate, report), tc.code)
 		})
 	}
-	if c, w, report := coverageWhitelistAndFullReport(t); c.ValidateExecution(w, report) != nil {
+	if c, w, report := coverageWhitelistAndFullReport(t); w.ReconcileResults(c.Candidate, report) != nil {
 		t.Fatal("complete FULL execution should validate")
 	}
 }
@@ -545,7 +538,7 @@ func TestAffectedExecutionRequiresInheritanceEvidence(t *testing.T) {
 		report.Records[i].InheritedFromCandidate = "candidate-previous"
 		report.Records[i].ReuseEvidence = "view-receipt"
 	}
-	if err := c.ValidateExecution(w, report); err != nil {
+	if err := w.ReconcileResults(c.Candidate, report); err != nil {
 		t.Fatalf("valid affected execution rejected: %v", err)
 	}
 	cases := []struct {
@@ -582,7 +575,7 @@ func TestAffectedExecutionRequiresInheritanceEvidence(t *testing.T) {
 				}
 			}
 			tc.mutate(&baseline)
-			coverageCode(t, c2.ValidateExecution(w2, baseline), tc.code)
+			coverageCode(t, w2.ReconcileResults(c2.Candidate, baseline), tc.code)
 		})
 	}
 }
@@ -603,19 +596,19 @@ func TestExecutionRejectsStaleDigestOrCandidateBinding(t *testing.T) {
 			r.Binding.ManifestDigest = "sha256:stale"
 		}, code: qa.CodeDigestMismatch},
 		{name: "map digest drift", mutate: func(_ *qa.CoverageContract, r *qa.ExecutionReport) { r.Binding.MapDigest = "sha256:stale" }, code: qa.CodeDigestMismatch},
-		{name: "map relation changes old whitelist", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
+		{name: "map relation invalidates the execution", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
 			c.Manifests[0].Edges = c.Manifests[0].Edges[:len(c.Manifests[0].Edges)-1]
 		}, code: qa.CodeDigestMismatch},
 		{name: "whitelist digest drift", mutate: func(_ *qa.CoverageContract, r *qa.ExecutionReport) {
 			r.Binding.WhitelistDigest = "sha256:stale"
 		}, code: qa.CodeDigestMismatch},
-		{name: "required source projection changes old whitelist", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
+		{name: "required source projection invalidates the execution", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
 			c.RequiredSources.Sources[0].Category = qa.SolutionConstraint
 		}, code: qa.CodeDigestMismatch},
-		{name: "route scope changes old whitelist", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
+		{name: "route scope invalidates the execution", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
 			c.Manifests[0].Binding.RouteScope = "new-route"
 		}, code: qa.CodeDigestMismatch},
-		{name: "topology scope changes old whitelist", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
+		{name: "topology scope invalidates the execution", mutate: func(c *qa.CoverageContract, _ *qa.ExecutionReport) {
 			c.Manifests[0].Binding.TopologyScope = "new-topology"
 		}, code: qa.CodeDigestMismatch},
 		{name: "candidate identity drift", mutate: func(_ *qa.CoverageContract, r *qa.ExecutionReport) {
@@ -629,35 +622,13 @@ func TestExecutionRejectsStaleDigestOrCandidateBinding(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, w, report := coverageWhitelistAndFullReport(t)
+			c, _, report := coverageWhitelistAndFullReport(t)
 			tc.mutate(&c, &report)
-			coverageCode(t, c.ValidateExecution(w, report), tc.code)
+			w, err := c.ValidateReviews([]qa.ReviewResult{coveragePassReview(c, 0)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			coverageCode(t, w.ReconcileResults(c.Candidate, report), tc.code)
 		})
-	}
-}
-
-// Projection digests cover all approved edges and alternative-verification
-// records. Mutating either projection without recomputing its digest is
-// detectable and cannot be accepted as a current whitelist.
-func TestWhitelistProjectionDigestDetectsMutation(t *testing.T) {
-	c := coverageContractWithNonQA()
-	w, err := c.ValidateReviews([]qa.ReviewResult{coveragePassReview(c, 0)})
-	if err != nil {
-		t.Fatalf("project whitelist: %v", err)
-	}
-	if got, err := w.WhitelistDigest(); err != nil || got != w.Digest {
-		t.Fatalf("projected whitelist digest = %q, err=%v, stored=%q", got, err, w.Digest)
-	}
-	w.AlternativeVerifications[0].Evidence = "sha256:changed"
-	if _, err := w.WhitelistDigest(); err == nil {
-		t.Fatal("mutated alternative verification retained whitelist digest")
-	}
-	w, err = c.ValidateReviews([]qa.ReviewResult{coveragePassReview(c, 0)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Entries[0].CaseID = "CASE-UNKNOWN"
-	if _, err := w.WhitelistDigest(); err == nil {
-		t.Fatal("mutated whitelist edge retained whitelist digest")
 	}
 }

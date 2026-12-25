@@ -163,7 +163,7 @@ exec '`+strings.ReplaceAll(executable, "'", `'"'"'`)+`' "$@"
 	if len(catalogue.Models) != 2 || !reflect.DeepEqual(catalogue.Models[1].Efforts, []string{"native-low", "native-high"}) || catalogue.Models[0].Efforts == nil || len(catalogue.Models[0].Efforts) != 0 || catalogue.Models[1].DefaultEffort != "native-high" || !reflect.DeepEqual(catalogue.Default, host.ModelSelection{Model: "original"}) || catalogue.Current.Effort != "" {
 		t.Fatalf("native catalogue: %+v", catalogue)
 	}
-	if catalogue.Current.Options["autoCompactWindow"] != "345678" || len(catalogue.Options) != 1 || catalogue.Options[0].Current != "345678" {
+	if catalogue.Current.Options["autoCompactWindow"] != "345678" || len(catalogue.Options) != 2 || catalogue.Options[0].ID != "autoCompactWindow" || catalogue.Options[0].Current != "345678" || catalogue.Options[1].ID != "permission_mode" {
 		t.Fatalf("native compression settings: %+v", catalogue)
 	}
 	encoded, _ := json.Marshal(catalogue)
@@ -176,14 +176,15 @@ exec '`+strings.ReplaceAll(executable, "'", `'"'"'`)+`' "$@"
 func TestSelectionOptionsReportsNativeStartupStderr(t *testing.T) {
 	runtimeTarget, _ := selectionRuntime(t)
 	root, home := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
-	for _, message := range []string{"guard rejected original settings\n", "original rejection\n" + strings.Repeat("x", 16*1024)} {
-		executable, _ := startPeer(t, peerScript{Steps: []peerStep{{Stderr: message, Close: true, ExitCode: 78}}})
+	const rejection = "guard rejected original settings"
+	for _, prelude := range []string{"", strings.Repeat("startup detail\n", 1024)} {
+		executable, _ := startPeer(t, peerScript{Steps: []peerStep{{Stderr: prelude + rejection + "\n", Close: true, ExitCode: 78}}})
 		adapter, err := host.LookupAdapter("claude")
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), root, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, map[string]string{"claudeExecutable": executable, "claudeHome": home}, "")
-		if err == nil || !strings.Contains(err.Error(), "Native output closed") || !strings.Contains(err.Error(), message[:min(len(message), 8*1024)]) || len(err.Error()) > 9*1024 {
+		if err == nil || !strings.Contains(err.Error(), "Native output closed") || !strings.Contains(err.Error(), rejection) || len(err.Error()) > nativeLogExcerptBytes+1024 {
 			t.Fatalf("original native startup error was lost or unbounded: %v", err)
 		}
 	}
@@ -208,7 +209,7 @@ func TestCodexSelectionOptionsReadNativePagesAndConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := codexExecute(map[string]any{"binding": binding, "workspace": root, "selection_options": true, "selection_model": "selected"}, t.TempDir(), true, ExecutionServices{})
+	result, err := codexExecute(map[string]any{"binding": binding, "workspace": root, "read_only": true, "selection_options": true, "selection_model": "selected"}, t.TempDir(), true, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +410,11 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := host.SelectionCatalogue{Models: []host.ModelOption{{Value: `{"modelId":"native-model","providerId":"p1"}`, Label: "Native model", Efforts: []string{"native-low", "native-high"}, DefaultEffort: "native-high"}}, Current: host.ModelSelection{Model: `{"modelId":"native-model","providerId":"p1"}`, Effort: "native-high"}, Default: host.ModelSelection{Model: `{"modelId":"native-model","providerId":"p1"}`, Effort: "native-high"}, Source: "ZCode session settings"}
+			var permissionModes []host.SelectionOptionValue
+			for _, mode := range []string{"build", "edit", "plan", "yolo", "guarded"} {
+				permissionModes = append(permissionModes, host.SelectionOptionValue{Value: mode, Label: mode})
+			}
+			want := host.SelectionCatalogue{Models: []host.ModelOption{{Value: `{"modelId":"native-model","providerId":"p1"}`, Label: "Native model", Efforts: []string{"native-low", "native-high"}, DefaultEffort: "native-high"}}, Current: host.ModelSelection{Model: `{"modelId":"native-model","providerId":"p1"}`, Effort: "native-high"}, Default: host.ModelSelection{Model: `{"modelId":"native-model","providerId":"p1"}`, Effort: "native-high"}, Source: "ZCode session settings", Options: []host.SelectionOption{{ID: "permission_mode", Label: "原生审批模式", Kind: "select", Choices: permissionModes}}}
 			for call := 0; call < 3; call++ {
 				catalogue, err := adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), s.workspace, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, native, want.Current.Model)
 				if err != nil || !reflect.DeepEqual(catalogue, want) {
@@ -435,7 +440,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := writeAtomicJSON(filepath.Join(s.directory, "native-request.json"), map[string]any{"provider": "zcode", "probe": true, "binding": frozen, "workspace": s.workspace, "read_only": true, "identity": "native-session", "selection_options": true}); err != nil {
+			if err := writeAtomicJSON(filepath.Join(s.directory, "native-request.json"), map[string]any{"package_root": runtimeTarget, "provider": "zcode", "probe": true, "binding": frozen, "workspace": s.workspace, "read_only": true, "selection_options": true}); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(filepath.Join(runtimeTarget, "bin", "formal-gates"), "harness", "native", s.directory)
@@ -451,7 +456,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 			if err := json.Unmarshal(out, &result); err != nil || !reflect.DeepEqual(result.Catalogue, want) || result.ModelCalls != 0 {
 				t.Fatalf("resumed native catalogue: %+v %v", result, err)
 			}
-			assertSelectionMethods(t, s.echoPath, []string{"runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close", "runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close", "runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close", "runtime/capabilities", "provider/updateAccountConfig", "session/resume", "session/close"})
+			assertSelectionMethods(t, s.echoPath, []string{"runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close", "runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close", "runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close", "runtime/capabilities", "provider/updateAccountConfig", "session/create", "session/close"})
 		})
 	}
 }

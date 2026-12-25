@@ -15,11 +15,11 @@ import (
 	"sync"
 	"testing"
 
-	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
@@ -521,7 +521,7 @@ func TestMasterWaitsForExactClaimsAndRejectsReceiptConflicts(t *testing.T) {
 func TestMasterReceiptDiscoveryRecoversPublicationAndAcceptance(t *testing.T) {
 	requireEndToEnd(t)
 	t.Parallel()
-	for _, point := range []persistence.FaultPoint{"", persistence.FaultIntentBefore, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
+	for _, point := range []testkit.FaultPoint{"", testkit.FaultBeforeCommit, testkit.FaultAfterCommit} {
 		t.Run(string(point), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "owner.jsonl")
 			writeTranscript(t, path, []string{intervalBaseLine})
@@ -558,36 +558,18 @@ func TestMasterReceiptDiscoveryRecoversPublicationAndAcceptance(t *testing.T) {
 			if point != "" {
 				statePath := filepath.Join(master.f.stateDir, "state.json")
 				before := readWorkerFile(t, statePath)
-				store, err := persistence.NewStore(master.f.stateDir, runPersistenceConfig(persistence.Config{PackageDigest: master.f.envelope.PackageDigest, DefinitionSource: master.f.envelope.DefinitionSource, InstalledTargetIdentity: master.f.envelope.InstalledTargetIdentity, AcquireAdmission: master.f.admission.acquire, FaultInjector: func(at persistence.FaultPoint) error {
-					if at == point {
-						return &persistence.InjectedCrashError{Point: at}
-					}
-					return nil
-				}}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				engineConfiguration := workflow.Config{}
-				engineConfiguration.Settings = own.Settings
-				engineConfiguration.VCSName = own.VCSName
-				engineConfiguration.NativeHandle = own.NativeHandle
-				engineConfiguration.NativeRoot = own.NativeRoot
-				engineConfiguration.Definition = master.f.definition
-				engineConfiguration.Registry = definition.WorkflowRegistry()
-				engineConfiguration.Capacity = 16
-				eng, err := runstate.New(store, engineConfiguration, testDependencies().runSources(master.f.root, master.f.admission, master.f.runtimeFiles))
-				if err != nil {
-					t.Fatal(err)
-				}
-				master.f.store, master.f.engine = store, eng
+				interruptNextCommit(t, master.f, point)
 				// Stop at the master's failed advancement before the consumer can
 				// drive the child and hand off its published receipt again.
-				if _, err := master.f.advanceLocal(nil); !errors.Is(err, persistence.ErrInjectedCrash) {
+				if err := testkit.UntilProcessLost(func() error {
+					_, err := master.f.advanceLocal(nil)
+					return err
+				}); !errors.Is(err, testkit.ErrProcessLost) {
 					t.Fatal("master acceptance fault did not interrupt", err)
 				}
-				if point == persistence.FaultIntentBefore {
+				if point == testkit.FaultBeforeCommit {
 					if !bytes.Equal(before, readWorkerFile(t, statePath)) {
-						t.Fatal("interruption before the intent changed the persisted receipt or cost")
+						t.Fatal("interruption before the commit changed the persisted receipt or cost")
 					}
 				} else {
 					assertMasterReceiptProjection(t, master, own, receipt)
@@ -697,7 +679,7 @@ func TestMasterReceiptHistorySurvivesRequirementScopeChanges(t *testing.T) {
 			}
 			impact := &workflow.RequirementImpact{ChangedItems: []string{"confirmed context"}, TransitiveImpacts: []string{"fresh child validation"}, CarryReasons: []string{"development remains unchanged"}}
 			pkg := workflow.RequirementDecisionPackage{Children: children, Impact: impact, CandidateRevision: revision, DeltaDigest: "sha256:formatting", ImpactDigest: "sha256:context", Source: workflow.RequirementSourceUserInitiated, Classification: workflow.RequirementClassificationPreserved, RedoStartReadiness: true, RedoTopology: true, RedoRoute: scope == "route", WorkDecisions: choices}
-			event, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm revised context"})
+			event, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm revised context"})
 			if err != nil {
 				t.Fatal(err)
 			}

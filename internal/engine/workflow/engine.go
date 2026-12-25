@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +20,7 @@ import (
 // Config binds the workflow definition and its business evaluation inputs.
 // Native execution and cost observations arrive as values from the application.
 type Config struct {
-	FlowSelection        *FlowSelection
-	Settings             *settings.Effective
+	Settings             settings.Effective
 	RequirementGuarantee *GuaranteeActivation
 	VCSName              string
 	NativeHandle         vcs.WorkspaceHandle
@@ -53,9 +53,6 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.Capacity < 0 {
 		return nil, fmt.Errorf("protocol: config Capacity %d invalid", cfg.Capacity)
-	}
-	if err := settings.ValidateFlowSelection(cfg.FlowSelection); err != nil {
-		return nil, err
 	}
 	if err := ValidateDefinitionConditions(cfg.Definition); err != nil {
 		return nil, err
@@ -169,21 +166,13 @@ func (e *Evaluation) InitWithMetadata(view *PlanningState, provider string, runI
 		return &RejectedError{Code: CodeAlreadyInitialized, Detail: "engine state already exists"}
 	}
 	state := NewState(*view)
-	if e.cfg.FlowSelection != nil {
-		state.FlowSelection = &FlowSelection{Disabled: slices.Clone(e.cfg.FlowSelection.Disabled)}
-	}
 	state.RunProvider = provider
 	state.StartedAt = e.observation.At.UTC().Format(time.RFC3339Nano)
-	configuration := settings.DefaultConfiguration()
-	configuration.FlowSelection = state.FlowSelection
-	if e.cfg.Settings != nil {
-		// The selected suite becomes the initial applied snapshot; the run keeps
-		// only its binding name and frozen global values.
-		frozen := *e.cfg.Settings
-		configuration = frozen.Configuration
-		frozen.Configuration, frozen.ConfigurationSource = settings.Configuration{}, ""
-		state.Settings = &frozen
-	}
+	// The selected suite becomes the initial applied snapshot; the run keeps
+	// only its binding name and frozen global values.
+	configuration := e.cfg.Settings.Configuration
+	state.Settings = e.cfg.Settings
+	state.Settings.Configuration, state.Settings.ConfigurationSource = settings.Configuration{}, ""
 	preview := &NodeContinuationPreview{To: BusinessNode{ID: "configuration", Kind: "configuration"}, StateRevision: 1}
 	state.AppliedConfigurations = []AppliedConfiguration{{Revision: 1, Configuration: settings.CloneConfiguration(configuration), Preview: preview, Effect: &NodeContinuationDecision{Reason: "Initial bound configuration"}}}
 	state.RunID = runID
@@ -196,13 +185,6 @@ func (e *Evaluation) InitWithMetadata(view *PlanningState, provider string, runI
 	state.IntakeConfirmationReceipt = confirmation
 	state.RequirementGuarantee = e.cfg.RequirementGuarantee
 	if sliceStart != nil {
-		if err := settings.ValidateFlowSelection(sliceStart.FlowSelection); err != nil {
-			return err
-		}
-		state.FlowSelection = nil
-		if sliceStart.FlowSelection != nil {
-			state.FlowSelection = &FlowSelection{Disabled: slices.Clone(sliceStart.FlowSelection.Disabled)}
-		}
 		binding := sliceStart.Binding
 		state.SliceChild = &binding
 		state.RouteConfirmed = sliceStart.Plan != nil
@@ -211,25 +193,20 @@ func (e *Evaluation) InitWithMetadata(view *PlanningState, provider string, runI
 		}
 		topology := copyTopology(sliceStart.Topology)
 		state.Topology = &topology
-		if e.cfg.Settings == nil {
-			state.AppliedConfigurations[0].Configuration.FlowSelection = state.FlowSelection
-		}
 	}
-	if len(state.AppliedConfigurations) != 0 {
-		entry := &state.AppliedConfigurations[0]
-		entry.Preview.RequirementRevision = state.RequirementRevision()
-		entry.Preview.FromPhase = state.Phase
-		entry.Preview.Digest = entry.Preview.CanonicalDigest()
-		entry.Effect.PreviewDigest = entry.Preview.Digest
-		entry.Effect.AppliedRevision = 1
-		gates, err := e.configurationGates(state)
-		if err != nil {
-			return err
-		}
-		state.selectConfiguration(entry.Configuration, gates)
-		entry.SelectedGates = slices.Clone(state.SelectedGates)
+	entry := &state.AppliedConfigurations[0]
+	entry.Preview.RequirementRevision = state.RequirementRevision()
+	entry.Preview.FromPhase = state.Phase
+	entry.Preview.Digest = entry.Preview.CanonicalDigest()
+	entry.Effect.PreviewDigest = entry.Preview.Digest
+	entry.Effect.AppliedRevision = 1
+	gates, err := e.configurationGates(state)
+	if err != nil {
+		return err
 	}
-	_, err := e.commit(state, 0)
+	state.selectConfiguration(entry.Configuration, gates)
+	entry.SelectedGates = slices.Clone(state.SelectedGates)
+	_, err = e.commit(state, 0)
 	return err
 }
 
@@ -699,11 +676,9 @@ func (s *State) decisionView(compiled *definition.CompiledDefinition) PlanningSt
 
 func (e *Engine) decide(state *State, nodes []ExecutionNodeState) (*Plan, error) {
 	view := state.decisionView(e.cfg.Definition)
-	if len(state.AppliedConfigurations) != 0 {
-		projected := *state
-		projected.FlowSelection = state.AppliedConfiguration().FlowSelection
-		projected.projectFlowSelection(&view, e.cfg.Definition)
-	}
+	projected := *state
+	projected.FlowSelection = state.AppliedConfiguration().FlowSelection
+	projected.projectFlowSelection(&view, e.cfg.Definition)
 	plan, err := Decide(&view, e.facts(), e.cfg.Definition)
 	if err == nil {
 		// A run ends only after the native work it started has ended.
@@ -782,11 +757,11 @@ func (e *Evaluation) Project() (Projection, error) {
 	if err != nil {
 		return Projection{}, err
 	}
-	projection := Projection{Snapshot: snapshot, Parent: parent, Plan: plan, RequirementWork: snapshot.State.RequirementWork(e.cfg.Definition), ExecutionNodes: nodes, FlowProgress: snapshot.State.flowProgress(e.cfg.Definition, running)}
-	if pipelineEnabled(e.cfg.Definition) {
-		projection.PlanProposal, projection.PlanRevision, projection.PlanNotice = snapshot.State.planProposal(), snapshot.State.planRevision(), snapshot.State.planNotice()
-	}
-	return projection, nil
+	return Projection{
+		Snapshot: snapshot, Parent: parent, Plan: plan, RequirementWork: snapshot.State.RequirementWork(e.cfg.Definition),
+		ExecutionNodes: nodes, FlowProgress: snapshot.State.flowProgress(e.cfg.Definition, running),
+		PlanProposal: snapshot.State.planProposal(), PlanRevision: snapshot.State.planRevision(), PlanNotice: snapshot.State.planNotice(),
+	}, nil
 }
 
 func (s *State) settlesBeforeAdvancing() bool {
@@ -1062,9 +1037,7 @@ func (e *Engine) issueInto(s *State, issued IssuedSet, nextRevision uint64, snap
 }
 
 func (e *Engine) issue(state *State, plan *Plan, identity PlanIdentity, admission Admission, nextRevision uint64) (IssuedSet, error) {
-	if state.Settings != nil {
-		admission.Capacity = min(admission.Capacity, e.dispatchCapacity(state))
-	}
+	admission.Capacity = min(admission.Capacity, e.dispatchCapacity(state))
 	issued, err := e.selectIssued(state, plan, admission)
 	if err != nil {
 		return nil, fmt.Errorf("protocol: issue: %w", err)
@@ -1917,13 +1890,13 @@ func (e *Engine) admitWorkerResultRecord(state *State, actionID string, result *
 		return state.stageWorkerResult(record, eventID, revision, nextRevision, false, StatusCostPending)
 	}
 
-	refill, err := e.completeResult(state, record, nextRevision, input)
+	completion, err := e.completeResult(state, record, nextRevision, input)
 	if err != nil {
 		return Acceptance{}, false, err
 	}
 	acceptance := Acceptance{
 		EventID: eventID, Kind: string(KindWorkerResult), Status: "ACCEPTED",
-		Revision: nextRevision, ActionID: actionID, Refill: refill,
+		Revision: nextRevision, ActionID: actionID, Refill: completion.Refill,
 	}
 	if rejected, ok := state.RejectedResults[actionID]; ok {
 		acceptance.Status = rejected.Status
@@ -1932,15 +1905,8 @@ func (e *Engine) admitWorkerResultRecord(state *State, actionID string, result *
 		acceptance.Status = "OBSOLETE_RESULT"
 	}
 	if class := record.FailureClass; class != "" {
-		recoveryAction := RouteFailure(class).Action
-		if len(state.RecoveryRecords) > 0 {
-			last := state.RecoveryRecords[len(state.RecoveryRecords)-1]
-			if last.ActionID == actionID && last.Revision == nextRevision {
-				recoveryAction = last.Action
-			}
-		}
 		acceptance.FailureClass = string(class)
-		acceptance.RecoveryAction = string(recoveryAction)
+		acceptance.RecoveryAction = string(cmp.Or(completion.Recovery, RouteFailure(class).Action))
 	}
 	return acceptance, true, nil
 }
@@ -2101,9 +2067,16 @@ func (e *Engine) prepareResult(state *State, record WorkerResult, key TaskKey, n
 	return nil, &RejectedError{Code: CodeGuardBlockedBug, Detail: fmt.Sprintf("step %s has no implemented result predicate", key.Step)}
 }
 
-func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision uint64, input Observation) ([]string, error) {
+// resultCompletion is what settling a worker result led to: the actions issued
+// into the freed capacity and the recovery its failure was routed to, if any.
+type resultCompletion struct {
+	Refill   []string
+	Recovery RecoveryAction
+}
+
+func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision uint64, input Observation) (resultCompletion, error) {
 	if !state.validationDispatchCurrent(record.ActionID, e.cfg.Definition) {
-		return nil, e.retireSupersededValidationResult(state, record)
+		return resultCompletion{}, e.retireSupersededValidationResult(state, record)
 	}
 	pending := state.PendingActions()[record.ActionID]
 	key := pending.Task
@@ -2112,36 +2085,36 @@ func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision 
 		if record.Outcome == OutcomeRuntimeError {
 			status = "REJECTED_INCOMPLETE_RESULT"
 		}
-		return nil, state.endInvalidAttempt(record.ActionID, status, &RejectedError{Detail: record.InvalidReason}, record, nextRevision)
+		return state.endInvalidAttempt(record.ActionID, status, &RejectedError{Detail: record.InvalidReason}, record, nextRevision)
 	}
 	class := record.FailureClass
 	preparedValidation, err := e.prepareResult(state, record, key, nextRevision)
 	if err != nil {
 		if e.requiredFact.Kind != 0 {
-			return nil, errFactRequired
+			return resultCompletion{}, errFactRequired
 		}
 		if rejected, ok := err.(*RejectedError); ok && (rejected.Code == CodeReviewEvidenceRejected || rejected.Code == CodeValidationEvidenceRejected) {
-			return nil, state.endInvalidAttempt(record.ActionID, "REJECTED_INVALID_RESULT", rejected, record, nextRevision)
+			return state.endInvalidAttempt(record.ActionID, "REJECTED_INVALID_RESULT", rejected, record, nextRevision)
 		}
-		return nil, err
+		return resultCompletion{}, err
 	}
 	if preparedValidation != nil {
 		state.Validation = preparedValidation
 	}
 	if e.businessTask(key) && record.Outcome == OutcomeRuntimeError && class == definition.FailureTransientEngine {
-		return nil, state.endInvalidAttempt(record.ActionID, OutcomeRuntimeError, &RejectedError{Detail: "worker reported runtime error"}, record, nextRevision)
+		return state.endInvalidAttempt(record.ActionID, OutcomeRuntimeError, &RejectedError{Detail: "worker reported runtime error"}, record, nextRevision)
 	}
 	if class == "" && state.validationRole(key, e.cfg.Definition) != "" {
 		if record.Validation != nil && record.Validation.Checkpoint {
 			state.RecoverableResults[record.ActionID] = append(state.RecoverableResults[record.ActionID], record)
-			return nil, nil
+			return resultCompletion{}, nil
 		}
 		if role := state.validationRole(key, e.cfg.Definition); role == definition.HandlerDevelopmentBatch || role == definition.HandlerRepair && record.Validation.Development != nil || record.Validation != nil && record.Validation.Status == "CONTINUE" {
 			if previous, ok := state.Results[record.ActionID]; ok {
 				state.RecoverableResults[record.ActionID] = append(state.RecoverableResults[record.ActionID], previous)
 			}
 			state.Results[record.ActionID] = record
-			return nil, nil
+			return resultCompletion{}, nil
 		}
 	}
 	if class != "" {
@@ -2157,14 +2130,14 @@ func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision 
 				if reason == "" {
 					reason = "worker reported business execution failure: " + string(class)
 				}
-				return nil, state.endInvalidAttempt(record.ActionID, OutcomeRuntimeError, &RejectedError{Detail: reason}, record, nextRevision)
+				return state.endInvalidAttempt(record.ActionID, OutcomeRuntimeError, &RejectedError{Detail: reason}, record, nextRevision)
 			}
 		}
 		recovery := RecoveryRecord{ActionID: record.ActionID, Task: key, AttemptID: pending.AttemptID, Class: class, Action: route.Action, Detail: route.ActionDetail(), InterruptionReason: record.InterruptionReason, BlockingFact: record.BlockingFact, Revision: nextRevision}
 		state.recordExecutionRecovery(recovery, record.Execution)
 		if route.Action != RecoveryFail {
 			state.RecoverableResults[record.ActionID] = append(state.RecoverableResults[record.ActionID], record)
-			return nil, nil
+			return resultCompletion{Recovery: route.Action}, nil
 		}
 	}
 
@@ -2175,7 +2148,7 @@ func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision 
 		}
 	}
 	if err := state.terminalizeTask(key); err != nil {
-		return nil, err
+		return resultCompletion{}, err
 	}
 	if previous, ok := state.Results[record.ActionID]; ok && previous.Validation != nil && previous.Validation.Status == "CONTINUE" {
 		state.RecoverableResults[record.ActionID] = append(state.RecoverableResults[record.ActionID], previous)
@@ -2188,9 +2161,10 @@ func (e *Engine) completeResult(state *State, record WorkerResult, nextRevision 
 		// FAIL 路由经终态化释放了容量：收尾补位据此执行（PASS 的补位在本
 		// 函数尾部完成路径）。
 		state.routingReleasedCapacity = true
-		return nil, nil
+		return resultCompletion{}, nil
 	}
-	return e.completePass(state, key, nextRevision, input)
+	refill, err := e.completePass(state, key, nextRevision, input)
+	return resultCompletion{Refill: refill}, err
 }
 
 func (e *Engine) completePass(state *State, task TaskKey, nextRevision uint64, input Observation) ([]string, error) {
@@ -2617,10 +2591,7 @@ func (e *Engine) selectIssued(state *State, plan *Plan, admission Admission) (Is
 	if plan.Next.Ready == nil {
 		return SelectIssued(plan, admission)
 	}
-	slots := 0
-	if state.Settings != nil {
-		slots = e.qaDispatchCapacity(state)
-	}
+	slots := e.qaDispatchCapacity(state)
 	selected := *plan
 	ready := *plan.Next.Ready
 	ready.Tasks = nil
@@ -2630,7 +2601,7 @@ func (e *Engine) selectIssued(state *State, plan *Plan, admission Admission) (Is
 		if workspace.Role == "development" && workspaces[workspace.ID] {
 			continue
 		}
-		if state.Settings != nil && qaRole(state.validationRole(task.Task, e.cfg.Definition)) {
+		if qaRole(state.validationRole(task.Task, e.cfg.Definition)) {
 			if slots <= 0 {
 				continue
 			}
@@ -2672,7 +2643,7 @@ func (s *State) businessSuspended(compiled *definition.CompiledDefinition) bool 
 	case PhaseSliceReady, PhasePreparing:
 		return true
 	}
-	return pipelineEnabled(compiled) && s.PreDevelopmentReviewsSatisfied() && !s.validationRequirementCurrent()
+	return s.PreDevelopmentReviewsSatisfied() && !s.validationRequirementCurrent()
 }
 
 func (s *State) holdFailureRoute(action, kind string, revision uint64) bool {

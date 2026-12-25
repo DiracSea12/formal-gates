@@ -32,7 +32,7 @@ func (c *consumption) watchRun(id, dir string) bool {
 	if !c.session.Subscribe || run.files != nil {
 		return false
 	}
-	run.files = append(persistence.RecoveryFiles(dir), filepath.Join(dir, "request.json"), terminalIntentPath(dir), terminalSummaryPath(dir))
+	run.files = []string{persistence.StatePath(dir), filepath.Join(dir, "request.json"), terminalIntentPath(dir), terminalSummaryPath(dir)}
 	c.files.changed(run.files...)
 	return true
 }

@@ -42,7 +42,7 @@ func recordHookWrites(dependencies Dependencies, value any, write hookWrite, sco
 		writer.Session = transcript
 	}
 	for _, state := range scope.runs {
-		if state.NativeRoot == "" || material != nil && state.RunID != material.Input.RunID {
+		if material != nil && state.RunID != material.Input.RunID {
 			continue
 		}
 		if !writer.Developer {

@@ -73,9 +73,6 @@ func (s *State) ChildStart(child ChildPreparation) (*SliceRunStart, error) {
 		}
 		start.Binding.PlanID, start.Binding.ProjectionID, start.Plan = id, plan.ContractDigest(projection), projection
 	}
-	if s.FlowSelection != nil {
-		start.FlowSelection = &FlowSelection{Disabled: slices.Clone(s.FlowSelection.Disabled)}
-	}
 	return start, nil
 }
 
@@ -86,7 +83,7 @@ func (s *State) CreationChild(resourceID string) (ChildPreparation, bool) {
 // ChildPreparationSource identifies the tree and original authorization needed
 // to prepare or replace a split. An empty source means no tree read is due.
 func (s *State) ChildPreparationSource() (string, string, error) {
-	if !s.childCreationAllowed() || s.Topology == nil || s.NativeRoot == "" || s.childCreationMatchesTopology() || s.ChildCreation == nil && s.Topology.Decision != plan.TopologySplit {
+	if !s.childCreationAllowed() || s.Topology == nil || s.childCreationMatchesTopology() || s.ChildCreation == nil && s.Topology.Decision != plan.TopologySplit {
 		return "", "", nil
 	}
 	request := ""

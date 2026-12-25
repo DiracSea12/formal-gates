@@ -46,7 +46,7 @@ func TestUserRequirementEditsConfirmCompleteSourceAtBusinessBoundaries(t *testin
 					t.Fatal(err)
 				}
 				ensureEditableConfiguration(t, root)
-				f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Capacity: 16, Admission: testAdmission(t, root, "user-edit-runtime", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "user-edit", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}})
+				f, run, err := startWithSelectedIntake(t, StartOptions{Root: root, ArtifactRoot: root, Admission: testAdmission(t, root, "user-edit-runtime", "sha256:package", fixtureProvider), Request: StartRequest{RunID: "user-edit", BaseSnapshot: base, IntakeConfirmationReceipt: intake.IntakeCandidate}})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -68,7 +68,7 @@ func controlError(t *testing.T, d *validationDriver, control workflow.ControlKin
 	if token == "" {
 		t.Fatalf("ask %s is not pending after creation", id)
 	}
-	decide, err := workflow.NewReviewDecideEvent(d.eventID(), workflow.RequestID(id), token, workflow.AskOptionID(choice), payload)
+	decide, err := testkit.NewReviewDecideEvent(d.eventID(), workflow.RequestID(id), token, workflow.AskOptionID(choice), payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func driverState(t *testing.T, d *validationDriver) *workflow.State {
 // sliceChildStart 构造 child run 的启动请求（与 master 同根、共享同一 Git
 // 夹具 runner；child 身份与受理均由 master 账本派生，不由本载荷证明）。
 func sliceChildStart(d *validationDriver, childRunID, sliceID string, receipt IntakeConfirmationReceipt) StartOptions {
-	return StartOptions{Capacity: 16, Root: d.f.root, Request: StartRequest{
+	return StartOptions{Root: d.f.root, Request: StartRequest{
 		RunID: childRunID, Provider: d.host(), BaseSnapshot: d.run.BaseSnapshot,
 		DefinitionSource: DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest,
 		IntakeConfirmationReceipt: receipt, MasterRunID: d.f.runID, SliceID: sliceID,
@@ -190,7 +190,7 @@ func abortRun(t *testing.T, d *validationDriver) {
 			token = pending.Token
 		}
 	}
-	decide, err := workflow.NewDecideEvent(d.eventID(), workflow.RequestID(id), token, "abort")
+	decide, err := testkit.NewDecideEvent(d.eventID(), workflow.RequestID(id), token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestChildCreationIsFrozenByRequirementBarrier(t *testing.T) {
 		t.Fatalf("barrier-period start wrote a claim: %v", state.SliceChildren)
 	}
 	// 了结屏障（放弃变更）后认领照常。
-	decide, err := workflow.NewDecideEvent(master.eventID(), workflow.RequestID(master.run.PendingRequirementAsk.RequestID), master.run.PendingRequirementAsk.Token, "abort")
+	decide, err := testkit.NewDecideEvent(master.eventID(), workflow.RequestID(master.run.PendingRequirementAsk.RequestID), master.run.PendingRequirementAsk.Token, "abort")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestSliceChildPlanSwapRequiresPerBatchUserDecisions(t *testing.T) {
 	for _, work := range master.run.RequirementWork {
 		pkg.WorkDecisions = append(pkg.WorkDecisions, workflow.RequirementWorkDecision{Work: work, Disposition: workflow.RequirementWorkCarry, Reason: "unchanged master responsibility"})
 	}
-	request, err := workflow.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm slice plan change"})
+	request, err := testkit.NewRequirementRequestEvent(master.eventID(), pkg, workflow.AskOption{ID: "proceed", Label: "Confirm slice plan change"})
 	if err != nil {
 		t.Fatal(err)
 	}

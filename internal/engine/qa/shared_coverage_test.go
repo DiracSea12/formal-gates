@@ -38,12 +38,12 @@ func TestEngineSharedCoverage(t *testing.T) {
 			}
 		})
 	}
-	before, err := c.ManifestDigest()
+	before, err := c.manifestDigest()
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Manifests[0].SharedSteps[0].Procedure = "changed prerequisite"
-	after, err := c.ManifestDigest()
+	after, err := c.manifestDigest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestEngineExecutionPartition(t *testing.T) {
 		return c, w, report
 	}
 	c, w, r := fixture()
-	if err := c.ValidateExecution(w, r); err != nil {
+	if err := w.ReconcileResults(c.Candidate, r); err != nil {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*CoverageContract, *ExecutionReport){
@@ -73,7 +73,6 @@ func TestEngineExecutionPartition(t *testing.T) {
 		"missing row":     func(_ *CoverageContract, r *ExecutionReport) { r.Records = r.Records[:1] },
 		"duplicate row":   func(_ *CoverageContract, r *ExecutionReport) { r.Records = append(r.Records, r.Records[0]) },
 		"unknown row":     func(_ *CoverageContract, r *ExecutionReport) { r.Records[0].CaseID = "unknown" },
-		"fail row":        func(_ *CoverageContract, r *ExecutionReport) { r.Records[0].Result = ExecutedFail },
 		"pending row":     func(_ *CoverageContract, r *ExecutionReport) { r.Records[0].Result = ExecutedPending },
 		"authorized skip": func(_ *CoverageContract, r *ExecutionReport) { r.Records[0].Result = AuthorizedSkip },
 		"inherited on FULL": func(_ *CoverageContract, r *ExecutionReport) {
@@ -85,8 +84,8 @@ func TestEngineExecutionPartition(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cc, ww, rr := fixture()
 			mutate(&cc, &rr)
-			if err := cc.ValidateExecution(ww, rr); err == nil {
-				t.Fatal("invalid execution counted as complete PASS")
+			if err := ww.ReconcileResults(cc.Candidate, rr); err == nil {
+				t.Fatal("invalid execution accepted as complete")
 			}
 		})
 	}
@@ -94,11 +93,11 @@ func TestEngineExecutionPartition(t *testing.T) {
 	r.Records[0].Provenance = ProvenanceInherited
 	r.Records[0].InheritedFromCandidate = "candidate-prior"
 	r.Records[0].ReuseEvidence = "recorded impact assessment: A unchanged"
-	if err := c.ValidateExecution(w, r); err != nil {
+	if err := w.ReconcileResults(c.Candidate, r); err != nil {
 		t.Fatal(err)
 	}
 	r.Records[0].ReuseEvidence = ""
-	if err := c.ValidateExecution(w, r); err == nil {
+	if err := w.ReconcileResults(c.Candidate, r); err == nil {
 		t.Fatal("AFFECTED inheritance without evidence accepted")
 	}
 }

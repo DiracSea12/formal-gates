@@ -35,13 +35,10 @@ type SliceChildBinding struct {
 }
 
 // SliceRunStart binds the child's origin and topology at initialization.
-// FlowSelection supplies initialization without Config.Settings; a named
-// configuration supplies its own current selection.
 type SliceRunStart struct {
-	Binding       SliceChildBinding
-	Plan          *developmentplan.GranularityReview
-	Topology      TopologyBinding
-	FlowSelection *FlowSelection
+	Binding  SliceChildBinding
+	Plan     *developmentplan.GranularityReview
+	Topology TopologyBinding
 }
 
 // SliceReceipt binds the frozen checkpoint to its canonical content digest.
@@ -219,7 +216,7 @@ func (e *Evaluation) CheckpointSlice(snapshot, tree string, owner *OwnerCost, en
 	if state.Phase == PhaseTerminal || state.abortRequested() || state.pendingControl(e.cfg.Definition) || state.nativeDebt() || !state.DeliveryComplete(e.cfg.Definition) {
 		return &RejectedError{Code: CodeEventNotCurrent, Detail: "slice checkpoint requires the concluded validation pipeline without an abort decision"}
 	}
-	if snapshot == "" || snapshot != state.PromotedSnapshot || tree == "" || tree != state.PromotedDigest {
+	if snapshot == "" || snapshot != state.PromotedSnapshot() || tree == "" || tree != state.PromotedDigest() {
 		return &RejectedError{Code: CodeReceiptConflict, Detail: "slice checkpoint native snapshot/tree differs from the verified promotion"}
 	}
 	if state.OwnerTranscript != "" {
@@ -291,7 +288,7 @@ func (s *State) verifySliceReceipt() error {
 	r := s.SliceReceipt.Receipt
 	if s.SliceChild == nil || (r.Status != PhaseSliceReady && r.Status != sliceStatusAborted) ||
 		r.ChildRunID != s.RunID || r.MasterRunID != s.SliceChild.MasterRunID || r.SliceID != s.SliceChild.SliceID ||
-		r.Status == PhaseSliceReady && (r.Snapshot != s.PromotedSnapshot || r.Tree != s.PromotedDigest || r.Digest != r.Tree) ||
+		r.Status == PhaseSliceReady && (r.Snapshot != s.PromotedSnapshot() || r.Tree != s.PromotedDigest() || r.Digest != r.Tree) ||
 		s.SliceReceipt.Digest != r.CanonicalDigest() {
 		return &RejectedError{Code: CodeStateIntegrityInvalid, Detail: "slice receipt does not match its frozen child identity and digest"}
 	}
@@ -512,7 +509,7 @@ func (e *Evaluation) FreezeAbortedSlice(endedAt string) error {
 		return nil
 	}
 	r := e.baseSliceReceipt(s, sliceStatusAborted, endedAt)
-	r.Snapshot, r.Tree, r.Digest = s.AcceptedNativeSnapshot(), s.PromotedDigest, s.PromotedDigest
+	r.Snapshot, r.Tree, r.Digest = s.AcceptedNativeSnapshot(), s.PromotedDigest(), s.PromotedDigest()
 	r.Abort = &AbortAuthority{Decision: d, Event: record}
 	r.LastEvent = &SliceEventIdentity{EventID: d.EventID, RequestID: d.RequestID, Digest: record.Digest, Revision: record.Acceptance.Revision}
 	r.LastRequest = &SliceRequestIdentity{RequestID: d.RequestID, EventID: d.EventID, RequestDigest: s.requestDigest(d.RequestID), DecisionDigest: record.Digest, Revision: d.Revision}

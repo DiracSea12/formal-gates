@@ -24,7 +24,7 @@ func TestCodexUnavailableNativeWorkerUsesOriginalRecovery(t *testing.T) {
 	recordedHostWorker(t, f, operation, reference)
 	operation.Kind = workflow.ExecutionObserve
 	unknown := harness.ExecutionOperationErrorFact(operation, errors.New("original native connection unavailable"))
-	if _, err := f.ObserveExecution(context.Background(), Session{ObserveOnly: true}, operation.Ref, unknown, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
+	if _, err := observeExecution(f, context.Background(), Session{ObserveOnly: true}, operation.Ref, unknown, host.Call{Provider: host.Codex, Session: operation.Parent}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

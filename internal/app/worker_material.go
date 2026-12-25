@@ -329,7 +329,7 @@ func executionInEngineWorkspace(directory string, request map[string]any) bool {
 					return true
 				}
 			}
-			states, err := nativeRunStates(parent, "")
+			states, err := nativeRunStates(parent)
 			if err != nil {
 				continue
 			}

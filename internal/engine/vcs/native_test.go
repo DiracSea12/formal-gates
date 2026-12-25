@@ -375,11 +375,9 @@ func p4CharsetFixture(t *testing.T, charset string) (*Provider, *nativeTestRunne
 	t.Cleanup(func() {
 		_ = owned.Stop()
 	})
-	if _, err := runner.RunRaw(root, "p4", []byte(p4FixturePassword+"\n"+p4FixturePassword+"\n"), "passwd"); err != nil {
-		t.Fatalf("set private p4 password: %v", err)
-	}
-	if _, err := runner.RunRaw(root, "p4", []byte(p4FixturePassword+"\n"), "login"); err != nil {
-		t.Fatalf("log in to private p4 server: %v", err)
+	p4 := func(input []byte, args ...string) ([]byte, error) { return runner.RunRaw(root, "p4", input, args...) }
+	if err := testservice.AuthenticatePerforceUser(p4, runner.user, p4FixturePassword); err != nil {
+		t.Fatal(err)
 	}
 	wc := filepath.Join(root, "main")
 	if err = os.MkdirAll(wc, 0755); err != nil {

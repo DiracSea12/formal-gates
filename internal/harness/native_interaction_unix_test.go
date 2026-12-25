@@ -6,7 +6,7 @@ package harness
 // contract's 测试与门 column end to end: pending→答复→同 turn 继续出结果、
 // 拒绝选项、取消（按宿主协议的取消答复形状）、错误 request_id/非宿主选项
 // 被拒、断连失效、双请求竞态（答 A 不误 B）、zcode 预算暂停与答复后续算、
-// 无关流量不伪造 observed、问题正文呈递。POSIX-only:
+// 问题正文呈递。POSIX-only:
 // the peers run behind #!/bin/sh wrappers.
 
 import (
@@ -75,9 +75,9 @@ func pendingStatus(t *testing.T, directory, requestID string) map[string]any {
 }
 
 // handAnswer writes an answer file the way only a bypassing hand would.
-func handAnswer(t *testing.T, directory, body string) {
+func handAnswer(t *testing.T, directory string, answer map[string]any) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(directory, "interaction-answer.json"), []byte(body), 0o644); err != nil {
+	if err := writeAtomicJSON(nativeAnswerPath(directory), answer); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -88,29 +88,29 @@ func handAnswer(t *testing.T, directory, body string) {
 // continuation response names it explicitly - @ID@ would resolve to the answer
 // frame that triggered the step, not the prompt request.
 func dshPermissionSteps(continuationOn string, extraPermissions ...string) []peerStep {
-	events := peerEvent("s-1", "assistant/message", map[string]any{"turn": 1, "step": 0,
+	events := []string{peerEvent("s-1", "assistant/message", map[string]any{"turn": 1, "step": 0,
 		"message": map[string]any{"content": []any{
 			map[string]any{"type": "text", "text": "```json\n"},
 			map[string]any{"type": "text", "text": dshTestAnswerJSON},
 			map[string]any{"type": "text", "text": "\n```"},
-		}}}) + "\n" +
-		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
+		}}}),
+		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})}
 	steps := []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
 		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "native-model", "options": [{"value":"native-model"}]}]}}`},
-		{On: `"method":"session/prompt"`, Send: `{"jsonrpc": "2.0", "id": 41, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "call-9"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}, {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}]}}`},
+		{On: `"method":"session/prompt"`, DSHClaim: "in-1", Send: `{"jsonrpc": "2.0", "id": 41, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "call-9"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}, {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}]}}`},
 	}
 	for _, extra := range extraPermissions {
 		steps = append(steps, peerStep{On: `"method":"session/prompt"`, Send: extra})
 	}
 	return append(steps,
-		peerStep{On: continuationOn, Semantics: map[string]any{"status": "PASS", "summary": "observed", "findings": []any{}, "check_reviews": map[string]any{}}, Files: []peerFile{
-			{Path: "native-source.json", Body: `{"sessionId": "s-1", "inputId": "in-1", "turn": 1, "transcriptPath": "/t/root.jsonl"}`},
-			{Path: "native-events.jsonl", Body: events},
-		}, Send: `{"id": 3, "result": {"stopReason": "end_turn"}}`},
+		peerStep{On: continuationOn, Semantics: map[string]any{"status": "PASS", "summary": "observed", "findings": []any{}, "check_reviews": map[string]any{}}, DSHEvents: events, Send: `{"id": 3, "result": {"stopReason": "end_turn"}}`},
 		peerStep{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 	)
 }
+
+// dshSecondPermission is a second request held beside the scenario's own.
+const dshSecondPermission = `{"jsonrpc": "2.0", "id": 42, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "call-10"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}]}}`
 
 // runDSHWithAnswerer wires one DSH scenario whose answer arrives while the
 // job runs; the answerer knows the evidence directory only after the scenario
@@ -135,9 +135,7 @@ func runDSHWithAnswerer(t *testing.T, steps []peerStep, requestID string, respon
 // TestInteractionDSHAnswerContinuesSameTurn pins the whole hold→answer→
 // continue chain: the permission is held, the CLI answer is delivered under
 // the original frame id in the ACP reply shape, and the SAME prompt turn
-// completes and produces the committed answer evidence. The delivered
-// interaction becomes observed once the host's own answer to that prompt
-// arrives.
+// completes and produces the committed answer evidence.
 func TestInteractionDSHAnswerContinuesSameTurn(t *testing.T) {
 	code, errout, directory := runDSHWithAnswerer(t,
 		dshPermissionSteps(`"outcome":"selected"`), "41",
@@ -148,18 +146,13 @@ func TestInteractionDSHAnswerContinuesSameTurn(t *testing.T) {
 		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
 	record := pendingStatus(t, directory, "41")
-	if record == nil || textOf(record["status"]) != "observed" {
+	if record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	if body := readTestFile(t, filepath.Join(directory, "answer.json")); body != `{"check_reviews":{},"findings":[],"status":"PASS","summary":"observed"}` {
 		t.Fatalf("answer.json = %s", body)
 	}
-	status := readTestFile(t, filepath.Join(directory, "interaction-status.json"))
-	if !strings.Contains(status, `"request_id":"41"`) || !strings.Contains(status, `"status":"observed"`) {
-		t.Fatalf("interaction-status = %s", status)
-	}
-	// Fact one of the three: the user's decision stayed persisted in the
-	// consumed answer file; facts two and three are the observed status.
+	// The user's decision stays persisted in the consumed answer file.
 	consumed, err := readNativeConsumedAnswer(directory, record)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +174,7 @@ func TestInteractionDSHRejectOption(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d", code)
 	}
-	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }
@@ -197,7 +190,7 @@ func TestInteractionDSHCancel(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d", code)
 	}
-	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }
@@ -206,8 +199,7 @@ func TestInteractionDSHCancel(t *testing.T) {
 // requests pending, answering A leaves B untouched - B's frame id is never
 // replied to and B is invalidated when the connection closes.
 func TestInteractionDSHDualRequest(t *testing.T) {
-	steps := dshPermissionSteps(`"outcome":"selected"`,
-		`{"jsonrpc": "2.0", "id": 42, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "call-10"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}]}}`)
+	steps := dshPermissionSteps(`"outcome":"selected"`, dshSecondPermission)
 	scenario := newDSHScenario(t, steps, nil)
 	done := make(chan struct{})
 	go func() {
@@ -224,7 +216,7 @@ func TestInteractionDSHDualRequest(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %s", code, errout.String())
 	}
-	if record := pendingStatus(t, scenario.directory, "41"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("A record = %v", record)
 	}
 	if record := pendingStatus(t, scenario.directory, "42"); record == nil || textOf(record["status"]) != "invalidated" {
@@ -240,11 +232,11 @@ func TestInteractionDSHDualRequest(t *testing.T) {
 }
 
 // TestInteractionDSHJobRefusesBadAnswers pins the job-side refusals: a
-// hand-written answer naming an unknown request is refused (and the wait
-// continues), an option the host never offered is refused, and the correct
-// answer afterwards still delivers.
+// hand-written answer naming an unknown request is refused, an option the host
+// never offered is refused, and the other request's correct answer still
+// delivers.
 func TestInteractionDSHJobRefusesBadAnswers(t *testing.T) {
-	steps := dshPermissionSteps(`"outcome":"selected"`)
+	steps := dshPermissionSteps(`"outcome":"selected"`, dshSecondPermission)
 	scenario := newDSHScenario(t, steps, nil)
 	done := make(chan struct{})
 	go func() {
@@ -252,18 +244,19 @@ func TestInteractionDSHJobRefusesBadAnswers(t *testing.T) {
 		pending := filepath.Join(scenario.directory, "interaction-pending.json")
 		for deadline := time.Now().Add(30 * time.Second); ; {
 			if body, err := os.ReadFile(pending); err == nil &&
-				strings.Contains(string(body), `"request_id":"41"`) {
+				strings.Contains(string(body), `"request_id":"42"`) {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Errorf("request 41 never became pending")
+				t.Errorf("request 42 never became pending")
 				return
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		handAnswer(t, scenario.directory, `{"request_id": "nope", "option": "allow-once", "cancel": false}`)
+		connection := pendingStatus(t, scenario.directory, "41")["connection"]
+		handAnswer(t, scenario.directory, map[string]any{"request_id": "nope", "connection": connection, "option": "allow-once", "cancel": false})
 		waitStatusContent(t, scenario.directory, "answer-refused-no-pending-request")
-		handAnswer(t, scenario.directory, `{"request_id": "41", "option": "made-up", "cancel": false}`)
+		handAnswer(t, scenario.directory, map[string]any{"request_id": "42", "connection": connection, "option": "made-up", "cancel": false})
 		waitStatusContent(t, scenario.directory, "answer-refused-invalid-choice")
 		var errout bytes.Buffer
 		if code := confirmHeldQuestion(t, scenario.directory, 1, nativeSelection{Choice: 1}, &errout); code != 0 {
@@ -277,58 +270,13 @@ func TestInteractionDSHJobRefusesBadAnswers(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %s", code, errout.String())
 	}
-	if record := pendingStatus(t, scenario.directory, "41"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	status := readTestFile(t, filepath.Join(scenario.directory, "interaction-status.json"))
 	if !strings.Contains(status, "answer-refused-no-pending-request") ||
 		!strings.Contains(status, "answer-refused-invalid-choice") {
 		t.Fatalf("interaction-status = %s", status)
-	}
-}
-
-// TestInteractionDSHMetadataMustNotConfirm pins the metadata side of the
-// attribution rule end to end: after the answer, an available_commands_update
-// of the held session keeps the decision at delivered, and the tool card's own
-// progress (the update naming the held tool call) confirms it before the
-// prompt response returns.
-func TestInteractionDSHMetadataMustNotConfirm(t *testing.T) {
-	steps := dshPermissionSteps(`"outcome":"selected"`)
-	extra := []peerStep{
-		{On: `"outcome":"selected"`, Send: `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "available_commands_update", "availableCommands": []}}}`},
-		{On: `"outcome":"selected"`, SleepSecs: 1},
-		{On: `"outcome":"selected"`, Send: `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call", "toolCallId": "call-9", "title": "Write marker", "kind": "other", "status": "in_progress", "rawInput": {"path": "marker.txt"}}}}`},
-	}
-	steps = append(steps[:3:3], append(extra, steps[3:]...)...)
-	code, _, directory := runDSHWithAnswerer(t, steps, "41",
-		func(directory string, errout *bytes.Buffer) int {
-			code := confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
-			// The trace records routing only, so the first session/update line
-			// is the metadata one by the script's order.
-			for deadline := time.Now().Add(30 * time.Second); ; {
-				if body, err := os.ReadFile(filepath.Join(directory, "protocol.jsonl")); err == nil &&
-					strings.Contains(string(body), `"method":"session/update"`) {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("metadata update never reached the transport")
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			time.Sleep(150 * time.Millisecond)
-			if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
-				t.Fatalf("available_commands_update must not confirm the decision: %v", record)
-			}
-			// The tool card's own progress completes the fact, before the
-			// prompt response returns.
-			waitStatusContent(t, directory, `"status":"observed"`)
-			return code
-		})
-	if code != 0 {
-		t.Fatalf("code = %d", code)
-	}
-	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "observed" {
-		t.Fatalf("pending record = %v", record)
 	}
 }
 
@@ -412,7 +360,7 @@ func TestInteractionZcodePermissionAnswer(t *testing.T) {
 	if strings.Count(echo, `"method":"session/send"`) != 1 {
 		t.Fatalf("the prompt must never be re-sent:\n%s", echo)
 	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != `{"status":"PASS","summary":"observed"}` {
@@ -438,7 +386,7 @@ func TestInteractionZcodePermissionCancel(t *testing.T) {
 	if !strings.Contains(echo, wantReply) {
 		t.Fatalf("cancel reply missing:\n%s", echo)
 	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }
@@ -476,7 +424,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 		if !strings.Contains(echo, wantReply) {
 			t.Fatalf("accept reply missing:\n%s", echo)
 		}
-		if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || textOf(record["status"]) != "observed" {
+		if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || textOf(record["status"]) != "delivered" {
 			t.Fatalf("pending record = %v", record)
 		}
 	})
@@ -564,7 +512,7 @@ func TestInteractionZcodeDualRequest(t *testing.T) {
 	if code != 0 || errout != "" {
 		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
-	if record := pendingStatus(t, scenario.directory, "a-1"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "a-1"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("A record = %v", record)
 	}
 	if record := pendingStatus(t, scenario.directory, "b-2"); record == nil || textOf(record["status"]) != "invalidated" {
@@ -609,119 +557,11 @@ func TestInteractionZcodeWaitsForUserAndTerminal(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("the original turn must survive the held decision: %d %s", code, errout.String())
 	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != `{"status":"PASS","summary":"observed"}` {
 		t.Fatalf("answer.json = %s", body)
-	}
-}
-
-// TestInteractionZcodeUnrelatedTrafficMustNotConfirm pins the attribution
-// rule: after the answer, host telemetry that names no session and same-session
-// metadata (a title update) are consumed but never advance the decision past
-// delivered; only the held request's own confirmation events do, once they
-// arrive.
-func TestInteractionZcodeUnrelatedTrafficMustNotConfirm(t *testing.T) {
-	steps := func(inputID string) []peerStep {
-		script := zcodeInteractionSteps(zcodePermissionFrame("server-1", "req-1", "Bash"),
-			`"decision":"allow"`)(inputID)
-		// After the reply the host first emits an MCP telemetry heartbeat and a
-		// same-session title update, then holds the real turn events back for
-		// two more seconds.
-		unrelated := []peerStep{
-			{On: `"decision":"allow"`, Send: `{"method": "process/mcpTelemetry", "params": {"event": "heartbeat"}}`},
-			{On: `"decision":"allow"`, Send: zcodeEventLine("s-1", 0, "session.titleUpdated", "",
-				`{"title": "Background title update"}`)},
-			{On: `"decision":"allow"`, SleepSecs: 2},
-		}
-		return append(script[:4:4], append(unrelated, script[4:]...)...)
-	}
-	code, errout, scenario := runZcodeWithAnswerer(t, steps, "req-1",
-		func(directory string, errout *bytes.Buffer) int {
-			code := confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
-			// Wait until the transport has consumed both unrelated lines, then
-			// stay inside the two-second window they bought: the decision must
-			// still be delivered, not observed.
-			events := filepath.Join(directory, "native-events.jsonl")
-			for deadline := time.Now().Add(30 * time.Second); ; {
-				trace, traceErr := os.ReadFile(filepath.Join(directory, "protocol.jsonl"))
-				body, eventsErr := os.ReadFile(events)
-				if traceErr == nil && strings.Contains(string(trace), "process/mcpTelemetry") &&
-					eventsErr == nil && strings.Contains(string(body), "session.titleUpdated") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("unrelated traffic never reached the transport: %s %s", traceErr, eventsErr)
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			time.Sleep(500 * time.Millisecond)
-			if record := pendingStatus(t, directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
-				t.Fatalf("unrelated traffic must not confirm the decision: %v", record)
-			}
-			// The held request's own turn events land after the window, and
-			// only they complete the fact.
-			waitStatusContent(t, directory, `"status":"observed"`)
-			return code
-		})
-	if code != 0 || errout != "" {
-		t.Fatalf("code = %d stderr = %q", code, errout)
-	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "observed" {
-		t.Fatalf("pending record = %v", record)
-	}
-}
-
-// TestInteractionZcodeReceiptConfirms pins the receipt path of the attribution
-// rule with the real host vocabulary: after the answer, a same-session title
-// update keeps the decision at delivered, and the host's own
-// permission.resolved receipt (the T4 trace's shape) confirms it before any
-// turn event has arrived.
-func TestInteractionZcodeReceiptConfirms(t *testing.T) {
-	steps := func(inputID string) []peerStep {
-		return []peerStep{
-			{Send: zcodePermissionFrame("server-1", "req-1", "Bash")},
-			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
-			{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
-			{On: `"method":"session/send"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "accepted": true}}`},
-			{On: `"decision":"allow"`, Send: zcodeEventLine("s-1", 0, "session.titleUpdated", "",
-				`{"title": "Background title update"}`)},
-			{On: `"decision":"allow"`, SleepSecs: 1},
-			{On: `"decision":"allow"`, Send: zcodeEventLine("s-1", 1, "permission.resolved", "t-1",
-				`{"decision": "allow", "reason": "Approved once", "requestId": "req-1", "toolCallId": "tc-1"}`)},
-			{On: `"decision":"allow"`, SleepSecs: 2},
-			{On: `"decision":"allow"`, Send: zcodeEventLine("s-1", 2, "turn.started", "t-1",
-				zcodeTurnPayload(inputID, ""))},
-			{On: `"decision":"allow"`, Semantics: map[string]any{"status": "PASS", "summary": "observed"}, Send: zcodeEventLine("s-1", 3, "turn.completed", "t-1",
-				zcodeTurnPayload(inputID, `, "resultType": "success", "response": `+zcodeTestResponseJSON))},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
-		}
-	}
-	code, errout, _ := runZcodeWithAnswerer(t, steps, "req-1",
-		func(directory string, errout *bytes.Buffer) int {
-			code := confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
-			events := filepath.Join(directory, "native-events.jsonl")
-			for deadline := time.Now().Add(30 * time.Second); ; {
-				if body, err := os.ReadFile(events); err == nil &&
-					strings.Contains(string(body), "session.titleUpdated") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("title update never reached the transport: %s", readTestFile(t, events))
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
-			time.Sleep(150 * time.Millisecond)
-			if record := pendingStatus(t, directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
-				t.Fatalf("a title update must not confirm the decision: %v", record)
-			}
-			// The receipt alone - before any turn event - completes the fact.
-			waitStatusContent(t, directory, `"status":"observed"`)
-			return code
-		})
-	if code != 0 || errout != "" {
-		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
 }
 
@@ -768,7 +608,7 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 	if code != 0 || errout != "" {
 		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
-	if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || textOf(record["status"]) != "observed" {
+	if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || textOf(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }

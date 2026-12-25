@@ -94,7 +94,7 @@ func TestControlServerConfigurationOwnership(t *testing.T) {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-				target.controlConfigCreated = true
+				target.controlConfigs = map[string]bool{path: true}
 				if _, err := configureControlServer(target, false); err != nil {
 					t.Fatal(err)
 				}

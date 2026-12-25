@@ -58,11 +58,6 @@ func TestWorkflowStartUsesParsedPackageRootForAdmission(t *testing.T) {
 		}
 		targets = append(targets, report.Targets[0].TargetPath)
 	}
-	bootstrap := options[1]
-	bootstrap.Bootstrap = true
-	if _, err := installation.Install(bootstrap); err != nil {
-		t.Fatal(err)
-	}
 	explicit, err := installation.ResolveEngineAdmission(root, targets[0])
 	if err != nil {
 		t.Fatal(err)

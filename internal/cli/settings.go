@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -67,23 +66,12 @@ func (call *toolCall) settingsCommand(raw json.RawMessage, packageRoot string) (
 }
 
 func runSettings(args []string, streams IO) (int, error) {
-	code, err := runSettingsCommand(args, streams, nil, nil)
-	var required *app.ConfigurationUserControlRequired
-	if !errors.As(err, &required) {
-		return code, err
-	}
-	if confirmErr := confirmTerminalChoice(streams, required.Change.Preview()); confirmErr != nil {
-		return 1, confirmErr
-	}
 	return runSettingsCommand(args, streams, func(change app.ConfigurationChange) error {
-		if change.Digest != required.Change.Digest {
-			return fmt.Errorf("configuration effects changed after user confirmation; reload and retry")
-		}
-		return nil
-	}, nil)
+		return confirmTerminalChoice(streams, change.Preview())
+	})
 }
 
-func runSettingsCommand(args []string, streams IO, approve func(app.ConfigurationChange) error, wrap func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {
+func runSettingsCommand(args []string, streams IO, confirm func(app.ConfigurationChange) error) (int, error) {
 	command := "show"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
@@ -188,12 +176,8 @@ func runSettingsCommand(args []string, streams IO, approve func(app.Configuratio
 		expected[revisionScope] = revision
 	}
 	profileEdit := *flowNode != "" || *qaMode != "" || execution.Node != "" || *roundLimit != "" || *allGates || *noGates || len(gates) != 0
-	guard := func(root string) settings.ConfigurationWriteGuard {
-		check := streams.Application.ConfigurationWriteGuard(root, approve)
-		if wrap != nil {
-			check = wrap(check)
-		}
-		return check
+	write := func(change func(settings.ConfigurationWriteGuard) error) error {
+		return streams.Application.ConfirmConfigurationWrite(*root, change, confirm)
 	}
 	if profileEdit && command != "set" && command != "remove" && command != "execution-options" {
 		return 1, fmt.Errorf("workflow choices are changed with settings set or remove")
@@ -222,8 +206,11 @@ func runSettingsCommand(args []string, streams IO, approve func(app.Configuratio
 			if supplied["name"] && strings.TrimSpace(*name) == "" {
 				return 1, fmt.Errorf("configuration name must be nonempty")
 			}
-			created, err := settings.SaveConfiguration(*root, *userHome, *scope, *name, *configuration, expected, guard(*root))
-			if err != nil {
+			var created string
+			if err := write(func(guard settings.ConfigurationWriteGuard) (err error) {
+				created, err = settings.SaveConfiguration(*root, *userHome, *scope, *name, *configuration, expected, guard)
+				return err
+			}); err != nil {
 				return 1, err
 			}
 			*configuration = created
@@ -235,24 +222,29 @@ func runSettingsCommand(args []string, streams IO, approve func(app.Configuratio
 			resolveBindings := func() (map[string][]string, error) {
 				return streams.Application.BoundConfigurations(*root)
 			}
-			var err error
-			if command == "delete" {
-				_, err = settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected, guard(*root))
-				*configuration = ""
-			} else {
-				_, err = settings.RenameConfiguration(*root, *userHome, *scope, *configuration, *name, resolveBindings, expected, guard(*root))
-				*configuration = *name
-			}
-			if err != nil {
+			if err := write(func(guard settings.ConfigurationWriteGuard) error {
+				if command == "delete" {
+					_, err := settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected, guard)
+					return err
+				}
+				_, err := settings.RenameConfiguration(*root, *userHome, *scope, *configuration, *name, resolveBindings, expected, guard)
+				return err
+			}); err != nil {
 				return 1, err
+			}
+			*configuration = *name
+			if command == "delete" {
+				*configuration = ""
 			}
 		case "set", "remove":
 			if command == "remove" && execution.Node == "" && *roundLimit == "" {
 				return 1, fmt.Errorf("settings remove accepts a scalar field, an execution group to inherit or a round limit to restore its default")
 			}
 			edit := settingsProfileEdit{context: cmp.Or(streams.Context, context.Background()), root: *root, home: *userHome, command: command, flowNode: *flowNode, qaMode: *qaMode, enabled: *enabled, roundLimit: *roundLimit, value: *value, execution: execution, supplied: supplied, allGates: *allGates, noGates: *noGates, gates: gates}
-			_, err := settings.EditConfiguration(*root, *userHome, *scope, *configuration, expected, edit.apply, guard(*root))
-			if err != nil {
+			if err := write(func(guard settings.ConfigurationWriteGuard) error {
+				_, err := settings.EditConfiguration(*root, *userHome, *scope, *configuration, expected, edit.apply, guard)
+				return err
+			}); err != nil {
 				return 1, err
 			}
 		case "execution-options":
@@ -262,18 +254,6 @@ func runSettingsCommand(args []string, streams IO, approve func(app.Configuratio
 		}
 	}
 	return printSettings(*root, *userHome, *configuration, *listGates, "", streams)
-}
-
-func settingsNode(nodes []definition.FlowNode, value string) (definition.FlowNode, error) {
-	for _, node := range nodes {
-		if value == node.ID || value == node.Description {
-			return node, nil
-		}
-	}
-	if n, err := strconv.Atoi(value); err == nil && n >= 1 && n <= len(nodes) {
-		return nodes[n-1], nil
-	}
-	return definition.FlowNode{}, fmt.Errorf("unknown node %q; select its name or position from settings show", value)
 }
 
 func settingsChoice(choices []string, input, label string) (string, error) {
@@ -295,7 +275,7 @@ func settingsExecutionContext(root, home string, configuration settings.Configur
 	if err != nil {
 		return admission, nil, settings.ExecutionChoice{}, err
 	}
-	return admission, effective.Values.Native, configuration.EffectiveExecutionChoice(node, defaultExecutionChoice(admission, effective.Values)), nil
+	return admission, effective.Values.Native, configuration.EffectiveExecutionChoice(node, effective.Values.ExecutionDefaults(admission.Provider)), nil
 }
 
 func settingsGates(root, home, packageRoot, provider string) ([]string, error) {
@@ -370,7 +350,7 @@ func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
 			return fmt.Errorf("--enabled must be true or false")
 		}
 		if e.flowNode != "" {
-			node, err := settingsNode(definition.MainFlowNodes(), e.flowNode)
+			node, err := app.SelectFlowNode(definition.MainFlowNodes(), e.flowNode)
 			if err != nil {
 				return err
 			}
@@ -385,7 +365,7 @@ func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
 		return nil
 	}
 	if e.execution.Node != "" {
-		node, err := settingsNode(definition.ExecutionNodes(), e.execution.Node)
+		node, err := app.SelectFlowNode(definition.ExecutionNodes(), e.execution.Node)
 		if err != nil {
 			return err
 		}
@@ -469,12 +449,12 @@ func printSettingsExecutionOptions(root, home, configuration string, execution a
 		return 1, err
 	}
 	query := func(node definition.FlowNode, input app.ExecutionSelectionInput) (app.ExecutionOptions, error) {
-		current := selected.Configuration.EffectiveExecutionChoice(node.ID, defaultExecutionChoice(admission, effective.Values))
+		current := selected.Configuration.EffectiveExecutionChoice(node.ID, effective.Values.ExecutionDefaults(admission.Provider))
 		return app.QueryExecutionOptions(cmp.Or(streams.Context, context.Background()), root, admission.LauncherPath, admission.Target, effective.Values.Native, current, input)
 	}
 	name := "配置：" + selected.Name + "\n\n"
 	if execution.Node != "" {
-		node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
+		node, err := app.SelectFlowNode(definition.ExecutionNodes(), execution.Node)
 		if err != nil {
 			return 1, err
 		}
@@ -503,8 +483,4 @@ func printSettingsExecutionOptions(root, home, configuration string, execution a
 		workflowNumberedText("各项工作由谁执行（execution-node）", nodes),
 		workflowNumberedText("可选的平台（platform）", platforms),
 	}, models...), "\n\n"))
-}
-
-func defaultExecutionChoice(admission installation.EngineAdmission, values settings.Values) settings.ExecutionChoice {
-	return settings.ExecutionChoice{Provider: admission.Provider, Model: values.Model, ReasoningEffort: values.ReasoningEffort}
 }

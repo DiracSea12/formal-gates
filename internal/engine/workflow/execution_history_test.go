@@ -29,7 +29,7 @@ func TestCompletedCallPreservesIssuedExecutionChoice(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			e, dir := readyReviewEngine(t)
 			snapshot := e.LoadMustSucceed(t)
-			snapshot.State.Settings = &settings.Effective{ConfigurationName: settings.DefaultConfigurationName, Values: settings.Values{Model: "run-model", ReasoningEffort: "run-effort"}}
+			snapshot.State.Settings = settings.Effective{ConfigurationName: settings.DefaultConfigurationName, Values: settings.Values{Model: "run-model", ReasoningEffort: "run-effort"}}
 			if _, err := e.seedState(snapshot.State, snapshot.Revision, fixtureObservation{}); err != nil {
 				t.Fatal(err)
 			}

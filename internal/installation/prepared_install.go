@@ -17,19 +17,18 @@ import (
 // preparedInstall holds the previously validated inputs that cannot be
 // reconstructed from a switched tree or an interrupted caller.
 type preparedInstall struct {
-	Options          InstallOptions
-	Trees            []stagedInstallTree
-	Manifest         []PackageEntry
-	SourceLstat      PathLstat
-	Report           InstallReport
-	Registry         RegistryDocument
-	RecordID         string
-	HostFiles        int
-	HostConfig       *preparedHostConfig `json:",omitempty"`
-	HookChanged      bool
-	RuleChanged      bool
-	ControlChanged   bool
-	HookLauncherPath string `json:",omitempty"`
+	Options        InstallOptions
+	Trees          []stagedInstallTree
+	Manifest       []PackageEntry
+	SourceLstat    PathLstat
+	Report         InstallReport
+	Registry       RegistryDocument
+	RecordID       string
+	HostFiles      int
+	HostConfig     *preparedHostConfig `json:",omitempty"`
+	HookChanged    bool
+	RuleChanged    bool
+	ControlChanged bool
 }
 
 func (j *outerInstallJournal) prepareHostFiles(target installTarget, stage string, rule string, files map[string][]byte) error {
@@ -147,19 +146,11 @@ func (j *outerInstallJournal) prepareInstallRegistry(target installTarget, repla
 			continue
 		}
 		previousTarget = previous
-		if prepared.Options.SkipHooks {
-			record.HookLauncherPath = previous.HookLauncherPath
-		}
-		record.ControlConfigCreated = previous.ControlConfigCreated
 		if len(previous.ControlConfigs) != 0 && record.ControlConfigs == nil {
 			record.ControlConfigs = map[string]bool{}
 		}
 		for path, created := range previous.ControlConfigs {
 			record.ControlConfigs[path] = record.ControlConfigs[path] || created
-		}
-		if path := controlConfigPath(target); record.ControlConfigCreated && path != "" && record.ControlConfigs != nil {
-			record.ControlConfigs[filepath.Clean(path)] = true
-			record.ControlConfigCreated = false
 		}
 		break
 	}
@@ -198,8 +189,8 @@ func (j *outerInstallJournal) supersededRelease(previous RegistryRecord) (string
 		return "", nil
 	}
 	for _, current := range plan.Registry.Records {
-		for name, path := range current.CanonicalPaths {
-			if name != "projectRoot" && pathOverlaps(release, vcs.CanonicalPath(path)) {
+		for name, path := range current.CanonicalPaths() {
+			if name != "projectRoot" && pathOverlaps(release, path) {
 				return "", nil
 			}
 		}
@@ -355,17 +346,11 @@ func prepareInstallReceipts(j *outerInstallJournal) (InstallReport, error) {
 	if err != nil {
 		return InstallReport{}, err
 	}
-	if err := os.MkdirAll(record.ResourceRoot, 0700); err != nil {
-		return InstallReport{}, fmt.Errorf("resource root setup failed: %w", err)
-	}
 	hookChanged, controlChanged, managedRuleChanged := plan.HookChanged, plan.ControlChanged, plan.RuleChanged
-	releaseRoot := record.ReleaseRoot
-	canonicalNamespaces := map[string]string{"sourceRoot": vcs.CanonicalPath(sourceAbs), "target": vcs.CanonicalPath(target.targetPath), "launcher": vcs.CanonicalPath(target.launcherPath), "projectRoot": vcs.CanonicalPath(record.ProjectRoot), "stateRoot": vcs.CanonicalPath(record.StateRoot), "resourceRoot": vcs.CanonicalPath(record.ResourceRoot), "runtimeSibling": vcs.CanonicalPath(record.RuntimeSibling)}
+	canonicalNamespaces := record.CanonicalPaths()
+	canonicalNamespaces["sourceRoot"] = vcs.CanonicalPath(sourceAbs)
 	if registryPath != "" {
 		canonicalNamespaces["registry"] = vcs.CanonicalPath(registryPath)
-	}
-	if releaseRoot != "" {
-		canonicalNamespaces["releaseRoot"] = vcs.CanonicalPath(releaseRoot)
 	}
 	targetReport := InstallTargetReport{
 		Host:            target.host,
@@ -381,14 +366,13 @@ func prepareInstallReceipts(j *outerInstallJournal) (InstallReport, error) {
 		Smoke:           "PASS",
 		VCSIdentity:     vcsIdentity,
 		PackageDigest:   j.PackageDigest,
-		ReleaseRoot:     releaseRoot,
+		ReleaseRoot:     record.ReleaseRoot,
 		SourceLstat:     plan.SourceLstat,
 		InstalledLstat:  pathLstat(target.targetPath),
 	}
 	if !options.SkipHooks && target.hookConfig != "" {
 		targetReport.HookConfig = filepath.ToSlash(target.hookConfig)
 		targetReport.HookDigest, _ = fileDigest(target.hookConfig)
-		targetReport.CanonicalPaths["hookConfig"] = vcs.CanonicalPath(target.hookConfig)
 		if hookChanged {
 			targetReport.HookAction = "CONFIGURED"
 		} else {
@@ -396,6 +380,7 @@ func prepareInstallReceipts(j *outerInstallJournal) (InstallReport, error) {
 		}
 	} else if options.SkipHooks {
 		targetReport.HookAction = "SKIPPED"
+		delete(targetReport.CanonicalPaths, "hookConfig")
 	} else {
 		targetReport.HookAction = "NOT_APPLICABLE"
 	}
@@ -466,14 +451,9 @@ func prepareInstallReceipts(j *outerInstallJournal) (InstallReport, error) {
 	if err := j.prepareJSONPublication(j.Receipt, receipt); err != nil {
 		return InstallReport{}, err
 	}
-	bootstrap := BootstrapReceipt{
-		Operation: "bootstrap", Accepted: true, Registry: filepath.Clean(registryPath),
-		Epoch: registryDocument.Epoch, PackageDigest: j.PackageDigest,
-		VCSIdentity: vcsIdentity, SourceRoot: filepath.ToSlash(vcs.CanonicalPath(sourceAbs)),
-		SourceLstat: plan.SourceLstat, Records: registryDocument.Records,
-		ObservedAt: nowReceiptTime(),
-	}
-	if err := j.prepareJSONPublication(j.Receipts[0], bootstrap); err != nil {
+	// An earlier release admits a target only through this copy of the records.
+	admitted := map[string]any{"accepted": true, "records": registryDocument.Records}
+	if err := j.prepareJSONPublication(j.Receipts[0], admitted); err != nil {
 		return InstallReport{}, err
 	}
 	return report, nil

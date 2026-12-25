@@ -306,7 +306,7 @@ func TestConfinedRunCommandRunsInTheControllerSandbox(t *testing.T) {
 	}
 	argv := invocations[0]
 	if len(argv) != 5+len(shell) || !slices.Equal(argv[:4], []string{"sandbox", "--sandbox-state-json", controllerSandboxState, "--"}) ||
-		!strings.EqualFold(strings.TrimSuffix(filepath.Base(argv[4]), filepath.Ext(argv[4])), strings.TrimSuffix(shell[0], ".exe")) ||
+		!strings.EqualFold(strings.TrimSuffix(filepath.Base(argv[4]), filepath.Ext(argv[4])), strings.TrimSuffix(filepath.Base(shell[0]), ".exe")) ||
 		!slices.Equal(argv[5:], append(shell[1:], command)) {
 		t.Fatalf("run_command launcher argv = %q, shell %q", argv, shell)
 	}

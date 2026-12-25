@@ -56,10 +56,6 @@ func (p *nativePlatform) SelectionOptionsContext(ctx context.Context, root, laun
 	}
 	out := stdout.Bytes()
 	if err != nil {
-		if excerpt := nativeHostLogExcerpt(directory); excerpt != "" {
-			stderr.WriteByte('\n')
-			stderr.WriteString(excerpt)
-		}
 		return host.SelectionCatalogue{}, fmt.Errorf("%s native model options: %w: %s", p.InstallName, err, stderr.String())
 	}
 	var result struct {

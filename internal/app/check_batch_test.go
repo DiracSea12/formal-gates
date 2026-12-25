@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/testkit"
 	commandfixture "formal-gates/internal/engine/testkit/command"
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
@@ -338,7 +338,7 @@ func init() {
 func TestInterruptedCheckCommitNeitherLosesNorRepeatsChecks(t *testing.T) {
 	requireEndToEnd(t)
 	t.Parallel()
-	for _, point := range []persistence.FaultPoint{persistence.FaultIntentBefore, persistence.FaultExecuteAfter, persistence.FaultCommitResponseLost} {
+	for _, point := range []testkit.FaultPoint{testkit.FaultBeforeCommit, testkit.FaultAfterCommit} {
 		t.Run(string(point), func(t *testing.T) {
 			t.Parallel()
 			first, second := filepath.Join(t.TempDir(), "first"), filepath.Join(t.TempDir(), "second")
@@ -346,7 +346,10 @@ func TestInterruptedCheckCommitNeitherLosesNorRepeatsChecks(t *testing.T) {
 			checks := startedChecks(t, d, 2, waitsFor(first))
 			endChecks(t, d.f, first, checks)
 			interruptNextCommit(t, d.f, point)
-			if _, err := d.f.Drive(); !errors.Is(err, persistence.ErrInjectedCrash) {
+			if err := testkit.UntilProcessLost(func() error {
+				_, err := d.f.Drive()
+				return err
+			}); !errors.Is(err, testkit.ErrProcessLost) {
 				t.Fatal("the commit was not interrupted", err)
 			}
 			d.reopen()

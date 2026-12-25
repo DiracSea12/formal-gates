@@ -8,6 +8,7 @@ import (
 	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 )
 
@@ -78,7 +79,7 @@ func TestProtocolRejectsFirstIntakeReceiptBindingMismatchBeforeWrite(t *testing.
 			engine, err := runstate.New(store, workflow.Config{
 				Definition: compiled,
 				Registry:   definition.WorkflowRegistry(),
-				Capacity:   0,
+				Settings:   testkit.RunSettings(0),
 			}, runstate.Sources{})
 			if err != nil {
 				t.Fatalf("new protocol engine: %v", err)

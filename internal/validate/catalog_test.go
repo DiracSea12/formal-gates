@@ -142,6 +142,7 @@ func TestActionCatalogIsFixedWhileGatesRemainFileDriven(t *testing.T) {
 func promptPackage(t *testing.T, gates map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "formal-gates.manifest.json"), `{"package_parts":["formal-gates.manifest.json","prompts/","gates/"]}`)
 	writeTestFile(t, filepath.Join(root, "prompts", "reviewer-base.md"), "shared contract\n")
 	if err := os.MkdirAll(filepath.Join(root, "gates"), 0o700); err != nil {
 		t.Fatal(err)

@@ -407,21 +407,6 @@ func (e Event) WithExecutionRead(revision uint64) Event {
 	return e
 }
 
-// NewRequirementRequestEvent 构造携变更包的需求变化请求：包形状在此校
-// 验；控制固定为 REQUEST_REQUIREMENT_CHANGE，选项集由请求方枚举
-// （proceed/abort）。
-func NewRequirementRequestEvent(id EventID, pkg RequirementDecisionPackage, options ...AskOption) (Event, error) {
-	ev := Event{ID: id, Kind: KindRequestControl, Request: &RequestPayload{Control: ControlRequestRequirementChange, Options: append([]AskOption(nil), options...), Package: &pkg}}
-	return ev, ev.Validate()
-}
-
-// NewRequirementPackageEvent binds the prepared package to the existing barrier
-// without resolving it. Its new token must be fetched before user confirmation.
-func NewRequirementPackageEvent(id EventID, request RequestID, token string, pkg RequirementDecisionPackage) (Event, error) {
-	ev := Event{ID: id, Kind: KindRequestControl, Request: &RequestPayload{Control: ControlRequestRequirementChange, Request: request, Token: token, Package: &pkg}}
-	return ev, ev.Validate()
-}
-
 // NewRouteRequestEvent 构造 SELECT_ROUTE 请求：候选门全集随请求声明并在
 // 此校验形状（非空、无重复、不含合并验证）；全集在接纳落账时钉进
 // pending Ask，决定的候选表必须与之集合相等。
@@ -435,37 +420,6 @@ func NewRouteRequestEvent(id EventID, gates []string, options ...AskOption) (Eve
 	return ev, ev.Validate()
 }
 
-// NewDecideEvent 构造用户决定事件：request/token/选项均非空。
-func NewDecideEvent(id EventID, request RequestID, token string, choice AskOptionID) (Event, error) {
-	ev := Event{ID: id, Kind: KindDecide, Decide: &DecidePayload{Request: request, Token: token, Choice: choice}}
-	return ev, ev.Validate()
-}
-
-// NewReviewDecideEvent 构造携带 typed Review 载荷的决定事件：审查类业务
-// 控制的 DECIDE 入口。载荷的 union 与分支形状在此校验；控制↔分支配对
-// 与账目变换由接纳层对 pending Ask 执行。
-func NewReviewDecideEvent(id EventID, request RequestID, token string, choice AskOptionID, payload ReviewDecisionPayload) (Event, error) {
-	ev := Event{ID: id, Kind: KindDecide, Decide: &DecidePayload{Request: request, Token: token, Choice: choice, Review: &payload}}
-	return ev, ev.Validate()
-}
-
-// NewRequirementDecideEvent 构造携带 typed Requirement 载荷的决定事件：
-// REQUEST_REQUIREMENT_CHANGE 的 DECIDE 入口。载荷形状在此校验；CAS、
-// 分类规则与重走范围的账目变换由接纳层对 pending Ask 执行。
-func NewRequirementDecideEvent(id EventID, request RequestID, token string, choice AskOptionID, payload RequirementDecisionPayload) (Event, error) {
-	ev := Event{ID: id, Kind: KindDecide, Decide: &DecidePayload{Request: request, Token: token, Choice: choice, Requirement: &payload}}
-	return ev, ev.Validate()
-}
-
-// NewWorkerResultEvent 构造不携语义证据的普通 worker result。失败结果
-// 必须显式携带封闭 failure class；PASS 结果必须传空 class。
-func NewWorkerResultEvent(id EventID, actionID, provider, outcome, payloadDigest string, class definition.FailureClass) (Event, error) {
-	ev := Event{ID: id, Kind: KindWorkerResult, Result: &WorkerResultPayload{
-		ActionID: actionID, Provider: provider, Outcome: outcome, PayloadDigest: payloadDigest, FailureClass: class,
-	}}
-	return ev, ev.Validate()
-}
-
 // NewInvalidWorkerResultEvent records program rejection of source-verified
 // semantic output. It preserves successful transport without a business PASS.
 func NewInvalidWorkerResultEvent(id EventID, actionID, provider, digest, reason string) (Event, error) {
@@ -474,16 +428,6 @@ func NewInvalidWorkerResultEvent(id EventID, actionID, provider, digest, reason 
 	}
 	e := Event{ID: id, Kind: KindWorkerResult, Result: &WorkerResultPayload{ActionID: actionID, Provider: provider, Outcome: OutcomePass, PayloadDigest: digest, InvalidReason: reason}}
 	return e, e.Validate()
-}
-
-// NewReviewWorkerResultEvent 构造携带审查证据的 worker result：outcome
-// 固定为 PASS（审查派发完成并产出语义证据；runtime 错误走普通失败结果，
-// 不建 candidate），payload digest 与 evidence 一并纳入 canonical 编码。
-func NewReviewWorkerResultEvent(id EventID, actionID, provider, payloadDigest string, evidence ReviewResultEvidence) (Event, error) {
-	ev := Event{ID: id, Kind: KindWorkerResult, Result: &WorkerResultPayload{
-		ActionID: actionID, Provider: provider, Outcome: OutcomePass, PayloadDigest: payloadDigest, Review: &evidence,
-	}}
-	return ev, ev.Validate()
 }
 
 // NewAdapterHostActionReceiptEvent constructs the adapter branch of the

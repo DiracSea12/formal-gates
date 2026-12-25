@@ -57,6 +57,7 @@ func TestRepairMembersUseTheSelectedQualityRole(t *testing.T) {
 			s.Results[action] = WorkerResult{WorkerResultPayload: WorkerResultPayload{ActionID: action, Outcome: OutcomePass, Validation: &ValidationResult{Binding: binding, Status: OutcomePass, Development: &DevelopmentEvidence{Paths: []string{action + ".go"}, Summary: "completed declared member"}}}}
 			s.DispatchBindings[action] = binding
 			recordDevelopmentChecksFixture(t, s, action, *member.batch)
+			freezeRepair(t, s, member.task)
 		}
 		s.ensureRepairGates(cd)
 		if len(wave.Repair.Targets) != map[bool]int{true: 2, false: 0}[enabled] {
@@ -171,6 +172,7 @@ func TestCorrectedSourceProblemsCloseOnlyAfterCompleteValidation(t *testing.T) {
 					s.Results[action] = r
 					s.DispatchBindings[action] = r.Validation.Binding
 					recordDevelopmentChecksFixture(t, s, action, *work.batch)
+					freezeRepair(t, s, key)
 				}
 			}
 			complete(members[0].task, "parser")
@@ -189,6 +191,9 @@ func TestCorrectedSourceProblemsCloseOnlyAfterCompleteValidation(t *testing.T) {
 			s.Results["correction"].Validation.Development.AffectedCases = []string{"normal"}
 			s.DispatchBindings["correction"] = s.Results["correction"].Validation.Binding
 			s.DispatchIssueRevisions["correction"] = 20
+			for _, member := range s.repairMembers(w) {
+				mergeRepair(t, s, member)
+			}
 			verification := s.repairVerificationWork(w, compiledCanonicalWorkflow(t))
 			if verification == nil {
 				t.Fatal("missing integrated verification projection")
@@ -223,10 +228,10 @@ func TestCorrectedSourceProblemsCloseOnlyAfterCompleteValidation(t *testing.T) {
 				s.Validation.Findings[later.ID] = later
 			}
 			s.resolveValidationProblems(&final, compiledCanonicalWorkflow(t))
-			if (s.Validation.Problems["source"].ResolvedWave != "") != (boundary == "complete" || boundary == "deferred-repeat") {
+			if s.Validation.Problems["source"].Resolved != (boundary == "complete" || boundary == "deferred-repeat") {
 				t.Fatalf("source completion boundary %s: %+v", boundary, s.Validation.Problems["source"])
 			}
-			if s.Validation.Problems["later"].ResolvedWave != "" {
+			if s.Validation.Problems["later"].Resolved {
 				t.Fatal("old completion swallowed a later problem")
 			}
 		})
@@ -369,6 +374,7 @@ func TestRepairGateFailureKeepsObligationAndFiniteAuthorization(t *testing.T) {
 				s.Results[r.ActionID] = r
 				s.DispatchBindings[r.ActionID] = r.Validation.Binding
 				recordDevelopmentChecksFixture(t, s, r.ActionID, *member.batch)
+				freezeRepair(t, s, member.task)
 			}
 			for _, member := range s.repairMembers(w) {
 				complete(member)
@@ -429,11 +435,11 @@ func TestRepairGateFailureKeepsObligationAndFiniteAuthorization(t *testing.T) {
 			if s.completedValidationWaves() != settings.DefaultRoundLimit || s.repairExtraAuthorized(&next) {
 				t.Fatal("exhausted source acquired stale authority")
 			}
-			s.AppliedConfigurations = []AppliedConfiguration{{Revision: 11, Configuration: settings.Configuration{RoundLimits: map[string]int{"repair": 64}}}}
+			s.AppliedConfigurations = []AppliedConfiguration{appliedAt(11, settings.Configuration{RoundLimits: map[string]int{"repair": 64}})}
 			if s.repairRoundBlocked(&next) {
 				t.Fatal("configured capacity ignored counted waves plus per-batch gate depth")
 			}
-			s.AppliedConfigurations = append(s.AppliedConfigurations, AppliedConfiguration{Revision: 12, Configuration: settings.Configuration{RoundLimits: map[string]int{"repair": 1}}})
+			s.AppliedConfigurations = append(s.AppliedConfigurations, appliedAt(12, settings.Configuration{RoundLimits: map[string]int{"repair": 1}}))
 			if !s.repairRoundBlocked(&next) || s.completedValidationWaves() != 3 {
 				t.Fatal("lowering the limit changed the combined business count")
 			}

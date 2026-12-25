@@ -183,11 +183,8 @@ func workerCallbackApplicationWithOwner(t *testing.T, owner, provider string, in
 		original := os.Args[0]
 		os.Args[0] = filepath.Join(home, ".local", "bin", installTestBinaryName())
 		t.Cleanup(func() { os.Args[0] = original })
-		for _, bootstrap := range []bool{false, true} {
-			_, err := installation.Install(installation.InstallOptions{Source: source, Host: owner, Scope: "global", Force: !bootstrap, Bootstrap: bootstrap})
-			if err != nil {
-				t.Fatal(err)
-			}
+		if _, err := installation.Install(installation.InstallOptions{Source: source, Host: owner, Scope: "global", Force: true}); err != nil {
+			t.Fatal(err)
 		}
 		registered, err := installation.ResolveEngineAdmission(root, "")
 		if err != nil {
@@ -214,7 +211,7 @@ func workerCallbackApplicationWithOwner(t *testing.T, owner, provider string, in
 	if _, err := app.SelectIntake(context.Background(), root, intakePath, "execution", func(app.IntakeSelection, settings.Effective, app.IntakePreview) error { return nil }, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	f, _, err := dependencies.Start(app.StartOptions{Root: root, Capacity: 2, Admission: admission, Owner: controllerBinding(root, owner, callbackOwnerSession), Request: app.StartRequest{RunID: "execution-run", Provider: owner, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
+	f, _, err := dependencies.Start(app.StartOptions{Root: root, Admission: admission, Owner: controllerBinding(root, owner, callbackOwnerSession), Request: app.StartRequest{RunID: "execution-run", Provider: owner, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: preview.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -157,7 +157,7 @@ func (s *State) validationInput(pending PendingAction, cd *definition.CompiledDe
 	}
 	prewave := role == definition.HandlerQADesign || role == definition.HandlerQAReview
 	if prewave && mode == qa.ReviewWhitebox {
-		input.ReviewBase = s.authoringBase(s.NativeResources[binding.WorkspaceID])
+		input.ReviewBase = s.NativeResources[binding.WorkspaceID].Source
 	}
 	set := s.Validation.Sets[mode]
 	if binding.QACommandIssue != "" {
