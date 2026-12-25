@@ -12,21 +12,16 @@ import (
 	"formal-gates/internal/settings"
 )
 
-func TestProjectSettingsRuntimePathsAreExact(t *testing.T) {
-	for _, path := range []string{".gates/config.json", ".gates/config.json.lock", ".gates/gates", ".gates/gates/project-docs.md"} {
-		if !RuntimePath(filepath.FromSlash(path)) {
-			t.Fatal("tool-managed settings path not recognized", path)
-		}
+func settingsInventory() RuntimeFiles {
+	excludes := func(path string) bool {
+		config := filepath.ToSlash(settings.ProjectPath(""))
+		return path == config || path == config+".lock"
 	}
-	for _, path := range []string{".gates", ".gates/token-cap.json", ".gates/other-tool.json", ".gates/config.json.backup", ".gates/config.json.lock.backup", "config.json", "other/.gates/config.json", ".gates/config.json/child", ".gates/gates.md", "other/.gates/gates/project-docs.md"} {
-		if RuntimePath(filepath.FromSlash(path)) {
-			t.Fatal("non-settings path classified as runtime", path)
-		}
-	}
+	return (RuntimeFiles{}).WithPathExclusions(excludes, nil, nil)
 }
 
 func TestProjectSettingsPreserveSnapshotReadiness(t *testing.T) {
-	for _, name := range []string{"git", "svn"} {
+	for _, name := range []string{"git", "svn", "p4"} {
 		t.Run(name, func(t *testing.T) {
 			var p *Provider
 			if name == "git" {
@@ -37,28 +32,32 @@ func TestProjectSettingsPreserveSnapshotReadiness(t *testing.T) {
 				if err := p.Track([]string{".gates/keep.txt"}); err != nil {
 					t.Fatal(err)
 				}
-				nativeCommand(t, p.runner, p.root, "svn", "propset", "svn:ignore", "*.json\n*.lock\nconfig.json.backup", ".gates")
-				if err := p.Commit("project ignore rules"); err != nil {
+				if err := p.Commit("project directory", "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 			}
+			p.WithRuntimeFiles(settingsInventory())
 			home := t.TempDir()
 			if _, err := settings.SaveConfiguration(p.root, home, "project", "personal", settings.DefaultConfigurationName, nil); err != nil {
 				t.Fatal(err)
 			}
+
 			leaves := []string{".gates/config.json", ".gates/config.json.lock"}
 			for _, leaf := range leaves {
 				if _, err := os.Stat(filepath.Join(p.root, leaf)); err != nil {
 					t.Fatal(err)
 				}
 			}
+			if paths, err := NewNative(p.root, name, p.runner).ChangedPaths(); err != nil || !slices.Equal(paths, leaves) {
+				t.Fatalf("unbound settings were hidden from native changes: %v %v", paths, err)
+			}
 			if name == "svn" {
 				t.Log(nativeCommand(t, p.runner, p.root, "svn", "status", "--xml", "--no-ignore"))
-			} else {
+			} else if name == "git" {
 				t.Log(nativeCommand(t, p.runner, p.root, "git", "status", "--porcelain=v1", "--untracked-files=all"))
 			}
 			base := nativeIdentityAt(t, p)
-			for _, current := range []*Provider{p, p.At(p.root), NewNative(p.root, name, p.runner)} {
+			for _, current := range []*Provider{p, p.At(p.root), NewNative(p.root, name, p.runner).WithRuntimeFiles(settingsInventory())} {
 				if err := current.VerifyReady(); err != nil {
 					t.Errorf("saved settings blocked readiness: %v", err)
 				}
@@ -95,7 +94,7 @@ func TestProjectSettingsPreserveSnapshotReadiness(t *testing.T) {
 			if err := p.Track([]string{"delivery.txt"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("declared delivery"); err != nil {
+			if err := p.Commit("declared delivery", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			if err := p.VerifyReady(); err != nil {
@@ -132,17 +131,115 @@ func TestProjectSettingsPreserveSnapshotReadiness(t *testing.T) {
 			if err := p.Track(leaves); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("versioned project settings"); err != nil {
-				t.Fatal(err)
+			if err := p.VerifyReady(); err != nil {
+				t.Fatal("staged settings blocked readiness", err)
+			}
+			args := []string{"commit", "-m", "versioned project settings"}
+			if name == "p4" {
+				args = []string{"submit", "-d", "versioned project settings"}
+			}
+			nativeCommand(t, p.runner, p.root, name, args...)
+			if name == "svn" {
+				nativeCommand(t, p.runner, p.root, name, "update")
+			}
+
+			trackedBase := nativeIdentityAt(t, p)
+			if name == "p4" {
+				nativeCommand(t, p.runner, p.root, "p4", "sync", "-f", ".gates/config.json")
+				body, err := os.ReadFile(filepath.Join(p.root, ".gates/config.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[".gates/config.json"] = body
+				if _, err := p.p4Raw(nil, append([]string{"edit"}, leaves...)...); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, leaf := range leaves {
 				writeRuntimeStatusFile(t, p.root, leaf, "tracked edit\n")
 			}
-			if changes, err := p.ChangedPaths(); err != nil || !slices.Equal(changes, leaves) {
-				t.Fatalf("tracked settings hidden: %v %v", changes, err)
+			for _, current := range []*Provider{p, p.At(p.root), NewNative(p.root, name, p.runner).WithRuntimeFiles(settingsInventory())} {
+				if changes, err := current.ChangedPaths(); err != nil || len(changes) != 0 {
+					t.Fatalf("tracked settings became business input: %v %v", changes, err)
+				}
+				if err := current.VerifyReady(); err != nil {
+					t.Fatal("tracked settings blocked readiness", err)
+				}
+				pending, err := current.Pending(trackedBase, trackedBase)
+				if err != nil || !pending.Clean || !pending.Equal || len(pending.Changes) != 0 {
+					t.Fatalf("tracked settings blocked pending readiness or lost native evidence: %+v %v", pending, err)
+				}
 			}
-			if p.VerifyReady() == nil {
-				t.Fatal("tracked settings edits did not block readiness")
+			if name == "git" {
+				for _, current := range []*Provider{p, p.At(p.root), NewNative(p.root, name, p.runner).WithRuntimeFiles(settingsInventory())} {
+					if paths, err := current.ChangedPathsFrom(trackedBase); err != nil || len(paths) != 0 {
+						t.Fatalf("tracked settings became source input: %v %v", paths, err)
+					}
+					if paths, err := current.WorkingChanges(); err != nil || len(paths) != 0 {
+						t.Fatalf("tracked settings became working input: %v %v", paths, err)
+					}
+					if pending, err := current.Pending(trackedBase, trackedBase); err != nil || !pending.Clean || !pending.Equal || len(pending.Changes) != 0 {
+						t.Fatalf("tracked settings changed pending snapshot: %+v %v", pending, err)
+					}
+				}
+				if err := p.Track(leaves); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.VerifyReady(); err != nil {
+					t.Fatal("staged settings blocked readiness", err)
+				}
+				if staged, err := p.StagedOnly(); err != nil || staged {
+					t.Fatalf("settings became staged delivery: %t %v", staged, err)
+				}
+				if pending, err := p.Pending(trackedBase, trackedBase); err != nil || !pending.Clean || !pending.Equal || pending.Tracked || len(pending.Changes) != 0 {
+					t.Fatalf("native staged settings changed: %+v %v", pending, err)
+				}
+				writeRuntimeStatusFile(t, p.root, "app.go", "package main // user edit\n")
+				if paths, err := p.ChangedPaths(); err != nil || !slices.Equal(paths, []string{"app.go"}) {
+					t.Fatalf("tracked user edit hidden: %v %v", paths, err)
+				}
+				if err := p.VerifyReady(); err == nil || !strings.Contains(err.Error(), "app.go") {
+					t.Fatalf("tracked user edit did not block readiness: %v", err)
+				}
+				return
+			}
+			if name == "p4" {
+				const path = ".gates/config.json"
+				original, err := p.Entry(trackedBase, path)
+				if err != nil || original == "" {
+					t.Fatalf("original configuration is not versioned: %q %v", original, err)
+				}
+				nativeCommand(t, p.runner, p.root, "p4", "submit", "-d", "updated project settings")
+				expected := nativeIdentityAt(t, p)
+				updated, err := p.Entry(expected, path)
+				if err != nil || updated == "" || updated == original {
+					t.Fatalf("updated configuration has no distinct native value: %q %v", updated, err)
+				}
+				if err := p.Synchronize(trackedBase); err != nil {
+					t.Fatal(err)
+				}
+				if actual := nativeIdentityAt(t, p); actual != trackedBase {
+					t.Fatalf("workspace did not return to original identity: %s want %s", actual, trackedBase)
+				}
+				if body, err := os.ReadFile(filepath.Join(p.root, path)); err != nil || !bytes.Equal(body, before[path]) {
+					t.Fatalf("workspace configuration: %q %v", body, err)
+				}
+				if changes, err := p.Changes(trackedBase, expected); err != nil || len(changes) != 0 {
+					t.Fatalf("configuration revision became a business change: %+v %v", changes, err)
+				}
+				if paths, err := p.ChangedPaths(); err != nil || len(paths) != 0 {
+					t.Fatalf("configuration-only history changed the workspace: %v %v", paths, err)
+				}
+				if pending, err := p.Pending(trackedBase, expected); err != nil || !pending.Clean || !pending.Equal {
+					t.Fatalf("configuration-only revisions changed pending business values: %+v %v", pending, err)
+				}
+				if _, err := p.p4Raw(nil, "edit", "delivery.txt"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRuntimeStatusFile(t, p.root, "delivery.txt", "unsubmitted delivery bytes\n")
+			if err := p.VerifyReady(); err == nil || !strings.Contains(err.Error(), "delivery.txt") {
+				t.Fatalf("tracked user edit did not block readiness: %v", err)
 			}
 		})
 	}
@@ -150,6 +247,7 @@ func TestProjectSettingsPreserveSnapshotReadiness(t *testing.T) {
 
 func TestSVNUnversionedProjectSettingsDirectory(t *testing.T) {
 	p, _ := nativeFixture(t, "svn")
+	p.WithRuntimeFiles(settingsInventory())
 	if _, err := settings.SaveConfiguration(p.root, t.TempDir(), "project", "personal", settings.DefaultConfigurationName, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +279,12 @@ func TestP4ProjectSettingsStatusPreservesOpenedChanges(t *testing.T) {
 		name, change string
 		users        []string
 		want         []string
+		ready        bool
 	}{
-		{name: "untracked"},
+		{name: "untracked", ready: true},
 		{name: "neighbours", users: []string{".gates/token-cap.json", ".gates/other-tool.json", ".gates/config.json.backup"}, want: []string{".gates/config.json.backup", ".gates/other-tool.json", ".gates/token-cap.json"}},
-		{name: "opened", change: "default", want: leaves},
+		{name: "opened", change: "default", ready: true},
+		{name: "opened-code", change: "default", users: []string{"app.go"}, want: []string{"app.go"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var pending, versioned strings.Builder
@@ -200,12 +300,12 @@ func TestP4ProjectSettingsStatusPreservesOpenedChanges(t *testing.T) {
 				}
 			}
 			runner := &stubRunner{responses: map[string]string{reconcile: pending.String(), opened: versioned.String()}}
-			p := NewNative(t.TempDir(), "p4", runner)
+			p := NewNative(t.TempDir(), "p4", runner).WithRuntimeFiles(settingsInventory())
 			p.handle.Client = "main"
 			if paths, err := p.ChangedPaths(); err != nil || !slices.Equal(paths, test.want) {
 				t.Fatalf("P4 paths=%v want=%v error=%v", paths, test.want, err)
 			}
-			if err := p.VerifyReady(); (err == nil) != (len(test.want) == 0) {
+			if err := p.VerifyReady(); (err == nil) != test.ready {
 				t.Fatalf("P4 readiness error=%v want paths=%v", err, test.want)
 			}
 			for i, command := range runner.commands {

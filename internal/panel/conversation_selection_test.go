@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
@@ -23,13 +23,20 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	selectionConfig(t, root, home, "对话")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service, err := PrepareService(ctx, home)
+	service, err := PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
 	serviceStopped := make(chan struct{})
-	go func() { defer close(serviceStopped); service.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
+	go func() {
+		defer close(serviceStopped)
+		service.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-serviceStopped
+		service.Release()
+	})
 	window, err := service.Server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +54,10 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := 0
-	if err := service.Server.AttachWindowCloser(window.ID, func() error { closed++; return nil }); err != nil {
+	if err := service.Server.attachWindowCloser(window.ID, func() error {
+		closed++
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := settings.UseConfiguration(root, home, "project", "对话", nil); err != nil {
@@ -58,7 +68,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 		t.Fatalf("conversation settings: %+v %v", effective, err)
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 		t.Fatal("saving configuration completed intake selection")
 	default:
 	}
@@ -66,18 +76,20 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 		t.Fatal("invalid conversation choice accepted")
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 		t.Fatal("invalid configuration resolved waiter")
 	default:
 	}
-	if _, err := facade.SelectIntake(context.Background(), root, candidate, "对话", func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home); err != nil {
+	if _, err := app.SelectIntake(context.Background(), root, candidate, "对话", func(app.IntakeSelection, settings.Effective, app.IntakePreview) error {
+		return nil
+	}, nil, home); err != nil {
 		t.Fatal(err)
 	}
 	if err := SelectOpenIntake(ctx, root, candidate, "对话"); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 	default:
 		t.Fatal("conversation selection did not resolve original waiter")
 	}
@@ -85,7 +97,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var original facade.IntakeConfirmationReceipt
+	var original app.IntakeConfirmationReceipt
 	if err := json.Unmarshal(body, &original); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +105,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var chosen facade.IntakeSelection
+	var chosen app.IntakeSelection
 	if err := json.Unmarshal(body, &chosen); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +121,7 @@ func TestConversationConfigurationUsesOpenIntakeSelection(t *testing.T) {
 		t.Fatalf("chosen panel remained open: %v %+v %v", open, saved, err)
 	}
 	select {
-	case <-other.Done:
+	case <-other.session.done:
 		t.Fatal("conversation choice resolved another intake")
 	default:
 	}
@@ -141,13 +153,20 @@ func TestConversationStaleIntakeDoesNotResolveOtherWindow(t *testing.T) {
 	selectionConfig(t, root, home, "对话")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service, err := PrepareService(ctx, home)
+	service, err := PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
 	serviceStopped := make(chan struct{})
-	go func() { defer close(serviceStopped); service.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
+	go func() {
+		defer close(serviceStopped)
+		service.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-serviceStopped
+		service.Release()
+	})
 	window, err := service.Server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +182,7 @@ func TestConversationStaleIntakeDoesNotResolveOtherWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 	default:
 		t.Fatal("stale original waiter not resolved")
 	}
@@ -171,7 +190,7 @@ func TestConversationStaleIntakeDoesNotResolveOtherWindow(t *testing.T) {
 		t.Fatalf("stale intake selected: %+v", result)
 	}
 	select {
-	case <-other.Done:
+	case <-other.session.done:
 		t.Fatal("stale conversation choice closed another window")
 	default:
 	}
@@ -183,7 +202,7 @@ func TestPanelWaitCancellationLeavesWindowAndServiceShutdownReturnsResult(t *tes
 	}
 	root, home := t.TempDir(), panelHome(t)
 	candidate := intakeFixture(t, root)
-	server, err := NewServer(home)
+	server, err := NewServer(home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,19 +220,28 @@ func TestPanelWaitCancellationLeavesWindowAndServiceShutdownReturnsResult(t *tes
 	})
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { defer close(stopped); server.Serve(ctx) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	go func() {
+		defer close(stopped)
+		server.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-stopped
+	})
 	instance := Instance{Addr: server.Addr(), Token: server.token}
 	waiterCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { _, _, err := WaitWindowOn(waiterCtx, instance, window.ID); done <- err }()
+	go func() {
+		_, _, err := WaitWindowOn(waiterCtx, instance, window.ID)
+		done <- err
+	}()
 	<-requests
 	cancel()
 	if err := <-done; err == nil {
 		t.Fatal("cancelled wait returned success")
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 		t.Fatal("cancelling wait closed user window")
 	default:
 	}

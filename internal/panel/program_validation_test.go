@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
@@ -23,7 +23,7 @@ func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) 
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	original := programCLI(t, "cursor-cli")
 	putJSON(t, projectConfigPath(b.Root), `{"cursorExecutable":`+mustJSON(t, original)+`}`)
 	installPanelRuntime(t, b.Home, b.Root, "cursor")
@@ -40,7 +40,7 @@ func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) 
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := b.EditPanelSetting(context.Background(), "cursorExecutable", test.path, "", revisions)
+			_, err := b.EditPanelSetting(context.Background(), "cursorExecutable", test.path, programSelection{}, revisions)
 			if err == nil || test.reason != "" && !strings.Contains(err.Error(), test.reason) {
 				t.Fatal("candidate validation did not preserve the native reason", err)
 			}
@@ -53,14 +53,14 @@ func TestProgramValidationRejectsUnusableCandidatesWithoutWriting(t *testing.T) 
 			}
 		})
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	if _, err := b.EditPanelSetting(ctx, "cursorExecutable", original, "", revisions); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "验证超时") {
-		t.Fatal("deadline was not reported as unverifiable", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.EditPanelSetting(ctx, "cursorExecutable", original, programSelection{}, revisions); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "验证已取消") {
+		t.Fatal("cancellation was not reported", err)
 	}
 	afterUser, afterProject := overlayBytes(t, b.Root, b.Home)
 	if string(beforeUser) != string(afterUser) || string(beforeProject) != string(afterProject) || !reflect.DeepEqual(revisions, panelRevisions(t, b)) {
-		t.Fatal("deadline failure wrote settings")
+		t.Fatal("cancellation wrote settings")
 	}
 
 }
@@ -74,7 +74,7 @@ func TestProgramValidationCancelsBindingAndCatalogueProcesses(t *testing.T) {
 		{"workbuddy", "workbuddyExecutable", "binding-waiting-cli", "--help"},
 	} {
 		t.Run(entry.platform, func(t *testing.T) {
-			b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+			b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 			product := filepath.Join(t.TempDir(), "product.json")
 			putJSON(t, product, `{}`)
 			putJSON(t, projectConfigPath(b.Root), `{"workbuddyProductConfig":`+mustJSON(t, product)+`}`)
@@ -87,7 +87,10 @@ func TestProgramValidationCancelsBindingAndCatalogueProcesses(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			result := make(chan error, 1)
-			go func() { _, err := b.EditPanelSetting(ctx, entry.field, program, "", revisions); result <- err }()
+			go func() {
+				_, err := b.EditPanelSetting(ctx, entry.field, program, programSelection{}, revisions)
+				result <- err
+			}()
 			var invocation struct {
 				Executable string   `json:"executable"`
 				Args       []string `json:"args"`
@@ -133,7 +136,7 @@ func TestProgramValidationReusesCatalogueAfterSaving(t *testing.T) {
 	}
 	for _, model := range []string{"", "native-model"} {
 		t.Run("model="+model, func(t *testing.T) {
-			b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+			b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 			canonical, err := CanonicalRoot(b.Root)
 			if err != nil {
 				t.Fatal(err)
@@ -151,19 +154,21 @@ func TestProgramValidationReusesCatalogueAfterSaving(t *testing.T) {
 			trace := filepath.Join(t.TempDir(), "native-arguments.jsonl")
 			t.Setenv("FORMAL_GATES_PROGRAM_TRACE", trace)
 			program := programCLI(t, "cursor-cli")
-			server, host, token := panelHTTPServer(t, b)
+			server, serverHost, token := panelHTTPServer(t, b)
 			bodyFields := map[string]any{"root": b.Root, "name": "cursorExecutable", "value": program, "expected": panelRevisions(t, b)}
 			if model != "" {
-				bodyFields["model"] = model
+				bodyFields["choice"] = settings.ExecutionChoice{}
+			} else {
+				bodyFields["choice"] = settings.ExecutionChoice{Provider: host.Cursor}
 			}
 			body, _ := json.Marshal(bodyFields)
-			response := panelPost(t, server, host, token, "/api/settings", string(body))
+			response := panelPost(t, server, serverHost, token, "/api/settings", string(body))
 			response.Body.Close()
 			if response.StatusCode != http.StatusOK {
 				t.Fatal("valid candidate did not save", response.StatusCode)
 			}
 			for _, node := range []string{"development", "product-review"} {
-				if _, err := b.ExecutionDefaults("", facade.ExecutionSelectionInput{Node: node, Platform: "cursor", Model: model}); err != nil {
+				if _, err := b.ExecutionDefaults(t.Context(), "", app.ExecutionSelectionInput{Node: node, Platform: "cursor", Model: model}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -186,7 +191,7 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	putJSON(t, projectConfigPath(b.Root), `{"devinExecutable":"missing-devin-cli"}`)
 	admission := installPanelRuntime(t, b.Home, b.Root, "codex")
 	effective, err := settings.Load(b.Root, b.Home)
@@ -204,11 +209,11 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 			program := programCLI(t, entry.name)
 			candidate := maps.Clone(effective.Values.Native)
 			candidate["devinExecutable"] = program
-			catalogue, err := adapter.(host.SelectionAdapter).SelectionOptions(b.Root, admission.Target, candidate, "")
-			if err != nil || len(catalogue.Models) != 0 || !strings.Contains(catalogue.Source, entry.reason) {
-				t.Fatal("native empty catalogue contract changed", catalogue, err)
+			catalogue, err := adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), b.Root, admission.LauncherPath, admission.Target, candidate, "")
+			if err == nil || len(catalogue.Models) != 0 || !strings.Contains(err.Error(), entry.reason) {
+				t.Fatal("failed native catalogue lost its original diagnostic", catalogue, err)
 			}
-			if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, "", revisions); err == nil || !strings.Contains(err.Error(), entry.reason) || !strings.Contains(err.Error(), "无法验证") {
+			if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, programSelection{}, revisions); err == nil || !strings.Contains(err.Error(), entry.reason) || !strings.Contains(err.Error(), "未通过原生接入验证") {
 				t.Fatal("unverified catalogue accepted or lost its native reason", err)
 			}
 			afterUser, afterProject := overlayBytes(t, b.Root, b.Home)
@@ -218,7 +223,7 @@ func TestProgramValidationRequiresNativeModelCatalogue(t *testing.T) {
 		})
 	}
 	program := programCLI(t, "devin-cli")
-	if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, "", revisions); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "devinExecutable", program, programSelection{}, revisions); err != nil {
 		t.Fatal("positive native catalogue rejected", err)
 	}
 	current, err := settings.Load(b.Root, b.Home)
@@ -231,16 +236,16 @@ func TestPanelExecutionDefaultsUseCanonicalAdmissionIdentity(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
-	putJSON(t, projectConfigPath(b.Root), `{"model":"native-model"}`)
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
+	putJSON(t, projectConfigPath(b.Root), mustJSON(t, map[string]string{"model": "native-model", "cursorExecutable": programCLI(t, "cursor-cli")}))
 	installPanelRuntime(t, b.Home, b.Root, "dsh")
 	descriptor, err := host.Lookup("dsh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := b.State()
-	if err != nil || state.ExecutionDefaults == nil || state.ExecutionDefaults.Provider != descriptor.ID || state.ExecutionDefaults.Model != "native-model" {
-		t.Fatal("execution defaults did not use original canonical admission identity", state.ExecutionDefaults, err)
+	options, err := b.ExecutionDefaults(t.Context(), "", app.ExecutionSelectionInput{Node: "development", Platform: host.Cursor})
+	if err != nil || options.Effective.Provider != descriptor.ID || options.Effective.Model != "native-model" {
+		t.Fatal("execution defaults did not use original canonical admission identity", options.Effective, err)
 	}
 }
 
@@ -248,7 +253,7 @@ func TestPanelDOMInheritedProgramValidationReusesCatalogue(t *testing.T) {
 	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	canonical, err := CanonicalRoot(b.Root)
 	if err != nil {
 		t.Fatal(err)

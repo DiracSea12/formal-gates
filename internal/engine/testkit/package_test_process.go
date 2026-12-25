@@ -1,18 +1,22 @@
 package testkit
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"formal-gates/internal/testservice"
 )
 
-// nativeChildTimeout bounds a re-executed native test process. A blocked child
-// must fail with its own stack instead of hanging the package until the parent
-// deadline (or forever, since the parent never sets a child timeout). The limit
-// stays generous: a full portable canary legitimately takes several minutes.
-const nativeChildTimeout = "20m"
+// nativeChildTimeout bounds the isolated test; its supervisor allows a short
+// interval for the child's timeout report before reaping the whole tree.
+const nativeChildTimeout = 20 * time.Minute
 
 // RunNativePackageTest runs the parent test in parallel in its own native package.
 // Windows uses independent executable bytes so the parent image cannot pin the
@@ -29,7 +33,7 @@ func RunNativePackageTest(t *testing.T) bool {
 func RunLimitedNativePackageTest(t *testing.T, slots chan struct{}) bool {
 	t.Helper()
 	const marker = "FORMAL_GATES_NATIVE_TEST_CHILD"
-	if os.Getenv(marker) == t.Name() {
+	if child := os.Getenv(marker); child == t.Name() || strings.HasPrefix(child, t.Name()+"/") {
 		return false
 	}
 	t.Parallel()
@@ -37,7 +41,7 @@ func RunLimitedNativePackageTest(t *testing.T, slots chan struct{}) bool {
 		slots <- struct{}{}
 		defer func() { <-slots }()
 	}
-	root := t.TempDir()
+	root := ShortRoot(t)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -63,9 +67,11 @@ func RunLimitedNativePackageTest(t *testing.T, slots chan struct{}) bool {
 	}
 	// 子进程必须有界：无超时的子进程一旦阻塞会让整个测试包挂起，
 	// 也让失败只剩父进程栈而看不到真正阻塞点。
-	cmd := exec.Command(target, "-test.timeout="+nativeChildTimeout, "-test.v", "-test.run=^"+t.Name()+"$")
+	cmd := exec.Command(target, "-test.timeout="+nativeChildTimeout.String(), "-test.v", "-test.run=^"+regexp.QuoteMeta(t.Name())+"$")
 	cmd.Env = append(os.Environ(), marker+"="+t.Name())
-	output, err := cmd.CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), nativeChildTimeout+5*time.Second)
+	defer cancel()
+	output, err := testservice.CombinedOutput(t, ctx, cmd)
 	if err != nil {
 		t.Fatalf("native package fixture: %v\n%s", err, output)
 	}

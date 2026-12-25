@@ -2,211 +2,139 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
-	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
-	"formal-gates/internal/prompts"
+	"formal-gates/internal/installation"
 )
 
-// The MCP peer routes the original feedback and cancels its native form.
-func TestReviewNativeFeedbackContinuesWithoutOutputReceipt(t *testing.T) {
-	home := t.TempDir()
-	for _, key := range []string{"HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"} {
-		t.Setenv(key, home)
+func TestReviewNativeFeedbackContinuesWithPublishedSource(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
 	}
-	if err := os.MkdirAll(filepath.Join(home, ".config", "formal-gates"), 0700); err != nil {
-		t.Fatal(err)
+	nativeReviewHome(t)
+	const fix = "Add the missing command usage detail to the requirements document."
+	root, f, _, verification := terminalReviewSource(t, false, true, func(t *testing.T, root string) *app.Application {
+		return startAdmittedEngineRunWithProviders(t, root, []string{"dsh"})
+	}, []review.Finding{{
+		Severity: "P2", Message: "Original terminal review suggestion", NormalPath: "documented command invocation",
+		ActualError: "missing documentation detail", DeferralImpact: "The consequence remains in the original report",
+		Locations: []string{"requirements.md"}, SuggestedChange: fix,
+	}})
+	_, original, err := f.SubmitControl(host.Call{}, verification, nil)
+	if err != nil || len(original.PendingAsks) != 1 {
+		t.Fatal("fixture did not produce the original review finding", original.PendingAsks, err)
 	}
-	const parent = "01900000-0000-7000-8000-000000000031"
-	const callID = "toolu_original_sdk_feedback_drive"
-	parentPath := filepath.Join(home, "projects", "original-workspace", parent+".jsonl")
-	root, f, _, verification := terminalReviewSourceFixture(t, false, true, func(t *testing.T, root string) *facade.Facade {
-		t.Helper()
-		testkit.ConfigureNativePaths(t, root, "claude", "codex")
-		identity, err := json.Marshal(map[string]any{"type": "user", "uuid": "original-controller-input", "sessionId": parent, "cwd": root, "message": map[string]any{"content": "Original controlling conversation input"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWriteCLI(t, parentPath, string(identity)+"\n")
-		registry, target, generation, lease, token := testkit.Installation(t, root, "review-native-output", "sha256:package", "claude")
-		catalog, err := prompts.LoadPromptCatalog(filepath.Join("..", ".."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWriteCLI(t, filepath.Join(target, "prompts", "reviewer-base.md"), catalog.Base)
-		for _, prompt := range catalog.Actions {
-			mustWriteCLI(t, filepath.Join(target, "prompts", "actions", prompt.ID+".md"), prompt.Content)
-		}
-		for _, gate := range catalog.Gates {
-			mustWriteCLI(t, filepath.Join(target, "gates", gate.ID+".md"), gate.Content)
-		}
-		f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, Owner: facade.OwnerBinding{Session: parent, Transcript: parentPath, Provider: host.Claude}, Request: facade.StartRequest{RunID: "review-consumer", Provider: "claude", BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: writerIntakeReceipt(t, root)}, Admission: &facade.Admission{RegistryPath: registry, Target: target, Root: root, Provider: "claude", PackageDigest: "sha256:package", InstalledTargetIdentity: "review-native-output", Generation: generation, Lease: lease, Token: token}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return f
-	})
-	_, original, err := f.SubmitControl(verification, nil)
+	codexRoot := filepath.Join(os.Getenv("HOME"), ".codex")
+	t.Setenv("CODEX_HOME", codexRoot)
+	callerRun := original
+	callerRun.Settings.Values.Native = maps.Clone(original.Settings.Values.Native)
+	callerRun.Settings.Values.Native["codexConfigRoot"] = codexRoot
+	caller := replySessionCaller(t, callerRun)
+	codex, err := workflowCaller(caller)
 	if err != nil {
 		t.Fatal(err)
 	}
-	full := workflowReviewFeedback(original.Review)
-	if full == "" || len(original.PendingAsks) != 1 {
-		t.Fatal("fixture did not produce the original review finding")
-	}
-	source := map[string]any{"session": parent}
-	diskBody, err := os.ReadFile(parentPath)
+	admission, err := installation.ResolveEngineAdmission(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	encodedFull, err := json.Marshal(full)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(diskBody, encodedFull) || bytes.Contains(diskBody, []byte(full)) {
-		t.Fatal("fixture must not treat transcript text as permission to open the form")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	serverInput, hostOutput, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostInput, serverOutput, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer serverInput.Close()
-	defer hostOutput.Close()
-	defer hostInput.Close()
-	defer serverOutput.Close()
-	var diagnostics bytes.Buffer
-	serverDone := make(chan int, 1)
-	go func() {
-		serverDone <- harness.ServeToolsWithContext(ctx, serverInput, serverOutput, &diagnostics, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
-			if name != "drive" {
-				return nil, fmt.Errorf("unexpected original method %s", name)
-			}
-			var nativeMeta map[string]any
-			if err := json.Unmarshal(metadata, &nativeMeta); err != nil || nativeMeta["claudecode/toolUseId"] != callID {
-				return nil, fmt.Errorf("original SDK call identity was not preserved: %s", metadata)
-			}
-			body, nativeSource, owner, err := awaitWorkflowClaudeSource(callCtx, name, raw, metadata)
-			if err != nil {
-				return nil, err
-			}
-			var input struct {
-				Root         string                 `json:"root"`
-				Run          int                    `json:"run"`
-				Presentation []workflowPresentation `json:"presentation"`
-			}
-			if err := harness.StrictDecode(body, &input); err != nil || input.Root != root || input.Run != 1 || owner.Session != parent || owner.Provider != host.Claude {
-				return nil, fmt.Errorf("original root/controller identity changed: %s", body)
-			}
-			streams := IO{Context: callCtx, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}, owner: owner, nativeSource: nativeSource, nativeMetadata: metadata, nativeForm: confirm, presentation: input.Presentation, nativeConfirmation: func(ctx context.Context) func(any) error { return harness.ConfirmationWithContext(ctx, confirm) }}
-			consumed, err := consumeWorkflow(streams, f, root, original.RunID)
-			return workflowToolPresentation(map[string]any{"boundary": consumed.Boundary, "blocked": consumed.Blocked, "run": workflowRunView(consumed.Run), "feedback": consumed.Feedback, "feedbackSources": consumed.FeedbackSources}), err
-		}, nil, nil)
-		serverOutput.Close()
-	}()
-	encoder, decoder := json.NewEncoder(hostOutput), json.NewDecoder(hostInput)
-	write := func(frame any) {
-		t.Helper()
-		t.Logf("host -> server %s", mustJSON(t, frame))
-		if err := encoder.Encode(frame); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read := func() map[string]any {
-		t.Helper()
-		var frame map[string]any
-		if err := decoder.Decode(&frame); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("server -> host %s", mustJSON(t, frame))
-		return frame
-	}
-	write(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}}})
-	read()
-	write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "drive", "arguments": map[string]any{"root": root, "run": 1, "source": source}, "_meta": map[string]any{"claudecode/toolUseId": callID}}})
-	frame := read()
-	first, ok := frame["result"].(map[string]any)
-	if !ok {
-		t.Fatal("feedback did not precede the original finding form", frame)
-	}
-	view, ok := first["structuredContent"].(map[string]any)
-	if !ok || view["boundary"] != "REVIEW_FEEDBACK" || view["feedback"] != full {
-		t.Fatal("original finding was not returned as feedback", frame)
-	}
-	var presentation []map[string]any
-	for _, item := range view["feedbackSources"].([]any) {
-		presentation = append(presentation, map[string]any{"source": item})
-	}
-	write(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "drive", "arguments": map[string]any{"root": root, "run": 1, "source": source, "presentation": presentation}, "_meta": map[string]any{"claudecode/toolUseId": callID}}})
-	frame = read()
+	statePath := filepath.Join(root, app.EngineNamespace, original.RunID, "state.json")
 	forms := 0
-	if frame["method"] == "elicitation/create" {
+	call, closeConnection := serveToolConnection(t, []string{"--root", root, "--package-root", admission.Target}, true, func(id any, params map[string]any) (any, map[string]any) {
 		forms++
-		params := frame["params"].(map[string]any)
-		if params["mode"] != "form" {
-			t.Error("original finding was not a native form", params)
+		if params["mode"] != "form" || params["message"] != "处置审查意见\n\n勾选的会采纳，不勾选的不采纳。" {
+			t.Fatal("native form did not describe the original finding and decision", params)
 		}
-		write(map[string]any{"jsonrpc": "2.0", "id": frame["id"], "result": map[string]any{"action": "cancel"}})
-		frame = read()
+		fields := params["requestedSchema"].(map[string]any)["properties"].(map[string]any)
+		if item := fields[workflowReviewField(0)].(map[string]any); len(fields) != 2 || item["title"] != "第1项：审查建议" || item["default"] != true || fields["note"] == nil {
+			t.Fatal("native form did not offer the finding as adopted with an optional note", fields)
+		}
+		return id, map[string]any{"action": "cancel"}
+	}, map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{
+		"elicitation":  map[string]any{"form": map[string]any{}},
+		"experimental": map[string]any{harness.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 1}},
+	}})
+	defer closeConnection()
+
+	const session = "01900000-0000-7000-8000-000000000031"
+	owner := map[string]string{"provider": host.DeepSeek, "session": session, "transcript": filepath.Join(root, session+".jsonl")}
+	first := call("drive", map[string]any{"root": root, "run": 1},
+		map[string]any{"formal-gates/owner": owner, "formal-gates/call-id": "original-review-drive"})
+	meta, _ := first["_meta"].(map[string]any)
+	display, _ := meta[workflowConfirmationMetadata].(map[string]any)
+	receipt, _ := display["receipt"].(string)
+	const problem = "第1项：产品审 · 报告 1 · 意见 1 [P2]：审查建议\n问题：missing documentation detail\n核实说明：The original suggestion concerns a missing command documentation detail"
+	const body = problem + "\n建议改法：" + fix + "\n影响：The consequence remains in the original report"
+	if forms != 0 || first["isError"] != false || receipt == "" || display["body"] != body || strings.Contains(replyText(t, first), problem) {
+		t.Fatal("original finding body did not go to the native card alone before the form", forms, first, display)
 	}
-	if forms != 1 {
-		t.Error("the original feedback route did not reach its native finding form")
+	registered, err := f.AdmitAndAdvance(caller.Context, app.Session{Caller: codex, ObserveOnly: true})
+	if err != nil || registered.Run.Revision != original.Revision+1 || len(registered.Run.PendingAsks) != 1 ||
+		registered.Run.PendingAsks[0].RequestID != original.PendingAsks[0].RequestID ||
+		!reflect.DeepEqual(registered.Run.PendingAsks[0].Options, original.PendingAsks[0].Options) {
+		t.Fatal("returning controller registration did not advance independently of the displayed finding", err, registered.Run.Revision, original.Revision)
 	}
-	if frame["id"] != float64(3) {
-		t.Error("original tool response identity changed", frame)
+	original = registered.Run
+	state, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	hostOutput.Close()
-	if code := <-serverDone; code != 0 || diagnostics.Len() != 0 {
-		t.Error("original native MCP server failed", code, diagnostics.String())
+	result := call(workflowConfirmationReceiptTool, map[string]string{"receipt": receipt}, map[string]any{"formal-gates/owner": owner})
+	cancelled := replyText(t, result)
+	reopenDecisionReply(t, cancelled, "")
+	if forms != 1 || result["isError"] != false || result["_meta"] != nil || len(replyWork(cancelled)) != 1 {
+		t.Fatal("the original display callback did not cancel exactly one native form", forms, cancelled)
 	}
 	current, err := f.Show()
 	if err != nil || current.Revision != original.Revision || !reflect.DeepEqual(current.PendingAsks, original.PendingAsks) || !reflect.DeepEqual(current.Review, original.Review) {
 		t.Error("cancelled original form changed Ask, revision or reviewer evidence", err)
 	}
-	paths, err := facade.OriginalPayloadPaths(workflowPayloadDirectory(root, original.RunID, "native-replies"))
+	if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(after, state) {
+		t.Error("cancelled original form changed persisted workflow state", err)
+	}
+	paths, err := app.OriginalPayloadPaths(workflowNativeReplyDirectory(root, original.RunID, workflowRepliesPayload))
 	if err != nil || len(paths) != 1 {
-		t.Fatal("original Claude form cancellation has no response evidence", paths, err)
+		t.Fatal("original form cancellation has no response evidence", paths, err)
 	}
 	var saved workflowUserReply
-	if err := readJSONFileInto(paths[0], &saved); err != nil || saved.RequestID != original.PendingAsks[0].RequestID || saved.Action != "cancel" || saved.Choice != "" {
-		t.Fatal("Claude response changed the original form", saved, err)
+	if err := readJSONFileInto(paths[0], &saved); err != nil || saved.RequestID != original.PendingAsks[0].RequestID || saved.Action != "cancel" || saved.Choice != "review-findings" {
+		t.Fatal("native response changed the original form", saved, err)
 	}
-	codexRoot := filepath.Join(home, ".codex")
-	t.Setenv("CODEX_HOME", codexRoot)
-	var callerRun facade.Run
-	if err := json.Unmarshal(mustJSON(t, current), &callerRun); err != nil {
-		t.Fatal(err)
-	}
-	callerRun.Settings.Values.Native["codexConfigRoot"] = codexRoot
-	caller := replySessionCaller(t, callerRun)
+
 	caller.nativeForm = func(any) error {
-		t.Fatal("cross-host recovery opened the original Claude form again")
+		t.Fatal("cross-host recovery opened the original form again")
 		return nil
 	}
 	before := snapshotEngineRunTree(t, root, current.RunID)
 	consumed, err := consumeWorkflow(caller, f, root, current.RunID)
-	reply := consumed.UserReply
-	if err != nil || consumed.Boundary != "USER_REPLY" || reply == nil || *reply != saved || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) {
-		t.Fatal("another host did not receive the original cancellation", reply, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	caller = replyRetryCaller(t, callerRun, map[string]any{"structuredContent": map[string]any{"userReply": reply}}, "exec")
-	caller.userReply = &workflowUserReply{}
-	if pending, err := resumeWorkflowUserReply(caller, f, root, current.RunID); err != nil || pending || caller.userReply.RunID != "" {
-		t.Fatal("the original Claude cancellation repeated after it was presented", pending, caller.userReply, err)
+	var output bytes.Buffer
+	caller.Stdout, caller.replyRoot = &output, root
+	if _, err := printCurrentWorkflowConsumption(caller, f, consumed, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(output.Bytes(), &consumed); err != nil {
+		t.Fatal(err)
+	}
+	if consumed.Boundary != workflowAsk || consumed.UserReply != nil || len(consumed.UserReplies) != 0 || len(consumed.Work) != 1 ||
+		consumed.Work[0].Kind != app.WorkDecision || consumed.Work[0].Item != current.ReopenItem(saved.GroupDigest).Item {
+		t.Fatal("another host must receive only the original reopen decision", consumed.Boundary, consumed.UserReply, consumed.Work)
+	}
+	after := snapshotEngineRunTree(t, root, current.RunID)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("reply retrieval changed the original run files")
 	}
 }

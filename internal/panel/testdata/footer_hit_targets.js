@@ -25,7 +25,7 @@ module.exports = async function footerHitTargets(send, url) {
 		await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
 		await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
 	};
-	await until(`document.querySelector('#apply')?.textContent === '选好了' && document.querySelector('#cfgTitle')?.textContent === '面板'`);
+	await until(`document.querySelector('#apply')?.textContent === '选择并启动' && document.querySelector('#cfgTitle')?.textContent === '面板'`);
 	await sleep(450);
 	const targets = await evaluate(`['save','apply'].map(id => {
 		const button = document.getElementById(id), rect = button.getBoundingClientRect();

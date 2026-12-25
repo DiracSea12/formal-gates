@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
+	commandfixture "formal-gates/internal/engine/testkit/command"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
@@ -17,9 +19,9 @@ import (
 func TestReadinessReusesApprovedChecksAndProposesVerificationGoals(t *testing.T) {
 	command := "./checks/project-check --label \"原命令 two words\" '' \\\n\t--next 'second line'\n"
 	facts := []LocationFact{{Kind: "listing", Paths: []string{"README.md"}}, {Kind: "read", Paths: []string{"README.md"}, Content: []byte("Project check:\n" + command + "Other text\n")}}
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, Handler: "engine.readiness.plan.v6", RunID: "project", Provider: "codex", Pending: protocol.PendingAction{ActionID: "readiness", AttemptID: "issued"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "Confirmed behavior"}, Review: &protocol.WorkerReviewInput{Action: review.StartReadiness, RequirementRevision: "confirmed"}}
-	input.ApprovedChecks = []protocol.DevelopmentCheck{{ID: "project-edit", Purpose: protocol.CheckEdit, Command: command}}
-	value := Review{Findings: []Finding{}, GranularityReview: &Granularity{Reason: "One cohesive duty", VerificationTier: "FINAL", Batches: []Batch{{Artifacts: []Location{{Read: 2}}, Subtasks: []Subtask{{Description: "Implement public behavior"}}, DoD: []Criterion{{Description: "Public behavior holds"}}, Deliverable: "Confirmed behavior", PublicEntry: "Product entry", Interfaces: "Public interface", StateBoundary: "Project files", Risk: "Local change", Rollback: "Restore base", Recovery: "Resume duty", Handoff: "Ready for validation", ContextCost: "One duty", Checks: []Check{{Reuse: 1}, {Goal: "Complete project build", Purpose: protocol.CheckFullBuild}, {Goal: "Complete project tests", Purpose: protocol.CheckFullTests}}}}}}
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, Handler: "engine.readiness.plan.v6", RunID: "project", Provider: "codex", Pending: workflow.PendingAction{ActionID: "readiness", AttemptID: "issued"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "Confirmed behavior"}, Review: &workflow.WorkerReviewInput{Action: review.StartReadiness, RequirementRevision: "confirmed"}}
+	input.ApprovedChecks = []developmentplan.DevelopmentCheck{{ID: "project-edit", Purpose: developmentplan.CheckEdit, Command: command}}
+	value := Review{Findings: []Finding{}, GranularityReview: &Granularity{Reason: "One cohesive duty", VerificationTier: "FINAL", Batches: []Batch{{ExecutionRequirements: []string{"WORKSPACE"}, Artifacts: []Location{{Read: 2}}, Subtasks: []Subtask{{Description: "Implement public behavior"}}, DoD: []Criterion{{Description: "Public behavior holds"}}, Deliverable: "Confirmed behavior", PublicEntry: "Product entry", Interfaces: "Public interface", StateBoundary: "Project files", Risk: "Local change", Rollback: "Restore base", Recovery: "Resume duty", Handoff: "Ready for validation", ContextCost: "One duty", Checks: []Check{{Reuse: 1}, {Goal: "Complete project build", Purpose: developmentplan.CheckFullBuild}, {Goal: "Complete project tests", Purpose: developmentplan.CheckFullTests}}}}}}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +31,7 @@ func TestReadinessReusesApprovedChecksAndProposesVerificationGoals(t *testing.T)
 		t.Fatal(err)
 	}
 	plan := original.Result.Review.GranularityReview
-	if err := protocol.ValidateGranularity(plan); err != nil {
+	if err := developmentplan.ValidateGranularity(plan); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(plan.Batches[0].Checks[0], input.ApprovedChecks[0]) {
@@ -38,16 +40,16 @@ func TestReadinessReusesApprovedChecksAndProposesVerificationGoals(t *testing.T)
 	if plan.Batches[0].Checks[1].Command != "" || plan.Batches[0].Checks[1].Goal != "Complete project build" || plan.Batches[0].Checks[2].Command != "" || plan.Batches[0].Checks[2].Goal != "Complete project tests" {
 		t.Fatal("review prepared calls instead of preserving verification duties")
 	}
-	ordinary, err := DecodeGranularity(input, &Granularity{Batches: []Batch{{Checks: []Check{{Goal: "Run the project regression"}}}}}, nil, facts, false)
+	ordinary, err := decodeGranularity(input, &Granularity{Batches: []Batch{{Checks: []Check{{Goal: "Run the project regression"}}}}}, nil, facts, false, &developmentplan.ProposalReferences{})
 	if err != nil || ordinary.Batches[0].Checks[0].Purpose != "" || ordinary.Batches[0].Checks[0].Command != "" || ordinary.Batches[0].Checks[0].Goal != "Run the project regression" {
 		t.Fatal("ordinary regression goal lost its existing preparation duty", err)
 	}
 	stored, _ := json.Marshal(struct {
-		Input protocol.WorkerInput
+		Input workflow.WorkerInput
 		Facts []LocationFact
 	}{input, facts})
 	var recovered struct {
-		Input protocol.WorkerInput
+		Input workflow.WorkerInput
 		Facts []LocationFact
 	}
 	if err := json.Unmarshal(stored, &recovered); err != nil {
@@ -63,56 +65,39 @@ func TestReadinessReusesApprovedChecksAndProposesVerificationGoals(t *testing.T)
 		if err := json.Unmarshal([]byte(update), &change); err != nil {
 			t.Fatal(err)
 		}
-		selected, err := DecodeGranularity(input, &change, nil, facts, false)
+		selected, err := decodeGranularity(input, &change, nil, facts, false, &developmentplan.ProposalReferences{})
 		if err != nil || !reflect.DeepEqual(selected.Batches[0].Checks, plan.Batches[0].Checks) {
 			t.Fatalf("partial approved plan lost command identities or bytes: %v", err)
 		}
 	}
 	input.ApprovedChecks = nil
-	var change Granularity
-	err = json.Unmarshal([]byte(`{"batches":[{"reuse":1,"checks":[{"read":2,"from":2,"to":3,"purpose":"EDIT"}]}]}`), &change)
-	if err == nil {
-		_, err = DecodeGranularity(input, &change, nil, facts, false)
-	}
-	if err == nil {
-		t.Fatal("approved batch change admitted reviewer command coordinates")
+	coordinates := []byte(`{"findings":[],"granularityReview":{"batches":[{"reuse":1,"checks":[{"read":2,"from":2,"to":3,"purpose":"EDIT"}]}]}}`)
+	if err := submissionError(input, coordinates, nil, facts); err == nil || !strings.Contains(err.Error(), "checks 第 1 项.read：这里没有这个字段") {
+		t.Fatal("approved batch change admitted reviewer command coordinates", err)
 	}
 }
 
-func TestReadinessRejectsCommandTextAndCoordinates(t *testing.T) {
-	input := protocol.WorkerInput{Handler: "engine.readiness.plan.v6", Review: &protocol.WorkerReviewInput{Action: review.StartReadiness}}
-	facts := []LocationFact{{Kind: "listing"}, {Kind: "requirement", Content: []byte(strings.Repeat("Confirmed context\n", 18) + "Complete build uses project-build; the project tests use project-tests.\n")}}
-	for _, raw := range []string{
-		`{"read":2,"from":19,"to":19,"purpose":"EDIT"}`,
-		`{"read":2,"from":19,"to":19,"purpose":"FULL_BUILD"}`,
-		`{"read":2,"from":19,"to":19,"purpose":"FULL_TESTS"}`,
-		`{"read":2,"from":19,"to":19,"fromColumn":1,"toColumn":1,"purpose":"FULL_BUILD"}`,
-		`{"parts":["project-build"]}`,
-		`{"command":"project-build","purpose":"FULL_BUILD"}`,
+func TestPlanChecksRejectCommandTextAndSourceCoordinates(t *testing.T) {
+	facts := []LocationFact{{Kind: "listing"}, {Kind: "requirement", Content: []byte("Complete build uses project-build; the project tests use project-tests.\n")}}
+	planning := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, Handler: "engine.readiness.plan.v6", Review: &workflow.WorkerReviewInput{Action: review.StartReadiness}}
+	repair := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, Handler: "engine.repair.v7", Validation: &workflow.ValidationInput{Repair: &workflow.RepairInput{}}}
+	for _, sample := range []struct {
+		input workflow.WorkerInput
+		check string
+	}{
+		{planning, `{"read":2,"from":1,"to":1,"purpose":"EDIT"}`},
+		{planning, `{"read":2,"from":1,"to":1,"fromColumn":1,"toColumn":1,"purpose":"FULL_BUILD"}`},
+		{planning, `{"parts":["project-build"]}`},
+		{planning, `{"command":"project-build","purpose":"FULL_BUILD"}`},
+		{repair, `{"read":2,"from":1,"to":1}`},
+		{repair, `{"parts":[{"read":2,"from":1,"to":1},"/new/"]}`},
 	} {
-		for _, completed := range []bool{false, true} {
-			var check Check
-			err := json.Unmarshal([]byte(raw), &check)
-			if err == nil {
-				_, err = DecodeGranularity(input, &Granularity{Batches: []Batch{{Checks: []Check{check}}}}, nil, facts, completed)
-			}
-			if err == nil {
-				t.Fatalf("review authored a call or selected its text: %s", raw)
-			}
+		submission := `{"granularityReview":{"reason":"One duty","verificationTier":"FINAL","batches":[{` + strings.Replace(relayProposalBatch, `"checks":[{"goal":"complete build","purpose":"FULL_BUILD"}]`, `"checks":[`+sample.check+`]`, 1) + `}]}`
+		if sample.input.Review != nil {
+			submission += `,"findings":[]`
 		}
-	}
-}
-
-func TestChecksRejectMechanicalCommandSources(t *testing.T) {
-	for _, raw := range []string{
-		`{"read":1,"from":2,"to":3}`,
-		`{"read":1,"from":2,"to":2,"fromColumn":1,"toColumn":4}`,
-		`{"parts":[{"read":1,"from":2,"to":2},"/new/"]}`,
-		`{"reuse":1,"command":"copied"}`,
-	} {
-		var check Check
-		if err := json.Unmarshal([]byte(raw), &check); err == nil {
-			t.Fatal("check accepted mechanical command source fields", raw)
+		if err := submissionError(sample.input, []byte(submission+`}`), nil, facts); err == nil || !strings.Contains(err.Error(), "checks 第 1 项") || strings.Contains(err.Error(), "第 1 项.checks：") {
+			t.Fatalf("a check took command text or its source: %s: %v", sample.check, err)
 		}
 	}
 }
@@ -136,7 +121,7 @@ func TestOriginalTextColumnsAndPartsPreservePublishedBytes(t *testing.T) {
 			if err := json.Unmarshal([]byte(sample.raw), &change); err != nil {
 				t.Fatal(err)
 			}
-			got, err := change.text([]string{""}, facts)
+			got, err := change.text([]string{""}, facts, false)
 			if err != nil || got != sample.want {
 				t.Fatalf("original byte selection: %q %v", got, err)
 			}
@@ -148,26 +133,24 @@ func TestOriginalTextColumnsAndPartsPreservePublishedBytes(t *testing.T) {
 			if err := json.Unmarshal(body, &recovered); err != nil {
 				t.Fatal(err)
 			}
-			if replayed, err := recovered.text([]string{""}, facts); err != nil || replayed != got {
+			if replayed, err := recovered.text([]string{""}, facts, false); err != nil || replayed != got {
 				t.Fatal("recovery changed original fragment bytes", err)
 			}
 		})
 	}
 	for _, raw := range []string{
 		`{"read":1,"from":1,"to":1,"fromColumn":4}`,
-		`{"read":1,"from":1,"to":1,"fromColumn":null,"toColumn":null}`,
 		`{"read":1,"from":1,"to":1,"fromColumn":0,"toColumn":1}`,
 		`{"read":1,"from":1,"to":1,"fromColumn":5,"toColumn":4}`,
 		`{"read":1,"from":1,"to":1,"fromColumn":1,"toColumn":99}`,
 		`{"read":99,"from":1,"to":1,"fromColumn":1,"toColumn":1}`,
 		`{"parts":[{"reuse":2}]}`,
-		`{"parts":[{"parts":[]}]}`,
 		`{"parts":[],"read":1,"from":1,"to":1}`,
 	} {
 		var change StringChange
 		err := json.Unmarshal([]byte(raw), &change)
 		if err == nil {
-			_, err = change.text([]string{""}, facts)
+			_, err = change.text([]string{""}, facts, false)
 		}
 		if err == nil {
 			t.Fatal("invalid original fragment accepted", raw)
@@ -176,18 +159,20 @@ func TestOriginalTextColumnsAndPartsPreservePublishedBytes(t *testing.T) {
 }
 
 func TestRepairReusesApprovedChecksAndAuthorsLocalCalls(t *testing.T) {
-	approved := []protocol.DevelopmentCheck{{ID: "build", Purpose: protocol.CheckFullBuild, Command: "build\n"}, {ID: "tests", Purpose: protocol.CheckFullTests, Command: "tests\n"}, {ID: "edit", Purpose: protocol.CheckEdit, Command: "edit ''\n"}, {ID: "local", Command: "approved-local\n"}}
-	facts := []LocationFact{{Kind: "read", Content: []byte("Local check:\nnew-local '' \"中文\"\n")}, {Kind: "read", Content: []byte(approved[3].Command)}}
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, Handler: "engine.repair.v7", Provider: "codex", Pending: protocol.PendingAction{ActionID: "repair"}, ApprovedChecks: approved, Validation: &protocol.ValidationInput{Repair: &protocol.RepairInput{}}}
+	approved := []developmentplan.DevelopmentCheck{{ID: "build", Purpose: developmentplan.CheckFullBuild, Command: "build\n"}, {ID: "tests", Purpose: developmentplan.CheckFullTests, Command: "tests\n"}, {ID: "edit", Purpose: developmentplan.CheckEdit, Command: "edit ''\n"}, {ID: "local", Command: "approved-local\n"}}
+	facts := []LocationFact{{Kind: "read", Content: []byte("Local check:\ngo env '' \"中文\"\n")}, {Kind: "read", Content: []byte(approved[3].Command)}}
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, Handler: "engine.repair.v7", Provider: "codex", Pending: workflow.PendingAction{ActionID: "repair"}, ApprovedChecks: approved, RepairChecks: approved[:3], Validation: &workflow.ValidationInput{Repair: &workflow.RepairInput{}}}
 	continued, err := DecodeResultWithFacts(input, "partial", []byte(`{"summary":"Mapped repair","remainingWork":"Implement the approved change"}`), "verified-partial-source", []string{}, facts)
 	if err != nil || continued.Result.Validation.Status != "CONTINUE" {
 		t.Fatalf("repair continuation failed: %v", err)
 	}
-	input.Validation.Repair.Result = &protocol.WorkerResult{ActionID: "repair", Digest: "accepted-partial", Outcome: protocol.OutcomePass, Validation: continued.Result.Validation}
+	input.Validation.Repair.Result = &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: "repair", Outcome: workflow.OutcomePass, Validation: continued.Result.Validation}, Digest: "accepted-partial"}
 	for _, completed := range []bool{false, true} {
-		value := Repair{Summary: "Restored behavior", GranularityReview: &Granularity{Reason: "One cohesive repair", VerificationTier: "FINAL", Batches: []Batch{{DoD: []Criterion{{Description: "Behavior restored"}}, Checks: []Check{{Reuse: 4}, {Command: "new-local '' \"中文\"\n"}}}}}}
+		value := Repair{Summary: "Restored behavior", GranularityReview: &Granularity{Reason: "One cohesive repair", VerificationTier: "FINAL", Batches: []Batch{repairBatch(Check{Reuse: 4}, Check{Command: "go env '' \"中文\"\n"})}}}
 		if completed {
 			value.Completion = &Completion{DoD: []string{"Behavior restored"}, Handoff: "Ready for checks"}
+		} else {
+			value.Summary = ""
 		}
 		raw, _ := json.Marshal(value)
 		event, err := DecodeResultWithFacts(input, "result", raw, "verified-source", []string{"source.ext"}, facts)
@@ -195,18 +180,18 @@ func TestRepairReusesApprovedChecksAndAuthorsLocalCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		checks := event.Result.Validation.GranularityReview.Batches[0].Checks
-		if len(checks) != 5 || !reflect.DeepEqual(checks[:4], approved) || checks[4].Command != "new-local '' \"中文\"\n" || checks[4].Purpose != "" {
+		if len(checks) != 5 || !reflect.DeepEqual(checks[:4], approved) || checks[4].Command != "go env '' \"中文\"\n" || checks[4].Purpose != "" {
 			t.Fatalf("source selection changed repair inheritance: %+v", checks)
 		}
 		if event.Result.SourceResult != "accepted-partial" {
 			t.Fatal("source selection lost the same repair continuation identity")
 		}
 		stored, _ := json.Marshal(struct {
-			Input protocol.WorkerInput
+			Input workflow.WorkerInput
 			Facts []LocationFact
 		}{input, facts})
 		var recovered struct {
-			Input protocol.WorkerInput
+			Input workflow.WorkerInput
 			Facts []LocationFact
 		}
 		if err := json.Unmarshal(stored, &recovered); err != nil {
@@ -216,7 +201,7 @@ func TestRepairReusesApprovedChecksAndAuthorsLocalCalls(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(event, replay) {
 			t.Fatalf("repair recovery changed original selected bytes: %v", err)
 		}
-		for _, check := range []Check{{Command: "new-local", Purpose: protocol.CheckFullTests}, {Command: "new-local", Purpose: protocol.CheckEdit}, {Command: approved[3].Command}} {
+		for _, check := range []Check{{Command: "go env", Purpose: developmentplan.CheckFullTests}, {Command: "go env", Purpose: developmentplan.CheckEdit}, {Command: approved[3].Command}} {
 			value.GranularityReview.Batches[0].Checks = []Check{check}
 			raw, _ := json.Marshal(value)
 			if _, err := DecodeResultWithFacts(input, "invalid", raw, "verified-source", []string{"source.ext"}, facts); err == nil {
@@ -237,47 +222,48 @@ func TestSharedInvocationInputRetainsProceduresAndOriginalValueSelections(t *tes
 	v.CommandSources = []string{"shared:first", "shared:second", "case:approved"}
 	v.RequiredCases = []string{"approved"}
 	v.PendingCases = []string{"approved"}
-	v.Manifest.Cases = []coverage.AcceptanceCase{{CaseID: "approved", Oracle: "approved oracle", SharedSteps: []string{"first", "second"}}}
-	v.Manifest.SharedSteps = []coverage.SharedStep{{ID: "first", Procedure: "first original procedure"}, {ID: "second", Procedure: "second original procedure"}}
+	v.Manifest.Cases = []qa.AcceptanceCase{{CaseID: "approved", Oracle: "approved oracle", SharedSteps: []string{"first", "second"}}}
+	v.Manifest.SharedSteps = []qa.SharedStep{{ID: "first", Procedure: "first original procedure"}, {ID: "second", Procedure: "second original procedure"}}
 	facts := qaRecipeFacts(t)
-	raw := []byte(`{"commands":[` + qaInvocationOperations + `,` + qaInvocationOperations + `,` + qaInvocationOperations + `]}`)
-	assertQARecipeReplay(t, input, raw, facts, func(event protocol.Event) {
+	shell := commandfixture.Shell("cat", "[Console]::Write([Console]::In.ReadToEnd())")
+	argv := []string{"git", "-c", `fg.recipe=two words "quoted" 中文`, "config", "--get-regexp", ""}
+	stdin := json.RawMessage(`{"read":4,"from":2,"to":3}`)
+	group := []map[string]any{
+		{"kind": qa.OperationShell, "command": shell, "stdin": stdin},
+		{"kind": qa.OperationArgv, "argv": argv, "stdin": stdin},
+	}
+	raw, err := json.Marshal(map[string]any{"commands": []map[string]any{{"sharedStep": 1, "operations": group}, {"sharedStep": 2, "operations": group}, {"case": 1, "operations": group}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputText := " first line\nsecond 中文\n"
+	expected := []qa.Operation{
+		{Kind: qa.OperationShell, Command: shell, Stdin: inputText},
+		{Kind: qa.OperationArgv, Argv: argv, Stdin: inputText},
+	}
+	assertQARecipeReplay(t, input, raw, facts, func(event workflow.Event) {
 		got := event.Result.Validation.QACommands
 		if len(got) != 3 {
 			t.Fatal("duties changed")
 		}
 		for i, command := range got {
 			want := []string{"shared:first", "shared:second", ""}[i]
-			if command.CaseID != "approved" || command.Source != want || !reflect.DeepEqual(command.Operations, qaExpectedOperations()) {
+			if command.CaseID != "approved" || command.Source != want || !reflect.DeepEqual(command.Operations, expected) {
 				t.Fatalf("source/read bytes changed %+v", command)
 			}
 		}
 	})
-	schema, err := ResultSchema(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)
-	entries := fields["commands"].(map[string]any)["prefixItems"].([]any)
-	if len(entries) != 3 || !strings.Contains(entries[0].(map[string]any)["description"].(string), "shared preparation") || !strings.Contains(entries[2].(map[string]any)["description"].(string), "context calls order") {
-		t.Fatal("schema duties do not follow actual missing plans")
-	}
-	for _, forbidden := range []string{"caseId", "source", "stepId", "revision"} {
-		if fields[forbidden] != nil {
-			t.Fatal("model schema requests engine identity", forbidden)
-		}
-	}
 	catalog, err := prompts.LoadPromptCatalog(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	material, err := Render(input, catalog)
+	material, err := renderFixture(input, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, sections := contextBytes(t, input)
-	if len(sections["calls"]) != 3 || sections["calls"][0].(map[string]any)["sharedStep"] != 1 || sections["calls"][1].(map[string]any)["sharedStep"] != 2 || sections["calls"][2].(map[string]any)["sharedStep"] != 0 {
-		t.Fatal("missing calls lost original source order")
+	if !reflect.DeepEqual(sections["calls"], []any{map[string][]int{"cases": {1}, "sharedSteps": {1, 2}}}) {
+		t.Fatal("missing calls lost their approved numbers", sections["calls"])
 	}
 	if !reflect.DeepEqual(material.Input.Validation.CommandCases, v.CommandCases) || !reflect.DeepEqual(material.Input.Validation.CommandSources, v.CommandSources) || sections["sharedSteps"][0].(map[string]any)["procedure"] != "first original procedure" || sections["sharedSteps"][1].(map[string]any)["procedure"] != "second original procedure" {
 		t.Fatal("author cannot read the original approved preparation")

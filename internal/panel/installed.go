@@ -1,18 +1,14 @@
 package panel
 
-// The execution-platform "installed" verdict is the platform's own native
-// path resolution: the same ResolveNativePaths resolver its selection and
-// dispatch paths run, over the configured values. The verdict stays
-// PATH-anchored - each resolver does the platform's own executable
-// resolution, and a platform whose dispatch preconditions reach beyond one
-// binary is installed only when they all resolve.
-
 import (
+	"errors"
 	"maps"
 
 	"formal-gates/internal/host"
 )
 
+// installedExecutables reports program recognition through the native resolver.
+// The selection query owns any native execution capability error.
 func installedExecutables(native map[string]string, platforms []string) map[string]bool {
 	installed := map[string]bool{}
 	for _, name := range platforms {
@@ -30,7 +26,8 @@ func installedExecutables(native map[string]string, platforms []string) map[stri
 		if resolved == nil {
 			resolved = map[string]string{}
 		}
-		installed[name] = resolver.ResolveNativePaths(resolved, map[string]string{}) == nil
+		err = resolver.ResolveNativePaths(resolved, map[string]string{})
+		installed[name] = err == nil || errors.Is(err, host.ErrNativeProgramRecognized)
 	}
 	return installed
 }

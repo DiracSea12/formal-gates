@@ -20,7 +20,7 @@ func TestProgramPickerRejectsInvalidWindowOrPlatform(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	server, err := NewServer(panelHome(t))
+	server, err := NewServer(panelHome(t), testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestPanelDOMProgramFileSelection(t *testing.T) {
 		return
 	}
 	browser := panelBrowser(t)
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	putJSON(t, projectConfigPath(b.Root), `{"cursorExecutable":"missing-cursor-cli","codexExecutable":"missing-codex-cli"}`)
 	beforeUser, beforeProject := overlayBytes(t, b.Root, b.Home)
 	cursor := filepath.Join(t.TempDir(), "program + 工具.cmd")

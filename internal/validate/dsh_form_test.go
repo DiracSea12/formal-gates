@@ -1,9 +1,10 @@
-package validate
+package validate_test
 
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/harness"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +52,7 @@ func TestDSHSDKReplyOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := exec.Command(node, filepath.Join("testdata", "dsh_reply_sdk.test.mjs"), sdk)
-	command.Env = append(os.Environ(), "FORMAL_GATES_DSH_REPLY_PEER=1", "HOME="+home, "USERPROFILE="+home, "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
+	command.Env = append(os.Environ(), "FORMAL_GATES_DSH_REPLY_PEER=1", "FORMAL_GATES_TEST_DSH_LAUNCHER="+binary, "HOME="+home, "USERPROFILE="+home, "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("DSH native reply protocol failed: %v\n%s", err, output)
@@ -77,8 +78,20 @@ func dshReplyPeer() {
 		case "tools/list":
 			send(map[string]any{"id": frame.ID, "result": map[string]any{"tools": []any{map[string]any{"name": "drive", "inputSchema": map[string]any{"type": "object"}}}}})
 		case "tools/call":
-			view := map[string]any{"boundary": "USER_REPLY", "userReply": map[string]any{"runId": "original-run", "requestId": "original-request", "revision": 4, "choice": "CANCEL", "reason": "  原话\n保留空白  ", "content": `{"choice":"CANCEL","reason":"  原话\n保留空白  "}`, "accepted": false}}
-			send(map[string]any{"id": frame.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "原待办保留。"}}, "structuredContent": view}})
+			var input struct {
+				Name      string `json:"name"`
+				Arguments struct {
+					Mode string `json:"mode"`
+				} `json:"arguments"`
+			}
+			if err := json.Unmarshal(frame.Params, &input); err != nil || input.Name != "drive" || input.Arguments.Mode != "original" && input.Arguments.Mode != "child" {
+				panic("unexpected original reply tool input")
+			}
+			text := "原待办保留。\n  原话\n保留空白  "
+			if input.Arguments.Mode == "child" {
+				text = "子流程 1\n\n" + text
+			}
+			send(map[string]any{"id": frame.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}})
 		}
 	}
 }
@@ -110,7 +123,7 @@ func TestDSHPluginNativeFormsRetainScopeValuesAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := exec.Command(node, filepath.Join("testdata", "dsh_form.test.mjs"))
-	command.Env = append(os.Environ(), "FORMAL_GATES_DSH_FORM_PEER=1", "HOME="+home, "USERPROFILE="+home, "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
+	command.Env = append(os.Environ(), "FORMAL_GATES_DSH_FORM_PEER=1", "FORMAL_GATES_TEST_DSH_LAUNCHER="+binary, "HOME="+home, "USERPROFILE="+home, "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("native Form protocol failed: %v\n%s", err, output)
@@ -126,6 +139,8 @@ func dshFormPeer() {
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required}
 	}
+	confirmation := harness.ConfirmationForm("Original native form").RequestedSchema
+	confirmation["properties"].(map[string]any)["reason"].(map[string]any)["description"] = "原来只检查命令的语法。改为检查命令、原测试和新增测试的语法。"
 	var call json.RawMessage
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
@@ -193,6 +208,36 @@ func dshFormPeer() {
 			case "unsupported-form":
 				if len(frame.Error) == 0 {
 					send(map[string]any{"id": call, "error": map[string]any{"message": "unsupported form was partly answered"}})
+					continue
+				}
+				request("optional-note", schema(map[string]any{"reason": map[string]any{"type": "string", "title": "Ordinary note"}}))
+			case "optional-note":
+				var result struct {
+					Action  string
+					Content map[string]string
+				}
+				if json.Unmarshal(frame.Result, &result) != nil || result.Action != "accept" || result.Content["reason"] != "ordinary note" {
+					send(map[string]any{"id": call, "error": map[string]any{"message": "ordinary optional note was treated as a confirmation"}})
+					continue
+				}
+				request("accept-confirmation", confirmation)
+			case "accept-confirmation", "decline-confirmation", "cancel-confirmation":
+				var result struct {
+					Action  string
+					Content map[string]string
+				}
+				_ = json.Unmarshal(frame.Result, &result)
+				want := map[string]string{"accept-confirmation": "accept", "decline-confirmation": "decline", "cancel-confirmation": "cancel"}[id]
+				if result.Action != want || want != "cancel" && result.Content["reason"] != "  original note\n🙂  " {
+					send(map[string]any{"id": call, "error": map[string]any{"message": "confirmation action or note changed"}})
+					continue
+				}
+				if id == "accept-confirmation" {
+					request("decline-confirmation", confirmation)
+					continue
+				}
+				if id == "decline-confirmation" {
+					request("cancel-confirmation", confirmation)
 					continue
 				}
 				send(map[string]any{"id": call, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "native forms complete"}}}})

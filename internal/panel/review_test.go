@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/host"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,14 +13,13 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/engine/workflow"
 )
 
-func panelReviewFixture(t *testing.T) (Backend, *facade.Facade, facade.Run) {
+func panelReviewFixture(t *testing.T, status, severity string) (Backend, *app.Application, app.Run) {
 	t.Helper()
 	home := panelHome(t)
 	root, f, _ := panelRun(t, home)
@@ -37,35 +37,23 @@ func panelReviewFixture(t *testing.T) (Backend, *facade.Facade, facade.Run) {
 	if id == "" {
 		t.Fatal("no original signed product-review action", run.Next)
 	}
-	receipt, err := protocol.NewSpawnReceiptEvent("review-source", id, "zcode", "review-source", protocol.SpawnStatusSpawned)
+	operation := panelExecution(t, f, id)
+	evidence := workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: status, Message: "Original conclusion <script>must remain inert</script>", Findings: []review.Finding{{
+		Title: "选项说明", Severity: severity, SeverityRationale: "The documented option cannot be used without its wording", Requirement: "AC-001",
+		Message: "Original suggested option", NormalPath: "documented option", ActualError: "missing wording", SuggestedChange: "Describe the option",
+		DeferralImpact: "The original consequence remains visible\n" + strings.Repeat("Complete original consequence remains readable without horizontal overflow. ", 70), Locations: []string{"requirements.md"},
+		Verification: review.FindingVerification{Scope: "documented option", Severity: "option unusable", Causality: "wording absent", Reproduction: "read the option", Classification: "requirement"},
+	}}}
+	result, err := workflow.NewReviewWorkerResultEvent("review-result", id, host.Claude, "original-product-report", evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Submit(receipt); err != nil {
-		t.Fatal(err)
-	}
-	evidence := protocol.ReviewResultEvidence{Action: review.ProductReview, DispatchID: id, RequirementRevision: run.Review.RequirementRevision, Status: "PASS", Message: "Original conclusion <script>must remain inert</script>", Findings: []review.Finding{{Severity: "P3", Message: "Original suggested option", NormalPath: "documented option", ActualError: "missing wording", DeferralImpact: "The original consequence remains visible\n" + strings.Repeat("Complete original consequence remains readable without horizontal overflow. ", 70), Locations: []string{"requirements.md"}}}}
-	result, err := protocol.NewReviewWorkerResultEvent("review-result", id, "zcode", "original-product-report", evidence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	result.Result.Execution = operation.Ref
 	accepted, run, err := f.Submit(result)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lifecycle.ObserveNativeCompletion(root, run.RunID, id, "zcode", "review-source"); err != nil {
-		t.Fatal(err)
-	}
-	for index, edge := range []string{protocol.LifecycleStart, protocol.LifecycleStop} {
-		lifecycle, err := protocol.NewLifecycleEventEvent(protocol.EventID("source-life-"+string(rune('a'+index))), "zcode", "review-source", edge)
-		if err != nil {
-			t.Fatal(err)
-		}
-		accepted, run, err = f.Submit(lifecycle)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	run = panelExecutionEnded(t, f, operation)
 
 	if len(run.ReviewVerifications) != 1 || run.ReviewVerifications[0].Review.Message != evidence.Message {
 		t.Fatalf("fixture did not reach original review verification: acceptance=%+v pending=%+v rejected=%+v reviews=%+v", accepted, run.PendingActions, run.RejectedResults, run.ReviewVerifications)
@@ -74,24 +62,24 @@ func panelReviewFixture(t *testing.T) (Backend, *facade.Facade, facade.Run) {
 	for _, name := range review.RequiredVerificationChecks() {
 		checks = append(checks, "Independent fixture checked "+name+" against the original source and declared normal scenario")
 	}
-	candidate, err := f.PrepareControl(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Verification: checks, Findings: []protocol.ReviewFindingVerification{{Valid: false, Reason: "Independent advice disagrees but cannot delete the original user-visible concern"}}}})
+	candidate, err := f.PrepareControl(app.ControlInput{ReviewVerification: &app.ReviewVerificationInput{Digest: run.ReviewVerifications[0].Digest, Verification: checks, Findings: []workflow.ReviewFindingVerification{{Valid: false, Reason: "Independent advice disagrees but cannot delete the original user-visible concern"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, run, err = f.SubmitControl(candidate, func(any) error { return nil })
+	_, run, err = f.SubmitControl(host.Call{}, candidate, func(any) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Backend{Root: root, Home: home}, f, run
+	return Backend{Application: testDependencies(), Root: root, Home: home}, f, run
 }
 
-func pendingPanelRequirement(t *testing.T, f *facade.Facade) {
+func pendingPanelRequirement(t *testing.T, f *app.Application) {
 	t.Helper()
-	request, err := f.PrepareCurrentControl(facade.ControlInput{Request: protocol.ControlRequestRequirementChange})
+	request, err := f.PrepareCurrentControl(app.ControlInput{Request: workflow.ControlRequestRequirementChange})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.SubmitConversationControl(request); err != nil {
+	if _, _, err := f.SubmitConversationControl(host.Call{}, request); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -119,7 +107,7 @@ func TestPanelReviewBusinessControlsHaveNoRoutes(t *testing.T) {
 	}
 	for _, route := range []string{"/api/reviews/disposition", "/api/continuation/preview", "/api/continuation/confirm", "/api/requirement-change/keep"} {
 		t.Run(route, func(t *testing.T) {
-			b, f, run := panelReviewFixture(t)
+			b, f, run := panelReviewFixture(t, "PASS", "P3")
 			input := map[string]any{"root": b.Root, "runId": run.RunID}
 			decisions := []string{""}
 			switch route {
@@ -142,7 +130,7 @@ func TestPanelReviewBusinessControlsHaveNoRoutes(t *testing.T) {
 					t.Fatal("fixture has no original product review target")
 				}
 				input["node"], input["reason"] = node, "User requests revisiting the original product review"
-				control, err := f.PrepareControl(facade.ControlInput{Node: node, Reason: input["reason"].(string)})
+				control, err := f.PrepareControl(app.ControlInput{Node: node, Reason: input["reason"].(string)})
 				if err != nil || control.Continuation == nil {
 					t.Fatal("cannot prepare the original continuation candidate", err)
 				}
@@ -162,7 +150,7 @@ func TestPanelReviewBusinessControlsHaveNoRoutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			server, host, token := panelHTTPServer(t, b)
-			path := filepath.Join(b.Root, facade.EngineNamespace, run.RunID, "state.json")
+			path := filepath.Join(b.Root, app.EngineNamespace, run.RunID, "state.json")
 			before := readText(t, path)
 			for _, decision := range decisions {
 				if decision != "" {
@@ -183,7 +171,7 @@ func TestPanelReviewBusinessControlsHaveNoRoutes(t *testing.T) {
 					}
 				}
 			}
-			reopened, err := facade.Open(b.Root, run.RunID)
+			reopened, err := testDependencies().Open(b.Root, run.RunID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -216,7 +204,7 @@ func TestPanelReviewReadsOriginalAcrossReopenAndChanges(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b, f, run := panelReviewFixture(t)
+	b, f, run := panelReviewFixture(t, "PASS", "P3")
 	server, _, _ := panelHTTPServer(t, b)
 	original := readPanelReviews(t, server.URL, b.Root, run.RunID)
 	candidate := original.Review.Actions[0].Candidates[0]
@@ -248,15 +236,23 @@ func TestPanelDOMReviewIsReadOnly(t *testing.T) {
 	}
 	browser := panelBrowser(t)
 	for _, width := range []int{1440, 390} {
-		for _, pending := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%d/pending=%t", width, pending), func(t *testing.T) {
-				b, f, run := panelReviewFixture(t)
-				if pending {
+		for _, test := range []struct {
+			name, status, severity string
+			requirementChange      bool
+			prompt, count          string
+		}{
+			{name: "advisory report", status: "PASS", severity: "P3", prompt: "以下为程序保存的原始审查反馈及用户处置。"},
+			{name: "report awaiting disposition", status: "FAIL", severity: "P1", prompt: "有 1 条意见等待你在当前宿主的专用确认窗口决定", count: "1"},
+			{name: "requirement change", status: "PASS", severity: "P3", requirementChange: true, prompt: "沿原入口决定"},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", width, test.name), func(t *testing.T) {
+				b, f, run := panelReviewFixture(t, test.status, test.severity)
+				if test.requirementChange {
 					pendingPanelRequirement(t, f)
 				}
-				path := filepath.Join(b.Root, facade.EngineNamespace, run.RunID, "state.json")
+				path := filepath.Join(b.Root, app.EngineNamespace, run.RunID, "state.json")
 				before := readText(t, path)
-				server, _ := startDomServer(t, b, nil, domProbeMiddleware(t, reviewReadOnlyProbe))
+				server, _ := startDomServer(t, b, nil, domProbeMiddleware(t, fmt.Sprintf("\nconst expectedPrompt=%q, expectedCount=%q;", test.prompt, test.count)+reviewReadOnlyProbe))
 				window, err := server.NewWindow(b.Root, "", "", "")
 				if err != nil {
 					t.Fatal(err)
@@ -280,6 +276,8 @@ const wait=async fn=>{for(let i=0;i<200;i++){if(fn())return true;await new Promi
 try {
  await wait(()=>reviewDocument?.review?.actions[0]?.candidates.length && !q("#reviewPanel").hidden);
  const content=q("#reviewContent");
+ ok("adopted review uses adopted label",dispositionLabel("CONFIRM")==="已采纳");
+ ok("dismissed and deferred records display nonadoption",dispositionLabel("DISMISS")==="不采纳" && dispositionLabel("DEFER")==="不采纳");
  ok("new original feedback appears",!q("#reviewPanel").hidden && content.textContent.includes("Original suggested option"));
  ok("original conclusion is inert and independent advice remains separate",content.textContent.includes("<script>must remain inert</script>") && !q("#reviewContent script") && content.textContent.includes("valid=false"));
  ok("original consequence stays readable",content.textContent.includes("The original consequence remains visible"));
@@ -288,7 +286,7 @@ try {
  const source=[...content.querySelectorAll("details.review-details")].find(item=>item.querySelector("summary")?.textContent==="版本与来源");
  ok("full source identifiers remain available",!!source && !source.open && source.textContent.includes(reviewDocument.review.actions[0].candidates[0].resultDigest));
  ok("report offers no business controls",!q("#controlBtn") && !q("#reviewForm") && !q("#keepRequirement") && !q("#reviewContent select") && !q("#reviewContent button"));
- ok("report directs decisions to original owner",q("#reviewStatus").textContent.includes(reviewDocument.pendingRequirementAsk ? "沿原入口决定" : "专用确认窗口"));
+ ok("only a waiting decision is prompted",q("#reviewStatus").textContent.includes(expectedPrompt) && q("#reviewCount").textContent===expectedCount && content.textContent.includes("专用确认窗口决定本条意见")===(expectedCount!==""));
  if(reviewDocument.pendingRequirementAsk) ok("pending requirement remains visible",!!q("#pendingRequirement") && q("#pendingRequirement").textContent.includes("需确认需求和方案变更"));
  const before=await api.get("/api/reviews?root="+encodeURIComponent(BOOT.root)+"&runId="+encodeURIComponent(reviewDocument.runId));
  q("#reviewClose").click();q("#reviewBtn").click();await loadReviews();
@@ -308,8 +306,8 @@ func TestPanelReviewPreviewServer(t *testing.T) {
 	if os.Getenv("PANEL_REVIEW_PREVIEW") != "1" {
 		t.Skip("manual review preview")
 	}
-	b, _, run := panelReviewFixture(t)
-	server, err := NewServer(b.Home)
+	b, _, run := panelReviewFixture(t, "PASS", "P3")
+	server, err := NewServer(b.Home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}

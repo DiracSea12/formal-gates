@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"testing"
 
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/decision"
+	"formal-gates/internal/app"
+	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/engine/workflow"
 )
 
 // TestProtocolRejectsFirstIntakeReceiptBindingMismatchBeforeWrite
@@ -21,13 +19,13 @@ import (
 // attributable to the start-confirmation comparison rather than digest
 // parsing.  The revision, bytes, and receipt pointer must remain unchanged.
 func TestProtocolRejectsFirstIntakeReceiptBindingMismatchBeforeWrite(t *testing.T) {
-	baseConfirmation := facade.IntakeConfirmationReceipt{
-		Source:              facade.DefaultIntakeSource,
-		Authority:           facade.DefaultIntakeAuthority,
-		Transport:           facade.DefaultIntakeTransport,
+	baseConfirmation := app.IntakeConfirmationReceipt{
+		Source:              app.DefaultIntakeSource,
+		Authority:           app.DefaultIntakeAuthority,
+		Transport:           app.DefaultIntakeTransport,
 		RequirementSource:   "requirements.md",
 		RequirementRevision: "req-r1",
-		Artifacts: []facade.IntakeArtifact{
+		Artifacts: []app.IntakeArtifact{
 			{Path: "requirements.md", Revision: "req-r1"},
 			{Path: "design.md", Revision: "sol-r1"},
 		},
@@ -37,30 +35,30 @@ func TestProtocolRejectsFirstIntakeReceiptBindingMismatchBeforeWrite(t *testing.
 
 	mismatches := []struct {
 		name   string
-		mutate func(*facade.IntakeConfirmationReceipt)
+		mutate func(*app.IntakeConfirmationReceipt)
 	}{
-		{name: "source", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "source", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.Source = "other-source"
 		}},
-		{name: "authority", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "authority", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.Authority = "other-authority"
 		}},
-		{name: "transport", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "transport", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.Transport = "other-transport"
 		}},
-		{name: "requirement-source", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "requirement-source", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.RequirementSource = "other-requirements.md"
 		}},
-		{name: "requirement-revision", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "requirement-revision", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.RequirementRevision = "req-r2"
 		}},
-		{name: "artifact-set", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
-			receipt.Artifacts = append(receipt.Artifacts, facade.IntakeArtifact{Path: "notes.md", Revision: "notes-r1"})
+		{name: "artifact-set", mutate: func(receipt *app.IntakeConfirmationReceipt) {
+			receipt.Artifacts = append(receipt.Artifacts, app.IntakeArtifact{Path: "notes.md", Revision: "notes-r1"})
 		}},
-		{name: "solution-revision", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "solution-revision", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.SolutionRevision = "sol-r2"
 		}},
-		{name: "solution-digest", mutate: func(receipt *facade.IntakeConfirmationReceipt) {
+		{name: "solution-digest", mutate: func(receipt *app.IntakeConfirmationReceipt) {
 			receipt.SolutionDigest = "sha256:other-solution"
 		}},
 	}
@@ -72,25 +70,25 @@ func TestProtocolRejectsFirstIntakeReceiptBindingMismatchBeforeWrite(t *testing.
 			if err != nil {
 				t.Fatalf("new store: %v", err)
 			}
-			compiled, err := compiler.Compile(definition.Workflow(), definition.Registry())
+			compiled, err := definition.Compile(definition.Workflow(), definition.WorkflowRegistry())
 			if err != nil {
 				t.Fatalf("compile definition: %v", err)
 			}
-			fingerprint := protocol.Observation{}
-			engine, err := protocol.New(store, protocol.Config{
+			fingerprint := runstate.Observation{}
+			engine, err := runstate.New(store, workflow.Config{
 				Definition: compiled,
-				Registry:   definition.Registry(),
+				Registry:   definition.WorkflowRegistry(),
 				Capacity:   0,
-			})
+			}, runstate.Sources{})
 			if err != nil {
 				t.Fatalf("new protocol engine: %v", err)
 			}
-			view, err := decision.NewState(definition.Version, runtime.PhaseIntakeRegistered)
+			view, err := workflow.NewPlanningState(definition.Version, workflow.PhaseIntakeRegistered)
 			if err != nil {
 				t.Fatalf("new state: %v", err)
 			}
 			confirmation := baseConfirmation
-			confirmation.Artifacts = append([]facade.IntakeArtifact(nil), baseConfirmation.Artifacts...)
+			confirmation.Artifacts = append([]app.IntakeArtifact(nil), baseConfirmation.Artifacts...)
 			if err := engine.InitWithMetadata(view, "engine", fingerprint, "receipt-binding", &confirmation, "", "", nil); err != nil {
 				t.Fatalf("init with confirmation: %v", err)
 			}
@@ -99,15 +97,15 @@ func TestProtocolRejectsFirstIntakeReceiptBindingMismatchBeforeWrite(t *testing.
 				t.Fatalf("load baseline: %v", err)
 			}
 			mismatchedConfirmation := confirmation
-			mismatchedConfirmation.Artifacts = append([]facade.IntakeArtifact(nil), confirmation.Artifacts...)
+			mismatchedConfirmation.Artifacts = append([]app.IntakeArtifact(nil), confirmation.Artifacts...)
 			mismatch.mutate(&mismatchedConfirmation)
-			digest, err := facade.IntakeDigest(mismatchedConfirmation)
+			digest, err := app.IntakeDigest(mismatchedConfirmation)
 			if err != nil {
 				t.Fatalf("digest mismatched confirmation: %v", err)
 			}
-			receipt := protocol.IntakeReceipt{Confirmation: mismatchedConfirmation, IntakeDigest: digest}
+			receipt := workflow.IntakeReceipt{Confirmation: mismatchedConfirmation, IntakeDigest: digest}
 			_, err = engine.RecordIntakeReceipt(receipt, fingerprint)
-			persistenceFixtureRejectCode(t, err, protocol.CodeEventSchemaInvalid)
+			persistenceFixtureRejectCode(t, err, workflow.CodeEventSchemaInvalid)
 			after, err := store.Load()
 			if err != nil {
 				t.Fatalf("load after rejection: %v", err)

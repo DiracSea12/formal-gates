@@ -7,16 +7,123 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 )
+
+func TestNativeStopTransportPreservesDispatchBoundary(t *testing.T) {
+	const method = "formal-gates/nativeChild"
+	operation := workflow.ExecutionOperation{
+		Ref: workflow.ExecutionRef{RunID: "original-run", Task: workflow.TaskKey{Node: "development", Step: "worker"},
+			Generation: 1, AttemptID: "original-attempt", ExecutionID: "original-execution"},
+		Kind: workflow.ExecutionStop, Parent: "original-parent", Provider: host.DeepSeek, RequestDigest: "original-request-digest",
+		Locator: "original-child", ControlRequestID: "original-stop", StopDelivery: 27, Reason: "original user authorization",
+		Reference: workflow.NativeHandle{Provider: host.DeepSeek, Payload: json.RawMessage(
+			`{"provider":"deepseek-harness","session":"original-child","parent":"original-parent","runId":"original-activation"}`)},
+	}
+	for _, boundary := range []string{"cancelled-before-write", "eof-before-write", "eof-after-write", "partial-write"} {
+		t.Run(boundary, func(t *testing.T) {
+			operation := operation
+			operation.Directory = t.TempDir()
+			var output bytes.Buffer
+			var writer io.Writer = &output
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var receive *io.PipeReader
+			if boundary == "eof-after-write" {
+				var pipe *io.PipeWriter
+				receive, pipe = io.Pipe()
+				t.Cleanup(func() { _ = receive.Close(); _ = pipe.Close() })
+				writer = io.MultiWriter(&output, pipe)
+			}
+			if boundary == "partial-write" {
+				writer = partialNativeStopWriter{&output}
+			}
+			server := newMCPServer(context.Background(), writer, io.Discard, nil, nil, nil, false, nil)
+			unsent := boundary == "cancelled-before-write" || boundary == "eof-before-write"
+			if boundary == "cancelled-before-write" {
+				cancel()
+			}
+			if boundary == "eof-before-write" {
+				server.closeTransport()
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := server.outboundRequest(ctx, method, operation)
+				result <- err
+			}()
+			if receive != nil {
+				var frame struct {
+					Method string
+					Params workflow.ExecutionOperation
+				}
+				if err := json.NewDecoder(receive).Decode(&frame); err != nil {
+					t.Fatal(err)
+				}
+				if frame.Method != method || frame.Params.ControlRequestID != operation.ControlRequestID ||
+					frame.Params.StopDelivery != operation.StopDelivery || frame.Params.Parent != operation.Parent ||
+					frame.Params.Locator != operation.Locator || frame.Params.Kind != operation.Kind ||
+					frame.Params.Ref != operation.Ref || frame.Params.RequestDigest != operation.RequestDigest ||
+					frame.Params.Reason != operation.Reason || !bytes.Equal(frame.Params.Reference.Payload, operation.Reference.Payload) {
+					t.Fatal("transport sent a different native stop", frame)
+				}
+				server.closeTransport()
+			}
+			err := <-result
+			if err == nil {
+				t.Fatal("transport unexpectedly acknowledged stop")
+			}
+			fact := ExecutionOperationErrorFact(operation, err)
+			if fact.StopNotSent != unsent || (output.Len() == 0) != unsent || fact.ControlRequestID != operation.ControlRequestID ||
+				fact.StopDelivery != operation.StopDelivery || fact.Operation != workflow.ExecutionStop {
+				t.Fatalf("stop evidence does not match transport outcome: %+v, bytes=%d", fact, output.Len())
+			}
+			caller := host.Call{Provider: operation.Provider, Session: operation.Parent}
+			verified, err := VerifyExecutionObservation(operation, fact, caller, ExecutionServices{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			operation.Kind = workflow.ExecutionObserve
+			before, err := os.Stat(verified.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := VerifyExecutionObservation(operation, workflow.ExecutionObservation{}, caller, ExecutionServices{})
+			if unsent {
+				if err != nil || !recovered.StopNotSent || recovered.EventID != verified.EventID || recovered.Source != verified.Source {
+					t.Fatal("original unwritten evidence was lost before admission", recovered, err)
+				}
+				if after, err := os.Stat(recovered.Source); err != nil || !os.SameFile(before, after) {
+					t.Fatal("recovery replaced the original stop evidence", err)
+				}
+			} else if !errors.Is(err, host.ErrInvocationPending) {
+				t.Fatal("uncertain transport acquired unwritten-stop recovery evidence", recovered, err)
+			}
+		})
+	}
+}
+
+type partialNativeStopWriter struct{ output *bytes.Buffer }
+
+func (writer partialNativeStopWriter) Write(body []byte) (int, error) {
+	written, _ := writer.output.Write(body[:len(body)/2])
+	return written, io.ErrShortWrite
+}
 
 func TestNativeChildCancellationKeepsOriginalRequestAndLaterForm(t *testing.T) {
 	input, feed := io.Pipe()
 	output, writer := io.Pipe()
-	t.Cleanup(func() { _ = feed.Close(); _ = input.Close(); _ = output.Close(); _ = writer.Close() })
+	t.Cleanup(func() {
+		_ = feed.Close()
+		_ = input.Close()
+		_ = output.Close()
+		_ = writer.Close()
+	})
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
 	var stderr bytes.Buffer
@@ -27,7 +134,7 @@ func TestNativeChildCancellationKeepsOriginalRequestAndLaterForm(t *testing.T) {
 			if name != "confirm" {
 				return nil, fmt.Errorf("unexpected control %s", name)
 			}
-			return "original-form", confirm(map[string]any{"operation": "original-form"})
+			return "original-form", confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "original-form"}})
 		}, nil, channel)
 	}()
 	decoder := json.NewDecoder(output)
@@ -54,9 +161,12 @@ func TestNativeChildCancellationKeepsOriginalRequestAndLaterForm(t *testing.T) {
 	requestCtx, cancel := context.WithCancel(ctx)
 	returned := make(chan error, 1)
 	request := map[string]any{"operation": "start", "reference": map[string]any{"session": "original-child", "parent": "actual-parent"}}
-	go func() { _, err := channel.NativeChild(requestCtx, request); returned <- err }()
+	go func() {
+		_, err := channel.NativeChild(requestCtx, request)
+		returned <- err
+	}()
 	original := read()
-	if original["method"] != "formal-gates/nativeChild" || !valuesEqual(original["params"], request) {
+	if original["method"] != "formal-gates/nativeChild" || !proofcodec.ValuesEqual(original["params"], request) {
 		t.Fatal("native request identity changed", original)
 	}
 	cancel()
@@ -94,8 +204,18 @@ func TestNativeAdvertisementUsesRegisteredProvider(t *testing.T) {
 				input, feed := io.Pipe()
 				output, writer := io.Pipe()
 				ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-				t.Cleanup(func() { stop(); _ = feed.Close(); _ = input.Close(); _ = output.Close(); _ = writer.Close() })
-				go func() { <-ctx.Done(); _ = feed.Close(); _ = output.Close() }()
+				t.Cleanup(func() {
+					stop()
+					_ = feed.Close()
+					_ = input.Close()
+					_ = output.Close()
+					_ = writer.Close()
+				})
+				go func() {
+					<-ctx.Done()
+					_ = feed.Close()
+					_ = output.Close()
+				}()
 				var stderr bytes.Buffer
 				channel := &HostChannel{}
 				done := make(chan int, 1)
@@ -104,7 +224,7 @@ func TestNativeAdvertisementUsesRegisteredProvider(t *testing.T) {
 						if name != "confirm" {
 							return nil, fmt.Errorf("unexpected control %s", name)
 						}
-						return "original-form", confirm(map[string]any{"operation": "original-form"})
+						return "original-form", confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "original-form"}})
 					}, nil, channel)
 				}()
 				decoder := json.NewDecoder(output)
@@ -126,7 +246,11 @@ func TestNativeAdvertisementUsesRegisteredProvider(t *testing.T) {
 					}
 					return value
 				}
-				send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}, "experimental": map[string]any{capability: map[string]any{"provider": provider, "version": 1}}}}})
+				version := 1
+				if capability == nativeControlMethod {
+					version = 2
+				}
+				send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}, "experimental": map[string]any{capability: map[string]any{"provider": provider, "version": version}}}}})
 				read()
 				if capability == "formal-gates/nativeChild" {
 					if !channel.SupportsNativeChild(provider) {
@@ -153,17 +277,31 @@ func TestNativeAdvertisementUsesRegisteredProvider(t *testing.T) {
 					if capability == "formal-gates/nativeChild" {
 						return channel.NativeChild(requestCtx, request)
 					}
+					requestCtx = context.WithValue(requestCtx, dutyKey{}, &toolCall{relatedRequestID: json.RawMessage("41")})
 					return channel.NativeControl(requestCtx, request)
 				}
 				request := map[string]any{"operation": "observe", "reference": map[string]any{"session": "original-child", "parent": "actual-parent", "provider": provider}}
+				wantParams := func(id any) map[string]any {
+					return request
+				}
+				if capability == nativeControlMethod {
+					wantParams = func(id any) map[string]any {
+						return map[string]any{"operation": request["operation"], "reference": request["reference"], "_meta": map[string]any{
+							relatedRequestKey: map[string]any{"request": float64(41), "control": id},
+						}}
+					}
+				}
 				type response struct {
 					body json.RawMessage
 					err  error
 				}
 				returned := make(chan response, 1)
-				go func() { body, err := invoke(ctx, request); returned <- response{body, err} }()
+				go func() {
+					body, err := invoke(ctx, request)
+					returned <- response{body, err}
+				}()
 				original := read()
-				if original["method"] != capability || !valuesEqual(original["params"], request) || original["id"] == nil {
+				if original["method"] != capability || !proofcodec.ValuesEqual(original["params"], wantParams(original["id"])) || original["id"] == nil {
 					t.Fatal("original native request changed", original)
 				}
 				send(map[string]any{"id": original["id"], "result": map[string]any{"session": "original-child", "parent": "actual-parent", "provider": provider}})
@@ -173,9 +311,12 @@ func TestNativeAdvertisementUsesRegisteredProvider(t *testing.T) {
 					t.Fatalf("native response lost original identity: %s %v", reply.body, reply.err)
 				}
 				requestCtx, cancel := context.WithCancel(ctx)
-				go func() { body, err := invoke(requestCtx, request); returned <- response{body, err} }()
+				go func() {
+					body, err := invoke(requestCtx, request)
+					returned <- response{body, err}
+				}()
 				pending := read()
-				if pending["id"] == original["id"] || pending["method"] != capability || !valuesEqual(pending["params"], request) {
+				if pending["id"] == original["id"] || pending["method"] != capability || !proofcodec.ValuesEqual(pending["params"], wantParams(pending["id"])) {
 					t.Fatal("new native request lost identity", pending)
 				}
 				cancel()
@@ -219,14 +360,19 @@ func TestNativeAdvertisementRejectsUnregisteredCapabilities(t *testing.T) {
 	}{
 		{"absent", "", 0}, {"unknown", "unknown-native-provider", 1}, {"guide-only", "gemini", 1},
 		{"default", host.Default, 1}, {"alias", "dsh", 1}, {"noncanonical-case", "CODEX", 1},
-		{"noncanonical-space", " codex ", 1}, {"wrong-version", host.DeepSeek, 2}, {"missing-version", host.DeepSeek, 0},
+		{"noncanonical-space", " codex ", 1}, {"wrong-version", host.DeepSeek, 3}, {"missing-version", host.DeepSeek, 0},
+		{"unbound-control", host.DeepSeek, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var wire, out, stderr bytes.Buffer
 			capabilities := map[string]any{}
 			if tc.name != "absent" {
-				capabilities["experimental"] = map[string]any{"formal-gates/nativeChild": map[string]any{"provider": tc.provider, "version": tc.version}, "formal-gates/nativeControl": map[string]any{"provider": tc.provider, "version": tc.version}}
+				experimental := map[string]any{nativeControlMethod: map[string]any{"provider": tc.provider, "version": tc.version}}
+				if tc.name != "unbound-control" {
+					experimental["formal-gates/nativeChild"] = map[string]any{"provider": tc.provider, "version": tc.version}
+				}
+				capabilities["experimental"] = experimental
 			}
 			encoder := json.NewEncoder(&wire)
 			// The callback sees the post-initialize binding before EOF clears it.
@@ -244,6 +390,9 @@ func TestNativeAdvertisementRejectsUnregisteredCapabilities(t *testing.T) {
 				}
 				if _, err := channel.NativeControl(ctx, nil); err == nil {
 					t.Error("unavailable native control succeeded")
+				}
+				if _, err := channel.Forward(ctx, nativeControlMethod, nil); !errors.Is(err, errNativeControlUnavailable) {
+					t.Errorf("unavailable native control forwarded: %v", err)
 				}
 				return "unavailable", nil
 			}, nil, channel)

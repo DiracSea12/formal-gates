@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"formal-gates/internal/harness"
+	"formal-gates/internal/processowner"
 )
 
 func pickProgramPath(ctx context.Context, title string) (string, error) {
@@ -35,7 +35,7 @@ func pickProgramPath(ctx context.Context, title string) (string, error) {
 func runFilePicker(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	var output, diagnostic bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &diagnostic
-	proc, err := harness.StartOwnedProcess(cmd)
+	proc, err := processowner.StartOwnedProcess(cmd)
 	if err != nil {
 		return "", err
 	}

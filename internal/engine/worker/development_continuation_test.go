@@ -6,22 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
 )
 
 func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 	for _, role := range []string{"engine.development.batch.v6", "engine.repair.v7"} {
 		t.Run(role, func(t *testing.T) {
-			input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: role, Pending: protocol.PendingAction{ActionID: "edit", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &protocol.ValidationInput{Development: &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "batch"}}}}
-			schema, err := ResultSchema(input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			fields := schema["anyOf"].([]any)[2].(map[string]any)["properties"].(map[string]any)
-			if len(fields) != 2 || fields["remainingWork"] == nil || fields["status"] != nil || fields["completion"] != nil {
-				t.Fatalf("partial contract: %v", fields)
-			}
+			input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: role, Pending: workflow.PendingAction{ActionID: "edit", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &workflow.ValidationInput{Development: &workflow.DevelopmentInput{Batch: plan.DevelopmentBatch{ID: "batch"}}}}
 			raw := []byte(`{"summary":"Mapped the required changes; no file delivered yet","remainingWork":"Implement the public command and its oracle"}`)
 			original := string(raw)
 			event, err := DecodeResultWithPaths(input, "partial", raw, "original-native-output", []string{})
@@ -29,28 +22,32 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := event.Result
-			if result.Outcome != protocol.OutcomePass || result.FailureClass != "" || result.Validation.Status != "CONTINUE" || result.Validation.Development.Completion != nil || result.Validation.Development.RemainingWork != "Implement the public command and its oracle" || result.PayloadDigest != "original-native-output" || string(raw) != original {
+			if result.Outcome != workflow.OutcomePass || result.FailureClass != "" || result.Validation.Status != "CONTINUE" || result.Validation.Development.Completion != nil || result.Validation.Development.RemainingWork != "Implement the public command and its oracle" || result.PayloadDigest != "original-native-output" || string(raw) != original {
 				t.Fatalf("partial semantics/evidence changed: %#v", result)
 			}
 			catalog := materialCatalog(t)
-			before, err := Render(input, catalog)
+			before, err := renderFixture(input, catalog)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if before.ReadOnly {
 				t.Fatal("writable candidate unexpectedly became preparation only")
 			}
-			prior := &protocol.WorkerResult{ActionID: "edit", Digest: "accepted-partial", Outcome: protocol.OutcomePass, Validation: result.Validation}
+			prior := &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: "edit", Outcome: workflow.OutcomePass, Validation: result.Validation}, Digest: "accepted-partial"}
 			if role == "engine.development.batch.v6" {
 				input.Validation.Development.Result = prior
 			} else {
-				input.Validation.Repair = &protocol.RepairInput{Result: prior}
+				input.Validation.Repair = &workflow.RepairInput{Result: prior}
 			}
-			after, err := Render(input, catalog)
+			after, err := renderFixture(input, catalog)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if reflect.DeepEqual(before, after) || !strings.Contains(string(func() []byte { raw, _ := contextBytes(t, input); return raw }()), result.Validation.Development.RemainingWork) || before.Input.Pending != after.Input.Pending {
+			if reflect.DeepEqual(before, after) {
+				t.Fatal("progress did not change material while retaining issued action/attempt")
+			}
+			context, _ := contextBytes(t, input)
+			if !strings.Contains(string(context), result.Validation.Development.RemainingWork) || before.Input.Pending != after.Input.Pending {
 				t.Fatal("progress did not change material while retaining issued action/attempt")
 			}
 			finalRaw := []byte(`{"summary":"Implementation candidate ready; approved checks have not run","completion":{"dod":[],"handoff":"Program must freeze the candidate and run approved checks; no check result is claimed"}}`)
@@ -74,7 +71,7 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 		})
 	}
 	for _, role := range []string{"engine.qa.design.v6", "engine.qa.execution.v4", "engine.gate.v3", "engine.repair.verify.v2"} {
-		input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, Handler: role, Validation: &protocol.ValidationInput{Repair: &protocol.RepairInput{}}}
+		input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, Handler: role, Validation: &workflow.ValidationInput{Repair: &workflow.RepairInput{}}}
 		raw, _ := json.Marshal(DevelopmentContinuation{Summary: "progress", RemainingWork: "pending"})
 		if _, err := DecodeResultWithPaths(input, "partial", raw, "original", []string{}); err == nil {
 			t.Fatalf("admitted continuation for %s", role)
@@ -83,16 +80,16 @@ func TestDevelopmentContinuationPreservesSemanticProgress(t *testing.T) {
 }
 
 func TestReadOnlyDevelopmentPreparationRetainsOriginalDuty(t *testing.T) {
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: "engine.development.batch.v6", Pending: protocol.PendingAction{ActionID: "edit", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &protocol.ValidationInput{Development: &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "batch", Checks: []protocol.DevelopmentCheck{{ID: "edit", Purpose: protocol.CheckEdit, Goal: "Check each mutation"}, {ID: "build", Purpose: protocol.CheckFullBuild, Goal: "Build the project"}, {ID: "tests", Purpose: protocol.CheckFullTests, Goal: "Test public behavior"}}}}}}
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: "engine.development.batch.v6", Pending: workflow.PendingAction{ActionID: "edit", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &workflow.ValidationInput{Development: &workflow.DevelopmentInput{Batch: plan.DevelopmentBatch{ID: "batch", Checks: []plan.DevelopmentCheck{{ID: "edit", Purpose: plan.CheckEdit, Goal: "Check each mutation"}, {ID: "build", Purpose: plan.CheckFullBuild, Goal: "Build the project"}, {ID: "tests", Purpose: plan.CheckFullTests, Goal: "Test public behavior"}}}}}}
 	catalog := materialCatalog(t)
-	material, err := Render(input, catalog)
+	material, err := renderFixture(input, catalog)
 	if err != nil || !material.ReadOnly {
 		t.Fatal("missing EDIT calls did not retain the read-only preparation duty", err)
 	}
 	if strings.Contains(material.Prompt, "completion submits the implementation candidate") {
 		t.Fatal("read-only EDIT preparation received writable completion guidance")
 	}
-	commands := []string{"project-edit", "project-build", "project-tests"}
+	commands := []string{"go vet ./...", "go build ./...", "go test ./..."}
 	raw, err := json.Marshal(DevelopmentContinuation{Commands: commands, Summary: "Prepared declared calls without changing files", RemainingWork: "Implement public behavior and run the approved calls"})
 	if err != nil {
 		t.Fatal(err)
@@ -121,9 +118,13 @@ func TestReadOnlyDevelopmentPreparationRetainsOriginalDuty(t *testing.T) {
 	if _, err := DecodeResultWithPaths(input, "invalid-completion", completion, "native-source", nil); err == nil {
 		t.Fatal("read-only preparation claimed writable completion")
 	}
-	input.Validation.Development.Result = &protocol.WorkerResult{ActionID: result.ActionID, Digest: "accepted-preparation", Outcome: result.Outcome, Validation: result.Validation}
-	continued, err := Render(input, catalog)
-	if err != nil || continued.ReadOnly || continued.Input.Pending != material.Input.Pending || !strings.Contains(string(func() []byte { raw, _ := contextBytes(t, input); return raw }()), result.Validation.Development.RemainingWork) {
+	input.Validation.Development.Result = &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: result.ActionID, Outcome: result.Outcome, Validation: result.Validation}, Digest: "accepted-preparation"}
+	continued, err := renderFixture(input, catalog)
+	if err != nil || continued.ReadOnly || continued.Input.Pending != material.Input.Pending {
+		t.Fatal("prepared calls did not continue the original writable action and attempt", err)
+	}
+	context, _ := contextBytes(t, input)
+	if !strings.Contains(string(context), result.Validation.Development.RemainingWork) {
 		t.Fatal("prepared calls did not continue the original writable action and attempt", err)
 	}
 	continuation := []byte(`{"summary":"implemented one function","remainingWork":"implement the other function"}`)
@@ -138,14 +139,14 @@ func TestReadOnlyDevelopmentPreparationRetainsOriginalDuty(t *testing.T) {
 
 func TestWritableDevelopmentRequiresTerminalPathFacts(t *testing.T) {
 	for _, handler := range []string{"engine.development.batch.v6", "engine.repair.v7"} {
-		for _, purpose := range []string{protocol.CheckFullTests, protocol.CheckEdit} {
-			input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: handler, Pending: protocol.PendingAction{ActionID: "write", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &protocol.ValidationInput{Development: &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "batch", Checks: []protocol.DevelopmentCheck{{ID: "check", Purpose: purpose, Goal: "Declared check"}}}}}}
-			if handler == "engine.development.batch.v6" && purpose == protocol.CheckEdit {
+		for _, purpose := range []string{plan.CheckFullTests, plan.CheckEdit} {
+			input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, RunID: "run", Provider: "host", Handler: handler, Pending: workflow.PendingAction{ActionID: "write", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "confirmed"}, Validation: &workflow.ValidationInput{Development: &workflow.DevelopmentInput{Batch: plan.DevelopmentBatch{ID: "batch", Checks: []plan.DevelopmentCheck{{ID: "check", Purpose: purpose, Goal: "Declared check"}}}}}}
+			if handler == "engine.development.batch.v6" && purpose == plan.CheckEdit {
 				input.Validation.Development.Batch.Checks[0].Command = "project-edit"
 				input.Validation.Development.Batch.Checks[0].Goal = ""
 			}
 			bodies := []map[string]any{{"summary": "progress", "remainingWork": "pending"}, {"summary": "done", "completion": map[string]any{"dod": []string{}, "handoff": "ready"}}}
-			if handler == "engine.development.batch.v6" && purpose == protocol.CheckFullTests {
+			if handler == "engine.development.batch.v6" && purpose == plan.CheckFullTests {
 				bodies[1]["commands"] = []string{"project-tests"}
 			}
 			for _, body := range bodies {

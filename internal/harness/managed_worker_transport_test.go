@@ -32,7 +32,7 @@ func TestServeManagedWorkerSharesParentDriveConnection(t *testing.T) {
 					return nil, callCtx.Err()
 				}
 			case "worker":
-				if string(raw) != `{"material":"original-material","operation":"claim","source":{"session":"original-parent","agent":"original-child"}}` || string(meta) != `{"claudecode/toolUseId":"toolu_claim"}` {
+				if string(raw) != `{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"operation":"workspace","source":{"session":"original-parent","agent":"original-child"}}` || string(meta) != `{"claudecode/toolUseId":"toolu_claim"}` {
 					return nil, fmt.Errorf("original child arguments or metadata changed: %s %s", raw, meta)
 				}
 				if confirm(nil) == nil {
@@ -51,9 +51,9 @@ func TestServeManagedWorkerSharesParentDriveConnection(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("original parent drive did not begin")
 	}
-	fmt.Fprintln(feed, `{"id":"control","method":"tools/call","params":{"name":"confirm_control","arguments":{}}}`)
+	fmt.Fprintln(feed, `{"id":"control","method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
 	waitPanelOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
-	fmt.Fprintln(feed, `{"id":"claim","method":"tools/call","params":{"name":"worker","arguments":{"material":"original-material","operation":"claim","source":{"session":"original-parent","agent":"original-child"}},"_meta":{"claudecode/toolUseId":"toolu_claim"}}}`)
+	fmt.Fprintln(feed, `{"id":"claim","method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"operation":"workspace","source":{"session":"original-parent","agent":"original-child"}},"_meta":{"claudecode/toolUseId":"toolu_claim"}}}`)
 	select {
 	case <-claimed:
 	case <-ctx.Done():
@@ -120,7 +120,7 @@ func TestServeManagedWorkerCancellationKeepsOtherRequests(t *testing.T) {
 		t.Fatal(got)
 	}
 	for _, child := range []string{"child-one", "child-two"} {
-		fmt.Fprintf(feed, `{"id":%q,"method":"tools/call","params":{"name":"worker","arguments":{"material":"original-material","operation":"claim","source":{"session":"parent","agent":%q}},"_meta":{"claudecode/toolUseId":%q}}}`+"\n", child, child, "toolu_"+child)
+		fmt.Fprintf(feed, `{"id":%q,"method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"operation":"workspace","source":{"session":"parent","agent":%q}},"_meta":{"claudecode/toolUseId":%q}}}`+"\n", child, child, "toolu_"+child)
 		select {
 		case got := <-started:
 			if got != child {
@@ -136,8 +136,8 @@ func TestServeManagedWorkerCancellationKeepsOtherRequests(t *testing.T) {
 	}
 	waitPanelOutput(t, &out, `cancelled-child-one`)
 	for _, request := range []string{
-		`{"id":"control","method":"tools/call","params":{"name":"confirm_control","arguments":{}}}`,
-		`{"id":"missing-meta","method":"tools/call","params":{"name":"worker","arguments":{"material":"original-material","source":{"session":"parent","agent":"child"}}}}`,
+		`{"id":"control","method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`,
+		`{"id":"missing-meta","method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"source":{"session":"parent","agent":"child"}}}}`,
 	} {
 		fmt.Fprintln(feed, request)
 	}
@@ -163,5 +163,43 @@ func TestServeManagedWorkerCancellationKeepsOtherRequests(t *testing.T) {
 	feed.Close()
 	if code := <-done; code != 0 || stderr.String() != "" {
 		t.Fatal(code, stderr.String())
+	}
+}
+
+func TestManagedWorkerDoesNotClaimOrdinaryControlSlot(t *testing.T) {
+	started := make(chan struct{})
+	f := startServeFixture(t, func(ctx context.Context, name string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+		if name == "worker" {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return "ordinary-completed", nil
+	})
+	f.send(`{"id":2,"method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"source":{"session":"parent","agent":"child"}},"_meta":{"claudecode/toolUseId":"toolu_claim"}}}`)
+	<-started
+	f.send(`{"id":3,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
+	waitPanelOutput(t, &f.out, `"id":3,`)
+	if !strings.Contains(f.out.String(), "ordinary-completed") {
+		t.Fatal("managed worker occupied ordinary slot", f.out.String())
+	}
+}
+
+func TestOrdinaryWorkerRetainsControlSlot(t *testing.T) {
+	started := make(chan struct{})
+	f := startServeFixture(t, func(ctx context.Context, name string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+		if name != "worker" {
+			return "ordinary-completed", nil
+		}
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	f.send(`{"id":2,"method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"source":{"session":"parent","agent":"child"}}}}`)
+	<-started
+	f.send(`{"id":3,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
+	waitPanelOutput(t, &f.out, `"id":3,`)
+	if !strings.Contains(f.out.String(), `"message":"the previous worker call is still waiting for its result; retry this request after it returns"},"id":3,`) || strings.Contains(f.out.String(), "ordinary-completed") {
+		t.Fatal("ordinary worker lost its control slot", f.out.String())
 	}
 }

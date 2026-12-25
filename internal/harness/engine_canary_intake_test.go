@@ -11,20 +11,20 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
 )
 
 // The fixture builds the complete requirement and solution receipt used by
 // native protocol simulations and verifies its original content bindings.
-func (c *engineCanary) confirmedIntake() facade.IntakeConfirmationReceipt {
+func (c *engineCanary) confirmedIntake() app.IntakeConfirmationReceipt {
 	c.t.Helper()
 	if _, err := requirement.ParseRequirementProjection("requirements.md", c.doc); err != nil {
 		c.fail("canonical requirement precheck: %v", err)
 	}
 	c.revision = canaryBytesRevision(c.doc)
-	return facade.IntakeConfirmationReceipt{Source: facade.DefaultIntakeSource, Authority: facade.DefaultIntakeAuthority, Transport: facade.DefaultIntakeTransport, RequirementSource: "requirements.md", RequirementRevision: c.revision, Artifacts: []facade.IntakeArtifact{{Path: "requirements.md", Revision: c.revision}}, SolutionRevision: c.revision, SolutionDigest: "sha256:" + c.revision}
+	return app.IntakeConfirmationReceipt{Source: app.DefaultIntakeSource, Authority: app.DefaultIntakeAuthority, Transport: app.DefaultIntakeTransport, RequirementSource: "requirements.md", RequirementRevision: c.revision, Artifacts: []app.IntakeArtifact{{Path: "requirements.md", Revision: c.revision}}, SolutionRevision: c.revision, SolutionDigest: "sha256:" + c.revision}
 }
 
 func TestCanaryCanonicalIntakeBindsCompleteDocument(t *testing.T) {
@@ -41,26 +41,26 @@ func TestCanaryCanonicalIntakeBindsCompleteDocument(t *testing.T) {
 	}
 }
 
-func (c *engineCanary) assertCanonicalGuarantee(final facade.Run, confirmed ...*protocol.GuaranteeActivation) {
+func (c *engineCanary) assertCanonicalGuarantee(final app.Run, confirmed ...*workflow.GuaranteeActivation) {
 	c.t.Helper()
 	terminal := final.Termination
 	projection, err := requirement.ParseRequirementProjection("requirements.md", c.doc)
 	if err != nil {
 		c.fail("confirmed terminal document: %v", err)
 	}
-	expected := protocol.NewGuaranteeActivation(c.revision, c.revision, projection)
+	expected := workflow.NewGuaranteeActivation(c.revision, c.revision, projection)
 	if len(confirmed) > 0 && confirmed[0] != nil {
 		expected = confirmed[0]
 	}
 	receipt := c.confirmedIntake()
-	receipt.Digest, err = facade.IntakeDigest(receipt)
+	receipt.Digest, err = app.IntakeDigest(receipt)
 	if err != nil {
 		c.fail("canonical confirmation digest: %v", err)
 	}
 	if terminal == nil || !terminal.GuaranteeActive() || !canaryValuesEqual(terminal.RequirementGuarantee, expected) || terminal.IntakeConfirmationReceipt == nil || !canaryValuesEqual(*terminal.IntakeConfirmationReceipt, receipt) {
 		c.fail("final full canary omitted its actual initial guarantee activation")
 	}
-	var summary facade.TerminalSummary
+	var summary app.TerminalSummary
 	data, err := os.ReadFile(final.SummaryPath)
 	if err != nil || json.Unmarshal(data, &summary) != nil || summary.Termination == nil || !canaryValuesEqual(summary.Termination.RequirementGuarantee, terminal.RequirementGuarantee) {
 		c.fail("immutable summary lost initial guarantee identity: %v", err)
@@ -80,14 +80,14 @@ func (c *engineCanary) assertCanonicalGuarantee(final facade.Run, confirmed ...*
 	}
 	var material struct {
 		RunID      string                        `json:"runId"`
-		Activation *protocol.GuaranteeActivation `json:"activation"`
-		Receipts   []protocol.SliceReceipt       `json:"receipts"`
-		Validation *protocol.Validation          `json:"validation"`
+		Activation *workflow.GuaranteeActivation `json:"activation"`
+		Receipts   []workflow.SliceReceipt       `json:"receipts"`
+		Validation *workflow.Validation          `json:"validation"`
 	}
 	if err := json.Unmarshal(actual, &material); err != nil {
 		c.fail("slice guarantee material decode: %v", err)
 	}
-	var receipts []protocol.SliceReceipt
+	var receipts []workflow.SliceReceipt
 	for _, slice := range terminal.Topology.Slices {
 		receipts = append(receipts, terminal.SliceReceipts[terminal.SliceChildren[slice]])
 	}
@@ -110,7 +110,7 @@ func TestCanaryCanonicalGuaranteeReadsConcludedEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var final facade.Run
+	var final app.Run
 	if err := json.Unmarshal(data, &final); err != nil {
 		t.Fatal(err)
 	}

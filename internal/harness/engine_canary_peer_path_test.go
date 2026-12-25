@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 // The peer's exact launch and session contract use the native resolved workspace.
@@ -47,7 +49,7 @@ func TestCanaryLocalPeerUsesResolvedWorkspace(t *testing.T) {
 			continue
 		}
 		found = true
-		if !valuesEqual(getOf(step.Params, "workspace"), map[string]any{"workspacePath": workspace, "workspaceKey": workspace}) {
+		if !proofcodec.ValuesEqual(getOf(step.Params, "workspace"), map[string]any{"workspacePath": workspace, "workspaceKey": workspace}) {
 			t.Fatalf("session identity differs from native resolved request: %#v", step.Params)
 		}
 	}

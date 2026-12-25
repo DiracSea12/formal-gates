@@ -21,12 +21,12 @@ import (
 )
 
 // The panel service child is this test binary re-executed; init() catches the
-// env marker before the testing framework consumes the config arguments.
+// config arguments before the testing framework consumes them.
 func init() {
-	if os.Getenv("FORMAL_GATES_CLI_HELPER") != "1" || len(os.Args) < 2 || os.Args[1] != "config" {
+	if len(os.Args) < 2 || os.Args[1] != "config" {
 		return
 	}
-	code, err := runConfig(os.Args[2:], IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr})
+	code, err := runConfig(os.Args[2:], IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
@@ -51,7 +51,7 @@ func TestConfigServeOwnedStopsOnStdinEOF(t *testing.T) {
 	code := make(chan int, 1)
 	go func() {
 		c, err := runConfig([]string{"--serve", "--owned", "--root", root},
-			IO{Stdin: stdin, Stdout: &stdout, Stderr: &stderr})
+			IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: stdin, Stdout: &stdout, Stderr: &stderr})
 		if err != nil {
 			t.Errorf("serve: %v", err)
 			c = 1
@@ -86,7 +86,7 @@ func TestConfigServeOwnedStopsOnStdinEOF(t *testing.T) {
 	defer delegateOwner.Close()
 	var delegated, delegateErr lockedTestBuffer
 	c, err := runConfig([]string{"--serve", "--owned", "--root", root},
-		IO{Stdin: delegateIn, Stdout: &delegated, Stderr: &delegateErr})
+		IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: delegateIn, Stdout: &delegated, Stderr: &delegateErr})
 	if err != nil {
 		t.Fatalf("delegate serve: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestControllerReportsDisabledSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer controller.Close()
-	result, err := controller.configure(context.Background(), root, 0, "", false)
+	result, err := controller.configure(context.Background(), root, 0, "", false, "")
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestConfigCommandIgnoresPanelSelection(t *testing.T) {
 	cancel()
 	var stdout, stderr lockedTestBuffer
 	code, err := runConfig([]string{"--root", root},
-		IO{Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr, Context: ctx})
+		IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr, Context: ctx})
 	if code == 0 || err == nil {
 		t.Fatalf("canceled config run returned %d nil", code)
 	}
@@ -194,24 +194,27 @@ func TestConfigCommandReusesRequestedRunWindow(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	owner, err := panel.PrepareService(ctx, home)
+	owner, err := panel.PrepareService(ctx, home, testDependencies())
 	if err != nil || !owner.Owned() {
 		t.Fatalf("service: %v", err)
 	}
-	window, err := owner.Server.NewWindow(root, "", "requested", "")
+	served := make(chan error, 1)
+	go func() {
+		served <- owner.Serve(ctx)
+	}()
+	descriptor, err := owner.OpenWindow(ctx, root, "", "requested", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	served := make(chan error, 1)
-	go func() { served <- owner.Serve(ctx) }()
+	window := panel.Window{ID: descriptor.Window, URL: descriptor.URL}
 	var stdout, stderr lockedTestBuffer
 	result := make(chan error, 1)
 	go func() {
-		_, err := runConfig([]string{"--root", root, "--run-id", "requested"}, IO{Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr, Context: ctx})
+		_, err := runConfig([]string{"--root", root, "--run-id", "requested"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr, Context: ctx})
 		result <- err
 	}()
 	waitSelectionOutput(t, &stdout, window.URL)
-	if err := owner.CloseWindow(ctx, window.ID); err != nil {
+	if err := closePanelTestWindow(ctx, owner.Instance, window.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-result; err != nil {
@@ -226,13 +229,14 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 	wire := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{}}}}}` + "\n" +
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n"
 	var out, stderr lockedTestBuffer
-	code, err := runWorkflowServe(nil, IO{Stdin: strings.NewReader(wire), Stdout: &out, Stderr: &stderr})
+	code, err := runWorkflowServe(nil, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: strings.NewReader(wire), Stdout: &out, Stderr: &stderr})
 	if err != nil || code != 0 {
 		t.Fatalf("serve: code=%d err=%v stderr=%s", code, err, stderr.String())
 	}
 	type toolDecl struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Annotations map[string]bool `json:"annotations"`
 		InputSchema struct {
 			Properties           map[string]json.RawMessage `json:"properties"`
 			Required             json.RawMessage            `json:"required"`
@@ -267,18 +271,41 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 				t.Errorf("%s requires undeclared field %s", toolFrame.Name, field)
 			}
 		}
+		if toolFrame.Name == "confirm_native" {
+			fields := toolFrame.InputSchema.Properties
+			if !slices.Equal(required, []string{"material"}) || toolFrame.InputSchema.AdditionalProperties ||
+				fields["question"] != nil || fields["decision"] != nil || fields["child"] != nil {
+				t.Errorf("confirm_native must select an exact material: %+v", toolFrame.InputSchema)
+			}
+		}
 	}
-	for _, want := range []string{"confirm_start", "confirm_control", "confirm_native", "configure", "select_intake"} {
+	if _, ok := names["confirm_start"]; ok {
+		t.Fatal("selection and startup are separate tools", names)
+	}
+	for _, want := range []string{"confirm_control", "confirm_native", "configure", "select_intake", "settings", "workflow_next"} {
 		if _, ok := names[want]; !ok {
 			t.Fatalf("tools/list missing %s: %v", want, names)
 		}
 	}
-	configure := names["configure"]
-	for _, guidance := range []string{"settings show", "execution-options", "panel and conversation are not exclusive", "while panel is open", "automatically opens the initial intake panel", "must not make a separate first configure call", "without disabling panelSelection", "resolves the original panel waiter", "only when the user explicitly requests", "confirm_start", "confirm_control", "formal-gates-plan", "not development authorization", "actually call configure", "drive run.flow", "flowProgress", "routeChanges", "planRevision", "formal-gates config in the project terminal", "reopen the panel automatically", "including disabled roles"} {
-		if !strings.Contains(configure.Description, guidance) {
-			t.Errorf("configure guidance missing %q: %s", guidance, configure.Description)
+	queries := names["settings"]
+	if !queries.Annotations["readOnlyHint"] || !queries.Annotations["openWorldHint"] {
+		t.Fatal("read-only settings may query a native service", queries.Annotations)
+	}
+	var fields struct {
+		Items struct {
+			Properties           map[string]struct{ Enum []string }
+			AdditionalProperties bool
 		}
 	}
+	if err := json.Unmarshal(names["workflow_next"].InputSchema.Properties["fields"], &fields); err != nil || fields.Items.AdditionalProperties ||
+		!slices.Equal(fields.Items.Properties["name"].Enum, controlFieldNames) {
+		t.Fatalf("workflow_next did not publish its semantic fields: %+v %v", fields, err)
+	}
+	configure := names["configure"]
+	if configure.Description == "" {
+		t.Fatal("configure requires an action description")
+	}
+
 	if configure.InputSchema.AdditionalProperties {
 		t.Fatalf("configure schema is not closed: %+v", configure.InputSchema)
 	}
@@ -303,14 +330,19 @@ func TestWorkflowServeListsConfigureTool(t *testing.T) {
 }
 
 type lockedTestBuffer struct {
-	mu  sync.Mutex
-	buf []byte
+	mu      sync.Mutex
+	buf     []byte
+	changed chan struct{}
 }
 
 func (b *lockedTestBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.buf = append(b.buf, p...)
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
 	return len(p), nil
 }
 
@@ -320,7 +352,9 @@ func (b *lockedTestBuffer) Bytes() []byte {
 	return append([]byte(nil), b.buf...)
 }
 
-func (b *lockedTestBuffer) String() string { return string(b.Bytes()) }
+func (b *lockedTestBuffer) String() string {
+	return string(b.Bytes())
+}
 
 // processAlive answers whether pid names a live process without killing or
 // attaching to it.
@@ -351,7 +385,8 @@ func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
 	defer controller.Close()
 	ctx := context.Background()
 
-	first, firstSvc, err := controller.ensureService(ctx)
+	first, err := controller.ensureService(ctx)
+	firstSvc := controller.service
 	if err != nil {
 		t.Fatalf("first ensureService: %v", err)
 	}
@@ -372,7 +407,8 @@ func TestControllerRespawnsAfterOwnedServiceExit(t *testing.T) {
 		t.Fatal("dead child was never observed")
 	}
 
-	second, secondSvc, err := controller.ensureService(ctx)
+	second, err := controller.ensureService(ctx)
+	secondSvc := controller.service
 	if err != nil {
 		t.Fatalf("ensureService after child exit: %v", err)
 	}
@@ -419,7 +455,7 @@ func TestWorkflowServeEOFReleasesOwnedPanel(t *testing.T) {
 	var out, errors lockedTestBuffer
 	done := make(chan int, 1)
 	go func() {
-		code, err := runWorkflowServe(nil, IO{Stdin: input, Stdout: &out, Stderr: &errors})
+		code, err := runWorkflowServe(nil, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: input, Stdout: &out, Stderr: &errors})
 		if err != nil {
 			t.Errorf("workflow serve: %v", err)
 			code = 1
@@ -484,10 +520,10 @@ func TestWorkflowServeEOFReleasesOwnedPanel(t *testing.T) {
 // An explicit intake of zero is an invalid position, not an omitted library
 // open; the handler rejects it before the controller or any window exists.
 func TestConfigureRejectsExplicitZeroIntake(t *testing.T) {
-	if _, err := callConfirmationTool("configure", json.RawMessage(`{"intake":0}`), IO{}, nil, "", ""); err == nil || !strings.Contains(err.Error(), "select an original intake position") {
+	if _, err := callConfirmationTool("configure", json.RawMessage(`{"intake":0}`), IO{Application: testDependencies(), Services: testExecutionServices()}, nil, "", ""); err == nil || !strings.Contains(err.Error(), "select an original intake position") {
 		t.Fatalf("explicit zero intake was not rejected first: %v", err)
 	}
-	if _, err := callConfirmationTool("configure", json.RawMessage(`{}`), IO{}, nil, "", ""); err == nil || !strings.Contains(err.Error(), "panel controller unavailable") {
+	if _, err := callConfirmationTool("configure", json.RawMessage(`{}`), IO{Application: testDependencies(), Services: testExecutionServices()}, nil, "", ""); err == nil || !strings.Contains(err.Error(), "panel controller unavailable") {
 		t.Fatalf("omitted intake did not reach the controller check: %v", err)
 	}
 }

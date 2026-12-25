@@ -2,14 +2,15 @@ package harness
 
 // Devin's ACP execute sequence over the scripted fake peer: the new-session
 // turn through RunNative (the narrow command itself), the probe path, the
-// held host-permission answer, the catalogue subprocess, the resume
-// unavailability classification and supervised cancellation. The peer
+// held host-permission answer, the catalogue subprocess and supervised
+// cancellation. The peer
 // machinery is platform-neutral; the peerExecutable launcher differs per
 // platform only.
 
 import (
 	"bytes"
 	"encoding/json"
+	proofcodec "formal-gates/internal/harness/proof"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,9 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/host"
+	"formal-gates/internal/processowner"
 )
 
 const devinTestPrompt = "Review the requirement."
@@ -31,7 +34,7 @@ var devinTestAnswer = map[string]any{"status": "PASS", "summary": "observed", "f
 const devinTestAnswerJSON = `{"check_reviews":{},"findings":[],"status":"PASS","summary":"observed"}`
 
 // devinScenario wires one execute run: a scripted peer bound as the devin
-// executable (the peer itself asserts the argv is exactly ["acp"]), a
+// executable (the peer asserts the original config and acp argv), a
 // workspace, an evidence directory, and the canonical native-request.json
 // bytes on disk.
 type devinScenario struct {
@@ -79,7 +82,6 @@ func newDevinScenario(t *testing.T, stepsFor func(workspace, directory string) [
 		"model":            "",
 		"reasoning_effort": "",
 		"prompt":           devinTestPrompt,
-		"schema":           decodeTestJSON(t, devinTestSchema),
 	}
 	if customize != nil {
 		customize(request)
@@ -106,15 +108,12 @@ func newDevinScenario(t *testing.T, stepsFor func(workspace, directory string) [
 
 func devinPeerServers(t *testing.T, script *peerScript, directory, command string) {
 	t.Helper()
-	digest, err := CanonicalDigest(resolveNativePath(directory))
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := map[string]any{"name": "formal-gates-" + digest, "command": command,
+	script.Args = []string{"--config", filepath.Join(directory, "devin-config.json"), "acp"}
+	server := map[string]any{"name": "gatetasks", "command": command,
 		"args": []any{"harness", "native-tools", directory}, "env": []any{}, "isolation": "session"}
 	for i := range script.Steps {
 		step := &script.Steps[i]
-		if step.On == `"method":"session/new"` || step.On == `"method":"session/load"` {
+		if step.On == `"method":"session/new"` {
 			if params, ok := step.Params.(map[string]any); ok {
 				params["mcpServers"] = []any{server}
 			}
@@ -131,12 +130,12 @@ func devinSuccessSteps(t *testing.T) func(workspace, directory string) []peerSte
 	return func(workspace, directory string) []peerStep {
 		return []peerStep{
 			{On: `"method":"initialize"`,
-				Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
+				Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}},
 				Send:   `{"id":"@ID@","result":{"protocolVersion":1,"authMethods":[{"id":"devin-browser","name":"Log in with browser","description":"Sign in via your browser"}],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}}`},
 			{On: `"method":"session/new"`,
 				Params: map[string]any{"cwd": workspace, "mcpServers": []any{}},
 				Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"},{"id":"plan"}]},` +
-					`"configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"}]}}`},
+					`"configOptions":[{"id":"model","currentValue":"test-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]},{"id":"reasoning_effort","currentValue":"high", "options": [{"value":"high"}]}]}}`},
 			{On: `"method":"session/prompt"`,
 				Semantics: devinTestAnswer,
 				Params:    map[string]any{"sessionId": "d-1", "prompt": []any{map[string]any{"type": "text", "text": devinTestPrompt}}},
@@ -153,7 +152,7 @@ func devinFrameByID(t *testing.T, echo string, id any) map[string]any {
 		if err != nil {
 			continue
 		}
-		if valuesEqual(getOf(frame, "id"), id) {
+		if proofcodec.ValuesEqual(getOf(frame, "id"), id) {
 			return objectOrEmpty(frame)
 		}
 	}
@@ -169,7 +168,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	scenario := newDevinScenario(t, devinSuccessSteps(t), nil)
 	var errout bytes.Buffer
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -186,7 +185,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if textOf(getOf(value, "provider")) != "devin" || textOf(getOf(value, "identity")) != "d-1" {
 		t.Fatalf("receipt = %v", value)
 	}
-	if !valuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+	if !proofcodec.ValuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 		t.Fatalf("selection = %v", getOf(value, "selection"))
 	}
 	result := objectOrEmpty(getOf(value, "native_result"))
@@ -194,11 +193,11 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 		t.Fatalf("native_result = %v", result)
 	}
 	usage := listOf(getOf(value, "usage_evidence"))
-	if len(usage) != 1 || !valuesEqual(getOf(usage[0], "usage"), map[string]any{"totalTokens": 15, "inputTokens": 12, "outputTokens": 3}) {
+	if len(usage) != 1 || !proofcodec.ValuesEqual(getOf(usage[0], "usage"), map[string]any{"totalTokens": 15, "inputTokens": 12, "outputTokens": 3}) {
 		t.Fatalf("usage_evidence = %v", usage)
 	}
-	if !valuesEqual(getOf(value, "files"), proofsOf(t, scenario.directory,
-		append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile))) {
+	if !proofcodec.ValuesEqual(getOf(value, "files"), proofsOf(t, scenario.directory,
+		append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) {
 		t.Fatalf("files = %v", getOf(value, "files"))
 	}
 
@@ -207,7 +206,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(identityRecord, map[string]any{
+	if !proofcodec.ValuesEqual(identityRecord, map[string]any{
 		"identity":  "d-1",
 		"workspace": scenario.workspace,
 		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
@@ -215,8 +214,8 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 			"sessionId": "d-1",
 			"modes":     map[string]any{"currentModeId": "accept-edits", "availableModes": []any{map[string]any{"id": "accept-edits"}, map[string]any{"id": "ask"}, map[string]any{"id": "plan"}}},
 			"configOptions": []any{
-				map[string]any{"id": "model", "currentValue": "test-model"},
-				map[string]any{"id": "reasoning_effort", "currentValue": "high"},
+				map[string]any{"id": "model", "currentValue": "test-model", "options": []any{map[string]any{"value": "test-model"}, map[string]any{"value": "other-model"}, map[string]any{"value": "probe-model"}}},
+				map[string]any{"id": "reasoning_effort", "currentValue": "high", "options": []any{map[string]any{"value": "high"}}},
 			},
 		},
 	}) {
@@ -227,7 +226,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(sourceRecord, map[string]any{
+	if !proofcodec.ValuesEqual(sourceRecord, map[string]any{
 		"sessionId": "d-1", "workspace": scenario.workspace,
 		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
 	}) {
@@ -238,7 +237,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(receiptRecord, value) {
+	if !proofcodec.ValuesEqual(receiptRecord, value) {
 		t.Fatalf("source.json = %v, stdout = %v", receiptRecord, value)
 	}
 	if body := readTestFileBytes(t, filepath.Join(scenario.directory, "answer.json")); string(body) != devinTestAnswerJSON {
@@ -285,14 +284,14 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 
 func TestDevinSessionModeIsIndependentOfWorkspacePolicy(t *testing.T) {
 	for _, readOnly := range []bool{true, false} {
-		for _, resumed := range []bool{false, true} {
+		for _, carriedIdentity := range []bool{false, true} {
 			for _, mode := range []string{"", "plan"} {
 				policy, entry, selection := "writable", "new", "inherited"
 				if readOnly {
 					policy = "read-only"
 				}
-				if resumed {
-					entry = "load"
+				if carriedIdentity {
+					entry = "carried-identity"
 				}
 				if mode != "" {
 					selection = mode
@@ -301,27 +300,25 @@ func TestDevinSessionModeIsIndependentOfWorkspacePolicy(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					stepsFor := func(workspace, directory string) []peerStep {
 						steps := devinSuccessSteps(t)(workspace, directory)
-						if resumed {
-							steps[1].On = `"method":"session/load"`
-							steps[1].Params.(map[string]any)["sessionId"] = "d-1"
-						}
 						if mode != "" {
 							steps = append(steps[:2], peerStep{On: `"method":"session/set_mode"`,
 								Params: map[string]any{"sessionId": "d-1", "modeId": mode},
-								Send:   `{"id":"@ID@","result":{}}`}, steps[2])
+								Send:   `{"id":"@ID@","result":{}}`}, peerStep{On: `"method":"session/set_config_option"`,
+								Params: map[string]any{"sessionId": "d-1", "configId": "mode", "value": mode},
+								Send:   `{"id":"@ID@","result":{"configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"},{"id":"mode","currentValue":"` + mode + `"}]}}`}, steps[2])
 						}
 						return steps
 					}
 					scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
 						request["read_only"] = readOnly
-						if resumed {
+						if carriedIdentity {
 							request["identity"] = "d-1"
 						}
 						if mode != "" {
-							request["permission_mode"] = mode
+							request["options"] = map[string]any{"permission_mode": mode}
 						}
 					})
-					if _, err := devinExecute(scenario.request, scenario.directory, false); err != nil {
+					if _, err := devinNative.run(scenario.request, scenario.directory, ExecutionServices{}); err != nil {
 						t.Fatalf("%v\n%s", err, readTestFile(t, filepath.Join(scenario.directory, "host.stderr")))
 					}
 					echo := readTestFile(t, scenario.echoPath)
@@ -350,11 +347,11 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 	stepsFor := func(workspace, directory string) []peerStep {
 		return []peerStep{
 			{On: `"method":"initialize"`,
-				Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}},
+				Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}},
 				Send:   `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
 			{On: `"method":"session/new"`,
 				Params: map[string]any{"cwd": workspace, "mcpServers": []any{}},
-				Send:   `{"id":"@ID@","result":{"sessionId":"d-9","configOptions":[{"id":"model","currentValue":"probe-model"}]}}`},
+				Send:   `{"id":"@ID@","result":{"sessionId":"d-9","configOptions":[{"id":"model","currentValue":"probe-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 		}
 	}
 	scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
@@ -362,7 +359,7 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 	})
 	var errout bytes.Buffer
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -370,10 +367,10 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 	if textOf(getOf(value, "model_calls")) != "0" || textOf(getOf(value, "provider")) != "devin" {
 		t.Fatalf("report = %v", value)
 	}
-	if !valuesEqual(getOf(value, "selection"), map[string]any{"model": "probe-model"}) {
+	if !proofcodec.ValuesEqual(getOf(value, "selection"), map[string]any{"model": "probe-model"}) {
 		t.Fatalf("selection = %v", getOf(value, "selection"))
 	}
-	if !valuesEqual(getOf(value, "capabilities"), map[string]any{"loadSession": true}) {
+	if !proofcodec.ValuesEqual(getOf(value, "capabilities"), map[string]any{"loadSession": true}) {
 		t.Fatalf("capabilities = %v", getOf(value, "capabilities"))
 	}
 	executable := textOf(getOf(getOf(getOf(scenario.request, "binding"), "launch"), "executable"))
@@ -393,6 +390,63 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 	}
 	if cwd := readTestFile(t, scenario.echoPath+".cwd"); resolveNativePath(cwd) != scenario.workspace {
 		t.Fatalf("probe startup cwd = %s", cwd)
+	}
+}
+
+func TestDevinProbeClosesAdvertisedSession(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		model        string
+		closeFailure bool
+	}{
+		{name: "completed probe"},
+		{name: "rejected close", closeFailure: true},
+		{name: "rejected configuration", model: "unadvertised-model"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity := "issued-" + strings.ReplaceAll(test.name, " ", "-")
+			closeReply := `{"id":"@ID@","result":{}}`
+			if test.closeFailure {
+				closeReply = `{"id":"@ID@","error":{"code":-32603,"message":"session close refused"}}`
+			}
+			scenario := newDevinScenario(t, func(workspace, _ string) []peerStep {
+				return []peerStep{
+					{On: `"method":"initialize"`, Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}}, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"close":{}}}}}`},
+					{On: `"method":"session/new"`, Params: map[string]any{"cwd": workspace, "mcpServers": []any{}}, Send: `{"method":"session/update","params":{"sessionId":"another-session","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}` + "\n" +
+						`{"id":"@ID@","result":{"sessionId":"` + identity + `","configOptions":[{"id":"model","currentValue":"probe-model","options":[{"value":"probe-model"}]}]}}`},
+					{On: `"method":"session/close"`, Params: map[string]any{"sessionId": identity}, Send: closeReply},
+				}
+			}, func(request map[string]any) {
+				request["probe"] = true
+				request["model"] = test.model
+			})
+			var stderr bytes.Buffer
+			var code int
+			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &stderr, ExecutionServices{}) })
+			if test.model != "" {
+				if code != 1 || !strings.Contains(stderr.String(), "requested model is not advertised") {
+					t.Fatalf("original configure result = exit %d, stderr %q", code, stderr.String())
+				}
+			} else if code != 0 || !proofcodec.ValuesEqual(getOf(decodeTestJSON(t, stdout), "model_calls"), 0) {
+				t.Fatalf("probe result = exit %d, stderr %q", code, stderr.String())
+			}
+			echo := readTestFile(t, scenario.echoPath)
+			if strings.Count(echo, `"method":"session/close"`) != 1 || strings.Contains(echo, `"method":"session/prompt"`) {
+				t.Fatalf("expected one close and no prompt:\n%s", echo)
+			}
+			if close := devinFrameByID(t, echo, 3); getOf(close, "method") != "session/close" || !proofcodec.ValuesEqual(close["params"], map[string]any{"sessionId": identity}) {
+				t.Fatalf("close did not carry the original session: %v", close)
+			}
+			frames := readTestFile(t, filepath.Join(scenario.directory, "native-events.jsonl"))
+			reply := devinFrameByID(t, frames, 3)
+			if test.closeFailure {
+				if !proofcodec.ValuesEqual(getOf(reply["error"], "code"), -32603) {
+					t.Fatalf("native close error not retained: %v", reply)
+				}
+			} else if !proofcodec.ValuesEqual(reply["result"], map[string]any{}) {
+				t.Fatalf("native close acknowledgement not retained: %v", reply)
+			}
+		})
 	}
 }
 
@@ -423,11 +477,10 @@ func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
 	results := make(chan result, len(scenarios))
 	for i, scenario := range scenarios {
 		go func() {
-			source, err := devinExecute(scenario.request, scenario.directory, false)
+			source, err := devinNative.run(scenario.request, scenario.directory, ExecutionServices{})
 			results <- result{i, source, err}
 		}()
 	}
-	serverNames := map[string]bool{}
 	completed := make([]result, 0, len(scenarios))
 	for range scenarios {
 		completed = append(completed, <-results)
@@ -442,7 +495,7 @@ func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
 			t.Fatalf("callback returned another invocation's answer: %v, %v", answer, err)
 		}
 		original, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json"))
-		if err != nil || !valuesEqual(original, scenario.request) {
+		if err != nil || !proofcodec.ValuesEqual(original, scenario.request) {
 			t.Fatalf("issued request changed: %v, %v", original, err)
 		}
 		if cwd := readTestFile(t, scenario.echoPath+".cwd"); resolveNativePath(cwd) != first.workspace {
@@ -450,11 +503,9 @@ func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
 		}
 		frame := devinFrameByID(t, readTestFile(t, scenario.echoPath), 2)
 		server := listOf(getOf(getOf(frame, "params"), "mcpServers"))[0]
-		name := textOf(getOf(server, "name"))
-		if serverNames[name] || name == "formal-gates" {
-			t.Fatalf("invocation server name is shared: %s", name)
+		if !proofcodec.ValuesEqual(getOf(server, "args"), []any{"harness", "native-tools", scenario.directory}) {
+			t.Fatalf("session tools belong to another invocation: %v", server)
 		}
-		serverNames[name] = true
 		source, err := readJSONFile(filepath.Join(scenario.directory, "native-source.json"))
 		if err != nil || getOf(source, "workspace") != first.workspace || getOf(got.source, "identity") != "d-1" {
 			t.Fatalf("source identity/workspace changed: %v, %v", source, err)
@@ -476,7 +527,7 @@ func TestDevinPeerRejectsDifferentCallback(t *testing.T) {
 	if err := writeAtomicJSON(path, script); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devinExecute(scenario.request, scenario.directory, false); err == nil {
+	if _, err := devinNative.run(scenario.request, scenario.directory, ExecutionServices{}); err == nil {
 		t.Fatal("peer accepted another invocation's callback")
 	}
 	if body := readTestFile(t, filepath.Join(scenario.directory, "host.stderr")); !strings.Contains(body, "ACP MCP server differs from issued job") {
@@ -504,7 +555,7 @@ func TestDevinLongInvocationDirectory(t *testing.T) {
 	if err := writeAtomicJSON(path, script); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := devinExecute(scenario.request, directory, false); err != nil {
+	if _, err := devinNative.run(scenario.request, directory, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
 	if answer := readTestFile(t, filepath.Join(directory, "answer.json")); answer != devinTestAnswerJSON {
@@ -520,14 +571,10 @@ func TestDevinLongInvocationDirectory(t *testing.T) {
 // login; account credentials must never trigger an authenticate request.
 func TestDevinRunNativeInheritsAccount(t *testing.T) {
 	for _, source := range []string{"environment", "credentials file"} {
-		for _, entry := range []string{"new", "load", "probe"} {
+		for _, entry := range []string{"new", "carried-identity", "probe"} {
 			t.Run(source+"/"+entry, func(t *testing.T) {
 				stepsFor := func(workspace, directory string) []peerStep {
 					steps := devinSuccessSteps(t)(workspace, directory)
-					if entry == "load" {
-						steps[1].On = `"method":"session/load"`
-						steps[1].Params.(map[string]any)["sessionId"] = "d-1"
-					}
 					if entry == "probe" {
 						steps = steps[:2]
 						steps[1].Params.(map[string]any)["mcpServers"] = []any{}
@@ -536,7 +583,7 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 						Send: `{"id":"@ID@","error":{"code":-32602,"message":"Invalid params"}}`})
 				}
 				scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
-					if entry == "load" {
+					if entry == "carried-identity" {
 						request["identity"] = "d-1"
 					}
 					if entry == "probe" {
@@ -575,16 +622,16 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 
 				var errout bytes.Buffer
 				code := 0
-				stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+				stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 				if code != 0 || errout.Len() != 0 {
 					t.Fatalf("code = %d, stderr = %q", code, errout.String())
 				}
 				value := decodeTestJSON(t, stdout)
-				if getOf(value, "provider") != "devin" || !valuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+				if getOf(value, "provider") != "devin" || !proofcodec.ValuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 					t.Fatalf("receipt = %v", value)
 				}
 				if entry == "probe" {
-					if !valuesEqual(getOf(value, "model_calls"), 0) {
+					if !proofcodec.ValuesEqual(getOf(value, "model_calls"), 0) {
 						t.Fatalf("probe report = %v", value)
 					}
 					for _, name := range []string{"source.json", "native-source.json", "answer.json"} {
@@ -596,7 +643,7 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 					if getOf(value, "identity") != "d-1" || getOf(getOf(value, "native_result"), "stopReason") != "end_turn" {
 						t.Fatalf("turn receipt = %v", value)
 					}
-					if source, err := NativeJobSource("devin", scenario.directory); err != nil || !valuesEqual(source, value) {
+					if source, err := NativeJobSource("devin", scenario.directory, ExecutionServices{}); err != nil || !proofcodec.ValuesEqual(source, value) {
 						t.Fatalf("source differs from receipt: %v, %v", source, err)
 					}
 					if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != devinTestAnswerJSON {
@@ -607,11 +654,7 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 				if strings.Contains(echo, `"method":"authenticate"`) {
 					t.Fatalf("account inheritance must not send authenticate:\n%s", echo)
 				}
-				method := "session/new"
-				if entry == "load" {
-					method = "session/load"
-				}
-				if frame := devinFrameByID(t, echo, 2); getOf(frame, "method") != method {
+				if frame := devinFrameByID(t, echo, 2); getOf(frame, "method") != "session/new" {
 					t.Fatalf("frame 2 = %v", frame)
 				}
 				if credentials != "" && readTestFile(t, credentials) != credentialBody {
@@ -635,8 +678,8 @@ func TestDevinRunNativePreservesAuthenticationError(t *testing.T) {
 	t.Setenv("DEVIN_API_KEY", "fixture-account-key")
 	var errout bytes.Buffer
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-	const want = `RuntimeBlocked: DEVIN_NATIVE session/new: {"code":-32000,"message":"Authentication required"}`
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
+	const want = `RuntimeBlocked: NATIVE_START: the platform session did not start in 3 attempts; last failure: DEVIN_NATIVE session/new: {"code":-32000,"message":"Authentication required"}`
 	if code != 1 || stdout != "" || errout.String() != want+"\n" || nativeRecordError(t, scenario.directory) != want {
 		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, errout.String())
 	}
@@ -645,7 +688,8 @@ func TestDevinRunNativePreservesAuthenticationError(t *testing.T) {
 			t.Fatalf("a refused session must not land %s", name)
 		}
 	}
-	if echo := readTestFile(t, scenario.echoPath); strings.Count(echo, "\n") != 2 || strings.Contains(echo, `"method":"authenticate"`) {
+	// Each of the three starts stops after initialize and session/new.
+	if echo := readTestFile(t, scenario.echoPath); strings.Count(echo, "\n") != 6 || strings.Count(echo, `"method":"session/new"`) != 3 || strings.Contains(echo, `"method":"authenticate"`) {
 		t.Fatalf("a refused session must stop after initialize and session/new:\n%s", echo)
 	}
 }
@@ -661,7 +705,7 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 					{On: `"method":"initialize"`,
 						Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
 					{On: `"method":"session/new"`,
-						Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"}]},"configOptions":[{"id":"model","currentValue":"test-model"}]}}`},
+						Send: `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"},{"id":"ask"}]},"configOptions":[{"id":"model","currentValue":"test-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 					// The reverse request arrives inside the turn; the
 					// terminal result only follows a valid outcome reply.
 					{On: `"method":"session/prompt"`,
@@ -677,7 +721,10 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 			}
 			scenario := newDevinScenario(t, stepsFor, nil)
 			done := make(chan error, 1)
-			go func() { _, err := devinExecute(scenario.request, scenario.directory, false); done <- err }()
+			go func() {
+				_, err := devinNative.run(scenario.request, scenario.directory, ExecutionServices{})
+				done <- err
+			}()
 			finished := false
 			cleanupNativePermissionPeer(t, scenario.directory, done, &finished)
 			var pending map[string]any
@@ -698,13 +745,13 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 					}
 				}
 			}
-			if !valuesEqual(pending["options"], decodeTestJSON(t, options)) || getOf(pending["toolCall"], "toolCallId") != "call-9" {
+			if !proofcodec.ValuesEqual(pending["options"], decodeTestJSON(t, options)) || getOf(pending["toolCall"], "toolCallId") != "call-9" {
 				t.Fatalf("original permission identity or options changed: %v", pending)
 			}
 			if _, err := os.Stat(filepath.Join(scenario.directory, "guarded-effect")); !os.IsNotExist(err) {
 				t.Fatal("guarded effect ran before the host answered", err)
 			}
-			candidate, err := prepareNativeAnswer(nativeHeldQuestion{Directory: scenario.directory, Record: pending}, selection)
+			candidate, err := prepareNativeAnswerTest(t, nativeHeldQuestion{Directory: scenario.directory, Record: pending}, selection)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -722,18 +769,19 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 			}
 			reply := devinFrameByID(t, readTestFile(t, scenario.echoPath), 41)
 			outcome := objectOrEmpty(getOf(getOf(reply, "result"), "outcome"))
-			if !valuesEqual(outcome["outcome"], wantOutcome) {
+			if !proofcodec.ValuesEqual(outcome["outcome"], wantOutcome) {
 				t.Fatalf("reply outcome = %v, want %s", outcome, wantOutcome)
 			}
-			if wantOutcome == "selected" && !valuesEqual(outcome["optionId"], wantOption) {
+			if wantOutcome == "selected" && !proofcodec.ValuesEqual(outcome["optionId"], wantOption) {
 				t.Fatalf("reply optionId = %v", outcome)
 			}
-			status, err := readJSONFile(filepath.Join(scenario.directory, "interaction-status.json"))
+			status, err := readJSONFile(filepath.Join(scenario.directory, "interaction-pending.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !valuesEqual(status, []any{map[string]any{"request_id": "41", "method": "session/request_permission", "status": "observed"}}) {
-				t.Fatalf("interaction-status = %v", status)
+			records := listOf(status)
+			if len(records) != 1 || getOf(records[0], "request_id") != "41" || getOf(records[0], "method") != "session/request_permission" || getOf(records[0], "status") != "delivered" {
+				t.Fatalf("interaction-pending = %v", status)
 			}
 			_, effectErr := os.Stat(filepath.Join(scenario.directory, "guarded-effect"))
 			if wantOption == "allow-1" && effectErr != nil || wantOption != "allow-1" && !os.IsNotExist(effectErr) {
@@ -746,67 +794,9 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 	t.Run("cancelled", build(nativeSelection{Cancel: true}, "cancelled", ""))
 }
 
-// A carried identity is attempted through session/load; the host's own
-// session_not_found (or an unimplemented load) becomes the typed unavailable
-// record, never a fabricated resume.
-func TestDevinExecuteResumeUnavailable(t *testing.T) {
-	cases := []struct {
-		name    string
-		errBody string
-		code    any
-	}{
-		{"session not found", `{"code":-32016,"message":"Session not found: d-old"}`, -32016},
-		{"load unimplemented", `{"code":-32601,"message":"Method not found"}`, -32601},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			stepsFor := func(workspace, directory string) []peerStep {
-				return []peerStep{
-					{On: `"method":"initialize"`,
-						Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
-					{On: `"method":"session/load"`,
-						Params: map[string]any{"cwd": workspace, "mcpServers": []any{}, "sessionId": "d-old"},
-						Send:   `{"id":"@ID@","error":` + tc.errBody + `}`},
-				}
-			}
-			scenario := newDevinScenario(t, stepsFor, func(request map[string]any) {
-				request["identity"] = "d-old"
-			})
-			var errout bytes.Buffer
-			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-			if code != 1 || stdout != "" {
-				t.Fatalf("code = %d stdout = %q", code, stdout)
-			}
-			record, rerr := readJSONFile(filepath.Join(scenario.directory, "native-error.json"))
-			if rerr != nil {
-				t.Fatal(rerr)
-			}
-			if textOf(getOf(record, "error_kind")) != "SESSION_UNAVAILABLE" ||
-				textOf(getOf(record, "identity")) != "d-old" ||
-				textOf(getOf(record, "method")) != "session/load" ||
-				!valuesEqual(getOf(record, "native_code"), tc.code) {
-				t.Fatalf("record = %v", record)
-			}
-			if !strings.HasPrefix(textOf(getOf(record, "error")), "SessionUnavailable: DEVIN_SESSION_UNAVAILABLE: ") {
-				t.Fatalf("error = %v", getOf(record, "error"))
-			}
-			if _, statErr := os.Stat(filepath.Join(scenario.directory, "identity.json")); !os.IsNotExist(statErr) {
-				t.Fatal("a refused load must not land identity.json")
-			}
-		})
-	}
-}
-
-// A silent host is a per-message timeout on the request in flight, not a
-// guessed session state.
+// An incomplete session/new reaches the shared startup timeout and records the
+// native failure without issuing a prompt.
 func TestDevinExecuteStartupTimeout(t *testing.T) {
-	original := devinStartupTimeout
-	// The budget must outlast the peer's scripted initialize round-trip: a
-	// shorter one is lost to CI scheduling and times out on initialize
-	// instead of the silent session/new request.
-	devinStartupTimeout = 2 * time.Second
-	t.Cleanup(func() { devinStartupTimeout = original })
 	stepsFor := func(workspace, directory string) []peerStep {
 		return []peerStep{
 			{On: `"method":"initialize"`, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
@@ -815,19 +805,19 @@ func TestDevinExecuteStartupTimeout(t *testing.T) {
 	scenario := newDevinScenario(t, stepsFor, nil)
 	var errout bytes.Buffer
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 1 {
 		t.Fatalf("code = %d", code)
 	}
-	if got := nativeRecordError(t, scenario.directory); got != "RuntimeBlocked: DEVIN_NATIVE_TIMEOUT: session/new" {
+	if got := nativeRecordError(t, scenario.directory); got != "RuntimeBlocked: NATIVE_START: the platform session did not start in 3 attempts; last failure: DEVIN_NATIVE_TIMEOUT: session/new" {
 		t.Fatalf("error = %q", got)
 	}
 }
 
-// The catalogue is the CLI's own models list output; a failing command is an
-// honest empty catalogue whose source names the observed reason.
+// The catalogue is the CLI's own models list output; failed commands and
+// malformed output preserve the platform's reason as a startup failure.
 func TestDevinSelectionCatalogue(t *testing.T) {
-	run := func(t *testing.T, script peerScript) map[string]any {
+	run := func(t *testing.T, script peerScript) (map[string]any, error) {
 		t.Helper()
 		workspace := resolveNativePath(t.TempDir())
 		directory := resolveNativePath(t.TempDir())
@@ -845,21 +835,20 @@ func TestDevinSelectionCatalogue(t *testing.T) {
 			"probe":             true,
 			"selection_options": true,
 		}
-		result, err := devinExecute(request, directory, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result
+		return devinExecute(request, directory, true, ExecutionServices{})
 	}
 	t.Run("models reported", func(t *testing.T) {
 		catalogue := `{"families":[` +
 			`{"family_uid":"swe","family_label":"SWE","variants":[{"model_uid":"swe-2-high","label":"SWE 2 High","max_context_tokens":262000,"max_output_tokens":128000},{"model_uid":"swe-2-medium","label":"SWE 2 Medium"}]},` +
 			`{"family_label":"Adaptive","models":[{"model_uid":"adaptive","label":"Adaptive","variants":[{"model_uid":"adaptive","label":"Adaptive"}]}]}` +
 			`]}`
-		result := run(t, peerScript{
+		result, err := run(t, peerScript{
 			Args:  []string{"models", "list", "--format", "json"},
 			Steps: []peerStep{{Send: catalogue, Close: true}},
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		options, ok := result["selection_options"].(host.SelectionCatalogue)
 		if !ok {
 			t.Fatalf("selection_options = %T", result["selection_options"])
@@ -878,26 +867,46 @@ func TestDevinSelectionCatalogue(t *testing.T) {
 		}
 	})
 	t.Run("command fails", func(t *testing.T) {
-		result := run(t, peerScript{
+		result, err := run(t, peerScript{
 			Args:  []string{"models", "list", "--format", "json"},
 			Steps: []peerStep{{Stderr: "authentication required\n", ExitCode: 1}},
 		})
-		options, _ := result["selection_options"].(host.SelectionCatalogue)
-		if len(options.Models) != 0 {
-			t.Fatalf("a failed list must report no models: %+v", options)
+		if result != nil || err == nil || !strings.Contains(err.Error(), "authentication required") {
+			t.Fatalf("failed list lost the observed reason: %v %v", result, err)
 		}
-		if !strings.Contains(options.Source, "authentication required") {
-			t.Fatalf("source must name the observed reason: %v", options.Source)
+	})
+	t.Run("command failure log is bounded", func(t *testing.T) {
+		const reason = "authentication required"
+		result, err := run(t, peerScript{
+			Args:  []string{"models", "list", "--format", "json"},
+			Steps: []peerStep{{Stderr: strings.Repeat("startup noise\n", 1000) + reason + "\n", ExitCode: 1}},
+		})
+		if result != nil || err == nil || !strings.HasSuffix(err.Error(), reason) || len(err.Error()) > nativeLogExcerptBytes+100 {
+			t.Fatalf("failed list lost its bounded native diagnosis: %v %v", result, err)
+		}
+	})
+	t.Run("empty catalogue preserves native reason", func(t *testing.T) {
+		stdout := `{"families":[],"reason":"account unavailable"}`
+		stderr := "remote configuration request timed out\n"
+		result, err := run(t, peerScript{
+			Args:  []string{"models", "list", "--format", "json"},
+			Steps: []peerStep{{Send: stdout, Stderr: stderr, Close: true}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalogue := result["selection_options"].(host.SelectionCatalogue)
+		if len(catalogue.Models) != 0 || !strings.Contains(catalogue.Source, stdout) || !strings.Contains(catalogue.Source, stderr) {
+			t.Fatalf("empty catalogue lost original output: %+v", catalogue)
 		}
 	})
 	t.Run("unparseable output", func(t *testing.T) {
-		result := run(t, peerScript{
+		result, err := run(t, peerScript{
 			Args:  []string{"models", "list", "--format", "json"},
 			Steps: []peerStep{{Send: "not json", Close: true}},
 		})
-		options, _ := result["selection_options"].(host.SelectionCatalogue)
-		if len(options.Models) != 0 || !strings.Contains(options.Source, "unparseable output") {
-			t.Fatalf("catalogue = %+v", options)
+		if result != nil || err == nil || !strings.Contains(err.Error(), "DEVIN_MODELS:") || !strings.Contains(err.Error(), "not json") {
+			t.Fatalf("unparseable list lost the original output: %v %v", result, err)
 		}
 	})
 }
@@ -923,15 +932,15 @@ func TestDevinExecuteRefusals(t *testing.T) {
 	configSteps := func(workspace, directory string) []peerStep {
 		return []peerStep{
 			{On: `"method":"initialize"`, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`},
-			{On: `"method":"session/new"`, Send: `{"id":"@ID@","result":{"sessionId":"d-1","configOptions":[{"id":"model","currentValue":"other-model"}]}}`},
+			{On: `"method":"session/new"`, Send: `{"id":"@ID@","result":{"sessionId":"d-1","configOptions":[{"id":"model","currentValue":"other-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 			// The host does not apply the requested value.
-			{On: `"method":"session/set_config_option"`, Send: `{"id":"@ID@","result":{"configOptions":[{"id":"model","currentValue":"other-model"}]}}`},
+			{On: `"method":"session/set_config_option"`, Send: `{"id":"@ID@","result":{"configOptions":[{"id":"model","currentValue":"other-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 		}
 	}
 	modeSteps := func(workspace, directory string) []peerStep {
 		steps := devinSuccessSteps(t)(workspace, directory)
 		// The host advertises no "ask" mode at all.
-		steps[1].Send = `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"}]},"configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"}]}}`
+		steps[1].Send = `{"id":"@ID@","result":{"sessionId":"d-1","modes":{"currentModeId":"accept-edits","availableModes":[{"id":"accept-edits"}]},"configOptions":[{"id":"model","currentValue":"test-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]},{"id":"reasoning_effort","currentValue":"high", "options": [{"value":"high"}]}]}}`
 		return steps[:3]
 	}
 	stopSteps := func(workspace, directory string) []peerStep {
@@ -953,7 +962,7 @@ func TestDevinExecuteRefusals(t *testing.T) {
 		{"identity missing", identitySteps, nil, "RuntimeBlocked: DEVIN_BINDING: missing or changed identity"},
 		{"config readback", configSteps, func(request map[string]any) { request["model"] = "test-model" },
 			"RuntimeBlocked: DEVIN_CONFIG: model selection was not applied"},
-		{"mode not offered", modeSteps, func(request map[string]any) { request["permission_mode"] = "ask" }, "RuntimeBlocked: DEVIN_CONFIG: host does not offer session mode ask"},
+		{"mode not offered", modeSteps, func(request map[string]any) { request["options"] = map[string]any{"permission_mode": "ask"} }, "RuntimeBlocked: DEVIN_CONFIG: host does not offer session mode ask"},
 		{"stop reason", stopSteps, nil, "RuntimeBlocked: DEVIN_STOP: max_tokens"},
 	}
 	for _, tc := range cases {
@@ -961,7 +970,7 @@ func TestDevinExecuteRefusals(t *testing.T) {
 			scenario := newDevinScenario(t, tc.stepsFor, tc.customize)
 			var errout bytes.Buffer
 			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 			if code != 1 || stdout != "" {
 				t.Fatalf("code = %d stdout = %q", code, stdout)
 			}
@@ -979,25 +988,33 @@ func TestDevinExecuteRefusals(t *testing.T) {
 // rebuilt from the original session files alone.
 func TestDevinReconcileObservesTheOriginalTurn(t *testing.T) {
 	scenario := newDevinScenario(t, devinSuccessSteps(t), nil)
+	bin, _ := devinInstallFixture(t)
+	t.Setenv("PATH", bin)
+	requestPath := filepath.Join(scenario.directory, "native-request.json")
+	issued := readTestFile(t, requestPath)
 	var errout bytes.Buffer
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
 	original := decodeTestJSON(t, stdout)
+	protocol := readTestFile(t, scenario.echoPath)
 	if err := os.Remove(filepath.Join(scenario.directory, "source.json")); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(scenario.directory, "exit.json"), map[string]any{"exit_code": 0}); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := NativeJobSource("devin", scenario.directory)
+	recovered, err := NativeJobSource("devin", scenario.directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(recovered, original) {
+	if !proofcodec.ValuesEqual(recovered, original) {
 		t.Fatalf("recovered = %v\noriginal = %v", recovered, original)
+	}
+	if readTestFile(t, requestPath) != issued || readTestFile(t, scenario.echoPath) != protocol {
+		t.Fatal("recovery changed the issued request or started a new native turn")
 	}
 }
 
@@ -1037,19 +1054,19 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 		"cwd": scenario.workspace, "stdin": "",
 	})
 	command := exec.Command(binary, "harness", "supervise", scenario.directory)
-	command.SysProcAttr = supervisorSysProcAttr()
+	command.SysProcAttr = processowner.Attributes()
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	waitForFile(t, filepath.Join(scenario.directory, "identity.json"))
-	if err := terminateJob(command, command.Process.Pid); err != nil {
+	if err := proofcodec.TerminateJob(command, command.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
 	if err := command.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	receipt := readReceipt(t, scenario.directory)
-	if !valuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+	if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 		t.Fatalf("cancel receipt: %v", receipt)
 	}
 	if _, err := settleNativeReceipt(scenario.directory, receipt); err == nil {
@@ -1070,7 +1087,7 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPeerDead(t, peerPID)
-	if got, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json")); err != nil || !valuesEqual(got, scenario.request) {
+	if got, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json")); err != nil || !proofcodec.ValuesEqual(got, scenario.request) {
 		t.Fatalf("cancel rewrote request: %v %v", got, err)
 	}
 }

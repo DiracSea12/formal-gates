@@ -38,13 +38,13 @@ func TestStaleSeriesRefreshesOnlyTheCheckedAction(t *testing.T) {
 		t.Fatalf("staled product downstream impact = %v", product.Effective.DownstreamImpact)
 	}
 	// 证据与结论指针保留（PENDING 指向其来源证据），账本与计轮不动。
-	if product.Effective.ResultDigest != productRound.ResultDigest || len(product.RawCandidates) != 1 || product.Completed != 1 {
-		t.Fatalf("staled product ledger changed: effective=%+v candidates=%d completed=%d", product.Effective, len(product.RawCandidates), product.Completed)
+	if product.Effective.ResultDigest != productRound.ResultDigest || len(product.RawCandidates) != 1 || product.Completed() != 1 {
+		t.Fatalf("staled product ledger changed: effective=%+v candidates=%d completed=%d", product.Effective, len(product.RawCandidates), product.Completed())
 	}
 	// 未勾选的 readiness 不被触碰：结论、账本、UpstreamVoid 全部原样。
 	carried := staled.StartReadiness
 	if carried.Effective.Status != "PASS" || carried.Effective.Revision != readinessRevision || carried.UpstreamVoid ||
-		len(carried.RawCandidates) != 1 || carried.Completed != 1 {
+		len(carried.RawCandidates) != 1 || carried.Completed() != 1 {
 		t.Fatalf("an unchecked series must be carried untouched: %+v void=%v", carried.Effective, carried.UpstreamVoid)
 	}
 
@@ -203,7 +203,8 @@ func TestFindingDecisionUsesTheCurrentBindingAndLatestUserDisposition(t *testing
 					t.Fatalf("original bound disposition = %s/%s/%s/%v", owner, decision, severity, ok)
 				}
 				set = StaleSeries(set, action, "requirement-change:current", 9)
-				set, current := mustRecord(t, set, runID, action, Dispatch{ID: "current-review", RequirementRevision: "rev-2"}, Result{Status: "PASS", Findings: []Finding{finding}})
+				currentOnly := Finding{Severity: "P2", Category: "implementation-detail", Message: "The current documented path omits a secondary option"}
+				set, current := mustRecord(t, set, runID, action, Dispatch{ID: "current-review", RequirementRevision: "rev-2"}, Result{Status: "PASS", Findings: []Finding{finding, currentOnly}})
 				if current.Findings[0].Digest != original.Findings[0].Digest || current.Findings[0].ID != original.Findings[0].ID {
 					t.Fatal("content identity must remain stable across requirement bindings")
 				}
@@ -235,7 +236,7 @@ func TestFindingDecisionUsesTheCurrentBindingAndLatestUserDisposition(t *testing
 					t.Helper()
 					owner, decision, severity, ok := FindingDecision(value, current.Findings[0].Digest)
 					facts := SettledFindings(value)
-					if !ok || owner != action || decision != "RESEVERITIZE" || severity != "P3" || len(facts) != 1 || facts[0].Decision != decision || facts[0].EffectiveSeverity != severity || facts[0].Reason != "latest current correction" || facts[0].RequirementRevision != "rev-2" {
+					if !ok || owner != action || decision != "RESEVERITIZE" || severity != "P3" || len(facts) != 1 || facts[0].Decision != decision || facts[0].EffectiveSeverity != severity || facts[0].RequirementRevision != "rev-2" {
 						t.Fatalf("current lookup and latest settled source differ: %s/%s/%s/%v, %+v", owner, decision, severity, ok, facts)
 					}
 				}

@@ -3,18 +3,22 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"formal-gates/internal/installation"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
+	"strings"
+	"sync"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
+	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/panel"
 	"formal-gates/internal/validate"
 )
 
@@ -22,7 +26,7 @@ func confirmSavedFile(path string, confirm func(any) error) (func(any) error, er
 	if confirm == nil || path == "" || path == "-" {
 		return confirm, nil
 	}
-	original, err := os.ReadFile(path)
+	original, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +34,7 @@ func confirmSavedFile(path string, confirm func(any) error) (func(any) error, er
 		if err := confirm(value); err != nil {
 			return err
 		}
-		current, err := os.ReadFile(path)
+		current, err := atomicfile.ReadFile(path)
 		if err != nil {
 			return err
 		}
@@ -48,6 +52,31 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 	if code, err, done := parseFlagSet(flags, args, streams.Stdout); done {
 		return code, err
 	}
+	streams.Services.HostProcess = os.Getppid()
+	originalHost, connectedProgram := os.LookupEnv(connectedWorkflowProgram)
+	if connectedProgram {
+		_ = os.Unsetenv(connectedWorkflowProgram)
+		var err error
+		if streams.Services.HostProcess, err = strconv.Atoi(originalHost); err != nil {
+			return 1, err
+		}
+	}
+	launcherAtStart, executable := workflowExecutable()
+	streams.servingExecutable = executable
+	if err := installation.ActivateInstallation(""); err != nil {
+		return 1, err
+	}
+	report, err := installation.CurrentInstallUpgrade("", launcherAtStart)
+	if err != nil {
+		return 1, err
+	}
+	var scope string
+	if report != nil {
+		scope, err = (&toolCall{serveRoot: *root}).root("")
+		if err != nil {
+			return 1, err
+		}
+	}
 	controller, err := newPanelController(*packageRoot)
 	if err != nil {
 		return 1, err
@@ -58,153 +87,480 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	var consumers sync.WaitGroup
+	var consumerRuns sync.Map
+	var responses workflowNativeResponses
+	defer func() {
+		if err := responses.close(); err != nil {
+			fmt.Fprintln(streams.Stderr, err)
+		}
+	}()
 	defer cancel()
 	// The liveness guard cancels the serve when the host is gone: a dead
 	// parent process or consecutive unanswered pings.
-	channel := &harness.HostChannel{}
-	guard := newServeLivenessGuard(serveLivenessDeps{ping: channel.Ping, onDead: cancel})
-	guard.Start()
-	defer guard.Stop()
-	return harness.ServeToolsWithContext(ctx, streams.Stdin, streams.Stdout, streams.Stderr, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
-		raw, source, owner, err := awaitWorkflowClaudeSource(callCtx, name, raw, metadata)
-		if err != nil {
-			return nil, err
-		}
-		var context struct {
-			Owner    *facade.OwnerBinding `json:"formal-gates/owner"`
-			Provider string               `json:"formal-gates/provider"`
-		}
-		if len(metadata) != 0 {
-			if err := json.Unmarshal(metadata, &context); err != nil {
-				return nil, err
+	channel := &harness.HostChannel{WorkflowScope: (&toolCall{serveRoot: *root, IO: streams}).scope, Closed: cancel, App: workflowConfirmationApp()}
+	var reportOwner func(string, uint64, bool)
+	if connectedProgram {
+		reportOwner = func(scope string, generation uint64, release bool) {
+			_, err := channel.Forward(ctx, workflowProgramOwnerMethod, workflowProgramOwner{workflowProgramScope(scope), generation, release})
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintln(streams.Stderr, err)
 			}
 		}
-		if owner != nil {
-			context.Owner = owner
+		controller.owned = func(instance panel.Instance, done <-chan struct{}) {
+			scope := fmt.Sprintf("panel:%d:%s", instance.PID, instance.Addr)
+			reportOwner(scope, 0, false)
+			consumers.Add(1)
+			go func() {
+				defer consumers.Done()
+				select {
+				case <-done:
+					reportOwner(scope, 0, true)
+				case <-ctx.Done():
+				}
+			}()
 		}
-		if context.Owner == nil {
-			session, err := host.ConversationSession(metadata)
+	}
+	inlineReceipts := workflowInlineReceipts{owner: reportOwner}
+	programs := workflowPrograms{ctx: ctx, channel: channel, hostProcess: streams.Services.HostProcess, diagnostics: streams.Stderr, root: *root, target: *packageRoot,
+		current: make(map[string]*workflowProgram), live: make(map[*workflowProgram]bool)}
+	callProgram := func(callCtx context.Context, request workflowProgramCall) (harness.MCPToolResult, error) {
+		if connectedProgram {
+			return workflowProgramReply(channel.Forward(callCtx, workflowProgramCallMethod, request))
+		}
+		return workflowProgramReply(programs.call(callCtx, nil, request))
+	}
+	defer func() {
+		cancel()
+		consumers.Wait()
+		programs.close()
+	}()
+	if report != nil {
+		startup := streams
+		startup.Context = ctx
+		startup.consumerObserveOnly = true
+		consumers.Add(1)
+		go func() {
+			defer consumers.Done()
+			// Use the owned installed subprocess for deterministic advancement.
+			// The connection can cancel its native lock wait and reap it on EOF.
+			if _, err := continueInstallUpgrade(startup, *report, nil, scope); err != nil && ctx.Err() == nil {
+				fmt.Fprintln(streams.Stderr, err)
+			}
+		}()
+	}
+	if !connectedProgram {
+		livenessDone := make(chan struct{})
+		go func() {
+			defer close(livenessDone)
+			superviseServe(ctx, channel.Ping, cancel)
+		}()
+		defer func() {
+			cancel()
+			<-livenessDone
+		}()
+	}
+	return harness.ServeToolsWithContext(ctx, streams.Stdin, streams.Stdout, streams.Stderr, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (value any, callErr error) {
+		caller, _ := harness.NativeCall(callCtx)
+		request := workflowProgramCall{Launcher: launcherAtStart, Tool: name, Arguments: raw, Metadata: metadata}
+		var inline *workflowInlineConfirmation
+		var originalArguments json.RawMessage
+		requester := caller
+		defer func() {
+			reply, err := workflowTypedReply(value, callErr)
+			if err == nil && inline != nil && inline.display != nil {
+				reply = inlineReceipts.publish(inline.display, name, originalArguments, metadata, caller, reply, channel.SupportsMCPApp())
+			}
+			value, callErr = reply, err
+			// The program that holds the host connection gives each reader its part.
+			if !connectedProgram {
+				value, callErr = responses.present(reply, err, request, requester)
+			}
+		}()
+		if call := workflowAnsweredCall(name, raw); call != "" {
+			return harness.MCPToolResult{Program: responses.meet(call, nil)}, nil
+		}
+		if token := workflowInlineWaitToken(name, raw); token != "" {
+			if !workflowInlineController(caller) {
+				return nil, fmt.Errorf("confirmation delivery requires the original Code Mode controller")
+			}
+			if !connectedProgram {
+				if program := programs.owner(workflowDisplayScope(token), 0, ""); program != nil {
+					return workflowProgramReply(program.callPinned(callCtx, request))
+				}
+				if executable != nil && !sameWorkflowExecutable(executable, launcherAtStart) {
+					return callProgram(callCtx, request)
+				}
+			}
+			return inlineReceipts.wait(callCtx, token, caller), nil
+		}
+		displayRelay := !connectedProgram || workflowProgramRelaysDisplay(channel)
+		nativeVersion := channel.NativeConfirmationDisplayVersion(caller.Provider)
+		// MCP App callbacks can omit a provider but still carry their host session.
+		displayReceipt := displayRelay && (channel.SupportsMCPApp() || nativeVersion != 0)
+		mainConversation := caller.Session != "" && caller.Parent == "" && caller.Agent == ""
+		if name == workflowConfirmationReceiptTool {
+			if !displayReceipt || !mainConversation || caller.Turn != "" || caller.CallID != "" || caller.CodeModeCorrelation {
+				return nil, fmt.Errorf("当前连接没有本次桌面显示回执")
+			}
+			var input struct{ Receipt string }
+			if err := harness.StrictDecode(raw, &input); err != nil {
+				return nil, err
+			}
+			if !connectedProgram && input.Receipt != "" {
+				if program := programs.owner(workflowDisplayScope(input.Receipt), 0, ""); program != nil {
+					return workflowProgramReply(program.callPinned(callCtx, request))
+				}
+			}
+			replaced := !connectedProgram && executable != nil && !sameWorkflowExecutable(executable, launcherAtStart)
+			receipt, err := inlineReceipts.claim(input.Receipt, caller.Session, replaced, streams.Application)
 			if err != nil {
 				return nil, err
 			}
-			if session != "" {
-				context.Owner = &facade.OwnerBinding{Session: session}
+			if receipt == nil {
+				return harness.MCPToolResult{Metadata: map[string]any{workflowConfirmationMetadata: map[string]string{"status": "inactive"}}}, nil
+			}
+			name, raw, metadata, caller = receipt.name, receipt.arguments, receipt.metadata, receipt.caller
+			inline = &workflowInlineConfirmation{receipt: receipt, callback: receipt}
+			// The card shows its user nothing but a failure. The controller
+			// already has the whole reply when this reads the reason.
+			defer func() {
+				if callErr == nil && inline.failure != nil {
+					value, callErr = nil, inline.failure
+				}
+			}()
+			if receipt.completed != nil {
+				defer func() {
+					reply, err := workflowTypedReply(value, callErr)
+					receipt.complete(callCtx, reply, err)
+					inlineReceipts.reportOwner(receipt, true)
+				}()
+			} else {
+				defer inlineReceipts.release(receipt)
+			}
+		} else if displayReceipt && mainConversation &&
+			(nativeVersion == 2 || (caller.Provider == host.Codex || nativeVersion == 1) && host.WorkflowPresentationTool(name)) {
+			inline = &workflowInlineConfirmation{}
+		}
+		originalArguments = raw
+		if inline != nil && nativeVersion == 2 {
+			inline.forward = func(ctx context.Context, view *workflowInlineDisplay) error {
+				return inlineReceipts.forward(ctx, channel, view, name, originalArguments, metadata, caller)
 			}
 		}
-		current := streams
-		current.nativeTurn, err = host.ConversationTurn(metadata)
+		if !connectedProgram && (inline == nil || inline.receipt == nil) {
+			if relation := workflowControlIdentity(metadata); relation != "" {
+				if program := programs.owner("", 0, relation); program != nil {
+					return workflowProgramReply(program.callPinned(callCtx, request))
+				}
+			} else if replaced := executable != nil && !sameWorkflowExecutable(executable, launcherAtStart); replaced || programs.hasPrograms() {
+				scope, generation := currentWorkflowScope(callCtx, channel, name, raw, caller)
+				if !workflowConsumerOwnsScope(&consumerRuns, scope, generation) {
+					if scope != "" {
+						if program := programs.owner(scope, generation, ""); program != nil {
+							return workflowProgramReply(program.callPinned(callCtx, request))
+						}
+					}
+					if replaced {
+						return callProgram(callCtx, request)
+					}
+				}
+			}
+		}
+		var source *workflowNativeSource
+		var owner *app.OwnerBinding
+		var err error
+		if inline != nil && inline.receipt != nil {
+			raw, source, owner, err = workflowRequestSourceForCaller(name, raw, metadata, caller)
+		} else {
+			raw, source, owner, err = workflowRequestSource(callCtx, name, raw, metadata)
+		}
 		if err != nil {
 			return nil, err
 		}
-		current.owner = context.Owner
+		if owner == nil {
+			if caller.Owner != (host.CallOwner{}) {
+				binding := app.OwnerBinding(caller.Owner)
+				owner = &binding
+			} else if caller.Session != "" {
+				owner = &app.OwnerBinding{Session: caller.Session}
+			}
+		}
+		current := streams
+		current.nativeCall = &caller
+		current.owner = owner
 		current.nativeMetadata = metadata
+		current.nativeTool, current.nativeArguments = name, originalArguments
 		current.nativeSource = source
+		current.inlineConfirmation = inline
 		current.Context = callCtx
-		current.nativeChild = channel.NativeChild
+		current.consumerContext, current.consumerWaits, current.consumerRuns = ctx, &consumers, &consumerRuns
+		current.consumerOwner = reportOwner
+		current.nativeChild = func(ctx context.Context, request any) (json.RawMessage, error) {
+			return channel.NativeChild(harness.WithNativeChildStartCaller(ctx, callCtx), request)
+		}
 		current.nativeChildAvailable = channel.SupportsNativeChild
+		current.nativeChildStart = func() bool { return harness.NativeChildStartReady(callCtx) }
+		if caller.Agent == "" && !caller.ManagedChild && channel.SupportsNativeWake(caller.Provider) {
+			current.nativeWake = func(ctx context.Context, wake app.NativeStartRequirement) error {
+				delivery, cancel := context.WithTimeout(ctx, serveLivenessPingTimeout)
+				defer cancel()
+				_, err := channel.Forward(delivery, harness.NativeWakeMethod, wake)
+				if err != nil && ctx.Err() == nil {
+					fmt.Fprintf(streams.Stderr, "%s for run %s: %v\n", harness.NativeWakeMethod, wake.RunID, err)
+				}
+				return err
+			}
+		}
 		current.nativeControl = channel.NativeControl
+		if channel.NativeCommandReady(callCtx) {
+			current.nativeCommand = func(ctx context.Context, request any) error {
+				delivery, cancel := context.WithCancel(callCtx)
+				defer cancel()
+				stop := context.AfterFunc(ctx, cancel)
+				defer stop()
+				_, err := channel.Forward(delivery, harness.NativeCommandMethod, request)
+				return err
+			}
+		} else {
+			caller.DirectCommands = false
+			caller.DirectEditChecks = false
+		}
+		if channel.SupportsForms() {
+			current.nativeConfirmation = channel.Confirm
+		} else {
+			confirm = nil
+		}
 		current.panelCtl = controller
-		value, err := callConfirmationTool(name, raw, current, confirm, *root, *packageRoot)
-		return workflowToolPresentation(value), err
+		current.installedResume = func(resumeCtx context.Context, run installedWorkflow) (workflowConsumption, error) {
+			arguments := map[string]any{"root": run.root, "runId": run.runID, "observeOnly": run.observeOnly}
+			if run.generation != 0 {
+				arguments["generation"] = run.generation
+			}
+			var reply harness.MCPToolResult
+			var resumeErr error
+			if sameWorkflowExecutable(executable, run.binary) {
+				arguments, _ := json.Marshal(arguments)
+				resumption := current
+				resumption.Context = resumeCtx
+				value, err := callConfirmationTool("resume_installed_run", arguments, resumption, confirm, *root, *packageRoot)
+				reply, resumeErr = workflowTypedReply(value, err)
+			} else {
+				if source != nil && source.Session != "" && !run.observeOnly {
+					arguments["source"] = source
+				}
+				arguments, _ := json.Marshal(arguments)
+				reply, resumeErr = callProgram(resumeCtx, workflowProgramCall{run.binary, "resume_installed_run", arguments, metadata})
+			}
+			var resumed workflowConsumption
+			if body, reported := reply.Program.(json.RawMessage); reported {
+				resumeErr = errors.Join(resumeErr, json.Unmarshal(body, &resumed))
+			}
+			return resumed, resumeErr
+		}
+		value, callErr = callConfirmationTool(name, raw, current, confirm, *root, *packageRoot)
+		var unanswered *harness.FormUnanswered
+		if errors.As(callErr, &unanswered) {
+			callErr = errors.New(workflowUnansweredText(unanswered, workflowCallAgain))
+		}
+		var handoff *workflowProgramHandoff
+		if !errors.As(callErr, &handoff) {
+			return value, callErr
+		}
+		if inline != nil && inline.awaitingReceipt() {
+			return nil, fmt.Errorf("确认来源已换用新版程序，原决定仍待处理")
+		}
+		return callProgram(callCtx, workflowProgramCall{handoff.launcher, name, originalArguments, metadata})
 	}, nil, channel), nil
 }
 
-func awaitWorkflowClaudeSource(ctx context.Context, name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *facade.OwnerBinding, error) {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, err
-		}
-		body, source, owner, err := workflowCallSource(name, raw, metadata)
-		if !errors.Is(err, host.ErrInvocationPending) {
-			return body, source, owner, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, nil, nil, ctx.Err()
-		case <-ticker.C:
-		}
+func workflowConsumerGeneration(consumers *sync.Map, scope string) (uint64, bool) {
+	if consumers == nil {
+		return 0, false
 	}
+	if current, ok := consumers.Load(scope); ok {
+		return current.(*workflowConsumer).generation, true
+	}
+	return 0, false
 }
 
+func workflowProgramScope(scope string) string {
+	if root, run, found := strings.Cut(scope, "\x00"); found {
+		if canonical, err := panel.CanonicalRoot(root); err == nil {
+			return canonical + "\x00" + run
+		}
+	}
+	return scope
+}
+
+func workflowConsumerOwnsScope(consumers *sync.Map, scope string, generation uint64) bool {
+	if scope == "" {
+		return false
+	}
+	owned := false
+	consumers.Range(func(key, token any) bool {
+		owned = token.(*workflowConsumer).generation == generation && workflowProgramScope(key.(string)) == scope
+		return !owned
+	})
+	return owned
+}
+
+func currentWorkflowScope(ctx context.Context, channel *harness.HostChannel, name string, raw json.RawMessage, caller host.Call) (string, uint64) {
+	switch name {
+	case "drive", "workflow_next", "confirm_control", "confirm_conversation", "confirm_native", host.WorkerTool:
+	default:
+		return "", 0
+	}
+	scope, resolved := harness.ResolvedWorkflowScope(ctx)
+	if !resolved {
+		scope = channel.WorkflowScope(name, raw, caller)
+	}
+	root, run, found := strings.Cut(scope, "\x00")
+	if found {
+		if admission, err := app.UnfinishedRunAdmission(root, run); err == nil && admission != nil {
+			return scope, admission.Generation
+		}
+	}
+	return "", 0
+}
+
+const workflowPresentationInstructions = "What a repeated call adds about the text an earlier call of this tool returned. Leave it out of the first call. " +
+	"When a result asks for it, first send the user the text it delimits, verbatim and as its own message, then repeat the call with the same arguments. The decision stays open until then."
+
 func confirmationTools() []any {
-	root := map[string]any{"type": "string", "description": "Project directory; defaults to the service's current directory. The program resolves its absolute path."}
+	text := func(description string) any {
+		return map[string]any{"type": "string", "description": description}
+	}
 	position := func(description string) any {
 		return map[string]any{"type": "integer", "minimum": 1, "description": description}
 	}
-	presentation := map[string]any{"type": "array", "description": "After explaining feedback in chat, pass its original feedbackSources to select the next interaction. After a USER_REPLY, pass its returned feedbackSources to acknowledge the reply. These sources route the interaction only; they do not prove a user decision, permission, or host identity.", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "problem": map[string]any{"type": "string"}, "fix": map[string]any{"type": "string"}}, "additionalProperties": false}}
-	// source is the native host envelope; only the controlling drive call can
-	// ask to keep observing interruptions.
-	source := func(observeInterruptions bool) any {
-		envelope := map[string]any{"type": "object", "description": "Native host integration envelope. Codex Code Mode selects transport and may request exact interruption observation on drive; conversation and turn come from original host metadata.", "properties": map[string]any{"session": map[string]any{"type": "string"}, "agent": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string", "enum": []string{codexCodeModeTransport}}}, "additionalProperties": false}
-		if observeInterruptions {
-			envelope["properties"].(map[string]any)["observeInterruptions"] = map[string]any{"type": "array", "description": "Continue the existing observer for exact signed interruptions. This selects a cancellable wait; it does not prove a call was made, authorize an interruption, or establish that a child stopped.", "items": map[string]any{"type": "object", "properties": map[string]any{"actionId": map[string]any{"type": "string"}, "payloadDigest": map[string]any{"type": "string"}, "reference": map[string]any{"type": "object"}}, "required": []string{"actionId", "payloadDigest", "reference"}, "additionalProperties": false}}
-		}
-		return envelope
+	flag := func(description string) any {
+		return map[string]any{"type": "boolean", "description": description}
 	}
+	root := text("Project directory. Defaults to the service's current directory; a relative path is resolved by the program.")
+	run := position("Number of the top-level run, taken from the list the program returns when several exist. Leave it out when there is only one.")
+	summary := text("One sentence describing the operation. Hosts may show it in their permission prompt.")
+	installation := "installationCandidate position returned by install --upgrade-runs. Use it alone, instead of run and candidate."
+	presentation := map[string]any{"type": "object", "description": workflowPresentationInstructions, "additionalProperties": false, "properties": map[string]any{
+		"shown": text("The mark the result gives for its text. It says that the user has seen that text."),
+		"fixes": map[string]any{"type": "array", "description": "One entry for each item the result says has no concrete change, in the same order: what will be changed and which work is redone, in everyday language.", "items": map[string]any{"type": "string"}},
+	}}
+	source := map[string]any{"type": "object", "description": "Identity of the calling session, filled in by the host integration or by code the program supplies. Leave it out.", "additionalProperties": false, "properties": map[string]any{
+		"session":                    map[string]any{"type": "string"},
+		"agent":                      map[string]any{"type": "string"},
+		"transport":                  map[string]any{"type": "string", "enum": host.CallSourceTransports()},
+		"permissionMode":             map[string]any{"type": "string"},
+		"childOperationsUnavailable": map[string]any{"type": "boolean"},
+		"resumes":                    map[string]any{"type": "string"},
+	}}
 	tool := func(name, description string, properties map[string]any, required ...string) map[string]any {
-		if _, set := properties["source"]; !set {
-			properties["source"] = source(false)
-		}
+		properties["source"] = source
 		return map[string]any{"name": name, "description": description, "inputSchema": map[string]any{"type": "object", "properties": properties, "required": append([]string{}, required...), "additionalProperties": false}}
 	}
-	readOnly := func(entry map[string]any) map[string]any {
-		entry["annotations"] = map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
+	readOnly := func(entry map[string]any, openWorld bool) map[string]any {
+		entry["annotations"] = map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": openWorld}
 		return entry
 	}
 	return []any{
-		readOnly(tool("program_source", "Read the installed Codex Code Mode driver. Run it with the original root/run selection and sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call it again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then pass its feedbackSources when continuing; an unpresented reply is returned again. Source positions only select the interaction and never establish identity, permission, or a user decision. Preserve the returned MCP response and do not invent child identities.", map[string]any{})),
-		tool("drive", "Continue the original selected workflow through its existing consumer. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call drive again with the returned feedbackSources as presentation source values. At USER_REPLY, read the user's original input, then pass its feedbackSources as presentation when continuing; an unpresented reply is returned again. These sources select the interaction only and never establish permission or a user decision. Issued work, native forms, and full-test authorization retain their original owners.", map[string]any{
-			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
-			"presentation": presentation, "source": source(true),
-			"dispatchErrors": map[string]any{"type": "array", "description": "Fixed native driver reports actual failed calls as effect-unknown evidence; this never grants retry or completes a worker.", "items": map[string]any{"type": "object"}},
+		tool("repair", "Turn recorded problems in formal-gates itself into the intake of a repair run. Use it when a run is blocked by a defect in the program. "+
+			"The chosen entries are archived word for word, including instances and owner decisions, and become the frozen requirement. "+
+			"Returns the intake position and creates no run. Then call select_intake: once the user has selected a configuration it starts the repair, which also installs the result and resumes the blocked run.", map[string]any{
+			"root": root, "runId": text("Identity of the blocked run to resume."), "previous": text("Path of the archived repair requirement being revised. Leave it out for a new repair."),
+			"sources": map[string]any{"type": "array", "minItems": 1, "description": "The documents that record the problems, and any requirement or owner decision they rely on.", "items": map[string]any{"type": "object", "properties": map[string]any{
+				"path": text("Path of the document; a relative path starts at root."), "entry": map[string]any{"type": "integer", "minimum": 0, "description": "Number of the entry to archive; 0 archives the whole document."},
+			}, "required": []string{"path", "entry"}, "additionalProperties": false}},
+		}, "runId", "sources"),
+		readOnly(tool("program_source", "Return the Code Mode driver for Codex: its source, a code cell, and how to fill the cell in. Use it to submit a saved candidate from a Code Mode cell. "+
+			"For normal work call drive, which already returns a complete cell when one is needed.", map[string]any{}), false),
+		readOnly(tool("settings", "Read the saved configurations and the choices they offer. Changes nothing; use configure or configure_conversation to change a configuration.", map[string]any{
+			"root": root, "operation": map[string]any{"type": "string", "enum": []string{"show", "execution-options"}, "description": "show (default) returns the configurations with their workflow nodes, QA modes, execution groups and round limits. execution-options returns the platforms, models and reasoning levels available to the execution groups."},
+			"configuration": text("Configuration name or displayed position. Defaults to the active configuration."), "gates": flag("With show, also list the gates."),
+			"executionNode": text("With execution-options, the execution group to query, by name or displayed position. Leave it out for all groups."),
+			"platform":      text("With executionNode, query this platform instead of the saved one."), "model": text("With executionNode, query the reasoning levels of this model instead of the saved one."),
+		}), true),
+		tool("workflow_next", "Read a run, or prepare a change to it that the user has asked for. Without fields it returns the run's current state with its numbered nodes and work, and changes nothing. "+
+			"With fields it saves a numbered candidate and returns what it leads to; nothing is submitted. Submit the candidate with confirm_conversation if the user has already decided in chat, or with confirm_control if the decision needs a confirmation window. "+
+			"To advance a run or answer its work items, use drive.", map[string]any{
+			"root": root, "run": run,
+			"fields": map[string]any{"type": "array", "description": "Options of the command workflow next, in order: an option that selects an item, such as work or child, applies to the options after it. Repeat an option to give several values.", "items": map[string]any{
+				"type": "object", "additionalProperties": false, "required": []string{"name", "value"},
+				"properties": map[string]any{"name": map[string]any{"type": "string", "enum": controlFieldNames, "description": "Option name without the leading dashes."}, "value": text("Option value, always as text.")},
+			}},
 		}),
-		tool("worker", "Execute only an original issued host worker: claim binds the real calling subagent and returns its complete prompt and managed tools. Read that prompt completely; workspace action=context reads the issued role's original business sections on demand. Workspace and submit use those original managed tools, observe admits completed native facts. The consumer owns dispatch and recovery; a missing program-callable native child API is HOST_SUBAGENT_UNAVAILABLE, not permission for the controlling model to create or continue workers. Never start an independent same-platform session.", map[string]any{
-			"material": map[string]any{"type": "string", "description": "Exact original published material path. Required for parallel dispatch; derives scope without root/run/child/worker positions."}, "root": root, "run": position("Original run position"), "child": position("Original child position"), "worker": position("Original issued worker position for claim or observe"), "operation": map[string]any{"type": "string", "enum": []string{"claim", "workspace", "submit", "observe"}}, "arguments": map[string]any{"type": "object", "description": "Original workspace operation or direct semantic body using the prompt and tool schemas returned by claim; program validates its exact schema"},
+		tool("drive", "Advance a started run and wait until something is needed. Use it after the run starts, after each finished work item and after any interruption. "+
+			"The program dispatches, waits, accepts results and recovers on its own; interrupting the call ends only the wait. "+
+			"Returns text: whether the run has ended, the open work items with the material each one needs, what is blocked and why, and what the user chose or wrote in a form. "+
+			"If the result contains a complete code cell, run that cell once unchanged. Changes the user asks for are prepared with workflow_next.", map[string]any{
+			"root": root, "run": run,
+			"reply":        workflowReplySchema(),
+			"continuation": text("Run identity the program puts into the code it returns. Leave it out."),
+		}),
+		tool(host.WorkerTool, "For executors the program has issued and for host integrations; the main agent does not call it. "+
+			"workspace reads what was issued, input asks the user, submit returns the result, and operations receives, and can claim, pending native work for the calling parent session. observe, record and hook report native events. "+
+			"An executor is known by its native caller: input, workspace and submit take only operation and its arguments.", map[string]any{
+			"root": root, "runId": text("Run identity."), "parent": text("With operations, the calling parent session. It must be the native caller."),
+			"operation":       map[string]any{"type": "string", "enum": []string{"operations", "observe", "record", "input", "workspace", "submit", "hook"}, "description": "The operation to perform, as listed in the tool description."},
+			"execution":       map[string]any{"type": "object", "description": "Reference of the issued execution."},
+			"observation":     map[string]any{"type": "object", "description": "With observe, the native observation of that execution."},
+			"arguments":       map[string]any{"type": "object", "description": "Arguments of the selected operation."},
+			"observeOnly":     flag("Record the observation without receiving other work or native interactions."),
+			"wake":            map[string]any{"type": "object", "description": "With operations, the native wake result of the calling parent and the executions it names."},
+			"hook_event_name": text("With hook, the name of the native event."), "cwd": text("With hook, the event's working directory."),
+			"session_id": text("With hook, the event's session."), "agent_id": text("With hook, the event's child agent."),
+			"transcript_path": text("With hook, the path of the event's transcript."), "turn_id": text("With hook, the event's turn."),
 		}, "operation"),
-		tool("select_intake", "Propose a saved configuration for this original intake and request the current host's native selection form. Only the actual user response records completion; a configuration name, ordinary permission approval or a model statement cannot do so. Missing native support, rejection or cancellation leaves the intake unselected and its panel open. Revalidate the exact candidate and complete saved configuration after interaction; current valid selection may be read and reused without repeating this call. Selection closes the corresponding panel but never authorizes or starts a workflow.", map[string]any{
-			"root": root, "intake": position("Original published intake position"), "configuration": map[string]any{"type": "string", "description": "Explicit saved configuration choice"},
-		}, "intake", "configuration"),
-		tool("confirm_start", "Start the workflow after the user explicitly confirms the displayed requirements, solution and saved configuration, with the complete material and exact revisions retained in the original intake in conversation. Call only after that reply; selecting a configuration alone is not startup authorization. A prior independent select_intake or panel selection for this exact published intake is required; configuration parameters, saved defaults and startup confirmation never create that choice. Complete requirement clarification, check the requirements and solution, and draft the route before intake configuration selection. Explicit precheck --clarification-complete records clarificationDigest for all current materials. This tool never creates or refreshes that marker; public Start rejects missing, invalid or outdated completion with a specific reason. The program revalidates the saved intake, selection, configuration and installation admission, then starts the run without a native confirmation form; existing CLI workflow start uses the same path when MCP is unavailable. Control decisions and native answers keep their separate native confirmations.", map[string]any{
-			"root": root, "intake": position("Original intake position published by workflow start --precheck"),
-			"summary":       map[string]any{"type": "string", "description": "Optional human-readable startup summary; it does not supply startup authorization."},
-			"baseSnapshot":  map[string]any{"type": "string", "description": "User-specified native base revision or immutable identity for the run; the program validates and binds it. Omitted uses the current native snapshot."},
-			"vcs":           map[string]any{"type": "string", "description": "Native VCS name, using the existing workflow start selection when omitted."},
-			"configuration": map[string]any{"type": "string", "description": "Saved configuration name or displayed position"},
+		tool("precheck_intake", "Check the requirement material before a run and publish it as a numbered intake, as workflow start --precheck does. Creates no run. "+
+			"The program first commits the selected documents, then rejects any other uncommitted change. "+
+			"Returns the intake position and how the program read the material: its requirements, acceptance conditions and plan draft. With clarificationComplete it also opens the first selection panel when panelSelection is enabled; the panel stays open after the call returns. Pass the returned notice on to the user.", map[string]any{
+			"root": root, "document": position("Position of the requirement document, needed only when there are several; requirement show lists them."),
+			"solutionDocument":      position("Position of a separate solution document, from workflow start --precheck --materials, which lists every project file. Defaults to the requirement document."),
+			"artifactDocuments":     map[string]any{"type": "array", "description": "Further documents to confirm and freeze with the requirement.", "items": position("Position in the same list as solutionDocument.")},
+			"vcs":                   text("Version control: git, svn or p4. Leave it out; the program recognizes the working copy, and asks for this when it cannot tell."),
+			"baseSnapshot":          text("Revision the run starts from, when the user names one. Defaults to the current revision."),
+			"clarificationComplete": flag("Set it once the requirement is clarified and the solution agreed with the user. It is recorded for exactly these materials."),
+		}),
+		tool("select_intake", "Let the user choose the configuration for an intake and create its run in the same call; call drive next. The choice is also the decision to start. A repair is continued by the program itself. "+
+			"While that intake has an open panel, the call waits for the panel, so first tell the user to choose there, or to close it and choose here. A choice already made is used without asking again; otherwise the call shows the intake and opens a short form. "+
+			"Only the user's own answer starts a run. After an interruption, or once the cause of a failed start is fixed, call it again: it continues from the recorded choice and never creates a second run for the intake.", map[string]any{
+			"root": root, "intake": position("Intake position returned by the precheck."),
+			"configuration": text("Saved configuration to propose, by name or displayed position. Leave it out while a panel is open or once the user has chosen; naming another one asks the user whether to change."), "presentation": presentation,
 		}, "intake"),
-		tool("confirm_control", "Request native confirmation of an original saved control candidate. The host directly submits that exact candidate; no approval is returned for the agent to submit.", map[string]any{
-			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
-			"summary":      map[string]any{"type": "string", "description": "One-sentence human-readable description of the operation being confirmed; hosts may show it in their permission prompt."},
-			"candidate":    position("Original confirmationCandidate position published by workflow next or replan"),
+		tool("confirm_control", "Submit a prepared candidate that the user has to decide in a confirmation window. The program opens the window through the host and acts only on the answer given there. "+
+			"Once accepted, the run continues and the result is the same as that of drive. To answer a work item, use drive.", map[string]any{
+			"root": root, "run": run, "summary": summary,
+			"candidate":    position("Candidate number returned by workflow_next or workflow replan."),
+			"installation": position(installation),
 			"presentation": presentation,
-		}, "candidate"),
-		tool("confirm_conversation", "Submit an original saved control candidate only after the user makes the corresponding decision in chat. For a requirement change, first freeze affected work, then edit and bind the complete revised material to the same Ask. For full tests, explain the exact original command, arguments, directory, environment and source and obtain separate authorization for that specific call; a plan approval or other decision is not authorization. A user's explicit cancellation can stop the run. The program validates the original candidate, current run, configuration, revisions and invocation but does not read or authenticate chat messages. Skipping selected nodes, returning to completed nodes and review-finding dispositions remain on the real user confirmation window. No native-form response is fabricated.", map[string]any{
-			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
-			"candidate":    position("Original confirmationCandidate position published by workflow next"),
+		}),
+		tool("confirm_conversation", "Submit a prepared candidate that the user has already decided in chat, for example a requirement change or cancelling the run. "+
+			"The program checks that the candidate still matches the run, its configuration and its revisions; it does not read the chat. "+
+			"A candidate that needs the user's own window, such as skipping selected nodes, returning to completed nodes or changing a review finding, opens that window instead and is refused where the host has none. "+
+			"Once accepted, the run continues and the result is the same as that of drive.", map[string]any{
+			"root": root, "run": run,
+			"candidate":    position("Candidate number returned by workflow_next or workflow replan."),
+			"installation": position(installation),
 			"presentation": presentation,
-		}, "candidate"),
-		tool("configure_conversation", "Apply the user's explicit chat choice to the existing saved configuration. Select one workflow node, QA mode or gate set. If the result requires confirmation, explain its returned feedback in chat and call again with the same choice and original digest; the user then decides in the native window. The exact scope, candidate and current effects are rechecked before writing. A direct choice saved in the actual configuration panel follows the panel's own path.", map[string]any{
-			"root": root, "scope": map[string]any{"type": "string", "enum": []string{"project", "user"}},
-			"configuration": map[string]any{"type": "string"}, "flowNode": map[string]any{"type": "string"},
-			"qaMode": map[string]any{"type": "string"}, "enabled": map[string]any{"type": "boolean"},
-			"gates":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"allGates": map[string]any{"type": "boolean"}, "noGates": map[string]any{"type": "boolean"},
-			"digest": map[string]any{"type": "string", "description": "Original returned change digest after explaining its feedback in chat"},
 		}),
-		tool("confirm_native", "Request native confirmation and delivery of an original saved answer to the displayed pending host interaction.", map[string]any{
-			"root": root, "run": position("Original top-level run position; may be omitted when only one run exists"),
-			"material": map[string]any{"type": "string", "description": "Exact original saved native decision payload; selects stable request identity instead of question/decision positions."},
-			"summary":  map[string]any{"type": "string", "description": "One-sentence human-readable description of the operation being confirmed; hosts may show it in their permission prompt."},
-			"child":    position("Original child position published by workflow show; omitted selects the master"),
-			"question": position("Original pending question position published by native show"),
-			"decision": position("Original saved decision position published by native respond"),
+		tool("configure_conversation", "Change a saved configuration as the user chose in chat. One call changes one workflow node, one QA mode or the gate set. "+
+			"A change that takes pending work away is not saved at first: the result explains its effects. Show them to the user as presentation describes, then repeat the same call to open the confirmation window.", map[string]any{
+			"root": root, "scope": map[string]any{"type": "string", "enum": []string{"project", "user"}, "description": "project (default) saves in this project's library, user in the library shared by all projects."},
+			"configuration": text("Configuration name or displayed position. Defaults to the active configuration."),
+			"flowNode":      text("Workflow node to switch, by name or displayed position. Set enabled as well."), "qaMode": text("QA mode to switch, by name or displayed position. Set enabled as well."),
+			"enabled":  flag("Whether that node or QA mode is on."),
+			"gates":    map[string]any{"type": "array", "description": "The complete set of gates to run, by name or displayed position.", "items": map[string]any{"type": "string"}},
+			"allGates": flag("Run every gate, instead of listing gates."), "noGates": flag("Run no gate, instead of listing gates."),
+			"presentation": presentation,
 		}),
-		tool("configure", "Open flow configuration panel and wait for its result without occupying the ordinary control-call slot; native confirmations remain exclusive. Library settings panels may open at any time. For intake, first complete requirement clarification from context and facts, ask only substantive gaps, state when no questions remain, and check the requirements and solution. Before the first intake panel, prepare this project's draft route in the formal requirement document solution using the formal-gates-plan block and explicitly precheck the same material with --clarification-complete after clarification is complete. The draft is for review and display, not development authorization. Before intake selection, use settings show, settings show --gates and one settings execution-options call without --execution-node (it lists every execution node with one native catalogue read per platform; do not query node by node) to enumerate current nodes and each choice/configuration option and its consequences; never hardcode node or value lists. Tell the user panel and conversation are not exclusive: while panel is open they may reply with choices, ask the agent to call configure, or run formal-gates config in a terminal; the panel remains available later. The program automatically opens the initial intake panel when workflow start --precheck --clarification-complete publishes a ready new candidate and panelSelection is enabled; the agent must not make a separate first configure call. Use configure later only when the user explicitly requests the panel. Conversation choices remain available without disabling panelSelection or closing the panel first. Save conversation choices through existing settings, then call select_intake with the original intake and saved configuration as a proposal. The program requires the current native selection form response, or a real interactive terminal for CLI workflow select; missing support, rejection or cancellation records no choice and leaves the panel open. Accepted selection binds the complete saved configuration value and current intake; changing that value requires a fresh selection. That step closes the corresponding intake window and resolves the original panel waiter; an explicit configure call returns selected. Only after explaining the current requirements and solution and receiving explicit conversation startup confirmation call confirm_start, which cannot create selection evidence. The panel remains open while its browser connection is alive; do not ask the user to click it again after a conversation selection. With no open panel, conversation selection does not start a panel service or open a browser window; the native selection form is still required. When the user says 打开面板 or asks to open the panel, actually call configure and use force if needed; do not only repeat instructions. With intake, selected records its explicit choice; neither panel save nor conversation selection approves startup or starts a formal workflow. Require an explicit conversation startup decision after explaining the current intake, and keep confirm_control native confirmation. Cancelled or superseded panel results alone do not start anything; a later explicit conversation choice must revalidate the current candidate, refresh/display it if stale, and obtain explicit conversation startup confirmation. If disabled/unavailable, explain the reason and use equivalent settings/conversation choices. During a run, edit its bound configuration; no rebinding. Read the route projection from precheck/window/show flow or drive run.flow; machine output retains the full Run field flowProgress. The projection includes routeChanges and planRevision; follow SKILL.md for route-change notification, summarize actual structural changes and tell the user they can say 打开面板 or run formal-gates config in the project terminal. Do not reopen the panel automatically. Added instances inherit the same saved role configuration, including disabled roles. Preserve existing topology/development-plan confirmation and host permissions. Mention the panel alongside existing approval/blockage/progress/completion messages, not in a separate unsolicited reminder.", map[string]any{
-			"root":   map[string]any{"type": "string", "description": "Project directory; defaults to the service's current directory."},
-			"intake": position("Original intake position published by workflow start --precheck"),
-			"runId":  map[string]any{"type": "string", "description": "Open or reuse the panel window bound to this run instead of an intake or library window."},
-			"force":  map[string]any{"type": "boolean", "description": "Open the panel even when panelSelection is disabled"},
+		tool("confirm_native", "Submit the user's answer to an executor's permission request, after native respond has saved it.", map[string]any{
+			"root": root, "run": run, "summary": summary,
+			"material": text("material path returned by native respond."),
+		}, "material"),
+		tool("configure", "Open the configuration panel, or reuse the open one, and wait until the user has finished there. Use it when the user asks for the panel; the first selection panel opens during the precheck. "+
+			"Returns how the window ended and what to do next.", map[string]any{
+			"root":   root,
+			"intake": position("Open the selection panel of this intake."),
+			"runId":  text("Open the panel of this run; edits are saved to the configuration the run is bound to."),
+			"force":  flag("Open the panel even when panelSelection is disabled."),
 		}),
 	}
 }
@@ -223,33 +579,102 @@ type confirmationCommand struct {
 	execute func([]string, IO) (int, error)
 }
 
+func workflowResumeCommand(root, id string, generation uint64) confirmationCommand {
+	args := []string{"--root", root, "--run-id", id}
+	if generation != 0 {
+		args = append(args, installedGenerationFlag, strconv.FormatUint(generation, 10))
+	}
+	return confirmationCommand{args, runWorkflowDrive}
+}
+
 func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm func(any) error, serveRoot, packageRoot string) (any, error) {
 	call, raw, err := newToolCall(name, raw, streams, confirm, serveRoot, packageRoot)
 	if err != nil {
 		return nil, err
 	}
+	// A display receipt, or a call repeated after its display, resumes the run
+	// that produced the card. The original reply has already been handled; only
+	// its requested group may reopen.
+	inline, source := call.inlineConfirmation, call.nativeSource
+	received := inline != nil && inline.callback != nil && inline.callback.resumesRun && inline.awaitingReceipt()
+	if received || source != nil && source.Resumes != "" && name != "resume_installed_run" {
+		var original struct {
+			Root        string
+			Reply       workflowReplyInput
+			Generation  uint64
+			ObserveOnly bool
+		}
+		if err := json.Unmarshal(raw, &original); err != nil {
+			return nil, err
+		}
+		if original.Reply.Choice == "reopen" {
+			call.reopen = original.Reply.Item
+		}
+		call.consumerObserveOnly = original.ObserveOnly
+		if received {
+			run := inline.callback.run
+			return call.run(workflowResumeCommand(run.root, run.id, original.Generation))
+		}
+		root, err := call.root(original.Root)
+		if err != nil {
+			return nil, err
+		}
+		return call.run(workflowResumeCommand(root, source.Resumes, 0))
+	}
 	var command confirmationCommand
 	switch name {
+	case "resume_installed_run":
+		var input struct {
+			Root        string `json:"root"`
+			RunID       string `json:"runId"`
+			Generation  uint64 `json:"generation"`
+			ObserveOnly bool   `json:"observeOnly"`
+		}
+		if err := harness.StrictDecode(raw, &input); err != nil {
+			return nil, err
+		}
+		root, err := call.root(input.Root)
+		if err != nil {
+			return nil, err
+		}
+		if input.RunID == "" {
+			return nil, fmt.Errorf("original run is required")
+		}
+		call.consumerObserveOnly = input.ObserveOnly
+		command = workflowResumeCommand(root, input.RunID, input.Generation)
+		command.args = append(command.args, "--machine")
+		reply := harness.MCPToolResult{}
+		err = call.execute(command)
+		if call.output.Len() != 0 {
+			reply.Program = json.RawMessage(call.output.Bytes())
+		}
+		return reply, err
 	case "program_source":
 		return programSourceResult(raw)
-	case "worker":
+	case host.WorkerTool:
 		return call.worker(raw)
 	case "configure":
 		return call.configure(raw)
 	case "configure_conversation":
-		return call.configureConversation(raw)
+		command, err = call.configurationChoiceCommand(raw)
+	case "settings":
+		command, err = call.settingsCommand(raw, packageRoot)
+	case "workflow_next":
+		command, err = call.nextCommand(raw)
 	case "drive":
 		command, err = call.driveCommand(raw)
+	case "precheck_intake":
+		command, err = call.precheckIntakeCommand(raw, packageRoot)
 	case "select_intake":
-		command, err = call.selectIntakeCommand(raw)
-	case "confirm_start":
-		command, err = call.startCommand(raw, packageRoot)
+		command, err = call.selectIntakeCommand(raw, packageRoot)
+	case "repair":
+		command, err = call.repairCommand(raw, packageRoot)
 	case "confirm_control":
 		command, err = call.controlCommand(raw, false)
 	case "confirm_conversation":
 		command, err = call.controlCommand(raw, true)
 	case "confirm_native":
-		command, err = call.nativeAnswerCommand(raw)
+		command, err = call.nativeMaterialCommand(raw)
 	default:
 		return nil, fmt.Errorf("unknown confirmation tool %q", name)
 	}
@@ -259,20 +684,29 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 	return call.run(command)
 }
 
-// newToolCall binds a tool call to the serving host connection and
-// takes the caller's presentation out of its arguments.
+// newToolCall binds a tool call to the serving host connection, holds its
+// arguments to the tool's declaration and takes the caller's presentation out.
 func newToolCall(name string, raw json.RawMessage, streams IO, confirm func(any) error, serveRoot, packageRoot string) (*toolCall, json.RawMessage, error) {
 	call := &toolCall{serveRoot: serveRoot}
-	call.IO = IO{Stdin: bytes.NewReader(nil), Stdout: &call.output, Stderr: &call.diagnostics, Context: streams.Context, confirmation: confirm, nativeForm: confirm, nativePermission: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
+	call.IO = IO{Application: streams.Application, Services: streams.Services, Stdin: bytes.NewReader(nil), Stdout: &call.output, Stderr: &call.diagnostics, Context: streams.Context, consumerContext: streams.consumerContext, consumerWaits: streams.consumerWaits, consumerRuns: streams.consumerRuns, confirmation: confirm, nativeForm: confirm, owner: streams.owner, panelCtl: streams.panelCtl}
+	call.installedResume = streams.installedResume
+	call.consumerOwner = streams.consumerOwner
+	call.servingExecutable = streams.servingExecutable
 	call.userReply = &workflowUserReply{}
+	call.hostFacts = &workflowHostFacts{}
+	for _, entry := range confirmationTools() {
+		if tool := entry.(map[string]any); tool["name"] == name {
+			var err error
+			if raw, err = harness.DeclaredArguments(raw, tool["inputSchema"].(map[string]any)); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, nil, err
 	}
 	if declaration, exists := fields["presentation"]; exists {
-		if name != "drive" && name != "confirm_control" && name != "confirm_conversation" {
-			return nil, nil, fmt.Errorf("presentation belongs to the controlling drive or original control confirmation")
-		}
 		if err := harness.StrictDecode(declaration, &call.presentation); err != nil {
 			return nil, nil, err
 		}
@@ -283,27 +717,39 @@ func newToolCall(name string, raw json.RawMessage, streams IO, confirm func(any)
 		}
 	}
 	call.nativeChild, call.nativeChildAvailable = streams.nativeChild, streams.nativeChildAvailable
+	call.nativeChildStart = streams.nativeChildStart
+	call.nativeWake = streams.nativeWake
 	call.nativeControl = streams.nativeControl
+	call.nativeCommand = streams.nativeCommand
 	call.nativeSource = streams.nativeSource
-	call.nativeTurn = streams.nativeTurn
+	call.nativeCall = streams.nativeCall
 	call.nativeMetadata = streams.nativeMetadata
-	call.nativeConfirmation = func(ctx context.Context) func(any) error {
-		return harness.ConfirmationWithContext(ctx, confirm)
+	call.nativeTool, call.nativeArguments = streams.nativeTool, streams.nativeArguments
+	call.nativeConfirmation = streams.nativeConfirmation
+	call.inlineConfirmation = streams.inlineConfirmation
+	if call.nativeConfirmation == nil && confirm != nil {
+		call.nativeConfirmation = func(ctx context.Context, _ string, value any) error {
+			return harness.ConfirmationWithContext(ctx, confirm)(value)
+		}
 	}
-	// Native controls and answers use the serving host's channel. Startup and
-	// requirement changes carry the user's explicit conversational decision.
-	if name != "confirm_start" && name != "confirm_conversation" {
-		if admission, err := validate.ResolveEngineAdmission(serveRoot, packageRoot); err == nil {
-			if descriptor, derr := host.Lookup(admission.Provider); derr == nil {
-				call.confirmationChannel = descriptor.Confirmation
+
+	// Native controls and answers use the serving host's channel. Requirement
+	// changes consume their existing user decision.
+	if name != "confirm_conversation" && name != "configure" {
+		descriptor, err := host.Lookup(call.connectionProvider())
+		if err != nil {
+			if admission, err := installation.ResolveEngineAdmission(serveRoot, packageRoot); err == nil {
+				descriptor, _ = host.Lookup(admission.Provider)
 			}
 		}
+		call.confirmationChannel = descriptor.Confirmation
 		if call.confirmationChannel == host.ConfirmationHostPermission {
 			call.confirmation = nil
 			if name == "confirm_control" || name == "confirm_native" {
-				call.confirmation = workflowInteractionConfirmation(call.IO, func(any) error { return nil })
+				call.confirmation = workflowInteractionConfirmation(call.IO, func(any) error {
+					return nil
+				})
 			}
-			call.nativePermission = nil
 		}
 	}
 	return call, raw, nil
@@ -324,12 +770,113 @@ func (call *toolCall) root(root string) (string, error) {
 	return filepath.Abs(root)
 }
 
-func programSourceResult(raw json.RawMessage) (any, error) {
+// scope uses the original public selection without replacing its validation or
+// its choice response when no actual run is selected.
+func (call *toolCall) scope(name string, raw json.RawMessage, caller host.Call) string {
+	var input struct {
+		Root           string
+		Run, Candidate int
+		Installation   int
+		Material       string
+		Continuation   string
+		Reply          workflowReplyInput
+	}
+	if json.Unmarshal(raw, &input) != nil {
+		return ""
+	}
+	if input.Installation != 0 {
+		return ""
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return ""
+	}
+	var runID string
+	switch name {
+	case host.WorkerTool:
+		var worker workflowWorkerInput
+		if json.Unmarshal(raw, &worker) != nil {
+			return ""
+		}
+		if harness.IsHostWorkerOperation(worker.Operation) {
+			connection, err := call.root("")
+			if err != nil {
+				return ""
+			}
+			owner, operation, err := call.Application.ResolveCallingWorker(call.Context, connection, caller, false)
+			if err != nil {
+				return ""
+			}
+			root, err := panel.CanonicalRoot(owner.Root())
+			if err != nil {
+				return ""
+			}
+			return root + "\x00" + operation.Ref.RunID
+		}
+		runID = worker.runID()
+		if runID == "" {
+			return ""
+		}
+	case "drive":
+		runID = input.Continuation
+		if input.Reply.Item != "" {
+			runID, _, err = app.WorkIdentity(input.Reply.Item)
+			if err != nil {
+				return ""
+			}
+		}
+	}
+	if runID != "" {
+		owner, err := call.Application.Open(root, runID)
+		if err != nil {
+			return ""
+		}
+		root, err := panel.CanonicalRoot(owner.Root())
+		if err != nil {
+			return ""
+		}
+		return root + "\x00" + runID
+	}
+	id := ""
+	owner, selected, err := call.selectWorkflowRun(root, &id, input.Run, io.Discard)
+	if err != nil || !selected || owner == nil {
+		return ""
+	}
+	root, err = panel.CanonicalRoot(root)
+	if err != nil {
+		return ""
+	}
+	switch name {
+	case "confirm_control", "confirm_conversation":
+		path, selected, err := selectOriginalPayload(workflowPayloadDirectory(root, id, "control"), input.Candidate, io.Discard)
+		if err != nil || !selected {
+			return ""
+		}
+		candidate, err := readSubmitCandidate(nil, path, nil, owner, root, id)
+		if err != nil {
+			return ""
+		}
+		id = candidate.Run.RunID
+	case "confirm_native":
+		id, _, err = nativeMaterialRun(owner, input.Material)
+		if err != nil {
+			return ""
+		}
+	}
+	return root + "\x00" + id
+}
+
+func programSourceResult(raw json.RawMessage) (harness.MCPToolResult, error) {
 	var input struct{}
 	if err := harness.StrictDecode(raw, &input); err != nil {
-		return nil, err
+		return harness.MCPToolResult{}, err
 	}
-	return map[string]any{"source": validate.CodexWorkerProgram(), "instruction": "Load this source in one allowed Code Mode cell using AsyncFunction(tools, ALL_TOOLS, input), passing the actual tools and original root/run selection plus sourceTool. At HOST_FEEDBACK or REVIEW_FEEDBACK, explain the current problem and concrete remedy in chat, then call the program again with the original feedback response and presentation: [{source: 1}]. At USER_REPLY, read the user's original input, then carry its feedbackSources when continuing; an unpresented reply is returned again. Sources select the interaction only and never establish identity, permission, or a user decision. Return the original MCP response unchanged; do not invent child identities."}, nil
+	const inputPlaceholder = "<JSON string containing the input object>"
+	instruction := "For normal work call drive and run the complete cell it returns once, unchanged. " +
+		"To submit a saved candidate, run the code below as one Code Mode cell. Only replace " + inputPlaceholder + " with JSON.stringify(JSON.stringify(input)), where input holds the original root, run and candidate. The cell loads the source itself; do not paste or eval the source yourself. " +
+		"confirmationTool in input defaults to confirm_control; set it to confirm_conversation when the user has already decided in chat."
+	return harness.MCPToolResult{Text: instruction + "\n```js\n" + host.CodexWorkerCell(inputPlaceholder) + "\n```",
+		Program: map[string]string{"source": validate.CodexWorkerProgram()}}, nil
 }
 
 func (call *toolCall) worker(raw json.RawMessage) (any, error) {
@@ -337,12 +884,15 @@ func (call *toolCall) worker(raw json.RawMessage) (any, error) {
 	if err := harness.StrictDecode(raw, &input); err != nil {
 		return nil, err
 	}
-	if input.Material == "" || input.Root != "" {
-		root, err := call.root(input.Root)
-		if err != nil {
-			return nil, err
-		}
-		input.Root = root
+	if input.ObserveOnly || input.Operation != "operations" && input.Operation != "observe" {
+		call.inlineConfirmation = nil
+	}
+	var err error
+	if input.connectionRoot, err = call.root(""); err != nil {
+		return nil, err
+	}
+	if input.Root, err = call.root(input.Root); err != nil {
+		return nil, err
 	}
 	return callWorkflowWorker(input, call.IO)
 }
@@ -377,61 +927,71 @@ func (call *toolCall) configure(raw json.RawMessage) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return call.panelCtl.configure(ctx, root, intake, input.RunID, input.Force)
-}
-
-func (call *toolCall) configureConversation(raw json.RawMessage) (any, error) {
-	var input workflowConfigurationChoice
-	if err := harness.StrictDecode(raw, &input); err != nil {
-		return nil, err
-	}
-	root, err := call.root(input.Root)
+	result, err := call.panelCtl.configure(ctx, root, intake, input.RunID, input.Force, call.connectionProvider())
 	if err != nil {
 		return nil, err
 	}
-	input.Root = root
-	return workflowConfigurationConversation(call.IO, input)
+	switch {
+	case intake != 0:
+		return harness.MCPToolResult{Text: intakePanelText(call.IO, result, intake)}, nil
+	case result.Status == "disabled", result.Status == "unavailable":
+		return harness.MCPToolResult{Text: "配置面板没有打开：" + result.Reason}, nil
+	}
+	return harness.MCPToolResult{Text: "配置面板已结束：" + result.Reason + "。用户在面板里保存过的修改已经生效，用 settings 查看。"}, nil
+}
+
+func (call *toolCall) configurationChoiceCommand(raw json.RawMessage) (confirmationCommand, error) {
+	var input workflowConfigurationChoice
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	var err error
+	if input.Root, err = call.root(input.Root); err != nil {
+		return confirmationCommand{}, err
+	}
+	return confirmationCommand{execute: func(_ []string, streams IO) (int, error) {
+		return runConfigurationChoice(streams, input)
+	}}, nil
 }
 
 func (call *toolCall) driveCommand(raw json.RawMessage) (confirmationCommand, error) {
 	var input struct {
-		Root           string                           `json:"root"`
-		Run            int                              `json:"run"`
-		DispatchErrors []facade.HostWorkerDispatchError `json:"dispatchErrors"`
+		Reply        json.RawMessage `json:"reply"`
+		Root         string          `json:"root"`
+		Run          int             `json:"run"`
+		Continuation string          `json:"continuation"`
 	}
 	if err := harness.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
-	}
-	if input.Run < 0 {
-		return confirmationCommand{}, fmt.Errorf("select an original top-level run position")
 	}
 	root, err := call.root(input.Root)
 	if err != nil {
 		return confirmationCommand{}, err
 	}
-	for _, report := range input.DispatchErrors {
-		if !workflowCodeModeConfirmation(call.IO) {
-			return confirmationCommand{}, fmt.Errorf("native dispatch errors require the original controlling Code Mode transport")
+	if len(input.Reply) != 0 {
+		if input.Run != 0 || input.Continuation != "" {
+			return confirmationCommand{}, fmt.Errorf("use reply.item without a run position or continuation")
 		}
-		f, original, err := facade.OpenWorkerMaterial(report.Material.Path)
-		if err != nil {
-			return confirmationCommand{}, err
-		}
-		if original != report.Material {
-			return confirmationCommand{}, fmt.Errorf("native dispatch error differs from its original material")
-		}
-		if err := f.RecordHostWorkerDispatchError(root, report, call.nativeMetadata); err != nil {
-			return confirmationCommand{}, err
-		}
+		return confirmationCommand{[]string{"--root", root, "--reply", string(input.Reply)}, runWorkflowDrive}, nil
+	}
+	if input.Run < 0 || input.Run != 0 && input.Continuation != "" {
+		return confirmationCommand{}, fmt.Errorf("select a top-level run position or use the program continuation")
+	}
+	if input.Continuation != "" {
+		return confirmationCommand{[]string{"--root", root, "--run-id", input.Continuation}, runWorkflowDrive}, nil
 	}
 	return confirmationCommand{[]string{"--root", root, "--run", strconv.Itoa(input.Run)}, runWorkflowDrive}, nil
 }
 
-func (call *toolCall) selectIntakeCommand(raw json.RawMessage) (confirmationCommand, error) {
+func (call *toolCall) precheckIntakeCommand(raw json.RawMessage, packageRoot string) (confirmationCommand, error) {
 	var input struct {
-		Root          string `json:"root"`
-		Intake        int    `json:"intake"`
-		Configuration string `json:"configuration"`
+		Root                  string `json:"root"`
+		Document              int    `json:"document"`
+		SolutionDocument      int    `json:"solutionDocument"`
+		ArtifactDocuments     []int  `json:"artifactDocuments"`
+		VCS                   string `json:"vcs"`
+		BaseSnapshot          string `json:"baseSnapshot"`
+		ClarificationComplete bool   `json:"clarificationComplete"`
 	}
 	if err := harness.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
@@ -440,65 +1000,84 @@ func (call *toolCall) selectIntakeCommand(raw json.RawMessage) (confirmationComm
 	if err != nil {
 		return confirmationCommand{}, err
 	}
-	return confirmationCommand{[]string{"--root", root, "--intake", strconv.Itoa(input.Intake), "--configuration", input.Configuration}, runWorkflowSelect}, nil
-}
-
-func (call *toolCall) startCommand(raw json.RawMessage, packageRoot string) (confirmationCommand, error) {
-	var input struct {
-		Root          string `json:"root"`
-		Intake        int    `json:"intake"`
-		Summary       string `json:"summary"`
-		BaseSnapshot  string `json:"baseSnapshot"`
-		VCS           string `json:"vcs"`
-		Configuration string `json:"configuration"`
+	args := []string{"--root", root, "--precheck"}
+	if input.ClarificationComplete {
+		args = append(args, "--clarification-complete")
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
-		return confirmationCommand{}, err
+	if input.Document != 0 {
+		args = append(args, "--document", strconv.Itoa(input.Document))
 	}
-	if input.Intake < 1 {
-		return confirmationCommand{}, fmt.Errorf("select an original intake position")
+	if input.SolutionDocument != 0 {
+		args = append(args, "--solution-document", strconv.Itoa(input.SolutionDocument))
 	}
-	root, err := call.root(input.Root)
-	if err != nil {
-		return confirmationCommand{}, err
-	}
-	var identity [16]byte
-	if _, err := rand.Read(identity[:]); err != nil {
-		return confirmationCommand{}, err
-	}
-	args := []string{"--root", root, "--run-id", fmt.Sprintf("run-%x", identity), "--intake", strconv.Itoa(input.Intake)}
-	if input.BaseSnapshot != "" {
-		args = append(args, "--base-snapshot", input.BaseSnapshot)
+	for _, position := range input.ArtifactDocuments {
+		args = append(args, "--artifact-document", strconv.Itoa(position))
 	}
 	if input.VCS != "" {
 		args = append(args, "--vcs", input.VCS)
 	}
-	configuration, err := facade.StartConfiguration(root, input.Configuration)
-	if err != nil {
-		return confirmationCommand{}, err
+	if input.BaseSnapshot != "" {
+		args = append(args, "--base-snapshot", input.BaseSnapshot)
 	}
-	args = append(args, "--configuration", configuration.ConfigurationName)
 	if packageRoot != "" {
 		args = append(args, "--package-root", packageRoot)
 	}
 	return confirmationCommand{args, runWorkflowStart}, nil
 }
 
-// controlCommand submits a saved control candidate, either through the
-// serving host's confirmation or as the user's decision in conversation, which
-// carries no host summary.
-func (call *toolCall) controlCommand(raw json.RawMessage, conversation bool) (confirmationCommand, error) {
+func (call *toolCall) selectIntakeCommand(raw json.RawMessage, packageRoot string) (confirmationCommand, error) {
 	var input struct {
-		Root      string  `json:"root"`
-		Run       int     `json:"run"`
-		Summary   *string `json:"summary"`
-		Candidate int     `json:"candidate"`
+		Root          string `json:"root"`
+		Intake        int    `json:"intake"`
+		Configuration string `json:"configuration"`
 	}
 	if err := harness.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
-	if conversation && input.Summary != nil {
-		return confirmationCommand{}, fmt.Errorf("a conversation decision carries no host summary")
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	call.startSourceRoot, err = call.root("")
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	args := []string{"--root", root, "--intake", strconv.Itoa(input.Intake)}
+	if input.Configuration != "" {
+		args = append(args, "--configuration", input.Configuration)
+	}
+	if packageRoot != "" {
+		args = append(args, "--package-root", packageRoot)
+	}
+	return confirmationCommand{args, runIntakeSelection}, nil
+}
+
+// controlCommand submits a saved control candidate, either through the
+// serving host's confirmation or as the user's decision in conversation. An
+// accepted decision continues through the same consumer and host dispatch loop
+// as drive to the next real boundary.
+func (call *toolCall) controlCommand(raw json.RawMessage, conversation bool) (confirmationCommand, error) {
+	var input struct {
+		Root         string  `json:"root"`
+		Run          int     `json:"run"`
+		Summary      *string `json:"summary"`
+		Candidate    int     `json:"candidate"`
+		Installation int     `json:"installation"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	if input.Installation != 0 {
+		if input.Installation < 1 || input.Candidate != 0 || input.Run != 0 || input.Summary != nil {
+			return confirmationCommand{}, fmt.Errorf("select one original installation candidate without workflow control fields")
+		}
+		root, err := call.root(input.Root)
+		if err != nil {
+			return confirmationCommand{}, err
+		}
+		return confirmationCommand{execute: func(_ []string, streams IO) (int, error) {
+			return confirmInstallUpgrade(streams, root, input.Installation, conversation)
+		}}, nil
 	}
 	if input.Candidate < 1 {
 		return confirmationCommand{}, fmt.Errorf("select an original control candidate position")
@@ -511,136 +1090,106 @@ func (call *toolCall) controlCommand(raw json.RawMessage, conversation bool) (co
 	if conversation {
 		args = append(args, "--conversation")
 	}
-	return confirmationCommand{append(args, "--single-step"), runWorkflowSubmit}, nil
+	return confirmationCommand{args, runWorkflowSubmit}, nil
 }
 
-func (call *toolCall) nativeAnswerCommand(raw json.RawMessage) (confirmationCommand, error) {
+func (call *toolCall) nativeMaterialCommand(raw json.RawMessage) (confirmationCommand, error) {
 	var input struct {
 		Root     string `json:"root"`
 		Run      int    `json:"run"`
 		Summary  string `json:"summary"`
-		Child    int    `json:"child"`
-		Question int    `json:"question"`
-		Decision int    `json:"decision"`
 		Material string `json:"material"`
 	}
 	if err := harness.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
-	if input.Material == "" && (input.Question < 1 || input.Decision < 1 || input.Child < 0) {
-		return confirmationCommand{}, fmt.Errorf("select original native question, decision and child positions")
-	}
 	root, err := call.root(input.Root)
 	if err != nil {
 		return confirmationCommand{}, err
 	}
-	if input.Material != "" {
-		if input.Question != 0 || input.Decision != 0 || input.Child != 0 {
-			return confirmationCommand{}, fmt.Errorf("select an exact native decision material or displayed positions")
-		}
-		return call.nativeMaterialCommand(root, input.Run, input.Material)
-	}
-	args := []string{"respond", "--root", root, "--question", strconv.Itoa(input.Question), "--decision", strconv.Itoa(input.Decision)}
-	if input.Child == 0 {
-		args = append(args, "--run", strconv.Itoa(input.Run))
-	} else {
-		runs, err := call.controlRuns(root, input.Run, "select a current top-level run")
-		if err != nil {
-			return confirmationCommand{}, err
-		}
-		if input.Child >= len(runs) {
-			return confirmationCommand{}, fmt.Errorf("select a current child position")
-		}
-		args = append(args, "--run-id", runs[input.Child].RunID)
-	}
-	return confirmationCommand{args, runNativeInteraction}, nil
-}
-
-// nativeMaterialCommand answers with an exact saved decision, which must
-// belong to a pending request of the selected run.
-func (call *toolCall) nativeMaterialCommand(root string, run int, material string) (confirmationCommand, error) {
-	candidate, err := harness.ReadNativeAnswerCandidate(material)
+	owner, selected, err := call.selectWorkflowRun(root, new(string), input.Run, &call.output)
 	if err != nil {
 		return confirmationCommand{}, err
 	}
-	runs, err := call.controlRuns(root, run, "select the original native decision's top-level run")
+	if !selected || owner == nil {
+		return confirmationCommand{}, errors.New("select the original native request's top-level run")
+	}
+	material := input.Material
+	_, decision, err := nativeMaterialRun(owner, material)
 	if err != nil {
 		return confirmationCommand{}, err
 	}
-	bound := false
-	for _, run := range runs {
-		matched, err := harness.NativeAnswerBelongsToRun(filepath.Join(root, facade.EngineNamespace, run.RunID), candidate)
-		if err != nil {
-			return confirmationCommand{}, err
+	return confirmationCommand{execute: func(_ []string, streams IO) (int, error) {
+		if err := decision.Submit(string(streams.confirmationChannel), streams.confirmation); err != nil {
+			return 1, err
 		}
-		bound = bound || matched
-	}
-	if !bound {
-		return confirmationCommand{}, fmt.Errorf("native decision does not belong to the selected run's original pending request")
-	}
-	return confirmationCommand{[]string{"--decision-file", material}, func(args []string, streams IO) (int, error) {
-		return harness.NativeRespondWithConfirmation(args, streams.Stderr, string(streams.confirmationChannel), streams.confirmation), nil
+		return printText(streams.Stdout, "用户的答复已交给提问的执行者。")
 	}}, nil
 }
 
-// controlRuns lists the selected top-level run and its children; the run
-// choices print to the call's output when the selection is ambiguous.
-func (call *toolCall) controlRuns(root string, run int, unselected string) ([]facade.Run, error) {
-	id := ""
-	owner, selected, err := selectWorkflowRun(root, &id, run, &call.output)
+func nativeMaterialRun(owner *app.Application, material string) (string, *harness.NativeDecisionFile, error) {
+	if material == "" {
+		return "", nil, errors.New("select the exact material from native respond")
+	}
+	decision, err := harness.ReadNativeDecisionMaterial(material)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	if !selected || owner == nil {
-		return nil, errors.New(unselected)
+	runs, err := owner.ControlRunStates()
+	if err != nil {
+		return "", nil, err
 	}
-	return owner.ControlRuns()
+	for _, run := range runs {
+		matched, err := harness.NativeAnswerBelongsToRun(filepath.Join(owner.Root(), app.EngineNamespace, run.RunID), decision.NativeAnswerCandidate)
+		if err != nil {
+			return "", nil, err
+		}
+		if matched {
+			return run.RunID, decision, nil
+		}
+	}
+	return "", nil, fmt.Errorf("native material does not belong to the selected run's original pending request")
 }
 
-// run executes the command and turns its result, a user reply it collected
-// or the feedback it requires into the tool response.
-func (call *toolCall) run(command confirmationCommand) (any, error) {
+// execute runs the command. A refusal explains itself in the diagnostics.
+func (call *toolCall) execute(command confirmationCommand) error {
 	code, err := command.execute(command.args, call.IO)
-	if err != nil || code != 0 {
-		view := map[string]any{}
-		_ = json.Unmarshal(call.output.Bytes(), &view)
-		if view == nil {
-			view = map[string]any{}
-		}
-		if _, reported := view["userReply"]; !reported && call.userReply.RunID != "" {
-			sources, _ := view["feedbackSources"].([]any)
-			view["userReply"], view["feedbackSources"] = call.userReply, append(sources, workflowReplySource(*call.userReply))
-		}
-		var replyRequired *harness.FormReplyRequired
-		if errors.As(err, &replyRequired) && call.userReply.RunID != "" {
-			view["boundary"], view["feedback"] = "USER_REPLY", replyRequired.Error()
-			return view, nil
-		}
-		if workflowResultUserReply(view) {
-			failure := err
-			if failure == nil {
-				failure = fmt.Errorf("confirmation was not executed: %s", call.diagnostics.String())
-			}
-			view["boundary"], view["error"] = "BLOCKED", failure.Error()
-			return view, failure
-		}
+	if err == nil && code != 0 {
+		err = fmt.Errorf("confirmation was not executed: %s", call.diagnostics.String())
 	}
-	if err != nil {
-		var feedback *workflowControlFeedbackRequired
-		if errors.As(err, &feedback) {
-			return map[string]any{"boundary": "HOST_FEEDBACK", "feedback": feedback.feedback, "feedbackSources": feedback.sources}, nil
+	return err
+}
+
+// run executes the command and answers with what it told the conversation and
+// the facts its host acts on. A question that needs its text shown first is an
+// answer too; a failure keeps the reply the user already gave.
+func (call *toolCall) run(command confirmationCommand) (harness.MCPToolResult, error) {
+	err := call.execute(command)
+	reply := harness.MCPToolResult{Text: strings.TrimSpace(call.output.String()), Program: *call.hostFacts}
+	if err == nil {
+		return reply, nil
+	}
+	answered := call.userReply.RunID != ""
+	var pending workflowConsumption
+	var replyRequired *harness.FormReplyRequired
+	var control *workflowControlFeedbackRequired
+	switch {
+	case answered && errors.As(err, &replyRequired):
+		pending = workflowConsumption{Boundary: workflowUserReplyBoundary, Feedback: replyRequired.Error(),
+			FeedbackSources: []map[string]string{workflowReplySource(*call.userReply)}, UserReply: call.userReply}
+	case answered:
+		if text := call.userReply.text(); !strings.Contains(reply.Text, text) {
+			reply.Text = strings.TrimPrefix(reply.Text+"\n\n"+text, "\n\n")
 		}
-		var reviewFeedback *workflowReviewFeedbackRequired
-		if errors.As(err, &reviewFeedback) {
-			return map[string]any{"boundary": "HOST_FEEDBACK", "feedback": reviewFeedback.feedback, "feedbackSources": reviewFeedback.sources}, nil
+		return reply, err
+	case errors.As(err, &control):
+		pending = workflowConsumption{Boundary: workflowHostFeedback, Feedback: control.feedback, FeedbackProblem: control.problem, FeedbackSources: control.sources, programShows: programShowsConfirmation(call.IO)}
+		if call.inlineConfirmation != nil {
+			call.inlineConfirmation.display = control.display
 		}
-		return nil, err
+	default:
+		return reply, err
 	}
-	if code != 0 {
-		return nil, fmt.Errorf("confirmation was not executed: %s", call.diagnostics.String())
-	}
-	if json.Valid(call.output.Bytes()) {
-		return json.RawMessage(call.output.Bytes()), nil
-	}
-	return map[string]any{"output": call.output.String()}, nil
+	told := pending.conversation(nil, "")
+	return harness.MCPToolResult{Text: told.text(), Program: workflowHostFacts{FeedbackDeliveries: told.deliveries, Answers: told.answers}}, nil
 }

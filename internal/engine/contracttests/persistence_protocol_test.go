@@ -10,14 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/decision"
+	"formal-gates/internal/app/runstate"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/runtime"
 	"formal-gates/internal/engine/testkit"
-	definition "formal-gates/internal/engine/testkit/workflow"
+	testWorkflow "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/workflow"
 )
 
 const (
@@ -52,22 +50,22 @@ func protocolSave(t *testing.T, store *persistence.Store, revision uint64, conte
 	return result
 }
 
-func protocolEngine(t *testing.T, collect func() (string, error)) (*protocol.Engine, protocol.Observation) {
+func protocolEngine(t *testing.T, collect func() (string, error)) (*runstate.Control, runstate.Observation) {
 	t.Helper()
 	store := protocolStore(t, t.TempDir(), nil)
-	compiled, err := compiler.Compile(definition.Workflow(), definition.Registry())
+	compiled, err := definition.Compile(testWorkflow.Workflow(), testWorkflow.Registry())
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	engine, err := protocol.New(store, protocol.Config{InternalSteps: testkit.InternalSteps(),
+	engine, err := runstate.New(store, workflow.Config{InternalSteps: testkit.InternalSteps(),
 		Definition: compiled,
-		Registry:   definition.Registry(),
+		Registry:   testWorkflow.Registry(),
 		Capacity:   2,
-	})
+	}, runstate.Sources{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
-	view, err := decision.NewState(definition.Version, runtime.PhaseIntakeRegistered)
+	view, err := workflow.NewPlanningState(testWorkflow.Version, workflow.PhaseIntakeRegistered)
 	if err != nil {
 		t.Fatalf("decision.NewState: %v", err)
 	}
@@ -78,7 +76,7 @@ func protocolEngine(t *testing.T, collect func() (string, error)) (*protocol.Eng
 	return engine, input
 }
 
-func protocolSubmit(t *testing.T, engine *protocol.Engine, input protocol.Observation, event protocol.Event) protocol.Acceptance {
+func protocolSubmit(t *testing.T, engine *runstate.Control, input runstate.Observation, event workflow.Event) workflow.Acceptance {
 	t.Helper()
 	acceptance, err := engine.Submit(event, input)
 	if err != nil {
@@ -87,18 +85,9 @@ func protocolSubmit(t *testing.T, engine *protocol.Engine, input protocol.Observ
 	return acceptance
 }
 
-func protocolLifecycleEvent(t *testing.T, id protocol.EventID, identity, name string) protocol.Event {
-	t.Helper()
-	event, err := protocol.NewLifecycleEventEvent(id, "fake-host", identity, name)
-	if err != nil {
-		t.Fatalf("NewLifecycleEventEvent: %v", err)
-	}
-	return event
-}
-
 func protocolRejectionCode(t *testing.T, err error) string {
 	t.Helper()
-	var rejected *protocol.RejectedError
+	var rejected *workflow.RejectedError
 	if !errors.As(err, &rejected) {
 		t.Fatalf("error %v is not a protocol rejection", err)
 	}
@@ -130,7 +119,7 @@ func TestEngineBaseEnvelopeIdentityRejectsEachFieldBeforeWrite(t *testing.T) {
 		{"missing writer", "writer", true, ""},
 		{"wrong writer", "writer", false, "legacy"},
 		{"missing state schema", "stateSchemaVersion", true, ""},
-		{"old state schema", "stateSchemaVersion", false, "0"},
+		{"old state schema", "stateSchemaVersion", false, "5"},
 		{"missing workflow definition", "workflowDefinitionVersion", true, ""},
 		{"old workflow definition", "workflowDefinitionVersion", false, "1"},
 		{"zero workflow definition", "workflowDefinitionVersion", false, "0"},
@@ -218,12 +207,9 @@ func TestEngineEveryDurableCrashWindowConverges(t *testing.T) {
 		{persistence.FaultTempSyncAfter, persistence.RecoveryClean, 1, "baseline"},
 		{persistence.FaultIntentBefore, persistence.RecoveryClean, 1, "baseline"},
 		{persistence.FaultIntentAfter, persistence.RecoveryRecovered, 2, "candidate"},
-		{persistence.FaultReplaceBefore, persistence.RecoveryRecovered, 2, "candidate"},
 		{persistence.FaultExecuteBefore, persistence.RecoveryRecovered, 2, "candidate"},
-		{persistence.FaultReplaceAfter, persistence.RecoveryCommitted, 2, "candidate"},
 		{persistence.FaultExecuteAfter, persistence.RecoveryCommitted, 2, "candidate"},
 		{persistence.FaultObserveBefore, persistence.RecoveryCommitted, 2, "candidate"},
-		{persistence.FaultReconcileBefore, persistence.RecoveryCommitted, 2, "candidate"},
 		{persistence.FaultCommitResponseLost, persistence.RecoveryClean, 2, "candidate"},
 	}
 	for _, tc := range cases {
@@ -286,60 +272,37 @@ func TestEngineEveryDurableCrashWindowConverges(t *testing.T) {
 // recoverable class permits that route.
 func TestEngineFailureRoutingIsClosedAndNonAgentByDefault(t *testing.T) {
 	cases := []struct {
-		class  authoring.FailureClass
-		action protocol.RecoveryAction
+		class  definition.FailureClass
+		action workflow.RecoveryAction
 	}{
-		{authoring.FailureTransientEngine, protocol.RecoveryResumeAttempt},
-		{authoring.FailureBusinessReject, protocol.RecoveryFail},
-		{authoring.FailureUserActionRequired, protocol.RecoveryAsk},
-		{authoring.FailureSideEffectUnknown, protocol.RecoveryReconcile},
-		{authoring.FailureInvariantViolation, protocol.RecoveryFail},
-		{authoring.FailureBlockedBug, protocol.RecoveryFail},
-		{authoring.FailureAgentRecoverable, protocol.RecoveryAgent},
-		{authoring.FailureClass("UNRECOGNIZED"), protocol.RecoveryOperator},
+		{definition.FailureTransientEngine, workflow.RecoveryRetryEffect},
+		{definition.FailureBusinessReject, workflow.RecoveryFail},
+		{definition.FailureUserActionRequired, workflow.RecoveryAsk},
+		{definition.FailureSideEffectUnknown, workflow.RecoveryReconcile},
+		{definition.FailureInvariantViolation, workflow.RecoveryFail},
+		{definition.FailureBlockedBug, workflow.RecoveryFail},
+		{definition.FailureAgentRecoverable, workflow.RecoveryAgent},
+		{definition.FailureClass("UNRECOGNIZED"), workflow.RecoveryOperator},
 	}
 	for _, tc := range cases {
-		route := protocol.RouteFailure(tc.class)
+		route := workflow.RouteFailure(tc.class)
 		if route.Class != tc.class || route.Action != tc.action {
 			t.Fatalf("RouteFailure(%s) = %+v, want %s", tc.class, route, tc.action)
 		}
-		if route.Action == protocol.RecoveryAgent && tc.class != authoring.FailureAgentRecoverable {
+		if route.Action == workflow.RecoveryAgent && tc.class != definition.FailureAgentRecoverable {
 			t.Fatalf("failure class %s dynamically downgraded to agent", tc.class)
 		}
 	}
 
-	if _, err := protocol.NewWorkerResultEvent("protocol-missing-failure-class", "action", protocolProvider, protocol.OutcomeFail, "sha256:result", ""); err == nil {
+	if _, err := workflow.NewWorkerResultEvent("protocol-missing-failure-class", "action", protocolProvider, workflow.OutcomeFail, "sha256:result", ""); err == nil {
 		t.Fatal("failed worker result without explicit failure class was accepted")
 	}
 
-	recoveryCases := []struct {
-		name         string
-		interruption protocol.Interruption
-		action       protocol.RecoveryAction
-	}{
-		{"stable transient", protocol.Interruption{Class: authoring.FailureTransientEngine}, protocol.RecoveryResumeAttempt},
-		{"known transient", protocol.Interruption{Class: authoring.FailureTransientEngine, CauseKnown: true}, protocol.RecoveryNewAttempt},
-		{"unknown stable cause", protocol.Interruption{}, protocol.RecoveryAsk},
-		{"unknown receipt one match", protocol.Interruption{ReceiptUnknown: true, LifecycleMatches: 1}, protocol.RecoveryAttachReceipt},
-		{"unknown receipt zero matches", protocol.Interruption{ReceiptUnknown: true}, protocol.RecoveryOperator},
-		{"unknown receipt multiple matches", protocol.Interruption{ReceiptUnknown: true, LifecycleMatches: 2}, protocol.RecoveryOperator},
-	}
-	for _, tc := range recoveryCases {
-		t.Run(tc.name, func(t *testing.T) {
-			plan := protocol.DecideRecovery(tc.interruption)
-			if plan.Action != tc.action {
-				t.Fatalf("DecideRecovery(%+v) = %+v, want %s", tc.interruption, plan, tc.action)
-			}
-			if plan.Action == protocol.RecoveryAgent {
-				t.Fatalf("interruption %+v dynamically downgraded to agent", tc.interruption)
-			}
-		})
-	}
 }
 
 // Provider and Attempt bindings fence every unified admission family before
-// ledger mutation. Rejections across receipt, result, task, and lifecycle
-// paths must leave the same revision and state projection.
+// ledger mutation. Rejections across native observations and business
+// results must leave the same revision and state projection.
 func TestEngineProviderAndAttemptRejectionsAreZeroWrite(t *testing.T) {
 	fixture, err := testkit.NewProtocolFixture(t.TempDir())
 	if err != nil {
@@ -353,40 +316,30 @@ func TestEngineProviderAndAttemptRejectionsAreZeroWrite(t *testing.T) {
 		t.Fatalf("issued actions = %d, want 1", len(issued))
 	}
 	action := issued[0]
+	operation := reserveFixtureExecution(t, fixture, action.ActionID)
 	before, err := fixture.Engine.Load()
 	if err != nil {
 		t.Fatalf("Load before rejected events: %v", err)
 	}
 
-	spawn, err := protocol.NewSpawnReceiptEvent(
-		"protocol-wrong-provider-spawn", action.ActionID, "wrong-provider", "agent", protocol.SpawnStatusSpawned)
-	if err != nil {
-		t.Fatalf("NewSpawnReceiptEvent: %v", err)
-	}
-	result, err := protocol.NewWorkerResultEvent(
-		"protocol-wrong-provider-result", action.ActionID, "wrong-provider", protocol.OutcomePass, "sha256:result", "")
+	spawn := nativeFixtureEvent(t, operation, "protocol-wrong-provider-spawn", workflow.ExecutionStarted, "agent", "")
+	spawn.Execution.Reference.Provider = "wrong-provider"
+	result, err := workflow.NewWorkerResultEvent(
+		"protocol-wrong-provider-result", action.ActionID, "wrong-provider", workflow.OutcomePass, "sha256:result", "")
 	if err != nil {
 		t.Fatalf("NewWorkerResultEvent: %v", err)
 	}
-	task, err := protocol.NewTaskEvent(
-		"protocol-stale-attempt-task", action.Task, "att:stale", runtime.TaskRunning)
-	if err != nil {
-		t.Fatalf("NewTaskEvent: %v", err)
-	}
-	lifecycle, err := protocol.NewLifecycleEventEvent(
-		"protocol-wrong-provider-lifecycle", "wrong-provider", "agent", protocol.LifecycleStart)
-	if err != nil {
-		t.Fatalf("NewLifecycleEventEvent: %v", err)
-	}
+	result.Result.Execution = operation.Ref
+	stale := nativeFixtureEvent(t, operation, "protocol-stale-attempt", workflow.ExecutionRunning, "agent", "")
+	stale.Execution.Ref.AttemptID = "att:stale"
 	cases := []struct {
 		name  string
-		event protocol.Event
+		event workflow.Event
 		code  string
 	}{
-		{"spawn provider", spawn, protocol.CodeProviderMismatch},
-		{"result provider", result, protocol.CodeProviderMismatch},
-		{"task attempt", task, protocol.CodeStaleAttempt},
-		{"lifecycle provider", lifecycle, protocol.CodeProviderMismatch},
+		{"spawn provider", spawn, workflow.CodeProviderMismatch},
+		{"result provider", result, workflow.CodeProviderMismatch},
+		{"observation attempt", stale, workflow.CodeStaleAttempt},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -433,10 +386,10 @@ func TestEngineEngineWritesStayInsideExplicitIsolationRoot(t *testing.T) {
 	if len(issued) != 1 {
 		t.Fatalf("issued actions = %d, want 1", len(issued))
 	}
-	if _, err := fixture.Host.Spawn(issued[0].ActionID, "protocol-isolated-agent", protocol.SpawnStatusSpawned); err != nil {
+	if _, err := fixture.Host.Spawn(issued[0].ActionID, "protocol-isolated-agent", "spawned"); err != nil {
 		t.Fatalf("FakeHost.Spawn: %v", err)
 	}
-	if _, err := fixture.Worker.Result(issued[0].ActionID, protocol.OutcomePass, "sha256:isolated-result", ""); err != nil {
+	if _, err := fixture.Worker.Result(issued[0].ActionID, workflow.OutcomePass, "sha256:isolated-result", ""); err != nil {
 		t.Fatalf("FakeWorker.Result: %v", err)
 	}
 	after, err := project.Snapshot()
@@ -618,11 +571,7 @@ func TestEngineReplaySkipsFingerprintRevalidation(t *testing.T) {
 		}
 		return protocolFingerprint, nil
 	})
-	request, err := protocol.NewRequestEvent("protocol-replay-request", protocol.ControlAbort,
-		protocol.AskOption{ID: "cancel", Label: "Keep running"})
-	if err != nil {
-		t.Fatalf("NewRequestEvent: %v", err)
-	}
+	request := testkit.RequestEvent("protocol-replay-request", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Keep running"})
 	first := protocolSubmit(t, engine, input, request)
 	before, err := engine.Load()
 	if err != nil {
@@ -631,7 +580,7 @@ func TestEngineReplaySkipsFingerprintRevalidation(t *testing.T) {
 	callsBeforeReplay := collectCalls
 	collectErr = errors.New("external facts unavailable")
 	replayInput := input
-	replayInput.Facts = decision.Observation{Facts: []decision.Fact{{Source: decision.SourceFile, Key: "protocol-fixture", Value: "sha256:obsolete-caller-fingerprint"}}}
+	replayInput.Facts = workflow.Facts{Facts: []workflow.Fact{{Source: workflow.SourceFile, Key: "protocol-fixture", Value: "sha256:obsolete-caller-fingerprint"}}}
 	replayed, err := engine.Submit(request, replayInput)
 	if err != nil {
 		t.Fatalf("same-event replay revalidated external facts: %v", err)
@@ -655,19 +604,29 @@ func TestEngineReplaySkipsFingerprintRevalidation(t *testing.T) {
 // This rotates revision-bound freshness, and the occupied ID can never be
 // reused for different canonical bytes.
 func TestEngineNewEventIDDuplicatePayloadIsDurablyOccupied(t *testing.T) {
-	engine, input := protocolEngine(t, func() (string, error) { return protocolFingerprint, nil })
-	request, err := protocol.NewRequestEvent("protocol-freshness-request", protocol.ControlAbort,
-		protocol.AskOption{ID: "keep", Label: "keep"})
+	fixture, err := testkit.NewProtocolFixture(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewRequestEvent: %v", err)
+		t.Fatal(err)
 	}
+	issued, err := fixture.PrepareReady()
+	if err != nil || len(issued) != 1 {
+		t.Fatal(issued, err)
+	}
+	engine, action := fixture.Engine, issued[0].ActionID
+	state, err := engine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := state.State.PendingActions()[action].ReviewSeries
+	input, err := fixture.VCS.Observe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := testkit.RequestEvent("protocol-freshness-request", workflow.ControlAbort, workflow.AskOption{ID: "keep", Label: "keep"})
 	protocolSubmit(t, engine, input, request)
-	firstLifecycle, err := protocol.NewLifecycleEventEvent(
-		"protocol-lifecycle-first", protocolProvider, "protocol-agent", protocol.LifecycleStart)
-	if err != nil {
-		t.Fatalf("NewLifecycleEventEvent: %v", err)
+	if first, err := fixture.Worker.ResultEventFor("protocol-result-first", action, mark, "sha256:original-result"); err != nil || first.Status != "STAGED" {
+		t.Fatal("original result was not staged", first, err)
 	}
-	protocolSubmit(t, engine, input, firstLifecycle)
 	token, err := engine.Freshness("protocol-freshness-request")
 	if err != nil {
 		t.Fatalf("Freshness: %v", err)
@@ -676,12 +635,10 @@ func TestEngineNewEventIDDuplicatePayloadIsDurablyOccupied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load before duplicate: %v", err)
 	}
-	duplicate, err := protocol.NewLifecycleEventEvent(
-		"protocol-lifecycle-duplicate", protocolProvider, "protocol-agent", protocol.LifecycleStart)
+	duplicateAcceptance, err := fixture.Worker.ResultEventFor("protocol-result-duplicate", action, mark, "sha256:original-result")
 	if err != nil {
-		t.Fatalf("NewLifecycleEventEvent duplicate: %v", err)
+		t.Fatal(err)
 	}
-	duplicateAcceptance := protocolSubmit(t, engine, input, duplicate)
 	if duplicateAcceptance.Status != "DUPLICATE" || duplicateAcceptance.Revision != before.Revision+1 {
 		t.Fatalf("payload duplicate acceptance = %+v", duplicateAcceptance)
 	}
@@ -692,37 +649,32 @@ func TestEngineNewEventIDDuplicatePayloadIsDurablyOccupied(t *testing.T) {
 	if afterDuplicate.Revision != before.Revision+1 {
 		t.Fatalf("payload duplicate revision: before=%d after=%d", before.Revision, afterDuplicate.Revision)
 	}
-	if _, recorded := afterDuplicate.State.Events["protocol-lifecycle-duplicate"]; !recorded {
+	if _, recorded := afterDuplicate.State.Events["protocol-result-duplicate"]; !recorded {
 		t.Fatal("payload duplicate event ID was not durably occupied")
 	}
 	if len(afterDuplicate.State.Events) != len(before.State.Events)+1 {
 		t.Fatalf("payload duplicate ledger size: before=%d after=%d", len(before.State.Events), len(afterDuplicate.State.Events))
 	}
-	conflicting, err := protocol.NewLifecycleEventEvent(
-		"protocol-lifecycle-duplicate", protocolProvider, "protocol-agent", protocol.LifecycleStop)
-	if err != nil {
-		t.Fatalf("NewLifecycleEventEvent conflicting: %v", err)
-	}
-	if _, err := engine.Submit(conflicting, input); err == nil {
+	if _, err := fixture.Worker.ResultEventFor("protocol-result-duplicate", action, mark, "sha256:different-result"); err == nil {
 		t.Fatal("occupied duplicate event ID accepted different payload")
-	} else if code := protocolRejectionCode(t, err); code != protocol.CodeDuplicateEventMismatch {
+	} else if code := protocolRejectionCode(t, err); code != workflow.CodeDuplicateEventMismatch {
 		t.Fatalf("occupied ID conflict code = %s", code)
 	}
-	decide, err := protocol.NewDecideEvent(
+	decide, err := workflow.NewDecideEvent(
 		"protocol-freshness-decision", "protocol-freshness-request", token, "keep")
 	if err != nil {
 		t.Fatalf("NewDecideEvent: %v", err)
 	}
 	if _, err := engine.Submit(decide, input); err == nil {
 		t.Fatal("payload duplicate did not rotate freshness")
-	} else if code := protocolRejectionCode(t, err); code != protocol.CodeStaleFreshness {
+	} else if code := protocolRejectionCode(t, err); code != workflow.CodeStaleFreshness {
 		t.Fatalf("stale decision code = %s", code)
 	}
 	freshToken, err := engine.Freshness("protocol-freshness-request")
 	if err != nil {
 		t.Fatalf("Freshness after duplicate: %v", err)
 	}
-	freshDecide, err := protocol.NewDecideEvent(
+	freshDecide, err := workflow.NewDecideEvent(
 		"protocol-freshness-decision-fresh", "protocol-freshness-request", freshToken, "keep")
 	if err != nil {
 		t.Fatalf("NewDecideEvent fresh: %v", err)
@@ -733,228 +685,111 @@ func TestEngineNewEventIDDuplicatePayloadIsDurablyOccupied(t *testing.T) {
 	}
 }
 
-// UNKNOWN receipt reconciliation may attach only lifecycle evidence matching
-// that receipt's correlation. An unrelated unique pair must not release a
-// staged worker result or advance the workflow.
-func TestEngineUnknownReceiptRequiresMatchingLifecycleEvidence(t *testing.T) {
+// A delayed native creation must identify the exact reserved execution before
+// it can pair that execution's pending semantic result.
+func TestEngineUnknownCreationRequiresExactRegistration(t *testing.T) {
 	fixture, err := testkit.NewProtocolFixture(t.TempDir())
-	if err != nil {
-		t.Fatalf("NewProtocolFixture: %v", err)
-	}
-	issued, err := fixture.PrepareReady()
-	if err != nil {
-		t.Fatalf("PrepareReady: %v", err)
-	}
-	if len(issued) != 1 {
-		t.Fatalf("issued actions = %d, want 1", len(issued))
-	}
-	actionID := issued[0].ActionID
-	issuedState, err := fixture.Engine.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged, err := fixture.Worker.ReviewResultBeforeReceipt(actionID, issuedState.State.PendingActions[actionID].ReviewSeries, "sha256:protocol-result")
+	issued, err := fixture.PrepareReady()
+	if err != nil || len(issued) != 1 {
+		t.Fatal(issued, err)
+	}
+	action := issued[0].ActionID
+	operation := reserveFixtureExecution(t, fixture, action)
+	state, err := fixture.Engine.Load()
 	if err != nil {
-		t.Fatalf("result before receipt: %v", err)
+		t.Fatal(err)
 	}
-	if staged.Status != "STAGED" {
-		t.Fatalf("result-before-receipt acceptance = %+v", staged)
+	if accepted, err := fixture.Worker.ReviewResultBeforeReceipt(action, state.State.PendingActions()[action].ReviewSeries, "sha256:protocol-result"); err != nil || accepted.Status != "STAGED" {
+		t.Fatal(accepted, err)
 	}
-	unknown, err := protocol.NewSpawnReceiptEvent(
-		"protocol-unknown-receipt", actionID, "fake-host", "protocol-expected-agent", protocol.SpawnStatusUnknown)
-	if err != nil {
-		t.Fatalf("NewSpawnReceiptEvent: %v", err)
-	}
-	observedInput, err := fixture.VCS.Observe()
-	if err != nil {
-		t.Fatalf("Fingerprint: %v", err)
-	}
-	if acceptance, err := fixture.Engine.Submit(unknown, observedInput); err != nil {
-		t.Fatalf("submit UNKNOWN receipt: %v", err)
-	} else if acceptance.RecoveryAction != string(protocol.RecoveryOperator) {
-		t.Fatalf("UNKNOWN receipt initial route = %+v", acceptance)
-	}
-	for _, lifecycle := range []struct {
-		id   protocol.EventID
-		name string
-	}{
-		{"protocol-unrelated-lifecycle-start", protocol.LifecycleStart},
-		{"protocol-unrelated-lifecycle-stop", protocol.LifecycleStop},
-	} {
-		observedInput, err = fixture.VCS.Observe()
+	observe := func(event workflow.Event) {
+		input, err := fixture.VCS.Observe()
 		if err != nil {
-			t.Fatalf("Fingerprint unrelated lifecycle: %v", err)
+			t.Fatal(err)
 		}
-		if _, err := fixture.Engine.Submit(
-			protocolLifecycleEvent(t, lifecycle.id, "protocol-unrelated-agent", lifecycle.name),
-			observedInput,
-		); err != nil {
-			t.Fatalf("submit unrelated lifecycle %s: %v", lifecycle.name, err)
-		}
+		protocolSubmit(t, fixture.Engine, input, event)
 	}
-	beforeReconcile, err := fixture.Engine.Load()
+	observe(nativeFixtureEvent(t, operation, "creation-unknown", workflow.ExecutionStartUncertain, "", ""))
+	foreign := nativeFixtureEvent(t, operation, "foreign-creation", workflow.ExecutionStarted, "unrelated-agent", "")
+	foreign.Execution.Ref.ExecutionID = "foreign-execution"
+	input, err := fixture.VCS.Observe()
 	if err != nil {
-		t.Fatalf("Load before unrelated reconciliation: %v", err)
+		t.Fatal(err)
 	}
-	observedInput, err = fixture.VCS.Observe()
+	if _, err := fixture.Engine.Submit(foreign, input); err == nil || protocolRejectionCode(t, err) != workflow.CodeStaleAttempt {
+		t.Fatal("foreign creation escaped its execution binding", err)
+	}
+	state, err = fixture.Engine.Load()
 	if err != nil {
-		t.Fatalf("Fingerprint reconcile: %v", err)
+		t.Fatal(err)
 	}
-	plan, _, err := fixture.Engine.ReconcileUnknownReceipt(actionID, observedInput)
+	_, execution, err := state.State.Execution(operation.Ref)
+	if err != nil || execution.Reference.Provider != "" || len(state.State.StagedResults) != 1 || len(state.State.Results) != 0 || state.State.PendingActions()[action].AttemptID != operation.Ref.AttemptID {
+		t.Fatal("foreign creation claimed a native execution or released its pending result", err)
+	}
+	observe(nativeFixtureEvent(t, operation, "registered-original", workflow.ExecutionStarted, "original-agent", ""))
+	if _, err := fixture.Host.Finish("completed-original", action, workflow.ExecutionCompleted); err != nil {
+		t.Fatal(err)
+	}
+	state, err = fixture.Engine.Load()
 	if err != nil {
-		t.Fatalf("reconcile unrelated lifecycle evidence: %v", err)
+		t.Fatal(err)
 	}
-	if plan.Action != protocol.RecoveryOperator || plan.LifecycleMatches != 0 {
-		t.Fatalf("unrelated lifecycle evidence attached UNKNOWN receipt: %+v", plan)
-	}
-	afterUnrelated, err := fixture.Engine.Load()
-	if err != nil {
-		t.Fatalf("Load after unrelated reconciliation: %v", err)
-	}
-	if _, waiting := afterUnrelated.State.StagedResults[actionID]; !waiting {
-		t.Fatal("unrelated lifecycle evidence released staged result")
-	}
-	if _, pending := afterUnrelated.State.PendingActions[actionID]; !pending {
-		t.Fatal("unrelated lifecycle evidence retired the pending action")
-	}
-	if afterUnrelated.Revision != beforeReconcile.Revision+1 {
-		t.Fatalf("operator reconciliation revision = %d, want %d", afterUnrelated.Revision, beforeReconcile.Revision+1)
-	}
-
-	for _, lifecycle := range []struct {
-		id   protocol.EventID
-		name string
-	}{
-		{"protocol-matching-lifecycle-start", protocol.LifecycleStart},
-		{"protocol-matching-lifecycle-stop", protocol.LifecycleStop},
-	} {
-		observedInput, err = fixture.VCS.Observe()
-		if err != nil {
-			t.Fatalf("Fingerprint matching lifecycle: %v", err)
-		}
-		if _, err := fixture.Engine.Submit(
-			protocolLifecycleEvent(t, lifecycle.id, "protocol-expected-agent", lifecycle.name),
-			observedInput,
-		); err != nil {
-			t.Fatalf("submit matching lifecycle %s: %v", lifecycle.name, err)
-		}
-	}
-	observedInput, err = fixture.VCS.Observe()
-	if err != nil {
-		t.Fatalf("Fingerprint matching reconcile: %v", err)
-	}
-	plan, _, err = fixture.Engine.ReconcileUnknownReceipt(actionID, observedInput)
-	if err != nil {
-		t.Fatalf("reconcile matching lifecycle evidence: %v", err)
-	}
-	if plan.Action != protocol.RecoveryAttachReceipt || plan.LifecycleMatches != 1 {
-		t.Fatalf("matching lifecycle reconciliation = %+v", plan)
-	}
-	final, err := fixture.Engine.Load()
-	if err != nil {
-		t.Fatalf("Load after matching reconciliation: %v", err)
-	}
-	if _, waiting := final.State.StagedResults[actionID]; waiting {
-		t.Fatal("matching lifecycle evidence did not release staged result")
-	}
-	if _, recorded := final.State.Results[actionID]; !recorded {
-		t.Fatal("released result was not recorded")
-	}
-	if _, pending := final.State.PendingActions[actionID]; pending {
-		t.Fatal("completed action remained pending")
+	if len(state.State.StagedResults) != 0 || state.State.Results[action].PayloadDigest != "sha256:protocol-result" || len(state.State.PendingActions()) != 0 {
+		t.Fatal("exact original registration and termination did not settle staged evidence")
 	}
 }
 
-// An interruption with unchanged bindings and an unknown cause must persist a
-// recovery Ask while preserving the current Attempt. The subsequent decision
-// records user intent but does not silently replace that Attempt.
-func TestEngineRecoveryAskPreservesCurrentAttempt(t *testing.T) {
+// Unobservable execution retains its original business duty. Recovery cannot
+// infer a stopped writer or a user decision from an absent native observation.
+func TestEngineUnknownObservationPreservesCurrentAttempt(t *testing.T) {
 	fixture, err := testkit.NewProtocolFixture(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewProtocolFixture: %v", err)
+		t.Fatal(err)
 	}
 	issued, err := fixture.PrepareReady()
-	if err != nil {
-		t.Fatalf("PrepareReady: %v", err)
+	if err != nil || len(issued) != 1 {
+		t.Fatal(issued, err)
 	}
-	if len(issued) != 1 {
-		t.Fatalf("issued actions = %d, want 1", len(issued))
+	action := issued[0].ActionID
+	if _, err := fixture.Host.Spawn(action, "original-worker", "spawned"); err != nil {
+		t.Fatal(err)
 	}
-	actionID := issued[0].ActionID
+	operation := reserveFixtureExecution(t, fixture, action)
 	before, err := fixture.Engine.Load()
 	if err != nil {
-		t.Fatalf("Load before recovery: %v", err)
+		t.Fatal(err)
 	}
-	pending := before.State.PendingActions[actionID]
-	attempt := before.State.Attempts[pending.Task]
-	observedInput, err := fixture.VCS.Observe()
+	input, err := fixture.VCS.Observe()
 	if err != nil {
-		t.Fatalf("Fingerprint: %v", err)
+		t.Fatal(err)
 	}
-	plan, _, err := fixture.Engine.RecoverAttempt(actionID, protocol.Interruption{}, observedInput)
+	event := nativeFixtureEvent(t, operation, "observation-unavailable", workflow.ExecutionUnobservable, "original-worker", "")
+	accepted := protocolSubmit(t, fixture.Engine, input, event)
+	if accepted.RecoveryAction != "" {
+		t.Fatal("missing observation manufactured a recovery decision")
+	}
+	restarted, _, err := fixture.Restart()
 	if err != nil {
-		t.Fatalf("RecoverAttempt: %v", err)
+		t.Fatal(err)
 	}
-	if plan.Action != protocol.RecoveryAsk || plan.RequestID == "" {
-		t.Fatalf("unknown-cause recovery plan = %+v", plan)
-	}
-	optionIDs := make([]protocol.AskOptionID, 0, len(plan.Options))
-	for _, option := range plan.Options {
-		optionIDs = append(optionIDs, option.ID)
-	}
-	if !reflect.DeepEqual(optionIDs, []protocol.AskOptionID{"resume", "fresh", "abort"}) {
-		t.Fatalf("recovery Ask options = %v", optionIDs)
-	}
-	asked, err := fixture.Engine.Load()
+	after, err := restarted.Engine.Load()
 	if err != nil {
-		t.Fatalf("Load recovery Ask: %v", err)
+		t.Fatal(err)
 	}
-	if got := asked.State.Attempts[pending.Task]; got.ID != attempt.ID || got.ActionID != attempt.ActionID {
-		t.Fatalf("recovery Ask replaced current Attempt: before=%+v after=%+v", attempt, got)
+	original := before.State.Attempts[operation.Ref.AttemptID]
+	attempt, execution, err := after.State.Execution(operation.Ref)
+	if err != nil || attempt.ID != original.ID || attempt.ActionID != original.ActionID || len(attempt.Executions) != 1 || attempt.BusinessFailures != original.BusinessFailures || execution.Termination() != nil || execution.Observed.Reason != event.Execution.Reason || len(after.State.PendingAsks) != len(before.State.PendingAsks) {
+		t.Fatal("unknown observation changed execution authority", err)
 	}
-	if _, stillPending := asked.State.PendingActions[actionID]; !stillPending {
-		t.Fatal("recovery Ask retired current action")
-	}
-	if _, obsolete := asked.State.ObsoleteActions[actionID]; obsolete {
-		t.Fatal("recovery Ask marked current action obsolete")
-	}
-	ask, ok := asked.State.PendingAsks[plan.RequestID]
-	if !ok || ask.Resolved || ask.Control != protocol.ControlRecovery {
-		t.Fatalf("durable recovery Ask = %+v ok=%v", ask, ok)
-	}
-	token, err := fixture.Engine.Freshness(protocol.RequestID(plan.RequestID))
-	if err != nil {
-		t.Fatalf("Freshness recovery Ask: %v", err)
-	}
-	decisionEvent, err := protocol.NewDecideEvent(
-		"protocol-recovery-decision", protocol.RequestID(plan.RequestID), token, "fresh")
-	if err != nil {
-		t.Fatalf("NewDecideEvent: %v", err)
-	}
-	observedInput, err = fixture.VCS.Observe()
-	if err != nil {
-		t.Fatalf("Fingerprint decision: %v", err)
-	}
-	if acceptance, err := fixture.Engine.Submit(decisionEvent, observedInput); err != nil {
-		t.Fatalf("submit recovery decision: %v", err)
-	} else if acceptance.Status != "ACCEPTED" {
-		t.Fatalf("recovery decision acceptance = %+v", acceptance)
-	}
-	final, err := fixture.Engine.Load()
-	if err != nil {
-		t.Fatalf("Load after recovery decision: %v", err)
-	}
-	if got := final.State.Attempts[pending.Task]; got.ID != attempt.ID || got.ActionID != attempt.ActionID {
-		t.Fatalf("recovery decision silently replaced current Attempt: before=%+v after=%+v", attempt, got)
-	}
-	if choice := final.State.Decisions[plan.RequestID].Choice; choice != "fresh" {
-		t.Fatalf("recorded recovery choice = %q, want fresh", choice)
+	if ref, _, err := restarted.Engine.ReserveExecution(action, operation.Parent, input); err != nil || ref != operation.Ref {
+		t.Fatal("unknown writer authorized a replacement", ref, err)
 	}
 }
 
-// A corrupt authoritative document is not a recoverable crash artifact. Load,
-// Save, and Recover must all surface the integrity failure without rewriting
-// the state or starting a new transaction.
 func TestEngineIntegrityMismatchFencesEveryStateOperation(t *testing.T) {
 	dir := t.TempDir()
 	store := protocolStore(t, dir, nil)
@@ -1123,25 +958,17 @@ func TestEngineSameEventIDDifferentDigestIsZeroWrite(t *testing.T) {
 		collectCalls++
 		return protocolFingerprint, nil
 	})
-	first, err := protocol.NewRequestEvent("protocol-digest-key", protocol.ControlAbort,
-		protocol.AskOption{ID: "cancel", Label: "Keep running"})
-	if err != nil {
-		t.Fatalf("NewRequestEvent first: %v", err)
-	}
+	first := testkit.RequestEvent("protocol-digest-key", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Keep running"})
 	protocolSubmit(t, engine, input, first)
 	before, err := engine.Load()
 	if err != nil {
 		t.Fatalf("Load before conflicting replay: %v", err)
 	}
 	callsBeforeConflict := collectCalls
-	conflicting, err := protocol.NewRequestEvent("protocol-digest-key", protocol.ControlAbort,
-		protocol.AskOption{ID: "cancel", Label: "different-payload"})
-	if err != nil {
-		t.Fatalf("NewRequestEvent conflicting: %v", err)
-	}
+	conflicting := testkit.RequestEvent("protocol-digest-key", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "different-payload"})
 	if _, err := engine.Submit(conflicting, input); err == nil {
 		t.Fatal("same event ID with different digest was accepted")
-	} else if code := protocolRejectionCode(t, err); code != protocol.CodeDuplicateEventMismatch {
+	} else if code := protocolRejectionCode(t, err); code != workflow.CodeDuplicateEventMismatch {
 		t.Fatalf("conflicting replay code = %s", code)
 	}
 	if collectCalls != callsBeforeConflict {
@@ -1156,43 +983,48 @@ func TestEngineSameEventIDDifferentDigestIsZeroWrite(t *testing.T) {
 	}
 }
 
-// Freshness is revision-bound. A correlated lifecycle event rotates the token;
+// Freshness is revision-bound. An original native observation rotates the token;
 // the stale decision is rejected without ledger mutation, while a decision
 // using the re-fetched token is accepted.
 func TestEngineInterveningCommitInvalidatesFreshnessToken(t *testing.T) {
-	engine, input := protocolEngine(t, func() (string, error) { return protocolFingerprint, nil })
-	request, err := protocol.NewRequestEvent("protocol-stale-request", protocol.ControlAbort,
-		protocol.AskOption{ID: "cancel", Label: "Keep running"})
+	fixture, err := testkit.NewProtocolFixture(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewRequestEvent: %v", err)
+		t.Fatal(err)
 	}
+	issued, err := fixture.PrepareReady()
+	if err != nil || len(issued) != 1 {
+		t.Fatal(issued, err)
+	}
+	engine := fixture.Engine
+	operation := reserveFixtureExecution(t, fixture, issued[0].ActionID)
+	input, err := fixture.VCS.Observe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := testkit.RequestEvent("protocol-stale-request", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Keep running"})
 	protocolSubmit(t, engine, input, request)
 	staleToken, err := engine.Freshness("protocol-stale-request")
 	if err != nil {
 		t.Fatalf("Freshness before observation: %v", err)
 	}
-	observation, err := protocol.NewCorrelatedLifecycleEvent(
-		"protocol-operator-observation", protocolProvider, "protocol-rotation", "protocol-identity", protocol.LifecycleStart)
-	if err != nil {
-		t.Fatalf("NewCorrelatedLifecycleEvent: %v", err)
-	}
+	observation := nativeFixtureEvent(t, operation, "protocol-native-observation", workflow.ExecutionStarted, "protocol-identity", "")
 	protocolSubmit(t, engine, input, observation)
 	beforeStale, err := engine.Load()
 	if err != nil {
 		t.Fatalf("Load before stale decision: %v", err)
 	}
-	if len(beforeStale.State.LifecycleEvents) != 1 ||
-		beforeStale.State.LifecycleEvents[0].Correlation != "protocol-rotation" {
-		t.Fatalf("intervening lifecycle observation not recorded: %+v", beforeStale.State.LifecycleEvents)
+	_, execution, err := beforeStale.State.Execution(operation.Ref)
+	if err != nil || !reflect.DeepEqual(execution.Observed, observation.Execution) {
+		t.Fatal("intervening observation was not recorded for the original execution", execution, err)
 	}
-	staleDecision, err := protocol.NewDecideEvent(
+	staleDecision, err := workflow.NewDecideEvent(
 		"protocol-stale-decision", "protocol-stale-request", staleToken, "cancel")
 	if err != nil {
 		t.Fatalf("NewDecideEvent stale: %v", err)
 	}
 	if _, err := engine.Submit(staleDecision, input); err == nil {
 		t.Fatal("stale freshness token was accepted")
-	} else if code := protocolRejectionCode(t, err); code != protocol.CodeStaleFreshness {
+	} else if code := protocolRejectionCode(t, err); code != workflow.CodeStaleFreshness {
 		t.Fatalf("stale decision code = %s", code)
 	}
 	afterStale, err := engine.Load()
@@ -1210,7 +1042,7 @@ func TestEngineInterveningCommitInvalidatesFreshnessToken(t *testing.T) {
 	if currentToken == staleToken {
 		t.Fatal("intervening commit did not rotate freshness token")
 	}
-	freshDecision, err := protocol.NewDecideEvent(
+	freshDecision, err := workflow.NewDecideEvent(
 		"protocol-fresh-decision", "protocol-stale-request", currentToken, "cancel")
 	if err != nil {
 		t.Fatalf("NewDecideEvent fresh: %v", err)
@@ -1235,24 +1067,16 @@ func TestEngineConcurrentSubmitConvergesWithoutLostUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load baseline: %v", err)
 	}
-	first, err := protocol.NewRequestEvent("protocol-concurrent-first", protocol.ControlAbort,
-		protocol.AskOption{ID: "cancel", Label: "Keep running"})
-	if err != nil {
-		t.Fatalf("NewRequestEvent first: %v", err)
-	}
-	second, err := protocol.NewRequestEvent("protocol-concurrent-second", protocol.ControlAbort,
-		protocol.AskOption{ID: "cancel", Label: "Keep running"})
-	if err != nil {
-		t.Fatalf("NewRequestEvent second: %v", err)
-	}
+	first := testkit.RequestEvent("protocol-concurrent-first", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Keep running"})
+	second := testkit.RequestEvent("protocol-concurrent-second", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Keep running"})
 	observedInput, err := fixture.VCS.Observe()
 	if err != nil {
 		t.Fatalf("Fingerprint: %v", err)
 	}
-	events := []protocol.Event{first, second}
+	events := []workflow.Event{first, second}
 	results := testkit.SubmitConcurrently(
-		func() (protocol.Acceptance, error) { return fixture.Engine.Submit(first, observedInput) },
-		func() (protocol.Acceptance, error) { return fixture.Engine.Submit(second, observedInput) },
+		func() (workflow.Acceptance, error) { return fixture.Engine.Submit(first, observedInput) },
+		func() (workflow.Acceptance, error) { return fixture.Engine.Submit(second, observedInput) },
 	)
 	initialSuccesses := 0
 	for index, submitErr := range results {
@@ -1289,8 +1113,8 @@ func TestEngineConcurrentSubmitConvergesWithoutLostUpdate(t *testing.T) {
 	}
 }
 
-// A worker result that arrives before its SpawnReceipt must survive an engine
-// restart. The later SPAWNED receipt settles the staged result exactly once.
+// A result received before native registration survives Store recovery. Its
+// exact registration and termination settle the staged semantics once.
 func TestEngineResultBeforeReceiptSurvivesRestartAndSettlesOnce(t *testing.T) {
 	fixture, err := testkit.NewProtocolFixture(t.TempDir())
 	if err != nil {
@@ -1308,7 +1132,7 @@ func TestEngineResultBeforeReceiptSurvivesRestartAndSettlesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged, err := fixture.Worker.ReviewResultBeforeReceipt(actionID, issuedState.State.PendingActions[actionID].ReviewSeries, "sha256:protocol-restart-result")
+	staged, err := fixture.Worker.ReviewResultBeforeReceipt(actionID, issuedState.State.PendingActions()[actionID].ReviewSeries, "sha256:protocol-restart-result")
 	if err != nil {
 		t.Fatalf("ResultBeforeReceipt: %v", err)
 	}
@@ -1327,39 +1151,39 @@ func TestEngineResultBeforeReceiptSurvivesRestartAndSettlesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load after restart: %v", err)
 	}
-	if _, waiting := afterRestart.State.StagedResults[actionID]; !waiting {
+	if _, waiting := afterRestart.State.StagedResults[fixtureExecutionReference(t, afterRestart.State, actionID).ExecutionID]; !waiting {
 		t.Fatal("restart lost staged worker result")
 	}
 	if _, completed := afterRestart.State.Results[actionID]; completed {
-		t.Fatal("result completed without a SpawnReceipt")
+		t.Fatal("result completed before native registration and termination")
 	}
-	spawned, err := restarted.Host.Spawn(actionID, "protocol-restarted-agent", protocol.SpawnStatusSpawned)
+	spawned, err := restarted.Host.Spawn(actionID, "protocol-restarted-agent", "spawned")
 	if err != nil {
 		t.Fatalf("Spawn receipt after restart: %v", err)
 	}
 	if spawned.Acceptance.Status != "ACCEPTED" {
 		t.Fatalf("Spawn receipt acceptance = %+v", spawned.Acceptance)
 	}
+	if _, err := restarted.Host.Finish("completed-after-restart", actionID, workflow.ExecutionCompleted); err != nil {
+		t.Fatal(err)
+	}
 	settled, err := restarted.Engine.Load()
 	if err != nil {
 		t.Fatalf("Load settled state: %v", err)
 	}
-	if _, waiting := settled.State.StagedResults[actionID]; waiting {
-		t.Fatal("SPAWNED receipt did not clear staged result")
+	if _, waiting := settled.State.StagedResults[fixtureExecutionReference(t, settled.State, actionID).ExecutionID]; waiting {
+		t.Fatal("registered and completed execution did not clear its staged result")
 	}
 	result, completed := settled.State.Results[actionID]
 	if !completed || result.PayloadDigest != "sha256:protocol-restart-result" {
 		t.Fatalf("settled result = %+v completed=%v", result, completed)
 	}
-	if _, pending := settled.State.PendingActions[actionID]; pending {
+	if _, pending := settled.State.PendingActions()[actionID]; pending {
 		t.Fatal("settled action remained pending")
 	}
 
-	duplicate, err := protocol.NewSpawnReceiptEvent(
-		"protocol-restarted-spawn-duplicate", actionID, "fake-host", "protocol-restarted-agent", protocol.SpawnStatusSpawned)
-	if err != nil {
-		t.Fatalf("NewSpawnReceiptEvent duplicate: %v", err)
-	}
+	operation := reserveFixtureExecution(t, restarted, actionID)
+	duplicate := nativeFixtureEvent(t, operation, "protocol-restarted-spawn-duplicate", workflow.ExecutionStarted, "protocol-restarted-agent", "")
 	observedInput, err := restarted.VCS.Observe()
 	if err != nil {
 		t.Fatalf("Fingerprint duplicate: %v", err)
@@ -1367,176 +1191,84 @@ func TestEngineResultBeforeReceiptSurvivesRestartAndSettlesOnce(t *testing.T) {
 	beforeDuplicate := settled.Revision
 	acceptance, err := restarted.Engine.Submit(duplicate, observedInput)
 	if err != nil {
-		t.Fatalf("submit duplicate SpawnReceipt: %v", err)
+		t.Fatalf("submit repeated native registration: %v", err)
 	}
-	if acceptance.Status != "DUPLICATE" || acceptance.Revision != beforeDuplicate+1 {
-		t.Fatalf("duplicate SpawnReceipt acceptance = %+v", acceptance)
+	if acceptance.Status != "HISTORICAL_EXECUTION" || acceptance.Revision != beforeDuplicate+1 {
+		t.Fatalf("repeated native registration acceptance = %+v", acceptance)
 	}
 }
 
-// Binding changes retire the old execution instance before installing a new
-// Attempt. A late result remains visible as OBSOLETE_RESULT and cannot advance
-// or replace the current Attempt.
-func TestEngineReplacementAttemptQuarantinesLateResult(t *testing.T) {
+// A true native interruption replaces only the physical execution. Late
+// evidence remains attached to the original execution after Store recovery.
+func TestEngineReplacementExecutionArchivesLateResult(t *testing.T) {
 	fixture, err := testkit.NewProtocolFixture(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewProtocolFixture: %v", err)
+		t.Fatal(err)
 	}
 	issued, err := fixture.PrepareReady()
-	if err != nil {
-		t.Fatalf("PrepareReady: %v", err)
+	if err != nil || len(issued) != 1 {
+		t.Fatal(issued, err)
 	}
-	if len(issued) != 1 {
-		t.Fatalf("issued actions = %d, want 1", len(issued))
-	}
-	oldActionID := issued[0].ActionID
-	if _, err := fixture.Host.Spawn(oldActionID, "replacement-session", protocol.SpawnStatusSpawned); err != nil {
+	action := issued[0].ActionID
+	if _, err := fixture.Host.Spawn(action, "original-session", "spawned"); err != nil {
 		t.Fatal(err)
 	}
-	start, err := protocol.NewLifecycleEventEvent("replacement-start", "fake-host", "replacement-session", protocol.LifecycleStart)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startFingerprint, err := fixture.VCS.Observe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.Engine.Submit(start, startFingerprint); err != nil {
-		t.Fatal(err)
-	}
-
+	original := reserveFixtureExecution(t, fixture, action)
 	before, err := fixture.Engine.Load()
 	if err != nil {
-		t.Fatalf("Load before replacement: %v", err)
+		t.Fatal(err)
 	}
-	oldPending := before.State.PendingActions[oldActionID]
-	oldAttempt := before.State.Attempts[oldPending.Task]
 	if err := fixture.VCS.Write("bindings/snapshot.txt", []byte("changed")); err != nil {
-		t.Fatalf("change fake VCS snapshot: %v", err)
+		t.Fatal(err)
 	}
-	observedInput, err := fixture.VCS.Observe()
-	if err != nil {
-		t.Fatalf("Fingerprint recovery: %v", err)
+	if _, err := fixture.Host.Finish("external-stop", action, workflow.ExecutionInterrupted); err != nil {
+		t.Fatal(err)
 	}
-	plan, _, err := fixture.Engine.RecoverAttempt(oldActionID, protocol.Interruption{
-		Class: authoring.FailureTransientEngine,
-	}, observedInput)
-	if err != nil {
-		t.Fatalf("RecoverAttempt: %v", err)
-	}
-	if plan.Action != protocol.RecoveryNewAttempt {
-		t.Fatalf("binding-change recovery plan = %+v", plan)
-	}
-	termination, err := fixture.Engine.Load()
+	restarted, _, err := fixture.Restart()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := termination.State.Attempts[oldPending.Task]; got.ID != oldAttempt.ID || got.ActionID != oldActionID {
-		t.Fatal("attempt replaced before native termination receipt")
+	replacement := reserveFixtureExecution(t, restarted, action)
+	if replacement.Ref.AttemptID != original.Ref.AttemptID || replacement.Ref.Task != original.Ref.Task || replacement.Ref.Generation != original.Ref.Generation || replacement.Ref.ExecutionID == original.Ref.ExecutionID || replacement.Material != original.Material {
+		t.Fatal("physical interruption replaced the business obligation or material")
 	}
-	terminations := 0
-	for _, intent := range termination.State.PendingHostActions {
-		if intent.Operation != protocol.HostActionTerminateAgent {
-			continue
-		}
-		terminations++
-		if intent.Terminate == nil || intent.Terminate.WorkerActionID != oldActionID || intent.Terminate.AttemptID != oldAttempt.ID || intent.Terminate.Identity != "replacement-session" {
-			t.Fatal("termination does not bind the original spawned attempt")
-		}
-		stop, err := protocol.NewLifecycleEventEvent("replacement-stop", "fake-host", "replacement-session", protocol.LifecycleStop)
+	if _, err := restarted.Host.SpawnEvent("replacement-started", action, "replacement-session", "spawned"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []workflow.EventID{"late-original", "late-original-repeated"} {
+		late, err := workflow.NewWorkerResultEvent(id, action, "fake-host", workflow.OutcomePass, "sha256:late-result", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := fixture.Engine.Submit(stop, observedInput); err != nil {
+		late.Result.Execution = original.Ref
+		input, err := restarted.VCS.Observe()
+		if err != nil {
 			t.Fatal(err)
 		}
-		event := protocol.Event{ID: "replacement-terminated", Kind: protocol.KindHostActionReceipt, HostAction: &protocol.HostActionReceiptPayload{ActionID: intent.ActionID, Operation: intent.Operation, Provider: "fake-host", Correlation: intent.Correlation, PayloadDigest: intent.PayloadDigest, Status: protocol.HostActionStatusExecuted, LifecycleEvidence: &protocol.LifecycleEvidence{Identity: "replacement-session", Event: protocol.LifecycleStop}}}
-		if _, err := fixture.Engine.Submit(event, observedInput); err != nil {
-			t.Fatal(err)
+		accepted := protocolSubmit(t, restarted.Engine, input, late)
+		if accepted.Status != "OBSOLETE_EXECUTION" {
+			t.Fatal("late result received current authority", accepted)
 		}
 	}
-	if terminations != 1 {
-		t.Fatalf("native termination intents = %d, want exactly one", terminations)
-	}
-	replaced, err := fixture.Engine.Load()
+	after, err := restarted.Engine.Load()
 	if err != nil {
-		t.Fatalf("Load replacement Attempt: %v", err)
+		t.Fatal(err)
 	}
-	currentAttempt := replaced.State.Attempts[oldPending.Task]
-	if currentAttempt.ID == "" || currentAttempt.ID == oldAttempt.ID || currentAttempt.ActionID == oldActionID {
-		t.Fatalf("replacement Attempt = %+v, old = %+v", currentAttempt, oldAttempt)
+	attempt, current, err := after.State.Execution(replacement.Ref)
+	previous := before.State.Attempts[original.Ref.AttemptID]
+	if err != nil || len(attempt.Executions) != 2 || attempt.BusinessFailures != previous.BusinessFailures || !attempt.Bindings.Equal(previous.Bindings) || attempt.Plan != previous.Plan || current.Termination() != nil || after.State.Results[action].ActionID != "" {
+		t.Fatal("late result changed the original attempt or completed its replacement", err)
 	}
-	if _, pending := replaced.State.PendingActions[oldActionID]; pending {
-		t.Fatal("old action remained pending after replacement")
-	}
-	if _, pending := replaced.State.PendingActions[currentAttempt.ActionID]; !pending {
-		t.Fatal("replacement action is not pending")
-	}
-	sampleDigest, _ := observedInput.Facts.Digest()
-	if currentAttempt.Bindings.Snapshot != sampleDigest || currentAttempt.Bindings.Task != oldPending.Task || currentAttempt.Bindings.Responsibility != "fake-host" {
-		t.Fatalf("replacement bindings = %+v", currentAttempt.Bindings)
-	}
-	obsolete, retired := replaced.State.ObsoleteActions[oldActionID]
-	if !retired || obsolete.ReplacedBy != currentAttempt.ActionID || obsolete.AttemptID != oldAttempt.ID {
-		t.Fatalf("obsolete action = %+v retired=%v", obsolete, retired)
-	}
-	if !obsolete.Bindings.Equal(oldAttempt.Bindings) || obsolete.Plan != oldAttempt.Plan {
-		t.Fatalf("obsolete Attempt lost identity: obsolete=%+v old=%+v", obsolete, oldAttempt)
-	}
-
-	late, err := protocol.NewWorkerResultEvent(
-		"protocol-late-result", oldActionID, "fake-host", protocol.OutcomePass, "sha256:late-result", "")
-	if err != nil {
-		t.Fatalf("NewWorkerResultEvent late: %v", err)
-	}
-	observedInput, err = fixture.VCS.Observe()
-	if err != nil {
-		t.Fatalf("Fingerprint late result: %v", err)
-	}
-	acceptance, err := fixture.Engine.Submit(late, observedInput)
-	if err != nil {
-		t.Fatalf("submit late result: %v", err)
-	}
-	if acceptance.Status != "OBSOLETE_RESULT" {
-		t.Fatalf("late result acceptance = %+v", acceptance)
-	}
-	afterLate, err := fixture.Engine.Load()
-	if err != nil {
-		t.Fatalf("Load after late result: %v", err)
-	}
-	if got := afterLate.State.Attempts[oldPending.Task]; got.ID != currentAttempt.ID || got.ActionID != currentAttempt.ActionID {
-		t.Fatalf("late result replaced current Attempt: before=%+v after=%+v", currentAttempt, got)
-	}
-	if result, recorded := afterLate.State.ObsoleteResults[oldActionID]; !recorded || len(result) != 1 || result[0].PayloadDigest != "sha256:late-result" {
-		t.Fatalf("obsolete result = %+v recorded=%v", result, recorded)
-	}
-	if _, completed := afterLate.State.Results[currentAttempt.ActionID]; completed {
-		t.Fatal("late result was attached to replacement action")
-	}
-
-	duplicate, err := protocol.NewWorkerResultEvent(
-		"protocol-late-result-duplicate", oldActionID, "fake-host", protocol.OutcomePass, "sha256:late-result", "")
-	if err != nil {
-		t.Fatalf("NewWorkerResultEvent duplicate: %v", err)
-	}
-	observedInput, err = fixture.VCS.Observe()
-	if err != nil {
-		t.Fatalf("Fingerprint duplicate late result: %v", err)
-	}
-	duplicateAcceptance, err := fixture.Engine.Submit(duplicate, observedInput)
-	if err != nil {
-		t.Fatalf("submit duplicate late result: %v", err)
-	}
-	if duplicateAcceptance.Status != "OBSOLETE_RESULT" || duplicateAcceptance.Revision != afterLate.Revision+1 {
-		t.Fatalf("duplicate late result acceptance = %+v", duplicateAcceptance)
+	if records := after.State.ObsoleteResults[action]; len(records) != 1 || records[0].Execution != original.Ref || records[0].PayloadDigest != "sha256:late-result" {
+		t.Fatal("obsolete evidence was lost or duplicated", records)
 	}
 }
 
-func protocolObservation(read func() (string, error)) protocol.Observation {
-	facts := func(value string) decision.Observation {
-		return decision.Observation{Facts: []decision.Fact{{Source: decision.SourceFile, Key: "protocol-fixture", Value: value}}}
+func protocolObservation(read func() (string, error)) runstate.Observation {
+	facts := func(value string) workflow.Facts {
+		return workflow.Facts{Facts: []workflow.Fact{{Source: workflow.SourceFile, Key: "protocol-fixture", Value: value}}}
 	}
-	return protocol.Observation{Facts: facts(protocolFingerprint), Read: func() (decision.Observation, error) { value, err := read(); return facts(value), err },
+	return runstate.Observation{Facts: facts(protocolFingerprint), Read: func() (workflow.Facts, error) { value, err := read(); return facts(value), err },
 		// 本夹具代表直接作出决定的用户；受保护控制必须携带这一确认。
-		UserControl: func(protocol.Event) error { return nil }}
+		UserConfirmed: true}
 }

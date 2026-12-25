@@ -1,9 +1,7 @@
 package harness
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -11,42 +9,32 @@ import (
 	"strconv"
 	"strings"
 
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 )
 
-// WorkBuddy consumes contextWindow only when it is one of the selected model's
-// supported lengths. The compression trigger is a separate CLI setting.
-func workbuddyValidateOptions(request any) error {
-	_, err := workbuddyOptionConfig(request)
-	return err
+var workbuddyPermissionModes = []string{"default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"}
+
+// workbuddyTokenCount is a positive integer the CLI's JavaScript represents exactly.
+var workbuddyTokenCount = nativeOptionRange{1, 1<<53 - 1}
+
+func workbuddyPermissionMode(request any) string {
+	if mode := requestOption(request, "permission_mode"); mode != "" {
+		return mode
+	}
+	return "default"
 }
 
-func workbuddyOptionConfig(request any) (map[string]any, error) {
-	body, err := json.Marshal(getOf(request, "options"))
-	if err != nil {
-		return nil, err
-	}
-	var options map[string]string
-	if err = json.Unmarshal(body, &options); err != nil {
-		return nil, fmt.Errorf("WORKBUDDY_CONFIG: options must contain string values: %w", err)
-	}
+// workbuddyOptionConfig holds the selected options the CLI takes as session
+// configuration, by its own names.
+func workbuddyOptionConfig(request any) map[string]any {
 	config := map[string]any{}
-	for key, value := range options {
-		nativeKey := key
-		switch key {
-		case "context_window":
-			nativeKey = "contextWindow"
-		case "autoCompactWindow":
-		default:
-			return nil, fmt.Errorf("WORKBUDDY_CONFIG: unsupported native option %s", key)
+	for option, name := range map[string]string{"context_window": "contextWindow", "autoCompactWindow": "autoCompactWindow"} {
+		if tokens, err := strconv.ParseInt(requestOption(request, option), 10, 64); err == nil {
+			config[name] = tokens
 		}
-		number, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || number <= 0 || number > 9007199254740991 {
-			return nil, fmt.Errorf("WORKBUDDY_CONFIG: %s must be a positive safe integer", key)
-		}
-		config[nativeKey] = number
 	}
-	return config, nil
+	return config
 }
 
 func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any) {
@@ -108,17 +96,42 @@ func workbuddyContextLengths(entry any) []string {
 
 // The same print process receives configuration before its first user turn.
 // The native acknowledgement is evidence of acceptance, not a settings readback.
-func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt string) error {
-	config, err := workbuddyOptionConfig(request)
+func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt string, _ map[string]any) error {
+	continuation, err := workbuddyContinuationBinding(request)
+	if err != nil {
+		return err
+	}
+	if err := workbuddyConfigure(client, request, continuation.Session != ""); err != nil {
+		return err
+	}
+	inputID := ""
+	if continuation.Session != "" {
+		inputID = continuation.requestID(request)
+	}
+	session := workbuddySessionIdentity(client)
+	if session == "" {
+		return fmt.Errorf("WORKBUDDY_CONFIG: exact native session identity is required")
+	}
+	return client.send(workbuddyInputFrame(prompt, session, inputID))
+}
+
+func workbuddyConfigure(client *nativeClient, request any, hasPrompt bool) error {
+	config := workbuddyOptionConfig(request)
+	fields := map[string]any{"capabilities": map[string]any{
+		"askUserQuestion": true, "elicitation": map[string]any{"form": true},
+	}}
+	if hooks := workbuddyCommandHooks(request); hooks != nil {
+		fields["hooks"] = hooks
+	}
+	if hasPrompt {
+		fields["hasPrompt"] = true
+	}
+	initialized, err := nativeControlRequest(client, "initialize", fields)
 	if err != nil {
 		return err
 	}
 	if len(config) == 0 {
-		return workbuddySendPrompt(client, prompt)
-	}
-	initialized, err := nativeControlRequest(client, "initialize")
-	if err != nil {
-		return err
+		return nil
 	}
 	if requested, ok := config["contextWindow"]; ok {
 		raw, err := nativeControlRequest(client, "get_available_models")
@@ -156,28 +169,10 @@ func workbuddyPrepareInput(client *nativeClient, request any, directory, prompt 
 	if getOf(frame, "type") != "control_response" || getOf(response, "request_id") != "workbuddy-options" {
 		return fmt.Errorf("WORKBUDDY_CONFIG: unexpected native message before configuration acknowledgement")
 	}
-	body, err := CanonicalJSON(frame)
-	if err != nil {
-		return err
-	}
-	events, err := os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = events.Write(append(body, '\n'))
-	if closeErr := events.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
 	if getOf(getOf(response, "response"), "session_id") != identity {
 		return fmt.Errorf("WORKBUDDY_CONFIG: configuration acknowledgement has another session identity")
 	}
-	if err := workbuddyCheckOptionAcknowledgement(config, response); err != nil {
-		return err
-	}
-	return workbuddySendPrompt(client, prompt)
+	return workbuddyCheckOptionAcknowledgement(config, response)
 }
 
 func workbuddySessionIdentity(client *nativeClient) string {
@@ -193,12 +188,12 @@ func workbuddyIdentity(argv []string) string {
 	return ""
 }
 
-func workbuddySendPrompt(client *nativeClient, prompt string) error {
-	identity := workbuddySessionIdentity(client)
-	if identity == "" {
-		return fmt.Errorf("WORKBUDDY_CONFIG: exact native session identity is required")
+func workbuddyInputFrame(prompt, session, inputID string) map[string]any {
+	frame := map[string]any{"type": "user", "session_id": session, "message": map[string]any{"role": "user", "content": prompt}, "parent_tool_use_id": nil}
+	if inputID != "" {
+		frame["_meta"] = map[string]any{"codebuddy.ai/conversationRequestId": inputID}
 	}
-	return client.send(map[string]any{"type": "user", "session_id": identity, "message": map[string]any{"role": "user", "content": prompt}, "parent_tool_use_id": nil})
+	return frame
 }
 
 func workbuddyCheckOptionAcknowledgement(config map[string]any, response any) error {
@@ -213,7 +208,7 @@ func workbuddyCheckOptionAcknowledgement(config map[string]any, response any) er
 		return fmt.Errorf("WORKBUDDY_CONFIG: native set_config rejected options: %s", textOf(getOf(result, "errors")))
 	}
 	for key, value := range config {
-		if !valuesEqual(getOf(getOf(result, "updated"), key), value) {
+		if !proofcodec.ValuesEqual(getOf(getOf(result, "updated"), key), value) {
 			return fmt.Errorf("WORKBUDDY_CONFIG: native did not acknowledge %s", key)
 		}
 	}
@@ -225,14 +220,33 @@ func workbuddyVerifyOptionEvidence(directory string) error {
 	if err != nil {
 		return err
 	}
-	config, err := workbuddyOptionConfig(request)
-	if err != nil || len(config) == 0 {
+	continuation, err := workbuddyContinuationBinding(request)
+	if err != nil {
 		return err
+	}
+	config := workbuddyOptionConfig(request)
+	if len(config) == 0 && continuation.Session == "" {
+		return nil
+	}
+	var checkResume func(any) error
+	if continuation.Session != "" {
+		checkResume = workbuddyResumeFrames(request, continuation)
 	}
 	found := false
 	acknowledgedIdentity := ""
-	observedIdentity := nativeSelectionString(getOf(request, "identity"))
+	observedIdentity := ""
 	err = forEachNativeEvent(directory, func(frame any) error {
+		if getOf(frame, "type") == nil && getOf(getOf(frame, "request"), "type") == "user" {
+			checkResume = nil // WorkBuddy's acknowledged input journal verifies resumed turns.
+		}
+		if checkResume != nil {
+			if err := checkResume(frame); err != nil {
+				return err
+			}
+		}
+		if len(config) == 0 {
+			return nil
+		}
 		response := getOf(frame, "response")
 		if getOf(frame, "type") == "system" && getOf(frame, "subtype") == "init" && !streamSubagent(frame) {
 			observedIdentity = nativeSelectionString(getOf(frame, "session_id"))
@@ -250,7 +264,7 @@ func workbuddyVerifyOptionEvidence(directory string) error {
 	if err != nil {
 		return err
 	}
-	if !found {
+	if len(config) != 0 && !found {
 		return fmt.Errorf("WORKBUDDY_CONFIG: native configuration acknowledgement is missing")
 	}
 	if observedIdentity != "" && acknowledgedIdentity != observedIdentity {
@@ -260,10 +274,7 @@ func workbuddyVerifyOptionEvidence(directory string) error {
 }
 
 func workbuddyCompressionCurrent(launch map[string]any, workspace string, environment map[string]string) (string, error) {
-	argv := nativeArgv(launch, "config", "get", "autoCompactWindow")
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = workspace
-	cmd.Env = nativeChildEnvironment(environment)
+	cmd := nativeCommand(nativeArgv(launch, "config", "get", "autoCompactWindow"), workspace, environment)
 	output, err := cmd.Output()
 	if err != nil {
 		if failure, ok := err.(*exec.ExitError); ok {

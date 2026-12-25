@@ -49,10 +49,5 @@ type SelectionCatalogue struct {
 // requested model. Unreported fields remain unreported.
 type SelectionAdapter interface {
 	Adapter
-	SelectionOptions(root, runtimeTarget string, native map[string]string, model string) (SelectionCatalogue, error)
-}
-
-// ContextSelectionAdapter reads native choices under the caller's context.
-type ContextSelectionAdapter interface {
-	SelectionOptionsContext(ctx context.Context, root, runtimeTarget string, native map[string]string, model string) (SelectionCatalogue, error)
+	SelectionOptionsContext(ctx context.Context, root, launcherPath, runtimeTarget string, native map[string]string, model string) (SelectionCatalogue, error)
 }

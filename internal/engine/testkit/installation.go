@@ -5,10 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"formal-gates/internal/coordination"
-	"formal-gates/internal/host"
+	"formal-gates/internal/validate/nativefixture"
 )
 
 // ShortRoot keeps native worktree paths independent of test names.
@@ -34,9 +35,13 @@ func Installation(t testing.TB, root, recordID, packageDigest, provider string) 
 	dir := t.TempDir()
 	registryPath, target = filepath.Join(dir, "registry.json"), filepath.Join(dir, "target")
 	generation, lease, token = 1, "lease-1", "token-1"
+	launcherName := "launcher"
+	if runtime.GOOS == "windows" {
+		launcherName += ".exe"
+	}
 	record := map[string]any{
 		"id": recordID, "target": target, "host": provider, "scope": "project", "projectRoot": root,
-		"launcherPath": filepath.Join(dir, "launcher"), "stateRoot": filepath.Join(root, ".gates"),
+		"launcherPath": filepath.Join(dir, launcherName), "stateRoot": filepath.Join(root, ".gates"),
 		"resourceRoot": filepath.Join(root, ".formal-gates-resources"), "runtimeSibling": filepath.Join(dir, "runtime"),
 		"status": "active", "packageDigest": packageDigest, "installedDigest": packageDigest, "vcsIdentity": "fixture-native",
 		"generation": generation, "lease": lease, "token": token,
@@ -89,6 +94,16 @@ func canonicalInstallPath(path string) string {
 	}
 }
 
+// NativeFixturePaths binds the fixture values for one test host.
+func NativeFixturePaths(t testing.TB, provider string, fixture nativefixture.Options) map[string]string {
+	t.Helper()
+	values, err := nativefixture.Paths(provider, fixture)
+	if err != nil {
+		t.Fatalf("native path fixture %q: %v", provider, err)
+	}
+	return values
+}
+
 // ConfigureNativePaths isolates path-freezing scenarios from installed model
 // hosts: each platform binds the Go executable into its own configuration
 // fields, so a path-only freeze resolves without an installed host. Native host
@@ -111,18 +126,7 @@ func ConfigureNativePaths(t testing.TB, root string, providers ...string) {
 		t.Fatal(err)
 	}
 	for _, provider := range providers {
-		adapter, err := host.LookupAdapter(provider)
-		if err != nil {
-			t.Fatalf("native path fixture %q: %v", provider, err)
-		}
-		fixture, ok := adapter.(host.NativeFixtureProvider)
-		if !ok {
-			t.Fatalf("native path fixture %q is not a registered platform", provider)
-		}
-		native, err := fixture.FixtureNativePaths(host.NativeFixture{Executable: executable, ScriptDir: t.TempDir(), Home: t.TempDir()})
-		if err != nil {
-			t.Fatalf("native path fixture %q: %v", provider, err)
-		}
+		native := NativeFixturePaths(t, provider, nativefixture.Options{Executable: executable, ScriptDir: t.TempDir(), Home: t.TempDir()})
 		for field, value := range native {
 			values[field] = value
 		}

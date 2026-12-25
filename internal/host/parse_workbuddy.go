@@ -8,11 +8,10 @@ import (
 )
 
 // WorkBuddy evidence keeps the selected SDK item IDs and native usage fields.
-// The SDK's rawUsage or normalized usage distinguishes total from uncached input.
+// Some shapes report total input, which already includes cache reads and writes;
+// the others report input apart from both. The fields present tell them apart.
 func parseWorkBuddyTranscript(reader io.Reader) (Usage, error) {
-	total := Usage{}
-	seen := map[string]Usage{}
-	session := ""
+	ledger := usageLedger{}
 	var invalid error
 	err := scanTranscriptLines(reader, func(line []byte) bool {
 		var records []struct {
@@ -51,10 +50,10 @@ func parseWorkBuddyTranscript(reader io.Reader) (Usage, error) {
 				invalid = err
 				continue
 			}
-			miss := *input
+			miss := *input + creation
 			for _, key := range []string{"prompt_tokens", "prompt_tokens_details", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "inputTokensDetails"} {
 				if _, includesCache := raw[key]; includesCache {
-					miss = *input - cache - creation
+					miss = *input - cache
 					break
 				}
 			}
@@ -62,22 +61,11 @@ func parseWorkBuddyTranscript(reader io.Reader) (Usage, error) {
 				invalid = fmt.Errorf("workbuddy native cache reads exceed total input")
 				continue
 			}
-			if session != "" && session != e.Session {
-				invalid = fmt.Errorf("workbuddy transcript contains multiple sessions")
-				continue
-			}
-			session = e.Session
 			value := Usage{InputCacheMissTokens: miss, InputCacheHitTokens: cache, OutputTokens: *output}
-			if previous, exists := seen[e.ID]; exists {
-				if previous != value {
-					invalid = fmt.Errorf("workbuddy duplicate item has conflicting usage")
-				}
+			if err := ledger.record(e.Session, e.ID, value); err != nil {
+				invalid = err
 				continue
 			}
-			seen[e.ID] = value
-			total.InputCacheMissTokens += value.InputCacheMissTokens
-			total.InputCacheHitTokens += value.InputCacheHitTokens
-			total.OutputTokens += value.OutputTokens
 			parsed = true
 		}
 		return parsed
@@ -88,7 +76,7 @@ func parseWorkBuddyTranscript(reader io.Reader) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	return total, nil
+	return ledger.total, nil
 }
 
 func workbuddyFirstPositive(fields map[string]json.RawMessage, keys ...string) (int64, error) {

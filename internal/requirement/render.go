@@ -88,7 +88,7 @@ func RenderSemanticChange(path string, data []byte, change SemanticChange) ([]by
 		if change.Title == nil || change.Requirement == nil || change.Source == nil || change.Acceptance == nil {
 			return nil, fmt.Errorf("new requirement needs title, requirement, acceptance and source prose")
 		}
-		block := fmt.Sprintf("\n### %s：%s\n\n#### 要求\n\n%s\n\n#### 验收条件\n\n- %s：%s\n\n#### 来源\n\n%s\n\n", nextID("REQ"), *change.Title, *change.Requirement, nextID("AC"), *change.Acceptance, *change.Source)
+		block := fmt.Sprintf("### %s：%s\n\n#### 要求\n\n%s\n\n#### 验收条件\n\n- %s：%s\n\n#### 来源\n\n%s\n\n", nextID("REQ"), *change.Title, *change.Requirement, nextID("AC"), *change.Acceptance, *change.Source)
 		block = strings.ReplaceAll(block, "\n", ending)
 		if layout.end > 0 && !strings.HasSuffix(lines[layout.end-1], "\n") {
 			block = ending + block
@@ -114,7 +114,7 @@ func RenderSemanticChange(path string, data []byte, change SemanticChange) ([]by
 				lines = replaceProse(lines, span.fields["来源"]+1, span.end, *change.Source, ending)
 			}
 			if change.Condition == 0 && change.Acceptance != nil {
-				lines = spliceLines(lines, span.fields["来源"], span.fields["来源"], "- "+nextID("AC")+"："+*change.Acceptance+ending)
+				lines = spliceLines(lines, span.fields["来源"], span.fields["来源"], "- "+nextID("AC")+"："+*change.Acceptance+ending+ending)
 			} else if change.Condition != 0 {
 				condition := item.AcceptanceConditions[change.Condition-1]
 				at := condition.Line - 1
@@ -188,6 +188,7 @@ func RenderSemanticChange(path string, data []byte, change SemanticChange) ([]by
 			}
 		}
 		lines = strings.SplitAfter(string(result), "\n")
+		// Splice from the end so earlier section offsets remain valid.
 		for i := len(layout.sections) - 1; i >= 0; i-- {
 			section := layout.sections[i]
 			var text *string

@@ -1,97 +1,87 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
-	"strings"
 )
 
 // nativeImplementation is the execution boundary for one native provider.
 type nativeImplementation struct {
-	resolvePaths      func(map[string]string, map[string]string) error
-	fixturePaths      func(host.NativeFixture) (map[string]string, error)
+	nativePaths
+	options           []nativeOptionRule
+	commands          []platformCommand
+	login             nativeLogin
+	recordEvidence    func(operation workflow.ExecutionOperation, record NativeEvidenceRecord, hostProcess int) (map[string]any, error)
+	observeChild      func(workflow.ExecutionOperation, workflow.ExecutionObservation, host.Invocation, *hostWorkerRead, []byte) (workflow.ExecutionObservation, error)
+	recordedMessage   func(workflow.ExecutionOperation) (workflow.ExecutionObservation, []byte, error)
+	startDeferral     func(workflow.ExecutionOperation, string, *host.Call, host.Descriptor) (bool, error)
+	readInterruption  func(string, map[string]any) (turn, reason string)
+	verifyFrozenWrite func(directory, workspace string, receipt nativeToolFact) bool
+	readTurn          func(workflow.ExecutionOperation, workflow.ExecutionObservation, ExecutionServices) (workflow.ExecutionObservation, error)
+	toolTurn          func(ctx context.Context, directory, tool string, metadata json.RawMessage, expectedTurn string) (string, error)
+	controllerInput   *nativeControllerToolInput
+	configRoot        nativeSetting
 	cleanup           func(string) error
-	captureConfigured func(settings.Values) (map[string]any, error)
-	capture           func() (map[string]any, error)
-	validateBinding   func(binding any) error
-	validateOptions   func(request any) error
-	verifySource      func(directory string, source any) error
+	verifySource      func(directory string, source any, services ExecutionServices) (*nativeSubmission, error)
+	continuation      func(directory, identity string) (workflow.NativeHandle, error)
 	verifyStart       func(request, acknowledgement any, identity string) error
-	inheritInvocation func(directory string, request map[string]any, source any) error
-	reconcile         func(directory string, process any, services ...ExecutionServices) (map[string]any, error)
-	execute           func(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error)
+	readCalls         func(directory, identity string) ([]host.InvocationToolCall, error)
+	inputFailures     func(directory, identity string) ([]nativeInputFailure, error)
+	interactionSpec   func(method string, record map[string]any) *nativeInteractionSpec
+	usageSource       func(directory, identity string, request any) (string, error)
+	executionUsage    func(directory string, transcript []byte, sample func(string) ([]byte, error)) (host.Usage, error)
+	messageReceipts   func(workflow.ExecutionOperation, ExecutionServices) error
+	// execute answers a probe with its findings. An execution returns once the
+	// host is done and leaves its evidence in directory for observe.
+	execute func(request any, directory string, probe bool, services ExecutionServices) (map[string]any, error)
+	// observe reads the completed execution's result from that evidence alone.
+	observe func(directory string, services ExecutionServices) (map[string]any, error)
+}
+
+type nativeControllerToolInput struct {
+	hookField string
+	bind      func(context.Context, string, string, json.RawMessage, json.RawMessage) (json.RawMessage, string, string, error)
+}
+
+func semanticToolTurn(read func(string, json.RawMessage, string) (string, error)) func(context.Context, string, string, json.RawMessage, string) (string, error) {
+	return func(_ context.Context, directory, tool string, metadata json.RawMessage, expectedTurn string) (string, error) {
+		if tool != nativeSemanticTool && tool != nativeCommandTool {
+			return "", nil
+		}
+		return read(directory, metadata, expectedTurn)
+	}
+}
+
+// nativePlatforms lists every built-in platform; each declaration is in the
+// platform's own file.
+var nativePlatforms = []nativeImplementation{
+	dshNative,
+	zcodeNative,
+	claudeNative,
+	codexNative,
+	workbuddyNative,
+	cursorNative,
+	devinNative,
 }
 
 // Builtin composition extends the original host objects with native transport.
 func init() {
-	platforms := []struct {
-		provider string
-		nativeImplementation
-	}{
-		{"dsh", nativeImplementation{resolvePaths: dshResolvePaths, fixturePaths: dshFixturePaths, captureConfigured: dshConfiguredBinding, verifyStart: acpVerifyStart, reconcile: dshReconcile, execute: dshExecute}},
-		{"zcode", nativeImplementation{resolvePaths: zcodeResolvePaths, fixturePaths: zcodeFixturePaths, captureConfigured: zcodeConfiguredBinding, verifyStart: zcodeVerifyStart, reconcile: zcodeReconcile, execute: zcodeExecute}},
-		{"claude", nativeImplementation{resolvePaths: claudeResolvePaths, fixturePaths: claudeFixturePaths, captureConfigured: claudeConfiguredBinding, verifyStart: nativeInitAcknowledgement, reconcile: claudeReconcile, execute: claudeExecute, validateOptions: claudeValidateOptions}},
-		{"codex", nativeImplementation{resolvePaths: codexResolvePaths, fixturePaths: codexFixturePaths, captureConfigured: codexConfiguredBinding, verifySource: codexVerifySource, verifyStart: codexCheckConfiguration, reconcile: codexReconcile, execute: codexExecute, validateOptions: codexValidateOptions}},
-		{"workbuddy", nativeImplementation{resolvePaths: workbuddyResolvePaths, fixturePaths: workbuddyFixturePaths, cleanup: workbuddyInvocationCleanup, captureConfigured: workbuddyConfiguredBinding, verifySource: workbuddyVerifySource, verifyStart: nativeInitAcknowledgement, reconcile: workbuddyReconcile, execute: workbuddyExecute, validateOptions: workbuddyValidateOptions}},
-		{"cursor", nativeImplementation{resolvePaths: cursorResolvePaths, fixturePaths: cursorFixturePaths, captureConfigured: cursorConfiguredBinding, verifySource: cursorVerifySource, verifyStart: nativeInitAcknowledgement, inheritInvocation: cursorInheritInvocation, reconcile: cursorReconcile, execute: cursorExecute}},
-		{"devin", nativeImplementation{resolvePaths: devinResolvePaths, fixturePaths: devinFixturePaths, captureConfigured: devinConfiguredBinding, verifyStart: acpVerifyStart, reconcile: devinReconcile, execute: devinExecute}},
-	}
-
-	for _, entry := range platforms {
-		implementation := entry.nativeImplementation
-		implementation.capture = nativeCapture(implementation.resolvePaths, implementation.captureConfigured)
-		implementation.validateBinding = func(binding any) error {
-			return validateNativeBinding(binding, entry.provider)
-		}
-		if implementation.verifySource == nil {
-			implementation.verifySource = func(directory string, source any) error {
-				return verifyNativeSource(directory, source, entry.provider)
-			}
-		}
-		base, err := host.LookupAdapter(entry.provider)
+	for _, implementation := range nativePlatforms {
+		base, err := host.LookupAdapter(implementation.provider)
 		if err != nil {
 			panic(err)
 		}
-		if err := registerNativePlatform(base.HostDescriptor(), implementation); err != nil {
+		descriptor := base.HostDescriptor()
+		descriptor.ReadExecutionUsage = implementation.executionUsage
+		if err := registerNativePlatform(descriptor, implementation); err != nil {
 			panic(err)
 		}
-	}
-}
-
-// checkOptions rejects unimplemented native parameters at the common execution
-// boundary. Implemented adapters own their original parsing and validation.
-func (implementation nativeImplementation) checkOptions(request any) error {
-	value := getOf(request, "options")
-	if value == nil {
-		return nil
-	}
-	body, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	var options map[string]string
-	if err = json.Unmarshal(body, &options); err != nil {
-		return fmt.Errorf("native options must be an object of string values: %w", err)
-	}
-	if len(options) == 0 {
-		return nil
-	}
-	if implementation.validateOptions == nil {
-		return fmt.Errorf("NATIVE_OPTIONS_UNAVAILABLE: %v does not support these native model options", getOf(request, "provider"))
-	}
-	return implementation.validateOptions(request)
-}
-
-// nativeCapture resolves live native paths and freezes them into a binding.
-func nativeCapture(resolvePaths func(map[string]string, map[string]string) error, configured func(settings.Values) (map[string]any, error)) func() (map[string]any, error) {
-	return func() (map[string]any, error) {
-		native, sources := map[string]string{}, map[string]string{}
-		if err := resolvePaths(native, sources); err != nil {
-			return nil, err
-		}
-		return configured(settings.Values{Native: native})
 	}
 }
 
@@ -100,20 +90,12 @@ type nativePlatform struct {
 	implementation nativeImplementation
 }
 
-func (p *nativePlatform) nativeBoundary() nativeImplementation { return p.implementation }
-
-func (p *nativePlatform) ResolveNativePaths(native, sources map[string]string) error {
-	if p.implementation.resolvePaths == nil {
-		return fmt.Errorf("native path resolver unavailable for %s", p.ID)
-	}
-	return p.implementation.resolvePaths(native, sources)
+func (p *nativePlatform) nativeBoundary() nativeImplementation {
+	return p.implementation
 }
 
-func (p *nativePlatform) FixtureNativePaths(fixture host.NativeFixture) (map[string]string, error) {
-	if p.implementation.fixturePaths == nil {
-		return nil, fmt.Errorf("native fixture binding unavailable for %s", p.ID)
-	}
-	return p.implementation.fixturePaths(fixture)
+func (p *nativePlatform) ResolveNativePaths(native, sources map[string]string) error {
+	return p.implementation.resolve(native, sources)
 }
 
 type nativeCapability interface {
@@ -122,6 +104,11 @@ type nativeCapability interface {
 }
 
 func registerNativePlatform(descriptor *host.Descriptor, implementation nativeImplementation) error {
+	if implementation.verifySource == nil {
+		implementation.verifySource = func(directory string, source any, services ExecutionServices) (*nativeSubmission, error) {
+			return verifyNativeSource(directory, source, implementation.provider, services)
+		}
+	}
 	return host.Register(&nativePlatform{descriptor, implementation})
 }
 
@@ -147,17 +134,12 @@ func nativeInitAcknowledgement(_ any, acknowledgement any, identity string) erro
 }
 
 // NativeBinding uses the existing host registry's capture and proof validation.
-func NativeBinding(provider string, configs ...settings.Values) (map[string]any, error) {
+func NativeBinding(provider string, config settings.Values) (map[string]any, error) {
 	impl, err := nativeImplementationFor(provider)
 	if err != nil {
 		return nil, err
 	}
-	var binding map[string]any
-	if len(configs) != 0 && impl.captureConfigured != nil {
-		binding, err = impl.captureConfigured(configs[0])
-	} else {
-		binding, err = impl.capture()
-	}
+	binding, err := impl.binding(config)
 	if err != nil {
 		return nil, err
 	}
@@ -165,4 +147,82 @@ func NativeBinding(provider string, configs ...settings.Values) (map[string]any,
 		return nil, err
 	}
 	return binding, nil
+}
+
+// NativeConfigRoot resolves the provider's own configuration directory.
+// Platforms without a configuration-directory capability return an empty path.
+func NativeConfigRoot(provider string, values settings.Values) (string, error) {
+	adapter, err := host.LookupAdapter(provider)
+	if err != nil {
+		return "", err
+	}
+	capability, ok := adapter.(nativeCapability)
+	if !ok || capability.nativeBoundary().configRoot.name == "" {
+		return "", nil
+	}
+	implementation := capability.nativeBoundary()
+	chosenHome := values.Native[implementation.provider+"Home"]
+	home, _, err := nativeUserHome(chosenHome)
+	if err != nil {
+		return "", err
+	}
+	setting := implementation.configRoot
+	root, _ := setting.inHome(implementation.provider, values.Native[setting.name], home, chosenHome != "")
+	return root, nil
+}
+
+// CallSourceTranscript resolves the original parent with the selected
+// adapter's transcript contract and native configuration root.
+func CallSourceTranscript(call host.Call) (string, error) {
+	descriptor, err := host.Lookup(call.Provider)
+	if err != nil {
+		return "", err
+	}
+	policy := descriptor.CallSource
+	if policy == nil || policy.Transcript == nil {
+		return "", nil
+	}
+	root, err := NativeConfigRoot(call.Provider, settings.Values{})
+	if err != nil {
+		return "", err
+	}
+	return policy.Transcript(root, call.Source.Session)
+}
+
+// VerifyController reads the host's original caller source; an undeclared
+// capability supplies no controller evidence.
+func VerifyController(call host.Call, values settings.Values) (bool, error) {
+	_, controller, err := controllerConfig(call, values)
+	return controller, err
+}
+
+// BindControllerConfig freezes the proved conversation's record directory in
+// the settings used for its native children and controller operations.
+func BindControllerConfig(call host.Call, source settings.Values, target *settings.Effective) error {
+	root, controller, err := controllerConfig(call, source)
+	if err != nil {
+		return fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: cannot verify the original controlling conversation: %w", err)
+	}
+	if !controller || root == "" {
+		return fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: the original controlling conversation was not found in its native configuration")
+	}
+	field := call.Provider + "ConfigRoot"
+	target.Values.Native[field], target.Sources[field] = root, "original controlling conversation"
+	return nil
+}
+
+func controllerConfig(call host.Call, values settings.Values) (string, bool, error) {
+	descriptor, err := host.Lookup(call.Provider)
+	if err != nil {
+		return "", false, err
+	}
+	if descriptor.VerifyController == nil {
+		return "", false, nil
+	}
+	root, err := NativeConfigRoot(call.Provider, values)
+	if err != nil {
+		return "", false, err
+	}
+	controller, err := descriptor.VerifyController(call, root)
+	return root, controller, err
 }

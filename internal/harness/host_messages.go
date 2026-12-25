@@ -4,31 +4,20 @@ import (
 	"fmt"
 	"strings"
 
-	"formal-gates/internal/engine/encoder"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 )
 
 func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (any, error) {
-	if a != (nativeWorkspaceArguments{Action: "payload", Read: a.Read, From: a.From, To: a.To}) || a.Read < 1 {
-		return nil, fmt.Errorf("payload selects an original message read and optional line range")
-	}
-	if len(t.services) == 0 || t.services[0].Messages == nil || t.services[0].Payload == nil {
+	if t.services.Messages == nil || t.services.Payload == nil {
 		return nil, fmt.Errorf("managed payload capability is unavailable; original message text remains readable through message")
 	}
 	fact, err := t.fact(a.Read, "message")
 	if err != nil {
 		return nil, err
 	}
-	ref, turn, err := hostWorkerInvocation(t.directory)
-	if err != nil {
-		return nil, err
-	}
-	if turn.State != "running" {
-		return nil, fmt.Errorf("payload requires its original running native child")
-	}
-	t.leaveExecutionWindow()
-	messages, err := t.services[0].Messages(t.directory, ref.Session, 0)
+	ref, messages, err := t.originalMessages()
 	if err != nil {
 		return nil, err
 	}
@@ -36,48 +25,35 @@ func (t *nativeWorkspaceTools) readMessagePayload(a nativeWorkspaceArguments) (a
 		if len(fact.Paths) != 1 || fact.Paths[0] != message.ID {
 			continue
 		}
-		body, err := t.services[0].Payload(t.directory, ref.Session, message)
+		body, err := t.services.Payload(t.directory, ref.Session, message)
 		if err != nil {
 			return nil, err
 		}
-		lines := textLines(string(body))
-		from, to, ok := linePage(lines, a.From, a.To)
-		// An empty payload reads as its one empty page.
-		if !ok && !(len(lines) == 0 && from == 1 && to == 0) {
-			return nil, fmt.Errorf("payload line range is outside the original text")
+		page, lines, err := pageLines(textLines(string(body)), a.From, a.To, pageContentLimit)
+		if err != nil {
+			return nil, err
 		}
-		return map[string]any{"messageRead": a.Read, "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to], "contentDigest": encoder.Digest(body)}, nil
+		if err := t.confirmMessageRead(ref.Session, message, body); err != nil {
+			return nil, err
+		}
+		return page.describe(map[string]any{"lines": lines, "contentDigest": definition.Digest(body)}), nil
 	}
 	return nil, fmt.Errorf("payload read differs from this original action, attempt or identity")
 }
 
-// HostWorkerMessageIndex lists the supplementary messages of the original
-// claim, read-only, without executing pending business checks or publishing
-// a read receipt.
-func HostWorkerMessageIndex(directory, session string, services ...ExecutionServices) ([]map[string]any, error) {
-	ref, turn, err := hostWorkerInvocation(directory)
-	if err != nil {
-		return nil, err
+func (t *nativeWorkspaceTools) supplementaryMessages(session string) ([]workflow.TaskMessage, error) {
+	if t.access.Messages != nil {
+		return t.access.Messages(session)
 	}
-	if ref.Session != session || turn.State != "running" {
-		return nil, fmt.Errorf("message index requires its original running native child")
-	}
-	tools, err := newNativeWorkspaceTools(directory, services...)
-	if err != nil {
-		return nil, err
-	}
-	_, messages, err := tools.originalMessages()
-	if err != nil {
-		return nil, err
-	}
-	return tools.messageEntries(messages), nil
+	_, messages, err := t.originalMessages()
+	return messages, err
 }
 
 func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, error) {
-	if a != (nativeWorkspaceArguments{Action: "message", Entry: a.Entry, Read: a.Read, From: a.From, To: a.To}) || a.Read != 0 && (a.Entry != 0 || a.From != 0 || a.To != 0) || a.Entry == 0 && (a.From != 0 || a.To != 0) {
-		return nil, fmt.Errorf("message selects its original entry/range or a published message read")
+	if a.Read != 0 && a.Entry != 0 || a.Entry == 0 && (a.From != 0 || a.To != 0) {
+		return nil, fmt.Errorf("读原文时填 entry，可加 from、to；确认收到时只填 read")
 	}
-	if len(t.services) == 0 || t.services[0].ReceiptMessage == nil {
+	if t.services.Messages == nil {
 		return nil, fmt.Errorf("original host worker supplementary messages are unavailable")
 	}
 	ref, messages, err := t.originalMessages()
@@ -96,15 +72,7 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 			if t.historical(message) {
 				return nil, fmt.Errorf("MESSAGE_BINDING: earlier delivery is read-only context, not a new acknowledgement")
 			}
-			if message.Status != "SENDING" && message.Status != "ACCEPTED" {
-				return nil, fmt.Errorf("original message has no acknowledged delivery in progress")
-			}
-			message.Status = "ACCEPTED"
-			message.Reason = ""
-			if err := t.services[0].ReceiptMessage(t.directory, message); err != nil {
-				return nil, err
-			}
-			return map[string]any{"delivered": true, "read": a.Read}, nil
+			return map[string]any{"delivered": message.Read, "read": a.Read}, nil
 		}
 		return nil, fmt.Errorf("message read differs from this original action, attempt or identity")
 	}
@@ -115,67 +83,77 @@ func (t *nativeWorkspaceTools) readMessage(a nativeWorkspaceArguments) (any, err
 		return nil, fmt.Errorf("select an original message entry")
 	}
 	message := messages[a.Entry-1]
-	lines := textLines(message.Text)
-	from, to, ok := linePage(lines, a.From, a.To)
-	if !ok {
-		return nil, fmt.Errorf("message line range is outside the original text")
+	page, lines, err := pageLines(textLines(message.Text), a.From, a.To, pageContentLimit)
+	if err != nil {
+		return nil, err
 	}
-	claimed, err := t.services[0].Messages(t.directory, ref.Session, a.Entry)
+	claimed, err := t.services.Messages(t.directory, ref.Session, a.Entry)
 	if err != nil {
 		return nil, err
 	}
 	if len(claimed) != 1 || claimed[0].ID != message.ID || claimed[0].Text != message.Text {
 		return nil, fmt.Errorf("message differs from its original selected entry")
 	}
+	message = claimed[0]
 	if err := t.enterExecutionWindow(); err != nil {
 		return nil, err
 	}
 	if err := t.refreshFacts(); err != nil {
 		return nil, err
 	}
-	number := 0
-	for index, fact := range t.facts {
-		if fact.Kind == "message" && len(fact.Paths) == 1 && fact.Paths[0] == message.ID {
-			number = index + 1
-			break
-		}
+	number, err := t.publish(nativeToolFact{Kind: "message", Paths: []string{message.ID}})
+	if err != nil {
+		return nil, err
 	}
-	if number == 0 {
-		number, err = t.publish(nativeToolFact{Kind: "message", Paths: []string{message.ID}})
+	if err := t.confirmMessageRead(ref.Session, message, []byte(message.Text)); err != nil {
+		return nil, err
 	}
-	result := map[string]any{"read": number, "entry": a.Entry, "from": from, "to": to, "totalLines": len(lines), "lines": lines[from-1 : to], "instruction": "Acknowledge this API delivery with workspace action=message and this read number. Read further pages as needed; acknowledgement does not assert full reading."}
+	result := map[string]any{"read": number, "lines": lines, "instruction": "Successful content delivery records receipt. A payload reference requires its payload page. Receipt does not assert full reading."}
 	if t.historical(message) {
 		result["historical"] = true
-		result["instruction"] = "This is read-only context from an earlier worker. Its original delivery outcome is shown by status; there is no new delivery acknowledgement. Read further pages as needed."
+		result["instruction"] = "This is read-only context from an earlier worker. Its original delivery outcome is shown by status; there is no new delivery acknowledgement."
 		result["status"] = message.Status
 		if message.Reason != "" {
 			result["deliveryReason"] = message.Reason
 		}
 	}
-	return result, err
+	return page.describe(result), nil
 }
 
 // originalMessages returns the running host worker's original messages. Message
 // transactions acquire the same admission window through their engine owner, so
 // it leaves that window; workspace facts are published after reacquiring it.
-func (t *nativeWorkspaceTools) originalMessages() (host.Invocation, []protocol.TaskMessage, error) {
-	if len(t.services) == 0 || t.services[0].Messages == nil {
+func (t *nativeWorkspaceTools) originalMessages() (host.Invocation, []workflow.TaskMessage, error) {
+	if t.services.Messages == nil {
 		return host.Invocation{}, nil, fmt.Errorf("original host worker supplementary messages are unavailable")
 	}
-	ref, turn, err := hostWorkerInvocation(t.directory)
-	if err != nil {
-		return ref, nil, err
-	}
-	if turn.State != "running" {
-		return ref, nil, fmt.Errorf("message requires its original running native child")
+	var ref host.Invocation
+	if t.hostWorker {
+		observed, turn, err := hostWorkerInvocation(t.directory, t.services)
+		if err != nil {
+			return ref, nil, err
+		}
+		if turn.State != "running" {
+			return ref, nil, fmt.Errorf("message requires its original running native child")
+		}
+		ref = observed
+	} else {
+		identity, err := runnerStartEvidence(t.provider, t.directory)
+		if err != nil {
+			return ref, nil, err
+		}
+		if !NativeJobAlive(t.directory) {
+			return ref, nil, fmt.Errorf("message requires its original live runner")
+		}
+		ref.Session = identity
 	}
 	t.leaveExecutionWindow()
-	messages, err := t.services[0].Messages(t.directory, ref.Session, 0)
+	messages, err := t.services.Messages(t.directory, ref.Session, 0)
 	return ref, messages, err
 }
 
 // messageEntries indexes the original messages by entry with a one-line summary.
-func (t *nativeWorkspaceTools) messageEntries(messages []protocol.TaskMessage) []map[string]any {
+func (t *nativeWorkspaceTools) messageEntries(messages []workflow.TaskMessage) []map[string]any {
 	entries := []map[string]any{}
 	for index, message := range messages {
 		lines := textLines(message.Text)
@@ -197,8 +175,8 @@ func (t *nativeWorkspaceTools) messageEntries(messages []protocol.TaskMessage) [
 
 // historical reports whether a message was delivered to an earlier worker:
 // it is read-only context for this one, with no new acknowledgement.
-func (t *nativeWorkspaceTools) historical(message protocol.TaskMessage) bool {
-	return (message.Status == "ACCEPTED" || message.Status == "UNKNOWN" || message.Status == "FAILED") && t.action != "" && message.ActionID != t.action
+func (t *nativeWorkspaceTools) historical(message workflow.TaskMessage) bool {
+	return message.Read && message.Execution != t.execution
 }
 
 // textLines splits text into lines that keep their line endings.
@@ -210,14 +188,16 @@ func textLines(text string) []string {
 	return lines
 }
 
-// linePage resolves a 1-based inclusive page of lines: an omitted start is the
-// first line and an omitted end covers up to 120 lines.
-func linePage(lines []string, from, to int) (int, int, bool) {
-	if from == 0 {
-		from = 1
+func (t *nativeWorkspaceTools) confirmMessageRead(identity string, message workflow.TaskMessage, body []byte) error {
+	if message.Read {
+		return nil
 	}
-	if to == 0 {
-		to = min(from+119, len(lines))
+	if t.services.ReadMessage == nil {
+		return fmt.Errorf("original message read confirmation capability is unavailable")
 	}
-	return from, to, from >= 1 && to >= from && to <= len(lines)
+	digest := definition.Digest(body)
+	t.confirmRead = func() error {
+		return t.services.ReadMessage(t.directory, identity, message.ID, digest)
+	}
+	return nil
 }

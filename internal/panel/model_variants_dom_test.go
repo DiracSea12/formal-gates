@@ -34,7 +34,7 @@ func TestPanelDOMNativeModelVariants(t *testing.T) {
 		mux.Handle("/", next)
 		return mux
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, metadata, domProbeMiddleware(t, modelVariantsProbe))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil, metadata, domProbeMiddleware(t, modelVariantsProbe))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)

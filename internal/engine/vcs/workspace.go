@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -131,50 +129,134 @@ func nulPaths(out string) []string {
 }
 func (p *Provider) ChangedPaths() ([]string, error) {
 	if p.name != "git" {
-		return p.nativeChangedPaths()
+		paths, err := p.nativeChangedPaths()
+		return slices.DeleteFunc(p.inputPaths(paths), p.recordPath), err
 	}
-	tracked, err := p.runner.RunRaw(p.root, "git", nil, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
+	return p.gitChangedPaths("", true)
+}
+
+// ChangedSources lists the changed paths that identity already holds.
+func (p *Provider) ChangedSources(identity string) ([]string, error) {
+	changes, err := p.ChangedPaths()
 	if err != nil {
 		return nil, err
 	}
-	staged, err := p.runner.RunRaw(p.root, "git", nil, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--")
-	if err != nil {
-		return nil, err
-	}
-	untracked, err := p.runner.RunRaw(p.root, "git", nil, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return nil, err
-	}
-	paths := append(nulPaths(string(tracked)), nulPaths(string(staged))...)
-	for _, path := range nulPaths(string(untracked)) {
-		if !p.isRuntimeStatusPath(path) {
-			paths = append(paths, path)
+	var sources []string
+	for _, path := range changes {
+		entry, err := p.Entry(identity, path)
+		if err != nil {
+			return nil, err
+		}
+		if entry != "" {
+			sources = append(sources, path)
 		}
 	}
+	return sources, nil
+}
+
+// WorkspaceEntries lists the paths on disk with their modes, without the native
+// tool's own records.
+func (p *Provider) WorkspaceEntries() (map[string]os.FileMode, error) {
+	entries := map[string]os.FileMode{}
+	err := filepath.WalkDir(p.root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(p.root, path)
+		if err != nil {
+			return err
+		}
+		if relative == ".git" || relative == ".svn" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		entries[filepath.ToSlash(relative)] = info.Mode()
+		return nil
+	})
+	return entries, err
+}
+
+// Discard returns the workspace to its registered identity and the earlier
+// entries, whatever was edited or committed there since: other paths are
+// removed, and the native tool restores the sources of that version.
+func (p *Provider) Discard(identity string, earlier map[string]os.FileMode) error {
+	entries, err := p.WorkspaceEntries()
+	if err != nil {
+		return err
+	}
+	for path, mode := range entries {
+		before, present := earlier[path]
+		target := materialPath(p.root, path)
+		if !present || before.Type() != mode.Type() {
+			err = os.RemoveAll(target)
+		} else if before != mode {
+			err = os.Chmod(target, before.Perm())
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if p.name == "git" {
+		_, err = p.runner.Run(p.root, "git", "reset", "--hard", "--no-recurse-submodules", identity)
+		return err
+	}
+	return p.nativeRevert(identity)
+}
+
+func (p *Provider) gitChangedPaths(base string, includeIndex bool) ([]string, error) {
+	args := []string{"diff", "--name-only", "--no-renames", "-z"}
+	if base != "" {
+		args = append(args, base)
+	}
+	out, err := p.runner.RunRaw(p.root, "git", nil, append(args, "--")...)
+	if err != nil {
+		return nil, err
+	}
+	paths := nulPaths(string(out))
+	if includeIndex {
+		staged, err := p.gitStagedPaths("")
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, nulPaths(string(staged))...)
+	}
+	untracked, err := p.gitUntrackedPaths()
+	if err != nil {
+		return nil, err
+	}
+	paths = append(p.inputPaths(paths), untracked...)
 	slices.Sort(paths)
-	return slices.Compact(paths), nil
+	return slices.DeleteFunc(slices.Compact(paths), p.recordPath), nil
+}
+
+func (p *Provider) gitStagedPaths(source string) ([]byte, error) {
+	args := []string{"diff", "--cached", "--name-only", "--no-renames", "-z"}
+	if source != "" && source != "HEAD" {
+		args = append(args, source)
+	}
+	return p.runner.RunRaw(p.root, "git", nil, append(args, "--")...)
+}
+
+func (p *Provider) inputPaths(paths []string) []string {
+	return slices.DeleteFunc(paths, p.excludesTrackedPath)
+}
+
+func (p *Provider) gitUntrackedPaths() ([]string, error) {
+	body, err := p.runner.RunRaw(p.root, "git", nil, "ls-files", "--others", "--exclude-standard", "-z")
+	return slices.DeleteFunc(nulPaths(string(body)), p.isRuntimeStatusPath), err
 }
 
 // ChangedPathsFrom compares the actual editing workspace with its complete
 // immutable source, including materials already committed in that workspace.
 func (p *Provider) ChangedPathsFrom(base string) ([]string, error) {
 	if p.name == "git" {
-		out, err := p.runner.RunRaw(p.root, "git", nil, "diff", "--name-only", "--no-renames", "-z", base, "--")
-		if err != nil {
-			return nil, err
-		}
-		untracked, err := p.runner.RunRaw(p.root, "git", nil, "ls-files", "--others", "--exclude-standard", "-z")
-		if err != nil {
-			return nil, err
-		}
-		paths := nulPaths(string(out))
-		for _, path := range nulPaths(string(untracked)) {
-			if !p.isRuntimeStatusPath(path) {
-				paths = append(paths, path)
-			}
-		}
-		slices.Sort(paths)
-		return slices.Compact(paths), nil
+		return p.gitChangedPaths(base, false)
 	}
 	source, err := p.TreeEntries(base)
 	if err != nil {
@@ -185,10 +267,10 @@ func (p *Provider) ChangedPathsFrom(base string) ([]string, error) {
 		return nil, err
 	}
 	var paths []string
-	for _, change := range entryChanges(source, current) {
+	for _, change := range p.entryChanges(source, current) {
 		paths = append(paths, change.Path)
 	}
-	return paths, nil
+	return slices.DeleteFunc(paths, p.recordPath), nil
 }
 
 func (p *Provider) workingTreeEntries() (map[string]string, error) {
@@ -269,6 +351,37 @@ func (p *Provider) ValidateDeclaredChanges(base string, paths []string) ([]strin
 	return changes, pending, nil
 }
 
+// DeclaredDeliveryPaths removes installed runtime leaves that are absent from
+// the observed changes. Explicitly declared ignored artifacts and observed
+// tracked runtime changes remain eligible for staging.
+func (p *Provider) DeclaredDeliveryPaths(paths, changes []string) []string {
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
+		return !slices.Contains(changes, path) && p.runtimeFiles.ContainsFile(materialPath(p.root, path))
+	})
+}
+
+// PrepareSnapshot restores only program-owned settings in Git's index to the
+// admitted source. Working files and all delivery entries remain untouched.
+func (p *Provider) PrepareSnapshot(source string) error {
+	if p.name != "git" {
+		return nil
+	}
+	staged, err := p.gitStagedPaths(source)
+	if err != nil {
+		return err
+	}
+	paths := slices.DeleteFunc(nulPaths(string(staged)), func(path string) bool { return !p.excludesTrackedPath(path) })
+	if len(paths) == 0 {
+		return nil
+	}
+	args := []string{"--literal-pathspecs", "reset", "-q"}
+	if source != "HEAD" {
+		args = append(args, source)
+	}
+	_, err = p.runner.Run(p.root, "git", append(append(args, "--"), paths...)...)
+	return err
+}
+
 // Track stages only declared differences between the working files and index.
 // An artifact's already staged removal or addition is an observed prefix.
 func (p *Provider) Track(paths []string) error {
@@ -325,96 +438,17 @@ func (p *Provider) ApplyArtifact(identity string, paths []string) error {
 	return nil
 }
 
-// InputOwnership uses explicitly configured Go module/workspace input graphs.
-// It returns nil,nil when this root has no resolver capability or
-// usable graph; a nonnil map (including an empty map) is a successful graph.
-// Errors report actual query or decoding failures. Test inputs are true,
-// production inputs false, and absent keys UNKNOWN; production takes precedence.
-func (p *Provider) InputOwnership(testReferences ...string) (map[string]bool, error) {
-	root := canonicalPath(p.root)
-	configured := false
-	for directory := root; ; directory = filepath.Dir(directory) {
-		for _, name := range []string{"go.mod", "go.work"} {
-			_, err := os.Stat(filepath.Join(directory, name))
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
-			}
-			configured = configured || err == nil
-		}
-		if configured || filepath.Dir(directory) == directory {
-			break
-		}
-	}
-	for _, reference := range testReferences {
-		file, symbol, qualified := strings.Cut(reference, "::")
-		configured = configured || qualified && symbol != "" && strings.HasSuffix(file, "_test.go")
-	}
-	if !configured {
-		return nil, nil
-	}
-	configuration, err := p.runner.Run(p.root, "go", "env", "-json", "GOMOD", "GOWORK")
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var env struct{ GOMOD, GOWORK string }
-	if err := json.Unmarshal([]byte(configuration), &env); err != nil {
-		return nil, err
-	}
-	if env.GOMOD == os.DevNull && (env.GOWORK == "" || env.GOWORK == "off") {
-		return nil, nil
-	}
-	// Ownership reads build inputs, without VCS stamping of nested workspaces.
-	out, err := p.runner.Run(p.root, "go", "list", "-buildvcs=false", "-test", "-json", "./...")
-	if err != nil {
-		return nil, fmt.Errorf("test ownership is unavailable: %w", err)
-	}
-	decoder := json.NewDecoder(strings.NewReader(out))
-	owned := map[string]bool{}
-	production := map[string]bool{}
-	for {
-		var pkg struct {
-			Dir                                                                                                                                                                             string
-			ForTest                                                                                                                                                                         string
-			Match                                                                                                                                                                           []string
-			GoFiles, CgoFiles, CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles, SwigFiles, SwigCXXFiles, SysoFiles, EmbedFiles, TestGoFiles, XTestGoFiles, TestEmbedFiles, XTestEmbedFiles []string
-		}
-		if err := decoder.Decode(&pkg); err == io.EOF {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-		// Test variants mix production and test fields; generated test mains
-		// have no command-line match. The matched original packages describe
-		// both input sets, including embed files resolved by -test.
-		if pkg.ForTest != "" || len(pkg.Match) == 0 {
-			continue
-		}
-		relative, err := filepath.Rel(root, canonicalPath(pkg.Dir))
-		if err != nil {
-			return nil, err
-		}
-		add := func(target map[string]bool, lists ...[]string) {
-			for _, list := range lists {
-				for _, name := range list {
-					target[filepath.ToSlash(filepath.Join(relative, name))] = true
-				}
-			}
-		}
-		add(owned, pkg.TestGoFiles, pkg.XTestGoFiles, pkg.TestEmbedFiles, pkg.XTestEmbedFiles)
-		add(production, pkg.GoFiles, pkg.CgoFiles, pkg.CFiles, pkg.CXXFiles, pkg.MFiles, pkg.HFiles, pkg.FFiles, pkg.SFiles, pkg.SwigFiles, pkg.SwigCXXFiles, pkg.SysoFiles, pkg.EmbedFiles)
-	}
-	for path := range production {
-		owned[path] = false
-	}
-	return owned, nil
-}
-
 func (p *Provider) Entry(identity, path string) (string, error) {
 	if p.name != "git" {
-		entries, err := p.TreeEntries(identity)
+		id, err := p.snapshotIdentity(identity)
+		if err != nil {
+			return "", err
+		}
+		if p.name == "svn" {
+			return p.svnEntry(id, path)
+		}
+		id.Files = slices.DeleteFunc(slices.Clone(id.Files), func(address nativeAddress) bool { return address.Path != path })
+		entries, err := p.p4Entries(id)
 		return entries[path], err
 	}
 	return p.runner.Run(p.root, "git", "ls-tree", identity, "--", path)
@@ -431,6 +465,12 @@ type Change struct {
 	Object       string `json:"object"`
 	BaseMetadata string `json:"baseMetadata,omitempty"`
 	Metadata     string `json:"metadata,omitempty"`
+}
+
+// Directory reports a change to a directory itself, which SVN records apart
+// from the files in it.
+func (c Change) Directory() bool {
+	return c.Mode == "040000" || c.BaseMode == "040000"
 }
 
 func (p *Provider) Changes(base, identity string) ([]Change, error) {
@@ -458,5 +498,5 @@ func (p *Provider) Changes(base, identity string) ([]Change, error) {
 		}
 		changes = append(changes, Change{Path: fields[i+1], Kind: metadata[4], BaseMode: metadata[0], Mode: metadata[1], BaseObject: metadata[2], Object: metadata[3]})
 	}
-	return changes, nil
+	return slices.DeleteFunc(changes, func(change Change) bool { return p.excludesTrackedPath(change.Path) }), nil
 }

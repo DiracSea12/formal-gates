@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"formal-gates/internal/installation"
 	"maps"
-	"strings"
-	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 // ExecutionProgram projects the registered adapter's program setting. Values
@@ -22,6 +20,11 @@ type ExecutionProgram struct {
 	Command  string `json:"command"`
 }
 
+type programSelection struct {
+	RunID  string                    `json:"runId,omitempty"`
+	Choice *settings.ExecutionChoice `json:"choice,omitempty"`
+}
+
 func executionPrograms() []ExecutionProgram {
 	var programs []ExecutionProgram
 	for _, adapter := range host.RegisteredAdapters() {
@@ -30,7 +33,7 @@ func executionPrograms() []ExecutionProgram {
 		}
 		descriptor := adapter.HostDescriptor()
 		for _, field := range descriptor.Configuration {
-			if strings.HasSuffix(field.Name, "Executable") {
+			if field.Executable {
 				programs = append(programs, ExecutionProgram{Platform: descriptor.ID, Field: field.Name, Command: field.Default})
 			}
 		}
@@ -46,7 +49,7 @@ func installedExecutionPrograms(native map[string]string) map[string]bool {
 	return installedExecutables(native, platforms)
 }
 
-func (b Backend) validateExecutionProgram(ctx context.Context, effective settings.Effective, field, value, model string) error {
+func (b Backend) validateExecutionProgram(ctx context.Context, effective settings.Effective, field, value string, selection programSelection) error {
 	for _, program := range executionPrograms() {
 		if program.Field != field {
 			continue
@@ -56,16 +59,29 @@ func (b Backend) validateExecutionProgram(ctx context.Context, effective setting
 			candidate = map[string]string{}
 		}
 		candidate[field] = value
-		admission, err := validate.ResolveEngineAdmission(b.Root, b.PackageRoot)
+		admission, err := installation.ResolveEngineAdmission(b.Root, b.PackageRoot)
 		if err != nil {
 			return fmt.Errorf("暂时无法验证 %s 程序，原设置未更改：%w", program.Platform, err)
 		}
-		bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := facade.RefreshExecutionCatalogue(bounded, b.Root, admission.Target, candidate, program.Platform, model); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return fmt.Errorf("%s 程序验证超时，原设置未更改；请检查平台登录或运行环境后重试：%w", program.Platform, err)
+		model := ""
+		if selection.Choice != nil {
+			defaults := libraryExecutionDefaults(admission.Provider, effective.Values)
+			if selection.RunID != "" {
+				run, err := b.Application.Open(b.Root, selection.RunID)
+				if err != nil {
+					return err
+				}
+				defaults, err = run.FrozenExecutionDefaults()
+				if err != nil {
+					return err
+				}
 			}
+			choice := selection.Choice.WithDefaults(defaults)
+			if choice.Provider == program.Platform {
+				model = choice.Model
+			}
+		}
+		if err := app.RefreshExecutionCatalogue(ctx, b.Root, admission.LauncherPath, admission.Target, candidate, program.Platform, model); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return fmt.Errorf("%s 程序验证已取消，原设置未更改：%w", program.Platform, err)
 			}

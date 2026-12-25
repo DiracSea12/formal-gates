@@ -16,7 +16,7 @@ func TestRegistryMutationSurfaceOwnedByInstaller(t *testing.T) {
 		t.Run(subcommand, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			registryPath := filepath.Join(t.TempDir(), "registry-surface.json")
-			code := Run("formal-gates", []string{"registry", subcommand, "--path", registryPath}, IO{Stdout: &stdout, Stderr: &stderr})
+			code := Run("formal-gates", []string{"registry", subcommand, "--path", registryPath}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 			if code == 0 || !strings.Contains(stderr.String(), "unknown registry subcommand") {
 				t.Fatalf("removed registry writer %q was still callable: code=%d stdout=%s stderr=%s", subcommand, code, stdout.String(), stderr.String())
 			}
@@ -24,7 +24,7 @@ func TestRegistryMutationSurfaceOwnedByInstaller(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := Run("formal-gates", []string{"registry", "--help"}, IO{Stdout: &stdout, Stderr: &stderr})
+	code := Run("formal-gates", []string{"registry", "--help"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("registry help failed: code=%d stderr=%s", code, stderr.String())
 	}
@@ -36,7 +36,7 @@ func TestRegistryMutationSurfaceOwnedByInstaller(t *testing.T) {
 	for _, command := range [][]string{{"install", "--help"}, {"uninstall", "--help"}, {"workflow", "start", "--help"}} {
 		stdout.Reset()
 		stderr.Reset()
-		code = Run("formal-gates", command, IO{Stdout: &stdout, Stderr: &stderr})
+		code = Run("formal-gates", command, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 		if code != 0 {
 			t.Fatalf("%s help failed: code=%d stderr=%s", strings.Join(command, " "), code, stderr.String())
 		}

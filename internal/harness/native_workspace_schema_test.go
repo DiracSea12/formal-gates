@@ -3,12 +3,16 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/worker"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
+
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 )
 
 func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
@@ -24,8 +28,14 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-			material := worker.Material{Input: protocol.WorkerInput{Pending: protocol.PendingAction{ActionID: "issued-action"}, Materials: []protocol.IntakeMaterial{{Path: "requirements.md", Content: "# Frozen\nalpha\n", Revision: "req-source"}, {Path: "design.md", Content: "# Frozen design\nbeta\n", Revision: "design-source"}}}}
+			ref := getOf(getOf(request, "engine"), "workerMaterial")
+			materialPath := textOf(getOf(ref, "path"))
+			material := worker.Material{Input: semanticAdmissionInput(definition.HandlerDevelopmentBatch)}
+			material.Input.Pending.ActionID = textOf(getOf(ref, "actionId"))
+			material.Input.Materials = []workflow.IntakeMaterial{
+				{Path: "requirements.md", Content: "# Frozen\nalpha\n", Revision: "req-source"},
+				{Path: "design.md", Content: "# Frozen design\nbeta\n", Revision: "design-source"},
+			}
 			material.Input.RequirementDocument.Path = "requirements.md"
 			material.Input.RequirementDocument.Content = "# Frozen\nalpha\n"
 			material.Input.RequirementDocument.ContentDigest = "req-source"
@@ -40,12 +50,15 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 				}
 				body, _ := json.Marshal(frame)
 				var out, errout bytes.Buffer
-				if code := NativeTools(directory, bytes.NewReader(append(body, '\n')), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+				if code := NativeTools(directory, bytes.NewReader(append(body, '\n')), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 					t.Fatal(errout.String())
 				}
 				reply, err := decodeNativeJSON(out.Bytes())
 				if err != nil {
 					t.Fatal(err)
+				}
+				if failure := getOf(reply, "error"); failure != nil {
+					t.Fatalf("%s failed: %v", method, failure)
 				}
 				return objectOrEmpty(getOf(reply, "result"))
 			}
@@ -119,36 +132,14 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 			declared := rpc("tools/list", nil)
 			tools := listOf(declared["tools"])
 			schema := objectOrEmpty(getOf(tools[0], "inputSchema"))
-			if schema["properties"] != nil {
-				t.Fatal("wide parallel action properties remained")
+			properties := objectOrEmpty(schema["properties"])
+			if schema["additionalProperties"] != false || !slices.Contains(declaredWorkspaceActions(tools[0]), action) {
+				t.Fatal("original action is not declared", action)
 			}
-			found := false
-			for _, raw := range listOf(schema["oneOf"]) {
-				branch := objectOrEmpty(raw)
-				props := objectOrEmpty(branch["properties"])
-				if getOf(props["action"], "const") != action {
-					continue
+			for field := range args {
+				if properties[field] == nil {
+					t.Fatal("original valid invocation uses an undeclared field", field)
 				}
-				if branch["additionalProperties"] != false {
-					t.Fatal("action variant is not closed")
-				}
-				valid := true
-				for key := range args {
-					if props[key] == nil {
-						valid = false
-					}
-				}
-				for _, key := range listOf(branch["required"]) {
-					if _, exists := args[textOf(key)]; !exists {
-						valid = false
-					}
-				}
-				if valid {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatal("original valid invocation has no complete declared action branch", args)
 			}
 			if value := rpc("tools/call", invalid); value["isError"] != true {
 				t.Fatal("invalid original action arguments accepted", invalid, value)
@@ -199,10 +190,33 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 					t.Fatal("executable action changed original file bytes", string(body), err)
 				}
 			}
-			projected := zcodeSemanticToolSchema(schema)
-			if !valuesEqual(projected["oneOf"], schema["oneOf"]) || getOf(projected, "properties") == nil {
-				t.Fatal("ZCode projection changed original closed action alternatives")
-			}
 		})
+	}
+}
+
+func TestWorkspaceRefusalNamesEveryWrongFieldOfTheAction(t *testing.T) {
+	directory, _ := nativeToolFixture(t)
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []struct {
+		arguments string
+		reasons   []string
+	}{
+		{`{"action":"open"}`, []string{"action 从 list、read、search"}},
+		{`{"action":"read","path":"source.txt"}`, []string{"listing：缺少。", "entry：缺少。", "path：这里没有这个字段，请删除。", "可用字段：action、entry、from、listing、to"}},
+		{`{"action":"replace","read":1,"from":0,"to":"end","query":"text"}`, []string{"content：缺少。", "from：不能填 0。", "to：类型不对。", "query：这里没有这个字段，请删除。"}},
+		{`{"action":"list","listing":1}`, []string{"listing 和 entry 须同填"}},
+	} {
+		_, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(refused.arguments))
+		if err == nil {
+			t.Fatal("a wrong call was carried out", refused.arguments)
+		}
+		for _, reason := range refused.reasons {
+			if !strings.Contains(err.Error(), reason) {
+				t.Errorf("%s: the refusal omits %q: %v", refused.arguments, reason, err)
+			}
+		}
 	}
 }

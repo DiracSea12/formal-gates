@@ -1,0 +1,18 @@
+{
+  "name": "formal-gates-dsh",
+  "exports": {
+    ".": "./formal-gates.mjs",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat"
+      ],
+      "external": ["react"]
+    }
+  }
+}

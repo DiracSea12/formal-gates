@@ -2,13 +2,14 @@ package host
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+
+	"formal-gates/internal/atomicfile"
 )
 
 // ClaudeModelMatches follows Claude's native family aliases and resolved names.
@@ -16,6 +17,7 @@ func ClaudeModelMatches(requested, observed string) bool {
 	if requested == "" || requested == observed {
 		return observed != ""
 	}
+	requested = strings.TrimSuffix(requested, "[1m]")
 	switch requested {
 	case "sonnet", "opus", "haiku", "fable":
 		return strings.HasPrefix(observed, "claude-"+requested+"-")
@@ -23,17 +25,10 @@ func ClaudeModelMatches(requested, observed string) bool {
 	return false
 }
 
-// ClaudeInput is the original user row emitted by native SendMessage delivery.
-func ClaudeInput(prompt string, continued bool) string {
-	if continued {
-		return "The coordinator sent a message while you were working:\n" + prompt + "\n\nAddress this before completing your current task."
-	}
-	return prompt
-}
-
 type claudeRow struct {
 	Type, UUID, ID, AgentID, SessionID, Cwd string
 	IsSidechain                             bool
+	IsAPIErrorMessage                       bool
 	RequestRef                              string
 	Params                                  struct {
 		Model        string
@@ -43,37 +38,59 @@ type claudeRow struct {
 		Model      string
 		Content    json.RawMessage
 		StopReason string `json:"stop_reason"`
-		Usage      *claudeUsage
+		Usage      *ClaudeUsage
 	}
 }
 
-type claudeUsage struct {
-	Model                string
-	InputTokens          int64 `json:"input_tokens"`
-	OutputTokens         int64 `json:"output_tokens"`
-	CacheReadInputTokens int64 `json:"cache_read_input_tokens"`
+// ClaudeUsage is the usage object Claude reports. Its input tokens exclude
+// both cache reads and cache writes.
+type ClaudeUsage struct {
+	Model                    string
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
-func (usage claudeUsage) value() Usage {
-	return Usage{InputCacheMissTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, InputCacheHitTokens: usage.CacheReadInputTokens}
+// Value converts the native fields to the shared categories.
+func (usage ClaudeUsage) Value() Usage {
+	return Usage{
+		InputCacheHitTokens:  usage.CacheReadInputTokens,
+		InputCacheMissTokens: usage.InputTokens + usage.CacheCreationInputTokens,
+		OutputTokens:         usage.OutputTokens,
+	}
 }
 
-func claudeRows(path string) ([]claudeRow, error) {
-	body, err := os.ReadFile(path)
+// openClaudeRecords streams the complete records of a native Claude JSONL file.
+func openClaudeRecords(path string) (*os.File, *bufio.Scanner, error) {
+	file, err := atomicfile.OpenRead(path)
 	if os.IsNotExist(err) {
-		return nil, ErrInvocationPending
+		return nil, nil, fmt.Errorf("%w: %w", ErrInvocationPending, err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var rows []claudeRow
+	records := newTranscriptRecords(file, nil)
+	records.Buffer(make([]byte, 4096), int(^uint(0)>>1))
+	return file, records, nil
+}
+
+// scanClaudeRows visits each distinct row of a native Claude JSONL file. A
+// malformed complete row keeps the file pending and a read failure is
+// returned as-is, even after visit rejected an earlier row; otherwise the
+// first rejection is returned and later rows are not visited.
+func scanClaudeRows(path string, visit func(claudeRow) error) error {
+	file, scan, err := openClaudeRecords(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var rejected error
 	seen := map[string]bool{}
-	scan := bufio.NewScanner(bytes.NewReader(body))
-	scan.Buffer(make([]byte, 4096), int(^uint(0)>>1))
 	for scan.Scan() {
 		var row claudeRow
 		if err := json.Unmarshal(scan.Bytes(), &row); err != nil {
-			return nil, ErrInvocationPending
+			return ErrInvocationPending
 		}
 		if row.UUID != "" {
 			if seen[row.UUID] {
@@ -81,47 +98,119 @@ func claudeRows(path string) ([]claudeRow, error) {
 			}
 			seen[row.UUID] = true
 		}
-		rows = append(rows, row)
+		if rejected == nil {
+			rejected = visit(row)
+		}
 	}
-	return rows, scan.Err()
+	if err := scan.Err(); err != nil {
+		return err
+	}
+	return rejected
+}
+
+func claudeTranscriptPath(home, parent string) (string, error) {
+	pattern := filepath.Join(home, "projects", "*", parent+".jsonl")
+	paths, err := filepath.Glob(pattern)
+	if err != nil {
+		return "", err
+	}
+	if parent == "" || len(paths) != 1 {
+		return "", ErrInvocationPending
+	}
+	return paths[0], nil
 }
 
 // ClaudeTranscript finds the native session file and verifies its row identity.
-func ClaudeTranscript(home, parent, agent string) (string, string, error) {
-	pattern := filepath.Join(home, "projects", "*", parent+".jsonl")
-	if agent != "" {
-		pattern = filepath.Join(home, "projects", "*", parent, "subagents", "agent-"+agent+".jsonl")
-	}
-	paths, err := filepath.Glob(pattern)
+func ClaudeTranscript(home, parent string) (string, error) {
+	path, err := claudeTranscriptPath(home, parent)
 	if err != nil {
-		return "", "", err
-	}
-	if parent == "" || len(paths) != 1 {
-		return "", "", ErrInvocationPending
-	}
-	rows, err := claudeRows(paths[0])
-	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	workspace := ""
-	for _, row := range rows {
+	err = scanClaudeRows(path, func(row claudeRow) error {
 		if row.Type != "user" && row.Type != "assistant" {
-			continue
+			return nil
 		}
-		if row.SessionID != parent || row.AgentID != agent || row.IsSidechain != (agent != "") {
-			return "", "", fmt.Errorf("Claude native conversation identity differs")
+		if row.SessionID != parent || row.AgentID != "" || row.IsSidechain {
+			return fmt.Errorf("Claude native conversation identity differs")
 		}
 		if row.Cwd != "" {
 			workspace = row.Cwd
 		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	if workspace == "" {
-		return "", "", ErrInvocationPending
+		return "", ErrInvocationPending
 	}
-	return paths[0], workspace, nil
+	return path, nil
 }
 
-type claudeEvent struct {
+// ValidateClaudeRegistration binds persisted child identity to its original
+// parent and issued type. Lifecycle and plugin name remain native registry facts.
+func ValidateClaudeRegistration(home, parent, child, agentType string) (Invocation, error) {
+	transcript, err := ClaudeTranscript(home, parent)
+	if err != nil {
+		return Invocation{}, err
+	}
+	path := filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+child+".jsonl")
+	if _, err := claudeChildIdentity(path, parent, child, nil); err != nil {
+		return Invocation{}, err
+	}
+	body, err := atomicfile.ReadFile(strings.TrimSuffix(path, ".jsonl") + ".meta.json")
+	if os.IsNotExist(err) {
+		return Invocation{}, ErrInvocationPending
+	}
+	if err != nil {
+		return Invocation{}, err
+	}
+	var metadata struct {
+		AgentType, ParentAgentID string
+		PluginSteered            bool
+	}
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		return Invocation{}, err
+	}
+	if child == "" || agentType == "" || metadata.AgentType != agentType || metadata.ParentAgentID != "" || !metadata.PluginSteered {
+		return Invocation{}, fmt.Errorf("Claude native child registration differs from its issued creation")
+	}
+	return Invocation{Provider: Claude, Parent: parent, Session: child, AgentType: agentType, Transcript: path}, nil
+}
+
+// claudeChildIdentity verifies that the conversational rows of a child
+// transcript belong to the original child and returns its workspace. keep,
+// when set, receives every row.
+func claudeChildIdentity(path, parent, child string, keep func(claudeRow)) (string, error) {
+	workspace, observed := "", false
+	err := scanClaudeRows(path, func(row claudeRow) error {
+		if keep != nil {
+			keep(row)
+		}
+		if row.Type != "user" && row.Type != "assistant" && row.Type != "api-request" {
+			return nil
+		}
+		if row.AgentID != child || row.SessionID != parent || row.Type != "api-request" && !row.IsSidechain {
+			return fmt.Errorf("Claude native child identity differs")
+		}
+		observed = true
+		if row.Cwd != "" {
+			workspace = row.Cwd
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if !observed {
+		return "", ErrInvocationPending
+	}
+	return workspace, nil
+}
+
+// ClaudeEvent is one original SDK event in the child event transcript.
+type ClaudeEvent struct {
 	Type  string `json:"type"`
 	Event struct {
 		AgentID, TurnID, UUID, Model, Effort, Reason string
@@ -131,9 +220,22 @@ type claudeEvent struct {
 			Type    string
 			Content []struct{ Type, Text string }
 		}
-		Usage   *claudeUsage
+		Usage   *ClaudeUsage
 		Refusal json.RawMessage
 	} `json:"event"`
+}
+
+// DecodeClaudeEvent checks the event identity without requiring later registry files.
+// An empty child binds the first event of a snapshot to its original child.
+func DecodeClaudeEvent(body []byte, child string) (ClaudeEvent, error) {
+	var event ClaudeEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		return event, ErrInvocationPending
+	}
+	if event.Type == "" || event.Event.AgentID == "" || child != "" && event.Event.AgentID != child {
+		return event, fmt.Errorf("Claude native event belongs to another child or has no identity")
+	}
+	return event, nil
 }
 
 func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) {
@@ -141,77 +243,34 @@ func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) 
 	if ref.Session == "" || ref.Transcript == "" {
 		return thread, InvocationTurn{}, ErrInvocationPending
 	}
-	rows, err := claudeRows(ref.Transcript)
+	var rows []claudeRow
+	workspace, err := claudeChildIdentity(ref.Transcript, ref.Parent, ref.Session, func(row claudeRow) { rows = append(rows, row) })
+	thread.Workspace = workspace
 	if err != nil {
 		return thread, InvocationTurn{}, err
 	}
-	inputs := map[string]int{}
-	selectedInput := ""
-	for index, row := range rows {
-		if row.Type != "user" && row.Type != "assistant" && row.Type != "api-request" {
-			continue
-		}
-		if row.AgentID != ref.Session || row.SessionID != ref.Parent || row.Type != "api-request" && !row.IsSidechain {
-			return thread, InvocationTurn{}, fmt.Errorf("Claude native child identity differs")
-		}
-		if row.Cwd != "" {
-			thread.Workspace = row.Cwd
-		}
-		var text string
-		if row.Type == "user" && json.Unmarshal(row.Message.Content, &text) == nil {
-			inputs[row.UUID] = index
-			if InputDigest(text) == ref.InputDigest {
-				if selectedInput != "" {
-					return thread, InvocationTurn{}, fmt.Errorf("Claude original input was accepted more than once")
-				}
-				selectedInput = row.UUID
-			}
-		}
-	}
-	if selectedInput == "" {
-		return thread, InvocationTurn{}, ErrInvocationPending
-	}
-	body, err := os.ReadFile(ref.UsageTranscript)
-	if os.IsNotExist(err) {
-		return thread, InvocationTurn{}, ErrInvocationPending
-	}
+	file, scan, err := openClaudeRecords(ref.UsageTranscript)
 	if err != nil {
 		return thread, InvocationTurn{}, err
 	}
-	scan := bufio.NewScanner(bytes.NewReader(body))
-	scan.Buffer(make([]byte, 4096), int(^uint(0)>>1))
-	input := ""
+	defer file.Close()
 	selected := -1
 	var current *InvocationTurn
 	for scan.Scan() {
-		var raw claudeEvent
-		if json.Unmarshal(scan.Bytes(), &raw) != nil {
-			return thread, InvocationTurn{}, ErrInvocationPending
+		raw, err := DecodeClaudeEvent(scan.Bytes(), ref.Session)
+		if err != nil {
+			return thread, InvocationTurn{}, err
 		}
 		event := raw.Event
-		if event.AgentID != ref.Session {
-			return thread, InvocationTurn{}, fmt.Errorf("Claude native event belongs to another child")
-		}
 		switch raw.Type {
-		case "session.append":
-			index, found := inputs[event.UUID]
-			if !found || event.Message.Type != "user" || len(event.Message.Content) != 1 || event.Message.Content[0].Type != "text" {
-				return thread, InvocationTurn{}, fmt.Errorf("Claude input event has no original native row")
+		case "turn.start", "turn.step":
+			if event.TurnID == "" {
+				return thread, InvocationTurn{}, fmt.Errorf("Claude native turn has no identity")
 			}
-			var text string
-			_ = json.Unmarshal(rows[index].Message.Content, &text)
-			if text != event.Message.Content[0].Text {
-				return thread, InvocationTurn{}, fmt.Errorf("Claude original input differs from its append event")
-			}
-			input, current = event.UUID, nil
-		case "turn.step":
-			if input == "" || event.TurnID == "" {
-				return thread, InvocationTurn{}, fmt.Errorf("Claude turn has no original input boundary")
-			}
-			if current == nil {
+			if current == nil || current.ID != event.TurnID {
 				thread.Turns = append(thread.Turns, InvocationTurn{ID: event.TurnID, State: "running"})
 				current = &thread.Turns[len(thread.Turns)-1]
-				if input == selectedInput {
+				if ref.Turn == "" || event.TurnID == ref.Turn {
 					selected = len(thread.Turns) - 1
 				}
 			}
@@ -235,15 +294,9 @@ func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) 
 			default:
 				return thread, InvocationTurn{}, fmt.Errorf("Claude native terminal reason is unavailable: %s", event.Reason)
 			}
-			if event.IsAborted != (event.Reason == "aborted") {
-				return thread, InvocationTurn{}, fmt.Errorf("Claude native interruption facts differ")
-			}
 			if event.Usage != nil {
 				current.UsageAvailable = true
-				current.Usage = event.Usage.value()
-				if event.Usage.Model != current.Model {
-					return thread, InvocationTurn{}, fmt.Errorf("Claude terminal usage model differs")
-				}
+				current.Usage = event.Usage.Value()
 			}
 		}
 	}
@@ -255,22 +308,32 @@ func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) 
 	}
 	turn := &thread.Turns[selected]
 	if ref.Turn != "" && ref.Turn != turn.ID {
-		return thread, *turn, fmt.Errorf("Claude original input belongs to another native turn")
+		return thread, *turn, fmt.Errorf("Claude original native turn differs")
 	}
 	response, terminal := false, false
-	usage := Usage{}
-	responseUsage := map[string]Usage{}
+	replies := claudeReplies{}
 	requests := map[string]bool{}
-	for index := inputs[selectedInput] + 1; index < len(rows); index++ {
-		row := rows[index]
-		if _, found := inputs[row.UUID]; found {
-			break
-		}
+	for _, row := range rows {
 		if row.Type == "api-request" {
 			if row.Params.Model != turn.Model || row.Params.OutputConfig.Effort != turn.Effort {
 				return thread, *turn, fmt.Errorf("Claude request model/effort differs from its native turn")
 			}
 			requests[row.ID] = true
+		}
+		// The host writes each API error as an assistant row that no model
+		// produced. A turn can recover from one, so only a turn that ended in
+		// error reports it.
+		if row.IsAPIErrorMessage {
+			if turn.Reason == "error" {
+				var blocks []struct{ Text json.RawMessage }
+				if err := json.Unmarshal(row.Message.Content, &blocks); err != nil {
+					return thread, *turn, err
+				}
+				for _, block := range blocks {
+					turn.Failure = block.Text
+				}
+			}
+			continue
 		}
 		if row.Type == "assistant" {
 			response = true
@@ -282,28 +345,23 @@ func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) 
 				return thread, *turn, ErrInvocationPending
 			}
 			if row.Message.Usage != nil {
-				value := row.Message.Usage.value()
-				prior := responseUsage[row.RequestRef]
-				responseUsage[row.RequestRef] = Usage{InputCacheMissTokens: max(prior.InputCacheMissTokens, value.InputCacheMissTokens), InputCacheHitTokens: max(prior.InputCacheHitTokens, value.InputCacheHitTokens), OutputTokens: max(prior.OutputTokens, value.OutputTokens)}
+				replies.record(row.RequestRef, *row.Message.Usage)
 			}
 		}
-		var blocks []struct {
-			Type, ID, Name string
-			ToolUseID      string `json:"tool_use_id"`
-			Input          json.RawMessage
-			Content        json.RawMessage
-		}
-		if json.Unmarshal(row.Message.Content, &blocks) != nil {
+		blocks, err := ClaudeToolBlocks(row.Message.Content)
+		if err != nil {
 			continue
 		}
 		for _, block := range blocks {
 			if row.Type == "assistant" && block.Type == "tool_use" {
 				turn.Tools = append(turn.Tools, InvocationToolCall{Type: "tool_use", CallID: block.ID, Name: block.Name, Arguments: string(block.Input)})
+				thread.NativeCalls = append(thread.NativeCalls, turn.Tools[len(turn.Tools)-1])
 			}
 			if row.Type == "user" && block.Type == "tool_result" {
 				for i := range turn.Tools {
 					if turn.Tools[i].CallID == block.ToolUseID {
 						turn.Tools[i].Output = block.Content
+						thread.NativeCalls[i].Output = block.Result
 					}
 				}
 			}
@@ -312,53 +370,18 @@ func (ref Invocation) observeClaude() (InvocationThread, InvocationTurn, error) 
 	if turn.Model == "" || turn.State == "completed" && !terminal || turn.UsageAvailable && !response {
 		return thread, *turn, ErrInvocationPending
 	}
-	for _, value := range responseUsage {
-		usage.InputCacheMissTokens += value.InputCacheMissTokens
-		usage.InputCacheHitTokens += value.InputCacheHitTokens
-		usage.OutputTokens += value.OutputTokens
-	}
-	if turn.UsageAvailable && turn.Usage != usage {
-		return thread, *turn, fmt.Errorf("Claude terminal usage differs from its original responses")
+	if response {
+		turn.Usage = replies.total()
 	}
 	return thread, *turn, nil
 }
 
-// FindClaudeInvocation recovers only a unique native child with the issued input.
-func FindClaudeInvocation(home string, ref Invocation) (Invocation, error) {
-	paths, err := filepath.Glob(filepath.Join(home, "projects", "*", ref.Parent, "subagents", "agent-*.jsonl"))
+func verifyClaudeTool(reference json.RawMessage, callID, name string, arguments json.RawMessage) error {
+	ref, err := readCanonicalInvocation(reference)
 	if err != nil {
-		return ref, err
+		return err
 	}
-	var matches []Invocation
-	for _, path := range paths {
-		rows, err := claudeRows(path)
-		if err != nil {
-			continue
-		}
-		for _, row := range rows {
-			var text string
-			if row.Type != "user" || json.Unmarshal(row.Message.Content, &text) != nil || InputDigest(text) != ref.InputDigest {
-				continue
-			}
-			candidate := ref
-			candidate.Session, candidate.Transcript = row.AgentID, path
-			matches = append(matches, candidate)
-		}
-	}
-	if len(matches) != 1 || ref.Session != "" && ref.Session != matches[0].Session {
-		return ref, ErrInvocationPending
-	}
-	_, turn, err := matches[0].Observe()
-	if err != nil {
-		return ref, err
-	}
-	matches[0].Turn = turn.ID
-	return matches[0], nil
-}
-
-// VerifyClaudeTool ties the original MCP metadata to the actual assistant call.
-func VerifyClaudeTool(ref Invocation, callID, name string, arguments json.RawMessage) error {
-	_, turn, err := ref.Observe()
+	_, turn, err := ref.observeClaude()
 	if err != nil {
 		return err
 	}
@@ -384,55 +407,10 @@ func VerifyClaudeTool(ref Invocation, callID, name string, arguments json.RawMes
 	return ErrInvocationPending
 }
 
-// ClaudeStopObserved reports whether the calling conversation's TaskStop for
-// the child ref, issued for one action and payload, is recorded as stopping it.
-func ClaudeStopObserved(ref Invocation, actionID, payloadDigest string) (bool, error) {
-	body, err := os.ReadFile(ref.UsageTranscript)
-	if os.IsNotExist(err) {
+func verifyClaudeController(call Call, home string) (bool, error) {
+	if call.Parent != "" || call.Agent != "" {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	for _, line := range bytes.Split(body, []byte{'\n'}) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var entry struct {
-			Type  string
-			Event struct {
-				AgentID, TurnID, ActionID, PayloadDigest string
-				Source                                   struct{ Session, Agent string }
-				Input                                    struct {
-					Tool   string
-					TaskID string `json:"task_id"`
-				}
-				Result struct {
-					Deny    string
-					IsError bool
-					Result  struct {
-						TaskID   string `json:"task_id"`
-						TaskType string `json:"task_type"`
-					}
-				}
-			}
-		}
-		if json.Unmarshal(line, &entry) != nil {
-			return false, ErrInvocationPending
-		}
-		event := entry.Event
-		if entry.Type != "tool.call" || event.AgentID != ref.Session || event.TurnID != ref.Turn {
-			continue
-		}
-		if event.Source.Session != ref.Parent || event.Source.Agent != "" || event.ActionID != actionID || event.PayloadDigest != payloadDigest {
-			continue
-		}
-		if event.Input.Tool != "TaskStop" || event.Input.TaskID != ref.Session {
-			continue
-		}
-		if event.Result.Deny == "" && !event.Result.IsError && event.Result.Result.TaskID == ref.Session && event.Result.Result.TaskType == "local_agent" {
-			return true, nil
-		}
-	}
-	return false, nil
+	_, err := ClaudeTranscript(home, call.Session)
+	return err == nil, err
 }

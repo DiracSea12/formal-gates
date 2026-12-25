@@ -9,8 +9,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ReadFile reads a published file while permitting concurrent replacement.
-func ReadFile(path string) ([]byte, error) {
+// OpenRead opens a published file while permitting concurrent replacement.
+func OpenRead(path string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -21,7 +21,15 @@ func ReadFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	file := os.NewFile(uintptr(handle), path)
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+// ReadFile reads a published file while permitting concurrent replacement.
+func ReadFile(path string) ([]byte, error) {
+	file, err := OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
 	defer file.Close()
 	return io.ReadAll(file)
 }

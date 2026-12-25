@@ -3,13 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"formal-gates/internal/engine/testkit"
@@ -70,7 +69,7 @@ func TestRunInstallProjectCopiesInstallablePackage(t *testing.T) {
 		"--host", "claude",
 		"--scope", "project",
 		"--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code != 0 {
 		t.Fatalf("expected install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -118,7 +117,7 @@ func TestRunInstallCopiesPromptCatalogForEveryHost(t *testing.T) {
 			code := runInstalledFixture(t, []string{
 				"install", "--source", source, "--host", tc.host, "--scope", "project",
 				"--project", project, "--skip-hooks",
-			}, IO{Stdout: &stdout, Stderr: &stderr})
+			}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 			if code != 0 {
 				t.Fatalf("expected install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 			}
@@ -145,9 +144,11 @@ func TestRunInstallConfiguresHooksByDefaultForEveryHostAndScope(t *testing.T) {
 		hookArgs  string
 		start     string
 		stop      string
+		// worker names the lifecycle event that now carries the native worker MCP hook.
+		worker string
 	}{
 		{name: "claude", host: "claude", configRel: ".claude/settings.json", preEvent: "PreToolUse", hookArgs: "hook decide", start: "SubagentStart", stop: "SubagentStop"},
-		{name: "codex", host: "codex", configRel: ".codex/hooks.json", preEvent: "PreToolUse", hookArgs: "hook decide --provider codex", start: "SubagentStart", stop: "SubagentStop"},
+		{name: "codex", host: "codex", configRel: ".codex/hooks.json", preEvent: "PreToolUse", hookArgs: "hook decide --provider codex", start: "SubagentStart", stop: "SubagentStop", worker: "SubagentStart"},
 		{name: "cursor", host: "cursor", configRel: ".cursor/hooks.json", preEvent: "preToolUse", hookArgs: "hook decide", start: "subagentStart", stop: "subagentStop"},
 	} {
 		for _, scope := range []string{"global", "project"} {
@@ -170,7 +171,7 @@ func TestRunInstallConfiguresHooksByDefaultForEveryHostAndScope(t *testing.T) {
 				writeOldHookConfig(t, configPath, tc.host)
 				var stdout, stderr bytes.Buffer
 
-				code := runInstalledFixture(t, args, IO{Stdout: &stdout, Stderr: &stderr})
+				code := runInstalledFixture(t, args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 				if code != 0 {
 					t.Fatalf("expected install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -202,8 +203,15 @@ func TestRunInstallConfiguresHooksByDefaultForEveryHostAndScope(t *testing.T) {
 					t.Fatalf("expected hook event %s in %s", tc.preEvent, raw)
 				}
 				for _, event := range []string{tc.start, tc.stop} {
-					if entries, ok := hooks[event].([]any); ok && len(entries) != 0 {
-						t.Fatalf("retired lifecycle hook event %s in %s", event, raw)
+					entries, _ := hooks[event].([]any)
+					if event != tc.worker {
+						if len(entries) != 0 {
+							t.Fatalf("retired lifecycle hook event %s in %s", event, raw)
+						}
+						continue
+					}
+					if encoded := string(mustJSON(t, entries)); len(entries) != 1 || len(hookCommands(entries)) != 0 || !strings.Contains(encoded, `"type":"mcp_tool"`) || !strings.Contains(encoded, `"tool":"worker"`) {
+						t.Fatalf("lifecycle event %s is not only the native worker hook: %s", event, raw)
 					}
 				}
 				for _, command := range hookCommands(hooks) {
@@ -217,7 +225,40 @@ func TestRunInstallConfiguresHooksByDefaultForEveryHostAndScope(t *testing.T) {
 	}
 }
 
-func TestRunInstallConfiguresZCodeGlobalHookAndProjectGuidance(t *testing.T) {
+// requireZCodeDecisionHooks checks that each declared event runs the decision
+// command once.
+func requireZCodeDecisionHooks(t *testing.T, path string) {
+	t.Helper()
+	var config struct {
+		Hooks struct {
+			Enabled bool
+			Events  map[string][]struct {
+				Hooks []struct {
+					Type, Command string
+					Args          []string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(readFile(t, path)), &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"PreToolUse", "Stop"} {
+		count := 0
+		for _, group := range config.Hooks.Events[event] {
+			for _, hook := range group.Hooks {
+				if hook.Type == "process" && filepath.Base(hook.Command) == installTestBinaryName() && slices.Equal(hook.Args, []string{"hook", "decide", "--provider", "zcode"}) {
+					count++
+				}
+			}
+		}
+		if count != 1 || !config.Hooks.Enabled {
+			t.Fatalf("%s runs the decision command %d times: %+v", event, count, config.Hooks)
+		}
+	}
+}
+
+func TestRunInstallConfiguresZCodeHooksInBothScopes(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -234,35 +275,37 @@ func TestRunInstallConfiguresZCodeGlobalHookAndProjectGuidance(t *testing.T) {
 					"matcher": "*",
 					"hooks":   []any{map[string]any{"type": "process", "command": "echo keep-zcode-hook"}},
 				}},
+				"Stop": []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "echo keep-zcode-stop"}}}},
 			},
 		},
 	})
 	var stdout, stderr bytes.Buffer
-	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "zcode", "--scope", "global", "--force"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "zcode", "--scope", "global", "--force"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("ZCode global install failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	assertFileContains(t, filepath.Join(home, ".zcode", "skills", "formal-gates", "SKILL.md"), "source")
 	assertManagedRuleState(t, filepath.Join(home, ".zcode", "AGENTS.md"), false)
 	raw := readFile(t, configPath)
-	for _, expected := range []string{"keep-zcode-hook", "PreToolUse", "--provider", "zcode"} {
+	for _, expected := range []string{"keep-zcode-hook", "keep-zcode-stop"} {
 		if !strings.Contains(raw, expected) {
 			t.Fatalf("ZCode config missing %q: %s", expected, raw)
 		}
 	}
+	requireZCodeDecisionHooks(t, configPath)
 	if strings.Contains(raw, ".ps1") || strings.Contains(raw, `"lifecycle"`) || strings.Contains(raw, "PostToolUseFailure") || strings.Contains(raw, "Agent|Task") {
 		t.Fatalf("ZCode config contains retired interception: %s", raw)
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := runInstalledFixture(t, []string{"uninstall", "--host", "zcode", "--scope", "global"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"uninstall", "--host", "zcode", "--scope", "global"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("ZCode global uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".zcode", "skills", "formal-gates")); !os.IsNotExist(err) {
 		t.Fatalf("ZCode runtime remains after uninstall: %v", err)
 	}
 	raw = readFile(t, configPath)
-	if !strings.Contains(raw, "keep-zcode-hook") || strings.Contains(raw, "lifecycle capture") || strings.Contains(raw, "formal-gates/bin") || !strings.Contains(raw, `"enabled": false`) {
+	if !strings.Contains(raw, "keep-zcode-hook") || !strings.Contains(raw, "keep-zcode-stop") || strings.Contains(raw, `"decide"`) || strings.Contains(raw, "lifecycle capture") || strings.Contains(raw, "formal-gates/bin") || !strings.Contains(raw, `"enabled": false`) {
 		t.Fatalf("ZCode uninstall did not preserve unrelated hook and remove owned hooks: %s", raw)
 	}
 	if _, err := os.Stat(configPath + ".formal-gates-state.json"); !os.IsNotExist(err) {
@@ -272,30 +315,32 @@ func TestRunInstallConfiguresZCodeGlobalHookAndProjectGuidance(t *testing.T) {
 	project := t.TempDir()
 	stdout.Reset()
 	stderr.Reset()
-	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "zcode", "--scope", "project", "--project", project, "--force"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "zcode", "--scope", "project", "--project", project, "--force"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("ZCode project install failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	assertFileContains(t, filepath.Join(project, ".zcode", "skills", "formal-gates", "SKILL.md"), "source")
 	assertManagedRuleState(t, filepath.Join(project, "AGENTS.md"), false)
-	if _, err := os.Stat(filepath.Join(project, ".zcode", "cli", "config.json")); !os.IsNotExist(err) {
-		t.Fatalf("ZCode project install created ignored project hook config: %v", err)
-	}
+	projectConfig := filepath.Join(project, ".zcode", "config.json")
+	requireZCodeDecisionHooks(t, projectConfig)
 	// Codex and ZCode intentionally share project AGENTS.md. Removing one
 	// host must retain the managed block while the other host remains active.
 	stdout.Reset()
 	stderr.Reset()
-	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--force"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--force"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("Codex project install for shared AGENTS.md failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := runInstalledFixture(t, []string{"uninstall", "--host", "zcode", "--scope", "project", "--project", project}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"uninstall", "--host", "zcode", "--scope", "project", "--project", project}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("ZCode project uninstall with active Codex failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	assertFileContains(t, filepath.Join(project, "AGENTS.md"), testManagedRuleLatest)
+	if _, err := os.Stat(projectConfig); !os.IsNotExist(err) {
+		t.Fatalf("ZCode project uninstall left the configuration it created: %v", err)
+	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := runInstalledFixture(t, []string{"uninstall", "--host", "codex", "--scope", "project", "--project", project}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"uninstall", "--host", "codex", "--scope", "project", "--project", project}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("Codex project uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(project, "AGENTS.md")); !os.IsNotExist(err) {
@@ -312,7 +357,7 @@ func TestRunInstallDshProjectInstallsSkillAndRuleWithoutHookPatch(t *testing.T) 
 	var stdout, stderr bytes.Buffer
 	code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "dsh", "--scope", "project", "--project", project, "--force",
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("expected dsh project install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -333,7 +378,7 @@ func TestRunInstallDshProjectInstallsSkillAndRuleWithoutHookPatch(t *testing.T) 
 	stderr.Reset()
 	if code := runInstalledFixture(t, []string{
 		"uninstall", "--host", "dsh", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("expected dsh project uninstall to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -364,7 +409,7 @@ func TestRunInstallDshGlobalWritesCordisPatchAndUninstallPreservesOtherRows(t *t
 
 	code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "dsh", "--scope", "global", "--force",
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("expected dsh global install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -373,6 +418,11 @@ func TestRunInstallDshGlobalWritesCordisPatchAndUninstallPreservesOtherRows(t *t
 	if readFile(t, plugin) != readFile(t, filepath.Join(source, "internal", "validate", "dsh_plugin.mjs")) {
 		t.Fatal("installed DSH plugin differs from the candidate package driver")
 	}
+	assertInstalledScriptInventory(t, source, target, map[string]string{
+		filepath.FromSlash("plugin/formal-gates.mjs"): readFile(t, filepath.Join(source, "internal", "validate", "dsh_plugin.mjs")),
+		filepath.FromSlash("plugin/client.js"):        readFile(t, filepath.Join(source, "internal", "validate", "dsh_client.js")),
+		filepath.FromSlash("plugin/package.json"):     readFile(t, filepath.Join(source, "internal", "validate", "dsh_plugin.json")),
+	})
 	assertFileContains(t, plugin, "export const name = 'formal-gates-dsh'")
 	assertFileContains(t, plugin, "tools/pre-execute")
 	patchText := readFile(t, patchPath)
@@ -398,7 +448,7 @@ func TestRunInstallDshGlobalWritesCordisPatchAndUninstallPreservesOtherRows(t *t
 	stderr.Reset()
 	if code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "dsh", "--scope", "global", "--force",
-	}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("expected reinstall to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if got := strings.Count(readFile(t, patchPath), "formal-gates-dsh"); got != 1 {
@@ -409,7 +459,7 @@ func TestRunInstallDshGlobalWritesCordisPatchAndUninstallPreservesOtherRows(t *t
 	stderr.Reset()
 	if code := runInstalledFixture(t, []string{
 		"uninstall", "--host", "dsh", "--scope", "global",
-	}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("expected dsh uninstall to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -437,7 +487,7 @@ func TestRunInstallRejectsRemovedMultiHostAlias(t *testing.T) {
 
 	code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "both", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code == 0 || !strings.Contains(stderr.String(), `unsupported --host "both"`) {
 		t.Fatalf("removed multi-host alias was accepted: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -458,7 +508,7 @@ func TestRunInstallAndUninstallPreserveUserOwnedFormalGatesCommand(t *testing.T)
 			uninstallArgs := []string{"uninstall", "--host", host, "--scope", "project", "--project", project}
 
 			var stdout, stderr bytes.Buffer
-			if code := runInstalledFixture(t, installArgs, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			if code := runInstalledFixture(t, installArgs, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 				t.Fatalf("install failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 			}
 			if !containsHookCommand(t, config, "echo formal-gates status") {
@@ -467,7 +517,7 @@ func TestRunInstallAndUninstallPreserveUserOwnedFormalGatesCommand(t *testing.T)
 
 			stdout.Reset()
 			stderr.Reset()
-			if code := runInstalledFixture(t, uninstallArgs, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			if code := runInstalledFixture(t, uninstallArgs, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 				t.Fatalf("uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 			}
 			if !containsHookCommand(t, config, "echo formal-gates status") {
@@ -500,7 +550,7 @@ func TestRunCodexForceUpgradeReplacesLegacyGateAndUninstallRemovesBothVariants(t
 	var stdout, stderr bytes.Buffer
 	code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--force",
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("upgrade failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -513,8 +563,9 @@ func TestRunCodexForceUpgradeReplacesLegacyGateAndUninstallRemovesBothVariants(t
 	if got := countHookCommand(t, config, oldCurrentCommand); got != 0 {
 		t.Fatalf("old target-bound Codex gate remains after upgrade (%d): %s", got, readFile(t, config))
 	}
-	if got := countHookCommand(t, config, currentCommand); got != 1 {
-		t.Fatalf("current Codex gate count=%d after upgrade, want 1: %s", got, readFile(t, config))
+	// Codex runs the command before a tool and at the end of a turn.
+	if got := countHookCommand(t, config, currentCommand); got != 2 {
+		t.Fatalf("current Codex decision hooks=%d after upgrade, want 2: %s", got, readFile(t, config))
 	}
 	if !containsHookCommand(t, config, "echo formal-gates status") {
 		t.Fatalf("upgrade removed the user-owned similar command: %s", readFile(t, config))
@@ -525,7 +576,7 @@ func TestRunCodexForceUpgradeReplacesLegacyGateAndUninstallRemovesBothVariants(t
 	stderr.Reset()
 	code = runInstalledFixture(t, []string{
 		"uninstall", "--host", "codex", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -555,7 +606,7 @@ func TestRunUninstallRemovesLegacyRuntimeWithoutManagedCatalog(t *testing.T) {
 	target := testInstallTargetPath(project, "codex")
 	config := testHookConfigPath(project, "codex", "project")
 	var setupOut, setupErr bytes.Buffer
-	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--skip-hooks"}, IO{Stdout: &setupOut, Stderr: &setupErr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--skip-hooks"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &setupOut, Stderr: &setupErr}); code != 0 {
 		t.Fatal(setupErr.String())
 	}
 	if err := os.RemoveAll(target); err != nil {
@@ -567,7 +618,7 @@ func TestRunUninstallRemovesLegacyRuntimeWithoutManagedCatalog(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runInstalledFixture(t, []string{
 		"uninstall", "--host", "codex", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("legacy runtime uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -595,7 +646,7 @@ func TestRunInstallSkipHooksLeavesExistingConfigUntouched(t *testing.T) {
 
 	code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--skip-hooks",
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code != 0 {
 		t.Fatalf("expected install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -614,7 +665,7 @@ func TestRunInstallSkipHooksLeavesExistingConfigUntouched(t *testing.T) {
 
 func TestRunInstallRejectsRemovedConfigureHooksFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := runInstalledFixture(t, []string{"install", "--configure-hooks"}, IO{Stdout: &stdout, Stderr: &stderr})
+	code := runInstalledFixture(t, []string{"install", "--configure-hooks"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code == 0 {
 		t.Fatal("expected removed --configure-hooks flag to be rejected")
@@ -626,7 +677,7 @@ func TestRunInstallRejectsRemovedConfigureHooksFlag(t *testing.T) {
 
 func TestRunInstallRejectsCandidateBinaryWriterFlag(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := runInstalledFixture(t, []string{"install", "--candidate-binary", "/tmp/candidate/formal-gates"}, IO{Stdout: &stdout, Stderr: &stderr})
+	code := runInstalledFixture(t, []string{"install", "--candidate-binary", "/tmp/candidate/formal-gates"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code == 0 {
 		t.Fatal("expected candidate writer flag to be rejected")
@@ -648,7 +699,7 @@ func TestRunInstallHookFailureDoesNotClaimInstallSuccess(t *testing.T) {
 
 	code := runInstalledFixture(t, []string{
 		"install", "--source", source, "--host", "claude", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code == 0 {
 		t.Fatal("expected invalid hook config to fail install")
@@ -673,7 +724,7 @@ func TestRunInstallRefusesExistingTargetWithoutForceAndReplacesWithForce(t *test
 
 	code := runInstalledFixture(t, []string{
 		"install", "--source", first, "--host", "codex", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("expected first install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -683,7 +734,7 @@ func TestRunInstallRefusesExistingTargetWithoutForceAndReplacesWithForce(t *test
 	stderr.Reset()
 	code = runInstalledFixture(t, []string{
 		"install", "--source", second, "--host", "codex", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code == 0 {
 		t.Fatalf("expected existing target without --force to fail")
 	}
@@ -695,7 +746,7 @@ func TestRunInstallRefusesExistingTargetWithoutForceAndReplacesWithForce(t *test
 	stderr.Reset()
 	code = runInstalledFixture(t, []string{
 		"install", "--source", second, "--host", "codex", "--scope", "project", "--project", project, "--force",
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("expected force install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -720,7 +771,7 @@ func TestRunInstallGlobalUsesTemporaryHome(t *testing.T) {
 		"--source", source,
 		"--host", "codex",
 		"--scope", "global",
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 
 	if code != 0 {
 		t.Fatalf("expected global install to pass, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -742,7 +793,7 @@ func TestRunInstallRequiresBuiltNativeBinary(t *testing.T) {
 		"--host", "claude",
 		"--scope", "project",
 		"--project", project,
-	}, IO{Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stderr: &stderr})
 
 	if code == 0 {
 		t.Fatal("expected install without native binary to fail")
@@ -775,7 +826,7 @@ func TestRunInstallConvergesManagedMarkerBlocksAcrossHostsAndScopes(t *testing.T
 					mustWriteCLI(t, managed, "unrelated\n"+testManagedRuleBlock(testManagedRuleOld)+testManagedRuleBlock("STALE_FORMAL_GATES_RULE"))
 				}
 				var stdout, stderr bytes.Buffer
-				if code := runInstalledFixture(t, args, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+				if code := runInstalledFixture(t, args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 					t.Fatalf("install failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 				}
 				if managed == "" {
@@ -788,7 +839,7 @@ func TestRunInstallConvergesManagedMarkerBlocksAcrossHostsAndScopes(t *testing.T
 
 				stdout.Reset()
 				stderr.Reset()
-				if code := runInstalledFixture(t, args, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+				if code := runInstalledFixture(t, args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 					t.Fatalf("reinstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 				}
 				assertManagedRuleState(t, managed, true)
@@ -824,12 +875,12 @@ func TestRunUninstallRemovesRuntimeHooksAndManagedRulesAcrossHostsAndScopes(t *t
 				writeOldHookConfig(t, config, host)
 
 				var stdout, stderr bytes.Buffer
-				if code := runInstalledFixture(t, args, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+				if code := runInstalledFixture(t, args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 					t.Fatalf("install failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 				}
 				stdout.Reset()
 				stderr.Reset()
-				if code := runInstalledFixture(t, uninstallArgs, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+				if code := runInstalledFixture(t, uninstallArgs, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 					t.Fatalf("uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 				}
 
@@ -865,7 +916,7 @@ func TestRunUninstallRemovesManagedMarkerWithoutRuntimeOrSource(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	project := t.TempDir()
 	var setupOut, setupErr bytes.Buffer
-	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--skip-hooks"}, IO{Stdout: &setupOut, Stderr: &setupErr}); code != 0 {
+	if code := runInstalledFixture(t, []string{"install", "--source", source, "--host", "codex", "--scope", "project", "--project", project, "--skip-hooks"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &setupOut, Stderr: &setupErr}); code != 0 {
 		t.Fatal(setupErr.String())
 	}
 	if err := os.RemoveAll(testInstallTargetPath(project, "codex")); err != nil {
@@ -880,7 +931,7 @@ func TestRunUninstallRemovesManagedMarkerWithoutRuntimeOrSource(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runInstalledFixture(t, []string{
 		"uninstall", "--host", "codex", "--scope", "project", "--project", project,
-	}, IO{Stdout: &stdout, Stderr: &stderr})
+	}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 	if code != 0 {
 		t.Fatalf("marker-only uninstall failed, code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -974,108 +1025,6 @@ func assertManagedRuleState(t *testing.T, path string, preserveUnrelated bool) {
 	if preserveUnrelated && !strings.Contains(text, "unrelated") {
 		t.Fatalf("unrelated content was not preserved in %q", text)
 	}
-}
-
-func writeInstallSource(t *testing.T, skillText string) string {
-	t.Helper()
-	payload, err := installPackageOwnerBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	source := t.TempDir()
-	mustWriteCLI(t, filepath.Join(source, "SKILL.md"), skillText+"\n"+testManagedRuleBlock(testManagedRuleLatest))
-	mustWriteCLI(t, filepath.Join(source, "README.md"), "readme\n")
-	mustWriteCLI(t, filepath.Join(source, "README_EN.md"), "readme en\n")
-	// install 会拒绝 manifest 未登记为
-	// host-target 的安装目标（unknown target 在写 target/state 前非零拒绝）。
-	mustWriteCLI(t, filepath.Join(source, "formal-gates.manifest.json"), `{"name":"formal-gates","package_parts":["SKILL.md","README.md","README_EN.md","formal-gates.manifest.json","go.mod",".github/workflows/portable-validation.yml","bin/","cmd/","internal/","agents/","prompts/","gates/","references/","internal/harness/native_dsh.mjs","internal/harness/zcode_credential.mjs","internal/harness/native_workbuddy.mjs","internal/validate/claude_worker.js","internal/validate/codex_worker.js","internal/validate/dsh_plugin.mjs"],"hosts":[`+
-		`{"name":"Claude Code","support":"host-target"},`+
-		`{"name":"Codex","support":"host-target"},`+
-		`{"name":"Cursor","support":"host-target"},`+
-		`{"name":"DeepSeek Harness","support":"host-target"},`+
-		`{"name":"ZCode","support":"host-target"},`+
-		`{"name":"WorkBuddy","support":"host-target"},`+
-		`{"name":"Devin","support":"host-target"}]}`+"\n")
-	mustWriteCLI(t, filepath.Join(source, "go.mod"), "module formal-gates\n")
-	mustWriteCLI(t, filepath.Join(source, ".github", "workflows", "portable-validation.yml"), "portable validation\n")
-	mustWriteCLI(t, filepath.Join(source, "bin", installTestBinaryName()), string(payload))
-	if err := os.Chmod(filepath.Join(source, "bin", installTestBinaryName()), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{"cmd", "internal", "agents", "prompts", "prompts/actions", "gates", "examples", "references"} {
-		if err := os.MkdirAll(filepath.Join(source, dir), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		mustWriteCLI(t, filepath.Join(source, dir, ".keep"), "keep\n")
-	}
-	mustWriteCLI(t, filepath.Join(source, "prompts", "reviewer-base.md"), "reviewer base\n")
-	mustWriteCLI(t, filepath.Join(source, "prompts", "actions", "sample-action.md"), "sample action\n")
-	mustWriteCLI(t, filepath.Join(source, "gates", "sample-gate.md"), "sample gate\n")
-	_, sourceFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate CLI test source")
-	}
-	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
-	// Action prompts name shared blocks, so both directories travel together.
-	for _, dir := range []string{"actions", "shared"} {
-		files, err := os.ReadDir(filepath.Join(repoRoot, "prompts", dir))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, file := range files {
-			rel := filepath.Join("prompts", dir, file.Name())
-			mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
-		}
-	}
-	for _, name := range []string{"native_dsh.mjs", "zcode_credential.mjs", "native_workbuddy.mjs"} {
-		rel := filepath.Join("internal", "harness", name)
-		mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
-	}
-	for _, name := range []string{"claude_worker.js", "codex_worker.js", "dsh_plugin.mjs"} {
-		rel := filepath.Join("internal", "validate", name)
-		mustWriteCLI(t, filepath.Join(source, rel), readFile(t, filepath.Join(repoRoot, rel)))
-	}
-	return source
-}
-
-const (
-	testManagedRuleOld          = "OLD_FORMAL_GATES_RULE"
-	testManagedRuleLatest       = "LATEST_FORMAL_GATES_RULE"
-	testManagedRulesStartMarker = "<formal-gates:host-instructions:start>"
-	testManagedRulesEndMarker   = "<formal-gates:host-instructions:end>"
-)
-
-func testManagedRuleBlock(rule string) string {
-	return testManagedRulesStartMarker + "\n" + rule + "\n" + testManagedRulesEndMarker + "\n"
-}
-
-var installPackageOwnerBinary = sync.OnceValues(func() ([]byte, error) {
-	_, sourceFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return nil, fmt.Errorf("cannot locate CLI test source")
-	}
-	dir, err := os.MkdirTemp("", "formal-gates-package-owner-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, installTestBinaryName())
-	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(sourceFile), "..", ".."))
-	build := exec.Command("go", "build", "-o", path, filepath.Join(repoRoot, "internal", "validate", "testdata", "package_owner.go"))
-	if output, err := build.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("build package owner: %w: %s", err, output)
-	}
-	return os.ReadFile(path)
-})
-
-func installTestBinaryName() string {
-	if runtime.GOOS == "windows" {
-		return "formal-gates.exe"
-	}
-	return "formal-gates"
 }
 
 func writeOldHookConfig(t *testing.T, path, host string) {
@@ -1180,24 +1129,6 @@ func countHookCommand(t *testing.T, path, want string) int {
 	return count
 }
 
-func writeJSONFile(t *testing.T, path string, value any) {
-	t.Helper()
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWriteCLI(t, path, string(data)+"\n")
-}
-
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
-}
-
 func readHooksMap(t *testing.T, path string) map[string]any {
 	t.Helper()
 	var config map[string]any
@@ -1262,6 +1193,7 @@ func assertInstalledScriptInventory(t *testing.T, source, root string, hostModul
 		filepath.FromSlash("internal/validate/claude_worker.js"):    true,
 		filepath.FromSlash("internal/validate/codex_worker.js"):     true,
 		filepath.FromSlash("internal/validate/dsh_plugin.mjs"):      true,
+		filepath.FromSlash("internal/validate/dsh_client.js"):       true,
 	}
 	for rel := range nativeScripts {
 		if readFile(t, filepath.Join(root, rel)) != readFile(t, filepath.Join(source, rel)) {

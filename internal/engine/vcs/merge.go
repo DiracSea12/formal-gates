@@ -32,8 +32,12 @@ type IndexEntry struct {
 }
 
 func (p *Provider) IndexEntries() ([]IndexEntry, error) {
+	settings := func(entry IndexEntry) bool {
+		return p.excludesTrackedPath(entry.Path)
+	}
 	if p.name != "git" {
-		return p.nativeIndex()
+		entries, err := p.nativeIndex()
+		return slices.DeleteFunc(entries, settings), err
 	}
 	out, err := p.runner.RunRaw(p.root, "git", nil, "ls-files", "--stage", "-z")
 	if err != nil {
@@ -52,7 +56,7 @@ func (p *Provider) IndexEntries() ([]IndexEntry, error) {
 		}
 		entries = append(entries, IndexEntry{Path: path, Mode: fields[0], Object: fields[1], Stage: stage})
 	}
-	return entries, nil
+	return slices.DeleteFunc(entries, settings), nil
 }
 
 func (p *Provider) MergeHead() (string, error) {
@@ -80,7 +84,9 @@ func (p *Provider) Merge(incoming string) error {
 	if inspectErr != nil {
 		return inspectErr
 	}
-	if !slices.ContainsFunc(entries, func(e IndexEntry) bool { return e.Stage != 0 }) {
+	if !slices.ContainsFunc(entries, func(entry IndexEntry) bool {
+		return entry.Stage != 0
+	}) {
 		return err
 	}
 	head, inspectErr := p.MergeHead()
@@ -103,22 +109,64 @@ func (p *Provider) Parents(identity string) ([]string, error) {
 
 func (p *Provider) WorkingChanges() ([]string, error) {
 	if p.name != "git" {
-		return p.nativeChangedPaths()
+		return p.ChangedPaths()
 	}
-	out, err := p.runner.RunRaw(p.root, "git", nil, "diff", "--name-only", "--no-renames", "-z", "--")
-	if err != nil {
-		return nil, err
-	}
-	untracked, err := p.runner.RunRaw(p.root, "git", nil, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return nil, err
-	}
-	paths := nulPaths(string(out))
-	for _, path := range nulPaths(string(untracked)) {
-		if !p.isRuntimeStatusPath(path) {
-			paths = append(paths, path)
+	return p.gitChangedPaths("", false)
+}
+
+// VisiblePaths lists registered file paths and optionally expands native-visible unversioned entries.
+func (p *Provider) VisiblePaths(includeUntracked bool) ([]string, error) {
+	var paths []string
+	if p.name == "svn" {
+		var status svnStatus
+		if err := p.svnXML(&status, "status", "--xml", "--verbose", svnLiteral(p.root)); err != nil {
+			return nil, err
+		}
+		for _, target := range status.Targets {
+			for _, entry := range target.Entries {
+				key := p.svnPath(entry.Path)
+				if entry.Status.Item == "unversioned" {
+					if !includeUntracked || p.isRuntimeStatusPath(key) {
+						continue
+					}
+					leaves, err := p.untrackedPaths(key)
+					if err != nil {
+						return nil, err
+					}
+					paths = append(paths, leaves...)
+				} else if entry.Status.Item != "deleted" && entry.Status.Item != "missing" {
+					info, err := os.Lstat(materialPath(p.root, key))
+					if err != nil {
+						return nil, err
+					}
+					if info.Mode().IsRegular() {
+						paths = append(paths, key)
+					}
+				}
+			}
+		}
+	} else {
+		entries, err := p.IndexEntries()
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			paths = append(paths, entry.Path)
+		}
+		if includeUntracked {
+			var untracked []string
+			if p.name == "git" {
+				untracked, err = p.gitUntrackedPaths()
+			} else {
+				untracked, err = p.nativeChangedPaths()
+			}
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, untracked...)
 		}
 	}
+	paths = p.inputPaths(paths)
 	slices.Sort(paths)
 	return slices.Compact(paths), nil
 }

@@ -10,17 +10,28 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
 
-func nativeContextFixture(t *testing.T, input protocol.WorkerInput) (string, string) {
+func nativeContextFixture(t *testing.T, input workflow.WorkerInput) (string, string) {
 	t.Helper()
 	directory, workspace := nativeToolFixture(t)
+	issueNativeToolMaterial(t, directory, workspace, input)
+	return directory, workspace
+}
+
+// issueNativeToolMaterial replaces the fixture's issued worker material, which
+// native tools reload at every workspace admission.
+func issueNativeToolMaterial(t *testing.T, directory, workspace string, input workflow.WorkerInput) {
+	t.Helper()
 	requestValue, err := readJSONFile(filepath.Join(directory, "native-request.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -28,13 +39,12 @@ func nativeContextFixture(t *testing.T, input protocol.WorkerInput) (string, str
 	request := objectOrEmpty(requestValue)
 	input.Pending.ActionID = "issued-action"
 	if input.Validation != nil {
-		input.Validation.Workspace = &protocol.NativeResource{Path: workspace}
+		input.Validation.Workspace = &workflow.NativeResource{Path: workspace}
 	}
 	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
 	if err := writeAtomicJSON(path, worker.Material{Input: input}); err != nil {
 		t.Fatal(err)
 	}
-	return directory, workspace
 }
 
 func nativeContextRPC(t *testing.T, directory string, arguments map[string]any) map[string]any {
@@ -44,7 +54,7 @@ func nativeContextRPC(t *testing.T, directory string, arguments map[string]any) 
 		t.Fatal(err)
 	}
 	var out, errout bytes.Buffer
-	if code := NativeTools(directory, bytes.NewReader(frame), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+	if code := NativeTools(directory, bytes.NewReader(frame), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 		t.Fatal(errout.String())
 	}
 	reply, err := decodeNativeJSON(out.Bytes())
@@ -62,47 +72,62 @@ func nativeContextRPC(t *testing.T, directory string, arguments map[string]any) 
 	return objectOrEmpty(value)
 }
 
+// nativeContextText joins the lines of a result.
+func nativeContextText(page map[string]any) string {
+	if lines, ok := page["lines"].([]string); ok {
+		return strings.Join(lines, "")
+	}
+	var text strings.Builder
+	for _, line := range listOf(page["lines"]) {
+		text.WriteString(textOf(line))
+	}
+	return text.String()
+}
+
+// nativeContextBody returns the text under the heading of one entry.
+func nativeContextBody(t *testing.T, page map[string]any, section string, entry int) string {
+	t.Helper()
+	_, body, found := strings.Cut(nativeContextText(page), fmt.Sprintf("## %s %d\n", section, entry))
+	if !found {
+		t.Fatal("entry lost its published number", section, entry, page)
+	}
+	return body
+}
+
+// nativeContextEntry reads one entry and decodes its value.
+func nativeContextEntry(t *testing.T, directory, section string, entry int) any {
+	t.Helper()
+	page := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": section, "entry": entry})
+	value, err := decodeNativeJSON([]byte(nativeContextBody(t, page, section, entry)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
 func TestNativeContextKeepsOriginalCaseSelectionsAndPublishedBytes(t *testing.T) {
-	input := protocol.WorkerInput{Handler: "engine.qa.execution.v4", Validation: &protocol.ValidationInput{
-		Manifest: coverage.AcceptanceManifest{Binding: coverage.ManifestBinding{ReviewKind: coverage.ReviewBlackbox},
-			Cases: []coverage.AcceptanceCase{
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.qa.execution.v4", Validation: &workflow.ValidationInput{
+		Manifest: qa.AcceptanceManifest{Binding: qa.ManifestBinding{ReviewKind: qa.ReviewBlackbox},
+			Cases: []qa.AcceptanceCase{
 				{CaseID: "completed", Oracle: "completed-case-private"},
-				{CaseID: "pending", Mode: coverage.CaseBlackbox, SharedSteps: []string{"prepare"}, PublicEntry: "sample --empty", Preconditions: "built sample", Steps: "pass an empty argument", Oracle: "原始 oracle: 空参数保持为空"},
+				{CaseID: "pending", SharedSteps: []string{"prepare"}, PublicEntry: "sample --empty", Preconditions: "built sample", Steps: "pass an empty argument", Oracle: "原始 oracle: 空参数保持为空"},
 				{CaseID: "unassigned", Oracle: "unassigned-case-private"},
-			}, SharedSteps: []coverage.SharedStep{{ID: "unused", Procedure: "unused-preparation-private"}, {ID: "prepare", Procedure: "original shared preparation", Operations: []coverage.Operation{{Kind: coverage.OperationArgv, Argv: []string{"sample", "", "two words"}, Stdin: "原始输入\r\n"}}}},
+			}, SharedSteps: []qa.SharedStep{{ID: "unused", Procedure: "unused-preparation-private"}, {ID: "prepare", Procedure: "original shared preparation", Operations: []qa.Operation{{Kind: qa.OperationArgv, Argv: []string{"sample", "", "two words"}, Stdin: "原始输入\r\n"}}}},
 		}, RequiredCases: []string{"pending"}, PendingCases: []string{"pending"}, CommandCases: []string{"pending"}, CommandSources: []string{"case:pending"},
 	}}
 	directory, workspace := nativeContextFixture(t, input)
-	index := nativeContextRPC(t, directory, map[string]any{"action": "context"})
-	for _, name := range []string{"cases", "sharedSteps"} {
-		found := false
-		for _, section := range listOf(index["sections"]) {
-			if getOf(section, "section") == name {
-				entries := listOf(getOf(section, "entries"))
-				found = len(entries) == 1 && intOf(entries[0]) == 2 && intOf(getOf(section, "count")) == 1
-			}
-		}
-		if !found {
-			t.Fatal("current execution lost its original sparse selection", name, index)
-		}
+	required := nativeContextRPC(t, directory, map[string]any{"action": "context"})
+	body := nativeContextText(required)
+	if !strings.Contains(body, "## cases 2\n") || strings.Contains(body, "## cases 1\n") || !strings.Contains(body, "## sharedSteps 2\n") || strings.Contains(body, "## sharedSteps 1\n") {
+		t.Fatal("current execution lost its original sparse selection", body)
 	}
-	read := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "cases", "entry": 2})
-	var original []string
-	for _, line := range listOf(read["lines"]) {
-		original = append(original, textOf(line))
-	}
-	body := strings.Join(original, "")
-	preparation := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "sharedSteps", "entry": 2})
-	var preparationLines []string
-	for _, line := range listOf(preparation["lines"]) {
-		preparationLines = append(preparationLines, textOf(line))
-	}
-	prepared, err := decodeNativeJSON([]byte(strings.Join(preparationLines, "")))
-	if err != nil || getOf(prepared, "procedure") != "original shared preparation" {
-		t.Fatal("shared preparation original text changed", prepared, err)
+	prepared := nativeContextEntry(t, directory, "sharedSteps", 2)
+	if getOf(prepared, "procedure") != "original shared preparation" {
+		t.Fatal("shared preparation original text changed", prepared)
 	}
 	operation := listOf(getOf(prepared, "operations"))[0]
-	if !valuesEqual(getOf(operation, "argv"), []any{"sample", "", "two words"}) || getOf(operation, "stdin") != "原始输入\r\n" {
+	stdin := objectOrEmpty(getOf(operation, "stdin"))
+	if !proofcodec.ValuesEqual(getOf(operation, "argv"), []any{"sample", "", "two words"}) || stdin["section"] != "sharedStdin" || intOf(stdin["entry"]) != 2 || intOf(stdin["record"]) != 1 {
 		t.Fatal("approved shared invocation lost literal arguments or input", operation)
 	}
 	for _, text := range []string{"原始 oracle: 空参数保持为空", "sample --empty", "pass an empty argument"} {
@@ -118,95 +143,130 @@ func TestNativeContextKeepsOriginalCaseSelectionsAndPublishedBytes(t *testing.T)
 	if err := os.WriteFile(filepath.Join(workspace, "case.md"), []byte("unconfirmed workspace edits"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	repeated := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "cases", "entry": 2, "from": 2, "to": 2})
-	if !valuesEqual(repeated["lines"], []any{original[1]}) {
+	repeated := nativeContextRPC(t, directory, map[string]any{"action": "context", "from": 2, "to": 2})
+	if !proofcodec.ValuesEqual(repeated["lines"], []any{listOf(required["lines"])[1]}) {
 		t.Fatal("reopened context did not return original line bytes", repeated)
 	}
-	facts, err := nativeToolFacts(directory)
-	if err != nil || len(facts) != 3 {
-		t.Fatal("context reads did not use the original published-fact owner", len(facts), err)
+	if facts, err := nativeToolFacts(directory, readNativeRequest); err != nil || len(facts) != 0 {
+		t.Fatal("reading the material published a location", facts, err)
 	}
-	published := []string{body, strings.Join(preparationLines, ""), body}
-	for i, fact := range facts {
-		if fact.Kind != "context" || len(fact.Paths) != 0 || string(fact.Content) != published[i] || fact.Action != "issued-action" {
-			t.Fatal("context fact changed its bytes, source, or physical authority", fact)
-		}
-	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, invalid := range []struct{ arguments, message string }{
-		{`{"action":"context","section":"cases","entry":1}`, "select an original available context entry"},
-		{`{"action":"context","section":"input"}`, "select a context section available to this issued role"},
-		{`{"action":"context","section":"cases","entry":2,"from":1,"to":999}`, "context line range is outside the original entry"},
-		{`{"action":"context","entry":2}`, "select a context section before an entry or line range"},
-		{fmt.Sprintf(`{"action":"replace","read":%v,"from":1,"to":1,"content":"unbound edit"}`, read["read"]), "select an original published read fact"},
+		{`{"action":"context","section":"cases","entry":1}`, "entry 须是 cases 段中已有的条目，共 3 项"},
+		{`{"action":"context","section":"sharedStdin","entry":1,"record":1}`, "entry 须是 sharedStdin 段中已有的条目，共 2 项"},
+		{`{"action":"context","section":"input"}`, "材料中没有 input 段，可读的段："},
+		{`{"action":"context","section":"cases","entry":2,"from":1,"to":999}`, "from、to 超出范围，共 "},
+		{`{"action":"context","entry":2}`, "填 entry 或 record 时须同时填 section"},
+		{`{"action":"replace","read":1,"from":1,"to":1,"content":"unbound edit"}`, "select an original published read fact"},
 	} {
-		if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(invalid.arguments)); err == nil || err.Error() != invalid.message {
+		if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(invalid.arguments)); err == nil || !strings.HasPrefix(err.Error(), invalid.message) {
 			t.Fatal("context boundary returned the wrong refusal", invalid.arguments, err)
 		}
 	}
-	if current, err := nativeToolFacts(directory); err != nil || !reflect.DeepEqual(current, facts) {
-		t.Fatal("rejected context selections changed published facts", err)
+	page := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": stdin["section"], "entry": stdin["entry"], "record": stdin["record"]})
+	if !proofcodec.ValuesEqual(page["lines"], []any{"原始输入\r\n"}) || intOf(getOf(page["stdin"], "read")) != 1 {
+		t.Fatal("approved shared invocation lost the original input bytes", page)
+	}
+	facts, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(facts) != 1 {
+		t.Fatal("selectable input was not published once", facts, err)
+	}
+	if source := facts[0]; source.Kind != "stdin" || len(source.Paths) != 0 || string(source.Content) != "原始输入\r\n" || source.Action != "issued-action" {
+		t.Fatal("input bytes or authority changed", source)
 	}
 }
 
-func TestNativeContextPaginatesOriginalBusinessText(t *testing.T) {
-	owners := map[string]string{}
-	for i := range 180 {
-		owners[fmt.Sprintf("AC-%03d", i+1)] = "slice-original"
-	}
-	directory, _ := nativeContextFixture(t, protocol.WorkerInput{Scope: &protocol.WorkerScope{Owner: "slice-original", AcceptanceOwners: owners}})
-	first := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "scope"})
-	if intOf(first["from"]) != 1 || intOf(first["to"]) != 120 || len(listOf(first["lines"])) != 120 || intOf(first["totalLines"]) <= 120 {
-		t.Fatal("default business read was not a bounded first page", first)
-	}
-	last := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "scope", "from": 121, "to": first["totalLines"]})
-	var lines []string
-	for _, page := range []map[string]any{first, last} {
-		for _, line := range listOf(page["lines"]) {
-			lines = append(lines, textOf(line))
+// readRequiredContext follows next from the first page to the last one.
+func readRequiredContext(t *testing.T, directory string) (string, []map[string]any) {
+	t.Helper()
+	var text strings.Builder
+	var pages []map[string]any
+	arguments := map[string]any{"action": "context"}
+	for {
+		page := nativeContextRPC(t, directory, arguments)
+		pages = append(pages, page)
+		text.WriteString(nativeContextText(page))
+		next := objectOrEmpty(page["next"])
+		if len(next) == 0 {
+			return text.String(), pages
+		}
+		arguments = map[string]any{"action": "context"}
+		for name, value := range next {
+			arguments[name] = value
 		}
 	}
-	var scope protocol.WorkerScope
-	if err := json.Unmarshal([]byte(strings.Join(lines, "")), &scope); err != nil || !reflect.DeepEqual(scope.AcceptanceOwners, owners) || scope.Owner != "slice-original" {
-		t.Fatal("paged business text lost original values", err)
+}
+
+func TestNativeContextReadsTheWholeRequiredMaterialInOrder(t *testing.T) {
+	owners := map[string]string{}
+	for i := range 3000 {
+		owners[fmt.Sprintf("AC-%04d", i+1)] = "拆分单元 slice-original"
+	}
+	input := workflow.WorkerInput{Handler: definition.HandlerGate, Scope: &workflow.WorkerScope{Owner: "slice-original", AcceptanceOwners: owners}, SourceRefs: []workflow.WorkerSourceRef{{ToolCalls: true}}}
+	directory, _ := nativeContextFixture(t, input)
+	text, pages := readRequiredContext(t, directory)
+	sections, err := worker.ContextSections(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _, err := worker.RequiredContext(sections)
+	if err != nil || text != want {
+		t.Fatal("following next did not deliver the required material whole", len(text), len(want), err)
+	}
+	total := 0
+	for i, page := range pages {
+		if size := len(mustJSON(t, page)); size > toolResultLimit {
+			t.Fatal("a page exceeds what every host shows whole", i, size)
+		}
+		total += len(mustJSON(t, page["lines"]))
+		if last := i == len(pages)-1; last != (page["onDemand"] != nil) || last != (page["next"] == nil) {
+			t.Fatal("only the last page lists what is read on demand", i, page["next"], page["onDemand"])
+		}
+	}
+	if fewest := (total + pageContentLimit - 1) / pageContentLimit; len(pages) < 2 || len(pages) > fewest+1 {
+		t.Fatal("pages are not filled", len(pages), fewest)
+	}
+	if !proofcodec.ValuesEqual(pages[len(pages)-1]["onDemand"], []any{"inputs", "nativeCalls", "toolCalls"}) {
+		t.Fatal("on-demand sections differ", pages[len(pages)-1]["onDemand"])
 	}
 }
 
-func TestNativeContextPreservesRoleBoundariesAndRevisionReasons(t *testing.T) {
+func TestNativeContextPreservesRoleBoundariesAndStructuredRevision(t *testing.T) {
 	for _, role := range []string{"engine.qa.design.v6", "engine.gate.v3"} {
 		t.Run(role, func(t *testing.T) {
-			input := protocol.WorkerInput{Handler: role, WorkspaceFiles: []string{"production-private.go"}, ImplementationChanges: []vcs.Change{{Path: "production-private.go"}}, Validation: &protocol.ValidationInput{
-				Manifest:      coverage.AcceptanceManifest{Binding: coverage.ManifestBinding{ReviewKind: coverage.ReviewBlackbox}, Cases: []coverage.AcceptanceCase{{CaseID: "unchanged", Oracle: "existing oracle stays"}, {CaseID: "revise", Oracle: "original revision oracle"}}},
-				AffectedCases: []string{"revise"}, RevisionInstruction: &protocol.QARevisionInstruction{
-					Request:  protocol.ValidationRequest{Kind: "CASE_EXECUTABILITY", Category: "ORACLE", AffectedCases: []string{"revise"}, Obligations: []string{"preserve the successful case"}, Remedies: []string{"revise"}},
-					Decision: protocol.RecordedDecision{Validation: &protocol.ValidationDecision{Reason: "原始修订原因: 补足空输入的判断", Remedy: "revise", Obligations: []string{"preserve the successful case"}}},
+			input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: role, ImplementationChanges: []vcs.Change{{Path: "production-private.go"}}, Validation: &workflow.ValidationInput{
+				Manifest:      qa.AcceptanceManifest{Binding: qa.ManifestBinding{ReviewKind: qa.ReviewBlackbox}, Cases: []qa.AcceptanceCase{{CaseID: "unchanged", Oracle: "existing oracle stays"}, {CaseID: "revise", Oracle: "original revision oracle"}}},
+				AffectedCases: []string{"revise"}, RevisionInstruction: &workflow.QARevisionInstruction{
+					Request:  &workflow.ValidationRequest{Kind: "CASE_EXECUTABILITY", Category: "ORACLE", AffectedCases: []string{"revise"}, Obligations: []string{"preserve the successful case"}, Remedies: []string{"revise"}},
+					Decision: &workflow.RecordedDecision{Choice: "approve", Validation: &workflow.ValidationDecision{Reason: "原始修订原因: 补足空输入的判断", Remedy: "revise", Obligations: []string{"preserve the successful case"}}},
 				},
 			}}
 			if role == "engine.gate.v3" {
-				input.Validation.Gate = &protocol.GateInput{Gate: "quality", Batches: []protocol.DevelopmentBatch{{Deliverable: "review the production boundary"}}}
+				input.Validation.Gate = &workflow.GateInput{Gate: "quality", Batches: []plan.DevelopmentBatch{{Deliverable: "review the production boundary"}}}
 			}
 			directory, _ := nativeContextFixture(t, input)
-			tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+			tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 			if err != nil {
 				t.Fatal(err)
 			}
-			schema, err := json.Marshal(tools.schemas())
+			declared, err := tools.projectedSchemas(nil)
+			schema, _ := json.Marshal(declared)
 			if err != nil || bytes.Contains(schema, []byte("original revision oracle")) || bytes.Contains(schema, []byte("production-private.go")) || bytes.Contains(schema, []byte("原始修订原因")) {
 				t.Fatal("tool schema carried business original text", err)
 			}
 			for _, section := range []string{"input", "binding", "execution", "workspace"} {
 				arguments, _ := json.Marshal(map[string]any{"action": "context", "section": section})
-				if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || err.Error() != "select a context section available to this issued role" {
+				if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || !strings.HasPrefix(err.Error(), "材料中没有 "+section+" 段，可读的段：") {
 					t.Fatal("internal context selection did not retain its refusal", section, err)
 				}
 			}
 			if role == "engine.gate.v3" {
 				for _, section := range []string{"cases", "sharedSteps", "coverage", "revision", "calls", "facts"} {
 					arguments, _ := json.Marshal(map[string]any{"action": "context", "section": section})
-					if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || err.Error() != "select a context section available to this issued role" {
+					if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || !strings.HasPrefix(err.Error(), "材料中没有 "+section+" 段，可读的段：") {
 						t.Fatal("gate received QA business content", section, err)
 					}
 				}
@@ -214,21 +274,21 @@ func TestNativeContextPreservesRoleBoundariesAndRevisionReasons(t *testing.T) {
 			}
 			for _, section := range []string{"changes", "files"} {
 				arguments, _ := json.Marshal(map[string]any{"action": "context", "section": section})
-				if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || err.Error() != "select a context section available to this issued role" {
+				if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || !strings.HasPrefix(err.Error(), "材料中没有 "+section+" 段，可读的段：") {
 					t.Fatal("blackbox received implementation context", section, err)
 				}
 			}
-			revision := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "revision"})
-			var lines []string
-			for _, line := range listOf(revision["lines"]) {
-				lines = append(lines, textOf(line))
-			}
-			value, err := decodeNativeJSON([]byte(strings.Join(lines, "")))
-			if err != nil || getOf(value, "reason") != input.Validation.RevisionInstruction.Decision.Validation.Reason || getOf(value, "category") != "ORACLE" || !valuesEqual(getOf(value, "affectedCases"), []any{json.Number("2")}) {
-				t.Fatal("current original revision meaning or scope changed", value, err)
+			value := nativeContextEntry(t, directory, "revision", 1)
+			if getOf(value, "reason") != nil || getOf(value, "choice") != "approve" || getOf(value, "remedy") != "revise" || getOf(value, "category") != "ORACLE" || !proofcodec.ValuesEqual(getOf(value, "affectedCases"), []any{json.Number("2")}) {
+				t.Fatal("current original revision meaning or scope changed", value)
 			}
 		})
 	}
+}
+
+// comparedText joins the lines that a comparison shows for one version.
+func comparedText(change any, version string) string {
+	return nativeContextText(map[string]any{"lines": getOf(getOf(change, version), "lines")})
 }
 
 func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
@@ -245,7 +305,7 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 		if err := provider.Track(paths); err != nil {
 			t.Fatal(err)
 		}
-		if err := provider.Commit(label); err != nil {
+		if err := provider.Commit(label, "HEAD"); err != nil {
 			t.Fatal(err)
 		}
 		snapshot, err := provider.Resolve()
@@ -263,10 +323,10 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 	request := objectOrEmpty(value)
 	ref := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
 	ref["actionId"] = "issued-observation"
-	material := worker.Material{Input: protocol.WorkerInput{VCS: "git", Handler: "engine.validation.observation.v2", Pending: protocol.PendingAction{ActionID: "issued-observation"}, Validation: &protocol.ValidationInput{
-		Workspace: &protocol.NativeResource{Path: workspace}, Observation: &protocol.ObservationInput{GateImpacts: []protocol.ObservationGateImpact{
+	material := worker.Material{Input: workflow.WorkerInput{VCS: "git", Handler: "engine.validation.observation.v3", Pending: workflow.PendingAction{ActionID: "issued-observation"}, Validation: &workflow.ValidationInput{
+		Workspace: &workflow.NativeResource{Path: workspace}, Observation: &workflow.ObservationInput{GateImpacts: []workflow.ObservationGateImpact{
 			{Gate: "without-range"},
-			{Gate: "quality", Previous: coverage.ValidationCandidate{Identity: previous}, Range: &protocol.GateInput{Gate: "quality", BaseSnapshot: base, Candidate: coverage.ValidationCandidate{Identity: current}, TestOwnedPaths: []string{"qa-owned.md"}, Slices: []protocol.SliceComparison{{SliceID: "child", BaseSnapshot: previous, Snapshot: current}}}},
+			{Gate: "quality", Previous: qa.ValidationCandidate{Identity: previous}, Range: &workflow.GateInput{Gate: "quality", BaseSnapshot: base, Candidate: qa.ValidationCandidate{Identity: current}, TestOwnedPaths: []string{"qa-owned.md"}, Slices: []workflow.SliceComparison{{SliceID: "child", BaseSnapshot: previous, Snapshot: current}}}},
 		}},
 	}}}
 	if err := writeAtomicJSON(textOf(ref["path"]), material); err != nil {
@@ -275,7 +335,7 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	comparison := nativeContextRPC(t, directory, map[string]any{"action": "comparison", "entry": 2})
+	comparison := nativeContextRPC(t, directory, map[string]any{"action": "comparison", "section": "gateImpacts", "entry": 2})
 	for _, selected := range []struct {
 		changes []any
 		before  string
@@ -290,49 +350,41 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 		for _, change := range selected.changes {
 			path := textOf(getOf(change, "path"))
 			if path == "qa-owned.md" {
-				if getOf(change, "testOwned") != true || getOf(change, "before") != nil || getOf(change, "after") != nil || getOf(change, "beforeRead") != nil || getOf(change, "afterRead") != nil {
+				if getOf(change, "testOwned") != true || getOf(change, "before") != nil || getOf(change, "after") != nil {
 					t.Fatal("comparison exposed QA-owned original content", change)
 				}
 				continue
 			}
-			if getOf(change, "before") != path+": "+selected.before+"\n" || getOf(change, "after") != path+": current candidate\n" || intOf(getOf(change, "beforeRead")) < 1 || intOf(getOf(change, "afterRead")) < 1 {
+			if comparedText(change, "before") != path+": "+selected.before+"\n" || comparedText(change, "after") != path+": current candidate\n" || intOf(getOf(getOf(change, "before"), "read")) < 1 || intOf(getOf(getOf(change, "after"), "read")) < 1 {
 				t.Fatal("comparison lost original candidate bytes or their published reads", change)
 			}
 		}
 	}
-	facts, err := nativeToolFacts(directory)
-	if err != nil || len(facts) != 12 {
-		t.Fatal("native comparison did not publish its original physical read facts", len(facts), err)
+	facts, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(facts) != 6 {
+		t.Fatal("native comparison did not publish each original version once", len(facts), err)
 	}
-	for i, fact := range facts {
+	for _, fact := range facts {
 		if fact.Kind != "read" || len(fact.Paths) != 1 || fact.Paths[0] == "qa-owned.md" || fact.Action != "issued-observation" {
 			t.Fatal("native comparison evidence changed source or admitted QA-owned content", fact)
 		}
-		label := "current candidate"
-		if i%2 == 0 {
-			label = "approved candidate"
-			if i < 4 {
-				label = "original base"
-			}
-		}
-		if string(fact.Content) != fact.Paths[0]+": "+label+"\n" {
-			t.Fatal("comparison published different original bytes", fact)
-		}
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range []int{0, 1, 3} {
-		arguments, _ := json.Marshal(map[string]any{"action": "comparison", "entry": entry})
-		if _, err := tools.invoke(nativeWorkspaceTool, arguments); err == nil || err.Error() != "select an original gate impact with an issued native comparison" {
-			t.Fatal("unissued comparison did not retain its exact refusal", entry, err)
+	for _, invalid := range []struct{ arguments, message string }{
+		{`{"action":"comparison"}`, "section：缺少。"},
+		{`{"action":"comparison","section":"gateImpacts","entry":0}`, "entry：不能填 0。"},
+		{`{"action":"comparison","section":"gateImpacts","entry":1}`, "selected gate impact has no original approved candidate"},
+		{`{"action":"comparison","section":"gateImpacts","entry":3}`, "gateImpacts 共 2 项"},
+		{`{"action":"comparison","section":"gateImpacts","entry":2,"snapshot":"unissued"}`, "snapshot：这里没有这个字段，请删除。"},
+	} {
+		if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(invalid.arguments)); err == nil || !strings.Contains(err.Error(), invalid.message) {
+			t.Fatal("unissued comparison was not refused", invalid.arguments, err)
 		}
 	}
-	if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"comparison","entry":2,"snapshot":"unissued"}`)); err == nil || err.Error() != `json: unknown field "snapshot"` {
-		t.Fatal("comparison admitted a model-authored native version", err)
-	}
-	if after, err := nativeToolFacts(directory); err != nil || !reflect.DeepEqual(after, facts) {
+	if after, err := nativeToolFacts(directory, readNativeRequest); err != nil || !reflect.DeepEqual(after, facts) {
 		t.Fatal("invalid comparison changed the original source facts", err)
 	}
 }
@@ -350,7 +402,7 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 		if err := provider.Track([]string{"app.go", "developer_test.txt"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := provider.Commit(label); err != nil {
+		if err := provider.Commit(label, "HEAD"); err != nil {
 			t.Fatal(err)
 		}
 		candidate, err := provider.Resolve()
@@ -369,45 +421,36 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 	request := objectOrEmpty(requestValue)
 	ref := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
 	ref["actionId"] = "issued-scope"
-	input := protocol.WorkerInput{VCS: "git", Handler: "engine.validation.observation.v2", Pending: protocol.PendingAction{ActionID: "issued-scope"}, Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: workspace}, Observation: &protocol.ObservationInput{Candidate: coverage.ValidationCandidate{Identity: current}, Scopes: []protocol.ObservationScope{
-		{Mode: coverage.ReviewWhitebox},
-		{Mode: coverage.ReviewBlackbox, BaselineCandidate: &coverage.ValidationCandidate{Identity: previous}, Baseline: &protocol.ValidationTarget{Execution: &coverage.ExecutionReport{Records: []coverage.ExecutionRecord{{CaseID: "original", Result: coverage.ExecutedPass, Comparison: "original accepted oracle"}}}}},
+	input := workflow.WorkerInput{VCS: "git", Handler: "engine.validation.observation.v3", Pending: workflow.PendingAction{ActionID: "issued-scope"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}, Observation: &workflow.ObservationInput{Candidate: qa.ValidationCandidate{Identity: current}, Scopes: []workflow.ObservationScope{
+		{Mode: qa.ReviewWhitebox},
+		{Mode: qa.ReviewBlackbox, BaselineCandidate: &qa.ValidationCandidate{Identity: previous}, Baseline: &workflow.ValidationTarget{Execution: &qa.ExecutionReport{Records: []qa.ExecutionRecord{{CaseID: "original", Result: qa.ExecutedPass, Comparison: "original accepted oracle"}}}}},
 	}}}}
-	input.InputCodec, input.OutputCodec, input.Provider, input.Pending.AttemptID = protocol.WorkerInputCodec, worker.OutputCodec, "codex", "original-attempt"
+	input.InputCodec, input.OutputCodec, input.Provider, input.Pending.AttemptID = workflow.WorkerInputCodec, worker.OutputCodec, "codex", "original-attempt"
 	input.RequirementDocument = requirement.FrozenRequirementProjection{Content: "Choose affected approved cases using actual candidate changes and original PASS evidence."}
-	material, err := worker.Render(input, prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "validation-observation", Content: "Judge the affected scope from original facts."}}})
+	material, err := worker.Render(input, prompts.PromptCatalog{Actions: []prompts.PromptDefinition{{ID: "validation-observation", Content: "Judge the affected scope from original facts."}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request["read_only"], request["schema"] = material.ReadOnly, material.ResultSchema
+	request["read_only"] = material.ReadOnly
 	if err := writeAtomicJSON(textOf(ref["path"]), material); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema := tools.schemas()
+	schema, err := tools.projectedSchemas(nil)
 	raw, _ := json.Marshal(schema)
-	if !bytes.Contains(raw, []byte(`"const":"comparison"`)) || !bytes.Contains(raw, []byte(`"enum":["scopes"]`)) {
+	if err != nil || !bytes.Contains(raw, []byte(`"comparison"`)) {
 		t.Fatal("QA-only scope lacks its declared comparison", string(raw))
 	}
 	if bytes.Contains(raw, []byte(previous)) || bytes.Contains(raw, []byte(current)) {
 		t.Fatal("schema hides candidate payload")
 	}
-	scope := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "scopes", "entry": 2})
-	lines := []string{}
-	for _, line := range listOf(scope["lines"]) {
-		lines = append(lines, textOf(line))
-	}
-	scopeRaw, err := decodeNativeJSON([]byte(strings.Join(lines, "")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	scopeValue := objectOrEmpty(scopeRaw)
+	scopeValue := objectOrEmpty(nativeContextEntry(t, directory, "scopes", 2))
 	if scopeValue["hasNativeComparison"] != true || getOf(scopeValue["comparison"], "section") != "scopes" || intOf(getOf(scopeValue["comparison"], "entry")) != 2 {
 		t.Fatal("scope lost original comparison selection")
 	}
@@ -418,33 +461,27 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 	}
 	for _, change := range changes {
 		path := textOf(getOf(change, "path"))
-		if getOf(change, "before") != path+": approved QA candidate\n" || getOf(change, "after") != path+": current QA candidate\n" || intOf(getOf(change, "beforeRead")) < 1 || intOf(getOf(change, "afterRead")) < 1 {
+		if comparedText(change, "before") != path+": approved QA candidate\n" || comparedText(change, "after") != path+": current QA candidate\n" || intOf(getOf(getOf(change, "before"), "read")) < 1 || intOf(getOf(getOf(change, "after"), "read")) < 1 {
 			t.Fatal("scope lost original approved-to-current bytes or physical source", change)
 		}
 	}
-	facts, err := nativeToolFacts(directory)
-	if err != nil || len(facts) != 5 {
-		t.Fatal("context and comparison did not persist original source evidence", len(facts), err)
+	facts, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(facts) != 4 {
+		t.Fatal("comparison did not persist original source evidence", len(facts), err)
 	}
 	for i, fact := range facts {
 		if fact.Action != "issued-scope" || fact.Workspace != resolveNativePath(workspace) {
 			t.Fatal("scope fact changed its original source owner")
 		}
-		if i == 0 {
-			if fact.Kind != "context" || len(fact.Paths) != 0 {
-				t.Fatal("scope context granted physical authority")
-			}
-			continue
-		}
 		label := "current QA candidate"
-		if i%2 == 1 {
+		if i%2 == 0 {
 			label = "approved QA candidate"
 		}
 		if fact.Kind != "read" || len(fact.Paths) != 1 || string(fact.Content) != fact.Paths[0]+": "+label+"\n" {
 			t.Fatal("scope comparison source fact differs from original Git bytes")
 		}
 	}
-	reopened, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	reopened, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,18 +500,34 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 			t.Fatal("unissued scope/candidate was admitted", arguments)
 		}
 	}
-	if after, err := nativeToolFacts(directory); err != nil || !reflect.DeepEqual(after, facts) {
-		t.Fatal("invalid comparison changed original source evidence", err)
+	projected := material.Input
+	validation := *projected.Validation
+	observation := *validation.Observation
+	observation.Candidate.Identity = ""
+	validation.Observation, projected.Validation = &observation, &validation
+	reopened.services.AdmitWorkspace = func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
+		access, err := nativeToolAdmission(directory, request)
+		if err != nil {
+			return access, err
+		}
+		issuedContext := access.Context
+		access.Context = func() (worker.Material, *workflow.WorkerInput, error) {
+			issued, _, err := issuedContext()
+			return issued, &projected, err
+		}
+		return access, nil
 	}
-	reopened.material.Input.Validation.Observation.Candidate.Identity = ""
-	if _, err := reopened.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"comparison","section":"scopes","entry":2}`)); err == nil {
-		t.Fatal("scope comparison guessed a missing current candidate")
+	if _, err := reopened.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"comparison","section":"scopes","entry":2}`)); err == nil || err.Error() != "action has no issued native comparison" {
+		t.Fatal("scope comparison did not reject a missing current candidate", err)
+	}
+	if after, err := nativeToolFacts(directory, readNativeRequest); err != nil || !reflect.DeepEqual(after, facts) {
+		t.Fatal("invalid comparison changed original source evidence", err)
 	}
 	request["workspace"] = t.TempDir()
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission}); err == nil {
+	if _, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); err == nil {
 		t.Fatal("persisted scope evidence was admitted under a different native workspace source")
 	}
 }

@@ -1,113 +1,163 @@
 package harness
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
-func TestNativeConfirmationBoundsLongQuestionAndPreservesAnswer(t *testing.T) {
-	directory := t.TempDir()
-	selected := "ALLOW ONCE: " + strings.Repeat("原始选定答复\n", 2000) + "原始末尾"
-	pending := map[string]any{"connection": 1, "request_id": "long-original-question", "method": "item/tool/requestUserInput", "status": "pending", "questions": []any{
-		map[string]any{"id": "original-choice", "question": strings.Repeat("请核对原始操作及其影响\n", 2000), "options": []any{
-			map[string]any{"label": "DENY: " + strings.Repeat("拒绝\n", 2000)}, map[string]any{"label": selected},
-		}},
-	}}
-	body, err := json.Marshal(pending)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writePendingsFile(t, directory, string(body))
-	candidate, err := prepareHeldTest(t, directory, 1, nativeSelection{Choice: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision := filepath.Join(directory, "selected-decision.json")
-	if err := writeAtomicJSON(decision, candidate); err != nil {
-		t.Fatal(err)
-	}
-	code, errors := respondWithHostDisplay(t, func(message string) {
-		characters, lines := utf8.RuneCountInString(message), strings.Count(message, "\n")+1
-		t.Logf("native form: %d characters, %d lines", characters, lines)
-		if characters > 800 || lines > 12 {
-			t.Errorf("native confirmation exceeds its display budget: %d characters, %d lines", characters, lines)
-		}
-		if !strings.Contains(message, "ALLOW ONCE") || !strings.Contains(message, "long-original-question") {
-			t.Error("confirmation omitted the selected answer or original question identity")
-		}
-	}, "--decision-file", decision)
-	if code != 0 {
-		t.Fatal(code, errors)
-	}
-	answer, err := readJSONFile(nativeAnswerPath(directory))
-	values := listOf(getOf(getOf(getOf(answer, "answers"), "original-choice"), "answers"))
-	if err != nil || getOf(answer, "request_id") != "long-original-question" || len(values) != 1 || values[0] != selected {
-		t.Fatal("display shortening changed the original delivered answer", err)
+func TestNativePermissionConfirmationShowsSubmittedDecision(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		args    []string
+		label   string
+		outcome string
+	}{
+		{"allow", []string{"--choice", "1"}, "Allow once", `{"outcome":"selected","optionId":"allow-once"}`},
+		{"reject", []string{"--choice", "2"}, "Reject once", `{"outcome":"selected","optionId":"reject-once"}`},
+		{"cancel", []string{"--cancel"}, "取消", `{"outcome":"cancelled"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAnswerReceiptFixture(t, "dsh", 41)
+			f.client.hooks = dshHooks()
+			path := filepath.Join(f.run, "decision.json")
+			args := append([]string{"--run", f.run, "--save-decision", path}, test.args...)
+			if code, stderr := respondCLI(t, args...); code != 0 {
+				t.Fatal(code, stderr)
+			}
+			var message string
+			code, stderr := respondWithHostDisplay(t, func(text string) { message = text }, "--decision-file", path)
+			if code != 0 || !f.client.deliverOneAnswer() {
+				t.Fatal("permission decision not delivered", code, stderr)
+			}
+			if want := "提交权限决定「" + test.label + "」（请求 41） · Operation 41"; message != want {
+				t.Errorf("permission window = %q, want %q", message, want)
+			}
+			want := `{"jsonrpc":"2.0","id":41,"result":{"outcome":` + test.outcome + `}}`
+			if !proofcodec.ValuesEqual(decodeTestJSON(t, f.sent.String()), decodeTestJSON(t, want)) {
+				t.Fatalf("permission reply = %s, want %s", f.sent.String(), want)
+			}
+		})
 	}
 }
 
-func TestNativeConfirmationShowsOriginalStructuredAnswers(t *testing.T) {
-	options := []any{map[string]any{"label": "Keep", "value": "keep-original"}, map[string]any{"label": "Apply", "value": "apply-original"}}
+func TestNativePermissionConfirmationUsesOriginalOperation(t *testing.T) {
+	const thin = `{"toolCallId":"original-call"}`
+	const described = `{"toolCallId":"original-call","title":"Read","rawInput":{"file_path":"guide.csv","content":"private material"}}`
+	const options = `[{"optionId":"reject-original","name":"Reject","kind":"reject_once"},{"optionId":"allow-original","name":"Allow once","kind":"allow_once"}]`
+	const update = `{"method":"session/update","params":{"sessionId":"original-session","update":{"sessionUpdate":"tool_call","toolCallId":"original-call","title":"pwsh","kind":"execute","rawInput":{"command":"node --check label.mjs","description":"private material"}}}}`
+	const newer = `{"method":"session/update","params":{"sessionId":"original-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"original-call","title":"after-request","rawInput":{"command":"unrelated command"}}}}`
 	for _, test := range []struct {
-		name      string
-		questions []any
-		selection nativeSelection
-		answers   any
-		visible   []string
+		name, tool, before, want string
 	}{
-		{"single option", []any{map[string]any{"question": "Operation?", "options": options}}, nativeSelection{Choice: 2}, map[string]any{"answer": "apply-original"}, []string{"apply-original"}},
-		{"single text", []any{map[string]any{"question": "Reason?"}}, nativeSelection{Responses: []nativeQuestionResponse{{Text: "free-original"}}}, map[string]any{"answer": "free-original"}, []string{"free-original"}},
-		{"multiple questions", []any{map[string]any{"question": "Operation?", "options": options}, map[string]any{"question": "Reason?"}}, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{2}}, {Text: "note-original"}}}, map[string]any{"answers": map[string]any{"Operation?": "apply-original", "Reason?": "note-original"}}, []string{"apply-original", "note-original"}},
-		{"multiple options", []any{map[string]any{"question": "Flags?", "multiSelect": true, "options": options}}, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1, 2}}}}, map[string]any{"answer": []any{"keep-original", "apply-original"}}, []string{"keep-original", "apply-original"}},
-		{"multiple texts", []any{map[string]any{"question": "A?"}, map[string]any{"question": "B?"}}, nativeSelection{Responses: []nativeQuestionResponse{{Text: "first-original"}, {Text: "second-original"}}}, map[string]any{"answers": map[string]any{"A?": "first-original", "B?": "second-original"}}, []string{"first-original", "second-original"}},
-		{"cancel", []any{map[string]any{"question": "Operation?", "options": options}}, nativeSelection{Cancel: true}, nil, []string{`"cancel":true`}},
+		{"prior tool update", thin, update, "pwsh · node --check label.mjs"},
+		{"inline operation", described, update, "Read · guide.csv"},
+		{"different call", thin, strings.Replace(update, "original-call", "other-call", 1), "original-call"},
+		{"different session", thin, strings.Replace(update, "original-session", "other-session", 1), "original-call"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			directory := t.TempDir()
-			pending := map[string]any{"connection": 1, "request_id": "original-zcode-question", "method": zcodeUserInputMethod, "status": "pending", "questions": test.questions}
-			body, err := json.Marshal(pending)
+			f := newAnswerReceiptFixture(t, "dsh")
+			if err := writeAtomicJSON(filepath.Join(f.job, "native-source.json"), map[string]any{"sessionId": "original-session"}); err != nil {
+				t.Fatal(err)
+			}
+			eventPath := filepath.Join(f.job, "native-events.jsonl")
+			events, err := os.Create(eventPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			writePendingsFile(t, directory, string(body))
-			candidate, err := prepareHeldTest(t, directory, 1, test.selection)
-			if err != nil {
-				t.Fatal(err)
-			}
-			decision := filepath.Join(directory, "selected-decision.json")
-			if err := writeAtomicJSON(decision, candidate); err != nil {
-				t.Fatal(err)
-			}
-			code, errors := respondWithHostDisplay(t, func(message string) {
-				if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
-					t.Error("structured answer exceeded the shared display budget")
+			defer events.Close()
+			f.client.eventsFile = events
+			f.client.hooks = dshHooks()
+			request := `{"id":41,"method":"session/request_permission","params":{"sessionId":"original-session","toolCall":` + test.tool + `,"options":` + options + `}}`
+			for _, event := range []string{test.before, request, newer} {
+				f.client.messages.put(decodeTestJSON(t, event))
+				if _, err := f.client.receive(nil); err != nil {
+					t.Fatal(err)
 				}
-				for _, value := range test.visible {
-					if !strings.Contains(message, value) {
-						t.Errorf("confirmation omitted original selected meaning %q: %s", value, message)
+			}
+			path, candidate := f.prepare(1, 2, 1)
+			if !proofcodec.ValuesEqual(candidate.Pending["toolCall"], decodeTestJSON(t, test.tool)) ||
+				!proofcodec.ValuesEqual(candidate.Pending["options"], decodeTestJSON(t, options)) {
+				t.Fatal("original request body or options changed", candidate.Pending)
+			}
+			if test.name == "prior tool update" {
+				changed, err := RelayNativeInteractions(f.run, TerminalConfirmationSource, nil, func(value any) error {
+					message := value.(*Form).Message
+					if !strings.Contains(message, "pwsh") || !strings.Contains(message, "node --check label.mjs") ||
+						strings.Contains(message, "after-request") {
+						t.Errorf("terminal permission lost the original operation: %s", message)
 					}
+					return context.Canceled
+				}, nil)
+				if changed || !errors.Is(err, context.Canceled) {
+					t.Fatal("interrupted terminal permission changed the original request", changed, err)
 				}
-			}, "--decision-file", decision)
+			}
+			check := func(message string) {
+				t.Helper()
+				if message != "提交权限决定「Allow once」（请求 41） · "+test.want ||
+					strings.Contains(message, "private material") || strings.Contains(message, "after-request") {
+					t.Errorf("permission window = %q, want original operation %q", message, test.want)
+				}
+			}
+			check(NativeAnswerConfirmationMessage(candidate))
+			code, stderr := respondWithHostDisplay(t, check, "--decision-file", path)
 			if code != 0 {
-				t.Fatal(code, errors)
+				t.Fatal(code, stderr)
 			}
-			answer, err := readJSONFile(nativeAnswerPath(directory))
-			if err != nil || getOf(answer, "request_id") != "original-zcode-question" || getOf(answer, "cancel") != test.selection.Cancel || !valuesEqual(getOf(answer, "answers"), test.answers) {
-				t.Fatal("confirmation changed the original structured answer", answer, err)
+			if !f.client.deliverOneAnswer() {
+				t.Fatal("the original transport did not deliver the selected option")
 			}
-			reply, err := zcodeUserInputInteraction.reply(map[string]any{"questions": test.questions}, nativeAnswerChoice{Cancel: getOf(answer, "cancel") == true, Answers: getOf(answer, "answers")})
-			if err != nil {
+			reply := decodeTestJSON(t, f.sent.String())
+			if !proofcodec.ValuesEqual(getOf(reply, "id"), 41) || getOf(reply, "jsonrpc") != "2.0" ||
+				getOf(getOf(getOf(reply, "result"), "outcome"), "optionId") != "allow-original" {
+				t.Fatal("permission reply changed its native identity or option", reply)
+			}
+			receipt, recorded, err := RecordedNativeAnswer(candidate)
+			if err != nil || !recorded || receipt.Status != "delivered" {
+				t.Fatal("delivered answer has no exact receipt", receipt, recorded, err)
+			}
+		})
+	}
+}
+
+func TestNativePermissionConfirmationBoundsLongCommand(t *testing.T) {
+	directory := t.TempDir()
+	writeNativeTestRequest(t, directory, "dsh")
+	record := objectOrEmpty(decodeTestJSON(t, cliPendingPermission))
+	record["toolCall"] = map[string]any{"toolCallId": "call-9", "title": "pwsh", "rawInput": map[string]any{"command": "node --check " + strings.Repeat("文件", 200) + " label.mjs"}}
+	candidate, err := prepareNativeAnswerTest(t, nativeHeldQuestion{directory, record}, nativeSelection{Choice: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := NativeAnswerConfirmationMessage(candidate)
+	if !strings.HasPrefix(message, "提交权限决定「Allow once」（请求 41） · pwsh · node --check ") ||
+		!strings.Contains(message, " … ") || !strings.HasSuffix(message, " label.mjs") || len([]rune(message)) > 200 {
+		t.Errorf("long command is not shown as a bounded excerpt: %q", message)
+	}
+}
+
+func TestCodexNativePermissionShowsOriginalReasonWithoutCommand(t *testing.T) {
+	for _, test := range []struct{ method, params, want string }{
+		{"item/fileChange/requestApproval", `{"threadId":"original-thread","turnId":"original-turn","itemId":"original-edit","reason":"Update guide.csv"}`, "Update guide.csv"},
+		{"item/permissions/requestApproval", `{"threadId":"original-thread","turnId":"original-turn","itemId":"original-permission","reason":"Fetch the dependency manifest","permissions":{"network":{"enabled":true}}}`, "Fetch the dependency manifest"},
+	} {
+		t.Run(test.method, func(t *testing.T) {
+			f := newAnswerReceiptFixture(t, "codex")
+			turn := "original-turn"
+			f.client.hooks.interactions = codexInteractionSpecs("original-thread", &turn)
+			frame := map[string]any{"id": 41, "method": test.method, "params": decodeTestJSON(t, test.params)}
+			if err := f.client.answerReverse(frame); err != nil {
 				t.Fatal(err)
 			}
-			if test.selection.Cancel {
-				if !valuesEqual(reply, map[string]any{"result": map[string]any{"action": "cancel"}}) {
-					t.Fatal("cancel became a different native reply", reply)
-				}
-			} else if !valuesEqual(reply, map[string]any{"result": map[string]any{"action": "accept", "content": test.answers}}) {
-				t.Fatal("native reply changed the original structured content", reply)
+			_, candidate := f.prepare(1, 1, 1)
+			if got := NativeAnswerConfirmationMessage(candidate); got != "提交权限决定「accept」（请求 41） · "+test.want {
+				t.Errorf("permission window = %q, want original reason %q", got, test.want)
 			}
 		})
 	}

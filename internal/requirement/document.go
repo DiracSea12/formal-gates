@@ -87,7 +87,7 @@ type parsedRequirement struct {
 	requirement       FrozenRequirement
 	field             string
 	fieldLines        map[string]int
-	fieldText         map[string][]string
+	prosePresent      map[string]bool
 	fieldOrder        []string
 	listContentIndent int
 	conditionEnds     []int
@@ -98,6 +98,7 @@ type parsedRequirement struct {
 // Explicit source IDs are preserved; missing IDs are assigned in document order
 // without changing the source content or its confirmation digest.
 // It intentionally makes no semantic judgment about the prose.
+// A document that fails the precheck returns only the requirements it could locate.
 func ParseRequirementProjection(path string, data []byte) (FrozenRequirementProjection, error) {
 	return parseRequirementProjection(path, data, nil)
 }
@@ -161,33 +162,26 @@ func parseRequirementProjection(path string, data []byte, layout *documentLayout
 				}
 			}
 		}
-		requirementText := strings.TrimSpace(strings.Join(current.fieldText["要求"], "\n"))
-		sourceText := strings.TrimSpace(strings.Join(current.fieldText["来源"], "\n"))
-		if current.fieldLines["要求"] != 0 && requirementText == "" {
+		text := map[string]string{}
+		for i, field := range current.fieldOrder {
+			end := boundaryLine - 1
+			if i+1 < len(current.fieldOrder) {
+				end = current.fieldLines[current.fieldOrder[i+1]] - 1
+			}
+			text[field] = strings.TrimSpace(strings.Join(lines[current.fieldLines[field]:end], "\n"))
+		}
+		requirementText, sourceText := text["要求"], text["来源"]
+		if current.fieldLines["要求"] != 0 && !current.prosePresent["要求"] {
 			addIssue(current.fieldLines["要求"], reqID, "要求 field must contain non-empty prose")
 		}
-		if current.fieldLines["来源"] != 0 && sourceText == "" {
+		if current.fieldLines["来源"] != 0 && !current.prosePresent["来源"] {
 			addIssue(current.fieldLines["来源"], reqID, "来源 field must contain non-empty prose")
 		}
 		if current.fieldLines["验收条件"] != 0 && len(current.requirement.AcceptanceConditions) == 0 {
 			addIssue(current.fieldLines["验收条件"], reqID, "验收条件 must contain at least one non-empty direct list item")
 		}
-		for i, field := range current.fieldOrder {
-			if field == "验收条件" {
-				continue
-			}
-			end := boundaryLine - 1
-			if i+1 < len(current.fieldOrder) {
-				end = current.fieldLines[current.fieldOrder[i+1]] - 1
-			}
-			text := strings.TrimSpace(strings.Join(lines[current.fieldLines[field]:end], "\n"))
-			switch field {
-			case "要求":
-				current.requirement.Requirement = text
-			case "来源":
-				current.requirement.Source = text
-			}
-		}
+		current.requirement.Requirement = requirementText
+		current.requirement.Source = sourceText
 		requirements = append(requirements, current.requirement)
 		if layout != nil {
 			fields := map[string]int{}
@@ -265,10 +259,10 @@ func parseRequirementProjection(path string, data []byte, layout *documentLayout
 				}
 			}
 			current = &parsedRequirement{
-				heading:     index,
-				requirement: FrozenRequirement{ID: reqID, Title: title},
-				fieldLines:  map[string]int{},
-				fieldText:   map[string][]string{},
+				heading:      index,
+				requirement:  FrozenRequirement{ID: reqID, Title: title},
+				fieldLines:   map[string]int{},
+				prosePresent: map[string]bool{},
 			}
 			continue
 		}
@@ -300,7 +294,7 @@ func parseRequirementProjection(path string, data []byte, layout *documentLayout
 				if looksLikeAC {
 					addIssue(lineNo, requirementID(current), "AC list item appears outside its REQ's direct #### 验收条件 field")
 				} else if current != nil && current.field != "" && current.field != "验收条件" {
-					current.fieldText[current.field] = append(current.fieldText[current.field], raw)
+					current.prosePresent[current.field] = true
 				}
 			} else {
 				indent := len(raw) - len(strings.TrimLeft(raw, " "))
@@ -351,14 +345,11 @@ func parseRequirementProjection(path string, data []byte, layout *documentLayout
 			continue
 		}
 		if current != nil && current.field != "" && current.field != "验收条件" && strings.TrimSpace(raw) != "" {
-			current.fieldText[current.field] = append(current.fieldText[current.field], raw)
+			current.prosePresent[current.field] = true
 		}
 	}
 	finishCondition(len(lines))
 	finishRequirement(len(lines) + 1)
-	if layout != nil && inSection && len(layout.items) > 0 {
-		layout.items[len(layout.items)-1].end = len(lines)
-	}
 	if sectionCount == 0 {
 		addIssue(1, "", "document must contain exactly one ## 需求点 section")
 	}
@@ -367,7 +358,7 @@ func parseRequirementProjection(path string, data []byte, layout *documentLayout
 	}
 	if len(issues) != 0 {
 		sort.SliceStable(issues, func(i, j int) bool { return issues[i].Line < issues[j].Line })
-		return FrozenRequirementProjection{}, &RequirementPrecheckError{Issues: issues}
+		return FrozenRequirementProjection{Requirements: requirements}, &RequirementPrecheckError{Issues: issues}
 	}
 	nextRequirement, nextAcceptance := 1, 1
 	for i := range requirements {

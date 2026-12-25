@@ -38,7 +38,9 @@ func (s *stubRunner) Run(dir, command string, args ...string) (string, error) {
 
 type stubError struct{ msg string }
 
-func (e *stubError) Error() string { return e.msg }
+func (e *stubError) Error() string {
+	return e.msg
+}
 
 const headIdentity = "0123456789abcdef0123456789abcdef01234567"
 
@@ -161,7 +163,7 @@ func TestCommitCountParsesRevListOutput(t *testing.T) {
 	}
 }
 
-func TestStatusExcludesOnlyRuntimeUntrackedEntries(t *testing.T) {
+func TestStatusExcludesRuntimePathsAndPreservesDeliveryChanges(t *testing.T) {
 	t.Parallel()
 	p, _ := newStub(map[string]string{"git status": strings.Join([]string{
 		" M tracked.go",
@@ -172,35 +174,43 @@ func TestStatusExcludesOnlyRuntimeUntrackedEntries(t *testing.T) {
 		"?? .gates/slices/a.json",
 		"?? .gates/results/a.json",
 		"?? deliverable.go",
-	}, "\n"),
-		"git diff --name-only --no-renames -z HEAD --":          "tracked.go\x00",
-		"git diff --cached --name-only --no-renames -z HEAD --": "",
+	}, "\x00") + "\x00",
+		"git diff --name-only --no-renames -z --":          "tracked.go\x00",
+		"git diff --cached --name-only --no-renames -z --": "",
 		"git ls-files --others --exclude-standard -z": strings.Join([]string{
 			".gates/engine/run-1/state.json", ".gates/tmp/run-1/state.json", ".gates/run-locks/run-1.lock",
 			".gates/qa-isolation/case/x.md", ".gates/slices/a.json", ".gates/results/a.json", "deliverable.go", "",
 		}, "\x00"),
 	}, nil)
+	runtime := (RuntimeFiles{}).WithPathExclusions(nil, func(path string) bool {
+		for _, dir := range []string{"engine", "tmp", "run-locks", "qa-isolation", "results"} {
+			if strings.HasPrefix(path, ".gates/"+dir+"/") {
+				return true
+			}
+		}
+		return false
+	}, nil)
+	p.WithRuntimeFiles(runtime)
 	got, err := p.Status()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := strings.Join([]string{" M tracked.go", "?? deliverable.go"}, "\n")
+	want := strings.Join([]string{" M tracked.go", "?? .gates/slices/a.json", "?? deliverable.go"}, "\x00")
 	if got != want {
 		t.Fatalf("status = %q, want %q", got, want)
 	}
 	if err := p.VerifyReady(); err == nil || !strings.Contains(err.Error(), "unsubmitted git changes") {
 		t.Fatalf("ready accepted pending changes: %v", err)
 	}
-	// 运行期路径被跟踪后出现修改（非 "?? " 行）仍照常拦截——只豁免未跟踪
-	// 的运行期产物。
 	p2, _ := newStub(map[string]string{
-		"git status": " M .gates/engine/run-1/state.json",
-		"git diff --name-only --no-renames -z HEAD --":          ".gates/engine/run-1/state.json\x00",
-		"git diff --cached --name-only --no-renames -z HEAD --": "",
-		"git ls-files --others --exclude-standard -z":           "",
+		"git status": " M .gates/engine/run-1/state.json\x00",
+		"git diff --name-only --no-renames -z --":          ".gates/engine/run-1/state.json\x00",
+		"git diff --cached --name-only --no-renames -z --": "",
+		"git ls-files --others --exclude-standard -z":      "",
 	}, nil)
-	if err := p2.VerifyReady(); err == nil || !strings.Contains(err.Error(), "unsubmitted git changes") {
-		t.Fatalf("tracked runtime modification escaped readiness: %v", err)
+	p2.WithRuntimeFiles(runtime)
+	if err := p2.VerifyReady(); err == nil {
+		t.Fatal("tracked runtime modification did not block readiness")
 	}
 }
 
@@ -238,26 +248,31 @@ func TestStagedTreeDigestResolvesWriteTree(t *testing.T) {
 }
 
 // TestStagedOnlyClassifiesPorcelainLines：纯暂存形态判定＝porcelain 主体非空
-// 且每行都是已暂存差（index 侧非空、工作区侧为空）；未暂存（含居首行）、未
-// 跟踪、混合与空主体（含仅剩运行期未跟踪豁免行）都不是。
+// 且每条都是已暂存差（index 侧非空、工作区侧为空）；未暂存（含首条）、未
+// 跟踪、混合与空主体（含仅剩运行期未跟踪豁免条目）都不是。
 func TestStagedOnlyClassifiesPorcelainLines(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
-		status string
-		want   bool
+		status, tracked, staged, untracked string
+		want                               bool
 	}{
-		"pure staged":            {"## master\nM  a.go\nA  b.go\nR  old -> new", true},
-		"unstaged first line":    {"## master\n M a.go", false},
-		"unstaged later line":    {"## master\nM  a.go\n M b.go", false},
-		"staged and unstaged":    {"## master\nMM a.go", false},
-		"staged plus untracked":  {"## master\nM  a.go\n?? new.go", false},
-		"untracked only":         {"## master\n?? new.go", false},
-		"header only":            {"## master", false},
-		"runtime untracked only": {"## master\n?? .gates/engine/run-1/promotion.lock", false},
+		"pure staged":            {"M  a.go\x00A  b.go\x00D  old\x00A  new\x00", "a.go\x00b.go\x00old\x00new\x00", "a.go\x00b.go\x00old\x00new\x00", "", true},
+		"unstaged first entry":   {" M a.go\x00", "a.go\x00", "", "", false},
+		"unstaged later entry":   {"M  a.go\x00 M b.go\x00", "a.go\x00b.go\x00", "a.go\x00", "", false},
+		"staged and unstaged":    {"MM a.go\x00", "a.go\x00", "a.go\x00", "", false},
+		"staged plus untracked":  {"M  a.go\x00?? new.go\x00", "a.go\x00", "a.go\x00", "new.go\x00", false},
+		"untracked only":         {"?? new.go\x00", "", "", "new.go\x00", false},
+		"empty status":           {"", "", "", "", false},
+		"runtime untracked only": {"?? .gates/engine/run-1/promotion.lock\x00", "", "", ".gates/engine/run-1/promotion.lock\x00", false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			p, _ := newStub(map[string]string{"git status": tc.status}, nil)
+			p, _ := newStub(map[string]string{
+				"git status": tc.status,
+				"git diff --name-only --no-renames -z --":          tc.tracked,
+				"git diff --cached --name-only --no-renames -z --": tc.staged,
+				"git ls-files --others --exclude-standard -z":      tc.untracked,
+			}, nil)
 			got, err := p.StagedOnly()
 			if err != nil || got != tc.want {
 				t.Fatalf("staged-only = %t, %v; want %t", got, err, tc.want)
@@ -377,7 +392,7 @@ func TestGitWorkspaceCheckoutResumesNativePrefixes(t *testing.T) {
 					if _, err := p.runner.Run(p.root, "git", "rm", "--", ".gitignore", "app.go"); err != nil {
 						t.Fatal(err)
 					}
-					if err := p.Commit("empty source"); err != nil {
+					if err := p.Commit("empty source", "HEAD"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -473,7 +488,7 @@ func TestNestedGitWorkspacesPreserveContentAndCleanup(t *testing.T) {
 	if err := workspace.Track([]string{"app.go"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := workspace.Commit("child content"); err != nil {
+	if err := workspace.Commit("child content", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	head, err := workspace.Resolve()
@@ -533,7 +548,7 @@ func TestRealRepositorySmokeCoversProviderOperations(t *testing.T) {
 	if err := p.Track(paths); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("candidate work"); err != nil {
+	if err := p.Commit("candidate work", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	head, err := p.Resolve()
@@ -561,7 +576,7 @@ func TestRealRepositorySmokeCoversProviderOperations(t *testing.T) {
 	if err := p.Track(paths); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("second commit"); err != nil {
+	if err := p.Commit("second commit", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	head, err = p.Resolve()
@@ -571,7 +586,7 @@ func TestRealRepositorySmokeCoversProviderOperations(t *testing.T) {
 	if n, err := p.CommitCount(base, head); err != nil || n != 2 {
 		t.Fatalf("count after second commit = %d, %v", n, err)
 	}
-	if err := p.SquashToBase(base, "organized candidate"); err != nil {
+	if err := p.SquashToBase(base, "organized candidate", head); err != nil {
 		t.Fatal(err)
 	}
 	squashed, err := p.Resolve()
@@ -602,7 +617,7 @@ func TestRealRepositorySmokeCoversProviderOperations(t *testing.T) {
 	if staged != squashTree {
 		t.Fatalf("clean staged tree = %s, want the HEAD tree %s", staged, squashTree)
 	}
-	// 纯暂存形态：reset --soft 回 base 后 commit 未执行的组织中断中间态。
+	// 纯暂存形态：HEAD 在 base、候选树只在暂存区。
 	if _, err := p.runner.Run(p.Root(), "git", "reset", "-q", "--soft", base); err != nil {
 		t.Fatal(err)
 	}

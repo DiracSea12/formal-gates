@@ -3,21 +3,24 @@ package harness
 // The shared ACP session layer. Every ACP host adapter runs the same
 // sequence over the plain transport: read the dispatch's common inputs,
 // spawn the host child, initialize gated by the platform's capability check,
-// session/new (or the platform's resume method for a carried identity),
-// bind the negotiated configOptions
+// open the session, bind the negotiated configOptions
 // selection through set_config_option readback, then run one unbounded
 // session/prompt turn gated on the host's end_turn.
-// An adapter supplies only its real deltas as spec fields: the launch argv,
-// the transport hooks, the resume method, the error-family prefix, whether it
-// drives session/close, the create's additional-server list, the capability
-// gate. Everything else is this file.
+// An adapter supplies its launch arguments, transport hooks, error prefix,
+// additional servers and any platform-specific capability requirements.
 
 import (
+	"errors"
 	"fmt"
-	"formal-gates/internal/host"
 	"path/filepath"
+	"strings"
 	"time"
+
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
 )
+
+var acpInteractions = nativeInteractionSpecs{acpPermissionInteraction}
 
 // acpPermissionInteraction owns the shared ACP request-permission contract.
 // The frame shapes follow @agentclientprotocol/sdk's permission schemas:
@@ -39,6 +42,21 @@ import (
 //     `outcome.optionId === "allow-once"` off the reply.
 var acpPermissionInteraction = nativeInteractionSpec{
 	method: "session/request_permission",
+	project: func(record map[string]any) nativeInteractionProjection {
+		projection := nativeInteractionProjection{
+			permission: true,
+			operation:  nativePickParams(objectOrEmpty(record["toolCall"]), "toolCallId", "name", "title", "kind", "rawInput"),
+		}
+		for i, option := range listOf(record["options"]) {
+			switch kind := getOf(option, "kind"); {
+			case kind == "allow_once" && projection.allowOnce == 0:
+				projection.allowOnce = i + 1
+			case kind == "reject_once" && projection.rejectOnce == 0:
+				projection.rejectOnce = i + 1
+			}
+		}
+		return projection
+	},
 	requestID: func(params map[string]any, frameID any) (string, error) {
 		if frameID == nil {
 			return "", &bindingError{message: "ACP_INTERACTION: permission request carries no frame id"}
@@ -64,46 +82,13 @@ var acpPermissionInteraction = nativeInteractionSpec{
 				"outcome": map[string]any{"outcome": "cancelled"}}}, nil
 		}
 		for _, option := range listOf(getOf(params, "options")) {
-			if valuesEqual(getOf(option, "optionId"), choice.OptionID) {
+			if proofcodec.ValuesEqual(getOf(option, "optionId"), choice.OptionID) {
 				return map[string]any{"result": map[string]any{"outcome": map[string]any{
 					"outcome": "selected", "optionId": choice.OptionID}}}, nil
 			}
 		}
 		return nil, &blockedError{message: "ACP_INTERACTION: option is not one the host offered: " + choice.OptionID}
 	},
-}
-
-// acpObservesDelivered is ACP's attribution rule for a delivered hold's
-// continuation (hooks.observes). Two kinds of fact may confirm it:
-//
-//   - A session/update of the held session whose tool-card update names the
-//     held request's toolCallId. The host's own protocol stack (dsh-acp
-//     lib/index.js toolCallUpdate/toolResultUpdate) puts toolCallId at the
-//     update's top level with sessionUpdate "tool_call" or "tool_call_update"
-//     and content an array; metadata updates - available_commands_update, mode
-//     or title traffic - name no tool call and never confirm.
-//   - A plain response frame. While a hold is delivered this adapter's request
-//     loop has exactly one request in flight - that session's prompt, because
-//     request sends one frame and blocks on its matching reply - so a response
-//     arriving then is the original operation answering.
-func acpObservesDelivered(hold *nativePendingHold, message map[string]any) bool {
-	if !isLiveMethod(getOf(message, "method")) {
-		return true
-	}
-	if !valuesEqual(message["method"], "session/update") {
-		return false
-	}
-	params := objectOrEmpty(getOf(message, "params"))
-	if !valuesEqual(getOf(params, "sessionId"), getOf(hold.params, "sessionId")) {
-		return false
-	}
-	toolCallID, _ := getOf(objectOrEmpty(getOf(hold.params, "toolCall")), "toolCallId").(string)
-	update := objectOrEmpty(getOf(params, "update"))
-	kind := getOf(update, "sessionUpdate")
-	if !valuesEqual(kind, "tool_call") && !valuesEqual(kind, "tool_call_update") {
-		return false
-	}
-	return toolCallID != "" && valuesEqual(getOf(update, "toolCallId"), toolCallID)
 }
 
 // acpEnvelope is the JSON-RPC 2.0 frame shape every ACP host speaks.
@@ -113,6 +98,21 @@ func acpEnvelope(value map[string]any) map[string]any {
 		framed[key] = item
 	}
 	return framed
+}
+
+func acpSessionCapabilities(initialize any) map[string]any {
+	return objectOrEmpty(getOf(getOf(initialize, "agentCapabilities"), "sessionCapabilities"))
+}
+
+func acpSupportsSessionClose(initialize any) bool {
+	_, supported := acpSessionCapabilities(initialize)["close"].(map[string]any)
+	return supported
+}
+
+const acpResumeMethod = "session/resume"
+
+func acpResumeParams(session, workspace string, servers []any) map[string]any {
+	return map[string]any{"sessionId": session, "cwd": workspace, "mcpServers": servers}
 }
 
 // acpSelection maps an ACP configOptions list to {id: currentValue}, a missing
@@ -127,13 +127,6 @@ func acpSelection(raw any) (map[string]any, error) {
 		out[textOf(id)] = getOf(option, "currentValue")
 	}
 	return out, nil
-}
-
-// acpConfiguredIs reports whether the selection currently holds the requested
-// value for one option; selection values are strings or null.
-func acpConfiguredIs(configured map[string]any, option, requested string) bool {
-	current, _ := configured[option].(string)
-	return current == requested
 }
 
 // acpVerifyStart is verify_start for ACP adapters: the persisted session
@@ -164,62 +157,61 @@ func readACPRecoveryInputs(directory, prefix string) (any, any, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if !valuesEqual(workspace, requestWorkspace) {
+	if !proofcodec.ValuesEqual(workspace, requestWorkspace) {
 		return nil, nil, &blockedError{message: prefix + "_RECONCILE: workspace changed"}
 	}
 	return identity, request, nil
 }
 
-// acpDispatch is the shared front of an ACP execute request: the platform
-// dispatch plus the carried identity an ACP adapter resumes.
-type acpDispatch struct {
-	*nativeDispatch
-	identity string
-}
-
-// newACPDispatch reads the execute request's shared inputs through the common
-// dispatch and adds the request's carried identity.
-func newACPDispatch(request any, directory string, capture func() (map[string]any, error)) (*acpDispatch, error) {
-	dispatch, err := newNativeDispatch(request, directory, capture)
-	if err != nil {
-		return nil, err
-	}
-	return &acpDispatch{nativeDispatch: dispatch, identity: textOf(getOrOf(request, "identity", ""))}, nil
-}
-
 // acpSessionSpec is one ACP platform's session contract: how the host child
-// launches (argv plus the transport's hooks), which method continues a
-// carried identity, the error-family prefix on the run's refusals, the
-// create's additional-server list (nil is the empty list), whether the
-// adapter drives session/close, the capability gate over the host's
-// initialize answer.
+// launches (argv plus the transport's hooks), the error-family prefix, the
+// create's additional-server list (nil is the empty list), the capability
+// gate over the host's initialize answer, and how it reports malformed model
+// output (nil when it never does).
 type acpSessionSpec struct {
-	prefix       string
-	argv         []string
-	hooks        nativeHooks
-	resume       string
-	servers      []any
-	sessionClose bool
-	capable      func(initialize any) error
+	clientCapabilities map[string]any
+	prefix             string
+	argv               []string
+	hooks              nativeHooks
+	servers            []any
+	resumeSession      string
+	capable            func(initialize any) error
+	outputError        func(directory string) string
 }
 
 // acpSession is one live ACP host session: the client transport, the observed
 // identity, the host's own handshake and create answers, and the negotiated
 // selection.
 type acpSession struct {
-	client     *nativeClient
-	spec       acpSessionSpec
-	dispatch   *acpDispatch
-	attached   bool
-	identity   string
-	initialize any
-	created    map[string]any
-	configured map[string]any
+	client               *nativeClient
+	spec                 acpSessionSpec
+	dispatch             *nativeDispatch
+	attached             bool
+	identity             string
+	initialize           any
+	created              map[string]any
+	configured           map[string]any
+	options              any
+	configurationVersion int
 }
 
 // connect spawns the host child under the platform's transport contract. The
 // session is not protocol-started: defer close and call open.
-func (d *acpDispatch) connect(spec acpSessionSpec) (*acpSession, error) {
+func (d *nativeDispatch) connect(spec acpSessionSpec) (*acpSession, error) {
+	classify := spec.hooks.classify
+	spec.hooks.classify = func(method string, value any, params map[string]any) error {
+		if method == "session/set_config_option" && params["configId"] == "model" && proofcodec.ValuesEqual(getOf(value, "code"), -32002) {
+			uri, _ := getOf(getOf(value, "data"), "uri").(string)
+			_, available, found := strings.Cut(uri, ". Available models:")
+			if strings.HasPrefix(uri, "Model not found: ") && found && strings.TrimSpace(available) == "" {
+				return &blockedError{message: spec.prefix + "_MODEL_UNAVAILABLE: " + uri, host: true}
+			}
+		}
+		if classify != nil {
+			return classify(method, value, params)
+		}
+		return nil
+	}
 	client, err := newNativeClientWithEnv(spec.hooks, spec.argv, d.workspace, d.directory, d.environment)
 	if err != nil {
 		return nil, err
@@ -227,15 +219,16 @@ func (d *acpDispatch) connect(spec acpSessionSpec) (*acpSession, error) {
 	return &acpSession{client: client, spec: spec, dispatch: d}, nil
 }
 
-// open runs the shared protocol front: the initialize handshake gated by the
-// platform's capability check, then session/new — or the platform's resume
-// method when the dispatch carries an identity — and the observed-identity
-// binding: the host's answer
-// must name the session it opened or the exact identity it was asked to
-// continue.
+// open initializes the host and opens one native session. A create obtains
+// its identity from the host; a resume uses its signed original identity and
+// preserves the matching host response.
 func (s *acpSession) open() error {
+	capabilities := s.spec.clientCapabilities
+	if capabilities == nil {
+		capabilities = map[string]any{}
+	}
 	initialize, err := s.client.request("initialize",
-		map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}})
+		map[string]any{"protocolVersion": 1, "clientCapabilities": capabilities})
 	if err != nil {
 		return err
 	}
@@ -247,33 +240,72 @@ func (s *acpSession) open() error {
 	if servers == nil {
 		servers = []any{}
 	}
-	// ACP's create params carry the additional-server list even when the
+	// ACP's open params carry the additional-server list even when the
 	// platform mounts its tools elsewhere: an absent list is not an empty one.
-	params := map[string]any{"cwd": s.dispatch.workspace, "mcpServers": servers}
 	method := "session/new"
-	if s.dispatch.identity != "" {
-		params["sessionId"] = s.dispatch.identity
-		method = s.spec.resume
+	params := map[string]any{"cwd": s.dispatch.workspace, "mcpServers": servers}
+	if s.spec.resumeSession != "" {
+		if _, supported := acpSessionCapabilities(initialize)["resume"].(map[string]any); !supported {
+			return &blockedError{message: s.spec.prefix + "_CAPABILITY: ACP session resume required"}
+		}
+		method = acpResumeMethod
+		params = acpResumeParams(s.spec.resumeSession, s.dispatch.workspace, servers)
+	}
+	// Configuration notifications may precede the response that acknowledges
+	// their session identity. Keep those reports until that binding is known.
+	var openingUpdates []map[string]any
+	notification := s.client.hooks.notification
+	s.client.hooks.notification = func(message any) {
+		if notification != nil {
+			notification(message)
+		}
+		if getOf(message, "method") != "session/update" {
+			return
+		}
+		params := objectOrEmpty(getOf(message, "params"))
+		update := getOf(params, "update")
+		if getOf(update, "sessionUpdate") != "config_option_update" {
+			return
+		}
+		if s.identity == "" {
+			openingUpdates = append(openingUpdates, params)
+		} else if params["sessionId"] == s.identity {
+			s.options = update
+			s.configurationVersion++
+		}
 	}
 	created, err := s.client.request(method, params)
 	if err != nil {
 		return err
 	}
-	observed, _ := getOrOf(created, "sessionId", any(s.dispatch.identity)).(string)
-	if observed == "" || (s.dispatch.identity != "" && observed != s.dispatch.identity) {
+	observed, _ := getOf(created, "sessionId").(string)
+	if s.spec.resumeSession != "" {
+		if observed != "" && observed != s.spec.resumeSession {
+			return &blockedError{message: s.spec.prefix + "_BINDING: ACP resume returned a different session"}
+		}
+		observed = s.spec.resumeSession
+	}
+	if observed == "" {
 		return &blockedError{message: s.spec.prefix + "_BINDING: missing or changed identity"}
 	}
 	s.identity = observed
 	s.attached = true
-	// The acknowledgement is the host's own create answer; the observed
-	// identity stays bound to it even when the answer names none.
+	// Preserve the raw host response. ACP resume does not report a sessionId.
 	s.created = objectOrEmpty(created)
-	s.created["sessionId"] = observed
-	s.configured, err = acpSelection(s.created)
-	if err != nil {
+	s.options = s.created
+	for _, params := range openingUpdates {
+		if params["sessionId"] == s.identity {
+			s.options = params["update"]
+		}
+	}
+	openingUpdates = nil
+	if err := awaitNativeSession("", s.client.hooks.defaultTimeoutOr(), func() nativeSelectionSnapshot {
+		return acpOptionSnapshot(s.options, "model")
+	}, s.advanceSelection); err != nil {
 		return err
 	}
-	return s.persistIdentity()
+	s.configured, err = acpSelection(s.options)
+	return err
 }
 
 func (s *acpSession) persistIdentity() error {
@@ -282,42 +314,97 @@ func (s *acpSession) persistIdentity() error {
 		"selection": s.configured, "acknowledgement": s.created})
 }
 
-// configure applies requested options through native readback. Each accepted
-// choice updates the original identity record; interrupted negotiation keeps
-// the last acknowledged choice and the original create/resume acknowledgement.
+// configure applies requested options through native readback and records
+// the session identity with the negotiated selection and the original
+// create acknowledgement.
 func (s *acpSession) configure() error {
-	configured := s.configured
 	for _, name := range []string{"model", "reasoning_effort"} {
 		requested, _ := getOrOf(s.dispatch.request, name, "").(string)
-		if requested == "" || acpConfiguredIs(configured, name, requested) {
+		if name != "model" && requested == "" {
 			continue
 		}
+		if err := s.configureOption(name, requested, &blockedError{message: s.spec.prefix + "_CONFIG: " + name + " selection was not applied"}); err != nil {
+			return err
+		}
+	}
+	return s.persistIdentity()
+}
+
+// acpOptionChoices reads ACP's flat or grouped choices, preserving labels.
+func acpOptionChoices(options any) []host.ModelOption {
+	var choices []host.ModelOption
+	for _, entry := range listOf(options) {
+		if nested, ok := entryOf(entry, "options"); ok {
+			choices = append(choices, acpOptionChoices(nested)...)
+		} else if value := nativeSelectionString(getOf(entry, "value")); value != "" {
+			choices = append(choices, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "name"))})
+		}
+	}
+	return choices
+}
+
+// acpOptionSnapshot reads the current value and flat or grouped ACP choices.
+func acpOptionSnapshot(raw any, name string) nativeSelectionSnapshot {
+	for _, option := range listOf(getOf(raw, "configOptions")) {
+		if getOf(option, "id") != name {
+			continue
+		}
+		current, currentReported := entryOf(option, "currentValue")
+		options, availableReported := entryOf(option, "options")
+		snapshot := nativeSelectionSnapshot{current: nativeSelectionString(current), currentReported: currentReported, availableReported: availableReported}
+		for _, choice := range acpOptionChoices(options) {
+			snapshot.available = append(snapshot.available, choice.Value)
+		}
+		return snapshot
+	}
+	return nativeSelectionSnapshot{}
+}
+
+func (s *acpSession) configureOption(name, requested string, notApplied error) error {
+	err := awaitNativeSelection(requested, func() nativeSelectionSnapshot {
+		return acpOptionSnapshot(s.options, name)
+	}, s.advanceSelection, func() error {
+		if requested == "" || acpOptionSnapshot(s.options, name).current == requested {
+			return nil
+		}
 		changed, err := s.client.request("session/set_config_option",
-			map[string]any{"sessionId": s.identity, "configId": name, "value": requested})
+			map[string]any{"sessionId": s.identity, "configId": name, "value": requested}, nativeUnbounded)
 		if err != nil {
 			return err
 		}
+		s.options = changed
 		updated, err := acpSelection(changed)
 		if err != nil {
 			return err
 		}
-		if !acpConfiguredIs(updated, name, requested) {
-			return &blockedError{message: s.spec.prefix + "_CONFIG: " + name + " selection was not applied"}
+		if nativeSelectionString(updated[name]) != requested {
+			return notApplied
 		}
-		for key, value := range updated {
-			configured[key] = value
-		}
-		if err := s.persistIdentity(); err != nil {
-			return err
-		}
+		return nil
+	})
+	if errors.Is(err, errNativeSelectionUnavailable) {
+		return &blockedError{message: s.spec.prefix + "_CONFIG: requested " + name + " is not advertised; no fallback"}
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	s.configured, err = acpSelection(s.options)
+	return err
 }
 
-// turn issues the prompt text as one unbounded session/prompt turn and
-// settles the invocation's queued messages; the raw prompt result is the
-// caller's to gate through endTurn.
-func (s *acpSession) turn(services []ExecutionServices) (any, error) {
+// advanceSelection consumes the original connection and identifies its bound
+// session's config notifications. Configuration requests may already consume
+// an update before returning a pending-selection error.
+func (s *acpSession) advanceSelection(wait *time.Duration) (bool, error) {
+	version := s.configurationVersion
+	_, err := s.client.receive(wait)
+	return version != s.configurationVersion, err
+}
+
+// turn issues one unbounded session/prompt. The caller checks its raw result
+// through endTurn. A turn the platform ended because the
+// model's own output was malformed is a model execution failure.
+func (s *acpSession) turn() (any, error) {
 	promptValue, err := mustEntry(s.dispatch.request, "prompt")
 	if err != nil {
 		return nil, err
@@ -326,24 +413,34 @@ func (s *acpSession) turn(services []ExecutionServices) (any, error) {
 	if !isString {
 		return nil, fmt.Errorf("prompt must be a string")
 	}
+	return s.prompt(promptText)
+}
+
+func (s *acpSession) prompt(text string) (any, error) {
 	response, err := s.client.request("session/prompt",
-		map[string]any{"sessionId": s.identity,
-			"prompt": []any{map[string]any{"type": "text", "text": promptText}}},
+		acpPromptParams(s.identity, text),
 		nativeUnbounded)
 	if err != nil {
-		return nil, err
-	}
-	if err := settleQueuedMessages(s.dispatch.directory, s.dispatch.request, nil, services); err != nil {
+		if s.spec.outputError != nil {
+			if malformed := s.spec.outputError(s.dispatch.directory); malformed != "" {
+				return nil, &modelOutputError{prefix: s.spec.prefix, output: malformed}
+			}
+		}
 		return nil, err
 	}
 	return response, nil
 }
 
+func acpPromptParams(identity, text string) map[string]any {
+	return map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": text}}}
+}
+
 // endTurn is the host's turn-end verdict: anything but its own end_turn stop
 // reason is the run's refusal.
 func (s *acpSession) endTurn(response any) error {
-	if !valuesEqual(getOf(response, "stopReason"), "end_turn") {
-		return &blockedError{message: s.spec.prefix + "_STOP: " + textOf(getOf(response, "stopReason"))}
+	if !proofcodec.ValuesEqual(getOf(response, "stopReason"), "end_turn") {
+		reason, _ := getOf(response, "stopReason").(string)
+		return &blockedError{message: s.spec.prefix + "_STOP: " + textOf(getOf(response, "stopReason")), model: reason != "" && reason != "cancelled"}
 	}
 	return nil
 }
@@ -359,11 +456,10 @@ func (s *acpSession) detach(timeout ...time.Duration) error {
 	return nil
 }
 
-// close is the deferred teardown: a platform that drives session/close
-// releases a still-open session first (its failure never hides a result); the
-// transport always closes.
+// close releases a still-open session when the host advertised session/close.
+// A teardown failure never hides the invocation result.
 func (s *acpSession) close() {
-	if s.spec.sessionClose && s.attached {
+	if s.attached && acpSupportsSessionClose(s.initialize) {
 		closeNativeSession(s.client, s.identity)
 	}
 	s.attached = false
@@ -376,17 +472,7 @@ func acpSelectionCatalogue(raw any) host.SelectionCatalogue {
 		switch getOf(option, "id") {
 		case "model":
 			catalogue.Current.Model = nativeSelectionString(getOf(option, "currentValue"))
-			var collect func(any)
-			collect = func(options any) {
-				for _, entry := range listOf(options) {
-					if nested, ok := entryOf(entry, "options"); ok {
-						collect(nested)
-					} else if value := nativeSelectionString(getOf(entry, "value")); value != "" {
-						catalogue.Models = append(catalogue.Models, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "name"))})
-					}
-				}
-			}
-			collect(getOf(option, "options"))
+			catalogue.Models = append(catalogue.Models, acpOptionChoices(getOf(option, "options"))...)
 		case "reasoning_effort":
 			catalogue.Current.Effort = nativeSelectionString(getOf(option, "currentValue"))
 		}
@@ -418,9 +504,21 @@ func acpHooks(prefix string, startupTimeout time.Duration) nativeHooks {
 		closedKey:       "transport_error",
 		closedMessage:   "native ACP process closed its output",
 		invalidMessage:  "non-JSON ACP output",
-		interactions:    []nativeInteractionSpec{acpPermissionInteraction},
-		observes:        acpObservesDelivered,
-		identify:        func(c *nativeClient) any { return c.nextCounter() },
-		envelope:        acpEnvelope,
+		interactions:    acpInteractions,
+
+		identify: func(client *nativeClient) any {
+			return client.nextCounter()
+		},
+		envelope: acpEnvelope,
 	}
+}
+
+func checkACPSelection(request, selection any, refusal string) error {
+	for _, option := range []string{"model", "reasoning_effort"} {
+		requested := nativeSelectionString(getOf(request, option))
+		if requested != "" && nativeSelectionString(getOf(selection, option)) != requested {
+			return &blockedError{message: refusal}
+		}
+	}
+	return nil
 }

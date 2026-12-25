@@ -6,33 +6,48 @@ import (
 	"io"
 )
 
-// parseClaudeTranscript sums per-message usage over the assistant lines of a
-// Claude Code subagent transcript (agent-<id>.jsonl). Transcript entries can
-// be duplicated across rewrites, so lines are deduped by their uuid.
+// claudeReplies keeps the usage of each model reply. Claude Code writes one row
+// per content block of a reply, and every row repeats the reply's usage.
+type claudeReplies map[string]Usage
+
+func (replies claudeReplies) record(id string, usage ClaudeUsage) {
+	value, prior := usage.Value(), replies[id]
+	replies[id] = Usage{
+		InputCacheHitTokens:  max(prior.InputCacheHitTokens, value.InputCacheHitTokens),
+		InputCacheMissTokens: max(prior.InputCacheMissTokens, value.InputCacheMissTokens),
+		OutputTokens:         max(prior.OutputTokens, value.OutputTokens),
+	}
+}
+
+func (replies claudeReplies) total() Usage {
+	var total Usage
+	for _, usage := range replies {
+		total.Add(usage)
+	}
+	return total
+}
+
+// parseClaudeTranscript sums the usage of each reply in a Claude Code
+// transcript, identified by its message.id.
 // Unknown line shapes and missing optional fields are skipped, never fatal;
 // a transcript with no assistant line carrying usage is a structural failure.
 // A formal-gates event file holds turn.complete events instead; its usage is
 // the last completed turn's, because a continued child's file carries the
 // events of the turns it continues.
 func parseClaudeTranscript(reader io.Reader) (Usage, error) {
-	total := Usage{}
-	var completed *claudeEvent
-	seen := map[string]bool{}
+	var completed *ClaudeEvent
+	replies := claudeReplies{}
 	err := scanTranscriptLines(reader, func(line []byte) bool {
-		var event claudeEvent
+		var event ClaudeEvent
 		if json.Unmarshal(line, &event) == nil && event.Type == "turn.complete" {
 			completed = &event
 			return true
 		}
 		var entry struct {
 			Type    string `json:"type"`
-			UUID    string `json:"uuid"`
 			Message *struct {
-				Usage *struct {
-					InputTokens          *int64 `json:"input_tokens"`
-					OutputTokens         *int64 `json:"output_tokens"`
-					CacheReadInputTokens *int64 `json:"cache_read_input_tokens"`
-				} `json:"usage"`
+				ID    string       `json:"id"`
+				Usage *ClaudeUsage `json:"usage"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &entry); err != nil {
@@ -41,18 +56,7 @@ func parseClaudeTranscript(reader io.Reader) (Usage, error) {
 		if entry.Type != "assistant" || entry.Message == nil || entry.Message.Usage == nil {
 			return false
 		}
-		if entry.UUID != "" {
-			if seen[entry.UUID] {
-				return false // duplicated across rewrites: count once
-			}
-			seen[entry.UUID] = true
-		}
-		// Priced categories only: cache hit maps to cache_read_input_tokens,
-		// cache miss to input_tokens, output to output_tokens. Cache
-		// creation tokens are not a priced category and are not recorded.
-		total.InputCacheMissTokens += nonNegative(entry.Message.Usage.InputTokens)
-		total.OutputTokens += nonNegative(entry.Message.Usage.OutputTokens)
-		total.InputCacheHitTokens += nonNegative(entry.Message.Usage.CacheReadInputTokens)
+		replies.record(entry.Message.ID, *entry.Message.Usage)
 		return true
 	})
 	if err != nil {
@@ -62,7 +66,7 @@ func parseClaudeTranscript(reader io.Reader) (Usage, error) {
 		if completed.Event.Usage == nil {
 			return Usage{}, fmt.Errorf("Claude native turn has no response usage")
 		}
-		return completed.Event.Usage.value(), nil
+		return completed.Event.Usage.Value(), nil
 	}
-	return total, nil
+	return replies.total(), nil
 }

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
@@ -38,7 +38,7 @@ func (c *fakeClock) advance(d time.Duration) {
 
 func startPanelServer(t *testing.T, b Backend) (*Server, *fakeClock, context.CancelFunc) {
 	t.Helper()
-	server, err := NewServer(b.Home)
+	server, err := NewServer(b.Home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,9 @@ func startPanelServer(t *testing.T, b Backend) (*Server, *fakeClock, context.Can
 	server.now = clock.now
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ctx) }()
+	go func() {
+		done <- server.Serve(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -97,7 +99,7 @@ func intakeFixture(t *testing.T, root string) string {
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
 	candidate := filepath.Join(root, "intake-candidate.json")
 	receipt := panelReceipt(root, "requirements.md")
-	if err := facade.IdentifyIntake(&receipt); err != nil {
+	if err := app.IdentifyIntake(&receipt); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(receipt)
@@ -117,7 +119,7 @@ func TestServerServesPageAssetsAndBootstrapUnderHostGuard(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
@@ -163,7 +165,7 @@ func TestServerWindowWritesNeedOriginAndToken(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	window, err := server.NewWindow(b.Root, "", "", "")
 	if err != nil {
@@ -196,7 +198,7 @@ func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +211,7 @@ func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
 		t.Fatalf("select = %d %v", response.StatusCode, out)
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 	default:
 		t.Fatal("select did not resolve the waiter")
 	}
@@ -218,7 +220,10 @@ func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 	closed := false
-	if err := server.AttachWindowCloser(window.ID, func() error { closed = true; return nil }); err != nil || !closed {
+	if err := server.attachWindowCloser(window.ID, func() error {
+		closed = true
+		return nil
+	}); err != nil || !closed {
 		t.Fatalf("attach after close = %v closed=%v", err, closed)
 	}
 	response = serverPost(t, server, "/api/window/select", fmt.Sprintf(`{"window":%q,"configuration":"面板"}`, window.ID))
@@ -228,7 +233,7 @@ func TestServerIntakeSelectResolvesCallerAndClosesWindow(t *testing.T) {
 	}
 }
 
-func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
+func TestServerSupersededIntakeEndsItsSelectionWait(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -236,7 +241,7 @@ func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, clock, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -246,15 +251,22 @@ func TestServerSupersededIntakeResolvesButKeepsWindowOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.sweep()
-	<-window.Done
+	<-window.session.done
 	result := window.Result()
 	if result.Status != "superseded" {
 		t.Fatalf("result = %+v", result)
 	}
-	response := panelGet(t, server, "/api/window?window="+window.ID)
-	out := bodyJSON(t, response)
-	if out["open"] != true || out["mode"] != "library" {
+	// The page shows the reason and stops its heartbeat; the window then ends
+	// with its superseded result, so the service owner's wait returns.
+	out := bodyJSON(t, panelGet(t, server, "/api/window?window="+window.ID))
+	if out["mode"] != "intake" || out["result"].(map[string]any)["status"] != "superseded" {
 		t.Fatalf("superseded window = %v", out)
+	}
+	clock.advance(heartbeatExpiry + time.Second)
+	server.sweep()
+	out = bodyJSON(t, panelGet(t, server, "/api/window?window="+window.ID))
+	if out["open"] != false || window.Result().Status != "superseded" || !server.allClosed() {
+		t.Fatalf("superseded window did not end its selection wait: %v", out)
 	}
 }
 
@@ -262,7 +274,7 @@ func TestServerWindowReuseAndDistinctPaths(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	first, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "", "")
 	again, _ := server.NewWindow(b.Root, "/abs/intake-a.json", "", "")
@@ -286,7 +298,7 @@ func TestRunWindowIdentityAcrossProjectsAndSelection(t *testing.T) {
 	}
 	root := t.TempDir()
 	otherRoot := t.TempDir()
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: panelHome(t)})
 	first, err := server.NewWindow(root, "", "same-run", "")
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +345,7 @@ func TestWindowBusinessIdentityKeepsOriginalPackage(t *testing.T) {
 	for _, mode := range []string{"run", "intake"} {
 		t.Run(mode, func(t *testing.T) {
 			root, firstPackage, secondPackage := t.TempDir(), t.TempDir(), t.TempDir()
-			server, _, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
+			server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: panelHome(t)})
 			intake, run := "", "same-run"
 			if mode == "intake" {
 				intake, run = filepath.Join(root, "candidate.json"), ""
@@ -402,7 +414,7 @@ func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, clock, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -417,7 +429,7 @@ func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 		server.sweep()
 	}
 	select {
-	case <-window.Done:
+	case <-window.session.done:
 		t.Fatalf("healthy unselected window ended: %+v", window.Result())
 	default:
 	}
@@ -434,7 +446,7 @@ func TestServerHeartbeatKeepsUnselectedIntakeOpen(t *testing.T) {
 	}
 	clock.advance(heartbeatExpiry + time.Second)
 	server.sweep()
-	<-window.Done
+	<-window.session.done
 	if result := window.Result(); result.Status != "cancelled" || result.Configuration != "" {
 		t.Fatalf("lost intake = %+v", result)
 	}
@@ -445,7 +457,7 @@ func TestServerLibraryHeartbeatLossClosesWindow(t *testing.T) {
 		return
 	}
 	root := t.TempDir()
-	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: panelHome(t)})
+	server, clock, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: panelHome(t)})
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -461,7 +473,7 @@ func TestServerLibraryHeartbeatLossClosesWindow(t *testing.T) {
 	}
 	clock.advance(heartbeatExpiry + time.Second)
 	server.sweep()
-	<-window.Done
+	<-window.session.done
 	if result := window.Result(); result.Status != "closed" {
 		t.Fatalf("lost library = %+v", result)
 	}
@@ -474,10 +486,10 @@ func TestServerCloseEndpointCancelsIntakeWaiter(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, _ := server.NewWindow(root, candidate, "", "")
 	serverPost(t, server, "/api/window/close", fmt.Sprintf(`{"window":%q}`, window.ID)).Body.Close()
-	<-window.Done
+	<-window.session.done
 	if r := window.Result(); r.Status != "cancelled" {
 		t.Fatalf("close result = %+v", r)
 	}
@@ -487,8 +499,8 @@ func TestServerContextShutdownClosesWindowsAndListener(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
-	server, err := NewServer(b.Home)
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
+	server, err := NewServer(b.Home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,12 +509,14 @@ func TestServerContextShutdownClosesWindowsAndListener(t *testing.T) {
 	window, _ := server.NewWindow(b.Root, "", "", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ctx) }()
+	go func() {
+		done <- server.Serve(ctx)
+	}()
 	cancel()
 	if err := <-done; err == nil {
 		t.Fatal("serve returned nil on context cancel")
 	}
-	<-window.Done
+	<-window.session.done
 	if r := window.Result(); r.Status != "closed" {
 		t.Fatalf("shutdown result = %+v", r)
 	}
@@ -529,7 +543,7 @@ func TestPanelPreviewServer(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
-	server, err := NewServer(home)
+	server, err := NewServer(home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +569,7 @@ func TestServerClientAbortLeavesWindowOpen(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	b := Backend{Root: t.TempDir(), Home: panelHome(t)}
+	b := Backend{Application: testDependencies(), Root: t.TempDir(), Home: panelHome(t)}
 	server, _, _ := startPanelServer(t, b)
 	window, _ := server.NewWindow(b.Root, "", "", "")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -571,33 +585,6 @@ func TestServerClientAbortLeavesWindowOpen(t *testing.T) {
 	}
 }
 
-func TestResultNoticeNamesStatusReasonAndNextStep(t *testing.T) {
-	if testkit.RunNativePackageTest(t) {
-		return
-	}
-	if got := (Result{Status: "selected", Configuration: "x"}).Notice(); got != "" {
-		t.Fatalf("selected notice = %q", got)
-	}
-	superseded := Result{Status: "superseded", Reason: "bound file changed"}.Notice()
-	for _, want := range []string{"状态 superseded", "原因：bound file changed", "绑定材料已变化", "重新运行预检", "回到对话选择本次配置"} {
-		if !strings.Contains(superseded, want) {
-			t.Fatalf("superseded notice lacks %q: %q", want, superseded)
-		}
-	}
-	cancelled := Result{Status: "cancelled", Reason: ReasonHeartbeatLost}.Notice()
-	for _, want := range []string{"状态 cancelled", "原因：" + ReasonHeartbeatLost, "回到对话选择本次配置", "重新运行预检"} {
-		if !strings.Contains(cancelled, want) {
-			t.Fatalf("cancelled notice lacks %q: %q", want, cancelled)
-		}
-	}
-	if strings.Contains(cancelled, "取代") {
-		t.Fatalf("cancelled notice claims supersession: %q", cancelled)
-	}
-	if !strings.Contains(Result{Status: "closed"}.Notice(), "未提供原因") {
-		t.Fatal("empty reason is not stated")
-	}
-}
-
 func TestServerWindowEndsWithoutSelectionRecordReasons(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
@@ -605,18 +592,18 @@ func TestServerWindowEndsWithoutSelectionRecordReasons(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
-	server, clock, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, clock, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, _ := server.NewWindow(root, candidate, "", "")
 	serverPost(t, server, "/api/window/heartbeat", fmt.Sprintf(`{"window":%q}`, window.ID)).Body.Close()
 	clock.advance(heartbeatExpiry + time.Second)
 	server.sweep()
-	<-window.Done
+	<-window.session.done
 	if r := window.Result(); r.Status != "cancelled" || r.Reason != ReasonHeartbeatLost {
 		t.Fatalf("heartbeat loss = %+v", r)
 	}
 	library, _ := server.NewWindow(root, "", "", "")
 	serverPost(t, server, "/api/window/close", fmt.Sprintf(`{"window":%q}`, library.ID)).Body.Close()
-	<-library.Done
+	<-library.session.done
 	if r := library.Result(); r.Status != "closed" || r.Reason != ReasonWindowClosed {
 		t.Fatalf("library close = %+v", r)
 	}

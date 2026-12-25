@@ -27,7 +27,7 @@ func richLedger(t *testing.T) (Set, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err = BindDispatch(set, runID, StartReadiness, "dispatch-s2", noDispatchInFlight)
+	set, err = BindDispatch(set, runID, StartReadiness, "dispatch-s2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,6 @@ func TestValidateRejectsEachTamperClass(t *testing.T) {
 				set.StartReadiness.Corrections[0] = correction
 			},
 			marker: "does not supersede the prior decision",
-		},
-		{
-			name:   "completed projection inflated",
-			mutate: func(set *Set, _ string) { set.ProductReview.Completed++ },
-			marker: "candidate projection",
 		},
 		{
 			name: "effective projection edited",
@@ -230,11 +225,10 @@ func TestStoredProjectionsMatchFullRecomputation(t *testing.T) {
 		}
 		for _, action := range []Action{ProductReview, StartReadiness} {
 			series := mustSeries(t, set, action)
-			if series.Completed != completedRounds(series) ||
-				series.ExtraConsumed != occupiedExtraAuthorizations(series) ||
-				series.CurrentLimit != series.AutomaticLimit+len(series.Authorizations) ||
-				series.RemainingAutomatic != max(0, series.AutomaticLimit-series.Completed) ||
-				series.NextRoundRequirement != nextRoundRequirement(series) {
+			if series.Completed() != completedRounds(series) ||
+				series.CurrentLimit() != series.AutomaticLimit+len(series.Authorizations) ||
+				series.RemainingAutomatic() != max(0, series.AutomaticLimit-series.Completed()) ||
+				series.NextRoundRequirement() != nextRoundRequirement(series) {
 				t.Fatalf("%s cached capacity diverged from a full recomputation", action)
 			}
 			// remaining 的期望在测试内独立算出：自动剩余轮数 + 未占用授权数
@@ -251,8 +245,8 @@ func TestStoredProjectionsMatchFullRecomputation(t *testing.T) {
 					unoccupied++
 				}
 			}
-			if want := max(0, series.AutomaticLimit-series.Completed) + unoccupied; series.RemainingCapacity != want {
-				t.Fatalf("%s remaining capacity = %d, want %d (automatic %d + unoccupied grants %d)", action, series.RemainingCapacity, want, max(0, series.AutomaticLimit-series.Completed), unoccupied)
+			if want := max(0, series.AutomaticLimit-series.Completed()) + unoccupied; series.RemainingCapacity() != want {
+				t.Fatalf("%s remaining capacity = %d, want %d (automatic %d + unoccupied grants %d)", action, series.RemainingCapacity(), want, max(0, series.AutomaticLimit-series.Completed()), unoccupied)
 			}
 			if len(series.Effective.DownstreamImpact) != 0 && !slices.Equal(series.Effective.DownstreamImpact, downstreamImpact(action)) {
 				t.Fatalf("%s downstream marker is not the canonical table", action)
@@ -298,7 +292,7 @@ func TestStoredProjectionsMatchFullRecomputation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRecomputed(t, set)
-	set, err = BindDispatch(set, runID, ProductReview, "dispatch-p3", noDispatchInFlight)
+	set, err = BindDispatch(set, runID, ProductReview, "dispatch-p3", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

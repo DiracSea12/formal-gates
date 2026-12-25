@@ -1,6 +1,7 @@
-package validate
+package validate_test
 
 import (
+	"formal-gates/internal/installation"
 	"formal-gates/internal/prompts"
 	"os"
 	"path/filepath"
@@ -44,7 +45,7 @@ func TestPackageRouteCandidatesUsePromptCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := candidates, []string{"blackbox", "whitebox", "a-first", "z-last"}; !reflect.DeepEqual(got, want) {
+	if got, want := candidates, []string{"a-first", "z-last"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("candidates=%v want=%v", got, want)
 	}
 
@@ -53,7 +54,7 @@ func TestPackageRouteCandidatesUsePromptCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := emptyCandidates, []string{"blackbox", "whitebox"}; !reflect.DeepEqual(got, want) {
+	if got, want := emptyCandidates, []string{}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("empty candidates=%v want=%v", got, want)
 	}
 
@@ -174,7 +175,7 @@ func TestActionsBindCatalogAndPackageContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inventory, err := PackageReceipt(root)
+	inventory, err := installation.PackageReceipt(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +199,7 @@ func TestActionsBindCatalogAndPackageContent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			receipt, err := PackageReceipt(root)
+			receipt, err := installation.PackageReceipt(root)
 			if err != nil {
 				t.Fatal(err)
 			}

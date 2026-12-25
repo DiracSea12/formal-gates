@@ -2,6 +2,8 @@ package harness
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,15 +16,70 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/prompts"
 )
 
+func TestDelegatedEditCheckBindsPhysicalStreamsAndEnvironment(t *testing.T) {
+	directory := t.TempDir()
+	request := map[string]any{"native_call_id": "original-native-edit", "source_digest": "original-source"}
+	requestDigest, err := proofcodec.CanonicalDigest(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := map[string]any{}
+	for name, sample := range map[string][]byte{"stdout.log": []byte("original output"), "stderr.log": {0, 255, 128, 10}} {
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, sample, 0600); err != nil {
+			t.Fatal(err)
+		}
+		streams[name], err = fileProofOf(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	physicalPath := filepath.Join(directory, "process.json")
+	if err := writeAtomicJSON(physicalPath, map[string]any{"environment_digest": "actual-environment", "streams": streams, "exit": map[string]any{"exitCode": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	physical, err := os.ReadFile(physicalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := map[string]any{"exit_code": 130, "error": "CANCELLED", "request_digest": requestDigest, "source_digest": request["source_digest"],
+		"environment_digest": "actual-environment", "dispatched": true, "native_process_digest": fmt.Sprintf("%x", sha256.Sum256(physical))}
+	if verified, err := verifyEditCheckReceipt(directory, request, receipt, true); err != nil || verified["exit_code"] != 130 {
+		t.Fatalf("original physical evidence did not accept the cancelled check: %+v %v", verified, err)
+	}
+	receipt["environment_digest"] = "different-environment"
+	if _, err := verifyEditCheckReceipt(directory, request, receipt, true); err == nil || !strings.Contains(err.Error(), "environment differs") {
+		t.Fatalf("another environment was accepted: %v", err)
+	}
+	receipt["environment_digest"] = "actual-environment"
+	if err := os.WriteFile(filepath.Join(directory, "stderr.log"), []byte{0, 255, 128, 11}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyEditCheckReceipt(directory, request, receipt, true); err == nil || !strings.Contains(err.Error(), "stderr.log") {
+		t.Fatalf("changed original binary output was accepted: %v", err)
+	}
+}
+
+func nativeEditFixtureCommand(command string) string {
+	interpreter := "sh -c "
+	if runtime.GOOS == "windows" {
+		interpreter = "cmd.exe /D /S /C "
+	}
+	return interpreter + "'" + strings.ReplaceAll(command, "'", "'\\''") + "'"
+}
+
 func nativeEditCheckFixture(t *testing.T) (*nativeWorkspaceTools, string) {
 	t.Helper()
-	directory, workspace := nativeToolFixture(t)
+	directory, workspace := nativeToolFixtureFor(t, definition.HandlerDevelopmentBatch)
 	original, err := readJSONFile(filepath.Join(directory, "native-request.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -50,12 +107,15 @@ func nativeEditCheckFixture(t *testing.T) (*nativeWorkspaceTools, string) {
 	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base")
 	material.Input.VCS = "git"
 	material.Input.Validation.Workspace.Source = git("rev-parse", "HEAD")
-	material.Input.Handler = "engine.development.batch.v6"
-	material.Input.Validation.Development = &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "approved", Checks: []protocol.DevelopmentCheck{{ID: "edit", Purpose: protocol.CheckEdit, Command: "printf edit; printf diagnostic >&2; printf x >> \"$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count\""}, {ID: "full", Purpose: protocol.CheckFullTests, Command: "touch full-ran"}, {ID: "ordinary", Command: "touch ordinary-ran"}}}}
+	material.Input.Validation.Development = &workflow.DevelopmentInput{Batch: plan.DevelopmentBatch{ID: "approved", Checks: []plan.DevelopmentCheck{{ID: "edit", Purpose: plan.CheckEdit, Command: "printf edit; printf diagnostic >&2; printf x >> \"$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count\""}, {ID: "full", Purpose: plan.CheckFullTests, Command: "touch full-ran"}, {ID: "ordinary", Command: "touch ordinary-ran"}}}}
 	if runtime.GOOS == "windows" {
 		material.Input.Validation.Development.Batch.Checks[0].Command = `<nul set /p "=edit" & <nul set /p "=diagnostic" 1>&2 & <nul set /p "=x" >> "%FORMAL_GATES_WORKSPACE%\.gates\tmp\check-count" & exit /b 0`
 		material.Input.Validation.Development.Batch.Checks[1].Command = `type nul > full-ran`
 		material.Input.Validation.Development.Batch.Checks[2].Command = `type nul > ordinary-ran`
+	}
+	for i := range material.Input.Validation.Development.Batch.Checks {
+		check := &material.Input.Validation.Development.Batch.Checks[i]
+		check.Command = nativeEditFixtureCommand(check.Command)
 	}
 	if err := os.MkdirAll(filepath.Join(workspace, ".gates", "tmp"), 0700); err != nil {
 		t.Fatal(err)
@@ -63,7 +123,7 @@ func nativeEditCheckFixture(t *testing.T) (*nativeWorkspaceTools, string) {
 	if err := writeAtomicJSON(path, material); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +134,7 @@ func TestNativeWorkspaceRunsDeclaredEditChecks(t *testing.T) {
 	tools, workspace := nativeEditCheckFixture(t)
 	first := callWorkspace(t, tools, `{"action":"create","name":"first.txt","content":"original"}`)
 	checks := first["checks"].([]any)
-	if len(checks) != 1 || !valuesEqual(getOf(checks[0], "exitCode"), 0) || getOf(checks[0], "stdout") != "edit" || getOf(checks[0], "stderr") != "diagnostic" || getOf(checks[0], "directory") != nil || getOf(checks[0], "requestDigest") != nil {
+	if len(checks) != 1 || !proofcodec.ValuesEqual(getOf(checks[0], "exitCode"), 0) || getOf(checks[0], "stdout") != "edit" || getOf(checks[0], "stderr") != "diagnostic" || getOf(checks[0], "directory") != nil || getOf(checks[0], "requestDigest") != nil {
 		t.Fatal(first)
 	}
 	callWorkspace(t, tools, `{"action":"create","name":"second.txt","content":"another source"}`)
@@ -102,7 +162,7 @@ func TestNativeWorkspaceRunsDeclaredEditChecks(t *testing.T) {
 			t.Fatal(request)
 		}
 	}
-	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{Admit: nativeToolAdmission})
+	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,10 +179,11 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 		commands = []string{`<nul set /p "=checked" & <nul set /p "=x" >> "%FORMAL_GATES_WORKSPACE%\.gates\tmp\check-count" & exit /b 0`, `<nul set /p "=failed" 1>&2 & exit 7`}
 	}
 	for _, command := range commands {
+		command = nativeEditFixtureCommand(command)
 		tools, workspace := nativeEditCheckFixture(t)
 		material := *tools.material
 		input := material.Input
-		input.InputCodec, input.OutputCodec, input.Provider = protocol.WorkerInputCodec, worker.OutputCodec, "codex"
+		input.InputCodec, input.OutputCodec, input.Provider = workflow.WorkerInputCodec, worker.OutputCodec, "codex"
 		input.Pending.AttemptID = "original-attempt"
 		input.RequirementDocument.Content = "Create the confirmed production file and check every edit"
 		input.Validation.Development.Batch.Checks[0].Command = ""
@@ -133,9 +194,9 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 			t.Fatal(err)
 		}
 		path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-		publish := func(input protocol.WorkerInput) *nativeWorkspaceTools {
+		publish := func(input workflow.WorkerInput) *nativeWorkspaceTools {
 			t.Helper()
-			material, err := worker.Render(input, catalog)
+			material, err := worker.Render(input, catalog, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,24 +204,16 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.(map[string]any)["read_only"] = material.ReadOnly
-			request.(map[string]any)["schema"] = material.ResultSchema
 			if err := writeAtomicJSON(filepath.Join(tools.directory, "native-request.json"), request); err != nil {
 				t.Fatal(err)
 			}
-			current, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{Admit: nativeToolAdmission})
+			current, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 			if err != nil {
 				t.Fatal(err)
 			}
 			return current
 		}
 		tools = publish(input)
-		workspaceSchema := nativeWorkspaceToolSchema(tools.readOnly, tools.material)["inputSchema"].(map[string]any)
-		for _, action := range workspaceSchema["oneOf"].([]any) {
-			name := getOf(getOf(getOf(action, "properties"), "action"), "const")
-			if name == "create" || name == "replace" || name == "remove" {
-				t.Fatal("unprepared edit call published production write capability")
-			}
-		}
 		if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"create","name":"production.txt","content":"confirmed"}`)); err == nil {
 			t.Fatal("production mutation ran before its declared edit call was prepared")
 		}
@@ -168,11 +221,11 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 			t.Fatal("preparation modified production", err)
 		}
 		raw, _ := json.Marshal(map[string]any{"summary": "Prepared the declared edit call", "remainingWork": "Create the confirmed production file", "commands": []string{command}})
-		prepared, err := worker.DecodeResultWithPaths(input, "prepared", raw, "native-preparation-source", []string{})
+		prepared, err := worker.DecodeResultWithFacts(input, "prepared", raw, "native-preparation-source", []string{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		input.Validation.Development.Result = &protocol.WorkerResult{ActionID: prepared.Result.ActionID, Digest: "accepted-preparation", Outcome: prepared.Result.Outcome, Validation: prepared.Result.Validation}
+		input.Validation.Development.Result = &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: prepared.Result.ActionID, Outcome: prepared.Result.Outcome, Validation: prepared.Result.Validation}, Digest: "accepted-preparation"}
 		tools = publish(input)
 		if tools.readOnly || tools.material.Input.Pending.ActionID != prepared.Result.ActionID {
 			t.Fatal("accepted preparation did not continue the original writable action")
@@ -183,7 +236,7 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 		if strings.Contains(command, "exit 7") {
 			wantExit = 7
 		}
-		if len(checks) != 1 || !valuesEqual(getOf(checks[0], "exitCode"), wantExit) {
+		if len(checks) != 1 || !proofcodec.ValuesEqual(getOf(checks[0], "exitCode"), wantExit) {
 			t.Fatal("prepared invocation did not preserve its actual exit", checks)
 		}
 		for number, fact := range tools.facts {
@@ -195,7 +248,7 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 				t.Fatal("native edit did not consume the accepted original command", err)
 			}
 		}
-		recovered, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{Admit: nativeToolAdmission})
+		recovered, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +264,7 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 
 func TestNativeEditCheckResumesAnUnfinishedOriginalRequest(t *testing.T) {
 	tools, workspace := nativeEditCheckFixture(t)
-	number, err := tools.publish(nativeToolFact{Kind: "edit", Content: []byte(`{"action":"create","name":"current.txt","content":"current"}`)})
+	number, err := publishEditFixture(t, tools, nativeToolFact{Kind: "edit", Content: []byte(`{"action":"create","name":"current.txt","content":"current"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +272,7 @@ func TestNativeEditCheckResumesAnUnfinishedOriginalRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The original mutation is durable; no check request or receipt exists yet.
-	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{Admit: nativeToolAdmission})
+	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,13 +366,12 @@ func TestNativeEditCheckProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, os.Interrupt)
-	defer signal.Stop(sigCh)
+	signalled, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 	if err := claimJob(directory, objectOrEmpty(request)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := executeRequest(directory, objectOrEmpty(request), sigCh); err != nil {
+	if _, err := executeRequest(directory, objectOrEmpty(request), signalled.Done()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -335,15 +387,15 @@ func TestNativeEditCheckObservesInterruptedOriginalProcess(t *testing.T) {
 	}
 	path := textOf(getOf(getOf(getOf(originalRequest, "engine"), "workerMaterial"), "path"))
 	material := *tools.material
-	material.Input.Validation.Development.Batch.Checks[0].Command = `printf x >> "$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count"; printf started > "$FORMAL_GATES_WORKSPACE/.gates/tmp/check-started"; while :; do sleep 1; done`
+	material.Input.Validation.Development.Batch.Checks[0].Command = nativeEditFixtureCommand(`printf x >> "$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count"; printf started > "$FORMAL_GATES_WORKSPACE/.gates/tmp/check-started"; while :; do sleep 1; done`)
 	if err := writeAtomicJSON(path, material); err != nil {
 		t.Fatal(err)
 	}
-	tools, err = newNativeWorkspaceTools(tools.directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err = newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
-	number, err := tools.publish(nativeToolFact{Kind: "edit", Content: []byte(`{"action":"create","name":"current.txt","content":"current"}`)})
+	number, err := publishEditFixture(t, tools, nativeToolFact{Kind: "edit", Content: []byte(`{"action":"create","name":"current.txt","content":"current"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +439,7 @@ func TestNativeEditCheckObservesInterruptedOriginalProcess(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{Admit: nativeToolAdmission})
+	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +461,7 @@ func TestNativeEditCheckObservesInterruptedOriginalProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+	if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 		t.Fatal(receipt)
 	}
 	callWorkspace(t, resumed, `{"action":"list"}`)
@@ -427,29 +479,25 @@ func TestNativeEditCheckEvidenceBindsSemanticSubmission(t *testing.T) {
 	}
 	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
 	material := *tools.material
-	material.Input.InputCodec = protocol.WorkerInputCodec
+	material.Input.InputCodec = workflow.WorkerInputCodec
 	material.Input.OutputCodec = worker.OutputCodec
 	material.Input.Provider = "dsh"
-	material.ResultSchema, err = worker.ResultSchema(material.Input)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := writeAtomicJSON(path, material); err != nil {
 		t.Fatal(err)
 	}
 	request.(map[string]any)["provider"] = "dsh"
-	request.(map[string]any)["schema"] = material.ResultSchema
 	if err := writeAtomicJSON(filepath.Join(tools.directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
+	metadata := openDSHTurn(t, tools.directory, "original-session")
 	call := func(name string, arguments any) {
 		t.Helper()
-		wire, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments}})
+		wire, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments, "_meta": metadata}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out, errout bytes.Buffer
-		if code := NativeTools(tools.directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+		if code := NativeTools(tools.directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("MCP: %d %s", code, &errout)
 		}
 		response, err := decodeNativeJSON(out.Bytes())
@@ -463,22 +511,16 @@ func TestNativeEditCheckEvidenceBindsSemanticSubmission(t *testing.T) {
 	call(nativeWorkspaceTool, map[string]any{"action": "create", "name": "created.txt", "content": "original"})
 	value := map[string]any{"summary": "created the declared source", "completion": map[string]any{"dod": []any{}, "handoff": "complete"}}
 	call(nativeSemanticTool, value)
-	if err := os.WriteFile(filepath.Join(tools.directory, "native-source.json"), []byte(`{"sessionId":"original-session","turn":1}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	events := `{"sessionId":"original-session","event":{"type":"assistant/message","data":{"turn":1,"message":{"content":[{"type":"text","text":"Done"}]},"usage":{"inputTokens":23,"outputTokens":7}}}}` + "\n" + `{"sessionId":"original-session","event":{"type":"turn/end","data":{"turn":1,"reason":{"kind":"completed"}}}}` + "\n"
-	if err := os.WriteFile(filepath.Join(tools.directory, "native-events.jsonl"), []byte(events), 0600); err != nil {
-		t.Fatal(err)
-	}
-	source, err := observeNative(tools.directory, "original-session")
+	completeDSHTurn(t, tools.directory, "original-session")
+	source, err := observeNative(tools.directory, "original-session", ExecutionServices{WorkspacePaths: fixtureWorkspacePaths})
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := NativeWorkerResultEvidence("dsh", tools.directory, source)
+	evidence, err := NativeWorkerResultEvidence("dsh", tools.directory, source, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths, err := nativePathEvidence(tools.directory, string(evidence.Answer), false)
+	paths, err := nativePathEvidence(tools.directory, string(evidence.Answer), false, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,14 +528,14 @@ func TestNativeEditCheckEvidenceBindsSemanticSubmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if event.Result.ActionID != material.Input.Pending.ActionID || event.Result.Outcome != protocol.OutcomePass || event.Result.Validation.Development.Completion == nil {
+	if event.Result.ActionID != material.Input.Pending.ActionID || event.Result.Outcome != workflow.OutcomePass || event.Result.Validation.Development.Completion == nil {
 		t.Fatal(event)
 	}
 	count, _ := os.ReadFile(filepath.Join(workspace, ".gates", "tmp", "check-count"))
 	if string(count) != "x" {
 		t.Fatalf("original check executions: %q", count)
 	}
-	facts, err := nativeToolFacts(tools.directory)
+	facts, err := nativeToolFacts(tools.directory, readNativeRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +546,7 @@ func TestNativeEditCheckEvidenceBindsSemanticSubmission(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(editCheckDirectory(fact, number+1, 0), "stdout.log"), []byte("changed"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := NativeWorkerResultEvidence("dsh", tools.directory, source); err == nil {
+		if _, err := NativeWorkerResultEvidence("dsh", tools.directory, source, ExecutionServices{}); err == nil {
 			t.Fatal("changed original check proof admitted")
 		}
 		return
@@ -524,6 +566,7 @@ func TestNativeEditCheckFailureDiagnosticsReachTheWorker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		material.Input.Validation.Development.Batch.Checks[0].Command = `<nul set /p "=original-output" & <nul set /p "=exact failure: source line 3" 1>&2 & exit /b 7`
 	}
+	material.Input.Validation.Development.Batch.Checks[0].Command = nativeEditFixtureCommand(material.Input.Validation.Development.Batch.Checks[0].Command)
 	if err := writeAtomicJSON(path, material); err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +577,7 @@ func TestNativeEditCheckFailureDiagnosticsReachTheWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, errout bytes.Buffer
-		if code := NativeTools(tools.directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+		if code := NativeTools(tools.directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("MCP %d: %s", code, &errout)
 		}
 		response, err := decodeNativeJSON(out.Bytes())
@@ -550,14 +593,14 @@ func TestNativeEditCheckFailureDiagnosticsReachTheWorker(t *testing.T) {
 	}
 	first := call(map[string]any{"action": "create", "name": "source.txt", "content": "current"})
 	recovered := call(map[string]any{"action": "list"})
-	for _, reply := range []map[string]any{first, recovered} {
+	for _, reply := range []map[string]any{first} {
 		checks := listOf(reply["checks"])
-		if len(checks) != 1 || !valuesEqual(getOf(checks[0], "exitCode"), 7) || getOf(checks[0], "stdout") != "original-output" || getOf(checks[0], "stderr") != "exact failure: source line 3" || getOf(checks[0], "directory") != nil || getOf(checks[0], "requestDigest") != nil {
+		if len(checks) != 1 || !proofcodec.ValuesEqual(getOf(checks[0], "exitCode"), 7) || getOf(checks[0], "stdout") != "original-output" || getOf(checks[0], "stderr") != "exact failure: source line 3" || getOf(checks[0], "directory") != nil || getOf(checks[0], "requestDigest") != nil {
 			t.Fatalf("worker diagnostic: %+v", reply)
 		}
 	}
-	if !valuesEqual(first["checks"], recovered["checks"]) {
-		t.Fatal("recovery changed original diagnostics")
+	if recovered["checks"] != nil {
+		t.Fatal("unrelated read repeats edit diagnostics", recovered)
 	}
 }
 
@@ -615,4 +658,57 @@ func TestNativeWorkspaceAuthorsExecutableFiles(t *testing.T) {
 	if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"executable","listing":1,"entry":1,"executable":false}`)); err == nil {
 		t.Fatal("readonly mode mutation accepted")
 	}
+}
+
+func TestNativeWorkspaceDoesNotAttachPriorChecksToRead(t *testing.T) {
+	tools, _ := nativeEditCheckFixture(t)
+	edited := callWorkspace(t, tools, `{"action":"create","name":"saved.txt","content":"text"}`)
+	if len(listOf(edited["checks"])) != 1 {
+		t.Fatal(edited)
+	}
+	listed := callWorkspace(t, tools, `{"action":"list"}`)
+	if _, exists := listed["checks"]; exists {
+		t.Fatal("unrelated read repeats prior check output", listed)
+	}
+}
+
+func TestNativeEditRecoveryRechecksAdmissionBeforeWorkspaceMutation(t *testing.T) {
+	tools, workspace := nativeEditCheckFixture(t)
+	number, err := publishEditFixture(t, tools, nativeToolFact{Kind: "edit", Content: []byte(`{"action":"create","name":"current.txt","content":"current"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "current.txt"), []byte("current"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkDirectory := editCheckDirectory(tools.facts[number-1], number, 0)
+	admit := func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
+		if _, err := os.Stat(filepath.Join(checkDirectory, "exit.json")); err == nil {
+			return worker.WorkspaceAccess{}, fmt.Errorf("permission revoked after original check")
+		}
+		return nativeToolAdmission(directory, request)
+	}
+	resumed, err := newNativeWorkspaceTools(tools.directory, ExecutionServices{AdmitWorkspace: admit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		_, err := resumed.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"create","name":"unauthorized.txt","content":"wrong"}`))
+		if err == nil || !strings.Contains(err.Error(), "permission revoked") {
+			t.Fatalf("workspace operation ignored changed authorization: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(workspace, "unauthorized.txt")); !os.IsNotExist(err) {
+			t.Fatalf("mutation ran after revoked authorization: %v", err)
+		}
+	}
+}
+
+func publishEditFixture(t *testing.T, tools *nativeWorkspaceTools, fact nativeToolFact) (int, error) {
+	t.Helper()
+	var err error
+	fact.Checks, err = materialEditChecks(tools.material)
+	if err != nil {
+		return 0, err
+	}
+	return tools.publish(fact)
 }

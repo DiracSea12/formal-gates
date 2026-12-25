@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 // The scripted fake-host peer machinery (peerStep/peerScript/runScriptedPeer/
@@ -49,7 +51,7 @@ func spawnClient(t *testing.T, script peerScript, customize func(*nativeHooks)) 
 	if customize != nil {
 		customize(&hooks)
 	}
-	client, err := newNativeClient(hooks, []string{executable, "--profile", "acp", "--patch", filepath.Join(directory, "profile.json")}, workspace, directory)
+	client, err := newNativeClientWithEnv(hooks, []string{executable, "--profile", "acp", "--patch", filepath.Join(directory, "profile.json")}, workspace, directory, nil)
 	if err != nil {
 		t.Fatalf("newNativeClient: %v", err)
 	}
@@ -243,7 +245,7 @@ func TestTransportRequestPermissionIsHeld(t *testing.T) {
 	if !isIntegerLiteral(record["connection"]) {
 		t.Fatalf("connection generation missing: %s", mustCanonical(t, record))
 	}
-	if !valuesEqual(record["options"], []any{
+	if !proofcodec.ValuesEqual(record["options"], []any{
 		map[string]any{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
 		map[string]any{"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
 	}) {
@@ -251,7 +253,7 @@ func TestTransportRequestPermissionIsHeld(t *testing.T) {
 	}
 	// The toolCall being approved persists verbatim, so the displayed record
 	// names the operation, not just its id.
-	if !valuesEqual(record["toolCall"], map[string]any{"toolCallId": "call-1"}) {
+	if !proofcodec.ValuesEqual(record["toolCall"], map[string]any{"toolCallId": "call-1"}) {
 		t.Fatalf("toolCall must persist verbatim: %s", mustCanonical(t, record))
 	}
 	// ACP has no re-announce and the frame id is the request identity, so
@@ -407,7 +409,7 @@ func TestTransportProcessRecordAndStderr(t *testing.T) {
 		if !isIntegerLiteral(pgid) || textOf(pgid) == "0" {
 			t.Fatalf("pgid = %v", pgid)
 		}
-		group, groupErr := nativeProcessGroupID(client.cmd.Process.Pid)
+		group, groupErr := proofcodec.NativeProcessGroupID(client.cmd.Process.Pid)
 		if groupErr != nil || fmt.Sprintf("%d", group) != textOf(pgid) {
 			t.Fatalf("pgid %v is not the spawn group (%d, %v)", pgid, group, groupErr)
 		}
@@ -454,12 +456,12 @@ func TestTransportSpawnFailures(t *testing.T) {
 	directory := t.TempDir()
 	workspace := t.TempDir()
 	absent := filepath.Join(directory, "absent-dsh")
-	_, err := newNativeClient(dshHooks(), []string{absent, "--profile", "acp"}, workspace, directory)
+	_, err := newNativeClientWithEnv(dshHooks(), []string{absent, "--profile", "acp"}, workspace, directory, nil)
 	if err == nil || err.Error() != "cannot start "+absent+": fork/exec "+absent+": no such file or directory" {
 		t.Fatalf("missing executable: %v", err)
 	}
 	absentWorkspace := filepath.Join(directory, "absent-workspace")
-	_, err = newNativeClient(dshHooks(), []string{"/bin/echo", "hi"}, absentWorkspace, directory)
+	_, err = newNativeClientWithEnv(dshHooks(), []string{"/bin/echo", "hi"}, absentWorkspace, directory, nil)
 	if err == nil || err.Error() != "workspace does not exist: "+absentWorkspace {
 		t.Fatalf("missing cwd: %v", err)
 	}

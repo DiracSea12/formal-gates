@@ -8,31 +8,30 @@ import (
 	"path/filepath"
 	"testing"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func TestNativeSemanticSubmissionPreservesOriginalToolEvidence(t *testing.T) {
 	workspace, directory := t.TempDir(), t.TempDir()
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.review.worker.v3", Provider: "dsh", Pending: protocol.PendingAction{ActionID: "original-action", AttemptID: "original-attempt"}, Review: &protocol.WorkerReviewInput{Action: review.ProductReview, RequirementRevision: "confirmed"}}
-	schema, err := worker.ResultSchema(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	material := worker.Material{Input: input, ReadOnly: true, ResultSchema: schema}
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.review.worker.v3", Provider: "dsh", Pending: workflow.PendingAction{ActionID: "original-action", AttemptID: "original-attempt"}, Review: &workflow.WorkerReviewInput{Action: review.ProductReview, RequirementRevision: "confirmed"}}
+	material := worker.Material{Input: input, ReadOnly: true}
 	materialPath := filepath.Join(directory, "material.json")
 	if err := writeAtomicJSON(materialPath, material); err != nil {
 		t.Fatal(err)
 	}
-	request := map[string]any{"provider": "dsh", "workspace": workspace, "read_only": true, "schema": schema, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID}}}
+	request := map[string]any{"provider": "dsh", "workspace": workspace, "read_only": true, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID}}}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	services := ExecutionServices{Admit: func(string, map[string]any) (func(), error) { return func() {}, nil }}
+	services := ExecutionServices{AdmitWorkspace: nativeToolAdmission}
+	metadata := openDSHTurn(t, directory, "original-session")
 	call := func(arguments any) bool {
 		t.Helper()
-		wire, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeSemanticTool, "arguments": arguments}})
+		wire, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeSemanticTool, "arguments": arguments, "_meta": metadata}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,18 +52,12 @@ func TestNativeSemanticSubmissionPreservesOriginalToolEvidence(t *testing.T) {
 	if call(map[string]any{"interruptionReason": "different result"}) {
 		t.Fatal("same invocation changed its semantics")
 	}
-	if err := os.WriteFile(filepath.Join(directory, "native-source.json"), []byte(`{"sessionId":"original-session","turn":1}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	events := `{"sessionId":"original-session","event":{"type":"assistant/message","data":{"turn":1,"message":{"content":[{"type":"text","text":"Done; no JSON result."}]},"usage":{"inputTokens":23,"outputTokens":7}}}}` + "\n" + `{"sessionId":"original-session","event":{"type":"turn/end","data":{"turn":1,"reason":{"kind":"completed"}}}}` + "\n"
-	if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(events), 0600); err != nil {
-		t.Fatal(err)
-	}
-	source, err := observeNative(directory, "original-session")
+	completeDSHTurn(t, directory, "original-session")
+	source, err := observeNative(directory, "original-session", ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := NativeWorkerResultEvidence("dsh", directory, source)
+	evidence, err := NativeWorkerResultEvidence("dsh", directory, source, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,70 +72,66 @@ func TestNativeSemanticSubmissionPreservesOriginalToolEvidence(t *testing.T) {
 	if event.Result.ActionID != input.Pending.ActionID || event.Result.Review.RequirementRevision != "confirmed" {
 		t.Fatal("program-owned review binding changed")
 	}
-	before, err := os.ReadFile(filepath.Join(directory, nativeToolCallsFile))
+	before, err := os.ReadFile(filepath.Join(directory, worker.ToolCallsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := observeNative(directory, "original-session")
-	if err != nil || !valuesEqual(source, recovered) {
+	recovered, err := observeNative(directory, "original-session", ExecutionServices{})
+	if err != nil || !proofcodec.ValuesEqual(source, recovered) {
 		t.Fatal("recovery changed original source", err)
 	}
-	after, _ := os.ReadFile(filepath.Join(directory, nativeToolCallsFile))
+	after, _ := os.ReadFile(filepath.Join(directory, worker.ToolCallsFile))
 	if !bytes.Equal(before, after) {
 		t.Fatal("recovery submitted new semantics")
 	}
 	if _, err := os.Stat(filepath.Join(directory, "answer.raw.txt")); !os.IsNotExist(err) {
 		t.Fatal("prose answer path remains")
 	}
-	if err := os.WriteFile(filepath.Join(directory, nativeToolCallsFile), []byte("{}\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, worker.ToolCallsFile), []byte("{}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NativeWorkerResultEvidence("dsh", directory, source); err == nil {
+	if _, err := NativeWorkerResultEvidence("dsh", directory, source, ExecutionServices{}); err == nil {
 		t.Fatal("missing original tool proof accepted")
 	}
 }
 
-func nativeSemanticToolFixture(t *testing.T, schema any) string {
+func nativeSemanticToolFixture(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()
-	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"workspace": t.TempDir(), "read_only": true, "schema": schema}); err != nil {
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"workspace": t.TempDir(), "read_only": true}); err != nil {
 		t.Fatal(err)
 	}
 	return directory
 }
 
-func nativeSemanticToolSchemaFixture(t *testing.T, schema any) (any, error) {
-	t.Helper()
-	directory := nativeSemanticToolFixture(t, schema)
-	request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-	var out, errout bytes.Buffer
-	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout); code != 0 {
-		return nil, fmt.Errorf("tool list: %s", &errout)
+func nativeWorkerGranularityFixture() *worker.Granularity {
+	return &worker.Granularity{
+		Reason: "one cohesive public behavior", VerificationTier: "FINAL",
+		Batches: []worker.Batch{{
+			ExecutionRequirements: []string{"WORKSPACE", "NATIVE_COMMAND"},
+			Subtasks:              []worker.Subtask{{Description: "implement the documented public behavior"}},
+			Deliverable:           "public behavior matches the confirmed input contract", PublicEntry: "app", NewArtifacts: []string{"app.go"},
+			Interfaces: "existing input and output", StateBoundary: "no persistent state", Risk: "invalid inputs must be rejected",
+			DoD:      []worker.Criterion{{Description: "normal and invalid inputs satisfy their outcomes"}},
+			Checks:   []worker.Check{{Purpose: plan.CheckFullBuild, Command: "go build ./..."}, {Purpose: plan.CheckFullTests, Command: "go test -timeout=0 ./..."}},
+			Rollback: "revert the behavior change", Recovery: "repeat from the accepted baseline",
+			Handoff: "implementation ready for independent validation", ContextCost: "one public interface fits the implementation context",
+		}},
 	}
-	reply, err := decodeNativeJSON(out.Bytes())
-	if err != nil {
-		return nil, err
-	}
-	for _, tool := range listOf(getOf(getOf(reply, "result"), "tools")) {
-		if getOf(tool, "name") == nativeSemanticTool {
-			return getOf(tool, "inputSchema"), nil
-		}
-	}
-	return nil, fmt.Errorf("semantic tool was not declared")
 }
 
-func nativeSemanticToolRoundTrip(t *testing.T, schema, value any) (any, error) {
+func nativeSemanticToolRoundTrip(t *testing.T, value any) (any, error) {
 	t.Helper()
-	directory := nativeSemanticToolFixture(t, schema)
+	directory := nativeSemanticToolFixture(t)
 	request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeSemanticTool, "arguments": value}})
 	if err != nil {
 		return nil, err
 	}
 	var out, errout bytes.Buffer
-	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout); code != 0 {
+	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, ExecutionServices{}); code != 0 {
 		return nil, fmt.Errorf("semantic tool: %s", &errout)
 	}
-	body, err := submittedSemantics(directory)
+	body, err := submittedSemantics(directory, ExecutionServices{})
 	if err != nil {
 		return nil, err
 	}
@@ -150,13 +139,19 @@ func nativeSemanticToolRoundTrip(t *testing.T, schema, value any) (any, error) {
 }
 
 // Scripted hosts invoke the original MCP boundary, never write result facts.
-func peerSubmitSemantics(directory string, value any) {
-	request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeSemanticTool, "arguments": value}})
+func peerSubmitSemantics(directory string, value any, metadata ...map[string]any) {
+	params := map[string]any{"name": nativeSemanticTool, "arguments": value}
+	if len(metadata) != 0 {
+		params["_meta"] = metadata[0]
+	}
+	request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
 	if err != nil {
 		panic(err)
 	}
 	var out, errout bytes.Buffer
-	services := ExecutionServices{Admit: func(string, map[string]any) (func(), error) { return func() {}, nil }}
+	services := ExecutionServices{AdmitWorkspace: func(string, map[string]any) (worker.WorkspaceAccess, error) {
+		return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
+	}}
 	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, services); code != 0 {
 		panic(errout.String())
 	}

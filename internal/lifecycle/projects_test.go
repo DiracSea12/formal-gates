@@ -41,6 +41,12 @@ func TestProjectLocationsContainOnlyRootsAndRetireAbsentProjects(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, ".gates", "engine")); err != nil {
 		t.Fatal(err)
 	}
+	if roots, err := ReadProjectRoots(directory); err != nil || len(roots) != 0 {
+		t.Fatalf("read-only discovery = %v, %v", roots, err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("read-only discovery retired the location: %v", err)
+	}
 	if roots, err := ProjectRoots(directory); err != nil || len(roots) != 0 {
 		t.Fatalf("absent project namespace retained: %v, %v", roots, err)
 	}

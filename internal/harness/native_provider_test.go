@@ -20,7 +20,7 @@ func TestNativeJobRejectsUnimplementedOptionsBeforeStartingHost(t *testing.T) {
 				if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"provider": provider, "options": map[string]string{"unadvertised": "value"}, "identity": identity}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := runNativeJob(directory); err == nil || !strings.Contains(err.Error(), "NATIVE_OPTIONS_UNAVAILABLE") && !strings.Contains(err.Error(), "unadvertised") {
+				if _, err := runNativeJob(directory, ExecutionServices{}); err == nil || !strings.Contains(err.Error(), "NATIVE_OPTIONS_UNAVAILABLE") && !strings.Contains(err.Error(), "unadvertised") {
 					t.Fatal("unsupported native options were discarded", err)
 				}
 				if _, err := os.Stat(filepath.Join(directory, "identity.json")); !os.IsNotExist(err) {

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"formal-gates/internal/engine/encoder"
+	"formal-gates/internal/engine/definition"
 )
 
 // WorkingTreeDigest binds the immutable tree, native metadata and actual working
@@ -29,6 +29,10 @@ func (p *Provider) WorkingTreeDigest(base string) (string, error) {
 	}
 	current := make(map[string]workingEntry, len(entries)+len(changes))
 	for path, metadata := range entries {
+		if p.excludesTrackedPath(path) {
+			delete(entries, path)
+			continue
+		}
 		var mode string
 		if p.name == "git" {
 			mode, _, _ = strings.Cut(metadata, " ")
@@ -54,13 +58,7 @@ func (p *Provider) WorkingTreeDigest(base string) (string, error) {
 			} else if info.IsDir() {
 				entry.Mode = "040000"
 			} else {
-				entry.Mode = "100644"
-				switch {
-				case info.Mode()&os.ModeSymlink != 0:
-					entry.Mode = "120000"
-				case info.Mode()&0111 != 0:
-					entry.Mode = "100755"
-				}
+				entry.Mode = fileMode(info)
 				entry.Content, err = workingBytes(file)
 				if err != nil {
 					return "", err
@@ -77,7 +75,7 @@ func (p *Provider) WorkingTreeDigest(base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return encoder.Digest(body), nil
+	return definition.Digest(body), nil
 }
 
 func (p *Provider) TreeEntries(identity string) (map[string]string, error) {
@@ -97,4 +95,17 @@ func (p *Provider) TreeEntries(identity string) (map[string]string, error) {
 		entries[path] = metadata
 	}
 	return entries, nil
+}
+
+func fileMode(info os.FileInfo) string {
+	switch {
+	case info.IsDir():
+		return "040000"
+	case info.Mode()&os.ModeSymlink != 0:
+		return "120000"
+	case info.Mode()&0111 != 0:
+		return "100755"
+	default:
+		return "100644"
+	}
 }

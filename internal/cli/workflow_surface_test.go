@@ -2,8 +2,7 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/requirement"
 	"os"
 	"path/filepath"
@@ -21,13 +20,13 @@ func TestWorkflowPublicSurface(t *testing.T) {
 		actual = append(actual, entry)
 	}
 	slices.Sort(actual)
-	expected := []string{"diagnose", "drive", "execution-options", "guard-preview", "handoff", "message", "next", "progress", "replan", "select", "serve", "show", "start", "status", "submit", "worker"}
+	expected := []string{"diagnose", "drive", "events", "execution-options", "guard-preview", "handoff", "message", "next", "progress", "repair", "replan", "select", "serve", "show", "start", "status", "submit", "worker"}
 	if !reflect.DeepEqual(actual, expected) {
 		t.Fatalf("public workflow entries=%v want=%v", actual, expected)
 	}
 	for _, entry := range retiredWorkflowCommands {
 		var out, err bytes.Buffer
-		code := Run("formal-gates", []string{"workflow", entry, "--root", t.TempDir()}, IO{Stdout: &out, Stderr: &err})
+		code := Run("formal-gates", []string{"workflow", entry, "--root", t.TempDir()}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &err})
 		if code == 0 || !strings.Contains(err.String(), "unknown workflow subcommand: "+entry) {
 			t.Fatalf("removed entry %s is still reachable: %d %s %s", entry, code, out.String(), err.String())
 		}
@@ -45,27 +44,19 @@ func TestWorkflowPrecheckSavesOriginalPayloadAndShowsExactConfirmationContent(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	commitWorkflowInputs(t, root)
 	var out, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "requirements.md"}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
+	if code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "requirements.md"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code != 0 {
 		t.Fatal(stderr.String())
 	}
-	var report struct {
-		Content   string                                  `json:"content"`
-		Revision  string                                  `json:"revision"`
-		Document  requirement.FrozenRequirementProjection `json:"requirementDocument"`
-		Materials []facade.IntakeMaterial                 `json:"materials"`
-		Candidate facade.IntakeConfirmationReceipt        `json:"intakeCandidate"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
-	if report.Content != projection.Content || report.Revision != projection.ContentDigest || !reflect.DeepEqual(report.Document, projection) {
+	report, _ := repliedIntake(t, root, out.String())
+	if report.Content != projection.Content || report.Revision != projection.ContentDigest || report.RequirementDocument == nil || !reflect.DeepEqual(*report.RequirementDocument, projection) {
 		t.Fatal("precheck changed the full content, revision or typed projection")
 	}
-	if len(report.Materials) != 1 || report.Materials[0].Content != report.Content || report.Materials[0].Revision != report.Revision || report.Candidate.RequirementRevision != report.Revision || report.Candidate.SolutionRevision != report.Revision || report.Candidate.Digest == "" {
+	if len(report.Materials) != 1 || report.Materials[0].Content != report.Content || report.Materials[0].Revision != report.Revision || report.IntakeCandidate.RequirementRevision != report.Revision || report.IntakeCandidate.SolutionRevision != report.Revision || report.IntakeCandidate.Digest == "" {
 		t.Fatal("precheck did not prepare its exact single-file intake candidate")
 	}
-	assertIntakePayloadWithoutRun(t, root, report.Candidate, out.Bytes(), nil)
+	assertIntakePayloadWithoutRun(t, root, report.IntakeCandidate, out.Bytes(), nil)
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != body {
 		t.Fatal("precheck changed the source bytes")
@@ -77,15 +68,13 @@ func TestWorkflowPrecheckAssignsMissingIdentitiesWithoutChangingMaterial(t *test
 	body := strings.ReplaceAll(strings.ReplaceAll(cliStructuredRequirement("Implement the documented behavior."), "REQ-001：", ""), "AC-001：", "")
 	path := filepath.Join(root, "requirements.md")
 	mustWriteCLI(t, path, body)
+	commitWorkflowInputs(t, root)
 	var out, stderr bytes.Buffer
-	code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "requirements.md"}, IO{Stdout: &out, Stderr: &stderr})
+	code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "requirements.md"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr})
 	if code != 0 {
 		t.Fatal(stderr.String())
 	}
-	var preview facade.IntakePreview
-	if err := json.Unmarshal(out.Bytes(), &preview); err != nil {
-		t.Fatal(err)
-	}
+	preview, _ := repliedIntake(t, root, out.String())
 	document := preview.RequirementDocument
 	if document == nil || len(document.Requirements) != 1 || document.Requirements[0].ID != "REQ-001" || len(document.Requirements[0].AcceptanceConditions) != 1 || document.Requirements[0].AcceptanceConditions[0].ID != "AC-001" {
 		t.Fatalf("precheck did not assign the semantic source identities: %+v", document)
@@ -105,22 +94,20 @@ func TestWorkflowPrecheckMaterialSelectionDoesNotConfirmOrStart(t *testing.T) {
 	for path, content := range map[string]string{"request.md": cliStructuredRequirement("Actual request"), "design.md": "# Actual solution\n", "reference.md": "# Selected reference\n"} {
 		mustWriteCLI(t, filepath.Join(root, path), content)
 	}
+	commitWorkflowInputs(t, root)
 	var out, stderr bytes.Buffer
 	args := []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "request.md", "--solution", "design.md", "--artifact", "reference.md"}
-	if code := Run("formal-gates", args, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
+	if code := Run("formal-gates", args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code != 0 {
 		t.Fatal(stderr.String())
 	}
-	var preview facade.IntakePreview
-	if err := json.Unmarshal(out.Bytes(), &preview); err != nil {
-		t.Fatal(err)
-	}
+	preview, _ := repliedIntake(t, root, out.String())
 	if len(preview.Materials) != 3 || preview.RequirementDocument == nil || preview.IntakeCandidate.RequirementSource != "request.md" || preview.IntakeCandidate.SolutionRevision != preview.Materials[0].Revision {
 		t.Fatal("precheck lost explicit material selection")
 	}
 	assertIntakePayloadWithoutRun(t, root, preview.IntakeCandidate, out.Bytes(), nil)
 	out.Reset()
 	stderr.Reset()
-	if code := Run("formal-gates", []string{"workflow", "start", "--root", t.TempDir(), "--run-id", "unconfirmed", "--intake", "1"}, IO{Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "select an original displayed payload") {
+	if code := Run("formal-gates", []string{"workflow", "start", "--root", t.TempDir(), "--run-id", "unconfirmed", "--intake", "1"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "select an original displayed payload") {
 		t.Fatalf("preview substituted for explicit confirmation receipt: %s", stderr.String())
 	}
 }
@@ -137,25 +124,17 @@ func TestWorkflowUnsupportedStateIsDiagnosticOnly(t *testing.T) {
 	}
 	for _, entry := range []string{"show", "status", "next", "drive", "submit"} {
 		var out, stderr bytes.Buffer
-		code := Run("formal-gates", []string{"workflow", entry, "--root", root, "--run-id", "unsupported"}, IO{Stdout: &out, Stderr: &stderr})
+		code := Run("formal-gates", []string{"workflow", entry, "--root", root, "--run-id", "unsupported"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr})
 		if code == 0 || !strings.Contains(stderr.String(), "UNSUPPORTED_RUN_VERSION") {
 			t.Fatalf("%s accepted unsupported state: %d %s", entry, code, stderr.String())
 		}
 	}
 	var out, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "diagnose", "--root", root, "--run-id", "unsupported"}, IO{Stdout: &out, Stderr: &stderr}); code != 0 {
+	if code := Run("formal-gates", []string{"workflow", "diagnose", "--root", root, "--run-id", "unsupported"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code != 0 {
 		t.Fatal(stderr.String())
 	}
-	var report struct {
-		Path         string `json:"path"`
-		JSONReadable bool   `json:"jsonReadable"`
-		Integrity    string `json:"integrity"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
-	if report.Path != path || !report.JSONReadable || report.Integrity != "unsupported" {
-		t.Fatalf("raw diagnostic=%s", out.String())
+	if text := out.String(); !strings.Contains(text, "状态文件："+path+"\n") || !strings.Contains(text, "历史记录，当前程序不读写它") {
+		t.Fatal("old state is not told apart", text)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(body, after) {
@@ -165,30 +144,29 @@ func TestWorkflowUnsupportedStateIsDiagnosticOnly(t *testing.T) {
 
 func TestWorkflowPrecheckSavesExactCandidateWithoutStartingRun(t *testing.T) {
 	root := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	body := cliStructuredRequirement("Implement only the documented command behavior.")
 	mustWriteCLI(t, filepath.Join(root, "request.md"), body)
 	saved := filepath.Join(root, "confirmation.json")
+	commitWorkflowInputs(t, root)
 	var out, stderr bytes.Buffer
-	code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "request.md", "--save-candidate", saved}, IO{Stdout: &out, Stderr: &stderr})
+	code := Run("formal-gates", []string{"workflow", "start", "--precheck", "--root", root, "--requirement", "request.md", "--save-candidate", saved}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr})
 	if code != 0 {
 		t.Fatal(stderr.String())
 	}
-	var preview facade.IntakePreview
-	if err := json.Unmarshal(out.Bytes(), &preview); err != nil {
-		t.Fatal(err)
+	if preview := readIntake(t, root, saved); preview.Content != body || preview.IntakeCandidate.RequirementSource != "request.md" || !strings.Contains(out.String(), "需求：request.md") {
+		t.Fatal("the saved candidate is not the checked requirement", preview.IntakeCandidate, out.String())
 	}
-	raw, err := os.ReadFile(saved)
-	if err != nil {
-		t.Fatal(err)
+	// An incomplete exact-save preview creates no workflow or admission evidence.
+	for _, path := range []string{filepath.Join(root, ".gates"), filepath.Join(home, ".formal-gates", "registry.json"), filepath.Join(home, ".formal-gates", "registry.json.admission.json")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("saving an intake candidate started a run or wrote admission", path, err)
+		}
 	}
-	var receipt facade.IntakeConfirmationReceipt
-	if err = json.Unmarshal(raw, &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(receipt, preview.IntakeCandidate) {
-		t.Fatal("saved candidate differed from complete program output")
-	}
-	if _, err = os.Stat(filepath.Join(root, ".gates")); !os.IsNotExist(err) {
-		t.Fatal("saving an intake candidate started a run or wrote admission", err)
+	paths, err := app.OriginalPayloadPaths(workflowPayloadDirectory(root, "", "intake"))
+	if err != nil || len(paths) != 0 {
+		t.Fatal("unclarified exact preview published a numbered intake", paths, err)
 	}
 }

@@ -2,8 +2,6 @@ package vcs
 
 import (
 	"bytes"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +10,65 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestChangedPathsInUnbornRepository(t *testing.T) {
+	root := t.TempDir()
+	runner := ExecRunner{}
+	if _, err := runner.Run(root, "git", "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"staged.txt", "untracked.txt", ".gates/config.json"} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runner.Run(root, "git", "add", "--", "staged.txt", ".gates/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := New(root, runner).WithRuntimeFiles(settingsInventory()).ChangedPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths, []string{"staged.txt", "untracked.txt"}) {
+		t.Fatalf("changed paths = %v", paths)
+	}
+}
+
+func TestCommitInUnbornRepositoryExcludesSettings(t *testing.T) {
+	root := t.TempDir()
+	runner := ExecRunner{}
+	for _, args := range [][]string{{"init", "-q"}, {"config", "user.name", "Test"}, {"config", "user.email", "test@example.invalid"}} {
+		if _, err := runner.Run(root, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"staged.txt", ".gates/config.json"} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runner.Run(root, "git", "add", "--", "staged.txt", ".gates/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(root, runner).WithRuntimeFiles(settingsInventory()).Commit("base", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	files, err := runner.Run(root, "git", "ls-tree", "-r", "--name-only", "HEAD")
+	if err != nil || files != "staged.txt" {
+		t.Fatalf("committed files = %q, error = %v", files, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, ".gates", "config.json")); err != nil || string(data) != ".gates/config.json" {
+		t.Fatalf("settings = %q, error = %v", data, err)
+	}
+}
 
 func TestTrackRefreshesNormalizedDeclaredFilesWithoutCommit(t *testing.T) {
 	t.Parallel()
@@ -25,7 +82,7 @@ func TestTrackRefreshesNormalizedDeclaredFilesWithoutCommit(t *testing.T) {
 		return body
 	}
 	git(p.Root(), "config", "core.autocrlf", "true")
-	paths := []string{".gates/results/project.merge-cases.md", ".gates/results/project.blackbox-cases.md"}
+	paths := []string{".gates/results/first.md", ".gates/results/second.md"}
 	content := []byte("# Cases\n\n- Frozen case\n")
 	for _, path := range paths {
 		target := filepath.Join(p.Root(), filepath.FromSlash(path))
@@ -57,9 +114,13 @@ func TestTrackRefreshesNormalizedDeclaredFilesWithoutCommit(t *testing.T) {
 			}
 		}
 		current := New(workspace, nil)
+		physical := git(workspace, "status", "--porcelain=v1", "--untracked-files=all")
+		if call == 0 && len(bytes.TrimSpace(physical)) == 0 {
+			t.Fatal("regenerated manifests did not leave the expected physical dirty state")
+		}
 		pending, err := current.Pending(base, base)
-		if err != nil || call == 0 && pending.Clean || !pending.Equal || len(pending.Changes) != 0 {
-			t.Fatalf("expected physical dirty state without a logical tree change: %+v %v", pending, err)
+		if err != nil || !pending.Clean || !pending.Equal || len(pending.Changes) != 0 {
+			t.Fatalf("runtime manifests changed candidate readiness or logical values: %+v %v", pending, err)
 		}
 		if changed := git(workspace, append([]string{"diff", "--name-only", "--"}, paths...)...); len(changed) != 0 {
 			t.Fatalf("regenerated manifests changed logical content: %q", changed)
@@ -128,42 +189,9 @@ func TestVerifyReadyRejectsLogicalGitChanges(t *testing.T) {
 			}
 		})
 	}
-	p, _ := newStub(map[string]string{"git status": " M app.go"}, map[string]string{"git diff --name-only": "native diff unavailable"})
+	p, _ := newStub(map[string]string{"git status": " M app.go\x00"}, map[string]string{"git diff --name-only": "native diff unavailable"})
 	if err := p.VerifyReady(); err == nil || !strings.Contains(err.Error(), "native diff unavailable") {
 		t.Fatal("native diff failure was hidden", err)
-	}
-}
-
-// The native package graph must map files back to their own workspace even
-// when the runtime reports a canonical spelling of the temporary directory.
-func TestNativeTestOwnershipUsesWorkspaceDirectoryIdentity(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	files := map[string]string{
-		"go.mod":      "module workspace\n\ngo 1.22\n",
-		"app.go":      "package app\nfunc Valid(s string) bool { return s != \"\" }\n",
-		"app_test.go": "package app\nimport \"testing\"\nfunc TestValid(t *testing.T) { if !Valid(\"ok\") { t.Fatal(\"valid\") } }\n",
-	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	command := exec.Command("go", "list", "-test", "-json", "./...")
-	command.Dir = root
-	command.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
-	graph, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf("actual package graph: %v %s", err, graph)
-	}
-	t.Logf("workspace root=%s actual graph=%s", root, graph)
-	owned, err := New(root, ExecRunner{}).InputOwnership()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("observed ownership=%v", owned)
-	if !owned["app_test.go"] || owned["app.go"] || len(owned) != 2 {
-		t.Fatalf("native graph did not prove exact relative test ownership: %v", owned)
 	}
 }
 
@@ -254,73 +282,6 @@ func TestChangedPathsIncludesIndexAndWorkingBoundaries(t *testing.T) {
 	}
 }
 
-func TestProductionEmbedOverridesTestOwnership(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	for path, body := range map[string]string{
-		"go.mod":      "module embedded\n\ngo 1.22\n",
-		"app.go":      "package app\nimport _ \"embed\"\n//go:embed old_test.go\nvar content string\n",
-		"old_test.go": "package app\nimport \"testing\"\nfunc TestOld(t *testing.T) {}\n",
-	} {
-		if err := os.WriteFile(filepath.Join(root, path), []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p := New(root, nil)
-	inputs, err := p.InputOwnership()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if test, known := inputs["old_test.go"]; !known || test {
-		t.Fatalf("embedded production input classified as test: %v", inputs)
-	}
-}
-
-// Compiler-resolved package and external-test embed inputs stay test-owned;
-// an input also embedded by production must remain in the production view.
-func TestInputOwnershipIncludesEmbeddedTestInputs(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	files := map[string]string{
-		"go.mod":                "module embedded\n\ngo 1.22\n",
-		"app.go":                "package app\nimport _ \"embed\"\n//go:embed testdata/shared.txt\nvar Shared string\n",
-		"app_test.go":           "package app\nimport (\"testing\"; _ \"embed\")\n//go:embed testdata/internal.txt\nvar inputs string\n//go:embed testdata/shared.txt\nvar shared string\nfunc TestInputs(t *testing.T) {if inputs != \"internal\" || shared != Shared {t.Fatal(inputs, shared)}}\n",
-		"external_test.go":      "package app_test\nimport (\"testing\"; _ \"embed\"; app \"embedded\")\n//go:embed testdata/external.txt\nvar inputs string\n//go:embed testdata/shared.txt\nvar shared string\nfunc TestExternalInputs(t *testing.T) {if inputs != \"external\" || shared != app.Shared {t.Fatal(inputs, shared)}}\n",
-		"testdata/internal.txt": "internal",
-		"testdata/external.txt": "external",
-		"testdata/shared.txt":   "shared",
-	}
-	for path, body := range files {
-		absolute := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(absolute), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(absolute, []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	command := exec.Command("go", "test", "-timeout=0", "./...")
-	command.Dir = root
-	if out, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("compiler rejected embed inputs: %v %s", err, out)
-	}
-	want := map[string]bool{"app.go": false, "app_test.go": true, "external_test.go": true, "testdata/internal.txt": true, "testdata/external.txt": true, "testdata/shared.txt": false}
-	alias := filepath.Join(t.TempDir(), "workspace")
-	if err := os.Symlink(root, alias); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{root, alias} {
-		got, err := New(path, nil).InputOwnership()
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("native input ownership at %s: %v %v; want %v", path, got, err, want)
-		}
-		if _, known := got["go.mod"]; known {
-			t.Fatal("unknown build input gained test ownership")
-		}
-		t.Logf("native compiler inputs at %s: %v", path, got)
-	}
-}
-
 func TestDirectoryIdentityPersistsAfterLeafRemoval(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -348,69 +309,6 @@ func TestDirectoryIdentityPersistsAfterLeafRemoval(t *testing.T) {
 
 // Native configuration distinguishes a missing resolver capability from a
 // successful empty graph and an actual process or decoding failure.
-func TestOwnershipCapabilityAndQueryFailuresRemainDistinct(t *testing.T) {
-	t.Parallel()
-	failure := errors.New("ownership query failed")
-	for _, scenario := range []struct {
-		name, configuration, graph      string
-		configurationError, graphError  error
-		unavailable, wantError, queried bool
-	}{
-		{name: "no-module", configuration: fmt.Sprintf(`{"GOMOD":%q,"GOWORK":""}`, os.DevNull), unavailable: true},
-		{name: "missing-tool", configurationError: exec.ErrNotFound, unavailable: true},
-		{name: "empty-module-graph", configuration: `{"GOMOD":"/project/go.mod","GOWORK":""}`, queried: true},
-		{name: "gopath", configuration: `{"GOMOD":"","GOWORK":""}`, queried: true},
-		{name: "workspace", configuration: fmt.Sprintf(`{"GOMOD":%q,"GOWORK":"/project/go.work"}`, os.DevNull), queried: true},
-		{name: "configuration-failure", configurationError: failure, wantError: true},
-		{name: "configuration-json", configuration: `{`, wantError: true},
-		{name: "query-failure", configuration: `{"GOMOD":"/project/go.mod"}`, graphError: failure, wantError: true, queried: true},
-		{name: "graph-json", configuration: `{"GOMOD":"/project/go.mod"}`, graph: `{`, wantError: true, queried: true},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			root := t.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module capability\n\ngo 1.22\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			queried := false
-			runner := ownershipRunner(func(dir, command string, args ...string) (string, error) {
-				if dir != root || command != "go" {
-					t.Fatalf("unexpected ownership input: %s %s %v", dir, command, args)
-				}
-				switch strings.Join(args, " ") {
-				case "env -json GOMOD GOWORK":
-					return scenario.configuration, scenario.configurationError
-				case "list -buildvcs=false -test -json ./...":
-					queried = true
-					return scenario.graph, scenario.graphError
-				default:
-					t.Fatalf("unexpected ownership method: %v", args)
-					return "", nil
-				}
-			})
-			got, err := New(root, runner).InputOwnership()
-			if (err != nil) != scenario.wantError || queried != scenario.queried || !scenario.wantError && (got == nil) != scenario.unavailable {
-				t.Fatalf("ownership outcome=%v err=%v queried=%v", got, err, queried)
-			}
-			if scenario.configurationError == failure || scenario.graphError == failure {
-				if !errors.Is(err, failure) {
-					t.Fatal("underlying failure identity lost")
-				}
-			}
-		})
-	}
-}
-
-type ownershipRunner func(string, string, ...string) (string, error)
-
-func (r ownershipRunner) Run(dir, command string, args ...string) (string, error) {
-	return r(dir, command, args...)
-}
-
-func (r ownershipRunner) RunRaw(dir, command string, input []byte, args ...string) ([]byte, error) {
-	out, err := r.Run(dir, command, args...)
-	return []byte(out), err
-}
-
 // Only a new property-free directory containing declared descendants can be
 // implicit; directory metadata, deletion and independent directories stay declared.
 func TestDeclaredDirectoryContainerRequiresExactNativeChange(t *testing.T) {
@@ -431,51 +329,6 @@ func TestDeclaredDirectoryContainerRequiresExactNativeChange(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			if actual := scenario.change.IsDirectoryContainer(scenario.paths); actual != scenario.allowed {
 				t.Fatalf("directory change allowance=%v want=%v", actual, scenario.allowed)
-			}
-		})
-	}
-}
-
-func TestInputOwnershipWithoutGoConfigurationDoesNotCallGo(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "app.py"), []byte("def valid(value): return bool(value)\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	runner := ownershipRunner(func(dir, command string, args ...string) (string, error) {
-		t.Fatalf("non-Go project invoked %s %v", command, args)
-		return "", nil
-	})
-	owned, err := New(root, runner).InputOwnership()
-	if err != nil || owned != nil {
-		t.Fatalf("non-Go capability became a graph: %v %v", owned, err)
-	}
-}
-
-func TestGoOwnershipUsesAncestorConfigurationAndExplicitReference(t *testing.T) {
-	for _, variant := range []string{"ancestor-module", "explicit-gopath"} {
-		t.Run(variant, func(t *testing.T) {
-			parent := t.TempDir()
-			root := filepath.Join(parent, "package")
-			if err := os.Mkdir(root, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if variant == "ancestor-module" {
-				if err := os.WriteFile(filepath.Join(parent, "go.mod"), []byte("module ancestor\n\ngo 1.22\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				t.Setenv("GO111MODULE", "off")
-				t.Setenv("GOWORK", "off")
-			}
-			for file, body := range map[string]string{"app.go": "package app\nfunc Valid()bool{return true}\n", "check_test.go": "package app\nimport \"testing\"\nfunc TestValid(t *testing.T){if !Valid(){t.Fatal(\"invalid\")}}\n"} {
-				if err := os.WriteFile(filepath.Join(root, file), []byte(body), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			owned, err := New(root, nil).InputOwnership("check_test.go::TestValid")
-			if err != nil || !owned["check_test.go"] || owned["app.go"] {
-				t.Fatalf("explicit native Go ownership lost: %v %v", owned, err)
 			}
 		})
 	}
@@ -504,7 +357,7 @@ func TestSVNChangedPathsFromPreservesNativeValuesAndReversions(t *testing.T) {
 	if err := p.Track(paths); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("test material values"); err != nil {
+	if err := p.Commit("test material values", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(p.root, "body.txt"), []byte(" leading\ntrailing\n\n"), 0644); err != nil {

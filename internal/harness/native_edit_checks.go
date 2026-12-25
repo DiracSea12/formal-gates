@@ -1,53 +1,50 @@
 package harness
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
-func materialEditChecks(material *worker.Material) ([]protocol.DevelopmentCheck, error) {
+func materialEditChecks(material *worker.Material) ([]plan.DevelopmentCheck, error) {
 	if material == nil {
 		return nil, nil
 	}
 	input := material.Input
-	if input.Handler != authoring.HandlerDevelopmentBatch && input.Handler != authoring.HandlerRepair {
-		return nil, nil
-	}
-	var checks []protocol.DevelopmentCheck
+	checks := worker.EditCheckDefinitions(input)
 	if input.Validation != nil && input.Validation.Development != nil {
-		checks = input.Validation.Development.Batch.Checks
 		for _, check := range checks {
-			if check.Purpose == protocol.CheckEdit && check.Command == "" {
+			if check.Purpose == plan.CheckEdit && check.Command == "" {
 				var commands []string
 				if result := input.Validation.Development.Result; result != nil {
 					commands = result.Validation.Development.Commands
 				}
 				var err error
-				checks, err = protocol.BindDevelopmentChecks(input.Validation.Development.Batch, commands)
+				checks, err = plan.BindDevelopmentChecks(input.Validation.Development.Batch, commands)
 				if err != nil {
-					return nil, err
+					return nil, workflow.RejectPlanValidation(err)
 				}
 				break
 			}
 		}
-	} else if input.Handler == authoring.HandlerRepair {
-		checks = input.ApprovedChecks
 	}
-	var edits []protocol.DevelopmentCheck
+	var edits []plan.DevelopmentCheck
 	for _, check := range checks {
-		if check.Purpose == protocol.CheckEdit {
+		if check.Purpose == plan.CheckEdit {
 			edits = append(edits, check)
 		}
 	}
@@ -56,7 +53,21 @@ func materialEditChecks(material *worker.Material) ([]protocol.DevelopmentCheck,
 
 // edit records the original authorized mutation before its local write. Its
 // unfinished deterministic checks remain discoverable in the original job.
-func (t *nativeWorkspaceTools) edit(raw json.RawMessage, mutate func() (any, error)) (any, error) {
+func (t *nativeWorkspaceTools) edit(ctx context.Context, raw json.RawMessage, paths []string, mutate func() (any, error)) (any, error) {
+	if t.access.VerifyWrite != nil {
+		if err := t.access.VerifyWrite(); err != nil {
+			return nil, err
+		}
+	}
+	if t.services.RecordWrites != nil {
+		request, err := readJSONFile(filepath.Join(t.directory, "native-request.json"))
+		if err != nil {
+			return nil, err
+		}
+		if err := t.services.RecordWrites(t.directory, objectOrEmpty(request), paths); err != nil {
+			return nil, recordFrozenWrite(t, err)
+		}
+	}
 	declared, err := materialEditChecks(t.material)
 	if err != nil {
 		return nil, err
@@ -64,18 +75,25 @@ func (t *nativeWorkspaceTools) edit(raw json.RawMessage, mutate func() (any, err
 	if len(declared) == 0 {
 		return mutate()
 	}
-	number, err := t.publish(nativeToolFact{Kind: "edit", Content: raw})
+	fact := nativeToolFact{Kind: "edit", Content: raw, Checks: declared}
+	if t.access.NativeEditCheck != nil {
+		if t.callID == "" {
+			return nil, fmt.Errorf("edit check requires the original native workspace call")
+		}
+		fact.CallID = t.callID
+	}
+	number, err := t.publish(fact)
 	if err != nil {
 		return nil, err
 	}
 	result, mutationErr := mutate()
 	if mutationErr != nil {
-		if _, err := t.completeEditChecks(number, mutationErr.Error()); err != nil {
+		if _, err := t.completeEditChecks(ctx, number, mutationErr.Error()); err != nil {
 			return nil, err
 		}
 		return nil, mutationErr
 	}
-	checks, err := t.completeEditChecks(number, "")
+	checks, err := t.completeEditChecks(ctx, number, "")
 	if err != nil {
 		return nil, err
 	}
@@ -86,34 +104,36 @@ func (t *nativeWorkspaceTools) edit(raw json.RawMessage, mutate func() (any, err
 
 // workspaceDigest uses the native provider's complete current source facts.
 func (t *nativeWorkspaceTools) workspaceDigest() (string, error) {
-	if t.material == nil || t.material.Input.Validation == nil || t.material.Input.Validation.Workspace == nil {
+	if t.material == nil {
 		return "", fmt.Errorf("edit check requires its original registered workspace")
 	}
-	resource := t.material.Input.Validation.Workspace
-	return vcs.NewNative(resource.Path, t.material.Input.VCS, nil).At(resource.Path, resource.Handle).WithRuntimeFiles(t.runtimeFiles).WorkingTreeDigest(resource.Source)
+	return worker.EditCheckWorkspaceDigest(t.material.Input, t.runtimeFiles)
 }
 
-func editFactChecks(fact nativeToolFact) ([]protocol.DevelopmentCheck, map[string]any, error) {
+func editFactChecks(fact nativeToolFact) ([]plan.DevelopmentCheck, map[string]any, error) {
 	request, err := readJSONFile(filepath.Join(fact.Job, "native-request.json"))
 	if err != nil {
 		return nil, nil, err
 	}
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, err
+	if len(fact.Checks) == 0 {
+		return nil, nil, fmt.Errorf("original edit fact has no issued verification calls")
 	}
-	var material worker.Material
-	if err := json.Unmarshal(body, &material); err != nil {
-		return nil, nil, err
-	}
-	checks, err := materialEditChecks(&material)
-	return checks, objectOrEmpty(request), err
+	return fact.Checks, objectOrEmpty(request), nil
 }
 
-func editCheckRequest(fact nativeToolFact, check protocol.DevelopmentCheck, original map[string]any) (map[string]any, error) {
-	request := map[string]any{"kind": "approved-development-check", "argv": coverage.ShellCommand(check.Command), "cwd": fact.Workspace, "stdin": "", "environment": map[string]any{"FORMAL_GATES_WORKSPACE": fact.Workspace}, "engine": original["engine"], "check": check, "edit_request": json.RawMessage(fact.Content), "native_request_digest": fact.RequestDigest}
-	body, err := canonicalBody(request)
+func editCheckRequest(fact nativeToolFact, check plan.DevelopmentCheck, original map[string]any) (map[string]any, error) {
+	argv, err := qa.CommandInvocation(check.Command)
+	if err != nil {
+		return nil, err
+	}
+	request := map[string]any{"kind": "approved-development-check", "argv": argv, "cwd": fact.Workspace, "stdin": "", "environment": map[string]any{"FORMAL_GATES_WORKSPACE": fact.Workspace}, "engine": original["engine"], "check": check, "edit_request": json.RawMessage(fact.Content), "native_request_digest": fact.RequestDigest}
+	if fact.CallID != "" {
+		request["native_call_id"] = fact.CallID
+	}
+	if confinement := signedGrant(original).Confinement; confinement != nil {
+		request["confinement"] = confinement
+	}
+	body, err := proofcodec.CanonicalBody(request)
 	if err != nil {
 		return nil, err
 	}
@@ -122,21 +142,39 @@ func editCheckRequest(fact nativeToolFact, check protocol.DevelopmentCheck, orig
 }
 
 func editCheckDirectory(fact nativeToolFact, number, check int) string {
-	return filepath.Join(fact.Job, "edit-checks", strconv.Itoa(number), strconv.Itoa(check+1))
+	return workflow.NativeEditCheckDirectory(fact.Job, number, check+1)
 }
 
 func editCheckReceipt(directory string, request map[string]any) (map[string]any, error) {
 	value, err := readJSONFile(filepath.Join(directory, "exit.json"))
-	receipt := objectOrEmpty(value)
 	if err != nil {
 		return nil, err
 	}
-	streams := objectOrEmpty(receipt["streams"])
-	proofs := []Proof{}
-	for _, name := range []string{"stdout.log", "stderr.log"} {
-		proofs = append(proofs, Proof{Name: name, Expected: objectOrEmpty(streams[name])})
+	receipt := objectOrEmpty(value)
+	if request["native_call_id"] != nil && receipt["mutation_error"] == nil {
+		return verifyEditCheckReceipt(directory, request, objectOrEmpty(receipt["result"]), true)
 	}
-	if _, refusal := VerifyProcess(directory, receipt, receipt, request, proofs); refusal != "" {
+	return verifyEditCheckReceipt(directory, request, receipt, false)
+}
+
+func verifyEditCheckReceipt(directory string, request, receipt map[string]any, delegated bool) (map[string]any, error) {
+	if delegated {
+		if textOf(receipt["environment_digest"]) == "" || receipt["source_digest"] != request["source_digest"] {
+			return nil, fmt.Errorf("native edit check lacks its original source or environment evidence")
+		}
+		if receipt["dispatched"] == true {
+			body, err := atomicfile.ReadFile(filepath.Join(directory, "process.json"))
+			if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != textOf(receipt["native_process_digest"]) {
+				return nil, fmt.Errorf("native edit check physical result differs from its accepted receipt")
+			}
+			physical, err := decodeNativeJSON(body)
+			if err != nil || getOf(physical, "environment_digest") != receipt["environment_digest"] {
+				return nil, fmt.Errorf("native edit check environment differs from its actual execution")
+			}
+			receipt["streams"] = getOf(physical, "streams")
+		}
+	}
+	if refusal := proofcodec.VerifyProcess(directory, receipt, request); refusal != "" {
 		return nil, fmt.Errorf("%s", refusal)
 	}
 	return receipt, nil
@@ -145,7 +183,7 @@ func editCheckReceipt(directory string, request map[string]any) (map[string]any,
 // completeEditChecks observes receipts first and executes only unclaimed original
 // requests. Live owners finish the original request; dead owners without a
 // receipt retain an unknown effect and cannot grant another execution.
-func (t *nativeWorkspaceTools) completeEditChecks(number int, mutationError string) ([]any, error) {
+func (t *nativeWorkspaceTools) completeEditChecks(ctx context.Context, number int, mutationError string) ([]any, error) {
 	fact, err := t.fact(number, "edit")
 	if err != nil {
 		return nil, err
@@ -163,6 +201,10 @@ func (t *nativeWorkspaceTools) completeEditChecks(number int, mutationError stri
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			return nil, err
 		}
+		expected, err := editCheckRequest(fact, check, original)
+		if err != nil {
+			return nil, err
+		}
 		value, err := readJSONFile(filepath.Join(directory, "request.json"))
 		request := objectOrEmpty(value)
 		if os.IsNotExist(err) {
@@ -170,41 +212,38 @@ func (t *nativeWorkspaceTools) completeEditChecks(number int, mutationError stri
 			if err != nil {
 				return nil, err
 			}
-			request, err = editCheckRequest(fact, check, original)
-			if err != nil {
-				return nil, err
-			}
+			request = expected
 			request["source_digest"] = source
-			environment, err := executionEnvironmentDigest(request)
-			if err != nil {
-				return nil, err
+			if fact.CallID == "" {
+				environment, err := executionEnvironmentDigest(request)
+				if err != nil {
+					return nil, err
+				}
+				request["environment_digest"] = environment
 			}
-			request["environment_digest"] = environment
 			if err := writeAtomicJSON(filepath.Join(directory, "request.json"), request); err != nil {
 				return nil, err
 			}
-			value, err := readJSONFile(filepath.Join(directory, "request.json"))
+		} else if err != nil {
+			return nil, err
+		} else if err := verifyEditCheckRequest(request, expected); err != nil {
+			return nil, err
+		}
+		var receipt map[string]any
+		if fact.CallID != "" && mutationError == "" {
+			receipt, err = t.relayEditCheck(ctx, fact, number, index, directory, request)
 			if err != nil {
 				return nil, err
 			}
-			request = objectOrEmpty(value)
-		} else if err != nil {
-			return nil, err
+		} else {
+			receipt, err = editCheckReceipt(directory, request)
 		}
-		expected, err := editCheckRequest(fact, check, original)
-		if err != nil {
-			return nil, err
-		}
-		for field, value := range expected {
-			if !valuesEqual(request[field], value) {
-				return nil, fmt.Errorf("edit check %s differs from its original issued mutation", field)
-			}
-		}
-		receipt, err := editCheckReceipt(directory, request)
 		if os.IsNotExist(err) {
-			if _, ownerErr := os.Stat(filepath.Join(directory, "owner")); ownerErr == nil {
+			if claimed, claimErr := proofcodec.JobClaimed(directory); claimErr != nil {
+				return nil, claimErr
+			} else if claimed {
 				t.leaveExecutionWindow()
-				for supervisorAlive(directory) {
+				for proofcodec.SupervisorAlive(directory) {
 					receipt, err = editCheckReceipt(directory, request)
 					if !os.IsNotExist(err) {
 						break
@@ -223,43 +262,52 @@ func (t *nativeWorkspaceTools) completeEditChecks(number int, mutationError stri
 				}
 				results = append(results, result)
 				continue
-			} else if !os.IsNotExist(ownerErr) {
-				return nil, ownerErr
 			}
 			source, err := t.workspaceDigest()
 			if err != nil {
 				return nil, err
 			}
-			environment, err := executionEnvironmentDigest(request)
-			if err != nil {
-				return nil, err
+			if fact.CallID == "" {
+				environment, err := executionEnvironmentDigest(request)
+				if err != nil {
+					return nil, err
+				}
+				if environment != textOf(request["environment_digest"]) {
+					return nil, fmt.Errorf("unfinished edit check environment differs from the original request")
+				}
 			}
-			if source != textOf(request["source_digest"]) || environment != textOf(request["environment_digest"]) {
+			if source != textOf(request["source_digest"]) {
 				return nil, fmt.Errorf("unfinished edit check inputs differ from the original request")
 			}
 			if mutationError != "" {
 				ensureEmptyStream(filepath.Join(directory, "stdout.log"))
 				ensureEmptyStream(filepath.Join(directory, "stderr.log"))
-				digest, err := CanonicalDigest(request)
+				digest, err := proofcodec.CanonicalDigest(request)
 				if err != nil {
 					return nil, err
 				}
 				stdout, _ := fileProofOf(filepath.Join(directory, "stdout.log"))
 				stderr, _ := fileProofOf(filepath.Join(directory, "stderr.log"))
 				receipt = map[string]any{"exit_code": 127, "error": mutationError, "request_digest": digest, "streams": map[string]any{"stdout.log": stdout, "stderr.log": stderr}}
+				if fact.CallID != "" {
+					receipt["mutation_error"] = true
+				}
 				if err := writeAtomicJSON(filepath.Join(directory, "exit.json"), receipt); err != nil {
 					return nil, err
 				}
 			} else {
 				receipt, err = func() (map[string]any, error) {
-					sigCh := make(chan os.Signal, 1)
-					signal.Notify(sigCh, syscall.SIGTERM, os.Interrupt)
-					defer signal.Stop(sigCh)
+					signalled, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+					defer stop()
 					if err := claimJob(directory, request); err != nil {
 						return nil, err
 					}
 					t.leaveExecutionWindow()
-					return executeRequest(directory, request, sigCh)
+					exit, err := executeRequest(directory, request, signalled.Done())
+					if err != nil {
+						return nil, err
+					}
+					return map[string]any{"exit_code": *exit.ExitCode, "error": *exit.ErrorText}, nil
 				}()
 				if err != nil {
 					return nil, err
@@ -277,12 +325,47 @@ func (t *nativeWorkspaceTools) completeEditChecks(number int, mutationError stri
 	return results, nil
 }
 
-func editCheckResult(index int, directory string, receipt map[string]any) (map[string]any, error) {
-	stdout, err := os.ReadFile(filepath.Join(directory, "stdout.log"))
+func (t *nativeWorkspaceTools) relayEditCheck(ctx context.Context, fact nativeToolFact, edit, index int, directory string, request map[string]any) (map[string]any, error) {
+	// A failed mutation never reached the source command, even when confirmed on disk.
+	recorded, err := readJSONFile(filepath.Join(directory, "exit.json"))
+	if err == nil && getOf(recorded, "mutation_error") == true {
+		return verifyEditCheckReceipt(directory, request, objectOrEmpty(recorded), false)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if t.access.NativeEditCheck == nil {
+		return nil, fmt.Errorf("native edit check requires the original source host")
+	}
+	digest, err := proofcodec.CanonicalDigest(request)
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := os.ReadFile(filepath.Join(directory, "stderr.log"))
+	environment := make(map[string]string)
+	for name, value := range objectOrEmpty(request["environment"]) {
+		environment[name] = textOf(value)
+	}
+	check := workflow.NativeEditCheck{Edit: edit, Check: index + 1, Argv: extractArgs(request["argv"]), Stdin: textOf(request["stdin"]),
+		Environment: environment, SourceDigest: textOf(request["source_digest"]), RequestDigest: digest}
+	result, issueErr := t.access.NativeEditCheck(fmt.Sprintf("%s:edit:%d:%d", fact.CallID, edit, check.Check), check)
+	t.leaveExecutionWindow()
+	body, err := waitNativeCommand(ctx, result, issueErr)
+	if err != nil {
+		return nil, err
+	}
+	value, err := decodeNativeJSON(body)
+	if err != nil {
+		return nil, err
+	}
+	return verifyEditCheckReceipt(directory, request, objectOrEmpty(value), true)
+}
+
+func editCheckResult(index int, directory string, receipt map[string]any) (map[string]any, error) {
+	stdout, err := readEditCheckOutput(filepath.Join(directory, "stdout.log"))
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := readEditCheckOutput(filepath.Join(directory, "stderr.log"))
 	if err != nil {
 		return nil, err
 	}
@@ -309,22 +392,47 @@ func verifyEditCheckFacts(facts []nativeToolFact) error {
 			if err != nil {
 				return err
 			}
-			for field, value := range expected {
-				if !valuesEqual(request[field], value) {
-					return fmt.Errorf("edit check %s differs from its original issued mutation", field)
-				}
+			if err := verifyEditCheckRequest(request, expected); err != nil {
+				return err
 			}
-			if textOf(request["source_digest"]) == "" || textOf(request["environment_digest"]) == "" {
+			if textOf(request["source_digest"]) == "" || fact.CallID == "" && textOf(request["environment_digest"]) == "" {
 				return fmt.Errorf("edit check lacks original workspace/environment inputs")
 			}
 			receipt, err := editCheckReceipt(directory, request)
 			if err != nil {
 				return err
 			}
-			if getOf(receipt, "environment_identity") != nil && !valuesEqual(receipt["environment_identity"], request["environment_digest"]) {
+			if fact.CallID == "" && getOf(receipt, "environment_identity") != nil && !proofcodec.ValuesEqual(receipt["environment_identity"], request["environment_digest"]) {
 				return fmt.Errorf("edit check environment differs from its actual execution")
 			}
 		}
 	}
 	return nil
+}
+
+func verifyEditCheckRequest(request, expected map[string]any) error {
+	for field, value := range expected {
+		if !proofcodec.ValuesEqual(request[field], value) {
+			return fmt.Errorf("edit check %s differs from its original issued mutation", field)
+		}
+	}
+	return nil
+}
+
+// Check receipts bind the complete streams; tool responses include a bounded preview.
+func readEditCheckOutput(path string) ([]byte, error) {
+	const preview = 16 * 1024
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, preview+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > preview {
+		body = append(body[:preview], []byte("\n[output truncated; complete stream retained in check evidence]")...)
+	}
+	return body, nil
 }

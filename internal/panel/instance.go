@@ -3,11 +3,14 @@
 package panel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"formal-gates/internal/app"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -62,20 +65,6 @@ func instancePaths() (lock, record string, err error) {
 	return filepath.Join(dir, "panel-instance.lock"), filepath.Join(dir, "panel-instance.json"), nil
 }
 
-// InstanceLockPath is the canonical machine-wide singleton lock path, exported
-// so owners outside this package can probe the same lock object.
-func InstanceLockPath() (string, error) {
-	lock, _, err := instancePaths()
-	return lock, err
-}
-
-// InstanceRecordPath is the machine-wide descriptor record, exported so
-// callers and tests can observe the singleton without duplicating its layout.
-func InstanceRecordPath() (string, error) {
-	_, record, err := instancePaths()
-	return record, err
-}
-
 // ServiceHandle is one caller's view of the shared service: either the
 // owner (Server non-nil) or a delegate that only holds the descriptor.
 type ServiceHandle struct {
@@ -86,7 +75,9 @@ type ServiceHandle struct {
 }
 
 // Owned reports whether this process runs the service.
-func (h *ServiceHandle) Owned() bool { return h.Server != nil }
+func (h *ServiceHandle) Owned() bool {
+	return h.Server != nil
+}
 
 // Release is idempotent cleanup for an owner after its Serve loop returns:
 // the record is removed only while this service still holds the lock.
@@ -107,7 +98,7 @@ func (h *ServiceHandle) Release() {
 // starting or serving, so delegates only wait for its record to become usable;
 // if that owner dies before publishing one, the waiter takes the same lock and
 // becomes the owner itself.
-func PrepareService(ctx context.Context, home string) (*ServiceHandle, error) {
+func PrepareService(ctx context.Context, home string, dependencies app.Dependencies) (*ServiceHandle, error) {
 	lockPath, recordPath, err := instancePaths()
 	if err != nil {
 		return nil, err
@@ -119,7 +110,7 @@ func PrepareService(ctx context.Context, home string) (*ServiceHandle, error) {
 			return nil, err
 		}
 		var instance Instance
-		instance, unlock, err = WaitOrAcquire(ctx)
+		instance, unlock, err = waitOrAcquire(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -127,13 +118,13 @@ func PrepareService(ctx context.Context, home string) (*ServiceHandle, error) {
 			return &ServiceHandle{Instance: instance}, nil
 		}
 	}
-	return ownService(home, unlock, recordPath)
+	return ownService(home, unlock, recordPath, dependencies)
 }
 
 // ownService starts the in-process service under an already-held lock and
 // publishes its descriptor record.
-func ownService(home string, unlock func(), recordPath string) (*ServiceHandle, error) {
-	server, err := NewServer(home)
+func ownService(home string, unlock func(), recordPath string, dependencies app.Dependencies) (*ServiceHandle, error) {
+	server, err := NewServer(home, dependencies)
 	if err != nil {
 		unlock()
 		return nil, err
@@ -160,25 +151,21 @@ func ownService(home string, unlock func(), recordPath string) (*ServiceHandle, 
 	return handle, nil
 }
 
-// WaitOrAcquire waits for the live owner's descriptor. If the starting owner
+// waitOrAcquire waits for the live owner's descriptor. If the starting owner
 // dies before its record becomes usable, the waiter acquires the same kernel
 // lock itself and returns it — the caller then takes over through the normal
 // owner path instead of waiting on a dead record forever.
-func WaitOrAcquire(ctx context.Context) (Instance, func(), error) {
+func waitOrAcquire(ctx context.Context) (Instance, func(), error) {
 	lockPath, recordPath, err := instancePaths()
 	if err != nil {
 		return Instance{}, nil, err
 	}
 	for {
-		body, err := os.ReadFile(recordPath)
-		if err == nil {
-			var instance Instance
-			if json.Unmarshal(body, &instance) == nil && instance.Addr != "" && instance.Token != "" {
-				if instanceReady(ctx, instance) {
-					return instance, nil, nil
-				}
-			}
+		instance, err := readInstance(recordPath)
+		if err == nil && instance.Addr != "" && instance.Token != "" && instanceReady(ctx, instance) {
+			return instance, nil, nil
 		}
+
 		// A free lock means the starting owner is gone; the kernel decides.
 		unlock, err := coordination.AcquirePath(lockPath, "panel service")
 		if err == nil {
@@ -207,13 +194,7 @@ func OpenWindowOn(ctx context.Context, instance Instance, root, intakePath, runI
 // whether the project's configuration happens to parse right now, so a bad
 // config file cannot masquerade as a dead service.
 func instanceReady(ctx context.Context, instance Instance) bool {
-	request, err := http.NewRequestWithContext(ctx, "GET", "http://"+instance.Addr+"/api/instance", nil)
-	if err != nil {
-		return false
-	}
-	request.Host = instance.Addr
-	request.Header.Set("X-Formal-Gates-Token", instance.Token)
-	response, err := http.DefaultClient.Do(request)
+	response, err := requestInstance(ctx, instance, "GET", "/api/instance", nil)
 	if err != nil {
 		return false
 	}
@@ -251,16 +232,7 @@ func (h *ServiceHandle) OpenWindow(ctx context.Context, root, intakePath, runID,
 	if err != nil {
 		return WindowDescriptor{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, "POST",
-		"http://"+h.Instance.Addr+"/api/windows/open", strings.NewReader(string(body)))
-	if err != nil {
-		return WindowDescriptor{}, err
-	}
-	request.Host = h.Instance.Addr
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Origin", "http://"+h.Instance.Addr)
-	request.Header.Set("X-Formal-Gates-Token", h.Instance.Token)
-	response, err := http.DefaultClient.Do(request)
+	response, err := requestInstance(ctx, h.Instance, "POST", "/api/windows/open", body)
 	if err != nil {
 		return WindowDescriptor{}, err
 	}
@@ -278,54 +250,15 @@ func (h *ServiceHandle) OpenWindow(ctx context.Context, root, intakePath, runID,
 	return reply.WindowDescriptor, nil
 }
 
-// CloseWindow asks the service to resolve and close one window; lifecycle
-// clients use it when their own side cannot keep the window usable.
-func (h *ServiceHandle) CloseWindow(ctx context.Context, id string) error {
-	body, err := json.Marshal(map[string]string{"window": id})
-	if err != nil {
-		return err
-	}
-	request, err := http.NewRequestWithContext(ctx, "POST",
-		"http://"+h.Instance.Addr+"/api/window/close", strings.NewReader(string(body)))
-	if err != nil {
-		return err
-	}
-	request.Host = h.Instance.Addr
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Origin", "http://"+h.Instance.Addr)
-	request.Header.Set("X-Formal-Gates-Token", h.Instance.Token)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("close window: status %d", response.StatusCode)
-	}
-	return nil
-}
-
-// WindowStatus reads one window's open flag and resolved result.
-func (h *ServiceHandle) WindowStatus(ctx context.Context, id string) (bool, *Result, error) {
-	return h.windowStatus(ctx, id, false)
-}
+var errUnknownWindow = errors.New("window status: unknown window")
 
 // WaitWindowOn waits on the original session result without periodic polling.
 func WaitWindowOn(ctx context.Context, instance Instance, id string) (bool, *Result, error) {
-	return (&ServiceHandle{Instance: instance}).windowStatus(ctx, id, true)
+	return (&ServiceHandle{Instance: instance}).windowStatus(ctx, url.Values{"window": {id}, "wait": {"true"}})
 }
 
-func (h *ServiceHandle) windowStatus(ctx context.Context, id string, wait bool) (bool, *Result, error) {
-	address := "http://" + h.Instance.Addr + "/api/window?window=" + id
-	if wait {
-		address += "&wait=true"
-	}
-	request, err := http.NewRequestWithContext(ctx, "GET", address, nil)
-	if err != nil {
-		return false, nil, err
-	}
-	request.Host = h.Instance.Addr
-	response, err := http.DefaultClient.Do(request)
+func (h *ServiceHandle) windowStatus(ctx context.Context, query url.Values) (bool, *Result, error) {
+	response, err := requestInstance(ctx, h.Instance, "GET", "/api/window?"+query.Encode(), nil)
 	if err != nil {
 		return false, nil, err
 	}
@@ -338,57 +271,76 @@ func (h *ServiceHandle) windowStatus(ctx context.Context, id string, wait bool) 
 	if err := json.NewDecoder(response.Body).Decode(&view); err != nil {
 		return false, nil, err
 	}
+	if response.StatusCode == http.StatusNotFound {
+		return false, nil, errUnknownWindow
+	}
 	if response.StatusCode != http.StatusOK {
 		return false, nil, fmt.Errorf("window status: %s", view.Error)
 	}
 	return view.Open, view.Result, nil
 }
 
-// SelectOpenIntake closes an existing window for an already recorded choice.
-// It neither starts a service nor opens a window when no panel is active.
-func SelectOpenIntake(ctx context.Context, root, intakePath, configuration string) error {
-	canonical, err := CanonicalRoot(root)
+// openIntake identifies an intake on the live panel service. It neither starts
+// a service nor opens a window; live is false when no panel is active.
+func openIntake(ctx context.Context, root, intakePath string) (identity windowSelectRequest, instance Instance, live bool, err error) {
+	identity.Root, err = CanonicalRoot(root)
 	if err != nil {
-		return err
+		return identity, instance, false, err
 	}
 	if !filepath.IsAbs(intakePath) {
-		intakePath = filepath.Join(canonical, intakePath)
+		intakePath = filepath.Join(identity.Root, intakePath)
 	}
-	intakePath, err = CanonicalRoot(intakePath)
+	identity.Intake, err = CanonicalRoot(intakePath)
 	if err != nil {
-		return err
+		return identity, instance, false, err
 	}
 	_, recordPath, err := instancePaths()
 	if err != nil {
-		return err
+		return identity, instance, false, err
 	}
-	data, err := os.ReadFile(recordPath)
+	instance, err = readInstance(recordPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return identity, instance, false, nil
 	}
+	if err != nil {
+		return identity, instance, false, err
+	}
+	return identity, instance, instanceReady(ctx, instance), nil
+}
+
+// WaitOpenIntake waits on an intake's open window, calling waiting before it
+// does. The result is nil when the intake has no open window.
+func WaitOpenIntake(ctx context.Context, root, intakePath string, waiting func()) (*Result, error) {
+	identity, instance, live, err := openIntake(ctx, root, intakePath)
+	if err != nil || !live {
+		return nil, err
+	}
+	service := &ServiceHandle{Instance: instance}
+	window := url.Values{"root": {identity.Root}, "intake": {identity.Intake}}
+	_, result, err := service.windowStatus(ctx, window)
+	if err == nil && result == nil {
+		waiting()
+		window.Set("wait", "true")
+		_, result, err = service.windowStatus(ctx, window)
+	}
+	if errors.Is(err, errUnknownWindow) {
+		return nil, nil
+	}
+	return result, err
+}
+
+// SelectOpenIntake closes an existing window for an already recorded choice.
+func SelectOpenIntake(ctx context.Context, root, intakePath, configuration string) error {
+	request, instance, live, err := openIntake(ctx, root, intakePath)
+	if err != nil || !live {
+		return err
+	}
+	request.Configuration = configuration
+	body, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
-	var instance Instance
-	if err := json.Unmarshal(data, &instance); err != nil {
-		return err
-	}
-	if !instanceReady(ctx, instance) {
-		return nil
-	}
-	body, err := json.Marshal(windowSelectRequest{Root: canonical, Intake: intakePath, Configuration: configuration})
-	if err != nil {
-		return err
-	}
-	request, err := http.NewRequestWithContext(ctx, "POST", "http://"+instance.Addr+"/api/window/select", strings.NewReader(string(body)))
-	if err != nil {
-		return err
-	}
-	request.Host = instance.Addr
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Origin", "http://"+instance.Addr)
-	request.Header.Set("X-Formal-Gates-Token", instance.Token)
-	response, err := http.DefaultClient.Do(request)
+	response, err := requestInstance(ctx, instance, "POST", "/api/window/select", body)
 	if err != nil {
 		return err
 	}
@@ -403,4 +355,27 @@ func SelectOpenIntake(ctx context.Context, root, intakePath, configuration strin
 		return fmt.Errorf("select open intake: %s", reply.Error)
 	}
 	return nil
+}
+
+func readInstance(path string) (Instance, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Instance{}, err
+	}
+	var instance Instance
+	err = json.Unmarshal(data, &instance)
+	return instance, err
+}
+func requestInstance(ctx context.Context, instance Instance, method, path string, body []byte) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://"+instance.Addr+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Host = instance.Addr
+	request.Header.Set("X-Formal-Gates-Token", instance.Token)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "http://"+instance.Addr)
+	}
+	return http.DefaultClient.Do(request)
 }

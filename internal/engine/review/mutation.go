@@ -14,17 +14,11 @@ import (
 // 函数只做账目变换。存在未占用的授权时拒绝——用户每次只授权恰好一轮，
 // 不得预先累计。
 func AppendAuthorization(set Set, runID string, action Action, reason string) (Set, error) {
-	if err := Validate(runID, set); err != nil {
-		return Set{}, err
-	}
 	series, err := set.seriesFor(action)
 	if err != nil {
 		return Set{}, err
 	}
 	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return Set{}, fmt.Errorf("review: %s extra round authorization requires a non-empty reason", action)
-	}
 	if _, ok := availableAuthorization(*series); ok {
 		return Set{}, fmt.Errorf("review: %s has an unconsumed extra-round authorization; consume the granted round before requesting another", action)
 	}
@@ -41,14 +35,9 @@ func AppendAuthorization(set Set, runID string, action Action, reason string) (S
 	return set, nil
 }
 
-// BindDispatch 把一个 dispatch 绑到第一条干净授权槽上（既无有效结果占用，
-// 也不承载任何在途派发——"在途"＝未落定，判定谓词由协议层传入）；没有
-// 干净槽时拒绝。绑定是背书行为，只发生在需要背书的放行上（签发闸的背书
-// 形）；容量自洽的签出不绑槽，不消费用户的授权。
-func BindDispatch(set Set, runID string, action Action, dispatchID string, live func(dispatchID string) bool) (Set, error) {
-	if err := Validate(runID, set); err != nil {
-		return Set{}, err
-	}
+// BindDispatch assigns an extra round to the first authorization available to
+// this dispatch. An accepted result or an in-flight dispatch occupies its slot.
+func BindDispatch(set Set, runID string, action Action, dispatchID string, inFlight map[string]bool) (Set, error) {
 	series, err := set.seriesFor(action)
 	if err != nil {
 		return Set{}, err
@@ -56,7 +45,7 @@ func BindDispatch(set Set, runID string, action Action, dispatchID string, live 
 	if strings.TrimSpace(dispatchID) == "" {
 		return Set{}, fmt.Errorf("review: dispatch binding for %s requires a dispatch id", action)
 	}
-	index, ok := bindableAuthorization(*series, live)
+	index, ok := bindableAuthorization(*series, inFlight)
 	if !ok {
 		return Set{}, fmt.Errorf("review: %s has no unoccupied extra-round authorization for dispatch %s", action, dispatchID)
 	}
@@ -73,12 +62,9 @@ func BindDispatch(set Set, runID string, action Action, dispatchID string, live 
 // 发未绑定（容量自洽的签出不绑槽）时换新保持未绑定。不存在原槽时不另选
 // 槽——换新不得抢占其他在途派发可依赖的干净槽。
 func BindReplacementDispatch(set Set, runID string, action Action, oldDispatchID, newDispatchID string) Set {
-	if err := Validate(runID, set); err != nil {
-		return set
-	}
 	series, err := set.seriesFor(action)
 	if err != nil {
-		return set
+		panic(err)
 	}
 	if execution, exists := series.DispatchRounds[oldDispatchID]; exists {
 		series.DispatchRounds = maps.Clone(series.DispatchRounds)
@@ -113,9 +99,6 @@ func RecordCandidate(set Set, runID string, action Action, dispatch Dispatch, re
 	if err != nil {
 		return Set{}, EffectiveStatus{}, err
 	}
-	if err := Validate(runID, set); err != nil {
-		return Set{}, EffectiveStatus{}, err
-	}
 	if strings.TrimSpace(dispatch.ID) == "" {
 		return Set{}, EffectiveStatus{}, fmt.Errorf("review: %s candidate requires a dispatch binding", action)
 	}
@@ -148,8 +131,8 @@ func RecordCandidate(set Set, runID string, action Action, dispatch Dispatch, re
 	// Whole-result invalidation can free automatic capacity before a bound
 	// result arrives. It may use that capacity under its original limit; its
 	// authorization remains unoccupied unless the result explicitly uses it.
-	if authorizationID == "" && execution.Completed >= limit && series.Completed < limit {
-		execution.Completed = series.Completed
+	if authorizationID == "" && execution.Completed >= limit && series.LimitedRounds() < limit {
+		execution.Completed = series.LimitedRounds()
 		series.DispatchRounds = maps.Clone(series.DispatchRounds)
 		series.DispatchRounds[dispatch.ID] = execution
 	}
@@ -197,7 +180,7 @@ func RecordCandidate(set Set, runID string, action Action, dispatch Dispatch, re
 	return set, series.Effective, nil
 }
 
-// ApplyCorrection 施加一条用户纠正：先做 CAS 与精确绑定校验，再按决定分派
+// ApplyCorrection 施加一条用户纠正：先做精确绑定校验，再按决定分派
 // ——无先例时写首裁 Adjudication，有先例时必须精确 supersede 当前最新决定
 // 并写 CorrectionReceipt，INVALIDATE_RESULT 把整轮结果判为失效。product-
 // review 的 effective 由 PASS 变阻塞时，start-readiness 的投影被级联刷为
@@ -221,14 +204,8 @@ func ApplyCorrection(set Set, runID, requirementRevision string, input Correctio
 	if !input.UserAuthorized {
 		return Set{}, fmt.Errorf("review: correction requires explicit user authorization")
 	}
-	if input.Reason == "" || input.Source == "" {
-		return Set{}, fmt.Errorf("review: correction requires a non-empty reason and source")
-	}
-	if err := Validate(runID, set); err != nil {
-		return Set{}, err
-	}
-	if input.ExpectedEffectiveRevision != series.Effective.Revision {
-		return Set{}, fmt.Errorf("review: correction conflict on %s: expected effective revision %d, current revision is %d", input.Action, input.ExpectedEffectiveRevision, series.Effective.Revision)
+	if input.Source == "" {
+		return Set{}, fmt.Errorf("review: correction requires a non-empty source")
 	}
 	candidate, ok := candidateByDigest(*series, input.ResultDigest)
 	if !ok || candidate.DispatchID != input.DispatchID || candidate.RequirementRevision != input.RequirementRevision {
@@ -271,6 +248,9 @@ func invalidateResult(series *Series, runID string, candidate RawCandidate, inpu
 	if input.Severity != "" || input.SeverityRationale != "" || input.Supersedes != "" {
 		return CorrectionReceipt{}, false, fmt.Errorf("review: whole-result invalidation does not take severity or supersedes")
 	}
+	if input.Reason == "" {
+		return CorrectionReceipt{}, false, fmt.Errorf("review: whole-result invalidation requires a non-empty reason")
+	}
 	if !validInvalidity(input.Invalidity) {
 		return CorrectionReceipt{}, false, fmt.Errorf("review: whole-result invalidation must classify invalidity as INVALID, INCOMPLETE, STALE, or MISBOUND")
 	}
@@ -290,15 +270,23 @@ func invalidateResult(series *Series, runID string, candidate RawCandidate, inpu
 	return receipt, invalidatesEffective, nil
 }
 
-// correctFinding 处理 finding 级纠正：目标必须是未被整轮排除、且需求
-// revision 等于当前需求 revision 的候选；首裁不得带 supersedes，后续纠正
-// 必须精确命中当前最新决定。变更就地写入 series。
-func correctFinding(series *Series, runID, requirementRevision string, candidate RawCandidate, input CorrectionInput, previousStatus string, previousImpact []string, nextRevision int) error {
+// ValidateCorrectionTarget 判断候选中的 finding 还能否改变处置：候选须绑
+// 定 requirementRevision，且未被整轮排除。
+func ValidateCorrectionTarget(s Series, candidate RawCandidate, requirementRevision string) error {
 	if candidate.RequirementRevision != requirementRevision {
 		return fmt.Errorf("review: correction is stale: the target must be a recorded candidate bound to the current requirement revision")
 	}
-	if ResultExcluded(*series, candidate.ResultDigest) {
+	if ResultExcluded(s, candidate.ResultDigest) {
 		return fmt.Errorf("review: result %s was invalidated as a whole; its findings can no longer be corrected", candidate.ResultDigest)
+	}
+	return nil
+}
+
+// correctFinding 处理 finding 级纠正：首裁不得带 supersedes，后续纠正必须
+// 精确命中当前最新决定。变更就地写入 series。
+func correctFinding(series *Series, runID, requirementRevision string, candidate RawCandidate, input CorrectionInput, previousStatus string, previousImpact []string, nextRevision int) error {
+	if err := ValidateCorrectionTarget(*series, candidate, requirementRevision); err != nil {
+		return err
 	}
 	finding, ok := findingByID(candidate, input.FindingID)
 	if !ok {
@@ -364,7 +352,7 @@ func correctFinding(series *Series, runID, requirementRevision string, candidate
 func StaleSeries(set Set, action Action, source string, freshFloor uint64) Set {
 	series, err := set.seriesFor(action)
 	if err != nil {
-		return set
+		panic(err)
 	}
 	series.Effective.Status = statusPending
 	series.Effective.Source = source
@@ -374,6 +362,19 @@ func StaleSeries(set Set, action Action, source string, freshFloor uint64) Set {
 	series.Effective.DownstreamImpact = downstreamImpact(action)
 	series.FreshFloor = freshFloor
 	series.FreshOwed = true
+	return set
+}
+
+// RestartRounds starts a new round epoch at a user-initiated requirement
+// redo: earlier rounds no longer consume the automatic limit and the redo
+// needs no extra authorization. Finding-driven revisions keep their epoch.
+func RestartRounds(set Set, action Action, revision uint64) Set {
+	series, err := set.seriesFor(action)
+	if err != nil {
+		panic(err)
+	}
+	series.RoundEpoch = revision
+	refresh(series)
 	return set
 }
 
@@ -413,7 +414,7 @@ func ReleaseUpstreamVoid(set *Set) {
 func DischargeFreshOwed(set Set, action Action) Set {
 	series, err := set.seriesFor(action)
 	if err != nil {
-		return set
+		panic(err)
 	}
 	series.FreshOwed = false
 	return set
@@ -425,7 +426,7 @@ func DischargeFreshOwed(set Set, action Action) Set {
 func IssueRound(set Set, action Action) Set {
 	series, err := set.seriesFor(action)
 	if err != nil {
-		return set
+		panic(err)
 	}
 	series.Issued++
 	return set
@@ -520,6 +521,11 @@ func newCorrectionReceipt(runID string, candidate RawCandidate, input Correction
 
 // ValidateResult checks reviewer content before independent Operator admission.
 func ValidateResult(action Action, result Result) error {
+	for _, finding := range result.Findings {
+		if err := ValidateFindingTitle(finding.Title); err != nil {
+			return err
+		}
+	}
 	_, err := resultFindings(action, result)
 	return err
 }

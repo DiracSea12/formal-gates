@@ -1,4 +1,4 @@
-package validate
+package validate_test
 
 import (
 	"bytes"
@@ -11,12 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/prompts"
+	"formal-gates/internal/validate"
 )
 
 // TestComposeStandaloneGatePrompt covers detached gate prompt: it reuses
@@ -29,11 +30,11 @@ func TestComposeStandaloneGatePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	context, err := CaptureStandaloneGateContext(root, "git", "")
+	context, err := validate.CaptureStandaloneGateContext(root, "git", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := ComposeStandaloneGatePrompt(catalog, "quality", context)
+	prompt, err := validate.ComposeStandaloneGatePrompt(catalog, "quality", context, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,14 +59,14 @@ func TestComposeStandaloneGatePrompt(t *testing.T) {
 	if !strings.Contains(prompt, "[Shared reviewer contract]") {
 		t.Fatalf("standalone prompt must reuse the shared reviewer contract: %s", prompt)
 	}
-	if _, err := ComposeStandaloneGatePrompt(catalog, "missing", context); err == nil {
+	if _, err := validate.ComposeStandaloneGatePrompt(catalog, "missing", context, 0); err == nil {
 		t.Fatal("unknown standalone gate was accepted")
 	}
-	if _, err := CaptureStandaloneGateContext(root, "mercurial", ""); err == nil {
+	if _, err := validate.CaptureStandaloneGateContext(root, "mercurial", ""); err == nil {
 		t.Fatal("unsupported standalone VCS was accepted")
 	}
 	context.Scope = "internal/cli"
-	scoped, err := ComposeStandaloneGatePrompt(catalog, "quality", context)
+	scoped, err := validate.ComposeStandaloneGatePrompt(catalog, "quality", context, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,18 +80,18 @@ func TestComposeStandaloneGatePrompt(t *testing.T) {
 func TestValidateStandaloneGateResult(t *testing.T) {
 	for _, item := range []struct{ name, raw, status, wantErr string }{
 		{"empty completed review", `{"findings":[]}`, "PASS", ""},
-		{"advisory findings", `{"findings":[{"severity":"P2","message":"suggestion"},{"severity":"P3","message":"minor"}]}`, "PASS", ""},
-		{"blocking finding", `{"findings":[{"severity":"P1","message":"blocker"}]}`, "FAIL", ""},
-		{"highest severity", `{"findings":[{"severity":"P0","message":"blocking error"}]}`, "FAIL", ""},
+		{"advisory findings", `{"findings":[{"title":"Review finding","severity":"P2","message":"suggestion","actualError":"The help text omits an optional command argument.","deferralImpact":"Users must look up that argument separately.","suggestedChange":"Describe the argument in help."},{"title":"Review finding","severity":"P3","message":"minor","actualError":"Two help labels use different wording for the same result.","deferralImpact":"Users need to infer that the labels mean the same thing.","suggestedChange":"Use consistent wording for the result."}]}`, "PASS", ""},
+		{"blocking finding", `{"findings":[{"title":"Review finding","severity":"P1","message":"blocker","actualError":"The documented command cannot complete.","deferralImpact":"Users cannot finish the documented task.","suggestedChange":"Restore successful completion of the command."}]}`, "FAIL", ""},
+		{"highest severity", `{"findings":[{"title":"Review finding","severity":"P0","message":"blocking error","actualError":"The application cannot start.","deferralImpact":"No documented task is available.","suggestedChange":"Repair application startup."}]}`, "FAIL", ""},
 		{"actual inability", `{"interruptionReason":"VCS unavailable"}`, "RUNTIME_ERROR", ""},
 		{"forbidden status", `{"status":"PASS","findings":[]}`, "", "unknown field"},
-		{"inability with findings", `{"interruptionReason":"VCS unavailable","findings":[{"severity":"P2","message":"suggestion"}]}`, "", "cannot include"},
+		{"inability with findings", `{"interruptionReason":"VCS unavailable","findings":[{"title":"Review finding","severity":"P2","message":"suggestion"}]}`, "", "cannot include"},
 		{"blank inability", `{"interruptionReason":" "}`, "", "actual reason"},
 		{"missing judgment", `{}`, "", "requires findings"},
 		{"bad json", `{`, "", "not valid JSON"},
 		{"trailing object", `{"findings":[]} {}`, "", "one JSON object"},
 	} {
-		result, err := ValidateStandaloneGateResult([]byte(item.raw), StandaloneGateContext{})
+		result, err := validate.ValidateStandaloneGateResult([]byte(item.raw), validate.StandaloneGateContext{})
 		if item.wantErr != "" {
 			if err == nil || !strings.Contains(err.Error(), item.wantErr) {
 				t.Fatalf("%s: want %q, got %v", item.name, item.wantErr, err)
@@ -111,21 +112,21 @@ func TestSharedReviewerContractInjectedIntoReviewersOnly(t *testing.T) {
 		handler     string
 		action      review.Action
 		duty        string
-		mode        coverage.ReviewKind
+		mode        qa.ReviewKind
 		independent bool
 	}{
 		{"engine.review.worker.v3", review.ProductReview, "product-review", "", true},
 		{"engine.readiness.plan.v6", review.StartReadiness, "start-readiness", "", true},
-		{"engine.qa.review.rationale.v2", "", "qa-review-whitebox", coverage.ReviewWhitebox, true},
-		{"engine.qa.review.rationale.v2", "", "qa-review-blackbox", coverage.ReviewBlackbox, true},
+		{"engine.qa.review.rationale.v2", "", "qa-review-whitebox", qa.ReviewWhitebox, true},
+		{"engine.qa.review.rationale.v2", "", "qa-review-blackbox", qa.ReviewBlackbox, true},
 		{"engine.development.batch.v6", "", "development-worker", "", false},
-		{"engine.qa.execution.v4", "", "qa-execution-whitebox", coverage.ReviewWhitebox, false},
-		{"engine.qa.execution.v4", "", "qa-execution-blackbox", coverage.ReviewBlackbox, false},
+		{"engine.qa.execution.v4", "", "qa-execution-whitebox", qa.ReviewWhitebox, false},
+		{"engine.qa.execution.v4", "", "qa-execution-blackbox", qa.ReviewBlackbox, false},
 		{"engine.repair.verify.v2", "", "repair-verification", "", false},
-		{"engine.qa.design.v6", "", "qa-design-whitebox", coverage.ReviewWhitebox, false},
-		{"engine.qa.design.v6", "", "qa-design-blackbox", coverage.ReviewBlackbox, false},
+		{"engine.qa.design.v6", "", "qa-design-whitebox", qa.ReviewWhitebox, false},
+		{"engine.qa.design.v6", "", "qa-design-blackbox", qa.ReviewBlackbox, false},
 		{"engine.gate.v3", "", "gate", "", true},
-		{"engine.validation.observation.v2", "", "validation-observation", "", true},
+		{"engine.validation.observation.v3", "", "validation-observation", "", true},
 	}
 	for _, contract := range []string{"Shared judgment boundary from the installed MD.", "用户编辑后的独立审查边界。"} {
 		writeTestFile(t, filepath.Join(root, "prompts", "reviewer-base.md"), contract)
@@ -134,25 +135,29 @@ func TestSharedReviewerContractInjectedIntoReviewersOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, role := range roles {
-			input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "contract", Provider: "codex", VCS: "git", Handler: role.handler, Pending: protocol.PendingAction{ActionID: "contract:" + role.handler, AttemptID: "attempt"}}
+			input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "contract", Provider: "codex", VCS: "git", Handler: role.handler, Pending: workflow.PendingAction{ActionID: "contract:" + role.handler, AttemptID: "attempt"}}
 			input.RequirementDocument.Content = "Confirmed requirement"
+			var selectedGate *prompts.PromptDefinition
 			if role.action != "" {
-				input.Review = &protocol.WorkerReviewInput{Action: role.action, RequirementRevision: "revision"}
+				input.Review = &workflow.WorkerReviewInput{Action: role.action, RequirementRevision: "revision"}
 			} else {
-				input.Validation = &protocol.ValidationInput{Handler: role.handler}
+				input.Validation = &workflow.ValidationInput{Handler: role.handler}
 				input.Validation.Manifest.Binding.ReviewKind = role.mode
 				if role.handler == "engine.gate.v3" {
-					input.Validation.Gate = &protocol.GateInput{Gate: "quality"}
+					input.Validation.Gate = &workflow.GateInput{Gate: "quality"}
+					if gate, ok := catalog.Gate(input.Validation.Gate.Gate); ok {
+						selectedGate = &gate
+					}
 				}
-				if role.handler == "engine.validation.observation.v2" {
-					input.Validation.Observation = &protocol.ObservationInput{Findings: []protocol.ObservationFinding{{Finding: protocol.ValidationFinding{ID: "normal-behavior"}}}}
+				if role.handler == "engine.validation.observation.v3" {
+					input.Validation.Observation = &workflow.ObservationInput{GateImpacts: []workflow.ObservationGateImpact{{Gate: "quality"}}}
 				}
 				if role.handler == "engine.repair.verify.v2" {
-					input.Validation.Repair = &protocol.RepairInput{}
-					input.Validation.Contract = &coverage.CoverageContract{}
+					input.Validation.Repair = &workflow.RepairInput{}
+					input.Validation.Contract = &qa.CoverageContract{}
 				}
 			}
-			material, err := worker.Render(input, catalog)
+			material, err := worker.Render(input, catalog, selectedGate)
 			if err != nil {
 				t.Fatalf("%s: %v", role.handler, err)
 			}
@@ -241,11 +246,11 @@ func TestStandaloneComparisonPublishesOriginalValuesAndLocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	context, err := CaptureStandaloneGateContext(root, "git", "")
+	context, err := validate.CaptureStandaloneGateContext(root, "git", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, err := CaptureStandaloneGateContext(root, "git", "")
+	repeated, err := validate.CaptureStandaloneGateContext(root, "git", "")
 	if err != nil || !reflect.DeepEqual(context, repeated) {
 		t.Fatalf("repeated original capture changed: %v", err)
 	}
@@ -290,7 +295,7 @@ func TestStandaloneComparisonPublishesOriginalValuesAndLocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var captured StandaloneGateContext
+	var captured validate.StandaloneGateContext
 	if err := json.Unmarshal(saved, &captured); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +304,7 @@ func TestStandaloneComparisonPublishesOriginalValuesAndLocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := ComposeStandaloneGatePrompt(catalog, "quality", captured)
+	prompt, err := validate.ComposeStandaloneGatePrompt(catalog, "quality", captured, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,11 +340,11 @@ func TestStandaloneComparisonPublishesOriginalValuesAndLocations(t *testing.T) {
 		if fact.Kind == "read" && len(fact.Content) == 0 {
 			selector.Line = 0
 		}
-		wire, err := json.Marshal(map[string]any{"findings": []worker.Finding{{Severity: "P2", Message: "captured source", Locations: []worker.Location{selector}}}})
+		wire, err := json.Marshal(map[string]any{"findings": []worker.Finding{{Title: "Captured source", Severity: "P2", Message: "captured source", ActualError: "The source change is not explained in the review notes.", DeferralImpact: "A reviewer cannot determine whether the changed value is intentional.", SuggestedChange: "Explain the purpose of the changed source value.", Locations: []worker.Location{selector}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := ValidateStandaloneGateResult(wire, captured)
+		result, err := validate.ValidateStandaloneGateResult(wire, captured)
 		want := append([]string(nil), fact.Paths...)
 		if selector.Line != 0 {
 			want[0] = fmt.Sprintf("%s:%d", want[0], selector.Line)
@@ -348,7 +353,7 @@ func TestStandaloneComparisonPublishesOriginalValuesAndLocations(t *testing.T) {
 			t.Fatalf("original source selector %d: %+v %v", i+1, result, err)
 		}
 	}
-	if _, err := CaptureStandaloneGateContext(t.TempDir(), "git", ""); err == nil {
+	if _, err := validate.CaptureStandaloneGateContext(t.TempDir(), "git", ""); err == nil {
 		t.Fatal("native comparison failure was accepted")
 	}
 }

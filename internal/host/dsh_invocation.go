@@ -11,16 +11,27 @@ import (
 	"formal-gates/internal/atomicfile"
 )
 
+// DSHToolNamespace identifies formal-gates registrations in both DSH
+// session events and ACP tool calls, which carry bare tool names.
+func DSHToolNamespace(name string) string {
+	switch name {
+	case WorkerTool, "workspace", "submit_semantics":
+		return "formal-gates"
+	}
+	return ""
+}
+
 // DSH evidence is a native Session snapshot followed by original session/event
 // envelopes. The in-process host adapter owns decompression and cold observation.
 func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
-	body, err := atomicfile.ReadFile(ref.Transcript)
+	file, err := atomicfile.OpenRead(ref.Transcript)
 	if os.IsNotExist(err) {
-		return InvocationThread{}, InvocationTurn{}, ErrInvocationPending
+		return InvocationThread{}, InvocationTurn{}, fmt.Errorf("%w: %w", ErrInvocationPending, err)
 	}
 	if err != nil {
 		return InvocationThread{}, InvocationTurn{}, err
 	}
+	defer file.Close()
 	var header struct {
 		Header struct {
 			ID     string `json:"id"`
@@ -31,9 +42,13 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 		} `json:"header"`
 		Inherited int `json:"inheritedEventCount"`
 	}
-	scan := bufio.NewScanner(bytes.NewReader(body))
+	scan := bufio.NewScanner(file)
 	scan.Buffer(make([]byte, 4096), int(^uint(0)>>1))
-	if !scan.Scan() || json.Unmarshal(scan.Bytes(), &header) != nil || header.Header.ID != ref.Session || header.Header.Parent != ref.Parent || header.Header.Origin != "subagent" || header.Header.Seeded || header.Inherited != 0 {
+	started := scan.Scan()
+	if err := scan.Err(); err != nil {
+		return InvocationThread{}, InvocationTurn{}, err
+	}
+	if !started || json.Unmarshal(scan.Bytes(), &header) != nil || header.Header.ID != ref.Session || header.Header.Parent != ref.Parent || header.Header.Origin != "subagent" || header.Header.Seeded || header.Inherited != 0 {
 		return InvocationThread{}, InvocationTurn{}, fmt.Errorf("DSH native child header differs from its original fresh parent binding")
 	}
 	thread := InvocationThread{ID: ref.Session, ParentThreadID: ref.Parent, SourceSubagent: true, Workspace: header.Header.Cwd}
@@ -41,9 +56,10 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 	var config struct{ Model, ReasoningEffort string }
 	approval, sandbox := "", ""
 	descriptor := false
+	hasWorkspaceRoot := false
 	selected := -1
-	matched := false
 	usageLines := map[string]*bytes.Buffer{}
+	nativeCalls := map[string][]InvocationToolCall{}
 	var seq int64
 	for scan.Scan() {
 		var raw struct {
@@ -59,7 +75,14 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 		}
 		seq++
 		switch raw.Event.Type {
-		case "working-directory/change":
+		case "workspace-root/change", "working-directory/change":
+			// A workspace-root record supersedes all working-directory events.
+			// Its top-level cwd is local, even when host.cwd selects a remote target.
+			if raw.Event.Type == "workspace-root/change" {
+				hasWorkspaceRoot = true
+			} else if hasWorkspaceRoot {
+				continue
+			}
 			var value struct {
 				Cwd string `json:"cwd"`
 			}
@@ -83,7 +106,7 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 			}
 			approval = value.Policy
 			if current != nil {
-				current.ApprovalPolicy = approval
+				current.ApprovalPolicy = json.RawMessage(strconv.Quote(approval))
 			}
 		case "sandbox/mode":
 			var value struct{ Mode string }
@@ -117,19 +140,55 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 			if err := json.Unmarshal(raw.Event.Data, &value); err != nil {
 				return thread, InvocationTurn{}, err
 			}
-			thread.Turns = append(thread.Turns, InvocationTurn{ID: strconv.Itoa(value.Turn), State: "running", Model: config.Model, Effort: config.ReasoningEffort, ApprovalPolicy: approval, SandboxPolicy: json.RawMessage(strconv.Quote(sandbox))})
+			thread.Turns = append(thread.Turns, InvocationTurn{ID: strconv.Itoa(value.Turn), State: "running", Model: config.Model, Effort: config.ReasoningEffort, ApprovalPolicy: json.RawMessage(strconv.Quote(approval)), SandboxPolicy: json.RawMessage(strconv.Quote(sandbox))})
 			current = &thread.Turns[len(thread.Turns)-1]
 			usageLines[current.ID] = &bytes.Buffer{}
-		case "user/message":
-			var value struct{ Content []struct{ Type, Text string } }
+			if ref.Turn == "" || current.ID == ref.Turn {
+				selected = len(thread.Turns) - 1
+			}
+		case "tool/call", "tool/result":
+			var value struct {
+				Turn      int
+				CallID    string `json:"callId"`
+				Name      string
+				Arguments string
+				Message   struct {
+					ToolCallID string `json:"toolCallId"`
+					Content    json.RawMessage
+					IsError    *bool `json:"isError"`
+				}
+			}
 			if err := json.Unmarshal(raw.Event.Data, &value); err != nil {
 				return thread, InvocationTurn{}, err
 			}
-			if current != nil && len(value.Content) == 1 && value.Content[0].Type == "text" && InputDigest(value.Content[0].Text) == ref.InputDigest {
-				if matched {
-					return thread, InvocationTurn{}, fmt.Errorf("DSH original input was accepted more than once")
+			turnID := strconv.Itoa(value.Turn)
+			if _, known := usageLines[turnID]; !known {
+				return thread, InvocationTurn{}, fmt.Errorf("DSH tool event has no original turn")
+			}
+			if raw.Event.Type == "tool/call" {
+				if value.CallID == "" || value.Name == "" {
+					return thread, InvocationTurn{}, fmt.Errorf("DSH tool call has no original identity or name")
 				}
-				selected, matched = len(thread.Turns)-1, true
+				call := InvocationToolCall{Type: "tool/call", CallID: value.CallID, Namespace: DSHToolNamespace(value.Name), Name: value.Name, Arguments: value.Arguments}
+				nativeCalls[turnID] = append(nativeCalls[turnID], call)
+			} else {
+				for i := range nativeCalls[turnID] {
+					call := &nativeCalls[turnID][i]
+					if call.CallID != value.Message.ToolCallID {
+						continue
+					}
+					output := map[string]any{"turn": value.Turn, "toolCallId": value.Message.ToolCallID}
+					if len(value.Message.Content) != 0 {
+						output["content"] = value.Message.Content
+					}
+					if value.Message.IsError != nil {
+						output["isError"] = *value.Message.IsError
+					}
+					call.Output, err = json.Marshal(output)
+					if err != nil {
+						return thread, InvocationTurn{}, err
+					}
+				}
 			}
 		case "turn/end":
 			var value struct {
@@ -167,10 +226,11 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 	if !descriptor {
 		return thread, InvocationTurn{}, fmt.Errorf("DSH native child descriptor is unavailable")
 	}
-	if !matched {
+	if selected < 0 {
 		return thread, InvocationTurn{}, ErrInvocationPending
 	}
 	turn := &thread.Turns[selected]
+	thread.NativeCalls = nativeCalls[turn.ID]
 	if turn.Model == "" {
 		if turn.State == "running" {
 			return thread, *turn, ErrInvocationPending
@@ -178,14 +238,13 @@ func (ref Invocation) observeDSH() (InvocationThread, InvocationTurn, error) {
 		return thread, *turn, fmt.Errorf("DSH original terminal turn has no native model selection")
 	}
 	if ref.Turn != "" && ref.Turn != turn.ID {
-		return thread, InvocationTurn{}, fmt.Errorf("DSH original input belongs to another turn")
+		return thread, InvocationTurn{}, fmt.Errorf("DSH original native turn differs")
 	}
 	if lines := usageLines[turn.ID]; lines.Len() > 0 {
-		turn.Usage, err = parseDSHTranscript(bytes.NewReader(lines.Bytes()))
-		if err != nil {
-			return thread, InvocationTurn{}, err
+		if usage, err := parseDSHTranscript(bytes.NewReader(lines.Bytes())); err == nil {
+			turn.Usage = usage
+			turn.UsageAvailable = true
 		}
-		turn.UsageAvailable = true
 	}
 	return thread, *turn, nil
 }

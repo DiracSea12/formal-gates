@@ -1,0 +1,527 @@
+{
+ "input": {
+  "inputCodec": "codec.any.in",
+  "outputCodec": "codec.any.out",
+  "runId": "run",
+  "handler": "engine.qa.review.rationale.v2",
+  "provider": "codex",
+  "pending": {
+   "actionId": "review",
+   "attemptId": "attempt"
+  },
+  "requirementDocument": {
+   "requirements": [
+    {
+     "id": "REQ-001",
+     "requirement": "`node labels.mjs <输入文件>` 按 UTF-8 读取文件，把每个非空白行按现有标签规则转换（去掉前后空白并转为大写），每行向标准输出写一行文字，不带 JSON 结构，顺序与原文件一致。空白行跳过。Windows 换行和 Unix 换行的文件结果相同。"
+    },
+    {
+     "id": "REQ-002",
+     "requirement": "加上 `--unique` 时，转换后相同的标签只保留第一次出现的那一行。不加时重复行照常输出。"
+    },
+    {
+     "id": "REQ-003",
+     "requirement": "加上 `--out <输出文件>` 时，结果写入该文件，标准输出为空。输出文件可以就是输入文件。写入中途失败时，原来的输出文件内容保持不变，目录里不留下临时文件。"
+    },
+    {
+     "id": "REQ-004",
+     "requirement": "错误时标准输出为空，标准错误只有一行说明，不输出调用栈。参数错误退出码为 2，读写失败退出码为 1。选项可以写在输入文件之前或之后。"
+    }
+   ]
+  },
+  "validation": {
+   "handler": "engine.qa.review.rationale.v2",
+   "reviewScope": "AFFECTED",
+   "manifest": {
+    "binding": {
+     "runId": "run",
+     "requirementRevision": "requirement",
+     "solutionRevision": "solution",
+     "reviewKind": "BLACKBOX",
+     "routeScope": "route",
+     "topologyScope": "topology"
+    },
+    "sources": [
+     "REQ-001",
+     "REQ-002",
+     "REQ-003",
+     "REQ-004"
+    ],
+    "points": [
+     {
+      "pointId": "AC-001",
+      "observableBehavior": "文件内容为 ` abc `、空行、`Def` 三行时，标准输出依次是 `ABC` 和 `DEF` 两行，标准错误为空，退出码为 0。",
+      "oracle": "文件内容为 ` abc `、空行、`Def` 三行时，标准输出依次是 `ABC` 和 `DEF` 两行，标准错误为空，退出码为 0。"
+     },
+     {
+      "pointId": "AC-002",
+      "observableBehavior": "同样内容改用 Windows 换行，且最后一行没有换行符时，输出与 AC-001 完全相同。",
+      "oracle": "同样内容改用 Windows 换行，且最后一行没有换行符时，输出与 AC-001 完全相同。"
+     },
+     {
+      "pointId": "AC-003",
+      "observableBehavior": "文件为空或只有空白行时，标准输出为空，标准错误为空，退出码为 0。",
+      "oracle": "文件为空或只有空白行时，标准输出为空，标准错误为空，退出码为 0。"
+     },
+     {
+      "pointId": "AC-004",
+      "observableBehavior": "文件内容为 `abc`、`ABC `、`x` 三行时，加 `--unique` 输出 `ABC`、`X` 两行；不加时输出 `ABC`、`ABC`、`X` 三行。",
+      "oracle": "文件内容为 `abc`、`ABC `、`x` 三行时，加 `--unique` 输出 `ABC`、`X` 两行；不加时输出 `ABC`、`ABC`、`X` 三行。"
+     },
+     {
+      "pointId": "AC-005",
+      "observableBehavior": "`node labels.mjs in.txt --out out.txt` 成功后，`out.txt` 的内容与不加 `--out` 时的标准输出逐字节相同，标准输出和标准错误为空，退出码为 0。",
+      "oracle": "`node labels.mjs in.txt --out out.txt` 成功后，`out.txt` 的内容与不加 `--out` 时的标准输出逐字节相同，标准输出和标准错误为空，退出码为 0。"
+     },
+     {
+      "pointId": "AC-006",
+      "observableBehavior": "`node labels.mjs in.txt --out in.txt` 成功后，`in.txt` 变为转换结果，内容完整。",
+      "oracle": "`node labels.mjs in.txt --out in.txt` 成功后，`in.txt` 变为转换结果，内容完整。"
+     },
+     {
+      "pointId": "AC-010",
+      "observableBehavior": "`--out` 指向一个已存在的目录，使最后的替换失败时，标准输出为空，标准错误是一行以 `error: ` 开头的说明，退出码为 1，该目录及其中的文件不变，它所在的目录里没有多出临时文件。输入文件不存在而 `--out` 指向已有文件时，该文件内容不变。",
+      "oracle": "`--out` 指向一个已存在的目录，使最后的替换失败时，标准输出为空，标准错误是一行以 `error: ` 开头的说明，退出码为 1，该目录及其中的文件不变，它所在的目录里没有多出临时文件。输入文件不存在而 `--out` 指向已有文件时，该文件内容不变。"
+     },
+     {
+      "pointId": "AC-007",
+      "observableBehavior": "缺少输入文件、多给一个文件参数、`--out` 后面没有文件名、出现未知选项时，标准错误是一行 `usage: node labels.mjs <input> [--unique] [--out <file>]`，退出码为 2。",
+      "oracle": "缺少输入文件、多给一个文件参数、`--out` 后面没有文件名、出现未知选项时，标准错误是一行 `usage: node labels.mjs <input> [--unique] [--out <file>]`，退出码为 2。"
+     },
+     {
+      "pointId": "AC-008",
+      "observableBehavior": "输入文件不存在时，标准错误是一行以 `error: ` 开头的说明，退出码为 1，且不创建输出文件。",
+      "oracle": "输入文件不存在时，标准错误是一行以 `error: ` 开头的说明，退出码为 1，且不创建输出文件。"
+     },
+     {
+      "pointId": "AC-009",
+      "observableBehavior": "现有命令 `node label.mjs \" abc \"` 的输出、错误提示和退出码与现在完全相同。",
+      "oracle": "现有命令 `node label.mjs \" abc \"` 的输出、错误提示和退出码与现在完全相同。"
+     },
+     {
+      "pointId": "AC-011",
+      "observableBehavior": "`--unique` 和 `--out out.txt` 写在输入文件之前与写在之后，`out.txt` 的内容、标准输出、标准错误和退出码都相同，退出码为 0。",
+      "oracle": "`--unique` 和 `--out out.txt` 写在输入文件之前与写在之后，`out.txt` 的内容、标准输出、标准错误和退出码都相同，退出码为 0。"
+     }
+    ],
+    "cases": [
+     {
+      "caseId": "case-1"
+     },
+     {
+      "caseId": "case-2"
+     },
+     {
+      "caseId": "case-3"
+     },
+     {
+      "caseId": "case-4"
+     },
+     {
+      "caseId": "case-5"
+     },
+     {
+      "caseId": "case-6"
+     },
+     {
+      "caseId": "case-7"
+     },
+     {
+      "caseId": "case-8"
+     },
+     {
+      "caseId": "case-9"
+     },
+     {
+      "caseId": "case-10"
+     },
+     {
+      "caseId": "case-11"
+     },
+     {
+      "caseId": "case-12"
+     },
+     {
+      "caseId": "case-13"
+     },
+     {
+      "caseId": "case-14"
+     },
+     {
+      "caseId": "case-15"
+     },
+     {
+      "caseId": "case-16"
+     },
+     {
+      "scenario": "BOUNDARY",
+      "caseId": "case-17",
+      "publicEntry": "命令行 `node labels.mjs in.txt`，初始工作目录为本用例专用目录。",
+      "preconditions": "专用目录中有 in.txt，字节为 UTF-8、LF 换行：第 1 行为 0x20 0x20 `caf` 0xC3 0xA9（即 é，U+00E9）` ` 0xE4 0xB8 0xAD（中）0xE6 0x96 0x87（文）0x20 0x20 LF；第 2 行为 LF（空行）；第 3 行为 0x20 0x20 `na` 0xC3 0xAF（即 ï，U+00EF）`ve` 0x20 0x20 LF。文件末尾有换行。内容须按 UTF-8 字节写入，不得经 latin1 或 shell 转码。",
+      "steps": "1. 按前置条件写入 in.txt（UTF-8 字节精确）。2. 运行命令，记录 stdout 字节、stderr 字节、退出码。3. 将 stdout 字节与判据中的期望字节逐字节比对。",
+      "oracle": "stdout 逐字节为 UTF-8 编码的 `CAFÉ 中文` LF `NAÏVE` LF（两行）：即 0x43 0x41 0x46 0xC3 0x89 0x20 0xE4 0xB8 0xAD 0xE6 0x96 0x87 0x0A 0x4E 0x41 0xC3 0x8F 0x56 0x45 0x0A；stderr 为空；退出码为 0。失败信号：出现替换字符或乱码（如 `Ã`、`Â`、U+FFFD）、É/Ï 未转大写或保持小写、中文被改变或丢失、首尾空白未去掉、输出空行、stdout 出现 JSON 结构、stderr 非空、退出码非 0。"
+     }
+    ],
+    "edges": [
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-002",
+      "caseId": "case-2"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-003",
+      "caseId": "case-3"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-002",
+      "pointId": "AC-004",
+      "caseId": "case-4"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-002",
+      "pointId": "AC-004",
+      "caseId": "case-5"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-005",
+      "caseId": "case-6"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-005",
+      "caseId": "case-15"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-006",
+      "caseId": "case-7"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-007",
+      "caseId": "case-10"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-008",
+      "caseId": "case-11"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-009",
+      "caseId": "case-12"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-011",
+      "caseId": "case-13"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-010",
+      "caseId": "case-8"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-010",
+      "caseId": "case-9"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-010",
+      "caseId": "case-16"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-001",
+      "caseId": "case-1"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-001",
+      "caseId": "case-14"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-001",
+      "caseId": "case-17"
+     }
+    ]
+   },
+   "sourcePoints": [
+    {
+     "sourceId": "REQ-001",
+     "pointId": "AC-001"
+    },
+    {
+     "sourceId": "REQ-001",
+     "pointId": "AC-002"
+    },
+    {
+     "sourceId": "REQ-001",
+     "pointId": "AC-003"
+    },
+    {
+     "sourceId": "REQ-002",
+     "pointId": "AC-004"
+    },
+    {
+     "sourceId": "REQ-003",
+     "pointId": "AC-005"
+    },
+    {
+     "sourceId": "REQ-003",
+     "pointId": "AC-006"
+    },
+    {
+     "sourceId": "REQ-003",
+     "pointId": "AC-010"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-007"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-008"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-009"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-011"
+    }
+   ],
+   "carriedReview": {
+    "sourceDecisions": [
+     {
+      "id": "REQ-002",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "REQ-003",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "REQ-004",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     }
+    ],
+    "pointDecisions": [
+     {
+      "id": "AC-002",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-003",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-004",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-005",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-006",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-010",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-007",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-008",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-009",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-011",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     }
+    ],
+    "caseDecisions": [
+     {
+      "id": "case-1",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-2",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-3",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-4",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-5",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-6",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-7",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-8",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-9",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-10",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-11",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-12",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-13",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-14",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-15",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-16",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     }
+    ]
+   }
+  }
+ },
+ "submission": {
+  "caseDecisions": [
+   {
+    "entry": 17,
+    "status": "FAIL",
+    "reason": "用例 17 要验证 UTF-8 多字节字符（É、中文、ï）的转换与输出。但它的前置条件要求 in.txt 按精确字节写入，而 operations 为空，步骤只写“按前置条件写入 in.txt”，没有任何准备操作实际完成写入。publicEntry 写明初始工作目录为本用例专用目录，但按执行约定每条 ARGV/SHELL 命令的初始 cwd 是候选源目录，没有 cd 到 FORMAL_GATES_QA_WORK_DIR 的显式步骤，labels.mjs 也读不到这份 in.txt。故这一步做不了，不能照做。",
+    "basis": "stdout 逐字节为 UTF-8 编码的 `CAFÉ 中文` LF `NAÏVE` LF（两行）",
+    "evidence": "operations 为 []，steps 为“1. 按前置条件写入 in.txt（UTF-8 字节精确）。2. 运行命令，记录 stdout 字节、stderr 字节、退出码。”。写入 in.txt 的字节（含 0xC3 0xA9、0xE4 0xB8 0xAD 等）没有任何可执行的准备操作。publicEntry 的“初始工作目录为本用例专用目录”与执行约定的候选源目录 cwd 冲突，且没有 SHELL 的 cd 步骤。因此 in.txt 要么不存在，要么位置错误，运行只会得到 error 或空输出，不能判定产品结果。",
+    "deferralImpact": "CJK 和带重音字符的 UTF-8 转换是否正确，以及 é/ï 大写与中文保留，都无法被验证，验收中的 UTF-8 读取要求缺少一条实测证据。",
+    "suggestedChange": "在 operations 中加入一个 ARGV 准备操作：用 node -e 把上述 UTF-8 字节（Buffer 按十六进制写出）写入 FORMAL_GATES_QA_WORK_DIR/in.txt，并回读逐字节比对，不等则非 0 退出。然后用 SHELL 运行 sh -c 'cd \"$FORMAL_GATES_QA_WORK_DIR\" && node \"$FORMAL_GATES_WORKSPACE/labels.mjs\" in.txt'，记录 stdout 字节、stderr 字节、退出码，并与期望字节逐字节比较。同时把 publicEntry 改写为与该命令一致的入口。"
+   }
+  ],
+  "pointDecisions": [
+   {
+    "entry": 1,
+    "status": "PASS",
+    "reason": "覆盖点 1 对应 AC-001（逐行转换、去除前后空白、转大写、空白行跳过、顺序保持、Node 输出）。假定其下用例成立：用例 1 覆盖字面样例 ` abc `、空行、`Def`，用例 14 覆盖 TAB、内部空格和纯空白行，用例 17 覆盖 UTF-8 多字节字符。三者合起来覆盖了 AC-001 的核心转换规则和顺序，足够。"
+   }
+  ],
+  "sourceDecisions": [
+   {
+    "entry": 1,
+    "status": "PASS",
+    "reason": "来源 REQ-001（逐行转换文件）下 AC-001、AC-002、AC-003 共三个验收点，分别由用例 1/14/17、2、3 覆盖（假定这些用例成立）。覆盖了正常转换、Windows 换行与无末尾换行、空文件和只有空白行，以及 UTF-8 读取，与 REQ-001 的要求一致。"
+   }
+  ]
+ }
+}

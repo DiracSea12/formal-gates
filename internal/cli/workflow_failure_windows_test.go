@@ -5,9 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,29 +13,30 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/testkit"
+	commandfixture "formal-gates/internal/engine/testkit/command"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
-// A protocol peer terminates a real supervisor invocation without a semantic
-// submission. The public failure consumer must retain the issued predecessor.
+// The actual supervisor peer fails after its original acknowledgement. The
+// common observer must retain the native cause and any accepted predecessor.
 func TestWorkflowNativeFailureRetainsIssuedPredecessor(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	for _, continued := range []bool{false, true} {
-		name := "initial-invocation"
+		name := "initial invocation"
 		if continued {
-			name = "accepted-continuation"
+			name = "accepted continuation"
 		}
 		t.Run(name, func(t *testing.T) {
-			f, root, _ := workflowHostBoundaryFixture(t, true)
+			f, root, streams := workflowHostBoundaryFixture(t, true)
 			if _, err := settings.EditConfiguration(root, os.Getenv("HOME"), "project", "parallel", nil, func(c *settings.Configuration) error {
 				c.Execution["development"] = settings.ExecutionChoice{Provider: "devin"}
 				return nil
@@ -48,187 +47,190 @@ func TestWorkflowNativeFailureRetainsIssuedPredecessor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var ref facade.WorkerMaterial
-			var original worker.Material
+			action := ""
 			for id, input := range run.ValidationInputs {
 				if input.Handler == "engine.development.batch.v6" {
-					ref = run.WorkerMaterials[id]
+					action = id
 					break
 				}
 			}
-			if ref.Path == "" {
+			if action == "" {
 				t.Fatal("no original developer")
 			}
-			if err := readJSONFileInto(ref.Path, &original); err != nil {
+			// Each owner reads the controller's native configuration as the production assembly does.
+			open := func() (*app.Application, error) {
+				dependencies := testDependencies()
+				dependencies.NativeConfigRoot = harness.NativeConfigRoot
+				return dependencies.Open(root, run.RunID)
+			}
+			base, err := open()
+			if err != nil {
 				t.Fatal(err)
 			}
-			if original.Input.Provider != "devin" {
-				t.Fatal("fixture execution selection was not preserved")
+			// The controlling Codex call lends its sandbox to the cross-platform runner's commands.
+			controller := host.Call{Provider: host.Codex, Session: os.Getenv("CODEX_THREAD_ID"), Turn: workflowHostBoundaryTurn, Sandbox: &host.Confinement{
+				Argv: []string{filepath.Join(t.TempDir(), "codex.exe"), "sandbox", "--sandbox-state-json", `{"permissionProfile": {"type": "managed", "network": "restricted"}, "useMxc": false}`, "--"},
+			}}
+			issued, err := base.AdmitAndAdvance(context.Background(), app.Session{Caller: controller})
+			if err != nil {
+				t.Fatal(err)
 			}
-			initial := ref
-			if continued {
-				request, _, directory, _, err := f.WorkerExecutionRequest(ref, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				identity := "boundary-native"
-				transcript := filepath.Join(t.TempDir(), "usage.jsonl")
-				usage := []byte(`{"type":"assistant","uuid":"zero-usage","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0}}}` + "\n")
-				mustWriteCLI(t, transcript, string(usage))
-				for name, value := range map[string]any{"native-request.json": request, "source.json": map[string]any{"provider": "devin", "identity": identity, "transcript": transcript, "sha256": fmt.Sprintf("%x", sha256.Sum256(usage))}} {
-					body, err := json.Marshal(value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					mustWriteCLI(t, filepath.Join(directory, name), string(body))
-				}
-				spawn, err := protocol.NewSpawnReceiptEvent("progress-spawn", ref.ActionID, "devin", identity, protocol.SpawnStatusSpawned)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := f.Submit(spawn); err != nil {
-					t.Fatal(err)
-				}
-				if err := lifecycle.ObserveNativeCompletion(root, run.RunID, ref.ActionID, "devin", identity); err != nil {
-					t.Fatal(err)
-				}
-				event := protocol.Event{ID: "original-progress", Kind: protocol.KindWorkerResult, Result: &protocol.WorkerResultPayload{ActionID: ref.ActionID, Provider: "devin", Outcome: protocol.OutcomePass, PayloadDigest: "original-progress-proof", Validation: &protocol.ValidationResult{Binding: original.Input.Validation.Binding, Status: "CONTINUE", Development: &protocol.DevelopmentEvidence{Summary: "Read the original command contract", RemainingWork: "Implement its required command behavior"}}}}
-				if accepted, _, err := f.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
-					t.Fatal("original progress rejected", accepted, err)
-				}
-				run, err = f.Drive()
-				if err != nil {
-					t.Fatal(err)
-				}
-				ref = run.WorkerMaterials[ref.ActionID]
-				if err := readJSONFileInto(ref.Path, &original); err != nil {
-					t.Fatal(err)
-				}
-				if original.Input.Validation.Development.Result == nil || original.Input.Validation.Development.Result.PayloadDigest != "original-progress-proof" {
-					t.Fatal("continuation did not freeze its accepted predecessor")
-				}
-			}
-			var resume protocol.HostActionIntent
-			for _, intent := range run.AdapterIntents {
-				if intent.Resume != nil && intent.Resume.WorkerActionID == ref.ActionID {
-					resume = intent
-					break
-				}
-			}
+			var op workflow.ExecutionOperation
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			request, directory, selected, finished, err := startWorkflowWorker(ctx, ctx, f, ref, resume)
-			if err != nil || selected != ref {
-				t.Fatal("original native failure invocation could not start", err)
-			}
-			mustWriteCLI(t, filepath.Join(directory, "release"), "complete original native failure\n")
-			if finished != nil {
-				select {
-				case <-finished:
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
+			for _, candidate := range issued.Operations {
+				if candidate.Kind != workflow.ExecutionStart {
+					continue
+				}
+				if candidate.Parent != "" {
+					t.Fatal("fixture lost independent runner", candidate.Ref)
+				}
+				fact, err := harness.PerformExecution(ctx, candidate, streams.Services)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event, err := workflow.NewExecutionObservationEvent(fact)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := base.Submit(event); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { stopNativeRunner(t, candidate, streams.Services) })
+				if candidate.Material.ActionID == action {
+					op = candidate
 				}
 			}
-			_, digest, identity, err := harness.NativeFailureEvidence("devin", directory)
-			if err != nil || digest == "" || identity != "boundary-native" {
-				t.Fatal("native failure lost its verified original source", identity, err)
+			if op.Ref.ExecutionID == "" || op.Provider != "devin" {
+				t.Fatal("original runner was not claimed", issued.Blocked)
 			}
+			archiveNativeConsumer(t, root, op)
+			material := readNativeConsumerFile(t, op.Material.Path)
+			request := readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))
 			want := ""
 			if continued {
-				want = original.Input.Validation.Development.Result.Digest
-			}
-			requestBody, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			stateDirectory := filepath.Join(root, facade.EngineNamespace, run.RunID)
-			var start facade.StartRequest
-			if err := readJSONFileInto(filepath.Join(stateDirectory, "request.json"), &start); err != nil {
-				t.Fatal(err)
-			}
-			store, err := persistence.NewStore(stateDirectory, persistence.Config{PackageDigest: start.PackageDigest, DefinitionSource: start.DefinitionSource, InstalledTargetIdentity: start.InstalledTargetIdentity})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.ObserveWorkerStart(ref, directory, harness.NativeStartEvidence); err != nil {
-				t.Fatal(err)
-			}
-			before, err := store.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			wrong := ref
-			wrong.Digest = "sha256:" + strings.Repeat("0", 64)
-			invalid := []facade.WorkerMaterial{wrong}
-			if continued {
-				invalid = append(invalid, initial)
-			}
-			for _, material := range invalid {
-				if err := acceptWorkflowFailure(f, material, resume, directory, request); err == nil {
-					t.Fatal("different or stale original material proof was accepted")
+				for {
+					if _, err := os.Stat(filepath.Join(op.Directory, "identity.json")); err == nil {
+						break
+					}
+					if ctx.Err() != nil {
+						t.Fatal(ctx.Err())
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				unchanged, err := store.Load()
-				if err != nil || !bytes.Equal(before.Content, unchanged.Content) || before.Revision != unchanged.Revision {
-					t.Fatal("rejected material changed the authoritative state", err)
-				}
-			}
-			var first protocol.WorkerResult
-			var acceptedState []byte
-			for iteration := range 2 {
-				owner, err := facade.Open(root, run.RunID)
+				input, err := streams.Application.ExecutionContext(op.Directory)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := acceptWorkflowFailure(owner, ref, resume, directory, request); err != nil {
-					t.Fatal("original completed failure was not accepted", err)
+				commands := make([]string, len(input.Validation.Development.Batch.Checks))
+				for i := range commands {
+					commands[i] = commandfixture.Shell("printf original", "[Console]::WriteLine('original')")
 				}
-				snapshot, err := store.Load()
+				progress, _ := json.Marshal(worker.DevelopmentContinuation{Commands: commands, Summary: "Read the original command contract", RemainingWork: "Implement its required command behavior"})
+				call, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "submit_semantics", "arguments": json.RawMessage(progress)}})
+				var output, diagnostics bytes.Buffer
+				if code := harness.NativeTools(op.Directory, bytes.NewReader(call), &output, &diagnostics, streams.Services); code != 0 {
+					t.Fatal("original progress transport rejected", code, diagnostics.String())
+				}
+				var reply struct {
+					Result struct{ IsError bool }
+					Error  any
+				}
+				if err := json.Unmarshal(output.Bytes(), &reply); err != nil || reply.Error != nil || reply.Result.IsError {
+					t.Fatal("original progress rejected", output.String(), err)
+				}
+				result := nativeConsumerState(t, base).Results[action]
+				if result.Validation == nil || result.Validation.Status != "CONTINUE" {
+					t.Fatal("original progress missing", result)
+				}
+				want = result.Digest
+			}
+			mustWriteCLI(t, filepath.Join(op.Directory, "release"), "complete original native failure\n")
+			var ended workflow.ExecutionObservation
+			for {
+				observe := op
+				observe.Kind = workflow.ExecutionObserve
+				ended, err = harness.PerformExecution(ctx, observe, streams.Services)
 				if err != nil {
 					t.Fatal(err)
 				}
-				var state protocol.State
-				if err := json.Unmarshal(snapshot.Content, &state); err != nil {
+				if ended.Kind == workflow.ExecutionEnded {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatal(ctx.Err())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if ended.Cause != workflow.ExecutionFailed || !strings.Contains(ended.Reason, "controlled native failure") {
+				t.Fatal("original native cause lost", ended.Cause, ended.Reason)
+			}
+			event, err := workflow.NewExecutionObservationEvent(ended)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := base.AdmitAndAdvance(ctx, app.Session{ObserveOnly: true}, event); err != nil {
+				t.Fatal(err)
+			}
+			before := nativeConsumerState(t, base)
+			wrong := ended
+			wrong.Ref.ExecutionID = "different-original-execution"
+			wrong.EventID = "different-original-execution"
+			bad, err := workflow.NewExecutionObservationEvent(wrong)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := base.Submit(bad); err == nil {
+				t.Fatal("different execution accepted original failure")
+			}
+			if !reflect.DeepEqual(before, nativeConsumerState(t, base)) {
+				t.Fatal("rejected execution changed authority")
+			}
+			failures := before.RecoverableResults[action]
+			// The failure binds the predecessor its execution was issued with; progress
+			// accepted during that execution stays the action's current result.
+			if len(failures) != 1 || failures[0].SourceResult != op.SourceResult || failures[0].InterruptionReason != ended.Reason {
+				t.Fatal("failure lost original predecessor or reason", failures, want)
+			}
+			canonical, err := definition.CanonicalJSON(ended)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failureDigest := definition.Digest(canonical)
+			if failures[0].PayloadDigest != failureDigest || before.Attempts[op.Ref.AttemptID].BusinessFailures != 0 {
+				t.Fatal("native failure lost evidence or spent business budget", failureDigest)
+			}
+			if continued && before.Results[action].Digest != want {
+				t.Fatal("native failure replaced accepted predecessor")
+			}
+			replay := func() error {
+				owner, err := open()
+				if err != nil {
+					return err
+				}
+				_, err = owner.AdmitAndAdvance(context.Background(), app.Session{ObserveOnly: true}, event)
+				return err
+			}
+			for range 2 {
+				if err := replay(); err != nil {
 					t.Fatal(err)
-				}
-				failures := state.RecoverableResults[ref.ActionID]
-				if len(failures) != 1 || failures[0].PayloadDigest != digest || failures[0].SourceResult != want || failures[0].InterruptionReason != "controlled native failure" {
-					t.Fatal("failure lost original predecessor or evidence", failures)
-				}
-				if iteration == 0 {
-					first = failures[0]
-					acceptedState = append([]byte(nil), snapshot.Content...)
-				} else if !reflect.DeepEqual(first, failures[0]) {
-					t.Fatal("reopen replaced original failure receipt")
-				}
-				if iteration > 0 && !bytes.Equal(acceptedState, snapshot.Content) {
-					t.Fatal("repeated failure changed persisted business facts")
-				}
-				if continued && state.Results[ref.ActionID].Digest != want {
-					t.Fatal("failure replaced its predecessor")
-				}
-				current, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
-				if err != nil || !bytes.Equal(current, requestBody) {
-					t.Fatal("failure rewrote original invocation", err)
 				}
 			}
 			completed := make(chan error, 2)
 			for range 2 {
-				go func() {
-					owner, err := facade.Open(root, run.RunID)
-					if err == nil {
-						err = acceptWorkflowFailure(owner, ref, resume, directory, request)
-					}
-					completed <- err
-				}()
+				go func() { completed <- replay() }()
 			}
 			for range 2 {
 				if err := <-completed; err != nil {
-					t.Fatal("concurrent failure replay did not reuse original receipt", err)
+					t.Fatal(err)
 				}
 			}
-			replayed, err := store.Load()
-			if err != nil || !bytes.Equal(acceptedState, replayed.Content) {
-				t.Fatal("concurrent replay changed persisted business facts", err)
+			after := nativeConsumerState(t, base)
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("repeated failure changed original persisted business facts")
+			}
+			if !bytes.Equal(material, readNativeConsumerFile(t, op.Material.Path)) || !bytes.Equal(request, readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))) {
+				t.Fatal("native failure rewrote original immutable input")
 			}
 		})
 	}

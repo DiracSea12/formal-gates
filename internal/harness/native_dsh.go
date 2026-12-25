@@ -5,13 +5,31 @@ package harness
 
 import (
 	"fmt"
-	"formal-gates/internal/settings"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
+
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
 )
+
+var dshNative = nativeImplementation{
+	nativePaths:       dshPaths,
+	execute:           dshExecute,
+	observe:           dshObserve,
+	continuation:      dshContinuationEvidence,
+	verifyStart:       dshVerifyStart,
+	readTurn:          dshReadTurn,
+	toolTurn:          semanticToolTurn(dshToolTurn),
+	interactionSpec:   dshInteractions.lookup,
+	readCalls:         dshNativeCalls,
+	observeChild:      dshChildObservation,
+	recordedMessage:   recordedMessageFact,
+	verifyFrozenWrite: dshVerifiedFrozenWrite,
+	usageSource:       dshUsageSource,
+}
 
 // startupTimeout bounds ACP startup only; a prompt waits for the host to
 // finish its own turn.
@@ -19,37 +37,15 @@ const dshStartupTimeout = 40 * time.Second
 
 func dshHooks() nativeHooks {
 	hooks := acpHooks("DSH", dshStartupTimeout)
-	hooks.classify = dshClassifySessionUnavailable
+	hooks.recordRequest = func(frame map[string]any) bool {
+		return frame["method"] == "session/prompt" || frame["method"] == acpResumeMethod
+	}
 	return hooks
 }
 
-// dshClassifySessionUnavailable is the narrow DSH error classification: never
-// treat a timeout or a model error as proof that a session was destroyed.
-func dshClassifySessionUnavailable(method string, errValue any, params map[string]any) error {
-	message := "unknown error"
-	if value, present := entryOf(errValue, "message"); present {
-		if text, isString := value.(string); isString {
-			message = text
-		}
-	}
-	missing := strings.HasPrefix(message, "Invalid params: session is not resumable:") ||
-		strings.HasPrefix(message, "Session not found:")
-	code := getOf(errValue, "code")
-	if method == "session/resume" &&
-		(valuesEqual(code, -32602) || valuesEqual(code, -32004)) && missing {
-		return &sessionUnavailableError{
-			blockedError: blockedError{message: "DSH_SESSION_UNAVAILABLE: " + message},
-			identity:     getOrOf(params, "sessionId", ""),
-			method:       "session/resume",
-			code:         code,
-		}
-	}
-	return nil
-}
-
 // dshPluginPath resolves the package-owned DSH native plugin.
-func dshPluginPath() (string, error) {
-	root, err := nativePackageRoot()
+func dshPluginPath(directory string) (string, error) {
+	root, err := nativePackageRoot(directory)
 	if err != nil {
 		return "", err
 	}
@@ -57,19 +53,24 @@ func dshPluginPath() (string, error) {
 }
 
 // makeDSHPatch writes profile.json: the harness-native plugin (read_only adds
-// sandboxPolicy to its inject list) and the ACP overlay; a probe additionally
-// disables session-title-llm. The native hook registers the original-request
-// workspace tool and restricts builtins; engine admission owns every operation.
-func makeDSHPatch(directory string, readOnly bool, probe bool, services ...ExecutionServices) (string, error) {
+// sandboxPolicy to its inject list), the ACP overlay, and the official
+// question tool when the invocation has an answerer. A probe disables
+// session-title-llm. Implementation duties retain host-native tools.
+func makeDSHPatch(directory string, readOnly bool, probe bool, questionEndpoint string, permissions *dshRunnerPermissions, services ExecutionServices) (string, error) {
 	var schemas []any
+	commands := false
 	if !probe {
-		tools, err := newNativeWorkspaceTools(directory, services...)
+		tools, input, err := loadNativeWorkspaceTools(directory, services, true)
 		if err != nil {
 			return "", err
 		}
-		schemas = tools.schemas()
+		schemas, err = tools.projectedSchemas(input)
+		if err != nil {
+			return "", err
+		}
+		commands = tools.allowsNativeCommands() && !tools.controllerCommands
 	}
-	plugin, err := dshPluginPath()
+	plugin, err := dshPluginPath(directory)
 	if err != nil {
 		return "", err
 	}
@@ -78,16 +79,21 @@ func makeDSHPatch(directory string, readOnly bool, probe bool, services ...Execu
 		return "", err
 	}
 	inject := []any{"tools", "agentDefaultModel"}
-	if readOnly {
+	if readOnly || permissions != nil {
 		inject = append(inject, "sandboxPolicy")
 	}
+	config := map[string]any{"directory": directory, "read_only": readOnly, "executable": executable, "tools": schemas, "managed_tools": !probe, "native_commands": commands}
+	if permissions != nil {
+		inject = append(inject, "permissionPresets", "approval")
+		config["permissions"] = permissions
+	}
+	plugins := []any{map[string]any{"id": "harness-native", "name": plugin, "inject": inject, "config": config}}
+	if questionEndpoint != "" {
+		config["question_endpoint"] = questionEndpoint
+		plugins = append(plugins, map[string]any{"id": "tool-ask-user", "name": "@deepseek-ai/dsh-tool-ask-user"})
+	}
 	patch := []any{
-		map[string]any{"insert": []any{map[string]any{
-			"id":     "harness-native",
-			"name":   plugin,
-			"inject": inject,
-			"config": map[string]any{"directory": directory, "read_only": readOnly, "executable": executable, "tools": schemas, "managed_tools": !probe},
-		}}},
+		map[string]any{"insert": plugins},
 		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{
 			"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"},
 			"model":    map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"},
@@ -103,10 +109,26 @@ func makeDSHPatch(directory string, readOnly bool, probe bool, services ...Execu
 	return path, nil
 }
 
-// observeNative turns committed native turn evidence into the bound source
-// receipt. The events file is streamed line by line: only
-// one decoded event is alive at a time.
-func observeNative(directory string, identity any) (map[string]any, error) {
+// dshObserve reads the result under the session, workspace and selection the
+// host acknowledged.
+func dshObserve(directory string, services ExecutionServices) (map[string]any, error) {
+	acknowledged, request, err := readACPRecoveryInputs(directory, "DSH")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkACPSelection(request, getOf(acknowledged, "selection"), "DSH_RECONCILE: original model selection differs"); err != nil {
+		return nil, err
+	}
+	source, err := observeNative(directory, getOf(acknowledged, "identity"), services)
+	if err != nil {
+		return nil, err
+	}
+	source["selection"] = getOrOf(acknowledged, "selection", map[string]any{})
+	return source, nil
+}
+
+// observeNative joins the original result's native turn and submission.
+func observeNative(directory string, identity any, services ExecutionServices) (map[string]any, error) {
 	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 	if err != nil {
 		return nil, err
@@ -114,138 +136,78 @@ func observeNative(directory string, identity any) (map[string]any, error) {
 	turn := getOf(source, "turn")
 	// The source must belong to this session, and the turn must be the host's
 	// integer turn counter.
-	if !valuesEqual(getOf(source, "sessionId"), identity) || !isIntegerLiteral(turn) {
+	if !proofcodec.ValuesEqual(getOf(source, "sessionId"), identity) || !isIntegerLiteral(turn) {
 		return nil, &blockedError{message: "DSH_BINDING: native source does not match the session"}
 	}
-	ended := false
-	var usage []any
-	err = forEachSessionEvent(directory, identity, func(record map[string]any) error {
-		event, err := mustEntry(record, "event")
-		if err != nil {
-			return err
-		}
-		eventType, err := mustEntry(event, "type")
-		if err != nil {
-			return err
-		}
-		data := objectOrEmpty(getOrOf(event, "data", map[string]any{}))
-		if valuesEqual(eventType, "compaction/summary") {
-			return nil
-		}
-		if !valuesEqual(data["turn"], turn) {
-			return nil
-		}
-		switch {
-		case valuesEqual(eventType, "assistant/message"):
-			if ended {
-				return &blockedError{message: "DSH_RESULT: message after turn ended"}
-			}
-			// A message's usage counts by presence: an object, empty or not.
-			if eventUsage, isObject := getOf(data, "usage").(map[string]any); isObject {
-				usage = append(usage, map[string]any{
-					"turn":  turn,
-					"step":  getOf(data, "step"),
-					"event": "assistant/message",
-					"usage": eventUsage,
-				})
-			}
-
-		case valuesEqual(eventType, "assistant/attempt"):
-			// Preserve native usage, never infer or fill a missing counter with
-			// zero: an attempt counts only when its usage object has entries.
-			if attemptUsage, isObject := getOf(data, "usage").(map[string]any); isObject && len(attemptUsage) > 0 {
-				usage = append(usage, map[string]any{
-					"turn":  turn,
-					"step":  getOf(data, "step"),
-					"event": "assistant/attempt",
-					"usage": attemptUsage,
-				})
-			}
-		case valuesEqual(eventType, "turn/end"):
-			reason := getOf(data, "reason")
-			kind := getOf(objectOrEmpty(getOrOf(data, "reason", map[string]any{})), "kind")
-			if ended || !valuesEqual(kind, "completed") {
-				return &blockedError{message: "DSH_RESULT: turn was not completed: " + textOf(reason)}
-			}
-			ended = true
-		}
-		return nil
-	})
+	turns, _, _, err := dshAcknowledgedTurns(directory, textOf(identity), source)
 	if err != nil {
 		return nil, err
 	}
-	if !ended {
+	current := turns[len(turns)-1]
+	if current.end == nil {
 		return nil, &blockedError{message: "DSH_RESULT: committed turn/end evidence is missing"}
 	}
+	if getOf(current.end, "kind") != "completed" {
+		return nil, &blockedError{message: "DSH_RESULT: turn was not completed: " + textOf(current.end)}
+	}
 	// Keep original bytes; reconciliation never rewrites the native evidence.
-	if err := writeSubmittedAnswer(directory); err != nil {
+	submission, err := writeSubmittedAnswer(directory, current.id(), services)
+	if err != nil {
 		return nil, err
 	}
 	var usageEvidence any
-	if len(usage) > 0 {
-		usageEvidence = usage
+	if len(current.usage) > 0 {
+		usageEvidence = current.usage
 	}
-	return evidenceSource(directory, "dsh", identity, map[string]any{
+	return submission.evidenceSource(directory, "dsh", identity, map[string]any{
 		"native_turn":    turn,
 		"transcript":     filepath.Join(directory, "native-events.jsonl"),
 		"usage_evidence": usageEvidence,
-	})
+	}, services)
 }
 
-// Recovery retains the original session, workspace and host selection.
-func dshReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
-	recover := func() (map[string]any, error) {
-		identity, request, err := readACPRecoveryInputs(directory, "DSH")
-		if err != nil {
-			return nil, err
-		}
-		selection := objectOrEmpty(getOrOf(identity, "selection", map[string]any{}))
-		for _, option := range []string{"model", "reasoning_effort"} {
-			requested, _ := getOrOf(request, option, "").(string)
-			if requested == "" {
-				continue
-			}
-			selected, _ := selection[option].(string)
-			if selected != requested {
-				return nil, &blockedError{message: "DSH_RECONCILE: original model selection differs"}
-			}
-		}
-		source, err := observeNative(directory, getOf(identity, "identity"))
-		if err != nil {
-			return nil, err
-		}
-		source["selection"] = getOrOf(identity, "selection", map[string]any{})
-		return source, nil
+func dshUsageSource(directory, identity string, _ any) (string, error) {
+	if err := forEachSessionEvent(directory, identity, func(map[string]any) error { return nil }); err != nil {
+		return "", err
 	}
-	return recoverNativeSource(directory, process, "DSH", recover)
-}
-
-// dshSessionCapabilities is the host's advertised session-capability object.
-func dshSessionCapabilities(initialize any) map[string]any {
-	return objectOrEmpty(getOf(objectOrEmpty(getOf(initialize, "agentCapabilities")), "sessionCapabilities"))
+	return filepath.Join(directory, nativeSessionEventsFile), nil
 }
 
 // dshCapable is DSH's handshake gate over the host's initialize answer: this
-// adapter's session lifecycle relies on the host's resume and close
-// capabilities under ACP protocol version 1.
+// adapter requires native close under ACP protocol version 1.
 func dshCapable(initialize any) error {
-	capabilities := dshSessionCapabilities(initialize)
-	_, hasResume := capabilities["resume"]
-	_, hasClose := capabilities["close"]
-	if !valuesEqual(getOf(initialize, "protocolVersion"), 1) || !hasResume || !hasClose {
-		return &blockedError{message: "DSH_CAPABILITY: ACP v1 resume/close required"}
+	if !proofcodec.ValuesEqual(getOf(initialize, "protocolVersion"), 1) || !acpSupportsSessionClose(initialize) {
+		return &blockedError{message: "DSH_CAPABILITY: ACP v1 close required"}
 	}
 	return nil
 }
 
 // dshExecute runs DSH’s ACP sequence for one request.
-func dshExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
-	dispatch, err := newACPDispatch(request, directory, dshCaptureBinding)
+func dshExecute(request any, directory string, probe bool, services ExecutionServices) (map[string]any, error) {
+	continuation, err := dshContinuationBinding(request)
+	if err != nil {
+		return nil, err
+	}
+	permissions, err := dshRequestedPermissions(request, continuation)
+	if err != nil {
+		return nil, err
+	}
+	dispatch, err := newNativeDispatch(request, directory, dshPaths.capture)
 	if err != nil {
 		return nil, err
 	}
 	profilePatch := nativeSelectionString(getOf(dispatch.binding, "profilePatch"))
-	patch, err := makeDSHPatch(directory, dispatch.readOnly, probe, services...)
+	var listener net.Listener
+	var endpoint string
+	if !probe && getOf(request, "selection_options") != true {
+		listener, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		defer listener.Close()
+		endpoint = listener.Addr().String()
+	}
+	patch, err := makeDSHPatch(directory, dispatch.readOnly, probe, endpoint, permissions, services)
 	if err != nil {
 		return nil, err
 	}
@@ -253,12 +215,12 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 		prefix: "DSH",
 		argv:   dshArgv(objectOrEmpty(getOf(dispatch.binding, "launch")), patch, profilePatch),
 		hooks:  dshHooks(),
-		resume: "session/resume",
 		// The tool surface mounts in the agent scope through the profile
 		// patch; the empty list removes nothing from the native profile.
-		servers:      []any{},
-		sessionClose: true,
-		capable:      dshCapable,
+		servers:       []any{},
+		resumeSession: nativeSelectionString(continuation["sessionId"]),
+		capable:       dshCapable,
+		outputError:   dshMalformedOutput,
 	})
 	if err != nil {
 		return nil, err
@@ -267,10 +229,23 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 	if err := session.open(); err != nil {
 		return nil, err
 	}
-	options := session.created
-	if dispatch.identity == "" {
+	if err := verifyDSHPermissions(directory, session.identity, permissions); err != nil {
+		return nil, err
+	}
+	options := objectOrEmpty(session.options)
+	if continuation == nil {
 		options, err = dshApplyDefault(session, directory)
 		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := dshVerifyStart(request, session.created, session.identity); err != nil {
+			return nil, err
+		}
+		if !proofcodec.ValuesEqual(continuation["selection"], dshContinuationSelection(session.configured)) {
+			return nil, &blockedError{message: "DSH_CONFIG: resumed model and reasoning changed after acknowledgement"}
+		}
+		if err := checkACPSelection(request, session.configured, "DSH_CONFIG: resumed selection differs from its issued continuation"); err != nil {
 			return nil, err
 		}
 	}
@@ -281,18 +256,10 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 			if option.Value != target || target == catalogue.Current.Model {
 				continue
 			}
-			changed, err := session.client.request("session/set_config_option", map[string]any{"sessionId": session.identity, "configId": "model", "value": target}, nativeUnbounded)
-			if err != nil {
+			if err := session.configureOption("model", target, fmt.Errorf("DSH_CONFIG: queried model selection was not applied")); err != nil {
 				return nil, err
 			}
-			updated := acpSelectionCatalogue(changed)
-			if updated.Current.Model != target {
-				return nil, fmt.Errorf("DSH_CONFIG: queried model selection was not applied")
-			}
-			session.configured, err = acpSelection(changed)
-			if err != nil {
-				return nil, err
-			}
+			updated := acpSelectionCatalogue(session.options)
 			if err := session.persistIdentity(); err != nil {
 				return nil, err
 			}
@@ -314,32 +281,20 @@ func dshExecute(request any, directory string, probe bool, services ...Execution
 		return map[string]any{
 			"provider":     "dsh",
 			"executable":   resolveNativePath(dispatch.executable),
-			"capabilities": dshSessionCapabilities(session.initialize),
+			"capabilities": acpSessionCapabilities(session.initialize),
 			"selection":    session.configured,
 			"model_calls":  0,
 		}, nil
 	}
-	response, err := session.turn(services)
-	if err != nil {
-		return nil, err
-	}
-	if err := session.endTurn(response); err != nil {
+	serveNativeInteractions(listener, session.client, &dshQuestionInteraction, func(input map[string]any) error {
+		return dshQuestionOwner(directory, session.identity, input)
+	})
+	if err := session.dshTurn(services); err != nil {
 		return nil, err
 	}
 	// close flushes the native source. It does not delete persisted session
 	// history.
-	if err := session.detach(); err != nil {
-		return nil, err
-	}
-	source, err := observeNative(directory, session.identity)
-	if err != nil {
-		return nil, err
-	}
-	source["selection"] = session.configured
-	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
-		return nil, err
-	}
-	return source, nil
+	return nil, session.detach()
 }
 
 // The ACP deployment accepts provider/model only. The native profile service
@@ -349,37 +304,57 @@ func dshApplyDefault(session *acpSession, directory string) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	current := session.configured
 	effort := nativeSelectionString(getOf(selection, "reasoningEffort"))
+	if effort == "" || nativeSelectionString(getOf(session.dispatch.request, "reasoning_effort")) != "" {
+		return objectOrEmpty(session.options), nil
+	}
+	if err := session.configureOption("model", "", fmt.Errorf("DSH_CONFIG: native default model was not applied")); err != nil {
+		return nil, err
+	}
+	current := session.configured
 	requestedModel := nativeSelectionString(getOf(session.dispatch.request, "model"))
-	if effort == "" || current["reasoning_effort"] == effort ||
-		nativeSelectionString(getOf(session.dispatch.request, "reasoning_effort")) != "" ||
-		requestedModel != "" && requestedModel != current["model"] {
-		return session.created, nil
+	if current["reasoning_effort"] == effort || requestedModel != "" && requestedModel != current["model"] {
+		return objectOrEmpty(session.options), nil
 	}
-	changed, err := session.client.request("session/set_config_option", map[string]any{"sessionId": session.identity, "configId": "reasoning_effort", "value": effort})
-	if err != nil {
+	if err := session.configureOption("reasoning_effort", effort, fmt.Errorf("DSH_CONFIG: native default effort was not applied")); err != nil {
 		return nil, err
 	}
-	updated, err := acpSelection(changed)
-	if err != nil {
-		return nil, err
-	}
-	if updated["reasoning_effort"] != effort || updated["model"] != current["model"] {
+	if session.configured["model"] != current["model"] {
 		return nil, fmt.Errorf("DSH_CONFIG: native default effort was not applied")
 	}
-	session.configured = updated
-	if err := session.persistIdentity(); err != nil {
-		return nil, err
-	}
-	return objectOrEmpty(changed), nil
+	return objectOrEmpty(session.options), nil
 }
 
-var dshCaptureBinding = nativeCapture(dshResolvePaths, dshConfiguredBinding)
+// dshMalformedOutput is DSH's model-output verdict for the recorded turn: the
+// turn ended with the provider-neutral MALFORMED_RESPONSE code the DSH model
+// layer raises when the model's stream or tool input is not well formed. It
+// returns the platform's own message, or "" for any other ending.
+func dshMalformedOutput(directory string) string {
+	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
+	if err != nil {
+		return ""
+	}
+	turns, err := dshCommittedTurns(directory, textOf(getOf(source, "sessionId")))
+	if err != nil {
+		return ""
+	}
+	ending := turns[len(turns)-1].end
+	failure := getOf(ending, "error")
+	if getOf(ending, "kind") == "error" && getOf(failure, "code") == "MALFORMED_RESPONSE" {
+		message, _ := getOf(failure, "message").(string)
+		return message
+	}
+	return ""
+}
+
+var dshPaths = nativePaths{
+	provider: "dsh", program: dshProgram, locate: dshLocate, bind: dshBind,
+	settings: []nativeSetting{{name: "dshConfigRoot", variable: "DSH_HOME"}},
+}
 
 // dshDesktopInstall names the installed desktop shell and its resources.
 // Linux has no desktop install.
-var dshDesktopInstall = func() (exe, resources string) {
+func dshDesktopInstall() (exe, resources string) {
 	switch runtime.GOOS {
 	case "windows":
 		if exe := nativeInstalledExecutable("DSH Desktop", "DSH Desktop.exe"); exe != "" {
@@ -397,13 +372,10 @@ var dshDesktopInstall = func() (exe, resources string) {
 }
 
 // DSH's Electron shell runs the bound archive's native CLI in Node mode.
-// Harness-entry script bindings retain their original script operand.
 func dshArgv(launch map[string]any, patch string, profilePatches ...string) []string {
 	argv := nativeArgv(launch)
 	if archive := nativeSelectionString(launch["archive"]); archive != "" {
 		argv = append(argv, filepath.Join(archive, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"))
-	} else if script, _ := getOf(launch, "script").(string); script != "" {
-		argv = append(argv, filepath.Join(filepath.Dir(script), "app.asar", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"))
 	}
 	argv = append(argv, "--profile", "acp")
 	for _, path := range profilePatches {
@@ -414,90 +386,41 @@ func dshArgv(launch map[string]any, patch string, profilePatches ...string) []st
 	return append(argv, "--patch", patch)
 }
 
-func dshResolvePaths(native, sources map[string]string) error {
-	executable := settings.Values{Native: native}.NativeString("dshExecutable")
-	path, executableSource, err := nativeExecutablePath(executable)
-	archive := ""
-	nativeHome := native["dshConfigRoot"]
-	rootSource := "DSH_HOME"
-	if nativeHome == "" {
-		nativeHome = strings.TrimSpace(os.Getenv("DSH_HOME"))
+func dshProgram(native map[string]string) (nativeFound, error) {
+	executable := native["dshExecutable"]
+	path, source, err := nativeExecutablePath(executable)
+	if err == nil {
+		return nativeFound{"dshExecutable": {resolveNativePath(path), source}}, nil
 	}
-	// A dsh desktop profile, when present, is the user's actual harness: its
-	// bundled runtime is preferred over a dsh CLI found on PATH.
-	desktopHome := ""
-	if nativeHome == "" && executable == "dsh" {
-		if config, configErr := os.UserConfigDir(); configErr == nil && runtime.GOOS != "linux" {
-			candidate := filepath.Join(config, "dsh-desktop", "harness")
-			if nativeRegularFile(filepath.Join(candidate, "profiles", "web", "package.json")) {
-				desktopHome = candidate
-			}
-		}
-	}
-	if executable == "dsh" && (err != nil || desktopHome != "") {
+	if executable == "dsh" {
 		if exe, resources := dshDesktopInstall(); exe != "" {
-			bundle := filepath.Join(resources, "app.asar")
-			if resolved, source, ok := nativeFixedLaunch(exe); ok && nativeRegularFile(bundle) {
-				path, archive, executableSource, err = resolved, resolveNativePath(bundle), source, nil
-				if nativeHome == "" && desktopHome != "" {
-					nativeHome, rootSource = desktopHome, "desktop profile"
-				}
+			archive := filepath.Join(resources, "app.asar")
+			if resolved, source, ok := nativeFixedLaunch(exe); ok && nativeRegularFile(archive) {
+				return nativeFound{"dshExecutable": {resolveNativePath(resolved), source}, "dshArchive": {resolveNativePath(archive), "bundle"}}, nil
 			}
 		}
 	}
-	if err != nil {
-		return &blockedError{message: "DSH_UNAVAILABLE: dsh is not on PATH"}
-	}
-	home, homeSource, err := nativeUserHome("")
-	if err != nil {
-		return err
-	}
-	home = resolveNativePath(home)
-	if nativeHome == "" {
-		nativeHome = filepath.Join(home, ".dsh")
-		rootSource = "dshHome"
-	}
-	if nativeHome == "~" {
-		nativeHome = home
-	} else if strings.HasPrefix(nativeHome, "~/") || strings.HasPrefix(nativeHome, `~\`) {
-		nativeHome = filepath.Join(home, nativeHome[2:])
-	}
-	paths := map[string]string{"dshExecutable": resolveNativePath(path), "dshHome": home, "dshConfigRoot": resolveNativePath(nativeHome)}
-	origins := map[string]string{"dshExecutable": executableSource, "dshHome": homeSource, "dshConfigRoot": rootSource}
-	if archive != "" {
-		paths["dshArchive"], origins["dshArchive"] = archive, "bundle"
-	}
-	if patch := filepath.Join(nativeHome, "profiles", "web", "cordis.patch.yml"); nativeRegularFile(patch) {
-		paths["dshProfilePatch"], origins["dshProfilePatch"] = resolveNativePath(patch), rootSource
-	}
-	recordNativePaths(native, sources, paths, origins)
-	return nil
+	return nil, &blockedError{message: "DSH_UNAVAILABLE: dsh is not on PATH"}
 }
 
-func dshConfiguredBinding(config settings.Values) (map[string]any, error) {
-	executable, home, nativeHome := config.Native["dshExecutable"], config.Native["dshHome"], config.Native["dshConfigRoot"]
-	if executable == "" || home == "" || nativeHome == "" {
-		return nil, &blockedError{message: "DSH_CONFIG: frozen native paths required"}
-	}
-	launch := map[string]any{"executable": executable}
-	environment := map[string]any{"HOME": home, "DSH_HOME": nativeHome}
-	if archive := config.Native["dshArchive"]; archive != "" {
-		launch["archive"] = archive
-		environment["ELECTRON_RUN_AS_NODE"] = "1"
-	} else if script := config.Native["dshScript"]; script != "" {
-		launch["script"] = script
-		environment["ELECTRON_RUN_AS_NODE"] = "1"
-	}
-	binding, err := buildCaptureBinding("dsh", launch)
+func dshLocate(native map[string]string, _ bool) (nativeFound, error) {
+	root, source, err := host.DSHConfigRoot(native["dshHome"], native["dshConfigRoot"], native["dshArchive"] != "")
 	if err != nil {
-		return nil, err
+		return nil, &blockedError{message: "DSH_CONFIG: desktop profile directory: " + err.Error()}
 	}
-	binding["environment"] = environment
-	if patch := config.Native["dshProfilePatch"]; patch != "" {
+	found := nativeFound{"dshConfigRoot": {resolveNativePath(root), source}}
+	if patch := filepath.Join(root, "profiles", "web", "cordis.patch.yml"); nativeRegularFile(patch) {
+		found["dshProfilePatch"] = nativeOrigin{resolveNativePath(patch), source}
+	}
+	return found, nil
+}
+
+func dshBind(native map[string]string, binding map[string]any) error {
+	if native["dshArchive"] != "" {
+		objectOrEmpty(binding["environment"])["ELECTRON_RUN_AS_NODE"] = "1"
+	}
+	if patch := native["dshProfilePatch"]; patch != "" {
 		binding["profilePatch"] = patch
 	}
-	if runtime.GOOS == "windows" {
-		binding["environment"].(map[string]any)["USERPROFILE"] = home
-	}
-	return binding, nil
+	return nil
 }

@@ -20,7 +20,8 @@ func TestNativeDeliveryPreservesStartupContent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newInstalledStartProject(t)
-			files := map[string]string{"requirements.md": candidateDocument, "go.mod": "module candidate-app\n\ngo 1.22\n", "old_test.go": "package main\nimport \"testing\"\nfunc TestOld(t *testing.T) {}\n", "remove_test.go": "package main\nimport \"testing\"\nfunc TestRemove(t *testing.T) {}\n", "mode_test.go": "package main\nimport \"testing\"\nfunc TestMode(t *testing.T) {}\n"}
+			plan := candidatePlan([]string{"AC-001"})
+			files := map[string]string{"requirements.md": candidateRequirement(plan), "go.mod": "module candidate-app\n\ngo 1.22\n", "old_test.go": "package main\nimport \"testing\"\nfunc TestOld(t *testing.T) {}\n", "remove_test.go": "package main\nimport \"testing\"\nfunc TestRemove(t *testing.T) {}\n", "mode_test.go": "package main\nimport \"testing\"\nfunc TestMode(t *testing.T) {}\n"}
 			for path, body := range files {
 				if err := os.WriteFile(filepath.Join(p.project, path), []byte(body), 0644); err != nil {
 					t.Fatal(err)
@@ -53,11 +54,11 @@ func TestNativeDeliveryPreservesStartupContent(t *testing.T) {
 			if !ancestor {
 				p.base = head
 			}
-			p.prepareIntake(t, p.intake.RequirementSource)
+			p.prepareIntake(t, p.intake.RequirementSource, p.base)
 			p.install(t, "codex", "global")
 			saveCandidateConfiguration(t, p, "none")
 			runID := p.start(t)
-			d := &candidateDriver{p: p, t: t, mode: "none", runID: runID}
+			d := &candidateDriver{p: p, t: t, mode: "none", runID: runID, plan: plan}
 			d.drive()
 			d.reviews()
 			_, state := p.bindings(t, d.runID, "codex")
@@ -95,9 +96,7 @@ func TestNativeDeliveryPreservesStartupContent(t *testing.T) {
 					}
 				}
 				d.drive()
-				if got := p.git(t, "rev-parse", "HEAD"); got != head {
-					t.Fatalf("target changed before validation: %s != %s", got, head)
-				}
+				d.assertTargetMatchesAcceptedWorkspace()
 			}
 			if d.candidate == "" {
 				t.Fatal("candidate missing")

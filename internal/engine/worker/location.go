@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
 )
 
@@ -29,63 +29,63 @@ type ResultSource struct {
 	Answer        []byte
 	Digest        string
 	Identity      string
+	SourceResult  string
+	TurnID        string
 	LocationFacts []LocationFact
+	Continuation  func() (workflow.NativeHandle, error)
 }
 
-func LocationSchema(withRequirement bool) map[string]any {
-	selection := map[string]any{"type": "integer", "minimum": 1}
-	properties := map[string]any{"read": selection, "listing": selection, "entry": selection, "line": selection}
-	if withRequirement {
-		properties["requirementLine"] = selection
-	}
-	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "description": "Select one original read number (optional line), or listing/entry numbers. requirementLine, when offered, selects a published business-view line of the current requirement. The program supplies the original source path and line."}
-}
-
-func LocationPaths(locations []Location, facts []LocationFact, document requirement.FrozenRequirementProjection) ([]string, error) {
+// LocationPaths resolves the selections submitted in the named field.
+func LocationPaths(field string, locations []Location, facts []LocationFact, document requirement.FrozenRequirementProjection) ([]string, error) {
 	paths := []string{}
-	for _, location := range locations {
-		path, content, line := "", "", location.Line
-		if location.RequirementLine != 0 {
-			if location.Read != 0 || location.Listing != 0 || location.Entry != 0 || location.Line != 0 || document.Path == "" {
-				return nil, fmt.Errorf("requirement location selects only an original requirement line")
-			}
-			_, sourceLines, err := protocol.RequirementBusinessProjection(document.Content)
-			if err != nil {
-				return nil, err
-			}
-			if location.RequirementLine < 1 || location.RequirementLine > len(sourceLines) {
-				return nil, fmt.Errorf("location line is outside the original published content")
-			}
-			path, content, line = document.Path, document.Content, sourceLines[location.RequirementLine-1]
-		} else {
-			number, kind := location.Read, "read"
-			if location.Read == 0 {
-				number, kind = location.Listing, "listing"
-			} else if location.Listing != 0 || location.Entry != 0 {
-				return nil, fmt.Errorf("location selects one original read or listing entry")
-			}
-			if number < 1 || number > len(facts) || facts[number-1].Kind != kind {
-				return nil, fmt.Errorf("location requires an original published %s", kind)
-			}
-			fact := facts[number-1]
-			entry := location.Entry
-			if kind == "read" {
-				entry = 1
-			} else if location.Line != 0 {
-				return nil, fmt.Errorf("a line location requires an original read")
-			}
-			if entry < 1 || entry > len(fact.Paths) {
-				return nil, fmt.Errorf("location selects an original published entry")
-			}
-			path, content = fact.Paths[entry-1], string(fact.Content)
-		}
-		if line != 0 {
-			if line < 1 || content == "" || line > len(strings.Split(strings.TrimSuffix(content, "\n"), "\n")) {
-				return nil, fmt.Errorf("location line is outside the original published content")
-			}
-			path += fmt.Sprintf(":%d", line)
+	for index, location := range locations {
+		path, err := locationPath(location, facts, document)
+		if err != nil {
+			return nil, fmt.Errorf("%s：%w", entryPath(field, index, 0), err)
 		}
 		paths = append(paths, path)
 	}
 	return paths, nil
+}
+
+func locationPath(location Location, facts []LocationFact, document requirement.FrozenRequirementProjection) (string, error) {
+	if location.RequirementLine != 0 {
+		if location != (Location{RequirementLine: location.RequirementLine}) || document.Path == "" {
+			return "", fmt.Errorf("requirementLine 只能单独填写")
+		}
+		_, sourceLines, err := workflow.RequirementBusinessProjection(document.Content)
+		if err != nil {
+			return "", err
+		}
+		line, err := selectEntry(location.RequirementLine, sourceLines)
+		if err != nil {
+			return "", fmt.Errorf("requirementLine %w", err)
+		}
+		return fmt.Sprintf("%s:%d", document.Path, line), nil
+	}
+	number, kind := location.Read, "read"
+	if number == 0 {
+		number, kind = location.Listing, "listing"
+	} else if location.Listing != 0 || location.Entry != 0 {
+		return "", fmt.Errorf("read 和 listing 只能选一种")
+	}
+	if number < 1 || number > len(facts) || facts[number-1].Kind != kind {
+		return "", fmt.Errorf("%s %d 不是本次读取或列表得到的编号", kind, number)
+	}
+	fact, entry := facts[number-1], location.Entry
+	if kind == "read" {
+		entry = 1
+	}
+	path, err := selectEntry(entry, fact.Paths)
+	if err != nil || kind == "listing" || location.Line == 0 {
+		return path, err
+	}
+	lines := strings.Split(strings.TrimSuffix(string(fact.Content), "\n"), "\n")
+	if len(fact.Content) == 0 {
+		lines = nil
+	}
+	if _, err := selectEntry(location.Line, lines); err != nil {
+		return "", fmt.Errorf("line %w", err)
+	}
+	return fmt.Sprintf("%s:%d", path, location.Line), nil
 }

@@ -29,10 +29,13 @@ type nativeEntry struct {
 	StreamSpec string            `json:"streamSpec,omitempty"`
 }
 
-func entryValue(entry nativeEntry) string { b, _ := json.Marshal(entry); return string(b) }
+func entryValue(entry nativeEntry) string {
+	data, _ := json.Marshal(entry)
+	return string(data)
+}
 func hashValue(value any) string {
-	b, _ := json.Marshal(value)
-	sum := sha256.Sum256(b)
+	data, _ := json.Marshal(value)
+	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 func entryMode(value string) string {
@@ -60,7 +63,7 @@ func entryObject(value string) string {
 	_ = json.Unmarshal([]byte(value), &e)
 	return hashValue(e.Content)
 }
-func entryChanges(base, current map[string]string) []Change {
+func (p *Provider) entryChanges(base, current map[string]string) []Change {
 	paths := make([]string, 0, len(base)+len(current))
 	for path := range base {
 		paths = append(paths, path)
@@ -73,7 +76,7 @@ func entryChanges(base, current map[string]string) []Change {
 	var changes []Change
 	for _, path := range paths {
 		a, b := base[path], current[path]
-		if a == b {
+		if a == b || p.excludesTrackedPath(path) {
 			continue
 		}
 		kind := "M"
@@ -96,7 +99,13 @@ func (c Change) IsDirectoryContainer(paths []string) bool {
 		slices.ContainsFunc(paths, func(path string) bool { return strings.HasPrefix(path, c.Path+"/") })
 }
 
+// nativeChanges compares the base with the working files when no current
+// snapshot is given.
 func (p *Provider) nativeChanges(base, current string) ([]Change, error) {
+	if current == "" {
+		pending, err := p.Pending(base, "")
+		return pending.Changes, err
+	}
 	a, err := p.nativeEntries(base)
 	if err != nil {
 		return nil, err
@@ -105,7 +114,7 @@ func (p *Provider) nativeChanges(base, current string) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	return entryChanges(a, b), nil
+	return p.entryChanges(a, b), nil
 }
 func (p *Provider) nativeDigest(identity string) (string, error) {
 	entries, err := p.nativeEntries(identity)
@@ -134,18 +143,36 @@ func (p *Provider) Pending(base, expected string) (Pending, error) {
 		if err != nil {
 			return Pending{}, err
 		}
-		status, err := p.runner.Run(p.root, "git", "status", "--porcelain=v1", "--branch", "--untracked-files=all")
+		status, err := p.Status()
 		if err != nil {
-			return Pending{}, fmt.Errorf("cannot inspect unsubmitted git changes: %w", err)
+			return Pending{}, err
 		}
-		clean, tracked := gitStatusState(p.excludeRuntimeUntracked(status))
+		clean, tracked := gitStatusState(status)
 		equal := false
 		if expected != "" {
-			digest, e := p.TreeDigest(expected)
+			difference, e := p.Changes(expected, tree)
 			if e != nil {
 				return Pending{}, e
 			}
-			equal = digest == tree
+			equal = len(difference) == 0
+		}
+		changes = slices.DeleteFunc(changes, func(c Change) bool { return p.recordPath(c.Path) })
+		if p.preserveRecords && clean {
+			head, err := p.Resolve()
+			if err != nil {
+				return Pending{}, err
+			}
+			tree, err = p.TreeDigest(head)
+			if err != nil {
+				return Pending{}, err
+			}
+			if expected != "" {
+				difference, err := p.Changes(expected, head)
+				if err != nil {
+					return Pending{}, err
+				}
+				equal = len(difference) == 0
+			}
 		}
 		return Pending{Fingerprint: tree, Changes: changes, Clean: clean, Tracked: tracked, Equal: equal, Prefix: true}, nil
 	}
@@ -193,18 +220,20 @@ func (p *Provider) ObservedWorkspace(path, source, message string, h WorkspaceHa
 		id.Scope, id.Revision = h.URL, revision
 		return encodeNative(id), err == nil, err
 	}
-	bound := p.At(p.root, h)
-	revision, err := bound.p4WorkspaceRevision(h, message)
+	revision, err := p.p4WorkspaceRevision(h, message)
 	if err != nil || revision == 0 {
 		return "", false, err
 	}
-	identity, err := bound.p4ResolveAt(strconv.Itoa(revision), path)
+	identity, err := p.At(p.root, h).p4ResolveAt(strconv.Itoa(revision), path)
 	return identity, err == nil, err
 }
 
 // ObservedWorkspaceCleanup locates the exact resource deletion independently
 // of the remaining client, ref and local directory cleanup.
 func (p *Provider) ObservedWorkspaceCleanup(source, message string, h WorkspaceHandle) (bool, error) {
+	if p.name == "git" {
+		return false, nil
+	}
 	id, err := decodeNative(source)
 	if err != nil {
 		return false, err
@@ -270,9 +299,10 @@ func (p *Provider) WorkspaceAbsent(path string, h WorkspaceHandle) (bool, error)
 // IntegrationObservation carries actual native pending lineage and resolve
 // facts. It never fills Git's MERGE_HEAD or parents for other providers.
 type IntegrationObservation struct {
-	Started bool
-	Lineage string
-	Entries []IndexEntry
+	MergeHead string
+	Started   bool
+	Lineage   string
+	Entries   []IndexEntry
 }
 
 func (p *Provider) ObserveIntegration(base, incoming string) (IntegrationObservation, error) {
@@ -282,7 +312,7 @@ func (p *Provider) ObserveIntegration(base, incoming string) (IntegrationObserva
 			return IntegrationObservation{}, err
 		}
 		entries, err := p.IndexEntries()
-		return IntegrationObservation{Started: head == incoming, Lineage: head, Entries: entries}, err
+		return IntegrationObservation{Started: head == incoming, MergeHead: head, Lineage: head, Entries: entries}, err
 	}
 	if p.name == "svn" {
 		return p.svnObserveIntegration(incoming)
@@ -319,12 +349,12 @@ func (p *Provider) ResolveConflicts(paths []string) error {
 	}
 	return p.p4ResolveConflicts(paths)
 }
-func (p *Provider) VerifyIntegration(base, incoming, head, message string) error {
+func (p *Provider) VerifyIntegration(base, incoming, head, operation string) error {
 	actual, err := p.Message(head)
 	if err != nil {
 		return err
 	}
-	if actual != message {
+	if !NamesOperation(actual, operation) {
 		return fmt.Errorf("native integration message differs from issued operation")
 	}
 	if p.name == "git" {
@@ -385,17 +415,18 @@ func (p *Provider) untrackedPaths(relative string) ([]string, error) {
 	return paths, err
 }
 
+// NamesOperation reports whether a commit message ends with the identity of the
+// issued operation. Whatever precedes it tells the reader what changed.
+func NamesOperation(message, operation string) bool {
+	return strings.HasSuffix(message, operation)
+}
+
 // ObservedCommit locates the exact bound operation on its native scope before
 // another commit is considered. It also covers a commit whose WC update or
 // receipt was interrupted after the repository accepted it.
-func (p *Provider) ObservedCommit(base, message string) (string, bool, error) {
+func (p *Provider) ObservedCommit(base, operation string) (string, bool, error) {
 	if p.name == "git" {
-		head, err := p.Resolve()
-		if err != nil {
-			return "", false, err
-		}
-		actual, err := p.Message(head)
-		return head, actual == message, err
+		return "", false, nil
 	}
 	id, err := decodeNative(base)
 	if err != nil {
@@ -409,7 +440,7 @@ func (p *Provider) ObservedCommit(base, message string) (string, bool, error) {
 		}
 		var found string
 		for _, entry := range log.Entries {
-			if entry.Revision > id.Revision && entry.Message == message {
+			if entry.Revision > id.Revision && NamesOperation(entry.Message, operation) {
 				if found != "" {
 					return "", false, fmt.Errorf("multiple native commits match one operation")
 				}
@@ -420,7 +451,11 @@ func (p *Provider) ObservedCommit(base, message string) (string, bool, error) {
 		}
 		return found, found != "", nil
 	}
-	records, err := p.p4JSON("changes", "-l", "-s", "submitted", "-c", p.p4Client(), "//"+p.p4Client()+"/...")
+	client, err := p.p4Client()
+	if err != nil {
+		return "", false, err
+	}
+	records, err := p.p4Changes("-s", "submitted", "-c", client, "//"+client+"/...")
 	if err != nil {
 		return "", false, err
 	}
@@ -430,7 +465,7 @@ func (p *Provider) ObservedCommit(base, message string) (string, bool, error) {
 		if err != nil {
 			return "", false, err
 		}
-		if change > id.Revision && strings.TrimSuffix(record["desc"], "\n") == message {
+		if change > id.Revision && NamesOperation(strings.TrimSuffix(record["desc"], "\n"), operation) {
 			if revision != "" {
 				return "", false, fmt.Errorf("multiple P4 changes match one operation")
 			}
@@ -452,18 +487,19 @@ func (p *Provider) Synchronize(identity string) error {
 		_, err = p.runner.Run(p.root, "svn", "update", "-r", strconv.Itoa(id.Revision), svnLiteral(p.root))
 		return err
 	}
-	_, err = p.p4Raw(nil, "sync", "-f", "//"+p.p4Client()+"/...@"+strconv.Itoa(id.Revision))
-	return err
+	return p.p4Synchronize(strconv.Itoa(id.Revision))
 }
 
-// WorkspaceSynchronized proves the exact native base independently of later edits.
+// WorkspaceSynchronized proves the exact native base independently of later
+// edits. A P4 submit leaves its files read-only until the synchronization that
+// follows it.
 func (p *Provider) WorkspaceSynchronized(identity string) (bool, error) {
 	head, err := p.Resolve()
 	if err != nil || head != identity {
 		return false, err
 	}
 	if p.name != "svn" {
-		return true, nil
+		return p.PrepareEditing(false)
 	}
 	id, err := decodeNative(identity)
 	if err != nil {
@@ -488,4 +524,72 @@ func workingBytes(path string) ([]byte, error) {
 func filetypeExecutable(filetype string) bool {
 	_, modifiers, ok := strings.Cut(filetype, "+")
 	return ok && strings.Contains(modifiers, "x")
+}
+
+// WorkspaceMatches compares a checkout against the source using native copy semantics.
+func (p *Provider) WorkspaceMatches(identity string) error {
+	actual, err := p.Resolve()
+	if err != nil {
+		return err
+	}
+	if p.name == "git" {
+		if actual != identity {
+			return fmt.Errorf("workspace identity differs from original source")
+		}
+		return nil
+	}
+	a, err := p.TreeDigest(actual)
+	if err != nil {
+		return err
+	}
+	b, err := p.TreeDigest(identity)
+	if err != nil {
+		return err
+	}
+	if a != b {
+		return fmt.Errorf("native workspace values differ from original source")
+	}
+	return nil
+}
+
+// WorkspaceBase maps a copied source to its local workspace baseline.
+func (p *Provider) WorkspaceBase(base, source, start string) string {
+	if p.name != "git" && base == source {
+		return start
+	}
+	return base
+}
+
+// VerifyIntegrationPrefix preserves the original native incoming identity.
+func (p *Provider) VerifyIntegrationPrefix(incoming string, observation IntegrationObservation) error {
+	if p.name == "git" && observation.MergeHead != incoming {
+		return fmt.Errorf("merge completion lost its original incoming identity")
+	}
+	return nil
+}
+
+// ConflictWorkingChanges excludes the automatically merged native index values.
+func (p *Provider) ConflictWorkingChanges(index []IndexEntry) ([]string, error) {
+	paths, err := p.WorkingChanges()
+	if p.name != "git" {
+		paths = slices.DeleteFunc(paths, func(path string) bool {
+			return slices.ContainsFunc(index, func(entry IndexEntry) bool { return entry.Path == path })
+		})
+	}
+	return paths, err
+}
+
+// VerifyDeliveryHistory checks providers whose delivery history can be organized.
+func (p *Provider) VerifyDeliveryHistory(base, head string) error {
+	if p.name != "git" {
+		return nil
+	}
+	count, err := p.CommitCount(base, head)
+	if err != nil {
+		return err
+	}
+	if count > 1 {
+		return fmt.Errorf("engine delivery: native delivery requires at most one commit")
+	}
+	return nil
 }

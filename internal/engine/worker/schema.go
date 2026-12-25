@@ -1,848 +1,502 @@
 package worker
 
 import (
-	"fmt"
 	"maps"
-	"reflect"
-	"slices"
-	"strings"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/definition"
+	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
 )
 
-// ResultSchema contains the role's semantic body and a closed inability
-// alternative. Issued identities and completed transport outcome are not model fields.
-func ResultSchema(input protocol.WorkerInput) (map[string]any, error) {
+type fields = map[string]any
+
+// ResultSchema is the one submission format of a duty. It names what the duty
+// can submit and selects issued items by their published numbers, so neither
+// the issued items nor the progress of the work changes it. submissionFields
+// decides which part an invocation owes, and decoding checks each selection.
+func ResultSchema(input workflow.WorkerInput) (map[string]any, error) {
 	role, err := semanticRole(input)
 	if err != nil {
 		return nil, err
 	}
-	body, err := completedSchema(input, role)
-	if err != nil {
-		return nil, err
+	format := dutyFormat(input, role)
+	properties := format["properties"].(fields)
+	reason := "做不了时只填 interruptionReason 和 blockingFact，写明原始事实。"
+	switch {
+	case input.Handler == definition.HandlerQAReview:
+		reason += "指出实际缺少的输入。没有执行工具不妨碍审查用例。"
+	case designingCases(role):
+		reason += "只用于已签发材料受污染或无法读取，或缺少某项已确认的决策。设计无需先实跑，没有执行工具或拿不准方法都不算做不了。"
+	case requiresQACommandEvidence(input):
+		reason += "只用于准备调用时材料不可用、缺少已确认的决策或必需工具不可用。对照结果时可在此补充未完成的情况，同时交已完成的 records 或 commandIssues。"
 	}
-	interruption := fixedObject(map[string]any{"interruptionReason": map[string]any{"type": "string", "minLength": 1}}, []string{"interruptionReason"})
-	if _, comparison := role.(*ExecutionJudgments); comparison {
-		fields := interruption["properties"].(map[string]any)
-		fields["records"] = body["properties"].(map[string]any)["records"]
-		fields["findings"] = body["properties"].(map[string]any)["findings"]
-	}
-	alternatives := []any{body, interruption}
-	if _, preparing := role.(*DevelopmentContinuation); !preparing && input.Validation != nil && (input.Handler == authoring.HandlerDevelopmentBatch || input.Handler == authoring.HandlerRepair) {
-		partial, err := resultTypeSchema(reflect.TypeOf(DevelopmentContinuation{}))
-		if err != nil {
-			return nil, err
-		}
-		for _, field := range []string{"summary", "remainingWork"} {
-			partial["properties"].(map[string]any)[field] = map[string]any{"type": "string", "minLength": 1}
-		}
-		if commands := body["properties"].(map[string]any)["commands"]; commands != nil {
-			partial["properties"].(map[string]any)["commands"] = commands
-		} else {
-			delete(partial["properties"].(map[string]any), "commands")
-		}
-		alternatives = append(alternatives, partial)
-	}
-	if input.Handler == authoring.HandlerRepair && completionBatch(input) == nil && body["properties"].(map[string]any)["completion"] != nil {
-		fields := body["properties"].(map[string]any)
-		completed := maps.Clone(body)
-		completedFields := maps.Clone(fields)
-		delete(completedFields, "requirements")
-		completed["properties"] = completedFields
-		delete(completed, "anyOf")
-		completed["required"] = append(slices.Clone(body["required"].([]any)), "granularityReview", "completion", "summary")
-		completedFields["summary"] = map[string]any{"type": "string", "minLength": 1}
-		completion := maps.Clone(completedFields["completion"].(map[string]any))
-		completionFields := maps.Clone(completion["properties"].(map[string]any))
-		completionFields["requirements"] = map[string]any{"type": "array", "items": map[string]any{"type": "string", "minLength": 1}, "description": "Actual completion evidence for the proposed single batch's selected requirement points in their published order."}
-		completion["properties"] = completionFields
-		if len(input.RequirementPoints) > 0 {
-			completion["required"] = append(slices.Clone(completion["required"].([]any)), "requirements")
-		}
-		completedFields["completion"] = completion
-		plan := maps.Clone(fields["granularityReview"].(map[string]any))
-		planFields := maps.Clone(plan["properties"].(map[string]any))
-		batches := maps.Clone(planFields["batches"].(map[string]any))
-		batches["minItems"], batches["maxItems"] = 1, 1
-		batch := maps.Clone(batches["items"].(map[string]any))
-		if alternatives, ok := batch["anyOf"].([]any); ok && batch["properties"] == nil {
-			batch = maps.Clone(alternatives[0].(map[string]any))
-		}
-		batchFields := maps.Clone(batch["properties"].(map[string]any))
-		delete(batchFields, "artifacts")
-		delete(batchFields, "newArtifacts")
-		batch["properties"] = batchFields
-		delete(batch, "anyOf")
-		batches["items"] = batch
-		planFields["batches"], plan["properties"] = batches, planFields
-		completedFields["granularityReview"] = plan
-		delete(fields, "completion")
-		alternatives = append(alternatives, completed)
-	}
-	return map[string]any{"type": "object", "anyOf": alternatives}, nil
+	properties["interruptionReason"] = text(reason)
+	properties["blockingFact"] = choice(interruptionBlockingFacts(input, role), "阻止完成的事实类别。"+hostPermissionDeniedDescription)
+	return format, nil
 }
 
-// StableResultSchema publishes the current role's field and type contract across
-// its native continuations. ResultSchema retains each invocation's exact choices.
-func StableResultSchema(input protocol.WorkerInput) (map[string]any, error) {
-	role, err := semanticRole(input)
-	if err != nil {
-		return nil, err
-	}
-	roles := []any{role}
-	switch input.Handler {
-	case authoring.HandlerQAExecution:
-		roles = []any{&CommandBindings{}, &ExecutionJudgments{}}
-	case authoring.HandlerQADesign:
-		roles = []any{&Design{}, &CaseRevisions{}}
-	case authoring.HandlerDevelopmentBatch:
-		roles = []any{&Development{}, &DevelopmentContinuation{}}
-	case authoring.HandlerRepair:
-		roles = []any{&Repair{}, &DevelopmentContinuation{}}
-	}
-	alternatives := []any{}
-	for _, variant := range roles {
-		body, err := stableBodySchema(input, variant)
-		if err != nil {
-			return nil, err
+func dutyFormat(input workflow.WorkerInput, role any) map[string]any {
+	switch role.(type) {
+	case *Review:
+		properties := fields{"message": plain("总体说明。"), "findings": list(findingFormat(input), "没有意见时填 []。")}
+		if proposesReviewPlan(input) {
+			properties["granularityReview"] = planFormat(input)
 		}
-		alternatives = append(alternatives, body)
+		return object(nil, properties)
+	case *DevelopmentPlan:
+		return object(nil, fields{"granularityReview": planFormat(input)})
+	case *Development, *DevelopmentContinuation:
+		return object(nil, fields{
+			"summary": text("实际完成的工作。"), "completion": completionFormat(),
+			"commands":      list(text(""), "按 context 的 calls 顺序逐项给出实际命令。没有 calls 时省略。"),
+			"remainingWork": text("没有做完时填写自己还要继续做的工作，同时填 summary，不填 completion。"),
+		}, "做完时填 summary 和 completion。")
+	case *Repair:
+		return object(nil, fields{
+			"summary": text("实际完成的修复。"), "completion": completionFormat(), "granularityReview": planFormat(input),
+			"requirements":  list(text(""), "没有开发单元的直接修复，按 context 的 repairPoints 顺序逐项给出完成依据。"),
+			"affectedCases": list(position("context 的 caseChoices 中的 selection。"), "本次修复影响的用例。"),
+			"remainingWork": text("没有做完时填写自己还要继续做的工作，同时只填 summary。"),
+		}, "四种交法选一种：需要开发计划时只填 granularityReview；直接修完时填 summary 和 requirements；按已有开发单元修完时填 summary 和 completion；一次提出并修完唯一开发单元时填 summary、completion 和 granularityReview，该单元不填 artifacts 和 newArtifacts。")
+	case *ConflictResolution:
+		return object(nil, fields{"summary": plain("怎样解决了冲突。")})
+	case *CommandBindings:
+		if input.Handler == definition.HandlerQADesign {
+			return object(nil, fields{"commands": commandsFormat(`给出 calls 中这条用例的全部操作，按最终顺序排列。沿用的操作用 {"reuse":1} 选 facts.operations 中的位置，只填要改的字段。未列出的操作即删除。不含共享准备。`)})
+		}
+		return executionFormat()
+	case *ExecutionJudgments:
+		return executionFormat()
+	case *Design:
+		return designFormat(input)
+	case *CaseReview:
+		kind := input.Validation.Manifest.Binding.ReviewKind
+		return object(nil, fields{
+			"sourceDecisions":     list(decisionFormat(qa.ReviewSource, kind), "逐项判断 context 的 sources，已沿用上次结论的不填。"),
+			"pointDecisions":      list(decisionFormat(qa.ReviewPoint, kind), "逐项判断 context 的 coverage，已沿用上次结论的不填。"),
+			"caseDecisions":       list(decisionFormat(qa.ReviewCase, kind), "逐条判断 context 的 cases，已沿用上次结论的不填。"),
+			"sharedStepDecisions": list(decisionFormat(qa.ReviewSharedStep, kind), "逐条判断 context 的 sharedSteps，已沿用上次结论的不填。"),
+		})
+	case *ObservationJudgments:
+		return object(nil, fields{
+			"scopes": list(object([]string{"cases", "reason"}, fields{
+				"cases": list(position("该项 approvedCases 中的 selection。"), ""), "reason": text(""),
+			}), "按 context 的 scopes 顺序逐项判断。没有时省略。"),
+			"gateImpacts": list(object([]string{"decision", "reason"}, fields{
+				"decision": choice(workflow.ImpactDecisions(), ""), "reason": text(""),
+			}), "按 context 的 gateImpacts 顺序逐项判断。没有时省略。"),
+		})
+	case *Execution:
+		return object(nil, fields{"records": list(comparisonFormat(), "对照 context 的 facts，每条用例一项。")})
+	default:
+		return object(nil, fields{
+			"findings": list(findingFormat(input), "没有意见时填 []。"),
+			"requirements": list(object([]string{"status", "evidence"}, fields{
+				"status": choice([]string{workflow.OutcomePass, workflow.OutcomeFail}, ""), "evidence": text("判断依据。"),
+				"findings": list(position("本次 findings 中的位置。"), "FAIL 对应的意见。"),
+			}), "按 context 的 points 顺序逐项判断。没有 points 时省略。"),
+		})
 	}
-	interruption := any(&Interruption{})
-	if input.Handler == authoring.HandlerQAExecution {
-		interruption = &ExecutionInterruption{}
-	}
-	body, err := stableBodySchema(input, interruption)
-	if err != nil {
-		return nil, err
-	}
-	alternatives = append(alternatives, body)
-	return map[string]any{"type": "object", "anyOf": alternatives}, nil
 }
 
-func stableBodySchema(input protocol.WorkerInput, role any) (map[string]any, error) {
-	body, err := resultTypeSchema(reflect.TypeOf(role), true)
-	if err != nil {
-		return nil, err
-	}
-	fields := body["properties"].(map[string]any)
-	if plan, ok := fields["granularityReview"].(map[string]any); ok {
-		properties := plan["properties"].(map[string]any)
-		created := properties["batches"].(map[string]any)["items"].(map[string]any)
-		delete(created["properties"].(map[string]any), "reuse")
-		delete(created["properties"].(map[string]any), "remove")
-		changed, err := resultTypeSchema(reflect.TypeOf(BatchChange{}), true)
-		if err != nil {
-			return nil, err
+// submissionFields names the root fields that this submission owes and those it
+// can add. The issued progress and the chosen kind of delivery decide them.
+func submissionFields(input workflow.WorkerInput, role any, submitted map[string]any) (required, optional []string) {
+	has := func(name string) bool { return !Blank(submitted[name]) }
+	owe := func(name string, issued int) {
+		if issued > 0 {
+			required = append(required, name)
 		}
-		changed["properties"].(map[string]any)["reuse"] = map[string]any{"type": "integer", "minimum": 1}
-		changed["properties"].(map[string]any)["remove"] = map[string]any{"type": "boolean"}
-		changed["required"] = []string{"reuse"}
-		for _, batch := range []map[string]any{created, changed} {
-			properties := batch["properties"].(map[string]any)
-			location := LocationSchema(false)
-			delete(location["properties"].(map[string]any), "line")
-			properties["artifacts"] = map[string]any{"type": "array", "items": location}
-			check := properties["checks"].(map[string]any)["items"].(map[string]any)
-			check["properties"].(map[string]any)["purpose"] = map[string]any{"type": "string", "enum": append(protocol.DevelopmentCheckPurposes(), "")}
-			if proposesVerificationGoals(input) {
-				choices := []any{fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}}, []string{"reuse"})}
-				choices = append(choices, fixedObject(map[string]any{"goal": map[string]any{"type": "string", "minLength": 1}, "purpose": map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}}, []string{"goal"}))
-				properties["checks"] = map[string]any{"type": "array", "items": map[string]any{"anyOf": choices}}
-			} else {
-				delete(check["properties"].(map[string]any), "goal")
-			}
-			for _, name := range []string{"subtasks", "dod"} {
-				array := properties[name].(map[string]any)
-				item := array["items"].(map[string]any)
-				delete(item["properties"].(map[string]any), "reuse")
-				delete(item["properties"].(map[string]any), "remove")
-				original := fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}, "description": map[string]any{"type": "string"}, "remove": map[string]any{"type": "boolean"}}, []string{"reuse"})
-				array["items"] = map[string]any{"anyOf": []any{item, original}}
-			}
-		}
-		properties["batches"].(map[string]any)["items"] = map[string]any{"anyOf": []any{created, changed}}
-		plan["required"] = []string{}
 	}
-	if input.Review != nil && (input.Review.Action != review.StartReadiness || input.DevelopmentDisabled) {
-		delete(fields, "granularityReview")
+	pending, positions, commands := pendingDevelopmentCommands(input)
+	if len(pending) > 0 && input.Handler == definition.HandlerDevelopmentBatch {
+		optional = append(optional, "commands")
 	}
-	if input.Handler == authoring.HandlerQADesign && fields["cases"] != nil {
-		item := fields["cases"].(map[string]any)["items"].(map[string]any)
-		items := []any{item}
-		if _, design := role.(*Design); design {
-			change, err := resultTypeSchema(reflect.TypeOf(CaseChange{}), true)
-			if err != nil {
-				return nil, err
-			}
-			change["properties"].(map[string]any)["case"] = map[string]any{"type": "integer", "minimum": 1}
-			change["required"] = []string{"case"}
-			items = append(items, change)
-			shared := fields["sharedSteps"].(map[string]any)["items"].(map[string]any)
-			step, err := resultTypeSchema(reflect.TypeOf(SharedStepChange{}), true)
-			if err != nil {
-				return nil, err
-			}
-			step["properties"].(map[string]any)["step"] = map[string]any{"type": "integer", "minimum": 1}
-			step["required"] = []string{"step"}
-			fields["sharedSteps"].(map[string]any)["items"] = map[string]any{"anyOf": []any{shared, step}}
+	implements := input.Handler == definition.HandlerDevelopmentBatch || input.Handler == definition.HandlerRepair
+	_, comparing := role.(*ExecutionJudgments)
+	switch {
+	case has("remainingWork") && implements:
+		return []string{"summary", "remainingWork"}, optional
+	case has("interruptionReason") && !comparing:
+		return []string{"interruptionReason"}, []string{"blockingFact"}
+	}
+	switch role.(type) {
+	case *Review:
+		if proposesReviewPlan(input) {
+			required = append(required, "granularityReview")
 		}
-		for _, variant := range items {
-			properties := variant.(map[string]any)["properties"].(map[string]any)
-			if input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
-				for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-					delete(properties, field)
-				}
-			} else {
-				delete(properties, "test")
+		return append(required, "findings"), []string{"message"}
+	case *DevelopmentPlan:
+		return []string{"granularityReview"}, nil
+	case *DevelopmentContinuation:
+		return []string{"summary", "remainingWork"}, optional
+	case *Development:
+		required = append(required, "summary")
+		if completionBatch(input) != nil {
+			required = append(required, "completion")
+		}
+		for _, position := range positions {
+			if commands[position] == "" {
+				return append(required, "commands"), nil
 			}
 		}
-		fields["cases"].(map[string]any)["items"] = map[string]any{"anyOf": items}
-		if rows, ok := fields["coverage"].(map[string]any); ok {
-			rows["items"] = map[string]any{"anyOf": []any{rows["items"], map[string]any{"type": "null"}}}
+		return required, optional
+	case *Repair:
+		if len(repairCaseIDs(input.Validation)) > 0 {
+			optional = append(optional, "affectedCases")
 		}
-	}
-	if records, ok := fields["records"].(map[string]any); ok {
-		records["items"] = map[string]any{"anyOf": []any{records["items"], map[string]any{"type": "null"}}}
-	}
-	if _, continuation := role.(*DevelopmentContinuation); continuation {
-		for _, field := range []string{"summary", "remainingWork"} {
-			fields[field] = map[string]any{"type": "string", "minLength": 1}
+		switch {
+		case completionBatch(input) != nil:
+			return []string{"summary", "completion"}, optional
+		case has("completion"):
+			return []string{"summary", "completion", "granularityReview"}, optional
+		case has("granularityReview"):
+			return []string{"granularityReview"}, nil
+		case len(standaloneRepairPoints(input)) > 0:
+			return []string{"summary", "requirements"}, optional
 		}
+		return []string{"summary"}, optional
+	case *ConflictResolution:
+		return []string{"summary"}, nil
+	case *CommandBindings:
+		return []string{"commands"}, nil
+	case *Design:
+		optional = []string{"sharedSteps", "removeCases", "removeSharedSteps", "checkpoint"}
+		if len(input.Validation.RevisionInstruction.Review().Findings()) != 0 {
+			if submitted["checkpoint"] != true {
+				required = []string{"answers"}
+			}
+			if optional = append(optional, "cases"); len(input.Validation.AffectedCases) == 0 {
+				optional = append(optional, "coverage", "replace")
+			}
+			return required, optional
+		}
+		if len(input.Validation.AffectedCases) == 0 {
+			return []string{"cases"}, append(optional, "coverage", "replace")
+		}
+		if has("removeCases") {
+			return nil, append(optional, "cases")
+		}
+		return []string{"cases"}, optional
+	case *CaseReview:
+		for _, group := range qa.ReviewGroups() {
+			field, _ := CaseReview{}.decisions(group)
+			owe(field, len(owedDecisions(input.Validation, group)))
+		}
+		return required, nil
+	case *ExecutionJudgments:
+		optional = []string{"findings", "commandIssues", "interruptionReason"}
+		if has("commandIssues") {
+			return nil, append(optional, "records")
+		}
+		return []string{"records"}, optional
+	case *ObservationJudgments:
+		if o := input.Validation.Observation; o != nil {
+			owe("scopes", len(o.Scopes))
+			owe("gateImpacts", len(o.GateImpacts))
+		}
+		return required, nil
+	case *Execution:
+		return []string{"records"}, nil
+	default:
+		required = []string{"findings"}
+		owe("requirements", len(input.RequirementPoints))
+		return required, nil
 	}
-	if fields["interruptionReason"] != nil {
-		fields["interruptionReason"] = map[string]any{"type": "string", "minLength": 1}
-	}
-	return body, nil
 }
 
-// granularityReviewSchema narrows a development plan proposal to the current requirement points, checks and routes.
-func granularityReviewSchema(input protocol.WorkerInput, plan map[string]any) {
-	batch := plan["properties"].(map[string]any)["batches"].(map[string]any)["items"].(map[string]any)
-	properties := batch["properties"].(map[string]any)
-	if len(input.RequirementPoints) > 0 {
-		ids := []string{}
-		for _, point := range input.RequirementPoints {
-			ids = append(ids, point.ID)
-		}
-		properties["requirements"] = map[string]any{"type": "array", "items": indexSchema(ids), "uniqueItems": true, "description": "Select confirmed points assigned to this batch by their published positions."}
-		batch["required"] = append(batch["required"].([]any), "requirements")
+// proposesReviewPlan reports a technical review that prepares development.
+func proposesReviewPlan(input workflow.WorkerInput) bool {
+	return input.Review != nil && input.Review.Action == review.StartReadiness && !input.DevelopmentDisabled
+}
+
+func findingFormat(input workflow.WorkerInput) map[string]any {
+	required := []string{"title", "severity", "actualError", "deferralImpact", "suggestedChange", "message"}
+	category := plain("")
+	if input.Review != nil && input.Review.Action == review.StartReadiness {
+		required = append(required, "category")
+		category = choice(review.TechnicalCategories(), "implementation-detail 最高为 P2。")
+	}
+	title := text("单行标题。")
+	title["maxLength"] = FindingTitleLimit
+	return object(required, fields{
+		"title": title, "severity": choice(review.Severities(), ""), "severityRationale": plain(""), "category": category,
+		"requirement": plain("违反的要求原文。"), "normalPath": plain("正常使用中怎样遇到。"),
+		"actualError":     text("用一两句日常语言说明用户实际遇到的问题，不堆砌引文、编号或内部术语。"),
+		"deferralImpact":  text("用一两句日常语言说明该问题影响什么正常使用或验收。"),
+		"suggestedChange": text("用一两句日常语言说明具体建议改法。完整证据留在 message 中。"),
+		"message":         plain("完整证据。"),
+		"verification": object(nil, fields{
+			"scope": plain(""), "severity": plain(""), "causality": plain(""), "reproduction": plain(""), "classification": plain(""),
+		}),
+		"locations": list(locationFormat("line", "requirementLine"), "问题所在的原文位置。"),
+	})
+}
+
+func completionFormat() map[string]any {
+	return object([]string{"dod", "handoff"}, fields{
+		"dod":          list(text(""), "按本单元 dod 顺序逐项给出实际完成依据。"),
+		"handoff":      text("交给后续单元的事实。"),
+		"requirements": list(text(""), "本单元承担验收点时，按 context 的 points 顺序逐项给出完成依据。"),
+	})
+}
+
+// planFormat covers new, carried and revised batches. Only a planning duty has a
+// route draft to account for and declares verification goals; a repair writes commands.
+func planFormat(input workflow.WorkerInput) map[string]any {
+	planning := proposesVerificationGoals(input)
+	item := func(name string) map[string]any {
+		entry := object(nil, fields{"reuse": position("原单元中该项的位置，沿用时填写。"), "description": text("内容。新增时必填，沿用时省略表示不改。")})
+		entry["anyOf"] = oneFrom([]string{"reuse"}, []string{"description"})
+		items := list(entry, "按最终顺序给出完整的 "+name+"，未列出的原项即删除。")
+		items["minItems"] = 1
+		return items
+	}
+	capabilities := list(choice(append(developmentplan.DevelopmentExecutionCapabilities(), "INSTALL_CURRENT_CANDIDATE"), ""), "完成本单元需要的全部执行能力。原生命令由开发者按宿主许可执行，用户决定仍由用户作出。")
+	capabilities["minItems"] = 1
+	check := object(nil, fields{"reuse": position("context 的 checks 中已批准检查的位置，单独填写。"), "purpose": choice(developmentplan.DevelopmentCheckPurposes(), "")})
+	invocation := "command"
+	if planning {
+		invocation = "goal"
+		check["properties"].(fields)["goal"] = text("还没有命令的验证目标，由开发者准备命令。")
 	} else {
-		delete(properties, "requirements")
+		check["properties"].(fields)["command"] = text("新增的局部检查命令。")
 	}
-	location := LocationSchema(false)
-	delete(location["properties"].(map[string]any), "line")
-	location["description"] = "Select one original read number or listing/entry numbers for the file. The program supplies its path."
-	properties["artifacts"] = map[string]any{"type": "array", "items": location, "minItems": 1}
-	command := map[string]any{"type": "string", "minLength": 1}
-	purpose := map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}
-	alternatives := []any{}
-	if len(input.ApprovedChecks) > 0 {
-		ids, commands := []string{}, []string{}
-		for _, check := range input.ApprovedChecks {
-			ids, commands = append(ids, check.ID), append(commands, check.Command)
-		}
-		alternatives = append(alternatives, fixedObject(map[string]any{"reuse": indexSchema(ids)}, []string{"reuse"}))
-		command["not"] = map[string]any{"enum": commands}
-		if input.Handler == authoring.HandlerRepair {
-			purpose["enum"] = []string{""}
-		}
+	check["anyOf"] = oneFrom([]string{"reuse"}, []string{invocation})
+	batch := object(nil, fields{
+		"reuse":                 position("沿用原计划中该位置的单元，只填要改的字段，省略的字段保留原值。原计划见 context 的 batches，没有时见 draft。"),
+		"executionRequirements": capabilities, "owner": count("0 为主合并，正数为分片号。"),
+		"dependsOn": list(position(""), "所依赖单元在本次 batches 中的位置。"),
+		"subtasks":  item("subtasks"), "dod": item("dod"),
+		"deliverable": plain(""), "publicEntry": plain(""), "interfaces": plain(""), "stateBoundary": plain(""), "risk": plain(""),
+		"rollback": plain(""), "recovery": plain(""), "handoff": plain(""), "contextCost": plain(""),
+		"artifacts":    list(locationFormat(), "要改的已有文件。artifacts 和 newArtifacts 至少给出一个文件。"),
+		"newArtifacts": list(plain(""), "要新建的文件路径。"),
+		"requirements": list(position(""), "本单元承担的验收点在 context 的 points 中的位置。有验收点时必填。"),
+		"checks":       list(check, "沿用已批准的检查，或新增本单元的检查。"),
+		"spike":        flag("先行验证的单元，只能放在第一位。"),
+	})
+	batch["anyOf"] = oneFrom([]string{"reuse"}, []string{"executionRequirements", "subtasks", "deliverable", "publicEntry", "interfaces", "stateBoundary", "risk", "dod", "rollback", "recovery", "handoff", "contextCost"})
+	properties := fields{
+		"reason":           plain("为什么这样分单元。"),
+		"batches":          list(batch, "按最终顺序给出完整的单元列表，新单元和沿用的单元用同一套位置。"),
+		"verificationTier": choice(developmentplan.GranularityVerificationTiers(), "CHECKPOINT 须同时填 checkpointGroups 和 checkpointReason。"),
+		"checkpointGroups": list(list(position(""), ""), "每组所含单元在本次 batches 中的位置。"),
+		"checkpointReason": plain(""),
 	}
-	if proposesVerificationGoals(input) {
-		alternatives = append(alternatives, fixedObject(map[string]any{"goal": map[string]any{"type": "string", "minLength": 1}, "purpose": map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}}, []string{"goal"}))
+	if planning {
+		added := batch["properties"].(fields)
+		added["draft"] = position("本单元承接的路线草案单元，在 context 的 draft 中的位置。每个草案单元都要被承接，或在 removed 中说明。")
+		added["reason"] = text("增量重做中改动沿用单元的原因，有改动时必填。")
+		removal := object([]string{"reason"}, fields{"reuse": position("不再沿用的原计划单元。"), "draft": position("没有单元承接的草案单元。"), "reason": text("")})
+		removal["anyOf"] = oneFrom([]string{"reuse"}, []string{"draft"})
+		properties["removed"] = list(removal, "不再出现的原计划单元和没有承接的草案单元，逐项说明原因，合并到其他单元的也要列出。")
+	}
+	return object(nil, properties, "首次提出时填写 reason、batches 和 verificationTier。已有原计划或草案时，省略的字段保留原值。")
+}
+
+func executionFormat() map[string]any {
+	return object(nil, fields{
+		"commands": commandsFormat("只在 context 列出 calls 时填写，每个编号一项。还没有准备好的不写，程序会再次签发。"),
+		"records":  list(comparisonFormat(), "没有 calls 时填写。对照 context 的 facts，每条用例一项。还没有完成的不写，程序会再次签发。"),
+		"findings": list(findingFormat(workflow.WorkerInput{}), "对照时发现的其他问题。"),
+		"commandIssues": list(object([]string{"case", "operation", "reason"}, fields{
+			"case": position("facts 中的用例编号。"), "operation": position("该用例 operations 中的 entry。"), "reason": text("实际出现的全部相关问题。"),
+		}), "程序准备的调用没有执行到已批准的步骤时，每条用例报一项，这条用例不写 records，其他用例照常对照。"),
+	})
+}
+
+// commandsFormat takes the operations of issued calls, each under the approved
+// number of its case or shared step.
+func commandsFormat(description string) map[string]any {
+	operations := list(operationFormat(), "按执行顺序给出实际操作。")
+	operations["minItems"] = 1
+	call := object([]string{"operations"}, fields{
+		"case": position("calls 中的用例编号。"), "sharedStep": position("calls 中的共享步骤编号，准备共享步骤时代替 case。"), "operations": operations,
+	})
+	call["anyOf"] = oneFrom([]string{"case"}, []string{"sharedStep"})
+	commands := list(call, description)
+	commands["minItems"] = 1
+	return commands
+}
+
+func comparisonFormat() map[string]any {
+	return object([]string{"case", "comparison", "result"}, fields{
+		"case":       position("facts 中的用例编号。"),
+		"comparison": text("已批准的判据与原始执行事实的对照。"), "result": choice([]string{string(qa.ExecutedPass), string(qa.ExecutedFail)}, ""),
+	})
+}
+
+func decisionFormat(group qa.ReviewGroup, kind qa.ReviewKind) map[string]any {
+	properties := fields{
+		"entry":           position("该项在 context 对应段中的编号。"),
+		"status":          choice(qa.DecisionStatuses(), ""),
+		"reason":          text("用日常语言说明判断理由。"),
+		"basis":           plain("仅 FAIL 必填。原样摘取相关要求的原文，取自本项对应 coverage 或所属来源的需求正文，不能摘用例自己的 oracle。没有用例引用的共享步骤摘取自身的 procedure。"),
+		"evidence":        plain("仅 FAIL 必填。写出具体的实现或输入，以及照做会得到的错误结论。"),
+		"deferralImpact":  plain("仅 FAIL 必填。说明这个问题为什么影响验收。"),
+		"suggestedChange": plain("仅 FAIL 必填。写判据须能区分什么。"),
+	}
+	if group == qa.ReviewCase || group == qa.ReviewSharedStep {
+		properties["suggestedChange"] = plain("FAIL 必填，写判据须能区分什么。PASS 时有建议才填，写明具体改法。")
+	}
+	if guide := trialGuide(group, kind); guide != "" {
+		properties["trial"] = position(guide)
+	}
+	return object([]string{"entry", "status", "reason"}, properties)
+}
+
+// designFormat covers a first design and every revision. An existing entry is
+// selected by its published number and keeps the fields that are omitted.
+func designFormat(input workflow.WorkerInput) map[string]any {
+	operations := func() map[string]any {
+		return list(operationFormat(), "按执行顺序给出完整的操作。省略时保留原操作，未列出的原操作即删除。")
+	}
+	files := list(locationFormat(), "这里用到的测试文件和测试数据，不列被测实现。省略时保留原关联，[] 为清空。")
+	step := object(nil, fields{
+		"step":      position("修改已有共享步骤时，它在 context 的 sharedSteps 中的编号。新增时省略。"),
+		"procedure": plain("准备步骤。新增时必填。"), "operations": operations(), "files": files,
+		"independent": flag("为每条用例单独准备。"),
+		"artifacts":   list(stringFormat("沿用原列表中的位置。"), "共用准备产出的文件或目录，相对候选源目录，按最终顺序给出完整列表。independent 为 true 时不填。省略时保留原列表。"),
+	})
+	step["anyOf"] = oneFrom([]string{"step"}, []string{"procedure"})
+	properties := fields{
+		"case":     position("修改已有用例时，它在 context 的 cases 中的编号。新增时省略。"),
+		"scenario": choice(qa.Scenarios(), "新增时必填。"), "oracle": plain("判据。新增时必填。"),
+		"operations": operations(), "files": files,
+		"sharedSteps": list(position(""), "引用的共享步骤。已有步骤用 context 的编号，本次新增的接着往后编号。"),
+	}
+	created := []string{"scenario", "oracle"}
+	if input.Validation.Manifest.Binding.ReviewKind == qa.ReviewWhitebox {
+		properties["test"] = object([]string{"read", "symbol"}, fields{"read": position("读取该测试文件时的 read。"), "symbol": position("该次读取列出的 testSymbols 编号。")},
+			"精确 Go 测试引用，与 operations 只选一种。省略时保留原引用。")
 	} else {
-		alternatives = append(alternatives, fixedObject(map[string]any{"command": command, "purpose": purpose}, []string{"command"}))
+		properties["publicEntry"], properties["preconditions"], properties["steps"] = plain("公开入口。新增时必填。"), plain("前置条件。新增时必填。"), plain("执行步骤。新增时必填。")
+		created = append(created, "publicEntry", "preconditions", "steps")
 	}
-	check := map[string]any{"anyOf": alternatives, "description": "Reuse an original approved check or author a genuinely new local invocation."}
-	if proposesVerificationGoals(input) {
-		check["description"] = "Reuse an original approved check or declare a missing verification goal for the developer to prepare."
+	entry := object(nil, properties)
+	entry["anyOf"] = oneFrom([]string{"case"}, created)
+	kinds := []string{}
+	for _, group := range qa.ReviewGroups() {
+		kinds = append(kinds, string(group))
 	}
-	properties["checks"] = map[string]any{"type": "array", "items": check}
-	delete(properties, "route")
-	if len(input.AvailableRouteCandidates) > 0 {
-		properties["route"] = fixedObject(map[string]any{
-			"selected": map[string]any{"type": "array", "items": indexSchema(input.AvailableRouteCandidates), "minItems": 1, "uniqueItems": true},
-		}, []string{"selected"})
-	}
-	for _, name := range []string{"subtasks", "dod"} {
-		delete(properties[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any), "reuse")
-		delete(properties[name].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any), "remove")
-	}
-	delete(properties, "remove")
-	delete(properties, "reuse")
-	if input.ApprovedPlan != nil && len(input.ApprovedPlan.Batches) > 0 {
-		changed := maps.Clone(batch)
-		changed["properties"] = maps.Clone(properties)
-		changed["properties"].(map[string]any)["reuse"] = map[string]any{"type": "integer", "minimum": 1, "maximum": len(input.ApprovedPlan.Batches)}
-		for _, name := range []string{"subtasks", "dod"} {
-			array := maps.Clone(properties[name].(map[string]any))
-			changed["properties"].(map[string]any)[name] = array
-			item := array["items"].(map[string]any)
-			original := fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}, "description": map[string]any{"type": "string", "minLength": 1}, "remove": map[string]any{"type": "boolean"}}, []string{"reuse"})
-			array["items"] = map[string]any{"anyOf": []any{item, original}}
-		}
-		changed["properties"].(map[string]any)["remove"] = map[string]any{"type": "boolean"}
-		plan["required"] = []any{}
-		plan["description"] = "Change only new semantics of the published approvedPlan; omitted fields and original batches are retained. Explicit batches [] clears the list; reuse with remove:true removes an original batch."
-		changed["required"] = []any{"reuse"}
-		changed["description"] = "Select an original confirmed batch and supply only changed semantics. Omitted content, identities, dependencies, checks and route are carried by the program."
-		plan["properties"].(map[string]any)["batches"].(map[string]any)["items"] = map[string]any{"anyOf": []any{batch, changed}}
-	}
-	for _, name := range []string{"subtasks", "dod"} {
-		array := maps.Clone(properties[name].(map[string]any))
-		array["minItems"] = 1
-		properties[name] = array
-	}
-	if input.Handler != authoring.HandlerRepair || !slices.ContainsFunc(input.ApprovedChecks, func(check protocol.DevelopmentCheck) bool {
-		return check.Purpose == protocol.CheckFullBuild || check.Purpose == protocol.CheckFullTests || check.Purpose == protocol.CheckEdit
-	}) {
-		checks := maps.Clone(properties["checks"].(map[string]any))
-		checks["minItems"] = 1
-		properties["checks"] = checks
-		batch["required"] = append(batch["required"].([]any), "checks")
-	}
-	artifacts := maps.Clone(properties["artifacts"].(map[string]any))
-	delete(artifacts, "minItems")
-	properties["artifacts"] = artifacts
-	batch["anyOf"] = []any{
-		map[string]any{"required": []string{"artifacts"}, "properties": map[string]any{"artifacts": map[string]any{"minItems": 1}}},
-		map[string]any{"required": []string{"newArtifacts"}, "properties": map[string]any{"newArtifacts": map[string]any{"minItems": 1}}},
-	}
+	return object(nil, fields{
+		"answers": list(object([]string{"kind", "entry", "accept", "reason"}, fields{
+			"kind": choice(kinds, "该条意见的 kind。"), "entry": position("该条意见的 entry。"),
+			"accept": flag("采纳填 true，并改好对应条目。不采纳填 false，条目保持原样。"), "reason": text("采纳或不采纳的理由。"),
+		}), "revision.feedback 的每条意见各答一项。checkpoint 时省略，送审时一次答完。"),
+		"cases": list(entry, "新增或修改的用例。修订时每条受影响的用例都要给出，或列入 removeCases。"), "sharedSteps": list(step, "新增或修改的共享步骤。"),
+		"removeCases": list(position(""), "要删除的已有用例编号。"), "removeSharedSteps": list(position(""), "要删除的已有共享步骤编号。"),
+		"replace": flag("首次设计中用本次内容整体替换已保存的草稿，不能与 removeCases、removeSharedSteps 同用。"),
+		"coverage": list(map[string]any{"anyOf": []any{map[string]any{"type": "null"}, list(position("用例编号。已有用例用原编号，本次新增的接着往后编号。"), "")}},
+			"首次设计时按 context 的 coverage 顺序逐个验收点给出验证它的用例，省略时全部沿用原关系。null 沿用该项原关系，[] 表示还没有设计。送审前每个验收点至少有一条 FAILURE、MISUSE 或 BOUNDARY 场景的用例。"),
+		"checkpoint": flag("只完成一部分、还要继续时填 true。"),
+	})
 }
 
-func completedSchema(input protocol.WorkerInput, target any) (map[string]any, error) {
-	body, err := resultTypeSchema(reflect.TypeOf(target))
-	if err != nil {
-		return nil, err
-	}
-	fields := body["properties"].(map[string]any)
-	if input.Handler == authoring.HandlerRepair {
-		if completionBatch(input) == nil {
-			if points := standaloneRepairPoints(input); len(points) > 0 {
-				fields["requirements"] = requirementEvidenceSchema(points)
-				body["anyOf"] = []any{map[string]any{"required": []string{"granularityReview"}, "not": map[string]any{"required": []string{"requirements"}}}, map[string]any{"required": []string{"summary", "requirements"}, "not": map[string]any{"required": []string{"granularityReview"}}}}
-			} else {
-				delete(fields, "requirements")
-			}
-		} else {
-			delete(fields, "requirements")
-		}
-		if cases := repairCaseIDs(input.Validation); len(cases) > 0 {
-			fields["affectedCases"].(map[string]any)["items"] = indexSchema(cases)
-			fields["affectedCases"].(map[string]any)["description"] = "Select affected cases from context caseChoices; the program preserves the original deduplicated contract order."
-		} else {
-			delete(fields, "affectedCases")
-		}
-	}
-	if plan, ok := fields["granularityReview"].(map[string]any); ok {
-		granularityReviewSchema(input, plan)
-	}
-	if input.Handler == authoring.HandlerDevelopmentBatch {
-		pending, positions, commands := pendingDevelopmentCommands(input)
-		duties := []any{}
-		for index := range pending {
-			item := map[string]any{"type": "string", "minLength": 1, "description": fmt.Sprintf("Prepare missing call %d in context calls order.", index+1)}
-			duties = append(duties, item)
-		}
-		if len(duties) > 0 {
-			fields["commands"] = orderedSchema(duties)
-			_, continuation := target.(*DevelopmentContinuation)
-			if !continuation && slices.ContainsFunc(positions, func(position int) bool { return commands[position] == "" }) {
-				body["required"] = append(body["required"].([]any), "commands")
-			}
-		} else {
-			delete(fields, "commands")
-		}
-	}
-	if input.Handler == authoring.HandlerGate {
-		items := []any{}
-		for index := range input.RequirementPoints {
-			item := fixedObject(map[string]any{
-				"status":   map[string]any{"type": "string", "enum": []string{protocol.OutcomePass, protocol.OutcomeFail}},
-				"evidence": map[string]any{"type": "string", "minLength": 1},
-				"findings": map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "uniqueItems": true},
-			}, []string{"status", "evidence"})
-			item["description"] = fmt.Sprintf("Judge issued requirement point %d from context points.", index+1)
-			items = append(items, item)
-		}
-		fields["requirements"] = orderedSchema(items)
-		if len(items) > 0 {
-			body["required"] = append(body["required"].([]any), "requirements")
-		} else {
-			delete(fields, "requirements")
-		}
-	}
-	if input.Review != nil {
-		if input.Review.Action != review.StartReadiness || input.DevelopmentDisabled {
-			delete(fields, "granularityReview")
-		}
-		if input.Review.Action == review.StartReadiness {
-			finding := fields["findings"].(map[string]any)["items"].(map[string]any)
-			finding["required"] = append(finding["required"].([]any), "category")
-			choices := []any{}
-			for _, category := range review.TechnicalCategories() {
-				severities := []string{}
-				for _, severity := range review.Severities() {
-					if review.ValidateFindingClassification(input.Review.Action, category, severity) == nil {
-						severities = append(severities, severity)
-					}
-				}
-				choices = append(choices, map[string]any{"properties": map[string]any{"category": map[string]any{"const": category}, "severity": map[string]any{"enum": severities}}})
-			}
-			finding["anyOf"] = choices
-		}
-		return body, nil
-	}
-	if input.Handler == authoring.HandlerValidationObservation {
-		if err := observationSchema(input, body, fields); err != nil {
-			return nil, err
-		}
-		return body, nil
-	}
-
-	if batch := completionBatch(input); batch != nil && fields["completion"] != nil {
-		if input.Handler == authoring.HandlerRepair {
-			fields["summary"] = map[string]any{"type": "string", "minLength": 1}
-			body["required"] = append(body["required"].([]any), "summary")
-		}
-		completion := fields["completion"].(map[string]any)["properties"].(map[string]any)
-		items := []any{}
-		for index := range batch.DoD {
-			items = append(items, map[string]any{"type": "string", "minLength": 1, "description": fmt.Sprintf("Actual evidence for criterion %d in the issued development context.", index+1)})
-		}
-		completion["dod"] = orderedSchema(items)
-		completion["requirements"] = requirementEvidenceSchema(input.RequirementPoints)
-		if len(batch.RequirementPoints) > 0 {
-			object := fields["completion"].(map[string]any)
-			object["required"] = append(object["required"].([]any), "requirements")
-		}
-	} else if !(input.Handler == authoring.HandlerRepair && input.Validation.Repair != nil && input.Validation.Repair.Plan == nil && input.Validation.Repair.FinalCandidate == nil) {
-		delete(fields, "completion")
-	}
-	if input.Handler == authoring.HandlerRepairVerify {
-		item, err := resultTypeSchema(reflect.TypeOf(Observation{}))
-		if err != nil {
-			return nil, err
-		}
-		fields["records"] = comparisonSchema(input.Validation.Repair.VerificationCases, item, false)
-	}
-	if input.Handler == authoring.HandlerQADesign {
-		if err := qaDesignSchema(input, fields); err != nil {
-			return nil, err
-		}
-	}
-	if input.Handler == authoring.HandlerQAReview {
-		sources, points, cases, shared := slices.Clone(input.Validation.Manifest.Sources), []string{}, []string{}, []string{}
-		for _, item := range input.Validation.Manifest.Points {
-			points = append(points, item.PointID)
-		}
-		for _, item := range input.Validation.Manifest.Cases {
-			cases = append(cases, item.CaseID)
-		}
-		for _, item := range input.Validation.Manifest.SharedSteps {
-			shared = append(shared, item.ID)
-		}
-		decision, err := resultTypeSchema(reflect.TypeOf(Decision{}))
-		if err != nil {
-			return nil, err
-		}
-		fields["sourceDecisions"] = decisionSchema(sources, nil, decision)
-		fields["pointDecisions"] = decisionSchema(points, nil, decision)
-		fields["caseDecisions"] = decisionSchema(cases, input.Validation.InheritableReviews, decision)
-		fields["sharedStepDecisions"] = decisionSchema(shared, input.Validation.InheritableSharedReviews, decision)
-	}
-	if input.Handler == authoring.HandlerQAExecution && len(input.Validation.CommandCases) > 0 {
-		operation, err := newOperationSchema()
-		if err != nil {
-			return nil, err
-		}
-		item := map[string]any{"type": "array", "items": operation}
-		items := []any{}
-		for index := range input.Validation.CommandCases {
-			entry := maps.Clone(item)
-			entry["description"] = "Supply only the missing invocation in context calls order."
-			if len(input.Validation.CommandSources) > 0 && strings.HasPrefix(input.Validation.CommandSources[index], "shared:") {
-				entry["description"] = "Supply only this missing approved shared preparation invocation in context calls order."
-			}
-			entry["minItems"] = 1
-			items = append(items, entry)
-		}
-		fields["commands"] = orderedSchema(items)
-		return body, nil
-	}
-	if input.Handler == authoring.HandlerQAExecution {
-		item, err := resultTypeSchema(reflect.TypeOf(Observation{}))
-		if err != nil {
-			return nil, err
-		}
-		fields["records"] = comparisonSchema(executionCaseIDs(input.Validation), item, true)
-	}
-
-	return body, nil
+func operationFormat() map[string]any {
+	operation := object(nil, fields{
+		"reuse":   position("沿用原操作的位置，只填要改的字段，省略的字段保留原值。"),
+		"kind":    choice(qa.OperationKinds(), "ARGV 原样传递 argv。SHELL 把 command 拆成参数，不隐式启动解释器，需要时写明 pwsh -NoProfile -Command 或 sh -c。沿用时改 kind 会清掉原来的 argv 或 command。"),
+		"argv":    list(map[string]any{"anyOf": []any{map[string]any{"type": "string"}, object([]string{"reuse"}, fields{"reuse": position("沿用原 argv 的位置。")})}}, "完整的参数列表。"),
+		"command": plain(""), "stdin": stringFormat(""),
+	})
+	operation["anyOf"] = oneFrom([]string{"reuse"}, []string{"kind"})
+	return operation
 }
 
-// qaDesignSchema shapes a QA design result: a revision of affected cases, or a complete case contract.
-func qaDesignSchema(input protocol.WorkerInput, fields map[string]any) error {
-	whitebox := input.Validation.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox
-	if len(input.Validation.AffectedCases) > 0 {
-		cases := []any{}
-		for _, id := range input.Validation.AffectedCases {
-			item, err := resultTypeSchema(reflect.TypeOf(CaseChange{}))
-			if err != nil {
-				return err
-			}
-			item["description"] = "Change only this affected case in context revision order; omitted fields retain original semantics."
-			for _, original := range input.Validation.Manifest.Cases {
-				if original.CaseID == id {
-					item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(original.Operations)
-					if err != nil {
-						return err
-					}
-				}
-			}
-			if whitebox {
-				for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-					delete(item["properties"].(map[string]any), field)
-				}
-			} else {
-				delete(item["properties"].(map[string]any), "test")
-			}
-			cases = append(cases, item)
-		}
-		fields["cases"] = orderedSchema(cases)
-		shared := []any{}
-		for _, step := range revisionSharedSteps(input.Validation) {
-			item, err := resultTypeSchema(reflect.TypeOf(SharedStepChange{}))
-			if err != nil {
-				return err
-			}
-			item["description"] = "Change only this referenced shared instruction in original order; omitted fields retain original semantics."
-			item["properties"].(map[string]any)["artifacts"] = stringRevisionSchema(step.Artifacts)
-			item["properties"].(map[string]any)["operations"], err = operationRevisionSchema(step.Operations)
-			if err != nil {
-				return err
-			}
-			shared = append(shared, item)
-		}
-		fields["sharedSteps"] = orderedSchema(shared)
-		return nil
+// stringFormat authors text or selects original text without copying it. An
+// item of an original list can also carry over another item.
+func stringFormat(reuse string) map[string]any {
+	selection := fields{
+		"read": position("读取编号。"), "from": position("起始行。"), "to": position("结束行。"),
+		"fromColumn": position("起始列，与 toColumn 同填。"), "toColumn": position("结束列，包含在内。"),
 	}
-	cases, shared := [][]coverage.Operation{}, [][]coverage.Operation{}
-	for _, item := range input.Validation.Manifest.Cases {
-		cases = append(cases, item.Operations)
+	sources := [][]string{{"read", "from", "to"}}
+	if reuse != "" {
+		selection["reuse"] = position(reuse)
+		sources = append(sources, []string{"reuse"})
 	}
-	for _, item := range input.Validation.Manifest.SharedSteps {
-		shared = append(shared, item.Operations)
-	}
-	for _, family := range []struct {
-		field, selection string
-		change           reflect.Type
-		operations       [][]coverage.Operation
-	}{
-		{"cases", "case", reflect.TypeOf(CaseChange{}), cases},
-		{"sharedSteps", "step", reflect.TypeOf(SharedStepChange{}), shared},
-	} {
-		if len(family.operations) == 0 {
-			continue
-		}
-		array := fields[family.field].(map[string]any)
-		original := array["items"].(map[string]any)
-		delete(original["properties"].(map[string]any), family.selection)
-		alternatives := []any{original}
-		for index, operations := range family.operations {
-			change, err := resultTypeSchema(family.change)
-			if err != nil {
-				return err
-			}
-			properties := change["properties"].(map[string]any)
-			delete(properties, "remove")
-			properties[family.selection] = map[string]any{"type": "integer", "enum": []int{index + 1}}
-			if family.field == "sharedSteps" {
-				properties["artifacts"] = stringRevisionSchema(input.Validation.Manifest.SharedSteps[index].Artifacts)
-			}
-			properties["operations"], err = operationRevisionSchema(operations)
-			if err != nil {
-				return err
-			}
-			change["required"] = []any{family.selection}
-			change["description"] = "Select this existing item and supply only changed semantic fields; omitted values retain original content."
-			if family.field == "cases" {
-				if whitebox {
-					for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-						delete(properties, field)
-					}
-				} else {
-					delete(properties, "test")
-				}
-			}
-			alternatives = append(alternatives, change)
-		}
-		array["items"] = map[string]any{"anyOf": alternatives}
-	}
-	item := fields["cases"].(map[string]any)["items"].(map[string]any)
-	if branches, ok := item["anyOf"].([]any); ok {
-		item = branches[0].(map[string]any)
-	}
-	if whitebox {
-		for _, field := range []string{"publicEntry", "preconditions", "steps"} {
-			delete(item["properties"].(map[string]any), field)
-		}
-		item["properties"].(map[string]any)["operations"].(map[string]any)["minItems"] = 1
-		item["oneOf"] = []any{
-			map[string]any{"required": []string{"test"}, "not": map[string]any{"required": []string{"operations"}}},
-			map[string]any{"required": []string{"operations"}, "not": map[string]any{"required": []string{"test"}}},
-		}
-	} else {
-		delete(item["properties"].(map[string]any), "test")
-	}
-
-	items := []any{}
-	for range input.Validation.Manifest.Points {
-		items = append(items, map[string]any{"anyOf": []any{map[string]any{"type": "null"}, map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": "Choose cases for this point in context coverage order. Null retains its relation; [] clears it."}}})
-	}
-	fields["coverage"] = orderedSchema(items)
-	return nil
+	part := object(nil, selection)
+	part["anyOf"] = oneFrom(sources...)
+	source := object(nil, maps.Clone(selection))
+	source["properties"].(fields)["parts"] = list(map[string]any{"anyOf": []any{map[string]any{"type": "string"}, part}}, "按顺序拼接的文字和选取内容，单独填写。")
+	source["anyOf"] = oneFrom(append(sources, []string{"parts"})...)
+	return map[string]any{"anyOf": []any{map[string]any{"type": "string"}, source}, "description": "直接写文字，或选取已读到的原文。选取的内容按原字节使用，不裁剪也不改换行。"}
 }
 
-// observationSchema asks a validation observer to judge each finding, scope and gate impact it was issued.
-func observationSchema(input protocol.WorkerInput, body, fields map[string]any) error {
-	if input.Validation.Observation == nil {
-		return fmt.Errorf("semantic worker lacks current issued duties")
-	}
-	findings, scopes, impacts, suggestions := []any{}, []any{}, []any{}, []any{}
-	observation := input.Validation.Observation
-	for index, source := range observation.Findings {
-		item, err := resultTypeSchema(reflect.TypeOf(FindingJudgment{}))
-		if err != nil {
-			return err
-		}
-		item["description"] = fmt.Sprintf("Judge current finding %d from context findings.", index+1)
-		properties := item["properties"].(map[string]any)
-		properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "SAME_AS", "DISMISSED"}}
-		candidates := []int{}
-		for candidate := 1; candidate <= len(observation.Problems)+len(observation.Findings); candidate++ {
-			if candidate != len(observation.Problems)+index+1 {
-				candidates = append(candidates, candidate)
-			}
-		}
-		if len(candidates) == 0 {
-			delete(properties, "sameAs")
-			properties["decision"] = map[string]any{"type": "string", "enum": []string{"NEW", "DISMISSED"}}
+// locationFormat selects published source evidence. Lines apply only to findings.
+func locationFormat(lines ...string) map[string]any {
+	properties := fields{"read": position("读取编号。"), "listing": position("列表编号。"), "entry": position("列表中的条目，与 listing 同填。")}
+	sources := [][]string{{"read"}, {"listing", "entry"}}
+	for _, name := range lines {
+		if name == "requirementLine" {
+			properties[name] = position("需求全文的行号，单独填写。")
+			sources = append(sources, []string{name})
 		} else {
-			properties["sameAs"] = map[string]any{"type": "integer", "enum": candidates, "description": "Select a related candidate by context related order: existing problems first, then current findings. A selected current finding must be judged NEW in this result. Omit unless decision is SAME_AS."}
+			properties[name] = position("该次读取中的行号。")
 		}
-		if source.Finding.ExecutionFailure != nil {
-			delete(properties, "severity")
-			delete(properties, "severityRationale")
-			delete(properties["verification"].(map[string]any)["properties"].(map[string]any), "severity")
-		} else {
-			properties["severity"] = map[string]any{"type": "string", "minLength": 1, "enum": review.Severities()}
-			properties["severityRationale"] = map[string]any{"type": "string", "minLength": 1}
-			item["required"] = append(item["required"].([]any), "severity", "severityRationale")
-			verification := properties["verification"].(map[string]any)
-			verification["properties"].(map[string]any)["severity"] = map[string]any{"type": "string", "minLength": 1}
-			verification["required"] = append(verification["required"].([]any), "severity")
-		}
-		findings = append(findings, item)
 	}
-	for _, source := range input.Validation.Observation.Scopes {
-		item, err := resultTypeSchema(reflect.TypeOf(ScopeJudgment{}))
-		if err != nil {
-			return err
-		}
-		item["description"] = "Judge this issued QA scope in context scopes order."
-		item["properties"].(map[string]any)["cases"].(map[string]any)["items"] = indexSchema(source.ApprovedCases)
-		scopes = append(scopes, item)
-	}
-	for range input.Validation.Observation.GateImpacts {
-		item, err := resultTypeSchema(reflect.TypeOf(ImpactJudgment{}))
-		if err != nil {
-			return err
-		}
-		item["description"] = "Judge this issued gate impact in context gateImpacts order."
-		item["properties"].(map[string]any)["decision"] = map[string]any{"type": "string", "enum": []string{"INHERIT", "RERUN"}}
-		impacts = append(impacts, item)
-	}
-	for _, source := range input.Validation.Observation.Suggestions {
-		item, err := resultTypeSchema(reflect.TypeOf(SuggestionJudgment{}))
-		if err != nil {
-			return err
-		}
-		item["description"] = "Judge this issued optional suggestion in context suggestions order."
-		properties := item["properties"].(map[string]any)
-		properties["decision"] = map[string]any{"type": "string", "enum": []string{"ACCEPT", "DEFER", "DECLINE"}}
-		cases := []string{}
-		for _, entry := range source.Manifest.Cases {
-			cases = append(cases, entry.CaseID)
-		}
-		properties["affectedCases"].(map[string]any)["items"] = indexSchema(cases)
-		suggestions = append(suggestions, item)
-	}
-	if len(suggestions) == 0 {
-		delete(fields, "suggestions")
-	} else {
-		body["required"] = append(body["required"].([]any), "suggestions")
-	}
-	for name, items := range map[string][]any{"findings": findings, "scopes": scopes, "gateImpacts": impacts, "suggestions": suggestions} {
-		if name == "suggestions" && len(items) == 0 {
-			continue
-		}
-		fields[name] = orderedSchema(items)
-	}
-	return nil
+	location := object(nil, properties)
+	location["anyOf"] = oneFrom(sources...)
+	return location
 }
 
-func resultTypeSchema(value reflect.Type, stable ...bool) (map[string]any, error) {
-	if value == reflect.TypeOf(Location{}) {
-		return LocationSchema(true), nil
+func object(required []string, properties fields, description ...string) map[string]any {
+	format := map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
+	if len(required) > 0 {
+		format["required"] = required
 	}
-	if value == reflect.TypeOf(StringChange{}) {
-		if len(stable) > 0 && stable[0] {
-			return stringSourceSchema(fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}}, []string{"reuse"})), nil
-		}
-		return stringSourceSchema(), nil
+	for _, value := range description {
+		format["description"] = value
 	}
-	if value == reflect.TypeOf(ArgumentChange{}) {
-		if len(stable) > 0 && stable[0] {
-			return map[string]any{"anyOf": []any{map[string]any{"type": "string"}, fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "minimum": 1}}, []string{"reuse"})}}, nil
-		}
-		return map[string]any{"type": "string"}, nil
-	}
-	if value == reflect.TypeOf(coverage.Operation{}) {
-		return newOperationSchema(stable...)
-	}
-	var literals []string
-	switch value {
-	case reflect.TypeOf(coverage.OperationKind("")):
-		literals = coverage.OperationKinds()
-	case reflect.TypeOf(coverage.ReviewKind("")):
-		literals = coverage.ReviewKinds()
-	case reflect.TypeOf(coverage.DecisionStatus("")):
-		literals = coverage.DecisionStatuses()
-	case reflect.TypeOf(coverage.ExecutionStatus("")):
-		literals = coverage.ExecutionStatuses()
-	}
-	if literals != nil {
-		return map[string]any{"type": "string", "enum": literals}, nil
-	}
-	if value.Kind() == reflect.Pointer {
-		return resultTypeSchema(value.Elem(), stable...)
-	}
-	switch value.Kind() {
-	case reflect.String:
-		return map[string]any{"type": "string"}, nil
-	case reflect.Bool:
-		return map[string]any{"type": "boolean"}, nil
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return map[string]any{"type": "integer"}, nil
-	case reflect.Float32, reflect.Float64:
-		return map[string]any{"type": "number"}, nil
-	case reflect.Slice, reflect.Array:
-		item, err := resultTypeSchema(value.Elem(), stable...)
-		return map[string]any{"type": "array", "items": item}, err
-	case reflect.Map:
-		if value.Key().Kind() != reflect.String {
-			return nil, fmt.Errorf("worker result map keys must be strings")
-		}
-		item, err := resultTypeSchema(value.Elem(), stable...)
-		return map[string]any{"type": "object", "additionalProperties": item}, err
-	case reflect.Struct:
-		properties := map[string]any{}
-		required := []any{}
-		for i := 0; i < value.NumField(); i++ {
-			field := value.Field(i)
+	return format
+}
 
-			if field.PkgPath != "" {
-				continue
-			}
-			tag := field.Tag.Get("json")
-			name, options, _ := strings.Cut(tag, ",")
-			if name == "-" {
-				continue
-			}
-			child, err := resultTypeSchema(field.Type, stable...)
-			if value == reflect.TypeOf(Check{}) && field.Name == "Purpose" {
-				child = map[string]any{"type": "string", "enum": protocol.DevelopmentCheckPurposes()}
-			}
-			if field.Name == "Decision" {
-				switch value {
-				case reflect.TypeOf(FindingJudgment{}):
-					child["enum"] = []string{"NEW", "SAME_AS", "DISMISSED"}
-				case reflect.TypeOf(ImpactJudgment{}):
-					child["enum"] = []string{"INHERIT", "RERUN"}
-				case reflect.TypeOf(SuggestionJudgment{}):
-					child["enum"] = []string{"ACCEPT", "DEFER", "DECLINE"}
-				}
-			}
-			if err != nil {
-				return nil, err
-			}
-			if field.Anonymous && name == "" {
-				for key, item := range child["properties"].(map[string]any) {
-					properties[key] = item
-				}
-				required = append(required, child["required"].([]any)...)
-				continue
-			}
-			if name == "" {
-				name = field.Name
-			}
-			if (value == reflect.TypeOf(Case{}) || value == reflect.TypeOf(DesignedCase{}) || value == reflect.TypeOf(CaseChange{})) && field.Name == "Scenario" {
-				child["enum"] = coverage.Scenarios()
-			}
-			if value == reflect.TypeOf(Finding{}) && field.Name == "Severity" {
-				child["enum"] = review.Severities()
-			}
-			if value == reflect.TypeOf(Suggestion{}) && field.Name == "Severity" {
-				child["enum"] = []string{"P2", "P3"}
-			}
-			if value == reflect.TypeOf(DesignedSharedStep{}) && field.Name == "Artifacts" {
-				child = stringRevisionSchema(nil)
-			}
-			if field.Name == "Files" {
-				location := LocationSchema(false)
-				delete(location["properties"].(map[string]any), "line")
-				location["description"] = "Select original read or listing/entry numbers for related test files. Omit files to retain an issued relation; an empty array clears it. The program supplies paths."
-				child["items"] = location
-			}
-			if value == reflect.TypeOf(TestSelection{}) {
-				child["minimum"] = 1
-			}
-			if field.Name == "Test" {
-				child["description"] = "Select the original read and its published Go symbol number. The program supplies the exact reference and includes its file; omit to retain an issued reference."
-			}
-
-			properties[name] = child
-			if !strings.Contains(options, "omitempty") {
-				required = append(required, name)
-			}
-		}
-		if value == reflect.TypeOf(Observation{}) {
-			properties["result"] = map[string]any{"type": "string", "enum": []string{string(coverage.ExecutedPass), string(coverage.ExecutedFail)}}
-			properties["comparison"] = map[string]any{"type": "string", "minLength": 1}
-		}
-		if value == reflect.TypeOf(Granularity{}) {
-			tiers := []any{}
-			for _, tier := range protocol.GranularityVerificationTiers() {
-				tiers = append(tiers, tier)
-			}
-			properties["verificationTier"] = map[string]any{"type": "string", "enum": tiers}
-			return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "required": required, "description": "Propose semantic batch boundaries; omit IDs. Dependencies and checkpointGroups select 1-based batch positions; owner is 0 for master merge or a positive slice number. FINAL/CHECKPOINT, approved purposes and complete-project checks retain their issued meaning."}, nil
-		}
-
-		return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "required": required}, nil
+// oneFrom lets an object select or author its content by any one of these field sets.
+func oneFrom(sets ...[]string) []any {
+	choices := []any{}
+	for _, set := range sets {
+		choices = append(choices, map[string]any{"required": set})
 	}
-	return nil, fmt.Errorf("worker result type %s has no supported native representation", value)
+	return choices
+}
+
+func described(format map[string]any, description string) map[string]any {
+	if description != "" {
+		format["description"] = description
+	}
+	return format
+}
+func plain(description string) map[string]any {
+	return described(map[string]any{"type": "string"}, description)
+}
+func text(description string) map[string]any {
+	return described(map[string]any{"type": "string", "minLength": 1}, description)
+}
+func choice(values []string, description string) map[string]any {
+	return described(map[string]any{"type": "string", "enum": values}, description)
+}
+func flag(description string) map[string]any {
+	return described(map[string]any{"type": "boolean"}, description)
+}
+func count(description string) map[string]any {
+	return described(map[string]any{"type": "integer", "minimum": 0}, description)
+}
+func position(description string) map[string]any {
+	return described(map[string]any{"type": "integer", "minimum": 1}, description)
+}
+func list(item map[string]any, description string) map[string]any {
+	return described(map[string]any{"type": "array", "items": item}, description)
 }
 
 // Completion keys come only from the issued member batch. Final-candidate
 // verification and repair planning have different evidence duties.
-func completionBatch(input protocol.WorkerInput) *protocol.DevelopmentBatch {
-	if input.Validation == nil || input.Validation.Development == nil || input.Validation.Development.Batch.ID == "" || (input.Handler != authoring.HandlerDevelopmentBatch && input.Handler != authoring.HandlerRepair) {
+func completionBatch(input workflow.WorkerInput) *developmentplan.DevelopmentBatch {
+	if input.Validation == nil || input.Validation.Development == nil || input.Validation.Development.Batch.ID == "" || (input.Handler != definition.HandlerDevelopmentBatch && input.Handler != definition.HandlerRepair) {
 		return nil
 	}
 	if input.Validation.Repair != nil && input.Validation.Repair.FinalCandidate != nil {
@@ -851,118 +505,9 @@ func completionBatch(input protocol.WorkerInput) *protocol.DevelopmentBatch {
 	return &input.Validation.Development.Batch
 }
 
-func fixedObject(properties map[string]any, required []string) map[string]any {
-	if required == nil {
-		required = []string{}
-	}
-	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties, "required": required}
-}
-func decisionSchema(ids []string, inherited []coverage.ReviewDecision, decision map[string]any) map[string]any {
-	items := []any{}
-	for _, id := range ids {
-		if !slices.ContainsFunc(inherited, func(item coverage.ReviewDecision) bool { return item.ID == id }) {
-			items = append(items, decision)
-		}
-	}
-	return orderedSchema(items)
-}
-func orderedSchema(items []any) map[string]any {
-	schema := map[string]any{"type": "array", "items": false, "minItems": len(items), "maxItems": len(items)}
-	if len(items) > 0 {
-		schema["prefixItems"] = items
-	}
-	return schema
-}
-func requirementEvidenceSchema(points []requirement.Point) map[string]any {
-	items := []any{}
-	for index := range points {
-		items = append(items, map[string]any{"type": "string", "minLength": 1, "description": fmt.Sprintf("Actual completion evidence for issued point %d from context points.", index+1)})
-	}
-	return orderedSchema(items)
-}
-func standaloneRepairPoints(input protocol.WorkerInput) []requirement.Point {
+func standaloneRepairPoints(input workflow.WorkerInput) []requirement.Point {
 	if input.Validation == nil || input.Validation.Repair == nil {
 		return nil
 	}
 	return input.Validation.Repair.RequiredPoints
-}
-func comparisonSchema(ids []string, item map[string]any, partial bool) map[string]any {
-	items := []any{}
-	for index := range ids {
-		value := maps.Clone(item)
-		value["description"] = fmt.Sprintf("Compare issued case %d in context facts order with its approved oracle.", index+1)
-		if partial {
-			value = map[string]any{"anyOf": []any{value, map[string]any{"type": "null"}}}
-		}
-		items = append(items, value)
-	}
-	return orderedSchema(items)
-}
-func indexSchema(ids []string) map[string]any {
-	indices := []int{}
-	for index := range ids {
-		indices = append(indices, index+1)
-	}
-	return map[string]any{"type": "integer", "enum": indices, "description": "Select the 1-based issued item number; the program supplies its actual ID."}
-}
-
-func stringRevisionSchema(original []string) map[string]any {
-	source := stringSourceSchema()
-	if len(original) > 0 {
-		positions := []int{}
-		for index := range original {
-			positions = append(positions, index+1)
-		}
-		source = stringSourceSchema(fixedObject(map[string]any{"reuse": map[string]any{"type": "integer", "enum": positions}}, []string{"reuse"}))
-	}
-	return map[string]any{"type": "array", "items": source, "description": "Omit this field to retain the original array. An explicit array defines its complete final order: select original element positions, original read bytes or new text; [] clears the array."}
-}
-
-func operationRevisionSchema(original []coverage.Operation) (map[string]any, error) {
-	created, err := newOperationSchema()
-	if err != nil {
-		return nil, err
-	}
-	items := []any{created}
-	for index, operation := range original {
-		changed, err := resultTypeSchema(reflect.TypeOf(OperationChange{}))
-		if err != nil {
-			return nil, err
-		}
-		properties := changed["properties"].(map[string]any)
-		properties["reuse"] = map[string]any{"type": "integer", "enum": []int{index + 1}, "description": "Select this 1-based original operation; the program carries its original argv, command and stdin."}
-		arguments := []any{map[string]any{"type": "string"}}
-		if len(operation.Argv) > 0 {
-			arguments = append(arguments, fixedObject(map[string]any{"reuse": indexSchema(operation.Argv)}, []string{"reuse"}))
-		}
-		properties["argv"] = map[string]any{"type": "array", "items": map[string]any{"anyOf": arguments}, "description": "Retain original arguments by their published positions or author new argument values; omitted argv retains the complete original array."}
-		changed["required"] = []any{"reuse"}
-		items = append(items, changed)
-	}
-	return map[string]any{"type": "array", "items": map[string]any{"anyOf": items}, "description": "Omit operations to retain the original sequence. An explicit array defines the complete final order: reuse original positions and supply only changed fields, add complete new operations, or omit original positions to delete them; [] clears the sequence. Changing kind clears incompatible original argv or command values; supply the new invocation."}, nil
-}
-
-func stringSourceSchema(reused ...map[string]any) map[string]any {
-	position := map[string]any{"type": "integer", "minimum": 1}
-	source := fixedObject(map[string]any{"read": position, "from": position, "to": position}, []string{"read", "from", "to"})
-	columns := fixedObject(map[string]any{"read": position, "from": position, "to": position, "fromColumn": position, "toColumn": position}, []string{"read", "from", "to", "fromColumn", "toColumn"})
-	columns["description"] = "Paired 1-based Unicode columns on the first/last selected line, inclusive; CR/LF count as original characters."
-	created := map[string]any{"type": "string"}
-	parts := fixedObject(map[string]any{"parts": map[string]any{"type": "array", "items": map[string]any{"anyOf": []any{created, source, columns}}}}, []string{"parts"})
-	parts["description"] = "Join these original selections and newly authored separators in order, without trimming or rewriting any selected bytes."
-	items := []any{created, source, columns, parts}
-	if len(reused) > 0 {
-		parts["properties"].(map[string]any)["parts"].(map[string]any)["items"].(map[string]any)["anyOf"] = append([]any{created, source, columns}, reused[0])
-		items = append(items, reused[0])
-	}
-	return map[string]any{"anyOf": items, "description": "Author new text, select original read/from/to lines with optional paired fromColumn/toColumn, or join parts. Selected bytes retain Unicode, line endings and missing final newlines; no shell parsing or trimming."}
-}
-func newOperationSchema(stable ...bool) (map[string]any, error) {
-	result, err := resultTypeSchema(reflect.TypeOf(OperationChange{}), stable...)
-	if err != nil {
-		return nil, err
-	}
-	delete(result["properties"].(map[string]any), "reuse")
-	result["required"] = []any{"kind"}
-	return result, nil
 }

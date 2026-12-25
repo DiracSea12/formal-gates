@@ -46,6 +46,7 @@ func registerStandaloneResultArguments(fs *flag.FlagSet) *standaloneResultArgume
 			return nil
 		})
 	}
+	findingText("finding-title", "single-line finding title", func(f *worker.Finding, v string) { f.Title = v })
 	findingText("finding-message", "finding description", func(f *worker.Finding, v string) { f.Message = v })
 	findingText("finding-severity-rationale", "severity rationale", func(f *worker.Finding, v string) { f.SeverityRationale = v })
 	findingText("finding-category", "finding category", func(f *worker.Finding, v string) { f.Category = v })
@@ -53,6 +54,7 @@ func registerStandaloneResultArguments(fs *flag.FlagSet) *standaloneResultArgume
 	findingText("finding-normal-path", "normal public reproduction path", func(f *worker.Finding, v string) { f.NormalPath = v })
 	findingText("finding-actual-error", "observed error", func(f *worker.Finding, v string) { f.ActualError = v })
 	findingText("finding-deferral-impact", "consequence of deferring the finding", func(f *worker.Finding, v string) { f.DeferralImpact = v })
+	findingText("finding-suggested-change", "concrete suggested correction", func(f *worker.Finding, v string) { f.SuggestedChange = v })
 	findingText("finding-verify-scope", "scope verification evidence", func(f *worker.Finding, v string) { f.Verification.Scope = v })
 	findingText("finding-verify-severity", "severity verification evidence", func(f *worker.Finding, v string) { f.Verification.Severity = v })
 	findingText("finding-verify-causality", "causality verification evidence", func(f *worker.Finding, v string) { f.Verification.Causality = v })

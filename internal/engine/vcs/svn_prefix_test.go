@@ -21,7 +21,7 @@ func TestSVNDirectoryPropertyApplyPrefixesRemainResumable(t *testing.T) {
 				t.Fatal(err)
 			}
 			nativeCommand(t, runner, p.root, "svn", "propset", property, "base property", svnLiteral(directory))
-			if err := p.Commit("directory property source"); err != nil {
+			if err := p.Commit("directory property source", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			base := nativeIdentityAt(t, p)
@@ -30,7 +30,7 @@ func TestSVNDirectoryPropertyApplyPrefixesRemainResumable(t *testing.T) {
 				t.Fatal(err)
 			}
 			nativeCommand(t, runner, candidate.root, "svn", "propset", property, "candidate property", svnLiteral(directory))
-			if err := candidate.Commit("directory property candidate"); err != nil {
+			if err := candidate.Commit("directory property candidate", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			source := nativeIdentityAt(t, candidate)
@@ -92,7 +92,7 @@ func TestSVNDirectoryPropertyApplyPrefixesRemainResumable(t *testing.T) {
 			if err != nil || !pending.Tracked || !pending.Equal || !pending.Prefix {
 				t.Fatalf("normal resumed apply did not match complete source: %+v %v", pending, err)
 			}
-			if err := p.Commit("directory property promotion"); err != nil {
+			if err := p.Commit("directory property promotion", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			final := nativeIdentityAt(t, p)

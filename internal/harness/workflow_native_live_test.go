@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/host"
+	"formal-gates/internal/installation"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,14 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/cost"
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
-	"formal-gates/internal/validate"
 )
 
 const nativeTextRequirement = `# 文本交付
@@ -88,7 +88,7 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 	intake := c.confirmedIntake()
 	t.Logf("authorized_test_input_revision=%s complete_document=%s", c.revision, nativeTextRequirement)
 	c.buildInstalledCandidate(source)
-	inventory, err := validate.PackageReceipt(source)
+	inventory, err := installation.PackageReceipt(source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,13 +119,13 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 	for key, value := range c.hostEnvironment() {
 		t.Setenv(key, value)
 	}
-	options := validate.InstallOptions{Source: candidate, Host: "zcode", Scope: "project", Project: c.project, BinaryTarget: c.binary, Force: true, SkipHooks: true}
-	c.installed, err = validate.Install(options)
+	options := installation.InstallOptions{Source: candidate, Host: "zcode", Scope: "project", Project: c.project, BinaryTarget: c.binary, Force: true, SkipHooks: true}
+	c.installed, err = installation.Install(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	options.Bootstrap = true
-	if _, err := validate.Install(options); err != nil {
+	if _, err := installation.Install(options); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.captureBinding(); err != nil {
@@ -157,7 +157,7 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result struct {
-		Run      facade.Run        `json:"run"`
+		Run      app.Run           `json:"run"`
 		Boundary string            `json:"boundary"`
 		Blocked  map[string]string `json:"blocked"`
 	}
@@ -170,7 +170,7 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 		t.Fatalf("actual automatic boundary: %s", body)
 	}
 	jobs := 0
-	if err := filepath.WalkDir(filepath.Join(c.project, facade.EngineNamespace, "automatic-text", "native"), func(path string, entry os.DirEntry, err error) error {
+	if err := filepath.WalkDir(filepath.Join(c.project, app.EngineNamespace, "automatic-text", "native"), func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -178,21 +178,21 @@ func TestWorkflowAutomaticNativeReachesUserDecision(t *testing.T) {
 			return nil
 		}
 		directory := filepath.Dir(path)
-		source, err := NativeJobSource("zcode", directory)
+		source, err := NativeJobSource("zcode", directory, ExecutionServices{})
 		if err != nil {
 			return err
 		}
-		if _, _, _, err := NativeResultEvidence("zcode", directory, source); err != nil {
+		if _, _, _, err := NativeResultEvidence("zcode", directory, source, ExecutionServices{}); err != nil {
 			return err
 		}
 		transcript, _ := source["transcript"].(string)
-		usage, err := cost.ParseTranscript("zcode", transcript)
+		usage, err := parseUsageFiles("zcode", transcript)
 		if err != nil {
 			return err
 		}
 		var request struct {
 			Engine struct {
-				WorkerMaterial facade.WorkerMaterial `json:"workerMaterial"`
+				WorkerMaterial workflow.WorkerMaterial `json:"workerMaterial"`
 			} `json:"engine"`
 		}
 		raw, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
@@ -285,14 +285,14 @@ func TestWorkflowAutomaticNativeCompletesCurrentFlow(t *testing.T) {
 type automaticNativeFlow struct {
 	*engineCanary
 	sequence int
-	intake   facade.IntakeConfirmationReceipt
+	intake   app.IntakeConfirmationReceipt
 }
 
 type automaticNativeBoundary struct {
-	Run        facade.Run                         `json:"run"`
+	Run        app.Run                            `json:"run"`
 	Boundary   string                             `json:"boundary"`
 	Blocked    map[string]string                  `json:"blocked"`
-	Acceptance *protocol.Acceptance               `json:"acceptance"`
+	Acceptance *workflow.Acceptance               `json:"acceptance"`
 	Children   map[string]automaticNativeBoundary `json:"children"`
 }
 
@@ -329,14 +329,14 @@ func runAutomaticNativeFlow(t *testing.T, packageRoot, provider, topology string
 	for key, value := range c.hostEnvironment() {
 		t.Setenv(key, value)
 	}
-	options := validate.InstallOptions{Source: packageRoot, Host: "zcode", Scope: "project", Project: c.project, BinaryTarget: c.binary, Force: true, SkipHooks: true}
+	options := installation.InstallOptions{Source: packageRoot, Host: "zcode", Scope: "project", Project: c.project, BinaryTarget: c.binary, Force: true, SkipHooks: true}
 	var err error
-	c.installed, err = validate.Install(options)
+	c.installed, err = installation.Install(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	options.Bootstrap = true
-	if _, err := validate.Install(options); err != nil {
+	if _, err := installation.Install(options); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.captureBinding(); err != nil {
@@ -348,7 +348,7 @@ func runAutomaticNativeFlow(t *testing.T, packageRoot, provider, topology string
 	}
 	f.command(nil, "settings", "use", "--root", c.project, "--scope", "project", "--configuration", "命令")
 	intakePath := filepath.Join(c.jobs, "intake.json")
-	var preview facade.IntakePreview
+	var preview app.IntakePreview
 	f.decode(f.command(nil, "workflow", "start", "--precheck", "--root", c.project, "--requirement", "requirements.md", "--save-candidate", intakePath), &preview)
 	if preview.Content != string(c.doc) || preview.Revision == "" || preview.RequirementDocument == nil {
 		t.Fatal("public precheck lost the complete test document")
@@ -376,7 +376,7 @@ func runAutomaticNativeFlow(t *testing.T, packageRoot, provider, topology string
 	}
 	for boundary.Run.Status != "COMPLETE" {
 		f.requireUnblocked(boundary)
-		var selected facade.Run
+		var selected app.Run
 		if len(boundary.Run.PendingAsks) != 0 {
 			selected = boundary.Run
 		} else {
@@ -445,11 +445,11 @@ func (f *automaticNativeFlow) command(input []byte, args ...string) []byte {
 				if confirmation < 0 || confirmation+1 >= len(args) {
 					f.t.Fatal("interrupted decision requires its original program confirmation")
 				}
-				var candidate facade.ControlCandidate
+				var candidate app.ControlCandidate
 				f.decode(readTestFileBytes(f.t, args[confirmation+1]), &candidate)
 				event := candidate.Event
-				var original struct{ Content protocol.State }
-				f.decode(readTestFileBytes(f.t, filepath.Join(f.project, facade.EngineNamespace, "engine-canary", "state.json")), &original)
+				var original struct{ Content workflow.State }
+				f.decode(readTestFileBytes(f.t, filepath.Join(f.project, app.EngineNamespace, "engine-canary", "state.json")), &original)
 				record, accepted := original.Content.Events[string(event.ID)]
 				if !accepted {
 					f.t.Fatal("interrupted control submit has no original accepted event")
@@ -491,18 +491,19 @@ func (f *automaticNativeFlow) requireUnblocked(boundary automaticNativeBoundary)
 	}
 }
 
-func (f *automaticNativeFlow) decide(run facade.Run) {
+func (f *automaticNativeFlow) decide(run app.Run) {
 	f.t.Helper()
 	ask := run.PendingAsks[0]
-	input := facade.ControlInput{Ask: 1}
+	input := app.ControlInput{Ask: 1}
 	switch ask.Control {
-	case protocol.ControlConfirmTopology:
-		input.Choice, input.Reason = "no-split", "one cohesive command and its two existing functions"
-		if f.split {
-			input.Choice, input.Parallel = "split", "independent functions and concurrent merge case preparation"
-			input.Owners = f.splitOwners(run)
+	case workflow.ControlReviewFindingDecision:
+		// The run's plan is adopted from its differences to the route draft;
+		// a split run first proves the proposal names both workspaces.
+		input.Choice = "CONFIRM"
+		if f.split && len(f.splitOwners(run)) == 0 {
+			f.t.Fatal("original readiness proposal assigns no acceptance condition")
 		}
-	case protocol.ControlSelectRoute:
+	case workflow.ControlSelectRoute:
 		input.Choice = "approve"
 	default:
 		f.t.Fatalf("actual typed Ask needs Root's semantic disposition beyond declared test choices: %s", textOf(ask))
@@ -514,14 +515,14 @@ func (f *automaticNativeFlow) decide(run facade.Run) {
 	f.sequence++
 	name := fmt.Sprintf("control-confirmation-%d.json", f.sequence)
 	path := filepath.Join(f.jobs, name)
-	var candidate facade.ControlCandidate
+	var candidate app.ControlCandidate
 	f.decode(f.command(draft, "workflow", "next", "--root", f.project, "--run-id", run.RunID, "--decision", "-", "--save-candidate", path), &candidate)
 	if candidate.Run.RunID != run.RunID || !canaryValuesEqual(candidate.Input, input) {
 		f.t.Fatal("program candidate differs from declared participant choices")
 	}
-	if ask.Control == protocol.ControlSelectRoute {
-		if candidate.Run.Configuration.Name != "命令" || candidate.Event.Decide.Request != protocol.RequestID(ask.RequestID) || candidate.Event.Decide.Token != ask.Token ||
-			candidate.DevelopmentPlan == nil || !slices.Contains(candidate.Event.Decide.Review.Route.Selected, "implementation-quality-gate") ||
+	if ask.Control == workflow.ControlSelectRoute {
+		if candidate.Run.Configuration.Name != "命令" || candidate.Event.Decide.Request != workflow.RequestID(ask.RequestID) || candidate.Event.Decide.Token != ask.Token ||
+			candidate.Event.RouteDecision() == nil || !slices.Contains(candidate.Event.Decide.Review.Route.Selected, "implementation-quality-gate") ||
 			!slices.Equal(candidate.Event.Decide.Review.Route.Selected, run.Configuration.SelectedGates(ask.RouteGates)) {
 			f.t.Fatal("initial route lost its original Ask, plan or shared bound configuration")
 		}
@@ -535,7 +536,7 @@ func (f *automaticNativeFlow) decide(run facade.Run) {
 	f.requireUnblocked(response)
 }
 
-func (f *automaticNativeFlow) splitOwners(run facade.Run) []int {
+func (f *automaticNativeFlow) splitOwners(run app.Run) []int {
 	f.t.Helper()
 	plan := run.Review.ReadinessProposal
 	if plan == nil {
@@ -584,7 +585,7 @@ func (f *automaticNativeFlow) assertTerminal(base string) {
 		f.t.Fatal("original full intake oracle changed after confirmation")
 	}
 	terminal := f.run.Termination
-	if terminal == nil || !terminal.ResourcesCleaned() || terminal.CandidatePromotion == nil || terminal.Validation == nil || len(terminal.PendingActions) != 0 || len(terminal.PendingHostActions) != 0 {
+	if terminal == nil || !terminal.ResourcesCleaned() || terminal.CandidatePromotion == nil || terminal.Validation == nil || len(terminal.PendingActions()) != 0 || len(terminal.PendingHostActions) != 0 {
 		f.t.Fatal("actual terminal has incomplete validation, native responsibility or resource cleanup")
 	}
 	if !terminal.GuaranteeActive() || terminal.IntakeConfirmationReceipt == nil || !canaryValuesEqual(*terminal.IntakeConfirmationReceipt, f.intake) {
@@ -635,13 +636,13 @@ func (f *automaticNativeFlow) assertTerminal(base string) {
 	if f.split && (len(terminal.SliceChildren) != 2 || len(terminal.SliceReceipts) != 2) {
 		f.t.Fatal("actual split omitted original child receipts")
 	}
-	modes := []coverage.ReviewKind{coverage.ReviewBlackbox, coverage.ReviewWhitebox}
+	modes := []qa.ReviewKind{qa.ReviewBlackbox, qa.ReviewWhitebox}
 	if f.split {
-		modes = []coverage.ReviewKind{coverage.ReviewMerge}
+		modes = []qa.ReviewKind{qa.ReviewMerge}
 	}
 	for _, mode := range modes {
 		set := terminal.Validation.Sets[mode]
-		if set == nil || set.Status != "FROZEN" || len(set.Manifest.Cases) == 0 || set.Review == nil || set.Review.Verdict() != coverage.StatusPass {
+		if set == nil || set.Status != "FROZEN" || len(set.Manifest.Cases) == 0 || set.Review == nil || set.Review.Verdict() != qa.StatusPass {
 			f.t.Fatal("actual required QA mode lacks its frozen approved cases", mode)
 		}
 	}
@@ -652,18 +653,18 @@ func (f *automaticNativeFlow) assertTerminal(base string) {
 	if err := canaryFailureEvidence(&first, terminal.Validation.Findings); err != nil {
 		f.t.Fatal(err)
 	}
-	if last.Status != "COMPLETE" || last.Scope != coverage.ScopeAffected || first.Candidate.Identity == last.Candidate.Identity {
+	if last.Status != "COMPLETE" || last.Scope != qa.ScopeAffected || first.Candidate.Identity == last.Candidate.Identity {
 		f.t.Fatal("actual repair did not validate a new AFFECTED candidate")
 	}
 	for _, target := range last.Targets {
-		if target.Status != protocol.OutcomePass {
+		if target.Status != workflow.OutcomePass {
 			f.t.Fatal("required final target did not pass through actual execution or legal inheritance", textOf(target))
 		}
 	}
 	f.save("terminal-proof.json", map[string]any{"run": f.run, "actualFinal": head, "nativeTreesEqual": true, "resourcesActuallyAbsent": true, "modelEvidence": "original native jobs and transcripts"})
 }
 
-func (f *automaticNativeFlow) assertConfirmedTerminalRequirement(terminal *protocol.State) *protocol.GuaranteeActivation {
+func (f *automaticNativeFlow) assertConfirmedTerminalRequirement(terminal *workflow.State) *workflow.GuaranteeActivation {
 	f.t.Helper()
 	path := filepath.Join(f.jobs, "carry-proceed-candidate.json")
 	body, err := os.ReadFile(path)
@@ -676,20 +677,20 @@ func (f *automaticNativeFlow) assertConfirmedTerminalRequirement(terminal *proto
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	var candidate facade.ControlCandidate
+	var candidate app.ControlCandidate
 	f.decode(body, &candidate)
 	var participant struct {
-		Authority     string                  `json:"authority"`
-		Decision      string                  `json:"decision"`
-		Displayed     facade.ControlCandidate `json:"displayed"`
-		CandidateFile string                  `json:"candidateFile"`
+		Authority     string               `json:"authority"`
+		Decision      string               `json:"decision"`
+		Displayed     app.ControlCandidate `json:"displayed"`
+		CandidateFile string               `json:"candidateFile"`
 	}
 	f.decode(readTestFileBytes(f.t, filepath.Join(f.jobs, "carry-proceed-confirmation.json")), &participant)
 	if participant.Authority != "authorized isolated test participant" || participant.Decision == "" || participant.CandidateFile != path || !canaryValuesEqual(participant.Displayed, candidate) {
 		f.t.Fatal("latest requirement has no independent complete participant confirmation")
 	}
 	decision := candidate.Event.Decide
-	if candidate.Root != f.project || candidate.Run.RunID != terminal.RunID || decision == nil || decision.Choice != "proceed" || decision.Requirement == nil || decision.Requirement.Classification != protocol.RequirementClassificationPreserved || candidate.Intake == nil || candidate.Intake.RequirementDocument == nil {
+	if candidate.Root != f.project || candidate.Run.RunID != terminal.RunID || decision == nil || decision.Choice != "proceed" || decision.Requirement == nil || decision.Requirement.Classification != workflow.RequirementClassificationPreserved || candidate.Intake == nil || candidate.Intake.RequirementDocument == nil {
 		f.t.Fatal("carry candidate does not identify this original preserved requirement confirmation")
 	}
 	record, found := terminal.Events[string(candidate.Event.ID)]
@@ -711,22 +712,22 @@ func (f *automaticNativeFlow) assertConfirmedTerminalRequirement(terminal *proto
 	if err != nil || !canaryValuesEqual(projection, *candidate.Intake.RequirementDocument) {
 		f.t.Fatal("confirmed candidate projection differs from its complete original content", err)
 	}
-	return protocol.NewGuaranteeActivation(candidate.Intake.Revision, f.intake.SolutionRevision, projection)
+	return workflow.NewGuaranteeActivation(candidate.Intake.Revision, f.intake.SolutionRevision, projection)
 }
 
 func (f *automaticNativeFlow) assertNativeSources() {
 	f.t.Helper()
 	jobs, handlers := 0, map[string]bool{}
-	usages := map[string]cost.Usage{}
+	usages := map[string]host.Usage{}
 	turns := map[string]int64{}
 	unavailable := map[string]bool{}
 	type nativeRequest struct {
 		Engine struct {
-			RunID          string                `json:"runId"`
-			WorkerMaterial facade.WorkerMaterial `json:"workerMaterial"`
+			RunID          string                  `json:"runId"`
+			WorkerMaterial workflow.WorkerMaterial `json:"workerMaterial"`
 		} `json:"engine"`
 	}
-	if err := filepath.WalkDir(filepath.Join(f.project, facade.EngineNamespace), func(path string, entry os.DirEntry, err error) error {
+	if err := filepath.WalkDir(filepath.Join(f.project, app.EngineNamespace), func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
@@ -750,11 +751,11 @@ func (f *automaticNativeFlow) assertNativeSources() {
 		} else if err != nil {
 			return err
 		}
-		source, err := NativeJobSource("zcode", directory)
+		source, err := NativeJobSource("zcode", directory, ExecutionServices{})
 		if err != nil {
 			return err
 		}
-		if _, _, _, err := NativeResultEvidence("zcode", directory, source); err != nil {
+		if _, _, _, err := NativeResultEvidence("zcode", directory, source, ExecutionServices{}); err != nil {
 			return err
 		}
 		if NativeJobAlive(directory) {
@@ -769,7 +770,7 @@ func (f *automaticNativeFlow) assertNativeSources() {
 		}
 		handlers[material.Input.Handler] = true
 		transcript, _ := source["transcript"].(string)
-		usage, err := cost.ParseTranscript("zcode", transcript)
+		usage, err := parseUsageFiles("zcode", transcript)
 		if err != nil {
 			return err
 		}
@@ -812,7 +813,7 @@ func (f *automaticNativeFlow) assertNativeSources() {
 	}); err != nil {
 		f.t.Fatal(err)
 	}
-	for _, handler := range []string{"engine.review.worker.v3", "engine.readiness.plan.v6", "engine.development.batch.v6", "engine.qa.design.v6", "engine.qa.review.rationale.v2", "engine.qa.execution.v4", "engine.gate.v3", "engine.validation.observation.v2", "engine.repair.v7"} {
+	for _, handler := range []string{"engine.review.worker.v3", "engine.readiness.plan.v6", "engine.development.batch.v6", "engine.qa.design.v6", "engine.qa.review.rationale.v2", "engine.qa.execution.v4", "engine.gate.v3", "engine.validation.observation.v3", "engine.repair.v7"} {
 		if !handlers[handler] {
 			f.t.Fatal("default consumer did not preserve a required actual native model responsibility", handler)
 		}
@@ -827,7 +828,7 @@ func (f *automaticNativeFlow) assertNativeSources() {
 			f.t.Fatal("actual native source has no original cost ledger", dispatch)
 		}
 		entry := ledger.Dispatches[actionID]
-		sourceMatches := entry.Source == cost.SourceTranscript || entry.Source == cost.SourceUnavailable && unavailable[dispatch] && entry.Reason != ""
+		sourceMatches := entry.Source == workflow.CostTranscript || entry.Source == workflow.CostUnavailable && unavailable[dispatch] && entry.Reason != ""
 		if !sourceMatches || entry.InputCacheHitTokens != usage.InputCacheHitTokens || entry.InputCacheMissTokens != usage.InputCacheMissTokens || entry.OutputTokens != usage.OutputTokens {
 			f.t.Fatal("original cost differs from deduplicated actual native provider turns", dispatch, entry, usage)
 		}

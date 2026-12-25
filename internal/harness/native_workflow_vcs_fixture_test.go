@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/testservice"
 )
 
 func (c *engineCanary) fixtureCommand(dir, command string, input []byte, args ...string) string {
@@ -98,12 +99,17 @@ func (c *engineCanary) initFixtureRepository(repositoryRoot ...string) {
 	}
 	server := exec.Command("p4d", "--pid-file="+pidFile, "-r", serverRoot, "-p", address)
 	server.Stdout, server.Stderr = log, log
-	if err := server.Start(); err != nil {
+	owned, err := testservice.Start(server)
+	if err != nil {
 		log.Close()
 		c.fail("private p4d start: %v", err)
 	}
-	c.t.Cleanup(func() { server.Process.Kill(); server.Wait(); log.Close(); _ = os.Remove(pidFile) })
-	if err := writeAtomicJSON(filepath.Join(c.jobs, "p4d-bootstrap.json"), map[string]any{"argv": server.Args, "pid": server.Process.Pid, "serverRoot": serverRoot, "address": address, "client": "main", "user": "fixture", "workingCopy": c.project}); err != nil {
+	c.t.Cleanup(func() {
+		_ = owned.Stop()
+		_ = log.Close()
+		_ = os.Remove(pidFile)
+	})
+	if err := writeAtomicJSON(filepath.Join(c.jobs, "p4d-bootstrap.json"), map[string]any{"argv": server.Args, "pid": owned.Process.Pid, "serverRoot": serverRoot, "address": address, "client": "main", "user": "fixture", "workingCopy": c.project}); err != nil {
 		c.fail("private P4 server evidence: %v", err)
 	}
 	ready := false
@@ -116,7 +122,7 @@ func (c *engineCanary) initFixtureRepository(repositoryRoot ...string) {
 	}
 	if !ready {
 		body, readErr := os.ReadFile(log.Name())
-		c.fail("private p4d did not start: address=%s pid=%d probe=%v log=%q readError=%v\n%s", address, server.Process.Pid, err, log.Name(), readErr, body)
+		c.fail("private p4d did not start: address=%s pid=%d probe=%v log=%q readError=%v\n%s", address, owned.Process.Pid, err, log.Name(), readErr, body)
 	}
 	spec := "Client: main\nOwner: fixture\nRoot: " + c.project + "\nLineEnd: unix\nView:\n\t//depot/main/... //main/...\n"
 	c.fixtureCommand(c.project, "p4", []byte(spec), "client", "-i")
@@ -127,7 +133,7 @@ func (c *engineCanary) commitFixture(paths []string, message string) string {
 	if err := c.vcs.Track(paths); err != nil {
 		c.fail("track fixture: %v", err)
 	}
-	if err := c.vcs.Commit(message); err != nil {
+	if err := c.vcs.Commit(message, "HEAD"); err != nil {
 		c.fail("commit fixture: %v", err)
 	}
 	identity, err := c.vcs.Resolve()

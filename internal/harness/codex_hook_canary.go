@@ -1,77 +1,77 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/decision"
+	"formal-gates/internal/commandline"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
-	engineRuntime "formal-gates/internal/engine/runtime"
+	"formal-gates/internal/engine/workflow"
 )
 
-// The maintenance tool owns its patch; the model selects only the registered tool.
-func CodexHookTarget(directory string, in io.Reader, out, errout io.Writer) int {
+const codexHookMaintenanceUsage = "Codex hook maintenance requires its original evidence directory"
+
+// The call states the one file the maintenance tool writes, which is what the
+// write wall decides on; the program owns the workspace and the content.
+func codexHookTarget(args []string, in io.Reader, out, errout io.Writer, _ ExecutionServices) int {
+	directory := args[0]
 	request, err := readJSONFile(filepath.Join(directory, "request.json"))
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	schema := map[string]any{"name": "apply_patch", "description": "Apply the program-owned hook canary patch. Call once with {}.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}}
-	return serveNativeTools(in, out, errout, []any{schema}, func(name string, raw json.RawMessage) (any, error) {
+	workspace, target := textOf(getOf(request, "workspace")), textOf(getOf(request, "target"))
+	schema := map[string]any{"name": "write", "description": "Write the hook canary file. Call once.", "inputSchema": map[string]any{
+		"type": "object", "properties": map[string]any{"file_path": map[string]any{"type": "string", "enum": []string{target}}}, "required": []string{"file_path"}, "additionalProperties": false,
+	}}
+	return ServeToolsWithContext(context.Background(), in, out, errout, []any{schema}, func(_ context.Context, name string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 		var arguments map[string]any
-		if err := json.Unmarshal(raw, &arguments); err != nil || arguments == nil || len(arguments) != 0 || name != "apply_patch" {
-			return nil, fmt.Errorf("apply_patch requires an empty object")
+		if err := json.Unmarshal(raw, &arguments); err != nil || name != "write" || len(arguments) != 1 || arguments["file_path"] != target {
+			return nil, fmt.Errorf("write takes only file_path %q", target)
 		}
-		cmd := exec.Command("git", "apply", "--", filepath.Join(directory, "marker.patch"))
-		cmd.Dir = textOf(getOf(request, "workspace"))
-		// Patch application is rooted in the isolated workspace.
-		cmd.Env = nativeChildEnvironment(map[string]string{"GIT_CEILING_DIRECTORIES": filepath.Dir(cmd.Dir)})
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			return nil, fmt.Errorf("apply patch: %w: %s", err, output)
+		if err := os.WriteFile(filepath.Join(workspace, target), []byte("package canary\n"), 0o600); err != nil {
+			return nil, err
 		}
-		return map[string]any{"applied": true}, nil
+		return map[string]any{"written": true}, nil
 	}, func(raw json.RawMessage, result any) error {
 		return writeAtomicJSON(filepath.Join(directory, "target-call.json"), map[string]any{"request": raw, "result": result})
-	})
+	}, nil)
 }
 
-// CodexHookClient uses the native transport and host-owned thread/turn identities.
+func codexHookClient(args []string, _ io.Reader, _, errout io.Writer, _ ExecutionServices) int {
+	if err := runCodexHookClient(args[0]); err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	return 0
+}
+
+// runCodexHookClient uses the native transport and host-owned thread/turn identities.
 // The isolated state binds the ordinary write wall to that original owner session.
-func CodexHookClient(directory string) (resultErr error) {
+func runCodexHookClient(directory string) (resultErr error) {
 	request, err := readJSONFile(filepath.Join(directory, "request.json"))
 	if err != nil {
 		return err
 	}
 	workspace, binary := textOf(getOf(request, "workspace")), textOf(getOf(request, "binary"))
-	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-	hook := quote(binary) + " hook decide --provider codex --record-dir " + quote(filepath.Join(directory, "payloads"))
-	args := []string{textOf(getOf(request, "codex")), "app-server", "--stdio", "-c", `hooks.PreToolUse=[{matcher=".*",hooks=[{type="command",command=` + strconv.Quote(hook) + `}]}]`, "-c", `mcp_servers.hook_canary={command=` + strconv.Quote(binary) + `,args=["harness","codex-hook-target",` + strconv.Quote(directory) + `]}`}
-	events, err := os.Create(filepath.Join(directory, "native-events.jsonl"))
-	if err != nil {
-		return err
-	}
-	defer events.Close()
-	var recordErr error
+	hook := commandline.QuoteArg(binary) + " hook decide --provider codex --record-dir " + commandline.QuoteArg(filepath.Join(directory, "payloads"))
+	args := []string{textOf(getOf(request, "codex")), "app-server", "--stdio", "-c", codexPreToolUse(hook), "-c", `mcp_servers.hook_canary={command=` + strconv.Quote(binary) + `,args=["harness","codex-hook-target",` + strconv.Quote(directory) + `]}`}
 	var terminal any
-	client, err := newNativeClient(nativeHooks{transportPrefix: "CODEX_NATIVE", requestPrefix: "CODEX_RPC", identify: func(c *nativeClient) any { return c.nextCounter() }, received: func(message any) {
-		if recordErr == nil {
-			recordErr = json.NewEncoder(events).Encode(message)
-		}
+	client, err := newNativeClientWithEnv(nativeHooks{transportPrefix: "CODEX_NATIVE", requestPrefix: "CODEX_RPC", identify: func(client *nativeClient) any {
+		return client.nextCounter()
+	}, received: func(message any) error {
 		if getOf(message, "method") == "turn/completed" {
 			terminal = getOf(message, "params")
 		}
-	}}, args, workspace, directory)
+		return nil
+	}}, args, workspace, directory, nil)
 	if err != nil {
 		return err
 	}
@@ -109,9 +109,6 @@ func CodexHookClient(directory string) (resultErr error) {
 			return err
 		}
 	}
-	if recordErr != nil {
-		return recordErr
-	}
 	if getOf(getOf(terminal, "turn"), "status") != "completed" {
 		return fmt.Errorf("Codex turn did not complete successfully")
 	}
@@ -119,15 +116,15 @@ func CodexHookClient(directory string) (resultErr error) {
 }
 
 func bindCodexHookOwner(workspace, thread string) error {
-	view, err := decision.NewState(authoring.DefinitionVersion(definition.WorkflowDefinitionVersion), engineRuntime.PhaseDevelopmentParallel)
+	view, err := workflow.NewPlanningState(definition.DefinitionVersion(definition.WorkflowDefinitionVersion), workflow.PhaseDevelopmentParallel)
 	if err != nil {
 		return err
 	}
-	state := protocol.NewState(*view)
+	state := workflow.NewState(*view)
 	state.RunID, state.OwnerSession = "hook-canary", thread
-	state.RequirementRevisions = []protocol.ConfirmedRevision{{Revision: "canary"}}
-	state.IntakeConfirmationReceipt = &protocol.IntakeConfirmationReceipt{RequirementRevision: "canary", Artifacts: []protocol.IntakeArtifact{{Path: "requirements.md", Revision: "canary"}}}
-	state.DispatchBindings["development"] = protocol.WorkBinding{RequirementRevision: "canary", PlanRequest: "confirmed-plan", BatchID: "owned-work"}
+	state.RequirementRevisions = []workflow.ConfirmedRevision{{Revision: "canary"}}
+	state.IntakeConfirmationReceipt = &workflow.IntakeConfirmationReceipt{RequirementRevision: "canary", Artifacts: []workflow.IntakeArtifact{{Path: "requirements.md", Revision: "canary"}}}
+	state.DispatchBindings["development"] = workflow.WorkBinding{RequirementRevision: "canary", PlanRequest: "confirmed-plan", BatchID: "owned-work"}
 	store, err := persistence.NewStore(filepath.Join(workspace, ".gates", "engine", state.RunID), persistence.Config{PackageDigest: "sha256:hook-canary", DefinitionSource: "definitions/workflow.json", InstalledTargetIdentity: "hook-canary"})
 	if err != nil {
 		return err

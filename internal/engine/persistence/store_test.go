@@ -41,7 +41,7 @@ func assertStateDirExact(t *testing.T, dir string, want ...string) {
 // newTestStore 在隔离临时目录构造 Store（不触碰真实用户路径）。
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := NewStore(t.TempDir(), Config{PackageDigest: testPackageDigest})
+	store, err := NewStore(t.TempDir(), testStoreConfig())
 	if err != nil {
 		t.Fatalf("new store: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestSaveNeverWritesOnUnsupportedEnvelope(t *testing.T) {
 		value any
 	}{
 		{"writer legacy", "writer", "legacy"},
-		{"schema other", "stateSchemaVersion", expectedEnvelope(Config{PackageDigest: testPackageDigest}).StateSchemaVersion + "-other"},
+		{"schema other", "stateSchemaVersion", expectedEnvelope(testStoreConfig()).StateSchemaVersion + "-other"},
 		{"schema 2", "stateSchemaVersion", "2"},
 		{"definition version 1", "workflowDefinitionVersion", "1"},
 		{"definition digest other", "definitionDigest", "sha256:0123"},
@@ -700,12 +700,9 @@ func TestSaveFaultBoundariesRecoverDeterministically(t *testing.T) {
 		{FaultTempSyncBefore, RecoveryClean, 0},
 		{FaultTempSyncAfter, RecoveryClean, 0},
 		{FaultIntentAfter, RecoveryRecovered, 1},
-		{FaultReplaceBefore, RecoveryRecovered, 1},
 		{FaultExecuteBefore, RecoveryRecovered, 1},
-		{FaultReplaceAfter, RecoveryCommitted, 1},
 		{FaultExecuteAfter, RecoveryCommitted, 1},
 		{FaultObserveBefore, RecoveryCommitted, 1},
-		{FaultReconcileBefore, RecoveryCommitted, 1},
 		{FaultCommitResponseLost, RecoveryClean, 1},
 	}
 	for _, tc := range cases {
@@ -733,7 +730,7 @@ func TestSaveFaultBoundariesRecoverDeterministically(t *testing.T) {
 				t.Fatalf("save error = %v, want injected crash", saveErr)
 			}
 
-			restarted, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+			restarted, err := NewStore(dir, testStoreConfig())
 			if err != nil {
 				t.Fatalf("new restarted store: %v", err)
 			}
@@ -763,7 +760,7 @@ func TestSaveFaultBoundariesRecoverDeterministically(t *testing.T) {
 
 func TestCleanupTerminalRefusesUnknownResidue(t *testing.T) {
 	dir := t.TempDir()
-	store, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+	store, err := NewStore(dir, testStoreConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +778,7 @@ func TestCleanupTerminalRefusesUnknownResidue(t *testing.T) {
 
 func TestCleanupTerminalRetainsIssuedMaterialEvidence(t *testing.T) {
 	dir := t.TempDir()
-	store, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+	store, err := NewStore(dir, testStoreConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -800,7 +797,7 @@ func TestCleanupTerminalRetainsIssuedMaterialEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+	reopened, err := NewStore(dir, testStoreConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +818,7 @@ func TestCleanupTerminalRetainsIssuedMaterialEvidence(t *testing.T) {
 
 func TestCleanupTerminalRetainsNativeCheckEvidence(t *testing.T) {
 	dir := t.TempDir()
-	store, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+	store, err := NewStore(dir, testStoreConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,4 +856,8 @@ func TestCleanupTerminalRetainsNativeCheckEvidence(t *testing.T) {
 			t.Fatal("terminal cleanup replaced the held consumer lease inode", err)
 		}
 	}
+}
+
+func testStoreConfig() Config {
+	return Config{PackageDigest: testPackageDigest, RetainedEntries: []string{"request.json", "workflow.json", "materials", "checks", "native", "executor.lock", "slice-guarantee.json", "terminal-summary.json", "terminal-summary.intent.json", "promotion.lock"}, RemovedEntries: []string{"payloads", "slice-receipt.json"}}
 }

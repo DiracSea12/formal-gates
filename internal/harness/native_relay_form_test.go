@@ -3,18 +3,204 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
+
+	"formal-gates/internal/host"
 )
+
+func TestRelayNativeDSHChoiceAndSeparateNoteUseOneOriginalForm(t *testing.T) {
+	const note = "  保留原文🙂\n多行备注  "
+	const other = "  自选输入  "
+	const question = "请选择本次交付演示使用的标签文本。"
+	const instruction = "可附加备注，将原样记录到 README；留空表示无备注。"
+	for _, extended := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, action, custom, comment string
+			pick, nullChoice              bool
+			want                          string
+		}{
+			{"selection and comment", "accept", "", note, true, false, `[{"id":"demo_label","selected":["Blue box"]},{"id":"demo_note","selected":[],"custom":"  保留原文🙂\n多行备注  "}]`},
+			{"blank comment", "accept", "", "", true, false, `[{"id":"demo_label","selected":["Blue box"]},{"id":"demo_note","selected":[]}]`},
+			{"Other and comment", "accept", other, note, false, false, `[{"id":"demo_label","selected":[],"custom":"  自选输入  "},{"id":"demo_note","selected":[],"custom":"  保留原文🙂\n多行备注  "}]`},
+			{"skip selection", "accept", "", note, false, false, `[{"id":"demo_label","selected":[]},{"id":"demo_note","selected":[],"custom":"  保留原文🙂\n多行备注  "}]`},
+			{"null selection with comment", "accept", "", note, false, true, ""},
+			{"cancel with partial input", "cancel", "", note, true, false, ""},
+			{"all blank", "accept", "", "", false, false, ""},
+		} {
+			capabilities, method := `{"elicitation":{"form":{}}}`, "elicitation/create"
+			if extended {
+				capabilities, method = `{"extensions":{"openai/elicitation":{"form":{}}}}`, "openai/elicitation/create"
+			}
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				record := map[string]any{"method": "user-question/ask", "requestId": "original-request", "questions": []any{
+					map[string]any{"id": "demo_label", "header": "交付演示文本", "question": question, "options": []any{
+						map[string]any{"label": "North dock", "description": "原 North dock 说明"},
+						map[string]any{"label": "Blue box", "description": "原 Blue box 说明"},
+					}},
+					map[string]any{"id": "demo_note", "header": "备注（可选）", "question": instruction},
+				}}
+				run, dir := nativeRelayFixture(t, "dsh", record)
+				before := readCLIFile(t, nativePendingPath(dir))
+				var output, diagnostics bytes.Buffer
+				var changed bool
+				var relayErr error
+				calls := 0
+				code := nativeFormRequestPeer(t, `{"id":1,"method":"initialize","params":{"capabilities":`+capabilities+`}}`,
+					`{"id":2,"method":"tools/call","params":{"name":"relay","arguments":{"request":"original-request"}}}`,
+					&output, &diagnostics, func(name string, args json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+						if name != "relay" || string(args) != `{"request":"original-request"}` {
+							t.Fatal("host form left the original consumer", name, string(args))
+						}
+						changed, relayErr = RelayNativeInteractions(run, "original-host", nil, confirm, nil)
+						return nil, relayErr
+					}, func(frame map[string]any) string {
+						calls++
+						params := objectOrEmpty(frame["params"])
+						schema := objectOrEmpty(params["requestedSchema"])
+						fields := objectOrEmpty(schema["properties"])
+						if frame["method"] != method || params["message"] != "第1题：交付演示文本\n\n"+question+"\n\n第2题：备注（可选）\n\n"+instruction ||
+							len(listOf(schema["required"])) != 0 || getOf(fields["text_2"], "title") != "第2题：备注（可选）" || getOf(fields["text_2"], "type") != "string" {
+							t.Fatal("original independent note missing or became mandatory", frame)
+						}
+						content := map[string]any{}
+						if tc.comment != "" {
+							content["text_2"] = tc.comment
+						}
+						if extended {
+							field := fields["choice_1"]
+							options := listOf(getOf(getOf(field, "items"), "x-openai-suggestions"))
+							if len(fields) != 2 || getOf(field, "title") != "第1题：交付演示文本" || len(options) != 2 ||
+								getOf(options[0], "title") != "North dock" || getOf(options[0], "description") != "原 North dock 说明" ||
+								getOf(options[1], "title") != "Blue box" || getOf(options[1], "description") != "原 Blue box 说明" {
+								t.Fatal("original extended options changed", frame)
+							}
+							entries := []any{}
+							if tc.pick {
+								entries = append(entries, getOf(options[1], "const"))
+							}
+							if tc.custom != "" {
+								entries = append(entries, tc.custom)
+							}
+							if tc.nullChoice {
+								content["choice_1"] = nil
+							} else if len(entries) > 0 {
+								content["choice_1"] = entries
+							}
+						} else {
+							field := fields["choice_1"]
+							if len(fields) != 3 || getOf(field, "title") != "第1题：交付演示文本" || getOf(fields["choice_1-text_1"], "type") != "string" ||
+								!reflect.DeepEqual(getOf(field, "enumNames"), []any{"North dock", "Blue box"}) ||
+								getOf(field, "description") != "North dock\n原 North dock 说明\n\nBlue box\n原 Blue box 说明" {
+								t.Fatal("original standard options or Other changed", frame)
+							}
+							if tc.nullChoice {
+								content["choice_1"] = nil
+							} else if tc.pick {
+								content["choice_1"] = listOf(getOf(field, "enum"))[1]
+							}
+							if tc.custom != "" {
+								content["choice_1-text_1"] = tc.custom
+							}
+						}
+						return mustCanonical(t, map[string]any{"id": frame["id"], "result": map[string]any{"action": tc.action, "content": content}})
+					})
+				if code != 0 || diagnostics.Len() != 0 || calls != 1 || before != readCLIFile(t, nativePendingPath(dir)) {
+					t.Fatal("the original request changed or was split", code, diagnostics.String(), calls, output.String())
+				}
+				if tc.want == "" {
+					if changed || relayErr == nil || tc.action == "cancel" && !errors.Is(relayErr, ErrNativeFormDismissed) {
+						t.Fatal("unfinished input advanced the original request", changed, relayErr)
+					}
+					if _, err := os.Stat(nativeAnswerPath(dir)); !os.IsNotExist(err) {
+						t.Fatal("unfinished input wrote an answer", err)
+					}
+					return
+				}
+				answer, err := readJSONFile(nativeAnswerPath(dir))
+				if relayErr != nil || !changed || err != nil || getOf(answer, "request_id") != "original-request" || textOf(getOf(answer, "connection")) != "1" ||
+					!reflect.DeepEqual(getOf(answer, "answers"), decodeTestJSON(t, tc.want)) {
+					t.Fatal("answers crossed original DSH questions", changed, relayErr, answer, err)
+				}
+			})
+		}
+	}
+}
 
 type relayFormReply struct {
 	picks  []int
 	text   *string
 	action string
+}
+
+func TestNativeQuestionPresentationPreservesOriginalMetadata(t *testing.T) {
+	question := "完整原问题 <text>\n\n" + strings.Repeat("长问题🙂 ", 300)
+	detail := "  ## 原计划\n- 比较两种方案\n- 保留原回退入口 🙂\n  "
+	options := []any{map[string]any{"label": "同名", "description": "  第一项原说明\n🙂  "}, map[string]any{"label": "同名", "description": "第二项原说明"}}
+	for _, tc := range []struct{ header, detail, message string }{
+		{header: "原短标题", message: question},
+		{message: question},
+		{header: "Plan review", detail: detail, message: question + "\n\n" + detail},
+	} {
+		for _, freeText := range []bool{false, true} {
+			for _, multiple := range []bool{false, true} {
+				record := map[string]any{"method": "item/tool/requestUserInput", "questions": []any{map[string]any{"id": "original-question", "header": tc.header, "question": question, "detail": tc.detail, "isOther": freeText, "multiSelect": multiple, "options": options}}}
+				calls := 0
+				selection, err := readNativeInteraction(record, registeredNativeImplementation(t, "codex").projectInteraction(record), func(value any) error {
+					calls++
+					form := value.(*Form)
+					title, _ := form.RequestedSchema["title"].(string)
+					if form.Message != tc.message || title != tc.header {
+						t.Fatal("original title, question and supporting detail changed", form)
+					}
+					schema := form.RequestedSchema
+					var err error
+					if freeText {
+						schema, err = form.questionsSchema()
+						if err != nil {
+							t.Fatal(err)
+						}
+						suggestions := getOf(getOf(getOf(schema["properties"], "choice"), "items"), "x-openai-suggestions").([]map[string]any)
+						if len(suggestions) != len(options) {
+							t.Fatal("original suggestions missing", suggestions)
+						}
+						for i, option := range suggestions {
+							if getOf(option, "title") != "同名" || getOf(option, "description") != getOf(options[i], "description") || getOf(option, "const") != choiceTextOption(i) {
+								t.Fatal("suggestion lost original option metadata or identity", option)
+							}
+						}
+						form.RawContent, _ = json.Marshal(map[string]any{"choice": []string{choiceTextOption(1), "  原备注\n🙂  "}})
+						return form.decodeQuestions()
+					}
+					fields := objectOrEmpty(schema["properties"])
+					if multiple {
+						if getOf(fields["option_2"], "description") != getOf(options[1], "description") {
+							t.Fatal("multiple option metadata changed", fields)
+						}
+						form.Content = json.RawMessage(`{"option_2":true}`)
+					} else {
+						entries := FormOptions(objectOrEmpty(fields["choice"]))
+						for i, option := range entries {
+							if getOf(option, "label") != "同名" || getOf(option, "description") != getOf(options[i], "description") || getOf(option, "value") != strconv.Itoa(i+1) {
+								t.Fatal("scalar option metadata changed", option)
+							}
+						}
+						form.Content = json.RawMessage(`{"choice":"2"}`)
+					}
+					return nil
+				})
+				if err != nil || calls != 1 || len(selection.Responses) != 1 || !reflect.DeepEqual(selection.Responses[0].Choices, []int{2}) || freeText && selection.Responses[0].Text != "  原备注\n🙂  " {
+					t.Fatal("presentation changed original answer or split the question", selection, calls, err)
+				}
+			}
+		}
+	}
 }
 
 // The peer reads the actual advertised options before answering the original
@@ -23,22 +209,27 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 	t.Helper()
 	in, writer := io.Pipe()
 	reader, out := io.Pipe()
-	t.Cleanup(func() { in.Close(); writer.Close(); reader.Close(); out.Close() })
+	t.Cleanup(func() {
+		in.Close()
+		writer.Close()
+		reader.Close()
+		out.Close()
+	})
 	var stderr bytes.Buffer
 	var callErr error
 	var originalWire []byte
 	done := make(chan int, 1)
 	go func() {
-		done <- ServeTools(in, out, &stderr, nil, func(_ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-			changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
+		done <- serveContextTools(in, out, &stderr, nil, func(_ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+			ask := func(value any) error {
 				f := value.(*Form)
 				err := confirm(value)
 				if len(f.RawContent) > 0 && (f.Action != reply.action || !bytes.Equal(f.RawContent, originalWire)) {
 					t.Error("original raw response changed", f.Action, string(f.RawContent), string(originalWire))
 				}
 				return err
-			}, nil)
-
+			}
+			changed, err := RelayNativeInteractions(run, "original-host", nil, ask, nil)
 			callErr = err
 			return map[string]any{"changed": changed}, err
 		}, nil)
@@ -74,6 +265,10 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 			if len(fields) != 1 || getOf(fields["choice"], "type") != "array" {
 				t.Fatal("same question split", frame)
 			}
+			description := getOf(fields["choice"], "description")
+			if !multiple && description != "选项最多选一个。" || multiple && description != nil {
+				t.Fatal("original selection cardinality was not described", description)
+			}
 			suggestions := listOf(getOf(getOf(fields["choice"], "items"), "x-openai-suggestions"))
 			want := []string{"Keep", "Apply", "Inspect", "Retain"}
 			if !multiple {
@@ -103,7 +298,9 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 			if frame["method"] != "elicitation/create" {
 				t.Fatal("unsupported route", frame)
 			}
+			note := "choice-text"
 			if multiple {
+				note = "option_4-text"
 				if len(fields) != 5 {
 					t.Fatal("standard boolean schema changed", fields)
 				}
@@ -127,7 +324,7 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 				t.Fatal("original fields changed", fields)
 			}
 			if reply.text != nil {
-				values["text"] = *reply.text
+				values[note] = *reply.text
 			}
 		}
 		originalWire, _ = json.Marshal(values)
@@ -181,7 +378,7 @@ func TestRelayNativeQuestionKeepsChoiceAndTextOnOnePage(t *testing.T) {
 			}
 			// Generic relay multiSelect coverage does not assert that Codex offers this type.
 			record := map[string]any{"method": "item/tool/requestUserInput", "questions": []any{map[string]any{"id": "operation", "question": "Original operation", "isOther": true, "multiSelect": tc.multiple, "options": options}}}
-			run, dir := nativeRelayFixture(t, record)
+			run, dir := nativeRelayFixture(t, "codex", record)
 			pending := readCLIFile(t, nativePendingPath(dir))
 			err, forms := relayFormPeer(t, run, tc.capability, tc.reply, tc.multiple)
 			expectedForms := 1
@@ -200,8 +397,25 @@ func TestRelayNativeQuestionKeepsChoiceAndTextOnOnePage(t *testing.T) {
 				}
 				if tc.reply.action == "cancel" || tc.reply.action == "decline" {
 					retry := relayFormReply{[]int{0}, text("  retry original  "), "accept"}
+					if tc.reply.action == "cancel" {
+						if err, count := relayFormPeer(t, run, tc.capability, retry, tc.multiple); err != nil || count != 0 {
+							t.Fatal("automatic progress displayed a dismissed form", err, count)
+						}
+						material, err := NativeRequestPayloadDirectory(run, 1)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := ReopenNativeForm(material, host.Call{}); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if err, count := relayFormPeer(t, run, tc.capability, retry, tc.multiple); err != nil || count != 1 {
 						t.Fatal("original question did not recover", err, count)
+					}
+					answer, err := readJSONFile(nativeAnswerPath(dir))
+					values := getOf(getOf(getOf(answer, "answers"), "operation"), "answers")
+					if err != nil || getOf(answer, "request_id") != "original-request" || textOf(getOf(answer, "connection")) != "1" || !reflect.DeepEqual(values, []any{"Keep", "  retry original  "}) {
+						t.Fatal("reopened question changed the original request or answer", answer, err)
 					}
 				}
 				return
@@ -223,7 +437,10 @@ func TestRelayNativeQuestionKeepsChoiceAndTextOnOnePage(t *testing.T) {
 				t.Fatal("original response changed", answer, want)
 			}
 			original := readCLIFile(t, nativeAnswerPath(dir))
-			changed, err := RelayNativeInteractions(run, "original-host", nil, func(any) error { t.Error("answered original request reasked"); return nil }, nil)
+			changed, err := RelayNativeInteractions(run, "original-host", nil, func(any) error {
+				t.Error("answered original request reasked")
+				return nil
+			}, nil)
 			if err != nil || changed || readCLIFile(t, nativeAnswerPath(dir)) != original {
 				t.Fatal("repeat changed original response", changed, err)
 			}

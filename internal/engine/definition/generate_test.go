@@ -10,9 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/encoder"
 )
 
 // repoRoot 返回仓库根（测试 CWD 是本包目录）。go.mod 存在性校验防止在错误
@@ -36,13 +33,13 @@ func readCheckedIn(t *testing.T, rel string) []byte {
 }
 
 // compileCanonical 编译定义表得到 canonical IR 与制品字节。
-func compileCanonical(t *testing.T) (*compiler.CompiledDefinition, []byte) {
+func compileCanonical(t *testing.T) (*CompiledDefinition, []byte) {
 	t.Helper()
-	cd, err := compiler.Compile(Workflow(), Registry())
+	cd, err := Compile(Workflow(), WorkflowRegistry())
 	if err != nil {
 		t.Fatalf("compile workflow: %v", err)
 	}
-	data, err := encoder.Encode(cd)
+	data, err := Encode(cd)
 	if err != nil {
 		t.Fatalf("encode workflow: %v", err)
 	}
@@ -167,30 +164,30 @@ func TestWriteGeneratedAtomic(t *testing.T) {
 // 相同字节与相同 digest。
 func TestArtifactIndependentOfAssemblyAndRegistrationOrder(t *testing.T) {
 	_, canonical := compileCanonical(t)
-	canonicalDigest := encoder.Digest(canonical)
+	canonicalDigest := Digest(canonical)
 
 	// 反向 assembly：同一批步骤逆序输入编译器。
 	reversed := Workflow()
 	for i, j := 0, len(reversed.Steps)-1; i < j; i, j = i+1, j-1 {
 		reversed.Steps[i], reversed.Steps[j] = reversed.Steps[j], reversed.Steps[i]
 	}
-	revCD, err := compiler.Compile(reversed, Registry())
+	revCD, err := Compile(reversed, WorkflowRegistry())
 	if err != nil {
 		t.Fatalf("compile reversed assembly: %v", err)
 	}
-	revData, err := encoder.Encode(revCD)
+	revData, err := Encode(revCD)
 	if err != nil {
 		t.Fatalf("encode reversed assembly: %v", err)
 	}
 	if !bytes.Equal(revData, canonical) {
 		t.Error("artifact bytes differ between assembly orders")
 	}
-	if encoder.Digest(revData) != canonicalDigest {
+	if Digest(revData) != canonicalDigest {
 		t.Error("artifact digest differs between assembly orders")
 	}
 
 	// 反向注册：同一批 registry 条目逆序注册（内部测试可见包内注册表）。
-	reg := compiler.NewRegistry()
+	reg := NewRegistry()
 	for i := len(workflowOperations) - 1; i >= 0; i-- {
 		if err := reg.RegisterOperation(workflowOperations[i]); err != nil {
 			t.Fatalf("register operation: %v", err)
@@ -217,18 +214,18 @@ func TestArtifactIndependentOfAssemblyAndRegistrationOrder(t *testing.T) {
 			t.Fatalf("register handler %q: %v", h.id, err)
 		}
 	}
-	revRegCD, err := compiler.Compile(Workflow(), reg)
+	revRegCD, err := Compile(Workflow(), reg)
 	if err != nil {
 		t.Fatalf("compile reversed registry: %v", err)
 	}
-	revRegData, err := encoder.Encode(revRegCD)
+	revRegData, err := Encode(revRegCD)
 	if err != nil {
 		t.Fatalf("encode reversed registry: %v", err)
 	}
 	if !bytes.Equal(revRegData, canonical) {
 		t.Error("artifact bytes differ between registration orders")
 	}
-	if encoder.Digest(revRegData) != canonicalDigest {
+	if Digest(revRegData) != canonicalDigest {
 		t.Error("artifact digest differs between registration orders")
 	}
 }
@@ -237,21 +234,21 @@ func TestArtifactIndependentOfAssemblyAndRegistrationOrder(t *testing.T) {
 // （ADR-001 验收 3 在真实制品上的执行），且 IR 与直接编译结果一致。
 func TestCheckedInArtifactRoundTrip(t *testing.T) {
 	checkedIn := readCheckedIn(t, artifactPath)
-	decoded, err := encoder.Decode(checkedIn)
+	decoded, err := Decode(checkedIn)
 	if err != nil {
 		t.Fatalf("decode checked-in artifact: %v", err)
 	}
-	reencoded, err := encoder.Encode(decoded)
+	reencoded, err := Encode(decoded)
 	if err != nil {
 		t.Fatalf("re-encode decoded artifact: %v", err)
 	}
 	if !bytes.Equal(reencoded, checkedIn) {
 		t.Errorf("round-trip changed artifact bytes:\n--- re-encoded ---\n%s\n--- checked-in ---\n%s", reencoded, checkedIn)
 	}
-	if encoder.Digest(checkedIn) != WorkflowDefinitionDigest {
-		t.Errorf("checked-in digest = %s, identity constant = %s", encoder.Digest(checkedIn), WorkflowDefinitionDigest)
+	if Digest(checkedIn) != WorkflowDefinitionDigest {
+		t.Errorf("checked-in digest = %s, identity constant = %s", Digest(checkedIn), WorkflowDefinitionDigest)
 	}
-	canonical, err := compiler.Compile(Workflow(), Registry())
+	canonical, err := Compile(Workflow(), WorkflowRegistry())
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -263,7 +260,7 @@ func TestCheckedInArtifactRoundTrip(t *testing.T) {
 // TestWorkflowStepVersionsBound：定义表每个步骤的版本与信封绑定（编译器
 // 强制；此处固化表本身的约定，防止后续编辑定义表时漂移）。
 func TestWorkflowStepVersionsBound(t *testing.T) {
-	cd, err := compiler.Compile(Workflow(), Registry())
+	cd, err := Compile(Workflow(), WorkflowRegistry())
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}

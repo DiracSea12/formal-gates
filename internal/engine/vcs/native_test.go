@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/testservice"
 )
 
 func nativeFixtureDirectory(t *testing.T) string {
@@ -30,6 +32,7 @@ func nativeFixtureDirectory(t *testing.T) string {
 }
 
 type nativeTestRunner struct {
+	server             *testservice.Service
 	port, user, client string
 	p4env              []string
 	log                *os.File
@@ -209,7 +212,7 @@ func TestSVNImmutableValuesWorkspacePromotionCleanup(t *testing.T) {
 	if err = candidate.Track([]string{"body.txt", "binary"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = candidate.Commit("bound candidate"); err != nil {
+	if err = candidate.Commit("bound candidate", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	identity, err := candidate.Resolve()
@@ -237,7 +240,7 @@ func TestSVNImmutableValuesWorkspacePromotionCleanup(t *testing.T) {
 	if !pending.Equal {
 		t.Fatal("promotion did not preserve native values")
 	}
-	if err = p.Commit("bound promotion"); err != nil {
+	if err = p.Commit("bound promotion", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	final, err := p.Resolve()
@@ -304,18 +307,29 @@ func privateP4Environment(root string) []string {
 }
 func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 	t.Helper()
+	return p4CharsetFixture(t, "")
+}
+
+// p4CharsetFixture serves a client of the given character set from a Unicode
+// server, or without one from a server that leaves text as it is.
+func p4CharsetFixture(t *testing.T, charset string) (*Provider, *nativeTestRunner) {
+	t.Helper()
 	for _, tool := range []string{"p4", "p4d"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s unavailable", tool)
 		}
 	}
-	root := canonicalPath(nativeFixtureDirectory(t))
+	root := CanonicalPath(nativeFixtureDirectory(t))
 	runner := &nativeTestRunner{user: "fixture", client: "main", log: nativeFixtureLog(t), p4env: privateP4Environment(root)}
+	if charset != "" {
+		runner.p4env = append(runner.p4env, "P4CHARSET="+charset)
+	}
 	// A parallel CI package can take the probed port between close and the
 	// bind, and a loaded runner can outlast the readiness budget; each attempt
 	// re-picks a port and gets its own fresh server root, so a lost bind leaves
 	// nothing half-initialized for the next one.
 	var server *exec.Cmd
+	var owned *testservice.Service
 	var err error
 	var probeErr error
 	for attempt := 1; attempt <= 5; attempt++ {
@@ -329,10 +343,13 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 		if err = os.MkdirAll(serverRoot, 0755); err != nil {
 			t.Fatal(err)
 		}
+		if charset != "" {
+			nativeCommand(t, ExecRunner{}, root, "p4d", "-r", serverRoot, "-xi")
+		}
 		server = exec.Command("p4d", "-r", serverRoot, "-p", runner.port)
 		server.Env = runner.p4env
 		server.Stdout, server.Stderr = runner.log, runner.log
-		if err = server.Start(); err != nil {
+		if owned, err = testservice.Start(server); err != nil {
 			probeErr = err
 		} else {
 			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
@@ -345,9 +362,8 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 				break
 			}
 		}
-		if server.Process != nil {
-			_ = server.Process.Kill()
-			_ = server.Wait()
+		if owned != nil {
+			_ = owned.Stop()
 		}
 		t.Logf("p4d attempt %d on %s failed: %v", attempt, runner.port, probeErr)
 	}
@@ -355,7 +371,10 @@ func p4Fixture(t *testing.T) (*Provider, *nativeTestRunner) {
 		body, readErr := os.ReadFile(runner.log.Name())
 		t.Fatalf("private p4d did not start after 5 attempts: address=%s log=%q readError=%v probe=%v\n%s", runner.port, runner.log.Name(), readErr, probeErr, body)
 	}
-	t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+	runner.server = owned
+	t.Cleanup(func() {
+		_ = owned.Stop()
+	})
 	if _, err := runner.RunRaw(root, "p4", []byte(p4FixturePassword+"\n"+p4FixturePassword+"\n"), "passwd"); err != nil {
 		t.Fatalf("set private p4 password: %v", err)
 	}
@@ -394,6 +413,41 @@ func TestP4ConnectionBindingSurvivesReopen(t *testing.T) {
 	reopened := NewNative(p.Root(), "p4", nil).At(p.Root(), WorkspaceHandle{Client: id.Client, Source: base})
 	if current, err := reopened.Resolve(); err != nil || current != base {
 		t.Fatalf("reopened native binding differs: %q %v", current, err)
+	}
+	const create, cleanup = "create registered workspace", "release registered workspace"
+	workspace := filepath.Join(t.TempDir(), "editing")
+	handle := PlanWorkspace("p4", base, "bound", "editing")
+	if err := p.CreateWorkspace(workspace, base, create, handle); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("P4PORT", "127.0.0.1:1")
+	t.Setenv("P4USER", "unrelated-user")
+	t.Setenv("P4CLIENT", "unrelated-client")
+	parent := NewNative(p.Root(), "p4", nil)
+	if exists, err := parent.WorkspaceExists(workspace, handle); err != nil || !exists {
+		t.Fatal("registered workspace was not found from its handle", exists, err)
+	}
+	if absent, err := parent.WorkspaceAbsent(workspace, handle); err != nil || absent {
+		t.Fatal("registered workspace was incorrectly absent", absent, err)
+	}
+	if _, err := parent.WorkspaceExists(filepath.Join(t.TempDir(), "other"), handle); err == nil || !strings.Contains(err.Error(), "registered client root differs") {
+		t.Fatal("registered client root was not checked", err)
+	}
+	observed, found, err := parent.ObservedWorkspace(workspace, base, create, handle)
+	if err != nil || !found {
+		t.Fatal("registered workspace operation was not recovered", found, err)
+	}
+	if original, err := decodeNative(observed); err != nil || original.Address != runner.port || original.User != id.User || original.Client != handle.Client {
+		t.Fatal("original workspace identity changed", original, err)
+	}
+	if err := parent.CleanupWorkspace(workspace, cleanup, handle); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := parent.ObservedWorkspaceCleanup(base, cleanup, handle); err != nil || !found {
+		t.Fatal("original workspace deletion was not recovered", found, err)
+	}
+	if absent, err := parent.WorkspaceAbsent(workspace, handle); err != nil || !absent {
+		t.Fatal("original registered workspace remained after cleanup", absent, err)
 	}
 }
 
@@ -470,7 +524,7 @@ func TestP4ImmutableFiletypeWorkspacePromotionCleanup(t *testing.T) {
 	if _, err = candidate.p4Raw(nil, "reopen", "-t", "binary+x", filepath.Join(workspace, "body.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if err = candidate.Commit("bound candidate"); err != nil {
+	if err = candidate.Commit("bound candidate", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	identity, err := candidate.Resolve()
@@ -495,7 +549,7 @@ func TestP4ImmutableFiletypeWorkspacePromotionCleanup(t *testing.T) {
 	if !pending.Equal {
 		t.Fatalf("P4 pending values differ from candidate: %+v", pending)
 	}
-	if err = p.Commit("bound promotion"); err != nil {
+	if err = p.Commit("bound promotion", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	final, err := p.Resolve()
@@ -534,8 +588,8 @@ func TestSVNObservedCommitRequiresWorkingCopySynchronization(t *testing.T) {
 	}
 	nativeCommand(t, runner, p.root, "svn", "propset", "custom:delivery", "changed", p.root)
 	message := "bound interrupted delivery"
-	runner.lost = message
-	if err := p.Commit(message); err == nil || !runner.didLose {
+	runner.lost = "commit"
+	if err := p.Commit(message, "HEAD"); err == nil || !runner.didLose {
 		t.Fatal("actual SVN commit response-loss window not reached")
 	}
 	runner.lost = ""
@@ -548,8 +602,8 @@ func TestSVNObservedCommitRequiresWorkingCopySynchronization(t *testing.T) {
 		t.Fatal("working-copy root did not move to the actual commit")
 	}
 	status, err := p.Status()
-	if err != nil || status != "mixed-revision working copy" {
-		t.Fatalf("actual interrupted prefix is not the expected mixed revision: %s %v", status, err)
+	if err != nil || status != "" {
+		t.Fatalf("committed mixed revision was reported as a changed path: %s %v", status, err)
 	}
 	pending, err := p.Pending(base, observed)
 	if err != nil || !pending.Clean || !pending.Equal {
@@ -584,4 +638,32 @@ func mustNativeScope(t *testing.T, identity string) string {
 		t.Fatal(err)
 	}
 	return value.Scope
+}
+
+func TestGitCommitObservationLeavesHistoryRecoveryToIdentity(t *testing.T) {
+	runner := &stubRunner{}
+	p := New(t.TempDir(), runner)
+	observed, found, err := p.ObservedCommit("base", "message")
+	if err != nil || found || observed != "" || len(runner.commands) != 0 {
+		t.Fatalf("git remote commit observation = %q %t %v; commands=%v", observed, found, err, runner.commands)
+	}
+}
+
+func TestGitIntegrationObservationCarriesMergeHead(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "merge-head"), []byte(headIdentity+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &stubRunner{responses: map[string]string{"git rev-parse --git-path MERGE_HEAD": "merge-head", "git ls-files --stage -z": "100644 " + headIdentity + " 0\tapp.go\x00"}}
+	p := New(root, runner)
+	observation, err := p.ObserveIntegration("base", headIdentity)
+	if err != nil || !observation.Started || observation.MergeHead != headIdentity || observation.Lineage != headIdentity || len(observation.Entries) != 1 {
+		t.Fatalf("integration observation = %+v %v", observation, err)
+	}
+	if err := p.VerifyIntegrationPrefix(headIdentity, observation); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.VerifyIntegrationPrefix(strings.Repeat("a", 40), observation); err == nil {
+		t.Fatal("foreign incoming identity accepted")
+	}
 }

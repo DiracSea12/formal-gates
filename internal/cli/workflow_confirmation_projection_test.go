@@ -2,18 +2,18 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"formal-gates/internal/installation"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
-	"formal-gates/internal/validate"
 )
 
 // The MCP peer is a protocol fixture; it proves original tool execution and
@@ -28,25 +28,34 @@ func TestWorkflowCodeModeNativePermissionProjectsOriginalMaterial(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := filepath.Join(root, facade.EngineNamespace, run.RunID, "jobs", "original-permission")
-	mustWriteCLI(t, filepath.Join(job, "interaction-pending.json"), `[{"connection":1,"request_id":"original-permission","method":"session/request_permission","status":"pending","options":[{"optionId":"original-allow","kind":"allow_once"},{"optionId":"original-deny","kind":"reject_once"}]}]`)
-	facts, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "started_at": dshFixtureStartedAt})
-	mustWriteCLI(t, filepath.Join(job, "process.json"), string(facts))
-	streams := IO{Context: context.Background(), Stdout: io.Discard, Stderr: io.Discard, confirmationChannel: host.ConfirmationHostPermission, nativeSource: &workflowNativeSource{Transport: "codex-code-mode"}}
+	job := filepath.Join(root, app.EngineNamespace, run.RunID, "jobs", "original-permission")
+	const toolCall = `{"toolCallId":"original-call"}`
+	const options = `[{"optionId":"original-allow","name":"Allow once","kind":"allow_once"},{"optionId":"original-deny","name":"Reject","kind":"reject_once"}]`
+	writeLiveNativePendingCLI(t, "dsh", filepath.Join(job, "interaction-pending.json"), `[{"connection":1,"request_id":"41","method":"session/request_permission","status":"pending","toolCall":`+toolCall+`,"options":`+options+`}]`)
+	mustWriteCLI(t, filepath.Join(job, "native-source.json"), `{"sessionId":"original-session"}`)
+	mustWriteCLI(t, filepath.Join(job, "native-events.jsonl"),
+		`{"method":"session/update","params":{"sessionId":"original-session","update":{"sessionUpdate":"tool_call","toolCallId":"original-call","title":"pwsh","rawInput":{"command":"node --check label.mjs"}}}}`+"\n"+
+			`{"id":41,"method":"session/request_permission","params":{"sessionId":"original-session","toolCall":`+toolCall+`,"options":`+options+`}}`+"\n")
+	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stdout: io.Discard, Stderr: io.Discard, confirmationChannel: host.ConfirmationHostPermission, nativeSource: &workflowNativeSource{Transport: "codex-code-mode"}}
 	consumed, err := consumeWorkflow(streams, f, root, run.RunID)
-	if err != nil || consumed.Boundary != "HOST_CONFIRMATION" || len(consumed.HostConfirmations) != 1 {
+	if err != nil || consumed.Boundary != workflowHostConfirmationBoundary || len(consumed.HostConfirmations) != 1 {
 		t.Fatal("native permission not projected by common consumer", consumed.Boundary, err)
 	}
 	pending := consumed.HostConfirmations[0]
 	material, ok := pending.Arguments["material"].(string)
-	candidate, err := harness.ReadNativeAnswerCandidate(material)
-	if !ok || err != nil || pending.Tool != "confirm_native" || pending.Arguments["root"] != root || pending.Arguments["run"] != 1 || candidate.Directory != job || pending.Arguments["source"] != nil {
+	decision, err := harness.ReadNativeDecisionMaterial(material)
+	if !ok || err != nil || pending.Tool != "confirm_native" || pending.Arguments["root"] != root || pending.Arguments["run"] != 1 || decision.Directory != job || pending.Arguments["source"] != nil {
 		t.Fatal("native projection lost original material", pending, err)
 	}
+	summary, _ := pending.Arguments["summary"].(string)
+	if !strings.Contains(summary, "请求 41") || !strings.Contains(summary, "pwsh · node --check label.mjs") {
+		t.Fatal("host permission summary omitted the original operation", summary)
+	}
+	candidate := decision.NativeAnswerCandidate
 	if _, recorded, err := harness.RecordedNativeAnswer(candidate); err != nil || recorded {
 		t.Fatal("projection itself approved native permission", recorded, err)
 	}
-	admission, err := validate.ResolveEngineAdmission(root, "")
+	admission, err := installation.ResolveEngineAdmission(root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,23 +79,35 @@ func TestWorkflowCodeModeSemanticQuestionRetainsNativeForm(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	root := t.TempDir()
-	f := startAdmittedEngineRun(t, root)
+	f, _, caller := nativeQuestionOwner(t)
+	root := f.Root()
+	op := pendingExecutionQuestion(t, f)
 	run, err := f.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := filepath.Join(root, facade.EngineNamespace, run.RunID, "jobs", "original-question")
-	mustWriteCLI(t, filepath.Join(job, "interaction-pending.json"), `[{"connection":1,"request_id":"original-question","method":"elicitation/create","status":"pending","params":{"message":"Choose actual content","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}}]`)
-	facts, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "started_at": dshFixtureStartedAt})
-	mustWriteCLI(t, filepath.Join(job, "process.json"), string(facts))
-	streams := IO{Context: context.Background(), Stdout: io.Discard, Stderr: io.Discard, confirmationChannel: host.ConfirmationHostPermission, nativeSource: &workflowNativeSource{Transport: "codex-code-mode"}}
+	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stdout: io.Discard, Stderr: io.Discard, confirmationChannel: host.ConfirmationHostPermission, nativeCall: &host.Call{}, nativeSource: &workflowNativeSource{Transport: "codex-code-mode"}}
 	_, err = relayWorkflowNativeInteractions(streams, root, run)
 	var pending *workflowHostConfirmation
 	if err == nil || errors.As(err, &pending) {
 		t.Fatal("semantic question became an ordinary permission", err)
 	}
-	if _, err := os.Stat(filepath.Join(job, "interaction-answer.json")); !os.IsNotExist(err) {
+	var feedback *workflowControlFeedbackRequired
+	if !errors.As(err, &feedback) {
+		t.Fatal("未识别的调用者没有收到主会话指引", err)
+	}
+	if strings.Contains(err.Error(), "Choose actual content") {
+		t.Fatal("未识别的调用者收到了原问题正文", err)
+	}
+	meta := map[string]any{"x-codex-turn-metadata": map[string]string{"thread_id": caller.Session, "turn_id": caller.Turn}}
+	result := serveToolCall(t, []string{"--root", root}, "drive", map[string]any{"root": root}, false, nil, meta)
+	text := replyText(t, result)
+	problem, _, _ := strings.Cut(text, "----- 正文开始 -----")
+	if result["isError"] != false || !strings.Contains(quotedText(text), "Choose actual content") ||
+		!strings.Contains(problem, "主会话中继续推进流程") || !strings.Contains(problem, "表单") || len(recordedUserReplies(t, f)) != 0 {
+		t.Fatal("无表单主会话未收到原问题与后续操作说明", text)
+	}
+	if _, err := os.Stat(filepath.Join(op.Directory, "interaction-answer.json")); !os.IsNotExist(err) {
 		t.Fatal("semantic content was supplied without its original form", err)
 	}
 }

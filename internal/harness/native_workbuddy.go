@@ -2,24 +2,50 @@ package harness
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
-	"formal-gates/internal/settings"
 )
 
-var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyCaptureBinding, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyArguments, selection: streamSelection, checkSelection: workbuddyCheckSelection, sessionUnavailable: streamSessionUnavailable, prepareInput: workbuddyPrepareInput, hooks: workbuddyStreamHooks, interaction: workbuddyHoldPermission, cleanup: workbuddyCleanup, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, repeatedInit: workbuddyRepeatedInit, usageTranscript: workbuddyUsageTranscript}
+var workbuddyNative = nativeImplementation{
+	nativePaths: workbuddyPaths,
+	configRoot:  workbuddyConfigRoot,
+	options: []nativeOptionRule{
+		{name: "permission_mode", words: workbuddyPermissionModes},
+		{name: "context_window", numbers: &workbuddyTokenCount},
+		{name: "autoCompactWindow", numbers: &workbuddyTokenCount},
+	},
+	execute:         workbuddyExecute,
+	observe:         workbuddyObserve,
+	verifySource:    workbuddyVerifySource,
+	cleanup:         workbuddyInvocationCleanup,
+	continuation:    workbuddyContinuationEvidence,
+	verifyStart:     workbuddyVerifyStart,
+	readTurn:        workbuddyReadTurn,
+	toolTurn:        workbuddyToolTurn,
+	controllerInput: &nativeControllerToolInput{hookField: workbuddyHookRequestField, bind: workbuddyCommandToolCall},
+	interactionSpec: workbuddyInteractionSpec,
+	readCalls:       streamNativeCalls,
+	usageSource:     workbuddyUsageSource,
+}
+
+var workbuddyStream = streamAdapter{provider: "workbuddy", prefix: "WORKBUDDY", capture: workbuddyPaths.capture, probe: workbuddyProbe, selectionOptions: workbuddySelectionOptions, arguments: workbuddyCheckedArguments, selection: workbuddySelection, checkSelection: workbuddyCheckSelection, prepareInput: workbuddyPrepareInput, hooks: workbuddyStreamHooks, interaction: workbuddyHoldInteraction, readFrames: workbuddyReadFrames, checkResult: workbuddyCheckResult, checkMessage: workbuddyCheckMessage, afterTerminal: func(initial, _, event map[string]any) bool { return workbuddyRepeatedInit(initial, event) }, usageTranscript: workbuddyUsageTranscript}
 
 func workbuddySelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "WorkBuddy initialize and get_available_models"}
-	runtimeLaunch, err := workbuddyRuntimeLaunch(launch)
+	help, err := workbuddyHelp(launch, workspace, environment)
+	if err != nil {
+		return catalogue, err
+	}
+	runtimeLaunch, err := workbuddyRuntimeLaunch(launch, directory)
 	if err != nil {
 		return catalogue, err
 	}
@@ -38,8 +64,6 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 	}
 	catalogue.Current.Model = nativeSelectionString(getOf(initialized, "currentModelId"))
 	catalogue.Default.Model = catalogue.Current.Model
-	var cliEfforts []string
-	cliEffortsRead := false
 	for _, entry := range listOf(getOf(models, "rawModels")) {
 		option := host.ModelOption{Value: nativeSelectionString(getOf(entry, "id")), Label: nativeSelectionString(getOf(entry, "name"))}
 		reasoning := getOf(entry, "reasoning")
@@ -53,14 +77,7 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 
 		option.Efforts = nativeStringValues(getOf(reasoning, "supportedEfforts"), "")
 		if option.Efforts == nil && getOf(entry, "supportsReasoning") == true {
-			if !cliEffortsRead {
-				cliEfforts, err = workbuddyCLIEfforts(launch, workspace, environment)
-				if err != nil {
-					return catalogue, err
-				}
-				cliEffortsRead = true
-			}
-			option.Efforts = cliEfforts
+			option.Efforts = workbuddyCLIEfforts(help)
 		}
 		if getOf(entry, "supportsReasoning") == false {
 			option.Efforts = []string{}
@@ -70,11 +87,21 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 		catalogue.Models = append(catalogue.Models, option)
 	}
 	workbuddyContextOptions(&catalogue, models)
+	permission := host.SelectionOption{ID: "permission_mode", Label: "原生审批模式", Kind: "select"}
+	for _, mode := range workbuddyPermissionModes {
+		permission.Choices = append(permission.Choices, host.SelectionOptionValue{Value: mode, Label: mode})
+	}
+	catalogue.Options = append(catalogue.Options, permission)
 	current, err := workbuddyCompressionCurrent(runtimeLaunch, workspace, environment)
 	if err != nil {
 		return catalogue, err
 	}
-	catalogue.Options[len(catalogue.Options)-1].Current = current
+	for i := range catalogue.Options {
+		if catalogue.Options[i].ID == "autoCompactWindow" {
+			catalogue.Options[i].Current = current
+			break
+		}
+	}
 	if current != "" {
 		if catalogue.Current.Options == nil {
 			catalogue.Current.Options = map[string]string{}
@@ -86,16 +113,8 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 
 // WorkBuddy's native selector uses the CLI effort choices when the selected
 // reasoning model does not publish a narrower supportedEfforts list.
-func workbuddyCLIEfforts(launch map[string]any, workspace string, environment map[string]string) ([]string, error) {
-	argv := nativeArgv(launch, "--help")
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = workspace
-	cmd.Env = nativeChildEnvironment(environment)
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	for _, line := range strings.Split(string(output), "\n") {
+func workbuddyCLIEfforts(help string) []string {
+	for _, line := range strings.Split(help, "\n") {
 		if !strings.Contains(line, "--effort ") {
 			continue
 		}
@@ -111,138 +130,122 @@ func workbuddyCLIEfforts(launch map[string]any, workspace string, environment ma
 		for _, effort := range strings.Split(choices, ",") {
 			out = append(out, strings.TrimSpace(effort))
 		}
-		return out, nil
+		return out
 	}
-	return nil, nil
-}
-
-var workbuddyCaptureBinding = nativeCapture(workbuddyResolvePaths, workbuddyConfiguredBinding)
-
-func workbuddyResolvePaths(native, sources map[string]string) error {
-	config := settings.Values{Native: native}
-	executable := config.NativeString("workbuddyExecutable")
-	path, executableSource, err := nativeExecutablePath(executable)
-	script := ""
-	if err != nil && executable == "codebuddy" {
-		// cbc is the same CLI's second entry name.
-		path, executableSource, err = nativeExecutablePath("cbc")
-	}
-	if err != nil && executable == "codebuddy" {
-		// The desktop runtime exposes the native credential bootstrap used by
-		// its bundled CLI.
-		if candidate, _, ok := nativeAnchorLaunch([]string{"WorkBuddy"}, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy"); ok {
-			path, executableSource, err = nativeExecutablePath("WorkBuddy")
-			script = candidate
-		}
-	}
-	if err != nil && executable == "codebuddy" && runtime.GOOS == "darwin" {
-		path = "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"
-		script = "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
-		_, err = os.Stat(script)
-		executableSource = "platform default"
-	}
-	if err != nil {
-		return &blockedError{message: "WORKBUDDY_UNAVAILABLE: configured native CLI is unavailable"}
-	}
-	home := config.NativeString("workbuddyHome")
-	explicitHome := home != ""
-	home, homeSource, err := nativeUserHome(home)
-	if err != nil {
-		return err
-	}
-	home = resolveNativePath(home)
-	nativeHome := native["workbuddyConfigRoot"]
-	rootSource := "workbuddyHome"
-	if nativeHome == "" {
-		if !explicitHome {
-			nativeHome = os.Getenv("WORKBUDDY_CONFIG_DIR")
-			if nativeHome != "" {
-				rootSource = "WORKBUDDY_CONFIG_DIR"
-			}
-		}
-		if nativeHome == "" {
-			nativeHome = filepath.Join(home, ".workbuddy")
-		}
-	}
-	nativeHome = resolveNativePath(nativeHome)
-	product := config.NativeString("workbuddyProductConfig")
-	productSource := "configured"
-	if product == "" {
-		product = os.Getenv("ACC_PRODUCT_CONFIG_PATH")
-		productSource = "ACC_PRODUCT_CONFIG_PATH"
-	}
-	if product == "" {
-		product = filepath.Join(nativeHome, "cache", "acc-product-config-v3.json")
-		productSource = "workbuddyConfigRoot"
-	}
-	paths := map[string]string{
-		"workbuddyExecutable": resolveNativePath(path), "workbuddyHome": home,
-		"workbuddyConfigRoot": nativeHome, "workbuddyProductConfig": resolveNativePath(product),
-	}
-	origins := map[string]string{
-		"workbuddyExecutable": executableSource, "workbuddyHome": homeSource,
-		"workbuddyConfigRoot": rootSource, "workbuddyProductConfig": productSource,
-	}
-	if script != "" {
-		paths["workbuddyScript"], origins["workbuddyScript"] = script, "PATH"
-	}
-	recordNativePaths(native, sources, paths, origins)
 	return nil
 }
 
-func workbuddyConfiguredBinding(config settings.Values) (map[string]any, error) {
-	path, home := config.Native["workbuddyExecutable"], config.Native["workbuddyHome"]
-	nativeHome, product := config.Native["workbuddyConfigRoot"], config.Native["workbuddyProductConfig"]
-	if path == "" || home == "" || nativeHome == "" || product == "" {
-		return nil, &blockedError{message: "WORKBUDDY_CONFIG: frozen native paths required"}
+// workbuddyConfigRoot is the desktop's configuration, where its conversations
+// are stored. The standalone CLI keeps its own.
+var workbuddyConfigRoot = nativeSetting{name: "workbuddyConfigRoot", variable: "WORKBUDDY_CONFIG_DIR", directory: ".workbuddy"}
+
+var workbuddyPaths = nativePaths{
+	provider: "workbuddy", program: workbuddyProgram, locate: workbuddyLocate, bind: workbuddyBind,
+	settings: []nativeSetting{
+		{name: "workbuddyCLIConfigRoot", variable: "CODEBUDDY_CONFIG_DIR"},
+		{name: "workbuddyProductConfig", variable: "ACC_PRODUCT_CONFIG_PATH", optional: true},
+	},
+}
+
+const workbuddyDesktopUnavailable = "WORKBUDDY_DESKTOP_EXECUTION_UNAVAILABLE: WorkBuddy Desktop is installed, but its public interface does not expose the session and permission binding required by this plugin"
+
+func workbuddyDesktopInstalled() bool {
+	if nativeInstalledExecutable("WorkBuddy", "WorkBuddy.exe") != "" {
+		return true
 	}
-	if info, e := os.Stat(home); e != nil || !info.IsDir() {
-		return nil, &blockedError{message: "WORKBUDDY_CONFIG: native home unavailable"}
-	}
-	if info, e := os.Stat(product); e != nil || !info.Mode().IsRegular() {
-		return nil, &blockedError{message: "WORKBUDDY_CONFIG: native product configuration unavailable; start/sign in to WorkBuddy or set workbuddyProductConfig"}
-	}
-	environment := map[string]any{"HOME": home, "CODEBUDDY_CONFIG_DIR": nativeHome, "WORKBUDDY_CONFIG_DIR": nativeHome, "ACC_PRODUCT_CONFIG_PATH": product}
-	if runtime.GOOS == "windows" {
-		environment["USERPROFILE"] = home
-	}
-	launch := map[string]any{"executable": path}
-	if script := config.Native["workbuddyScript"]; script != "" {
-		resources := filepath.Join(filepath.Dir(path), "resources")
-		if runtime.GOOS == "darwin" {
-			resources = filepath.Join(filepath.Dir(path), "..", "Resources")
+	if runtime.GOOS == "darwin" {
+		bundle := filepath.Join("Applications", "WorkBuddy.app", "Contents", "MacOS", "WorkBuddy")
+		if nativeRegularFile(filepath.Join("/", bundle)) {
+			return true
 		}
-		archive := resolveNativePath(filepath.Join(resources, "app.asar"))
-		launch["script"] = script
-		launch["bundle"] = filepath.Join(filepath.Dir(filepath.Dir(script)), "dist", "codebuddy-lite-wb.mjs")
-		launch["archive"] = archive
-		environment["CODEBUDDY_FORCE_LITE_WB_BUNDLE"] = "1"
-		environment["ELECTRON_RUN_AS_NODE"] = "1"
-		environment["FORMAL_GATES_WORKBUDDY_CLI"] = script
-		environment["FORMAL_GATES_WORKBUDDY_ARCHIVE"] = archive
+		if home, err := os.UserHomeDir(); err == nil && nativeRegularFile(filepath.Join(home, bundle)) {
+			return true
+		}
 	}
-	binding, err := buildCaptureBinding("workbuddy", launch)
+	path, _, err := nativeExecutablePath("WorkBuddy")
+	return err == nil && workbuddyDesktopFromPath(filepath.Dir(resolveNativePath(path)))
+}
+
+func workbuddyDesktopFromPath(directory string) bool {
+	resources := filepath.Join(directory, "resources")
+	if runtime.GOOS == "darwin" {
+		resources = filepath.Join(directory, "..", "Resources")
+	}
+	return nativeRegularFile(filepath.Join(resources, "app.asar")) ||
+		nativeRegularFile(filepath.Join(resources, "app.asar.unpacked", "cli", "bin", "codebuddy"))
+}
+
+func workbuddyDesktopCommand(path string) bool {
+	path = strings.TrimSuffix(strings.ToLower(filepath.ToSlash(path)), ".exe")
+	return filepath.Base(path) == "workbuddy" || strings.HasSuffix(path, "/app.asar.unpacked/cli/bin/codebuddy")
+}
+
+func workbuddyExecutablePath(executable string, desktopInstalled func() bool) (string, string, error) {
+	path, source, err := nativeCLIOnly(executable, workbuddyDesktopCommand, desktopInstalled, "codebuddy", "cbc")
+	if err == host.ErrNativeProgramRecognized {
+		return "", "", &blockedError{message: workbuddyDesktopUnavailable, programRecognized: true}
+	}
+	if err != nil {
+		return "", "", &blockedError{message: "WORKBUDDY_UNAVAILABLE: configured native CLI is unavailable"}
+	}
+	return path, source, nil
+}
+
+func workbuddyProgram(native map[string]string) (nativeFound, error) {
+	path, source, err := workbuddyExecutablePath(native["workbuddyExecutable"], workbuddyDesktopInstalled)
 	if err != nil {
 		return nil, err
 	}
-	binding["environment"] = environment
-	env := map[string]string{}
-	for key, value := range environment {
-		env[key] = textOf(value)
+	return nativeFound{"workbuddyExecutable": {resolveNativePath(path), source}}, nil
+}
+
+// workbuddyLocate follows CODEBUDDY_CONFIG_DIR even under a chosen home, as
+// the CLI does, and takes the product configuration cached in that directory.
+func workbuddyLocate(native map[string]string, _ bool) (nativeFound, error) {
+	root := nativeOrigin{native["workbuddyCLIConfigRoot"], "workbuddyCLIConfigRoot"}
+	if root.value == "" {
+		root = nativeOrigin{os.Getenv("CODEBUDDY_CONFIG_DIR"), "CODEBUDDY_CONFIG_DIR"}
 	}
-	if _, err := workbuddyProbe(launch, home, env); err != nil {
-		return nil, err
+	if strings.TrimSpace(root.value) == "" {
+		root = nativeOrigin{filepath.Join(native["workbuddyHome"], ".codebuddy"), "workbuddyHome"}
 	}
-	return binding, nil
+	root.value = resolveNativePath(root.value)
+	found := nativeFound{"workbuddyCLIConfigRoot": root}
+	product := nativeOrigin{native["workbuddyProductConfig"], "configured"}
+	if product.value == "" {
+		product = nativeOrigin{os.Getenv("ACC_PRODUCT_CONFIG_PATH"), "ACC_PRODUCT_CONFIG_PATH"}
+	}
+	if cached := filepath.Join(root.value, "cache", "acc-product-config-v3.json"); product.value == "" && nativeRegularFile(cached) {
+		product = nativeOrigin{cached, "workbuddyCLIConfigRoot"}
+	}
+	if product.value != "" {
+		found["workbuddyProductConfig"] = nativeOrigin{resolveNativePath(product.value), product.source}
+	}
+	return found, nil
+}
+
+func workbuddyBind(native map[string]string, binding map[string]any) error {
+	if workbuddyDesktopCommand(resolveNativePath(native["workbuddyExecutable"])) {
+		return &blockedError{message: workbuddyDesktopUnavailable}
+	}
+	if info, err := os.Stat(native["workbuddyHome"]); err != nil || !info.IsDir() {
+		return &blockedError{message: "WORKBUDDY_CONFIG: native home unavailable"}
+	}
+	if product := native["workbuddyProductConfig"]; product != "" && !nativeRegularFile(product) {
+		return &blockedError{message: "WORKBUDDY_CONFIG: configured native product configuration unavailable"}
+	}
+	// The desktop's configuration directory must not reach the standalone CLI.
+	objectOrEmpty(binding["environment"])[workbuddyConfigRoot.variable] = ""
+	return nil
 }
 
 // Package-owned scripts are resolved by the admitted runtime executing the
 // request; captured launch facts retain the host's original CLI and archive.
-func workbuddyRuntimeLaunch(launch map[string]any) (map[string]any, error) {
+func workbuddyRuntimeLaunch(launch map[string]any, directory string) (map[string]any, error) {
 	if archive, _ := launch["archive"].(string); archive == "" {
 		return launch, nil
 	}
-	root, err := nativePackageRoot()
+	root, err := nativePackageRoot(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -252,92 +255,110 @@ func workbuddyRuntimeLaunch(launch map[string]any) (map[string]any, error) {
 }
 
 func workbuddyProbe(launch map[string]any, workspace string, environment map[string]string) (map[string]any, error) {
-	argv := nativeArgv(launch, "--help")
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = workspace
-	cmd.Env = nativeChildEnvironment(environment)
-	output, err := cmd.Output()
+	if _, err := workbuddyHelp(launch, workspace, environment); err != nil {
+		return nil, err
+	}
+	return map[string]any{"provider": "workbuddy", "executable": nativeArgv(launch)[0], "capabilities": map[string]any{"source": "native-cli-help", "selection_observed": false}, "selection": map[string]any{}, "model_calls": 0}, nil
+}
+
+func workbuddyVerifySource(directory string, source any, services ExecutionServices) (*nativeSubmission, error) {
+	if err := workbuddyVerifyOptionEvidence(directory); err != nil {
+		return nil, err
+	}
+	observed, submission, err := streamSubmission(workbuddyStream, directory, services)
 	if err != nil {
 		return nil, err
 	}
-	for _, capability := range []string{"--resume", "--session-id", "stream-json", "--mcp-config", "--tools", "--permission-mode", "dontAsk"} {
-		if !strings.Contains(string(output), capability) {
-			return nil, &blockedError{message: "WORKBUDDY_CAPABILITY: native CLI lacks " + capability}
+	if !proofcodec.ValuesEqual(source, observed) {
+		return nil, &blockedError{message: "WORKBUDDY_BINDING: receipt differs from original native evidence"}
+	}
+	return submission, nil
+}
+func workbuddyExecute(request any, directory string, probe bool, services ExecutionServices) (source map[string]any, resultErr error) {
+	adapter := workbuddyStream
+	continuation, err := workbuddyContinuationBinding(request)
+	if err != nil {
+		return nil, err
+	}
+	if !probe && workbuddyExecutionID(request) != "" && services.TurnBoundary != nil {
+		live := workbuddyLiveTurns{services: services}
+		adapter.prepareInput = live.prepare
+		adapter.interaction = live.receive
+		adapter.continueTurn = live.continueTurn
+		adapter.checkMessage = nil
+	} else if continuation.Session != "" {
+		check := workbuddyResumeFrames(request, continuation)
+		adapter.interaction = func(client *nativeClient, frame any) error {
+			if err := check(frame); err != nil {
+				return err
+			}
+			return workbuddyHoldInteraction(client, frame)
 		}
 	}
-	return map[string]any{"provider": "workbuddy", "executable": argv[0], "capabilities": map[string]any{"source": "native-cli-help", "selection_observed": false}, "selection": map[string]any{}, "model_calls": 0}, nil
+	if !probe {
+		defer func() {
+			if err := workbuddyInvocationCleanup(directory); err != nil {
+				source, resultErr = nil, errors.Join(resultErr, err)
+			}
+		}()
+	}
+	return streamExecute(adapter, request, directory, probe, services)
 }
-func workbuddyVerifySource(directory string, source any) error {
-	if err := workbuddyVerifyOptionEvidence(directory); err != nil {
-		return err
-	}
-	if err := verifyNativeSource(directory, source, "workbuddy"); err != nil {
-		return err
-	}
-	observed, err := streamObserve(workbuddyStream, directory)
-	if err != nil {
-		return err
-	}
-	if !valuesEqual(source, observed) {
-		return &blockedError{message: "WORKBUDDY_BINDING: receipt differs from original native evidence"}
-	}
-	return nil
-}
-func workbuddyExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
-	result, err := streamExecute(workbuddyStream, request, directory, probe)
-	if err == nil && !probe {
-		err = workbuddyVerifyOptionEvidence(directory)
-	}
-	return result, err
-}
-func workbuddyReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
+
+func workbuddyObserve(directory string, services ExecutionServices) (map[string]any, error) {
 	if err := workbuddyVerifyOptionEvidence(directory); err != nil {
 		return nil, err
 	}
-	if original, err := readJSONFile(filepath.Join(directory, "native-source.json")); err == nil {
-		defer workbuddyCleanup(textOf(getOf(original, "nativeWorkspace")))
-	}
-	return streamReconcile(workbuddyStream, directory, process)
+	return streamObserve(workbuddyStream, directory, services)
 }
+
+// workbuddyCheckedArguments requires the print interface before a turn starts.
+func workbuddyCheckedArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, prompt string) ([]string, string, error) {
+	argv, cwd, err := workbuddyArguments(request, directory, launch, workspace, environment, prompt)
+	if err == nil {
+		_, err = workbuddyHelp(launch, workspace, environment)
+	}
+	return argv, cwd, err
+}
+
 func workbuddyArguments(request any, directory string, launch map[string]any, workspace string, environment map[string]string, prompt string) ([]string, string, error) {
-	runtimeLaunch, err := workbuddyRuntimeLaunch(launch)
+	runtimeLaunch, err := workbuddyRuntimeLaunch(launch, directory)
 	if err != nil {
 		return nil, "", err
 	}
 	effort, _ := getOf(request, "reasoning_effort").(string)
-	identity, _ := getOf(request, "identity").(string)
-	resume := identity != ""
-	if resume {
-		record, err := workbuddySessionRecordPath(environment["CODEBUDDY_CONFIG_DIR"], identity)
-		if err != nil {
-			return nil, "", err
-		}
-		if record == "" {
-			return nil, "", &sessionUnavailableError{blockedError: blockedError{message: "WORKBUDDY_RECOVERY: native session record is unavailable"}, identity: identity, method: "session/store"}
-		}
-	}
-	if !resume {
-		if identity, err = host.NewSessionID(); err != nil {
-			return nil, "", err
-		}
-	}
-	if filepath.Base(identity) != identity {
-		return nil, "", &blockedError{message: "WORKBUDDY_BINDING: invalid native session identity"}
-	}
-	// The native store includes cwd in its filename; a short session-owned cwd
-	// keeps isolated workspaces usable. All file operations use the engine MCP tool.
-	cwd := filepath.Join(os.TempDir(), "formal-gates-workbuddy", identity)
-	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "", "workspace": workspace, "nativeWorkspace": cwd, "selection": map[string]any{}}); err != nil {
-		return nil, "", err
-	}
-	if err := os.MkdirAll(cwd, 0700); err != nil {
-		return nil, "", err
-	}
-	server, err := nativeToolServer(directory)
+	continuation, err := workbuddyContinuationBinding(request)
 	if err != nil {
 		return nil, "", err
 	}
-	config, err := canonicalBody(map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": server["command"], "args": server["args"], "alwaysLoad": true}}})
+	model := nativeSelectionString(getOf(request, "model"))
+	identity, sessionFlag := continuation.Session, "--resume"
+	if identity == "" {
+		identity, err = host.NewSessionID()
+		if err != nil {
+			return nil, "", err
+		}
+		sessionFlag = "--session-id"
+	} else {
+		if err := continuation.verifyRecord(request); err != nil {
+			return nil, "", err
+		}
+		model = continuation.Model
+	}
+	// The native store includes cwd in its filename; a short session-owned cwd
+	// keeps isolated workspaces usable. The issued material names the business workspace.
+	cwd := filepath.Join(os.TempDir(), "formal-gates-workbuddy", identity)
+	if continuation.Session != "" {
+		if !workbuddyResumeWorkspace(continuation.NativeWorkspace) {
+			return nil, "", &blockedError{message: "WORKBUDDY_BINDING: original native work directory is outside the runtime's temporary root"}
+		}
+		cwd = continuation.NativeWorkspace
+	}
+	servers, err := nativeToolConfiguration(directory, map[string]any{"alwaysLoad": true})
+	if err != nil {
+		return nil, "", err
+	}
+	config, err := proofcodec.CanonicalBody(servers)
 	if err != nil {
 		return nil, "", err
 	}
@@ -345,26 +366,45 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 	if err := os.WriteFile(configPath, config, 0600); err != nil {
 		return nil, "", err
 	}
-	// The runner asks its SDK client about managed tools. The controlling
-	// host's original connection decides each held permission through the relay.
-	argv := nativeArgv(runtimeLaunch, "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json", "--tools", "", "--strict-mcp-config", "--mcp-config", configPath, "--setting-sources", "", "--settings", `{"disableAllHooks":true}`, "--permission-mode", "default")
-	if model, _ := getOf(request, "model").(string); model != "" {
+	argv := nativeArgv(runtimeLaunch, "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json")
+	argv = append(argv, nativeToolArguments(request, "AskUserForStructuredInput")...)
+	hookSettings := `{"disableAllHooks":true}`
+	if nativeCommands(request) && getOf(request, "engine") != nil {
+		hookSettings, err = nativeWriteSettings(directory)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	argv = append(argv, "--strict-mcp-config", "--mcp-config", configPath, "--setting-sources", "", "--settings", hookSettings, "--permission-mode", workbuddyPermissionMode(request))
+	if model != "" {
 		argv = append(argv, "--model", model)
 	}
 	if effort != "" {
 		argv = append(argv, "--effort", effort)
 	}
-	if resume {
-		argv = append(argv, "--resume", identity)
-	} else {
-		argv = append(argv, "--session-id", identity)
+	argv = append(argv, sessionFlag, identity)
+	if err := os.MkdirAll(filepath.Dir(cwd), 0700); err != nil {
+		return nil, "", err
+	}
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		return nil, "", fmt.Errorf("WORKBUDDY_BINDING: open original native work directory: %w", err)
+	}
+	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "", "workspace": workspace, "nativeWorkspace": cwd, "selection": map[string]any{}}); err != nil {
+		if cleanupErr := workbuddyCleanup(cwd); cleanupErr != nil {
+			return nil, "", errors.Join(err, cleanupErr)
+		}
+		return nil, "", err
 	}
 	return argv, cwd, nil
 }
-func workbuddyCleanup(path string) {
-	if filepath.Dir(path) == filepath.Join(os.TempDir(), "formal-gates-workbuddy") && filepath.Base(path) != "." {
-		_ = os.RemoveAll(path)
+func workbuddyResumeWorkspace(path string) bool {
+	return filepath.IsAbs(path) && resolveNativePath(filepath.Dir(path)) == resolveNativePath(filepath.Join(os.TempDir(), "formal-gates-workbuddy"))
+}
+func workbuddyCleanup(path string) error {
+	if workbuddyResumeWorkspace(path) {
+		return os.RemoveAll(path)
 	}
+	return nil
 }
 func workbuddyCheckSelection(request any, selection map[string]any) error {
 	for _, key := range []string{"model", "reasoning_effort"} {
@@ -374,11 +414,29 @@ func workbuddyCheckSelection(request any, selection map[string]any) error {
 			return &blockedError{message: "WORKBUDDY_CONFIG: native " + key + " differs from requested selection"}
 		}
 	}
+	if requested := requestOption(request, "permission_mode"); requested != "" && selection["permission_mode"] != requested {
+		return &blockedError{message: "WORKBUDDY_CONFIG: native permission mode differs from requested selection"}
+	}
 	return nil
 }
-func workbuddyCheckResult(_ any, result any) error {
+
+func workbuddySelection(request, event any) map[string]any {
+	selection := streamSelection(request, event)
+	if selection != nil && requestOption(request, "permission_mode") != "" {
+		selection["permission_mode"] = getOf(event, "permissionMode")
+	}
+	return selection
+}
+func workbuddyCheckResult(request, result any) error {
 	if getOf(result, "subtype") != "success" || textOf(getOf(result, "uuid")) == "" {
 		return &blockedError{message: "WORKBUDDY_RESULT: successful native result UUID required"}
+	}
+	continuation, err := workbuddyContinuationBinding(request)
+	if err != nil {
+		return err
+	}
+	if continuation.Session != "" && (!continuation.matchesRequest(request, result) || getOf(result, "uuid") == continuation.PreviousResult) {
+		return &blockedError{message: "WORKBUDDY_RESULT: terminal result does not identify the new continuation input"}
 	}
 	return nil
 }
@@ -390,7 +448,7 @@ func workbuddyRepeatedInit(initial, message map[string]any) bool {
 	first, repeated := maps.Clone(initial), maps.Clone(message)
 	delete(first, "__timestamp")
 	delete(repeated, "__timestamp")
-	return valuesEqual(first, repeated)
+	return proofcodec.ValuesEqual(first, repeated)
 }
 
 func workbuddyCheckMessage(message any) error {
@@ -403,7 +461,7 @@ func workbuddyCheckMessage(message any) error {
 	}
 	text, _ := getOf(content[0], "text").(string)
 	if text == "Authentication required. Please use /login command to sign in to your account" || text == "Authentication failed. Please use /login command to sign in to your account" {
-		return &blockedError{message: "WORKBUDDY_AUTH: native authentication unavailable"}
+		return &blockedError{message: "WORKBUDDY_AUTH: " + text}
 	}
 	return nil
 }
@@ -416,49 +474,67 @@ func workbuddyInvocationCleanup(directory string) error {
 	if err != nil {
 		return err
 	}
-	workbuddyCleanup(textOf(getOf(source, "nativeWorkspace")))
-	return nil
-}
-
-func workbuddySessionRecordPath(configRoot, identity string) (string, error) {
-	if !filepath.IsAbs(configRoot) || identity == "" || filepath.Base(identity) != identity {
-		return "", &blockedError{message: "WORKBUDDY_RECOVERY: native config root and exact session identity required"}
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
-	entries, err := os.ReadDir(filepath.Join(configRoot, "projects"))
-	if os.IsNotExist(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	match := ""
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		path := filepath.Join(configRoot, "projects", entry.Name(), identity+".jsonl")
-		info, err := os.Stat(path)
-		if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			if match != "" {
-				return "", &blockedError{message: "WORKBUDDY_RECOVERY: native session identity is ambiguous across project stores"}
-			}
-			match = path
+	// The runner releases cwd before its supervisor records a successful exit.
+	// Rereading that job can never remove the same session's later workspace.
+	if getOf(request, "engine") != nil {
+		exit, err := readJSONFile(filepath.Join(directory, "exit.json"))
+		if err == nil && proofcodec.ValuesEqual(getOf(exit, "exit_code"), 0) {
+			return nil
 		}
 	}
-	return match, nil
+	return workbuddyCleanup(textOf(getOf(source, "nativeWorkspace")))
 }
 
 // The print UUID is the SDK item ID. The original session's usage keeps the
 // cache classification that the print AssistantMessage does not carry.
 func workbuddyUsageTranscript(directory string, request map[string]any, identity string, assistantIDs []string) (string, error) {
 	path := filepath.Join(directory, "native-usage.json")
-	if _, err := os.Stat(path); err == nil {
+	if source, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
+		if getOf(source, "identity") != identity {
+			return "", fmt.Errorf("WorkBuddy published usage differs from its original session")
+		}
+		if _, err := verifyNativeSourceFiles(directory, source, "workbuddy"); err != nil {
+			return "", err
+		}
+		if reason, _ := getOf(getOf(source, "usage_evidence"), "unavailableReason").(string); getOf(source, "transcript") == nil && reason != "" {
+			return "", fmt.Errorf("%s", reason)
+		}
+		if getOf(source, "transcript") != path {
+			return "", fmt.Errorf("WorkBuddy published usage differs from its original session")
+		}
 		return path, nil
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	root := textOf(getOf(getOf(getOf(request, "binding"), "environment"), "CODEBUDDY_CONFIG_DIR"))
-	record, err := workbuddySessionRecordPath(root, identity)
+	journal, err := readWorkbuddyTurnJournal(directory, request, false)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	if err == nil && journal.current() != nil {
+		if journal.session != identity {
+			return "", fmt.Errorf("WorkBuddy usage differs from its original session")
+		}
+		projected, err := journal.usage()
+		if err != nil {
+			return "", err
+		}
+		return path, writeAtomicJSON(path, projected)
+	}
+	continuation, err := workbuddyContinuationBinding(request)
+	if err != nil {
+		return "", err
+	}
+	if continuation.Session != "" {
+		assistantIDs, err = workbuddyAssistantIDs(directory, request, identity, continuation)
+		if err != nil {
+			return "", err
+		}
+	}
+	record, err := workbuddySessionRecord(request, identity)
 	if err != nil {
 		return "", err
 	}
@@ -489,9 +565,9 @@ func workbuddyUsageTranscript(directory string, request map[string]any, identity
 			item := objectOrEmpty(raw)
 			id := textOf(item["id"])
 			if _, selected := wanted[id]; selected {
-				wanted[id] = true
 				data := objectOrEmpty(item["providerData"])
 				if usage, ok := data["usage"].(map[string]any); ok {
+					wanted[id] = true
 					values := map[string]any{"usage": workbuddyUsageFields(usage)}
 					if raw, ok := data["rawUsage"].(map[string]any); ok {
 						values["rawUsage"] = workbuddyUsageFields(raw)
@@ -518,6 +594,38 @@ func workbuddyUsageTranscript(directory string, request map[string]any, identity
 	return path, nil
 }
 
+func workbuddyUsageSource(directory, identity string, request any) (string, error) {
+	continuation, err := workbuddyContinuationBinding(request)
+	if err != nil {
+		return "", err
+	}
+	if continuation.Session != "" {
+		return workbuddyUsageTranscript(directory, objectOrEmpty(request), identity, nil)
+	}
+	ids, err := workbuddyAssistantIDs(directory, request, identity, continuation)
+	if err != nil {
+		return "", err
+	}
+	return workbuddyUsageTranscript(directory, objectOrEmpty(request), identity, ids)
+}
+
+func workbuddyAssistantIDs(directory string, request any, identity string, continuation workbuddyContinuation) ([]string, error) {
+	var ids []string
+	err := forEachNativeEvent(directory, func(event any) error {
+		if streamSubagent(event) {
+			return nil
+		}
+		if session := nativeSelectionString(getOf(event, "session_id")); session != "" && session != identity {
+			return fmt.Errorf("WorkBuddy usage stream contains another session")
+		}
+		if getOf(event, "type") == "assistant" && (continuation.Session == "" || continuation.matchesRequest(request, event)) {
+			ids = append(ids, nativeSelectionString(getOf(event, "uuid")))
+		}
+		return nil
+	})
+	return ids, err
+}
+
 func workbuddyUsageFields(value map[string]any) map[string]any {
 	result := nativePickParams(value, "inputTokens", "outputTokens", "prompt_tokens", "cache_read_input_tokens", "cacheReadInputTokens", "cache_creation_input_tokens", "cacheCreationInputTokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "prompt_cache_write_tokens")
 	for _, key := range []string{"inputTokensDetails", "prompt_tokens_details"} {
@@ -536,4 +644,20 @@ func workbuddyUsageFields(value map[string]any) map[string]any {
 		}
 	}
 	return result
+}
+
+// workbuddyHelp returns the CLI's own help after checking that it offers the
+// print interface every turn and model query uses.
+func workbuddyHelp(launch map[string]any, workspace string, environment map[string]string) (string, error) {
+	output, err := nativeCommand(nativeArgv(launch, "--help"), workspace, environment).Output()
+	if err != nil {
+		return "", fmt.Errorf("WORKBUDDY_CAPABILITY: native CLI cannot start: %w", err)
+	}
+	help := string(output)
+	for _, capability := range []string{"--session-id", "stream-json", "--mcp-config", "--tools", "--permission-mode"} {
+		if !strings.Contains(help, capability) {
+			return "", &blockedError{message: "WORKBUDDY_CAPABILITY: native CLI lacks " + capability}
+		}
+	}
+	return help, nil
 }

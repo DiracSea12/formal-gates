@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,7 +24,7 @@ func panelHTTPServer(t *testing.T, b Backend) (*httptest.Server, string, string)
 		t.Fatal(err)
 	}
 	host, token := listener.Addr().String(), "panel-token"
-	server := httptest.NewUnstartedServer(NewHandler(b.Home, host, token))
+	server := httptest.NewUnstartedServer(panelTestHandler(t, b.Home, host, token))
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
@@ -44,13 +46,62 @@ func panelPost(t *testing.T, server *httptest.Server, host, token, path, body st
 	return response
 }
 
+func TestPanelEditsQAModesInTheDraftWithoutSaving(t *testing.T) {
+	backend := Backend{Root: t.TempDir(), Home: panelHome(t), Application: testDependencies()}
+	before := panelRevisions(t, backend)
+	server, host, token := panelHTTPServer(t, backend)
+	draft := settings.Configuration{
+		FlowSelection: &settings.FlowSelection{Disabled: []string{"gate", "qa"}},
+		QAModes:       []string{"whitebox"},
+		Execution:     map[string]settings.ExecutionChoice{"development": {Provider: "cursor", Model: "offline-model"}},
+	}
+	for _, change := range []struct {
+		node      string
+		enabled   bool
+		modes     []string
+		aggregate bool
+	}{
+		{"qa-blackbox", true, []string{"blackbox"}, true},
+		{"qa-whitebox", true, []string{"blackbox", "whitebox"}, true},
+		{"qa-blackbox", false, []string{"whitebox"}, true},
+		{"qa-whitebox", false, nil, false},
+		{"qa", true, []string{"blackbox", "whitebox"}, true},
+	} {
+		body := mustJSON(t, configurationRequest{Root: backend.Root, Operation: "draft-node", Node: change.node, Enabled: &change.enabled, Candidate: &draft})
+		response := panelPost(t, server, host, token, "/api/configurations", body)
+		var view ConfigurationView
+		err := json.NewDecoder(response.Body).Decode(&view)
+		response.Body.Close()
+		configured := view.Configuration
+		if err != nil || response.StatusCode != http.StatusOK ||
+			!slices.Equal(configured.QAModes, change.modes) || view.EnabledNodes["qa"] != change.aggregate ||
+			view.EnabledNodes["qa-blackbox"] != slices.Contains(change.modes, "blackbox") ||
+			view.EnabledNodes["qa-whitebox"] != slices.Contains(change.modes, "whitebox") ||
+			view.EnabledNodes["gate"] || !view.EnabledNodes["development"] ||
+			!reflect.DeepEqual(configured.Execution, draft.Execution) {
+			t.Fatalf("%s = %t: status %d, draft %+v, nodes %v, error %v", change.node, change.enabled, response.StatusCode, configured, view.EnabledNodes, err)
+		}
+		draft = configured
+	}
+	enabled := true
+	body := mustJSON(t, configurationRequest{Root: backend.Root, Operation: "draft-node", Node: "qa-unknown", Enabled: &enabled, Candidate: &draft})
+	response := panelPost(t, server, host, token, "/api/configurations", body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown QA node was accepted: %d", response.StatusCode)
+	}
+	if after := panelRevisions(t, backend); !reflect.DeepEqual(before, after) {
+		t.Fatalf("draft action wrote settings: %v -> %v", before, after)
+	}
+}
+
 func TestPanelHTTPRejectsWrongHostOriginAndToken(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	server, host, token := panelHTTPServer(t, b)
 
 	request, _ := http.NewRequest("GET", server.URL+"/api/state", nil)
@@ -143,7 +194,7 @@ func TestPanelHTTPMutationsRequireBothRevisionsAndConflictWritesNothing(t *testi
 	home := panelHome(t)
 	root := t.TempDir()
 	putJSON(t, projectConfigPath(root), `{"configurations":{"甲":{"qaModes":["blackbox"]}}}`)
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	server, host, token := panelHTTPServer(t, b)
 	beforeUser, beforeProject := overlayBytes(t, root, home)
 	revisions := panelRevisions(t, b)
@@ -247,7 +298,7 @@ func TestPanelHTTPProjectWritesAreIsolated(t *testing.T) {
 	}
 	home := panelHome(t)
 	first, second := t.TempDir(), t.TempDir()
-	b := Backend{Root: first, Home: home}
+	b := Backend{Application: testDependencies(), Root: first, Home: home}
 	server, host, token := panelHTTPServer(t, b)
 	beforeUser, beforeSecond := overlayBytes(t, second, home)
 	payload := map[string]any{
@@ -304,7 +355,7 @@ func TestPanelHTTPRejectsTrailingJSONDocument(t *testing.T) {
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	server, host, token := panelHTTPServer(t, b)
 	beforeUser, beforeProject := overlayBytes(t, root, home)
 

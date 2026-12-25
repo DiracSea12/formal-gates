@@ -7,11 +7,10 @@ import (
 )
 
 // ZCode terminal events carry provider usage for a turn. Input includes cache
-// reads; other token counters are breakdowns, not additional consumption.
+// reads and writes; other token counters are breakdowns, not additional
+// consumption.
 func parseZCodeTranscript(reader io.Reader) (Usage, error) {
-	total := Usage{}
-	seen := map[string]Usage{}
-	session := ""
+	ledger := usageLedger{}
 	var invalid error
 	err := scanTranscriptLines(reader, func(line []byte) bool {
 		var raw struct {
@@ -36,22 +35,11 @@ func parseZCodeTranscript(reader io.Reader) (Usage, error) {
 			invalid = fmt.Errorf("ZCode terminal provider usage is unavailable (including no-backend zero fallback)")
 			return false
 		}
-		if session != "" && session != raw.Session {
-			invalid = fmt.Errorf("ZCode transcript contains multiple sessions")
-			return false
-		}
-		session = raw.Session
 		value := Usage{InputCacheMissTokens: *u.Input - *u.Cache, InputCacheHitTokens: *u.Cache, OutputTokens: *u.Output}
-		if old, ok := seen[raw.Turn]; ok {
-			if old != value {
-				invalid = fmt.Errorf("ZCode turn has conflicting repeated usage")
-			}
+		if err := ledger.record(raw.Session, raw.Turn, value); err != nil {
+			invalid = err
 			return false
 		}
-		seen[raw.Turn] = value
-		total.InputCacheMissTokens += value.InputCacheMissTokens
-		total.InputCacheHitTokens += value.InputCacheHitTokens
-		total.OutputTokens += value.OutputTokens
 		return true
 	})
 	if invalid != nil {
@@ -60,5 +48,5 @@ func parseZCodeTranscript(reader io.Reader) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	return total, nil
+	return ledger.total, nil
 }

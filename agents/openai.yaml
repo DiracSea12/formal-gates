@@ -1,4 +1,4 @@
 interface:
   display_name: "Formal Gates"
   short_description: "Formal dev workflow: reviews, QA and quality gates"
-  default_prompt: "使用 $formal-gates，读取并遵循 SKILL.md。主代理只负责需求语义、事实核实、当前实际问题与具体方案的简短说明和真实用户决定；推进使用程序当前 workflow CLI。"
+  default_prompt: "使用 $formal-gates，读取并遵循 SKILL.md。主代理只负责弄清需求、核实事实、简短说明当前实际问题与具体方案，并转达用户的真实决定；流程启动后反复调用 drive，做完它交回的事，直到流程结束。"

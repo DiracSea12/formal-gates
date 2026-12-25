@@ -2,11 +2,8 @@
 package vcs
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -14,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/commandline"
 )
 
 // Runner executes a native command in its workspace and returns stdout.
@@ -33,8 +30,11 @@ func (r ExecRunner) Run(dir, command string, args ...string) (string, error) {
 }
 
 func (ExecRunner) RunRaw(dir, command string, input []byte, args ...string) ([]byte, error) {
-	if runtime.GOOS == "windows" && command == "git" {
-		args = gitWindowsArgs(dir, args)
+	if command == "git" {
+		if runtime.GOOS == "windows" {
+			args = gitWindowsArgs(dir, args)
+		}
+		args = append(gitTextOptions(), args...)
 	}
 	if command == "p4" {
 		absolute, err := filepath.Abs(dir)
@@ -43,25 +43,13 @@ func (ExecRunner) RunRaw(dir, command string, input []byte, args ...string) ([]b
 		}
 		args = append([]string{"-d", absolute}, args...)
 	}
-	cmd := exec.Command(command, args...)
-	if errors.Is(cmd.Err, exec.ErrNotFound) {
-		return nil, fmt.Errorf("TOOL_UNAVAILABLE: %s 未安装或不在 PATH 中；请安装它或把它加入 PATH 后重试: %w", command, cmd.Err)
-	}
-	if cmd.Err != nil {
-		return nil, fmt.Errorf("%s: %w", command, cmd.Err)
-	}
-	cmd.Dir = dir
-	cmd.Stdin = bytes.NewReader(input)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		return stdout.Bytes(), fmt.Errorf("%s: cwd=%q argv=%q: %s", command, cmd.Dir, cmd.Args, detail)
-	}
-	return stdout.Bytes(), nil
+	return commandline.RunRaw(dir, command, input, args...)
+}
+
+// gitTextOptions keeps commit messages in UTF-8 both ways, whatever encoding
+// the user's Git shows logs in.
+func gitTextOptions() []string {
+	return []string{"-c", "i18n.commitEncoding=UTF-8", "-c", "i18n.logOutputEncoding=UTF-8"}
 }
 
 func gitWindowsArgs(dir string, args []string) []string {
@@ -78,12 +66,15 @@ func gitWindowsArgs(dir string, args []string) []string {
 
 // Provider 绑定一个工作区根并提供该工作区的快照操作。零值不可用；New 构造。
 type Provider struct {
-	root         string
-	configRoot   string
-	name         string
-	handle       WorkspaceHandle
-	runner       Runner
-	runtimeFiles RuntimeFiles
+	root            string
+	configRoot      string
+	name            string
+	handle          WorkspaceHandle
+	runner          Runner
+	runtimeFiles    RuntimeFiles
+	preserveRecords bool
+	recordPaths     []string
+	deliveryPaths   []string
 }
 
 // New 返回绑定 root 的 Git provider；runner 为 nil 时用 exec。
@@ -95,80 +86,17 @@ func New(root string, runner Runner) *Provider {
 }
 
 // Root 返回绑定的仓库根（登记制的隔离工作区各自构造 Provider）。
-func (p *Provider) Root() string { return p.root }
+func (p *Provider) Root() string {
+	return p.root
+}
 
 var gitIdentityPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$`)
 
-// runtimeStatusDirs 是 formal-gates 的保留运行期目录（git status 路径形
-// 式）：由 CLI 自身创建/维护，不是交付文件；宿主仓库未必预先忽略它
-// 们。清单包含引擎自身必建的
-// .gates/engine/ run 目录。清单单源持有，逐路径豁免读这一份（.gates/
-// token-cap.json 是宿主维护的项目级配置，引擎只读不建，不属本清单）。
-var runtimeStatusDirs = []string{
-	".gates/engine/", ".gates/tmp/", ".gates/run-locks/", ".gates/qa-isolation/", ".gates/slices/", ".gates/results/",
-}
-
-// Status 返回排除运行期未跟踪产物后的 porcelain 状态（git status
-// --porcelain=v1 --untracked-files=all）。只剔运行期路径的 "?? " 行；这些
-// 路径被跟踪后出现修改（非 "??" 行）仍照常作为未提交变更报告。
-func (p *Provider) Status() (string, error) {
-	if p.name != "git" {
-		return p.nativeStatus()
-	}
-	pending, err := p.runner.Run(p.root, "git", "status", "--porcelain=v1", "--untracked-files=all")
-	if err != nil {
-		return "", fmt.Errorf("cannot inspect unsubmitted git changes: %w", err)
-	}
-	return p.excludeRuntimeUntracked(pending), nil
-}
-
-// VerifyReady 要求工作区无未提交内容（含未跟踪交付文件）；非空即拒绝。
-func (p *Provider) VerifyReady() error {
-	pending, err := p.Status()
-	if err != nil {
-		return err
-	}
-	if p.name == "git" && strings.TrimSpace(pending) != "" {
-		paths, err := p.ChangedPaths()
-		if err != nil {
-			return err
-		}
-		if len(paths) == 0 {
-			return nil
-		}
-	}
-	if strings.TrimSpace(pending) != "" {
-		return fmt.Errorf("unsubmitted %s changes must be committed before recording a snapshot (including any untracked files that must be added)", p.name)
-	}
-	return nil
-}
-
-// StagedOnly 报告未提交内容是否恰为纯暂存形态：porcelain 主体非空且每行都
-// 是已暂存差异（index 侧非空、工作区侧为空、无未跟踪）。squash 的
-// reset --soft 已完成而 commit 未执行的组织中断中间态正是这一形状（index
-// 持候选树、工作区与 index 一致）；未暂存或未跟踪的用户修改不属于它。读
-// --branch 变体：首行 "## " 头保证 XY 状态列不位于输出开头——共享 runner 会
-// 裁剪整个 stdout 的首尾空白，纯 " M" 行一旦居首会丢列。
-func (p *Provider) StagedOnly() (bool, error) {
-	if p.name != "git" {
-		return p.nativeTracked()
-	}
-	pending, err := p.runner.Run(p.root, "git", "status", "--porcelain=v1", "--branch", "--untracked-files=all")
-	if err != nil {
-		return false, fmt.Errorf("cannot inspect unsubmitted git changes: %w", err)
-	}
-	_, staged := gitStatusState(p.excludeRuntimeUntracked(pending))
-	return staged, nil
-}
-
 func gitStatusState(status string) (clean, staged bool) {
 	clean = true
-	for _, line := range strings.Split(status, "\n") {
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "## ") {
-			continue
-		}
+	for _, entry := range nulPaths(status) {
 		clean = false
-		if len(line) < 2 || line[0] == ' ' || line[0] == '?' || line[1] != ' ' {
+		if entry[0] == ' ' || entry[0] == '?' || entry[1] != ' ' {
 			return false, false
 		}
 		staged = true
@@ -181,7 +109,7 @@ func (p *Provider) Resolve() (string, error) {
 	if p.name != "git" {
 		return p.nativeResolve("")
 	}
-	if err := p.verifyRoot(); err != nil {
+	if err := p.VerifyRoot(); err != nil {
 		return "", err
 	}
 	identity, err := p.runner.Run(p.root, "git", "rev-parse", "HEAD")
@@ -205,7 +133,7 @@ func (p *Provider) Verify(identity string) error {
 	if !gitIdentityPattern.MatchString(identity) {
 		return fmt.Errorf("invalid git snapshot identity %q", identity)
 	}
-	if err := p.verifyRoot(); err != nil {
+	if err := p.VerifyRoot(); err != nil {
 		return err
 	}
 	resolved, err := p.runner.Run(p.root, "git", "rev-parse", "--verify", identity+"^{commit}")
@@ -225,7 +153,7 @@ func (p *Provider) TreeDigest(rev string) (string, error) {
 	if p.name != "git" {
 		return p.nativeDigest(rev)
 	}
-	if err := p.verifyRoot(); err != nil {
+	if err := p.VerifyRoot(); err != nil {
 		return "", err
 	}
 	digest, err := p.runner.Run(p.root, "git", "rev-parse", rev+"^{tree}")
@@ -240,13 +168,12 @@ func (p *Provider) TreeDigest(rev string) (string, error) {
 }
 
 // StagedTreeDigest 返回暂存区的树身份（git write-tree，只读）。干净 index 的
-// 暂存树＝HEAD 提交的树；reset --soft 后 index 保留截链前内容——晋升入口以
-// 此分辨「reset 已完成、commit 未执行」的组织中断中间态。
+// 暂存树＝HEAD 提交的树；晋升以此分辨已写入暂存区、尚未提交的候选内容。
 func (p *Provider) StagedTreeDigest() (string, error) {
 	if p.name != "git" {
 		return "", fmt.Errorf("%s has no immutable index tree", p.name)
 	}
-	if err := p.verifyRoot(); err != nil {
+	if err := p.VerifyRoot(); err != nil {
 		return "", err
 	}
 	digest, err := p.runner.Run(p.root, "git", "write-tree")
@@ -275,8 +202,7 @@ func (p *Provider) IsAncestorOrEqual(ancestor, descendant string) error {
 	return nil
 }
 
-// CommitCount 统计 base..head 区间内的提交数（不含 base、含 head）；超过一个
-// 提交的区间才需要 squash。
+// CommitCount 统计 base..head 区间内的提交数（不含 base、含 head）。
 func (p *Provider) CommitCount(base, head string) (int, error) {
 	if p.name != "git" {
 		return p.nativeCount(base, head)
@@ -292,34 +218,67 @@ func (p *Provider) CommitCount(base, head string) (int, error) {
 	return count, nil
 }
 
-// SquashToBase 把 base..HEAD 压成单个提交并保持最终树不变：reset --soft
-// <base> 把整段差异压入暂存区，再以 message 重新提交；中间提交悬空（审计证据
-// 是恒等的最终树＋run 摘要）。
-func (p *Provider) SquashToBase(base, message string) error {
+// SquashToBase puts the verified tree of source on base as one commit. Only
+// HEAD moves: the index and the working files already hold that tree, and other
+// staged records stay staged.
+func (p *Provider) SquashToBase(base, message, source string) error {
 	if p.name != "git" {
 		return fmt.Errorf("%s snapshots are not squashed", p.name)
 	}
-	if _, err := p.runner.Run(p.root, "git", "reset", "--soft", base); err != nil {
-		return fmt.Errorf("cannot squash: %w", err)
+	old, err := p.Resolve()
+	if err != nil {
+		return err
 	}
-	if _, err := p.runner.Run(p.root, "git", "commit", "-m", message); err != nil {
-		return fmt.Errorf("cannot squash: %w", err)
+	args := []string{"commit-tree", source + "^{tree}", "-p", base, "-m", message}
+	// Unlike commit, commit-tree leaves the project's signing setting to its caller.
+	signed, err := p.runner.Run(p.root, "git", "config", "--type=bool", "--default=false", "commit.gpgSign")
+	if err != nil {
+		return err
 	}
-	return nil
+	if strings.TrimSpace(signed) == "true" {
+		args = append(args, "-S")
+	}
+	identity, err := p.runner.Run(p.root, "git", args...)
+	if err != nil {
+		return err
+	}
+	_, err = p.runner.Run(p.root, "git", "update-ref", "HEAD", strings.TrimSpace(identity), old)
+	return err
 }
 
-// Commit records the exact staged tree with its bound operation message.
-func (p *Provider) Commit(message string) error {
-	if p.name != "git" {
-		return p.nativeCommit(message)
+// gitCommit commits without the project's commit hooks. They serve the user's
+// own commits: they rewrite or refuse messages, while the program recognizes
+// its commits by the exact message it gave them.
+func (p *Provider) gitCommit(options []string, args ...string) error {
+	command := append([]string{"-c", "core.hooksPath=/dev/null"}, options...)
+	_, err := p.runner.Run(p.root, "git", append(append(command, "commit"), args...)...)
+	return err
+}
+
+// Commit records the staged or opened delivery with its bound operation
+// message; Git program-owned settings keep their value in source.
+func (p *Provider) Commit(message, source string) error {
+	if p.preserveRecords {
+		return p.CommitPaths(message, source, p.deliveryPaths)
 	}
-	if _, err := p.runner.Run(p.root, "git", "commit", "-m", message); err != nil {
+	if p.name != "git" {
+		paths, err := p.ChangedPaths()
+		if err != nil || len(paths) == 0 {
+			return err
+		}
+		return p.nativeCommit(message, paths)
+	}
+	if err := p.PrepareSnapshot(source); err != nil {
+		return err
+	}
+	if err := p.gitCommit(nil, "-m", message); err != nil {
 		return fmt.Errorf("cannot commit: %w", err)
 	}
 	return nil
 }
 
-func (p *Provider) verifyRoot() error {
+// VerifyRoot checks that the bound directory is the native working-copy root.
+func (p *Provider) VerifyRoot() error {
 	if p.name != "git" {
 		return p.nativeRoot()
 	}
@@ -333,64 +292,41 @@ func (p *Provider) verifyRoot() error {
 	return nil
 }
 
-// excludeRuntimeUntracked 移除 porcelain 输出中属于运行期路径的
-// "?? <path>" 行；其余行（含运行期路径被跟踪后的修改）原样保留。
-func (p *Provider) excludeRuntimeUntracked(status string) string {
-	lines := strings.Split(status, "\n")
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if strings.HasPrefix(line, "?? ") {
-			path := normalizeStatusPath(strings.TrimSpace(line[3:]))
-			if p.isRuntimeStatusPath(path) {
-				continue
-			}
-		}
-		kept = append(kept, line)
-	}
-	return strings.Join(kept, "\n")
-}
-
-// normalizeStatusPath 剥 porcelain 的可选引号并统一分隔符，使 "?? <path>"
-// 的路径可与保留目录清单比较。
-func normalizeStatusPath(path string) string {
-	path = strings.Trim(path, `"`)
-	return strings.ReplaceAll(path, `\`, "/")
-}
-
-// RuntimePath reports tool-managed project settings, their lock, and runtime
-// directories and descendants. Status callers exclude only untracked paths.
-func RuntimePath(path string) bool {
-	path = filepath.ToSlash(filepath.Clean(path))
-	if path == ".gates/config.json" || path == ".gates/config.json.lock" ||
-		path == ".gates/panel-instance.json" || path == ".gates/panel-instance.lock" ||
-		path == ".gates/gates" || strings.HasPrefix(path, ".gates/gates/") {
-		return true
-	}
-	for _, dir := range runtimeStatusDirs {
-		if path == strings.TrimSuffix(dir, "/") || strings.HasPrefix(path, dir) {
-			return true
-		}
-	}
-	return false
-}
-
-// RuntimeFiles carries the verified installed inventory and installer-created
-// empty resource directories. It grants no exclusion to their other descendants.
+// RuntimeFiles carries the registered installation: its package directories,
+// the installed files outside them and installer-created empty resource
+// directories. Only a package directory covers the files below it.
 type RuntimeFiles struct {
+	Packages         []string `json:"packages,omitempty"`
 	Files            []string `json:"files,omitempty"`
 	EmptyDirectories []string `json:"emptyDirectories,omitempty"`
 	ProjectLocations []string `json:"projectLocations,omitempty"`
+	trackedPath      func(string) bool
+	runtimePath      func(string) bool
+	projectLocation  func(string, string) bool
 }
 
-// ContainsFile compares only verified installed leaves, preserving user files
-// beside them and through their canonical native path identity.
+// WithPathExclusions binds local path rules to the received inventory.
+func (files RuntimeFiles) WithPathExclusions(tracked, runtime func(string) bool, location func(string, string) bool) RuntimeFiles {
+	files.trackedPath, files.runtimePath, files.projectLocation = tracked, runtime, location
+	return files
+}
+
+// ContainsFile reports whether path, by its canonical native identity, is a
+// listed file or a regular file now present in an installed package. User files
+// beside them stay project content.
 func (files RuntimeFiles) ContainsFile(path string) bool {
-	path = canonicalPath(path)
+	path = CanonicalPath(path)
 	if slices.Contains(files.Files, path) {
 		return true
 	}
+	for _, directory := range files.Packages {
+		if relative, err := filepath.Rel(directory, path); err == nil && relative != "." && filepath.IsLocal(relative) {
+			info, err := os.Lstat(path)
+			return err == nil && info.Mode().IsRegular()
+		}
+	}
 	for _, directory := range files.ProjectLocations {
-		if lifecycle.IsProjectLocationFile(directory, path) {
+		if files.projectLocation != nil && files.projectLocation(directory, path) {
 			return true
 		}
 	}
@@ -403,11 +339,19 @@ func (p *Provider) WithRuntimeFiles(files RuntimeFiles) *Provider {
 }
 
 func (p *Provider) isRuntimeStatusPath(path string) bool {
-	return RuntimePath(path) || p.runtimeFiles.ContainsFile(materialPath(p.root, path))
+	return p.isRelativeRuntimePath(path) || p.runtimeFiles.ContainsFile(materialPath(p.root, path))
+}
+
+func (p *Provider) excludesTrackedPath(path string) bool {
+	return p.runtimeFiles.trackedPath != nil && p.runtimeFiles.trackedPath(path)
+}
+
+func (p *Provider) isRelativeRuntimePath(path string) bool {
+	return p.excludesTrackedPath(path) || p.runtimeFiles.runtimePath != nil && p.runtimeFiles.runtimePath(path)
 }
 
 func (p *Provider) isEmptyRuntimeDirectory(path string) bool {
-	path = canonicalPath(materialPath(p.root, path))
+	path = CanonicalPath(materialPath(p.root, path))
 	return slices.Contains(p.runtimeFiles.EmptyDirectories, path) || slices.Contains(p.runtimeFiles.ProjectLocations, path)
 }
 
@@ -419,14 +363,15 @@ func SamePath(a, b string) bool {
 	if actualErr == nil && boundErr == nil && os.SameFile(actual, bound) {
 		return true
 	}
-	a, b = canonicalPath(a), canonicalPath(b)
+	a, b = CanonicalPath(a), CanonicalPath(b)
 	if os.PathSeparator == '\\' {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
 }
 
-func canonicalPath(path string) string {
+// CanonicalPath resolves absolute path identity through existing symlink parents.
+func CanonicalPath(path string) string {
 	path = absPath(path)
 	parent := path
 	for {

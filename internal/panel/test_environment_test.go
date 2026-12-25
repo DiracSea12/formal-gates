@@ -1,47 +1,87 @@
 package panel
 
 import (
+	"fmt"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/harness"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// userProfileKeys locate the user's own directories. Tests point them at
-// temporary homes to isolate formal-gates; browsers keep the real values,
-// since Edge stalls at startup when it cannot resolve the user's folders.
-var userProfileKeys = []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME"}
+// userFolderKeys locate the user's own directories. Tests point them at
+// temporary homes to isolate formal-gates. An installed browser resolves its
+// own folders through them, so it runs with the values the suite started with.
+var userFolderKeys = []string{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"}
 
-// userProfile holds the real values of userProfileKeys before any test runs.
-var userProfile = map[string]string{}
+// userFolderRecord prefixes the variables that carry the user's folders from
+// the suite to its native test children.
+const userFolderRecord = "FORMAL_GATES_DOM_USER_"
 
 func TestMain(m *testing.M) {
-	testkit.PinGoCaches()
 	testkit.IsolateHostEnvironment()
-	for _, key := range userProfileKeys {
-		if value, ok := os.LookupEnv(key); ok {
-			userProfile[key] = value
+	// Native test children inherit the suite-owned browser profile and folders.
+	if os.Getenv("FORMAL_GATES_DOM_PROFILE") != "" {
+		os.Exit(testkit.RunWithIsolatedHome(m.Run))
+	}
+	for _, key := range userFolderKeys {
+		value, ok := os.LookupEnv(key)
+		if !ok {
+			continue
+		}
+		if err := os.Setenv(userFolderRecord+key, value); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testkit.RunWithIsolatedHome(func() int {
+		profile := filepath.Join(os.Getenv("HOME"), "browser")
+		if err := os.Setenv("FORMAL_GATES_DOM_PROFILE", profile); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer os.Unsetenv("FORMAL_GATES_DOM_PROFILE")
+		code := m.Run()
+		if err := removeBrowserProfile(profile); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return code
+	}))
 }
 
-// browserEnvironment is the test environment with the user's real directories.
-func browserEnvironment() []string {
-	var environment []string
+// browserCommand runs a browser, or the probe that starts one, in the user's
+// own folders.
+func browserCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
 	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if !slices.ContainsFunc(userProfileKeys, func(key string) bool { return strings.EqualFold(key, name) }) {
-			environment = append(environment, entry)
+		key, _, _ := strings.Cut(entry, "=")
+		if !slices.ContainsFunc(userFolderKeys, func(folder string) bool { return strings.EqualFold(folder, key) }) {
+			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	for key, value := range userProfile {
-		environment = append(environment, key+"="+value)
+	for _, key := range userFolderKeys {
+		if value, ok := os.LookupEnv(userFolderRecord + key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
 	}
-	return environment
+	return cmd
 }
 
-// browserSlots bounds how many isolated tests drive a browser at once: many
-// concurrent headless browsers miss their startup deadlines and interfere.
-var browserSlots = make(chan struct{}, 4)
+// browserSlots serializes native children sharing the suite's browser profile.
+var browserSlots = make(chan struct{}, 1)
+
+func testDependencies() app.Dependencies {
+	return app.Dependencies{
+		ResolveInstallation: testkit.FixtureInstallation[app.Admission],
+		NativeConfigRoot:    harness.NativeConfigRoot,
+		NativeUsageSource:   harness.NativeUsageSource,
+		WorkerTools:         harness.WorkerToolDeclarations,
+		NativeStartVerifier: harness.VerifyNativeStart,
+		NativeJobAlive:      harness.NativeJobAlive,
+	}
+}

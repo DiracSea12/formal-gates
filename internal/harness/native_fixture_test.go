@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/validate/nativefixture"
 )
 
 // Path-only fixtures are the contract the portable canary relies on: each
@@ -24,17 +25,13 @@ func TestNativeFixturePaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fixture, ok := adapter.(host.NativeFixtureProvider)
-		if !ok {
-			t.Fatalf("installable platform %q has no native fixture binding", installName)
-		}
 		descriptor := adapter.HostDescriptor()
 		t.Run(installName, func(t *testing.T) {
 			fields := map[string]bool{}
 			for _, field := range descriptor.Configuration {
 				fields[field.Name] = true
 			}
-			values, err := fixture.FixtureNativePaths(host.NativeFixture{Executable: executable, ScriptDir: t.TempDir(), Home: t.TempDir()})
+			values, err := nativefixture.Paths(installName, nativefixture.Options{Executable: executable, ScriptDir: t.TempDir(), Home: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,7 +47,7 @@ func TestNativeFixturePaths(t *testing.T) {
 			if err := adapter.(host.NativePathResolver).ResolveNativePaths(native, sources); err != nil {
 				t.Fatalf("fixture %v did not resolve: %v", values, err)
 			}
-			pathOnly, err := fixture.FixtureNativePaths(host.NativeFixture{Executable: executable})
+			pathOnly, err := nativefixture.Paths(installName, nativefixture.Options{Executable: executable})
 			if err != nil {
 				t.Fatal(err)
 			}

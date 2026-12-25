@@ -45,7 +45,7 @@ func TestP4DeleteModifyConflictCarriesNativeResolution(t *testing.T) {
 			if err := deleting.Track([]string{"body.txt"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := deleting.Commit("delete selected file"); err != nil {
+			if err := deleting.Commit("delete selected file", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(editing.root, "body.txt"), []byte("changed input\n"), 0755); err != nil {
@@ -54,7 +54,7 @@ func TestP4DeleteModifyConflictCarriesNativeResolution(t *testing.T) {
 			if err := editing.Track([]string{"body.txt"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := editing.Commit("edit selected file"); err != nil {
+			if err := editing.Commit("edit selected file", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			prefix := nativeIdentityAt(t, target)
@@ -125,7 +125,7 @@ func TestP4DeleteModifyConflictCarriesNativeResolution(t *testing.T) {
 				t.Fatalf("reopened resolution changed native index: %+v %v", repeated, err)
 			}
 			message := "integrate selected conflict result"
-			if err := target.Commit(message); err != nil {
+			if err := target.Commit(message, "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			final := nativeIdentityAt(t, target)

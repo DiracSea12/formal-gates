@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"formal-gates/internal/prompts"
 	"io"
+	"path/filepath"
 
+	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
-	"formal-gates/internal/requirement"
+	"formal-gates/internal/engine/workflow"
 	"strings"
 	"unicode/utf8"
 
@@ -17,11 +19,12 @@ import (
 )
 
 func gateResultContract() string {
-	return "[Result contract]\nUse the program-provided gate report command to submit semantic review arguments. A completed review uses --review-complete, with optional --message. Start each finding with --finding-severity P0|P1|P2|P3, then --finding-message and its evidence: --finding-severity-rationale, --finding-category, --finding-requirement, --finding-normal-path, --finding-actual-error, --finding-deferral-impact, and --finding-verify-scope, --finding-verify-severity, --finding-verify-causality, --finding-verify-reproduction, --finding-verify-classification. Select original source locations with --finding-read and optional --finding-line, or --finding-listing and --finding-entry; repeat a source selector for another location. If you cannot perform the review, use --interruption-reason with the actual reason. Source numbers refer only to the supplied original locationFacts. The program constructs the result, resolves paths, and derives the overall status."
+	return "[Result contract]\nUse the program-provided gate report command to submit semantic review arguments. A completed review uses --review-complete, with optional --message. Start each finding with --finding-severity P0|P1|P2|P3, then --finding-title and --finding-message and its evidence: --finding-severity-rationale, --finding-category, --finding-requirement, --finding-normal-path, --finding-actual-error, --finding-deferral-impact, --finding-suggested-change (each a short plain-language problem, impact and remedy), and --finding-verify-scope, --finding-verify-severity, --finding-verify-causality, --finding-verify-reproduction, --finding-verify-classification. Select original source locations with --finding-read and optional --finding-line, or --finding-listing and --finding-entry; repeat a source selector for another location. If you cannot perform the review, use --interruption-reason with the actual reason. Source numbers refer only to the supplied original locationFacts. The program constructs the result, resolves paths, and derives the overall status."
 }
 
 // StandaloneGateContext is original comparison evidence, outside run state.
 type StandaloneGateContext struct {
+	Gates         []string                 `json:"gates,omitempty"`
 	Root          string                   `json:"root"`
 	VCS           string                   `json:"vcs"`
 	Base          string                   `json:"base"`
@@ -32,9 +35,11 @@ type StandaloneGateContext struct {
 
 func CaptureStandaloneGateContext(root, provider, scope string) (StandaloneGateContext, error) {
 	root = lifecycle.CleanRoot(root)
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	native := vcs.NewNative(root, provider, nil)
-	provider = native.Name()
+	provider, err := vcs.Select(root, provider, nil)
+	if err != nil {
+		return StandaloneGateContext{}, err
+	}
+	native := vcs.NewNative(root, provider, nil).WithRuntimeFiles(lifecycle.VCSRuntimeFiles(vcs.RuntimeFiles{}))
 	base, err := native.Resolve()
 	if err != nil {
 		return StandaloneGateContext{}, err
@@ -59,7 +64,7 @@ func CaptureStandaloneGateContext(root, provider, scope string) (StandaloneGateC
 }
 
 // ComposeStandaloneGatePrompt consumes the captured comparison, not a new scope.
-func ComposeStandaloneGatePrompt(catalog prompts.PromptCatalog, gateID string, context StandaloneGateContext) (string, error) {
+func ComposeStandaloneGatePrompt(catalog prompts.PromptCatalog, gateID string, context StandaloneGateContext, reviewPosition int) (string, error) {
 	gate, ok := catalog.Gate(gateID)
 	if !ok {
 		return "", fmt.Errorf("unknown discovered gate %q", gateID)
@@ -110,7 +115,7 @@ func ComposeStandaloneGatePrompt(catalog prompts.PromptCatalog, gateID string, c
 	parts := []string{
 		"[Shared reviewer contract]\n" + catalog.Base,
 		fmt.Sprintf("[Gate: %s]\n%s", gate.ID, gate.Content),
-		standaloneChangeBlock(context.Root, context.VCS, context.Base, context.Scope),
+		standaloneChangeBlock(context.Root, context.VCS, context.Base, context.Scope, reviewPosition),
 		"[Native comparison]\nProgram-captured original before/after bytes and native modes, including untracked additions and deletions. Text is UTF-8; binary sides carry an explicit base64 encoding.\n" + string(changes),
 		"[Source locations]\nOriginal locationFacts indexes for the comparison above. Read lines select the after content; a deletion selects the before content.\n" + string(facts),
 		gateResultContract(),
@@ -118,8 +123,15 @@ func ComposeStandaloneGatePrompt(catalog prompts.PromptCatalog, gateID string, c
 	return strings.Join(parts, "\n\n") + "\n", nil
 }
 
-func standaloneChangeBlock(root, vcs, base, scope string) string {
-	lines := []string{"[Current change]", "worktree: " + absPath(root), "vcs: " + vcs, "base snapshot: " + base, "current: working tree (uncommitted changes)"}
+func standaloneChangeBlock(root, vcs, base, scope string, reviewPosition int) string {
+	worktree, err := filepath.Abs(root)
+	if err != nil {
+		worktree = filepath.Clean(root)
+	}
+	lines := []string{"[Current change]", "worktree: " + worktree, "vcs: " + vcs, "base snapshot: " + base, "current: working tree (uncommitted changes)"}
+	if reviewPosition != 0 {
+		lines = append(lines, fmt.Sprintf("Original review position: %d", reviewPosition))
+	}
 	if scope = strings.TrimSpace(scope); scope != "" {
 		lines = append(lines, "Review scope (user-specified): "+scope)
 	}
@@ -131,9 +143,9 @@ func standaloneChangeBlock(root, vcs, base, scope string) string {
 
 // StandaloneGateResult is the program-normalized standalone gate observation.
 type StandaloneGateResult struct {
-	Status   string         `json:"status"`
-	Message  string         `json:"message"`
-	Findings []FindingInput `json:"findings"`
+	Status   string           `json:"status"`
+	Message  string           `json:"message"`
+	Findings []review.Finding `json:"findings"`
 }
 
 // ValidateStandaloneGateResult decodes semantic findings or actual inability and
@@ -155,15 +167,6 @@ func ValidateStandaloneGateResult(raw []byte, context StandaloneGateContext) (St
 		return StandaloneGateResult{}, fmt.Errorf("standalone gate result requires one JSON object")
 	}
 	result := StandaloneGateResult{Message: wire.Message}
-	if wire.Findings != nil {
-		for _, finding := range *wire.Findings {
-			locations, err := worker.LocationPaths(finding.Locations, context.LocationFacts, requirement.FrozenRequirementProjection{})
-			if err != nil {
-				return StandaloneGateResult{}, err
-			}
-			result.Findings = append(result.Findings, FindingInput{Severity: finding.Severity, SeverityRationale: finding.SeverityRationale, Category: finding.Category, Requirement: finding.Requirement, NormalPath: finding.NormalPath, ActualError: finding.ActualError, DeferralImpact: finding.DeferralImpact, Verification: FindingVerification(finding.Verification), Message: finding.Message, Locations: locations})
-		}
-	}
 	interruption := ""
 	if wire.InterruptionReason != nil {
 		interruption = strings.TrimSpace(*wire.InterruptionReason)
@@ -174,10 +177,24 @@ func ValidateStandaloneGateResult(raw []byte, context StandaloneGateContext) (St
 	} else if wire.Findings == nil {
 		return StandaloneGateResult{}, fmt.Errorf("completed review requires findings")
 	}
-	status, err := validateSemanticResult(interruption, result.Findings)
+	if interruption != "" {
+		if wire.Findings != nil && len(*wire.Findings) != 0 {
+			return StandaloneGateResult{}, fmt.Errorf("interrupted review cannot include reviewer findings")
+		}
+		result.Status = "RUNTIME_ERROR"
+		return result, nil
+	}
+	if err := worker.CheckFindings(*wire.Findings); err != nil {
+		return StandaloneGateResult{}, err
+	}
+	normalized, err := worker.NormalizeFindings(*wire.Findings, context.LocationFacts, workflow.WorkerInput{})
 	if err != nil {
 		return StandaloneGateResult{}, err
 	}
-	result.Status = status
+	if err := worker.CheckSubmittedTitles(normalized); err != nil {
+		return StandaloneGateResult{}, err
+	}
+	result.Findings = normalized
+	result.Status = worker.FindingStatus(*wire.Findings)
 	return result, nil
 }

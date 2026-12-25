@@ -4,23 +4,25 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/host"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/workflow"
 )
 
 func requirementCandidate(t *testing.T, root, document string) string {
 	t.Helper()
 	putJSON(t, filepath.Join(root, "requirements.md"), document)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := app.PrepareIntake(root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +56,7 @@ func TestPanelRequirementReadsLiveIntakeWithoutChangingConfirmation(t *testing.T
 	home, root := panelHome(t), t.TempDir()
 	candidate := requirementCandidate(t, root, panelRequirement)
 	original, _ := os.ReadFile(candidate)
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil)
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +91,7 @@ func TestPanelRequirementReadsLiveIntakeWithoutChangingConfirmation(t *testing.T
 	if !bytes.Equal(original, after) {
 		t.Fatal("reading updated original confirmation candidate")
 	}
-	if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, app.EngineNamespace)); !os.IsNotExist(err) {
 		t.Fatalf("reading intake created a run: %v", err)
 	}
 	if _, status := readRequirementHTTP(t, server, "unknown-window", ""); status != 404 {
@@ -114,7 +116,7 @@ func TestPanelRequirementFollowsCurrentRunBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil)
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -123,11 +125,11 @@ func TestPanelRequirementFollowsCurrentRunBinding(t *testing.T) {
 	if status != 200 || first.Content != panelRequirement || first.Intake {
 		t.Fatalf("run requirement = %d %+v", status, first)
 	}
-	request, err := f.PrepareCurrentControl(facade.ControlInput{Request: protocol.ControlRequestRequirementChange})
+	request, err := f.PrepareCurrentControl(app.ControlInput{Request: workflow.ControlRequestRequirementChange})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.SubmitConversationControl(request); err != nil {
+	if _, _, err := f.SubmitConversationControl(host.Call{}, request); err != nil {
 		t.Fatal(err)
 	}
 	frozen, err := f.Show()
@@ -136,29 +138,25 @@ func TestPanelRequirementFollowsCurrentRunBinding(t *testing.T) {
 	}
 	document := panelRequirement + "\n## 技术方案\n\n当前绑定的方案。\n"
 	putJSON(t, filepath.Join(root, "requirements.md"), document)
-	work := make([]facade.WorkChoice, len(frozen.RequirementWork))
+	work := make([]app.WorkChoice, len(frozen.RequirementWork))
 	for i := range work {
-		work[i] = facade.WorkChoice{Disposition: protocol.RequirementWorkCarry, Reason: "unchanged command behavior"}
+		work[i] = app.WorkChoice{Disposition: workflow.RequirementWorkCarry, Reason: "unchanged command behavior"}
 	}
-	pkg, err := f.PrepareCurrentControl(facade.ControlInput{Request: protocol.ControlRequestRequirementChange, Ask: 1, Requirement: &facade.RequirementChangeInput{
-		Classification: protocol.RequirementClassificationPreserved,
+	pkg, err := f.PrepareCurrentControl(app.ControlInput{Request: workflow.ControlRequestRequirementChange, Ask: 1, Requirement: &app.RequirementChangeInput{
+		Classification: workflow.RequirementClassificationPreserved,
 		Work:           work,
-		Impact:         protocol.RequirementImpact{ChangedItems: []string{"The technical approach is documented."}, CarryReasons: []string{"Existing work remains applicable."}},
+		Impact:         workflow.RequirementImpact{ChangedItems: []string{"The technical approach is documented."}, CarryReasons: []string{"Existing work remains applicable."}},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.SubmitConversationControl(pkg); err != nil {
-		t.Fatal(err)
-	}
+	// The edited document is shown against the still confirmed binding
+	// until the user's decision adopts it.
 	if before, status := readRequirementHTTP(t, server, window.ID, run.RunID); status != 200 || before.Source != first.Source || before.Content != document || before.BoundRevision != first.BoundRevision || before.Revision == before.BoundRevision {
 		t.Fatalf("unconfirmed candidate replaced the active binding: %d %+v", status, before)
 	}
-	decision, err := f.PrepareCurrentControl(facade.ControlInput{Ask: 1, Choice: "proceed", Reason: "Confirm the current full document"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.SubmitConversationControl(decision); err != nil {
+	// One conversation submission binds and adopts the complete revision.
+	if _, _, err := f.SubmitConversationControl(host.Call{}, pkg); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := f.Show()
@@ -184,10 +182,11 @@ func TestPanelDOMRequirementReader(t *testing.T) {
 		return
 	}
 	browser := panelBrowser(t)
-	home, root := panelHome(t), t.TempDir()
+	// A run window reads its bound requirement while the file changes; an
+	// intake window ends its selection once its own material changes.
+	home := panelHome(t)
+	root, f, run := panelRun(t, home)
 	document := panelRequirement + "\n## 技术方案\n\n" + strings.Repeat("方案细节与完整内容。\n", 160) + "\n```json\n{\"long\":\"" + strings.Repeat("value", 150) + "\"}\n```\n<div>原始HTML只作为文本</div>\n"
-	candidate := requirementCandidate(t, root, document)
-	original, _ := os.ReadFile(candidate)
 	changes := func(next http.Handler) http.Handler {
 		mux := http.NewServeMux()
 		mux.HandleFunc("POST /__document", func(w http.ResponseWriter, r *http.Request) {
@@ -202,11 +201,11 @@ func TestPanelDOMRequirementReader(t *testing.T) {
 		mux.Handle("/", next)
 		return mux
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, requirementReaderProbe), changes)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil, domProbeMiddleware(t, requirementReaderProbe), changes)
 	for _, width := range []int{1440, 390} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			putJSON(t, filepath.Join(root, "requirements.md"), document)
-			window, err := server.NewWindow(root, candidate, "", "")
+			window, err := server.NewWindow(root, "", run.RunID, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -216,8 +215,8 @@ func TestPanelDOMRequirementReader(t *testing.T) {
 			domResults(t, dump)
 		})
 	}
-	if after, _ := os.ReadFile(candidate); !bytes.Equal(original, after) {
-		t.Fatal("reader changed intake confirmation")
+	if after, err := f.Show(); err != nil || !reflect.DeepEqual(after.IntakeConfirmationReceipt, run.IntakeConfirmationReceipt) {
+		t.Fatal("reader changed the confirmed requirement binding", err)
 	}
 }
 
@@ -229,14 +228,16 @@ func TestPanelDOMRequirementRunSelection(t *testing.T) {
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
 	putJSON(t, filepath.Join(root, "alternate-requirements.md"), panelRequirement+"\n## 技术方案\n\n另一份独立绑定的方案。\n")
-	admission, _ := panelAdmission(t, root, "alternate-target", "zcode")
-	_, _, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: "工作",
-		Request: facade.StartRequest{RunID: "alternate-run", Provider: "zcode", VCS: "git", BaseSnapshot: panelGit(t, root, "rev-parse", "HEAD"), DefinitionSource: facade.DefaultDefinitionSource,
+	panelGit(t, root, "add", "alternate-requirements.md")
+	panelGit(t, root, "-c", "user.name=Panel Test", "-c", "user.email=panel@example.test", "commit", "-m", "Record alternate requirement")
+	admission, _ := panelAdmission(t, root, "alternate-target", host.Claude)
+	_, _, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作",
+		Request: app.StartRequest{RunID: "alternate-run", Provider: host.Claude, VCS: "git", BaseSnapshot: panelGit(t, root, "rev-parse", "HEAD"), DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "alternate-requirements.md")}, Admission: admission, Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, requirementRunSelectionProbe))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil, domProbeMiddleware(t, requirementRunSelectionProbe))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -291,10 +292,10 @@ const draft = JSON.stringify(work), revisions = JSON.stringify(baselineRev);
 q("#requirementBtn").click();
 await wait(() => q("#requirementContent").textContent.includes("原始HTML"));
 const content = q("#requirementContent"), panel = q("#requirementPanel");
-const actual = await (await fetch("/api/requirement?window=" + BOOT.window)).json();
+const actual = await (await fetch("/api/requirement?window=" + BOOT.window + "&runId=" + runID)).json();
 ok("real backend HTTP document arrives in UI without truncation", content.textContent === actual.content && actual.content.length > 2000);
 ok("HTML is inert text", !content.querySelector("div") && content.textContent.includes("<div>"));
-ok("intake is identified as unconfirmed", q("#requirementStatus").textContent.includes("尚未确认启动"));
+ok("unconfirmed file version is identified", q("#requirementStatus").textContent.includes("此版本尚未确认"));
 ok("reader has named controls and selectable body", q("#requirementBtn").getAttribute("aria-expanded") === "true" && document.activeElement === q("#requirementClose") && getComputedStyle(content).userSelect === "text");
 const rect = panel.getBoundingClientRect(), close = q("#requirementClose").getBoundingClientRect();
 ok("reader and close fit viewport including narrow screens", rect.left >= 0 && rect.right <= innerWidth + 1 && close.right <= innerWidth && close.top >= 0 && close.bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth);
@@ -319,14 +320,14 @@ await fetch("/__document", {method:"POST", body:"\n已恢复全文。\n"});
 await loadRequirement();
 ok("file restoration recovers in the same sidebar", content.textContent.includes("已恢复全文"));
 // Delayed replies exercise the reader's context guard independently of server timing.
-const get = api.get, oldMode = BOOT.mode, oldIntake = BOOT.intakePath;
+const get = api.get, oldRun = runID;
 let release;
 api.get = path => path.startsWith("/api/requirement") ? new Promise(resolve => { release = resolve; }) : get(path);
 const delayed = loadRequirement();
-BOOT.mode = "library"; BOOT.intakePath = ""; runID = ""; syncRequirementContext();
+runID = ""; syncRequirementContext();
 release(actual); await delayed;
 ok("late old-context response cannot populate library", !content.textContent && q("#requirementStatus").textContent.includes("配置库视图"));
-api.get = get; BOOT.mode = oldMode; BOOT.intakePath = oldIntake; syncRequirementContext();
+api.get = get; runID = oldRun; syncRequirementContext();
 await loadRequirement();
 q("#requirementClose").click();
 ok("close button is repeatable", panel.hidden);

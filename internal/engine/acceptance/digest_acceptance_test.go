@@ -13,9 +13,8 @@ import (
 	"bytes"
 	"testing"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-	definition "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/definition"
+	testWorkflow "formal-gates/internal/engine/testkit/workflow"
 )
 
 // TestAcceptanceDefinitionDigestSeparatedFromImplementationSide：handler ID
@@ -23,37 +22,35 @@ import (
 // DefinitionDigest 逐字节不变。
 func TestAcceptanceDefinitionDigestSeparatedFromImplementationSide(t *testing.T) {
 	t.Parallel()
-	_, canonicalBytes, canonicalDigest := compileWorkflow(t, definition.Workflow(), workflowRegistry(t))
-	if canonicalDigest != definition.WorkflowDefinitionDigest {
-		t.Fatalf("canonical digest = %s, want fixture identity %s", canonicalDigest, definition.WorkflowDefinitionDigest)
+	_, canonicalBytes, canonicalDigest := compileWorkflow(t, testWorkflow.Workflow(), workflowRegistry(t))
+	if canonicalDigest != testWorkflow.WorkflowDefinitionDigest {
+		t.Fatalf("canonical digest = %s, want fixture identity %s", canonicalDigest, testWorkflow.WorkflowDefinitionDigest)
 	}
 
 	// 变体一：同一批 HandlerID/封闭 ID 在另一个独立 registry 实例中再注册一次
 	// （实例相互独立，"同 ID 二次注册"只发生在跨实例维度——实现绑定侧换了个
 	// 实例，定义语义未动）。
-	_, instanceBytes, instanceDigest := compileWorkflow(t, definition.Workflow(), workflowRegistry(t))
+	_, instanceBytes, instanceDigest := compileWorkflow(t, testWorkflow.Workflow(), workflowRegistry(t))
 
-	// 变体二：registry 槽位描述差异——追加七类"已注册但定义未引用"的条目
-	// （含一个 runner 语义不同于任何 canonical handler 的多余 handler），
+	// 变体二：registry 槽位描述差异——追加五类"已注册但定义未引用"的条目
+	// （含一个定义未引用的 handler），
 	// 模拟实现集扩充/codec 侧内容差异：这些实现侧描述不进定义。
 	aug := workflowRegistry(t)
 	for _, reg := range []struct {
 		name string
 		fn   func() error
 	}{
-		{"handler", func() error { return aug.RegisterHandler("engine.impl.extra", authoring.RunnerDurableActivity) }},
+		{"handler", func() error { return aug.RegisterHandler("engine.impl.extra", definition.RunnerEngineLocal) }},
 		{"codec", func() error { return aug.RegisterCodec("codec.impl.extra") }},
 		{"predicate", func() error { return aug.RegisterPredicate("pred.impl.extra") }},
-		{"reconciler", func() error { return aug.RegisterReconciler("reconcile.impl.extra") }},
 		{"schema", func() error { return aug.RegisterSchema("schema.impl.extra") }},
 		{"operation", func() error { return aug.RegisterOperation("op.impl.extra") }},
-		{"askKind", func() error { return aug.RegisterAskKind("ask.impl.extra") }},
 	} {
 		if err := reg.fn(); err != nil {
 			t.Fatalf("register extra %s: %v", reg.name, err)
 		}
 	}
-	_, augBytes, augDigest := compileWorkflow(t, definition.Workflow(), aug)
+	_, augBytes, augDigest := compileWorkflow(t, testWorkflow.Workflow(), aug)
 
 	for _, row := range []struct {
 		name   string
@@ -73,29 +70,23 @@ func TestAcceptanceDefinitionDigestSeparatedFromImplementationSide(t *testing.T)
 }
 
 // TestAcceptanceDefinitionDigestSensitiveToDefinitionMutations：对
-// definition.Workflow() 逐类施加"仍合法"的语义变异（变异后必须编译成功，
+// testWorkflow.Workflow() 逐类施加"仍合法"的语义变异（变异后必须编译成功，
 // 否则用例夹具自身有缺陷），每类变异后 DefinitionDigest 必变，且各类变异
 // 之间互不碰撞（不同语义维度进入不同制品字段）。
 func TestAcceptanceDefinitionDigestSensitiveToDefinitionMutations(t *testing.T) {
 	t.Parallel()
 	reg := augmentedRegistry(t)
-	_, canonicalBytes, canonicalDigest := compileWorkflow(t, definition.Workflow(), reg)
-	if canonicalDigest != definition.WorkflowDefinitionDigest {
-		t.Fatalf("canonical digest = %s, want fixture identity %s (extra unused registrations must not shift bytes)", canonicalDigest, definition.WorkflowDefinitionDigest)
+	_, canonicalBytes, canonicalDigest := compileWorkflow(t, testWorkflow.Workflow(), reg)
+	if canonicalDigest != testWorkflow.WorkflowDefinitionDigest {
+		t.Fatalf("canonical digest = %s, want fixture identity %s (extra unused registrations must not shift bytes)", canonicalDigest, testWorkflow.WorkflowDefinitionDigest)
 	}
 
-	// renameJoinAnchor 是 join 语义变异：fan-out 的 join 锚点身份改变
-	// （fan.join → fan.join.alt），join policy 引用与下游依赖同步
-	// 迁移——图仍合法，join 锚点语义已不同。
-	renameJoinAnchor := func(d *compiler.Definition) {
+	// renameStep 改变步骤身份并同步下游依赖，图仍合法。
+	renameStep := func(d *definition.Definition) {
 		ji := stepIndex(t, d, "fan.join")
-		editStepHeader(d, ji, func(h *authoring.Header) { h.ID = "fan.join.alt" })
-		si := stepIndex(t, d, "fan.split")
-		split := d.Steps[si].(authoring.ParallelStep)
-		split.Join.JoinStep = "fan.join.alt"
-		d.Steps[si] = split
+		editStepHeader(d, ji, func(h *definition.Header) { h.ID = "fan.join.alt" })
 		ci := stepIndex(t, d, "report.cost")
-		cost := d.Steps[ci].(authoring.LocalStep)
+		cost := d.Steps[ci].(definition.LocalStep)
 		for i := range cost.Header.Dependencies {
 			if string(cost.Header.Dependencies[i]) == "fan.join" {
 				cost.Header.Dependencies[i] = "fan.join.alt"
@@ -106,72 +97,60 @@ func TestAcceptanceDefinitionDigestSensitiveToDefinitionMutations(t *testing.T) 
 
 	rows := []struct {
 		name   string
-		mutate func(d *compiler.Definition)
+		mutate func(d *definition.Definition)
 	}{
-		{"dependency", func(d *compiler.Definition) {
+		{"dependency", func(d *definition.Definition) {
 			// report.cost 增加对 review.worker 的依赖，图仍可达且无环。
 			i := stepIndex(t, d, "report.cost")
-			s := d.Steps[i].(authoring.LocalStep)
+			s := d.Steps[i].(definition.LocalStep)
 			s.Header.Dependencies = append(s.Header.Dependencies, "review.worker")
 			d.Steps[i] = s
 		}},
-		{"remove reachable dependency", func(d *compiler.Definition) {
-			// report.cost 仍依赖 fan.join，删 ask.decide 边不破坏可达性。
-			i := stepIndex(t, d, "report.cost")
-			if !dropDep(d, i, "ask.decide") {
+		{"remove reachable dependency", func(d *definition.Definition) {
+			// fan.join 仍依赖 fan.slice，删除另一条依赖不破坏可达性。
+			i := stepIndex(t, d, "fan.join")
+			if !dropDep(d, i, "fan.transport") {
 				t.Fatal("dependency not found")
 			}
 		}},
-		{"retry policy", func(d *compiler.Definition) {
+		{"retry policy", func(d *definition.Definition) {
 			i := stepIndex(t, d, "report.cost")
-			s := d.Steps[i].(authoring.LocalStep)
-			s.Retry = &authoring.RetryPolicy{MaxAttempts: 3}
+			s := d.Steps[i].(definition.LocalStep)
+			s.Retry = &definition.RetryPolicy{MaxAttempts: 3}
 			d.Steps[i] = s
 		}},
-		{"join policy mode", func(d *compiler.Definition) {
-			i := stepIndex(t, d, "fan.split")
-			s := d.Steps[i].(authoring.ParallelStep)
-			s.Join.Mode = authoring.JoinAny
-			d.Steps[i] = s
-		}},
-		{"failure policy mode", func(d *compiler.Definition) {
-			i := stepIndex(t, d, "fan.split")
-			s := d.Steps[i].(authoring.ParallelStep)
-			s.Failure.Mode = authoring.WaitAll
-			d.Steps[i] = s
-		}},
-		{"agent reason", func(d *compiler.Definition) {
+		{"agent reason", func(d *definition.Definition) {
 			i := stepIndex(t, d, "review.worker")
-			s := d.Steps[i].(authoring.AgentStep)
-			s.Reason = authoring.ReasonSemanticJudgment
+			s := d.Steps[i].(definition.AgentStep)
+			s.Reason = definition.ReasonSemanticJudgment
 			s.ReviewSeries = ""
 			d.Steps[i] = s
 		}},
-		{"agent review series", func(d *compiler.Definition) {
+		{"agent review series", func(d *definition.Definition) {
 			i := stepIndex(t, d, "review.worker")
-			s := d.Steps[i].(authoring.AgentStep)
-			s.ReviewSeries = authoring.ReviewSeriesUnaffiliated
+			s := d.Steps[i].(definition.AgentStep)
+			s.ReviewSeries = definition.ReviewSeriesUnaffiliated
 			d.Steps[i] = s
 		}},
-		{"schema id", func(d *compiler.Definition) {
-			i := stepIndex(t, d, "ask.decide")
-			s := d.Steps[i].(authoring.HumanAskStep)
-			s.RequestSchema = "schema.ask.decision.request.alt"
+		{"schema id", func(d *definition.Definition) {
+			i := stepIndex(t, d, "fan.transport")
+			s := d.Steps[i].(definition.HostActionStep)
+			s.Schema = "schema.candidate.review-range.alt"
 			d.Steps[i] = s
 		}},
-		{"handler id", func(d *compiler.Definition) {
+		{"handler id", func(d *definition.Definition) {
 			i := stepIndex(t, d, "entry.parse")
-			s := d.Steps[i].(authoring.LocalStep)
+			s := d.Steps[i].(definition.LocalStep)
 			s.Handler = "engine.entry.parse.alt"
 			d.Steps[i] = s
 		}},
-		{"join anchor semantics", renameJoinAnchor},
+		{"step identity", renameStep},
 	}
 
 	seen := map[string]string{canonicalDigest: "canonical"}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			def := definition.Workflow()
+			def := testWorkflow.Workflow()
 			row.mutate(def)
 			_, data, digest := compileWorkflow(t, def, reg)
 			if bytes.Equal(data, canonicalBytes) {

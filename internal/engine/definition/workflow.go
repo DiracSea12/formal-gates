@@ -1,68 +1,63 @@
-// Package definition 持有本项目唯一的 workflow definition authoring 源与
-// 同源生成入口（ADR-001 决策 4/6）：
-//
-//   - Workflow/Registry 是包内 authoring 定义表——显式步骤表经 authoring
-//     constructor 构造，registry 注册表覆盖定义引用的全部封闭 ID；
-//   - Generate 从定义表编译→编码→写盘，一次动作同时产出 canonical 制品
-//     definitions/workflow.json 与期望身份常量 identity_gen.go，禁止人工
-//     双写 digest。
-//
-// 本包不重复 encoder/compiler 的机械职责：canonical 形态在 encoder，图不变
-// 量与物化在 compiler；这里只有"定义内容本身"。
+// Package definition 持有工作流的静态步骤表、能力登记、图校验和规范编解码。
+// Generate 从同一编译结果生成 canonical 制品及其版本和摘要常量。
 package definition
 
-import (
-	"fmt"
-
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-)
+import "fmt"
 
 // Version 是 definition 版本信封。内容为完整拓扑
 // （definitions/workflow.json）；changed bytes 必须 bump。identity_gen.go
 // 的 WorkflowDefinitionVersion 与其同源。
-const Version authoring.DefinitionVersion = "28"
+const Version DefinitionVersion = "34"
+
+// NativeOperationMaxAttempts bounds execution of one native operation responsibility.
+const NativeOperationMaxAttempts = 2
+
+// Development step identities are shared by the canonical graph and its protocol roles.
+const (
+	DevelopmentPlanStep   = "development.plan"
+	DevelopmentRepairStep = "development.repair"
+)
 
 // entryNode 是定义的唯一入口节点（可达性校验的起点）。
-const entryNode authoring.NodeID = "entry"
+const entryNode NodeID = "entry"
 
 // Static work is carried by explicit handlers; dynamic obligations belong to
 // protocol State and are projected as RequiredTasks.
 var (
 	workflowHandlers = []struct {
-		id     authoring.HandlerID
-		runner authoring.RunnerKind
+		id     HandlerID
+		runner RunnerKind
 	}{
-		{"engine.entry.registered", authoring.RunnerEngineLocal},
-		{"engine.children.prepare", authoring.RunnerEngineLocal},
-		{"engine.children.publish", authoring.RunnerEngineLocal},
-		{authoring.HandlerReviewWorker, authoring.RunnerAgentWorker},
-		{authoring.HandlerReadinessPlan, authoring.RunnerAgentWorker},
-		{authoring.HandlerDevelopmentPlan, authoring.RunnerAgentWorker},
+		{"engine.entry.registered", RunnerEngineLocal},
+		{"engine.children.prepare", RunnerEngineLocal},
+		{"engine.children.publish", RunnerEngineLocal},
+		{HandlerReviewWorker, RunnerAgentWorker},
+		{HandlerReadinessPlan, RunnerAgentWorker},
+		{HandlerDevelopmentPlan, RunnerAgentWorker},
 
-		{authoring.HandlerDevelopmentBatch, authoring.RunnerAgentWorker},
-		{authoring.HandlerQADesign, authoring.RunnerAgentWorker},
-		{authoring.HandlerQAReview, authoring.RunnerAgentWorker},
-		{authoring.HandlerQAExecution, authoring.RunnerAgentWorker},
-		{authoring.HandlerValidationObservation, authoring.RunnerAgentWorker},
-		{authoring.HandlerGate, authoring.RunnerAgentWorker},
-		{authoring.HandlerRepair, authoring.RunnerAgentWorker},
-		{authoring.HandlerRepairVerify, authoring.RunnerAgentWorker},
-		{authoring.HandlerMergeResolve, authoring.RunnerAgentWorker},
-		{"engine.candidate.review-range", authoring.RunnerHostAdapter},
-		{"engine.workspace", authoring.RunnerHostAdapter},
-		{"engine.cleanup", authoring.RunnerHostAdapter},
-		{"engine.check", authoring.RunnerHostAdapter},
+		{HandlerDevelopmentBatch, RunnerAgentWorker},
+		{HandlerQADesign, RunnerAgentWorker},
+		{HandlerQAReview, RunnerAgentWorker},
+		{HandlerQAExecution, RunnerAgentWorker},
+		{HandlerValidationObservation, RunnerAgentWorker},
+		{HandlerGate, RunnerAgentWorker},
+		{HandlerRepair, RunnerAgentWorker},
+		{HandlerRepairVerify, RunnerAgentWorker},
+		{HandlerMergeResolve, RunnerAgentWorker},
+		{"engine.candidate.review-range", RunnerHostAdapter},
+		{"engine.workspace", RunnerHostAdapter},
+		{"engine.cleanup", RunnerHostAdapter},
+		{"engine.check", RunnerHostAdapter},
 	}
-	workflowCodecs     = []authoring.CodecID{"codec.any.in", "codec.any.out"}
-	workflowPredicates = []authoring.PredicateID{"pred.review.post"}
-	workflowSchemas    = []authoring.SchemaID{"schema.candidate.review-range", "schema.workspace", "schema.cleanup", "schema.check"}
-	workflowOperations = []authoring.OperationID{"op.candidate", "op.workspace", "op.cleanup", "op.check"}
+	workflowCodecs     = []CodecID{"codec.any.in", "codec.any.out"}
+	workflowPredicates = []PredicateID{"pred.review.post"}
+	workflowSchemas    = []SchemaID{"schema.candidate.review-range", "schema.workspace", "schema.cleanup", "schema.check"}
+	workflowOperations = []OperationID{"op.candidate", "op.workspace", "op.cleanup", "op.check"}
 )
 
-// Registry 返回注册了定义引用的全部封闭 ID 的 registry；条目不携带实现。
-func Registry() *compiler.Registry {
-	reg := compiler.NewRegistry()
+// WorkflowRegistry 返回工作流引用的全部封闭 ID；条目不携带实现。
+func WorkflowRegistry() *Registry {
+	reg := NewRegistry()
 	for _, h := range workflowHandlers {
 		must(h.id, reg.RegisterHandler(h.id, h.runner))
 	}
@@ -81,71 +76,70 @@ func Registry() *compiler.Registry {
 	return reg
 }
 
-// Workflow 经 authoring constructor 构造定义表。每次调用产生全新实例；
-// 表内容是编译期常量，constructor 失败只可能是本表自身缺陷，直接 panic。
-func Workflow() *compiler.Definition {
-	registered, err := authoring.NewLocalStep(header("entry.registered", "entry"), typedIO(),
-		authoring.LocalSpec{Handler: "engine.entry.registered"})
+// Workflow 从静态步骤表构造一份新的工作流定义。
+func Workflow() *Definition {
+	registered, err := NewLocalStep(header("entry.registered", "entry"), typedIO(),
+		LocalSpec{Handler: "engine.entry.registered"})
 	must("entry.registered", err)
-	review, err := authoring.NewAgentStep(header("review.worker", "review", "entry.registered"),
-		reviewIO(), authoring.AgentSpec{
-			Handler: authoring.HandlerReviewWorker, Reason: authoring.ReasonIndependentReview,
-			ReviewSeries: authoring.ReviewSeriesProductReview, Timeout: 0,
+	review, err := NewAgentStep(header("review.worker", "review", "entry.registered"),
+		reviewIO(), AgentSpec{
+			Handler: HandlerReviewWorker, Reason: ReasonIndependentReview,
+			ReviewSeries: ReviewSeriesProductReview, Timeout: 0,
 		})
 	must("review.worker", err)
 	// Readiness includes the structured granularity proposal for route confirmation.
-	readiness, err := authoring.NewAgentStep(header("review.readiness", "review", "review.worker"),
-		reviewIO(), authoring.AgentSpec{
-			Handler: authoring.HandlerReadinessPlan, Reason: authoring.ReasonIndependentReview,
-			ReviewSeries: authoring.ReviewSeriesStartReadiness, Timeout: 0,
+	readiness, err := NewAgentStep(header("review.readiness", "review", "review.worker"),
+		reviewIO(), AgentSpec{
+			Handler: HandlerReadinessPlan, Reason: ReasonIndependentReview,
+			ReviewSeries: ReviewSeriesStartReadiness, Timeout: 0,
 		})
 	must("review.readiness", err)
-	plan, err := authoring.NewAgentStep(header("development.plan", "development", "review.readiness"), reviewIO(), authoring.AgentSpec{
-		Handler: authoring.HandlerDevelopmentPlan, Reason: authoring.ReasonCreativeImplementation,
-		Timeout: 0, Retry: &authoring.RetryPolicy{MaxAttempts: 2},
+	plan, err := NewAgentStep(header(DevelopmentPlanStep, "development", "review.readiness"), reviewIO(), AgentSpec{
+		Handler: HandlerDevelopmentPlan, Reason: ReasonCreativeImplementation,
+		Timeout: 0,
 	})
-	must("development.plan", err)
-	prepare, err := authoring.NewLocalStep(header("children.prepare", "children", "development.plan"), typedIO(), authoring.LocalSpec{Handler: "engine.children.prepare"})
+	must(DevelopmentPlanStep, err)
+	prepare, err := NewLocalStep(header("children.prepare", "children", DevelopmentPlanStep), typedIO(), LocalSpec{Handler: "engine.children.prepare"})
 	must("children.prepare", err)
-	workspace, err := authoring.NewHostActionStep(header("children.workspace", "children", "children.prepare"), typedIO(), authoring.HostActionSpec{Handler: "engine.workspace", Boundary: authoring.BoundaryExternalCapability, Operation: "op.workspace", Schema: "schema.workspace", Timeout: 0})
+	workspace, err := NewHostActionStep(header("children.workspace", "children", "children.prepare"), typedIO(), HostActionSpec{Handler: "engine.workspace", Boundary: BoundaryExternalCapability, Operation: "op.workspace", Schema: "schema.workspace", Timeout: 0})
 	must("children.workspace", err)
-	publish, err := authoring.NewLocalStep(header("children.publish", "children", "children.workspace"), typedIO(), authoring.LocalSpec{Handler: "engine.children.publish"})
+	publish, err := NewLocalStep(header("children.publish", "children", "children.workspace"), typedIO(), LocalSpec{Handler: "engine.children.publish"})
 	must("children.publish", err)
-	steps := []authoring.Step{registered, review, readiness, plan, prepare, workspace, publish}
+	steps := []Step{registered, review, readiness, plan, prepare, workspace, publish}
 	for _, spec := range []struct {
 		id, handler string
-		reason      authoring.NonProgrammableReason
+		reason      NonProgrammableReason
 	}{
-		{"development.worker", authoring.HandlerDevelopmentBatch, authoring.ReasonCreativeImplementation},
-		{"qa.design", authoring.HandlerQADesign, authoring.ReasonSemanticJudgment},
-		{"qa.review", authoring.HandlerQAReview, authoring.ReasonIndependentReview},
-		{"qa.execution", authoring.HandlerQAExecution, authoring.ReasonSemanticJudgment},
-		{"validation.observation", authoring.HandlerValidationObservation, authoring.ReasonSemanticJudgment},
-		{"validation.gate", authoring.HandlerGate, authoring.ReasonIndependentReview},
-		{"development.repair", authoring.HandlerRepair, authoring.ReasonCreativeImplementation},
-		{"repair.verification", authoring.HandlerRepairVerify, authoring.ReasonSemanticJudgment},
-		{"merge.resolve", authoring.HandlerMergeResolve, authoring.ReasonCreativeImplementation},
+		{"development.worker", HandlerDevelopmentBatch, ReasonCreativeImplementation},
+		{"qa.design", HandlerQADesign, ReasonSemanticJudgment},
+		{"qa.review", HandlerQAReview, ReasonIndependentReview},
+		{"qa.execution", HandlerQAExecution, ReasonSemanticJudgment},
+		{"validation.observation", HandlerValidationObservation, ReasonSemanticJudgment},
+		{"validation.gate", HandlerGate, ReasonIndependentReview},
+		{DevelopmentRepairStep, HandlerRepair, ReasonCreativeImplementation},
+		{"repair.verification", HandlerRepairVerify, ReasonSemanticJudgment},
+		{"merge.resolve", HandlerMergeResolve, ReasonCreativeImplementation},
 	} {
-		payload := authoring.AgentSpec{Handler: authoring.HandlerID(spec.handler), Reason: spec.reason, Timeout: 0, Retry: &authoring.RetryPolicy{MaxAttempts: 2}}
-		if spec.reason == authoring.ReasonIndependentReview {
-			payload.ReviewSeries = authoring.ReviewSeriesUnaffiliated
+		payload := AgentSpec{Handler: HandlerID(spec.handler), Reason: spec.reason, Timeout: 0}
+		if spec.reason == ReasonIndependentReview {
+			payload.ReviewSeries = ReviewSeriesUnaffiliated
 		}
-		step, err := authoring.NewAgentStep(header(spec.id, "validation", "development.plan"), reviewIO(), payload)
+		step, err := NewAgentStep(header(spec.id, "validation", DevelopmentPlanStep), reviewIO(), payload)
 		must(spec.id, err)
 		steps = append(steps, step)
 	}
-	candidate, err := authoring.NewHostActionStep(header("candidate.materialize", "validation", "development.plan"), typedIO(), authoring.HostActionSpec{Handler: "engine.candidate.review-range", Boundary: authoring.BoundaryExternalCapability, Operation: "op.candidate", Schema: "schema.candidate.review-range", Timeout: 0})
+	candidate, err := NewHostActionStep(header("candidate.materialize", "validation", DevelopmentPlanStep), typedIO(), HostActionSpec{Handler: "engine.candidate.review-range", Boundary: BoundaryExternalCapability, Operation: "op.candidate", Schema: "schema.candidate.review-range", Timeout: 0})
 	must("candidate.materialize", err)
 	steps = append(steps, candidate)
 	for _, name := range []string{"workspace", "cleanup"} {
-		step, err := authoring.NewHostActionStep(header(name+".materialize", "validation", "development.plan"), typedIO(), authoring.HostActionSpec{Handler: authoring.HandlerID("engine." + name), Boundary: authoring.BoundaryExternalCapability, Operation: authoring.OperationID("op." + name), Schema: authoring.SchemaID("schema." + name), Timeout: 0})
+		step, err := NewHostActionStep(header(name+".materialize", "validation", DevelopmentPlanStep), typedIO(), HostActionSpec{Handler: HandlerID("engine." + name), Boundary: BoundaryExternalCapability, Operation: OperationID("op." + name), Schema: SchemaID("schema." + name), Timeout: 0})
 		must(name, err)
 		steps = append(steps, step)
 	}
-	check, err := authoring.NewHostActionStep(header("check.execute", "validation", "development.plan"), typedIO(), authoring.HostActionSpec{Handler: "engine.check", Boundary: authoring.BoundaryExternalCapability, Operation: "op.check", Schema: "schema.check", Timeout: 0})
+	check, err := NewHostActionStep(header("check.execute", "validation", DevelopmentPlanStep), typedIO(), HostActionSpec{Handler: "engine.check", Boundary: BoundaryExternalCapability, Operation: "op.check", Schema: "schema.check", Timeout: 0})
 	must("check.execute", err)
 	steps = append(steps, check)
-	return &compiler.Definition{Version: Version, EntryNode: entryNode, Steps: steps}
+	return &Definition{Version: Version, EntryNode: entryNode, Steps: steps}
 }
 
 // must 把定义表/注册表的构造错误转为 panic：表内容是编译期常量，失败即
@@ -156,27 +150,27 @@ func must(id any, err error) {
 	}
 }
 
-func header(id, node string, deps ...string) authoring.Header {
-	ds := make([]authoring.StepID, 0, len(deps))
+func header(id, node string, deps ...string) Header {
+	ds := make([]StepID, 0, len(deps))
 	for _, d := range deps {
-		ds = append(ds, authoring.StepID(d))
+		ds = append(ds, StepID(d))
 	}
-	return authoring.Header{
-		ID:                authoring.StepID(id),
-		NodeID:            authoring.NodeID(node),
+	return Header{
+		ID:                StepID(id),
+		NodeID:            NodeID(node),
 		Dependencies:      ds,
 		DefinitionVersion: Version,
 	}
 }
 
 // typedIO 构造共享输入输出 codec 引用。
-func typedIO() authoring.IO {
-	return authoring.IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out"}
+func typedIO() IO {
+	return IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out"}
 }
 
 // reviewIO 构造 agent 步的 codec 与 worker result 后置谓词引用。
-func reviewIO() authoring.IO {
+func reviewIO() IO {
 	review := typedIO()
-	review.Postconditions = []authoring.PredicateRef{{ID: "pred.review.post"}}
+	review.Postconditions = []PredicateRef{{ID: "pred.review.post"}}
 	return review
 }

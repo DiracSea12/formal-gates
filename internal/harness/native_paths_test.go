@@ -3,20 +3,25 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"formal-gates/internal/settings"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/settings"
 )
 
 func nativePathsFixture(t *testing.T) (string, func(string, string) string) {
@@ -46,13 +51,19 @@ func nativePathsFixture(t *testing.T) (string, func(string, string) string) {
 		if err := os.Mkdir(job, 0700); err != nil {
 			t.Fatal(err)
 		}
-		material := worker.Material{Input: protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, VCS: "git", Handler: "engine.development.batch.v6", Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: workspace}, Development: &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{Artifacts: []string{artifact}}}}}}
+		material := worker.Material{Input: workflow.WorkerInput{
+			InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, VCS: "git", Handler: "engine.development.batch.v6",
+			Provider: "claude", Pending: workflow.PendingAction{ActionID: name},
+			Validation: &workflow.ValidationInput{
+				Workspace: &workflow.NativeResource{Path: workspace}, Development: &workflow.DevelopmentInput{Batch: plan.DevelopmentBatch{Artifacts: []string{artifact}}},
+			},
+		}}
 		materialPath := filepath.Join(job, "material.json")
 		body, _ := json.Marshal(material)
 		if err := os.WriteFile(materialPath, body, 0600); err != nil {
 			t.Fatal(err)
 		}
-		request := map[string]any{"workspace": workspace, "read_only": false, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath}, "runId": name}}
+		request := map[string]any{"workspace": workspace, "read_only": false, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": name}, "runId": name}}
 		if err := writeAtomicJSON(filepath.Join(job, "native-request.json"), request); err != nil {
 			t.Fatal(err)
 		}
@@ -77,17 +88,17 @@ func TestNativeTerminalPathsPreserveSharedWorkspaceAndOriginalSource(t *testing.
 		}
 	}
 	for _, directory := range []string{left, right} {
-		if err := submitTerminalPathFixture(t, directory); err != nil {
+		if err := submitTerminalPathFixture(t, directory, ExecutionServices{WorkspacePaths: fixtureWorkspacePaths}); err != nil {
 			t.Fatal(err)
 		}
 		source, err := evidenceSource(directory, "fixture", "session", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := verifyNativeSource(directory, source, "fixture"); err != nil {
+		if _, err := verifyNativeSource(directory, source, "fixture", ExecutionServices{}); err != nil {
 			t.Fatal(err)
 		}
-		if !valuesEqual(getOf(getOf(source, "effects"), "paths"), []any{"left.txt", "right.txt"}) {
+		if !proofcodec.ValuesEqual(getOf(getOf(source, "effects"), "paths"), []any{"left.txt", "right.txt"}) {
 			t.Fatal("workspace diff was filtered by an individual batch", source)
 		}
 		if err := writeAtomicJSON(filepath.Join(directory, "exit.json"), map[string]any{"exit_code": 0}); err != nil {
@@ -97,12 +108,12 @@ func TestNativeTerminalPathsPreserveSharedWorkspaceAndOriginalSource(t *testing.
 			t.Fatal(err)
 		}
 		recovered, err := evidenceSource(directory, "fixture", "session", nil)
-		if err != nil || !valuesEqual(source, recovered) {
+		if err != nil || !proofcodec.ValuesEqual(source, recovered) {
 			t.Fatal("lost response absorbed later workspace changes", err)
 		}
 		effects := objectOrEmpty(recovered["effects"])
 		effects["workspace"] = filepath.Join(workspace, "other")
-		if err := verifyNativeSource(directory, recovered, "fixture"); err == nil {
+		if _, err := verifyNativeSource(directory, recovered, "fixture", ExecutionServices{}); err == nil {
 			t.Fatal("source ignored the captured workspace binding")
 		}
 		if err := os.Remove(filepath.Join(workspace, "later.txt")); err != nil {
@@ -111,7 +122,58 @@ func TestNativeTerminalPathsPreserveSharedWorkspaceAndOriginalSource(t *testing.
 	}
 }
 
-func TestNativeTerminalPathsMissingAtCompletedExitNeverRecapture(t *testing.T) {
+func TestNativeTerminalPathsFollowAcceptedContextAndRetainOriginalProof(t *testing.T) {
+	workspace, _ := nativePathsFixture(t)
+	directory := t.TempDir()
+	request := map[string]any{"workspace": workspace, "read_only": true, "engine": map[string]any{"execution": fixtureOperation(directory).Ref}}
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := claimJob(directory, request); err != nil {
+		t.Fatal(err)
+	}
+	original := readBytes(t, filepath.Join(directory, "native-request.json"))
+	var originalRequest map[string]any
+	if err := json.Unmarshal(original, &originalRequest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "left.txt"), []byte("accepted continuation\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	services := ExecutionServices{
+		Context: func(string) (workflow.WorkerInput, error) {
+			return workflow.WorkerInput{Handler: "engine.development.batch.v6", Validation: &workflow.ValidationInput{Development: &workflow.DevelopmentInput{}}}, nil
+		},
+		WorkspacePaths: func(actual map[string]any) ([]string, error) {
+			calls++
+			if !hostEvidenceEqual(actual, originalRequest) {
+				t.Fatal("path capture changed signed input")
+			}
+			return vcs.NewNative(workspace, "git", nil).ChangedPaths()
+		},
+	}
+	facts, err := nativePathEvidence(directory, `{"message":"original"}`, true, services)
+	if err != nil || facts == nil || !reflect.DeepEqual(facts.Paths, []string{"left.txt"}) {
+		t.Fatal(facts, err)
+	}
+	services.Context = func(string) (workflow.WorkerInput, error) {
+		return workflow.WorkerInput{}, errors.New("retired execution cannot use current context")
+	}
+	services.WorkspacePaths = func(map[string]any) ([]string, error) {
+		t.Fatal("retired proof recaptured later workspace")
+		return nil, nil
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "later.txt"), []byte("later writer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := nativePathEvidence(directory, `{"message":"original"}`, true, services)
+	if err != nil || !reflect.DeepEqual(facts, repeated) || calls != 1 || !bytes.Equal(original, readBytes(t, filepath.Join(directory, "native-request.json"))) {
+		t.Fatal("original context/proof changed", repeated, err)
+	}
+}
+
+func TestNativeTerminalPathsRejectMissingOriginalEvidence(t *testing.T) {
 	workspace, job := nativePathsFixture(t)
 	directory := job("completed", "left.txt")
 	if err := writeAtomicJSON(filepath.Join(directory, "exit.json"), map[string]any{"exit_code": 0}); err != nil {
@@ -124,33 +186,82 @@ func TestNativeTerminalPathsMissingAtCompletedExitNeverRecapture(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(actual, []string{"future.txt"}) {
 		t.Fatal("negative control lacks real later diff", actual, err)
 	}
-	if err := submitTerminalPathFixture(t, directory); err == nil || !strings.Contains(err.Error(), "terminated") {
-		t.Fatal("completed exit was allowed to recapture future state", err)
+	queries := 0
+	services := ExecutionServices{WorkspacePaths: func(map[string]any) ([]string, error) {
+		queries++
+		return actual, nil
+	}}
+	const answer = `{"interruptionReason":"Path evidence fixture ended"}`
+	if _, err := nativePathEvidence(directory, answer, false, services); err == nil || !strings.Contains(err.Error(), "original native terminal path facts are missing") {
+		t.Fatal("recovery did not reject missing original path facts", err)
 	}
-	for _, file := range []string{nativePathsFile, "answer.raw.txt"} {
+	err = submitTerminalPathFixture(t, directory, services)
+	var missing *os.PathError
+	if !errors.As(err, &missing) || !os.IsNotExist(err) || missing.Path != filepath.Join(directory, "request.json") {
+		t.Fatal("capture accepted an exit without its issued request", err)
+	}
+	if queries != 0 {
+		t.Fatalf("missing original evidence allowed %d queries of future workspace state", queries)
+	}
+	for _, file := range []string{nativePathsFile, "answer.json", "answer.raw.txt"} {
 		if _, err := os.Stat(filepath.Join(directory, file)); !os.IsNotExist(err) {
 			t.Fatal("recovery created completion evidence", file, err)
 		}
 	}
 }
 
+func TestBorrowedNativeTerminalPathsUseOriginalWriterFactsOnRecovery(t *testing.T) {
+	workspace, job := nativePathsFixture(t)
+	directory := job("writers", "guide.csv")
+	calls := 0
+	query := func(request map[string]any) ([]string, error) {
+		calls++
+		if textOf(request["workspace"]) != workspace || textOf(getOf(request["engine"], "runId")) != "writers" {
+			t.Fatal("path query lost original execution identity", request)
+		}
+		return vcs.NewNative(workspace, "git", nil).WithRecords("notes.csv").ChangedPaths()
+	}
+	for _, name := range []string{"notes.csv", "guide.csv", "NOTES"} {
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte("written\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := submitTerminalPathFixture(t, directory, ExecutionServices{WorkspacePaths: query}); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false, ExecutionServices{})
+	if err != nil || !reflect.DeepEqual(facts.Paths, []string{"NOTES", "guide.csv"}) {
+		t.Fatal("writer classification lost developer or unknown input", facts, err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "later.txt"), []byte("later writer"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false, ExecutionServices{})
+	if err != nil || !reflect.DeepEqual(facts, recovered) {
+		t.Fatal("terminal recovery reclassified its original path evidence", recovered, err)
+	}
+	if calls != 1 {
+		t.Fatalf("recovery queried current writer facts %d times", calls)
+	}
+}
+
 func TestNativeTerminalPathsBindOriginalRequestAndSubmittedSemantics(t *testing.T) {
 	_, job := nativePathsFixture(t)
 	directory := job("empty", "left.txt")
-	if err := submitTerminalPathFixture(t, directory); err != nil {
+	if err := submitTerminalPathFixture(t, directory, ExecutionServices{WorkspacePaths: fixtureWorkspacePaths}); err != nil {
 		t.Fatal(err)
 	}
-	facts, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false)
+	facts, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false, ExecutionServices{})
 	if err != nil || facts.Paths == nil || len(facts.Paths) != 0 {
 		t.Fatal("captured empty diff must be an explicit empty array", facts, err)
 	}
-	if _, err := nativePathEvidence(directory, `{"changed":true}`, false); err == nil {
+	if _, err := nativePathEvidence(directory, `{"changed":true}`, false, ExecutionServices{}); err == nil {
 		t.Fatal("captured facts accepted another native answer")
 	}
 	if err := os.WriteFile(filepath.Join(directory, "native-request.json"), []byte(`{"workspace":"different","read_only":false,"engine":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false); err == nil {
+	if _, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false, ExecutionServices{}); err == nil {
 		t.Fatal("captured facts accepted another native request")
 	}
 }
@@ -186,6 +297,12 @@ func TestWhiteboxTerminalPathsIncludeCommittedMaterialsAndActualRemovals(t *test
 		t.Fatal(err)
 	}
 	material.Input.Handler = "engine.qa.design.v6"
+	material.Input.Validation.Manifest = qa.AcceptanceManifest{
+		Binding: qa.ManifestBinding{ReviewKind: qa.ReviewWhitebox},
+		Sources: []string{"materials"},
+		Points:  []qa.AcceptancePoint{{PointID: "retained", ObservableBehavior: "Read the committed test material", Oracle: "The original assertion is present"}},
+	}
+	material.Input.Validation.SourcePoints = []workflow.SourcePoint{{SourceID: "materials", PointID: "retained"}}
 	material.Input.Validation.Workspace.Source = base
 	material.Input.Validation.ReviewBase = base
 	body, err = json.Marshal(material)
@@ -195,14 +312,22 @@ func TestWhiteboxTerminalPathsIncludeCommittedMaterialsAndActualRemovals(t *test
 	if err := os.WriteFile(materialPath, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := submitTerminalPathFixture(t, directory); err != nil {
+	design := map[string]any{
+		"cases": []any{map[string]any{
+			"scenario":   "SUCCESS",
+			"operations": []any{map[string]any{"kind": "ARGV", "argv": []string{"git", "show", "HEAD:retained_test.txt"}}},
+			"oracle":     "Exit successfully and print exactly assert actual behavior followed by a newline.",
+		}},
+		"coverage": [][]int{{1}},
+	}
+	if err := submitTerminalPathAnswer(t, directory, design, ExecutionServices{WorkspacePaths: fixtureWorkspacePaths}); err != nil {
 		t.Fatal(err)
 	}
 	answer, err := os.ReadFile(filepath.Join(directory, "answer.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts, err := nativePathEvidence(directory, string(answer), false)
+	facts, err := nativePathEvidence(directory, string(answer), false, ExecutionServices{})
 	if err != nil || !reflect.DeepEqual(facts.Paths, []string{"removed_test.txt", "retained_test.txt"}) {
 		t.Fatalf("semantic revision lost committed test materials: %+v %v", facts, err)
 	}
@@ -217,10 +342,10 @@ func TestWhiteboxTerminalPathsIncludeCommittedMaterialsAndActualRemovals(t *test
 	if err := os.WriteFile(materialPath, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := submitTerminalPathFixture(t, directory); err != nil {
+	if err := submitTerminalPathAnswer(t, directory, design, ExecutionServices{WorkspacePaths: fixtureWorkspacePaths}); err != nil {
 		t.Fatal(err)
 	}
-	facts, err = nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false)
+	facts, err = nativePathEvidence(directory, string(answer), false, ExecutionServices{})
 	if err != nil || !reflect.DeepEqual(facts.Paths, []string{"added_test.txt", "retained_test.txt"}) {
 		t.Fatalf("complete material diff retained a file deleted back to development: %+v %v", facts, err)
 	}
@@ -230,20 +355,34 @@ func TestWhiteboxTerminalPathsIncludeCommittedMaterialsAndActualRemovals(t *test
 	if err := os.WriteFile(filepath.Join(workspace, "later_test.txt"), []byte("later\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, false)
+	recovered, err := nativePathEvidence(directory, string(answer), false, ExecutionServices{})
 	if err != nil || !reflect.DeepEqual(facts, recovered) {
 		t.Fatal("recovery changed original complete paths", recovered, err)
 	}
 }
 
-func submitTerminalPathFixture(t *testing.T, directory string) error {
+func submitTerminalPathFixture(t *testing.T, directory string, services ExecutionServices) error {
 	t.Helper()
-	request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeSemanticTool, "arguments": map[string]any{"interruptionReason": "Path evidence fixture ended"}}})
-	var out, errout bytes.Buffer
-	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
-		return fmt.Errorf("native tools: %s", &errout)
+	return submitTerminalPathAnswer(t, directory, map[string]any{"interruptionReason": "Path evidence fixture ended"}, services)
+}
+
+func submitTerminalPathAnswer(t *testing.T, directory string, answer map[string]any, services ExecutionServices) error {
+	t.Helper()
+	request := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeSemanticTool, "arguments": answer}}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
 	}
-	return writeSubmittedAnswer(directory)
+	response := readNativeToolReplies(t, directory, string(body)+"\n", 1)
+	reply, err := decodeNativeJSON([]byte(response))
+	if err != nil {
+		return err
+	}
+	if _, _, submitted := nativeSemanticCall(request, getOf(reply, "result")); intOf(getOf(reply, "id")) != 1 || !submitted {
+		return fmt.Errorf("test semantic submission was rejected: %s", response)
+	}
+	_, err = writeSubmittedAnswer(directory, "", services)
+	return err
 }
 
 func TestNativePathFreezePreservesSelectedPathsAndCurrentProof(t *testing.T) {
@@ -323,7 +462,7 @@ func TestNativePathFreezePreservesSelectedPathsAndCurrentProof(t *testing.T) {
 			if err != nil || fresh.Values.Native[provider+"Home"] != resolveNativePath(bHome) || fresh.Values.Native[provider+"ConfigRoot"] != resolveNativePath(bRoot) {
 				t.Fatal("fresh run did not resolve B", fresh, err)
 			}
-			maintenance, err := impl.capture()
+			maintenance, err := impl.binding(fresh.Values)
 			if err != nil || getOf(maintenance["launch"], "executable") != resolveNativePath(filepath.Join(bBin, provider)) || !reflect.DeepEqual(maintenance["environment"], map[string]any{"HOME": resolveNativePath(bHome), envKey: resolveNativePath(bRoot)}) {
 				t.Fatal("maintenance capture did not use current mapper", maintenance, err)
 			}
@@ -398,6 +537,7 @@ func TestNativePathFreezePreservesHomePrecedenceAndSources(t *testing.T) {
 func TestClaudeArgumentsRequireFrozenConfigRoot(t *testing.T) {
 	root := t.TempDir()
 	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	frozenSettings := []byte(`{"permissions":{"deny":["mcp__gatetasks__workspace"]}}`)
 	for _, directory := range []string{a, b} {
 		if err := os.Mkdir(directory, 0700); err != nil {
 			t.Fatal(err)
@@ -406,17 +546,78 @@ func TestClaudeArgumentsRequireFrozenConfigRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(a, "settings.json"), frozenSettings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := claudePaths.binding(settings.Values{Native: map[string]string{
+		"claudeExecutable": executable, "claudeHome": root, "claudeConfigRoot": a,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CLAUDE_CONFIG_DIR", b)
 	t.Setenv("HOME", b)
-	args, cwd, err := claudeArguments(map[string]any{"identity": "original-session"}, root, map[string]any{"executable": "frozen-executable"}, root, map[string]string{"CLAUDE_CONFIG_DIR": a}, "exact prompt")
-	if err != nil || cwd != root {
-		t.Fatal(args, cwd, err)
+	directory := t.TempDir()
+	ref := fixtureOperation(directory).Ref
+	material := filepath.Join(directory, "material.json")
+	materialBytes := []byte(`{"prompt":"exact prompt"}`)
+	if err := os.WriteFile(material, materialBytes, 0600); err != nil {
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(args[len(args)-2:], []string{"--resume", "original-session"}) || argsFlag(args, "--settings") != "" {
-		t.Fatal("arguments lost frozen config root/session", args)
+	proof, problem := proofcodec.FileProof(material)
+	if problem != "" {
+		t.Fatal(problem)
 	}
-	if _, _, err := claudeArguments(map[string]any{}, root, map[string]any{"executable": "frozen-executable"}, root, map[string]string{}, "prompt"); err == nil {
-		t.Fatal("missing frozen root used ambient environment")
+	request := map[string]any{
+		"provider": "claude", "prompt": "exact prompt", "workspace": root, "read_only": true, "binding": binding,
+		"model": "sonnet", "reasoning_effort": "high",
+		"engine": map[string]any{"execution": ref, "workerMaterial": map[string]any{"path": material, "digest": "sha256:" + proof.SHA256}},
+	}
+	requestPath := filepath.Join(directory, "native-request.json")
+	if err := writeAtomicJSON(requestPath, request); err != nil {
+		t.Fatal(err)
+	}
+	original := readBytes(t, requestPath)
+	saved, err := readJSONFile(requestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := nativeExecutionBinding(saved, func() (map[string]any, error) {
+		t.Fatal("issued execution resolved the ambient binding")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, environment := objectOrEmpty(getOf(frozen, "launch")), nativeBindingEnvironment(frozen)
+	args, cwd, err := claudeArguments(saved, directory, launch, root, environment, "exact prompt")
+	mcpPath := filepath.Join(directory, "mcp-config.json")
+	want := []string{executable, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--include-hook-events", "--permission-prompt-tool", "stdio", "--tools", "AskUserQuestion",
+		"--strict-mcp-config", "--mcp-config", mcpPath, "--model", "sonnet", "--effort", "high"}
+	if err != nil || cwd != root || !slices.Equal(args, want) {
+		t.Fatalf("new execution argv or workspace differs: %v %q %v", args, cwd, err)
+	}
+	childEnv := nativeChildEnvironment(environment)
+	if !slices.Contains(childEnv, "CLAUDE_CONFIG_DIR="+a) || slices.Contains(childEnv, "CLAUDE_CONFIG_DIR="+b) {
+		t.Fatalf("native execution did not use its frozen configuration: %v", environment)
+	}
+	mcp, err := readJSONFile(mcpPath)
+	server := getOf(getOf(mcp, "mcpServers"), "gatetasks")
+	if err != nil || getOf(server, "command") != executable || getOf(server, "alwaysLoad") != true ||
+		!slices.Equal(extractArgs(getOf(server, "args")), []string{"harness", "native-tools", directory}) {
+		t.Fatalf("new invocation lost its original job bridge: %v, %v", mcp, err)
+	}
+	if !bytes.Equal(original, readBytes(t, requestPath)) || !bytes.Equal(materialBytes, readBytes(t, material)) ||
+		!bytes.Equal(frozenSettings, readBytes(t, filepath.Join(a, "settings.json"))) {
+		t.Fatal("preparing the execution changed signed input or frozen settings")
+	}
+	if _, _, err := claudeArguments(saved, directory, launch, root, map[string]string{}, "exact prompt"); err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG: frozen native paths required") {
+		t.Fatal("missing frozen root did not reject ambient configuration", err)
 	}
 }
 
@@ -436,7 +637,10 @@ func TestDSHPathFreezeCarriesEnvironmentToNativeSession(t *testing.T) {
 		}
 	}
 	records := filepath.Join(root, "calls.jsonl")
-	quoted := func(v string) string { body, _ := json.Marshal(v); return string(body) }
+	quoted := func(v string) string {
+		body, _ := json.Marshal(v)
+		return string(body)
+	}
 	script := "#!" + python + "\n" + `import json,os,sys
 expected_home = ` + quoted(resolveNativePath(home)) + `
 expected_root = ` + quoted(resolveNativePath(config)) + `
@@ -492,7 +696,7 @@ for line in sys.stdin:
 			t.Fatal(err)
 		}
 		directory := t.TempDir()
-		result, err := dshExecute(map[string]any{"binding": binding, "workspace": workspace, "read_only": true, "identity": session}, directory, true)
+		result, err := dshExecute(map[string]any{"binding": binding, "workspace": workspace, "read_only": true, "identity": session}, directory, true, ExecutionServices{})
 		if err != nil || result["model_calls"] != 0 {
 			t.Fatal("native probe", result, err)
 		}
@@ -522,7 +726,7 @@ for line in sys.stdin:
 }
 
 func TestNativeFrozenPathsKeepEditableBoundary(t *testing.T) {
-	for _, field := range []string{"claudeConfigRoot", "codexConfigRoot", "dshHome", "dshConfigRoot", "cursorConfigRoot", "cursorDataRoot", "cursorCompileCache", "cursorCredentialStore"} {
+	for _, field := range []string{"claudeConfigRoot", "codexConfigRoot", "dshHome", "dshConfigRoot", "cursorConfigRoot", "cursorDataRoot", "cursorCompileCache", "cursorCredentialStore", "cursorAppData", "workbuddyCLIConfigRoot"} {
 		t.Run(field, func(t *testing.T) {
 			root, home := t.TempDir(), t.TempDir()
 			if err := os.Mkdir(filepath.Join(root, ".gates"), 0700); err != nil {
@@ -558,5 +762,43 @@ func TestNativeBindingRejectsIncompleteFrozenPaths(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func fixtureWorkspacePaths(request map[string]any) ([]string, error) {
+	materialPath := textOf(getOf(getOf(request["engine"], "workerMaterial"), "path"))
+	body, err := os.ReadFile(materialPath)
+	if err != nil {
+		return nil, err
+	}
+	var material worker.Material
+	if err := json.Unmarshal(body, &material); err != nil {
+		return nil, err
+	}
+	input := material.Input
+	if input.Validation == nil || input.Validation.Workspace == nil || input.VCS == "" {
+		return nil, fmt.Errorf("native terminal lacks its issued VCS workspace")
+	}
+	native := vcs.NewNative(input.Validation.Workspace.Path, input.VCS, nil).At(input.Validation.Workspace.Path, input.Validation.Workspace.Handle)
+	if input.Handler == "engine.qa.design.v6" {
+		return native.ChangedPathsFrom(input.Validation.ReviewBase)
+	}
+	return native.ChangedPaths()
+}
+
+func TestNativeTerminalPathQueryFailureDoesNotPublishEvidence(t *testing.T) {
+	_, job := nativePathsFixture(t)
+	directory := job("query", "left.txt")
+	failure := errors.New("workspace query failed")
+	if err := submitTerminalPathFixture(t, directory, ExecutionServices{WorkspacePaths: func(map[string]any) ([]string, error) { return nil, failure }}); !errors.Is(err, failure) {
+		t.Fatal("workspace query failure was lost", err)
+	}
+	for _, name := range []string{nativePathsFile, "answer.json"} {
+		if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Fatal("failed query published terminal evidence", name, err)
+		}
+	}
+	if _, err := nativePathEvidence(directory, `{"interruptionReason":"Path evidence fixture ended"}`, true, ExecutionServices{}); err == nil || !strings.Contains(err.Error(), "query is unavailable") {
+		t.Fatal("missing engine query fell back to native storage access", err)
 	}
 }

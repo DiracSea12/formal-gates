@@ -15,7 +15,7 @@ const FrozenTree = "0123456789abcdef0123456789abcdef01234568"
 // FrozenGitRepo 是冻结场景的 Git 应答夹具：单链提交仓（链首即 base），按命令
 // 与参数精确区分身份——rev-parse HEAD 是当前提交，<rev>^{tree} 是该提交的树
 // 身份，merge-base 返回链上较早实参，区间计数＝链上距离（base==HEAD 如实为
-// 0）。候选冻结生成独立提交，目标 HEAD 只随原生 merge/commit/reset 推进。
+// 0）。候选冻结生成独立提交，目标 HEAD 只随原生 merge 和 update-ref 推进。
 // 未推进时应答与单提交仓一致。真实 git 行为（含排除
 // 规则与 squash）由 internal/engine/vcs 的真仓冒烟覆盖。
 type FrozenGitRepo struct {
@@ -26,13 +26,12 @@ type FrozenGitRepo struct {
 	// sequence 是身份发生的单调计数：squash 截断链后仍不复用已出现的提交
 	// 身份（悬空提交与新提交是不同对象）。
 	sequence int
-	// pendingTree 是 reset --soft 后待重提交保留的树身份（squash 保持最终
-	// 树不变）。
-	pendingTree string
+	// parents 是 commit-tree 造出的提交的父提交。
+	parents map[string]string
 }
 
 func NewFrozenGitRepo() *FrozenGitRepo {
-	repo := &FrozenGitRepo{trees: map[string]string{}, objects: map[string]string{FrozenTree: "abcdef0123456789abcdef0123456789abcdef0123"}}
+	repo := &FrozenGitRepo{trees: map[string]string{}, parents: map[string]string{}, objects: map[string]string{FrozenTree: "abcdef0123456789abcdef0123456789abcdef0123"}}
 	repo.commits = append(repo.commits, FrozenSnapshot)
 	repo.head = FrozenSnapshot
 	repo.trees[FrozenSnapshot] = FrozenTree
@@ -101,16 +100,27 @@ func (r *FrozenGitRepo) Run(dir, command string, args ...string) (string, error)
 			return r.commits[a], nil
 		}
 		return r.commits[b], nil
-	case joined == "status --porcelain=v1 --untracked-files=all":
-		if r.pendingTree != "" && r.pendingTree != r.trees[head] {
-			return "M  app.go", nil
+	case joined == "status --porcelain=v1 -z --no-renames --untracked-files=all":
+		return "", nil
+	case joined == "ls-files --others --exclude-standard -z":
+		return "", nil
+	case len(args) == 7 && strings.Join(args[:5], " ") == "diff --cached --name-only --no-renames -z" && args[6] == "--",
+		len(args) == 6 && strings.Join(args[:4], " ") == "diff --name-only --no-renames -z" && args[5] == "--":
+		source := strings.ToLower(args[len(args)-2])
+		if source == "head" {
+			source = head
+		}
+		if tree, ok := r.trees[source]; ok {
+			source = tree
+		}
+		object, ok := r.objects[source]
+		if !ok {
+			return "", fmt.Errorf("frozen git fixture: unknown diff source %s", args[len(args)-2])
+		}
+		if object != r.objects[r.trees[head]] {
+			return "app.go\x00", nil
 		}
 		return "", nil
-	case joined == "status --porcelain=v1 --branch --untracked-files=all":
-		if r.pendingTree != "" && r.pendingTree != r.trees[head] {
-			return "## HEAD (no branch)\nM  app.go", nil
-		}
-		return "## HEAD (no branch)", nil
 	case len(args) == 4 && args[0] == "ls-tree" && args[1] == "-r" && args[2] == "-z":
 		identity := strings.ToLower(args[3])
 		if identity == "head" {
@@ -142,11 +152,7 @@ func (r *FrozenGitRepo) Run(dir, command string, args ...string) (string, error)
 		}
 		return ":100644 100644 " + base + " " + next + " M\x00app.go\x00", nil
 	case joined == "write-tree":
-		// 暂存区树：reset --soft 后 index 保留截链前内容（pendingTree）；干净
-		// index 的暂存树＝HEAD 提交的树。
-		if r.pendingTree != "" {
-			return r.pendingTree, nil
-		}
+		// index 始终干净，暂存树＝HEAD 提交的树。
 		return r.trees[head], nil
 	case len(args) == 3 && args[0] == "merge" && args[1] == "--ff-only":
 		if _, ok := r.indexOf(args[2]); !ok {
@@ -154,29 +160,25 @@ func (r *FrozenGitRepo) Run(dir, command string, args ...string) (string, error)
 		}
 		r.head = args[2]
 		return "", nil
-	case len(args) == 3 && args[0] == "reset" && args[1] == "--soft":
-		// squash 第一步：区间压回 base，当前树留给重提交。
-		bi, ok := r.indexOf(args[2])
-		if !ok {
-			return "", fmt.Errorf("frozen git fixture: unknown commit %s", args[2])
+	case joined == "config --type=bool --default=false commit.gpgSign":
+		return "false", nil
+	case len(args) == 6 && args[0] == "commit-tree" && strings.HasSuffix(args[1], "^{tree}") && args[2] == "-p" && args[4] == "-m":
+		// 压缩第一步：以原树和新父提交造一个还没有引用的提交。
+		tree, ok := r.trees[strings.TrimSuffix(args[1], "^{tree}")]
+		if _, known := r.indexOf(args[3]); !ok || !known {
+			return "", fmt.Errorf("frozen git fixture: unknown commit in %s", joined)
 		}
-		r.pendingTree = r.trees[r.head]
-		r.head = args[2]
-		r.commits = r.commits[:bi+1]
-		return "", nil
-	case len(args) == 3 && args[0] == "commit" && args[1] == "-m":
-		// squash 第二步：以保留树重新提交——内容不变、身份更新。
 		r.sequence++
 		commit := fmt.Sprintf("%040d", r.sequence)
-		tree := r.pendingTree
-		if tree == "" {
-			tree = fmt.Sprintf("%064d", r.sequence)
-			r.objects[tree] = fmt.Sprintf("%040x", r.sequence+1000000)
+		r.trees[commit], r.parents[commit] = tree, args[3]
+		return commit, nil
+	case len(args) == 4 && args[0] == "update-ref" && args[1] == "HEAD":
+		// 压缩第二步：HEAD 从原提交移到新提交，链上只留新提交及其祖先。
+		parent, ok := r.indexOf(r.parents[args[2]])
+		if !ok || args[3] != r.head {
+			return "", fmt.Errorf("frozen git fixture: cannot move HEAD: %s", joined)
 		}
-		r.pendingTree = ""
-		r.commits = append(r.commits, commit)
-		r.trees[commit] = tree
-		r.head = commit
+		r.commits, r.head = append(r.commits[:parent+1], args[2]), args[2]
 		return "", nil
 	case len(args) == 3 && args[0] == "rev-list" && args[1] == "--count":
 		base, tip, ok := strings.Cut(args[2], "..")

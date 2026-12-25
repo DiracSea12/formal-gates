@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
 )
 
 // 测试用安装身份（packageDigest 的实际计算由安装事务交付，此处用固定
@@ -22,7 +21,7 @@ func TestFrozenConstantAlignment(t *testing.T) {
 		t.Fatalf("writer constant %q != %q", Writer, "engine")
 	}
 	env := expectedEnvelope(Config{PackageDigest: testPackageDigest})
-	if env.StateSchemaVersion != encoder.StateSchemaVersion {
+	if env.StateSchemaVersion != definition.StateSchemaVersion {
 		t.Fatal("envelope schema does not use the current encoder identity")
 	}
 	if env.WorkflowDefinitionVersion != definition.WorkflowDefinitionVersion {

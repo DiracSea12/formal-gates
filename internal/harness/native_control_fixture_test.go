@@ -7,17 +7,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/host"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/settings"
 )
 
@@ -47,7 +49,7 @@ func exchangeConfirmationFixture(t *testing.T, input io.Reader, output io.Writer
 			return nil, err
 		}
 		if frame["method"] == "elicitation/create" {
-			if name == "confirm_start" {
+			if name == "select_intake" {
 				return nil, fmt.Errorf("conversation-authorized startup unexpectedly requested a native form")
 			}
 			params := objectOrEmpty(frame["params"])
@@ -59,13 +61,11 @@ func exchangeConfirmationFixture(t *testing.T, input io.Reader, output io.Writer
 			if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
 				return nil, fmt.Errorf("native confirmation exceeded its display budget")
 			}
-			var original map[string]any
-			message = strings.TrimPrefix(message, "Confirm this exact operation:\n")
-			if err := json.Unmarshal([]byte(message), &original); err != nil {
-				return nil, fmt.Errorf("service did not display a confirmation summary: %w", err)
+			if message == "" || strings.Contains(message, "\n") || strings.Contains(message, "{") {
+				return nil, fmt.Errorf("service put operation details in confirmation window")
 			}
 			if check != nil {
-				check(original)
+				check(map[string]any{"title": message})
 			}
 			if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": frame["id"], "result": map[string]any{"action": "accept", "content": map[string]any{}}}); err != nil {
 				return nil, err
@@ -90,6 +90,17 @@ func exchangeConfirmationFixture(t *testing.T, input io.Reader, output io.Writer
 		}
 		return body, nil
 	}
+}
+
+var namedRun = regexp.MustCompile(`流程：(\S+)`)
+
+// repliedRun is the run that the text of a start reply names.
+func repliedRun(body []byte) (string, error) {
+	name := namedRun.FindSubmatch(body)
+	if name == nil {
+		return "", fmt.Errorf("start reply names no run: %s", body)
+	}
+	return string(name[1]), nil
 }
 
 func installedConfirmationFixture(t *testing.T, command *exec.Cmd, tool string, arguments any, check func(map[string]any)) ([]byte, error) {
@@ -120,13 +131,13 @@ func installedConfirmationFixture(t *testing.T, command *exec.Cmd, tool string, 
 	return body, nil
 }
 
-func fixtureControlPosition(t *testing.T, root, owner string, candidate facade.ControlCandidate) int {
+func fixtureControlPosition(t *testing.T, root, owner string, candidate app.ControlCandidate) int {
 	t.Helper()
-	position, err := facade.SaveOriginalCandidate(filepath.Join(root, facade.EngineNamespace, owner, "payloads", "control"), candidate)
+	_, position, err := app.SaveOriginalCandidate(filepath.Join(root, app.EngineNamespace, owner, "payloads", "control"), candidate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths, err := facade.OriginalPayloadPaths(filepath.Join(root, facade.EngineNamespace, owner, "payloads", "control"))
+	paths, err := app.OriginalPayloadPaths(filepath.Join(root, app.EngineNamespace, owner, "payloads", "control"))
 	if err != nil || position < 1 || position > len(paths) {
 		t.Fatal("original control position does not resolve to its saved candidate", position, err)
 	}
@@ -138,20 +149,22 @@ func fixtureControlPosition(t *testing.T, root, owner string, candidate facade.C
 	return position
 }
 
-func confirmInstalledFixtureControl(t *testing.T, command *exec.Cmd, root, owner string, candidate facade.ControlCandidate) ([]byte, error) {
+func confirmInstalledFixtureControl(t *testing.T, command *exec.Cmd, root, owner string, candidate app.ControlCandidate) ([]byte, error) {
 	t.Helper()
 	position := fixtureControlPosition(t, root, owner, candidate)
-	body, err := installedConfirmationFixture(t, command, "confirm_control", map[string]any{"root": root, "candidate": position}, func(displayed map[string]any) {
-		checkFixtureControlDisplay(t, displayed, candidate, map[string]any{"runId": candidate.Run.RunID, "revision": candidate.Run.Revision, "status": candidate.Run.Status})
-		if candidate.Input.Choice != "" {
-			checkFixtureDisplayValue(t, displayed, "decision", candidate.Input.Choice)
+	body, err := installedConfirmationFixture(t, command, "confirm_control", map[string]any{"root": root, "candidate": position}, func(map[string]any) {
+		paths, err := app.OriginalPayloadPaths(filepath.Join(root, app.EngineNamespace, owner, "payloads", "control"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if candidate.DevelopmentPlan != nil {
-			checkFixtureDisplayValue(t, displayed, "planDigest", candidate.DevelopmentPlan.Confirmation.Digest)
+		raw, err := os.ReadFile(paths[position-1])
+		expected, marshalErr := json.MarshalIndent(candidate, "", "  ")
+		if err != nil || marshalErr != nil || !bytes.Equal(raw, append(expected, '\n')) {
+			t.Fatal("confirmation changed the complete saved candidate", err, marshalErr)
 		}
 	})
 	if err == nil {
-		f, openErr := facade.Open(root, candidate.Run.RunID)
+		f, openErr := harnessDependencies().Open(root, candidate.Run.RunID)
 		if openErr != nil {
 			return body, openErr
 		}
@@ -160,53 +173,9 @@ func confirmInstalledFixtureControl(t *testing.T, command *exec.Cmd, root, owner
 	return body, err
 }
 
-// Display fields may be excerpts; the saved candidate and accepted event own
-// the complete target, revision, choice and plan.
-func checkFixtureControlDisplay(t *testing.T, displayed map[string]any, candidate facade.ControlCandidate, run any) {
+func checkFixtureControlReplay(t *testing.T, f *app.Application, candidate app.ControlCandidate) {
 	t.Helper()
-	for key, value := range map[string]any{"root": candidate.Root, "input": candidate.Input, "run": run} {
-		checkFixtureDisplayValue(t, displayed, key, value)
-	}
-	if candidate.DevelopmentPlan != nil {
-		if _, present := displayed["proposal"]; present {
-			checkFixtureDisplayValue(t, displayed, "proposal", candidate.DevelopmentPlan.Proposal)
-		}
-	}
-}
-
-func checkFixtureDisplayValue(t *testing.T, displayed map[string]any, key string, expected any) {
-	t.Helper()
-	body, err := json.Marshal(expected)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var value any
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatal(err)
-	}
-	if reflect.DeepEqual(displayed[key], value) {
-		return
-	}
-	text, ok := value.(string)
-	if !ok {
-		compact, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text = string(compact)
-	}
-	excerpt, ok := displayed[key].(string)
-	parts := strings.Split(excerpt, " \u2026 ")
-	text = strings.Join(strings.Fields(text), " ")
-	notice, _ := displayed["_display"].(string)
-	if !ok || notice == "" || len(parts) != 2 || parts[0] == "" || parts[1] == "" || !strings.HasPrefix(text, parts[0]) || !strings.HasSuffix(text, parts[1]) {
-		t.Fatalf("confirmation %s differs from the original value: %v", key, displayed[key])
-	}
-}
-
-func checkFixtureControlReplay(t *testing.T, f *facade.Facade, candidate facade.ControlCandidate) {
-	t.Helper()
-	accepted, _, err := f.SubmitControl(candidate, func(any) error {
+	accepted, _, err := f.SubmitControl(host.Call{}, candidate, func(any) error {
 		return fmt.Errorf("an accepted original event unexpectedly requested confirmation again")
 	})
 	if err != nil || accepted.Status != "ACCEPTED" || accepted.EventID != string(candidate.Event.ID) {
@@ -214,25 +183,25 @@ func checkFixtureControlReplay(t *testing.T, f *facade.Facade, candidate facade.
 	}
 }
 
-func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, document string) (facade.Run, error) {
+func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, document string) (app.Run, error) {
 	t.Helper()
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := app.PrepareIntake(root, "requirements.md", "", nil, true)
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
-	if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
-		return facade.Run{}, err
+	if err := app.IdentifyIntake(&preview.IntakeCandidate); err != nil {
+		return app.Run{}, err
 	}
-	position, err := facade.SaveOriginalCandidate(filepath.Join(root, ".gates", "tmp", "intake"), preview.IntakeCandidate)
+	intakePath, position, err := app.SaveOriginalCandidate(filepath.Join(root, ".gates", "tmp", "intake"), preview.IntakeCandidate)
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
 	if preview.Content != document || preview.Revision != preview.IntakeCandidate.RequirementRevision {
 		t.Fatal("prepared intake differs from the complete fixture document")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
 	for _, entry := range command.Environ() {
 		if value, ok := strings.CutPrefix(entry, "HOME="); ok {
@@ -241,61 +210,55 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	}
 	_, configurations, err := settings.LoadConfigurations(root, home)
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
 	configuration, err := settings.SelectConfiguration(configurations, "")
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
-	paths, err := facade.OriginalPayloadPaths(filepath.Join(root, ".gates", "tmp", "intake"))
-	if err != nil {
-		return facade.Run{}, err
-	}
-	if _, err := facade.SelectIntake(context.Background(), root, paths[position-1], configuration.Name, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, home); err != nil {
-		return facade.Run{}, err
+	if _, err := app.SelectIntake(context.Background(), root, intakePath, configuration.Name, func(app.IntakeSelection, settings.Effective, app.IntakePreview) error { return nil }, nil, home); err != nil {
+		return app.Run{}, err
 	}
 	baseCommand := exec.Command("git", "-C", root, "rev-parse", "HEAD")
 	baseCommand.Env = command.Env
 	base, err := baseCommand.Output()
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
-	body, err := installedConfirmationFixture(t, command, "confirm_start", map[string]any{"root": root, "intake": position}, nil)
+	body, err := installedConfirmationFixture(t, command, "select_intake", map[string]any{"root": root, "intake": position}, nil)
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
 	}
-	var response struct {
-		RunID string `json:"runId"`
-	}
-	if err := json.Unmarshal(body, &response); err != nil || response.RunID == "" {
-		return facade.Run{}, fmt.Errorf("start response omitted its run identity: %s", body)
-	}
-	f, err := facade.Open(root, response.RunID)
+	runID, err := repliedRun(body)
 	if err != nil {
-		return facade.Run{}, err
+		return app.Run{}, err
+	}
+	f, err := harnessDependencies().Open(root, runID)
+	if err != nil {
+		return app.Run{}, err
 	}
 	run, err := f.Show()
 	if err != nil {
 		return run, err
 	}
-	var request facade.StartRequest
-	requestBody, err := os.ReadFile(filepath.Join(root, facade.EngineNamespace, response.RunID, "request.json"))
+	var request app.StartRequest
+	requestBody, err := os.ReadFile(filepath.Join(root, app.EngineNamespace, runID, "request.json"))
 	if err != nil || json.Unmarshal(requestBody, &request) != nil {
 		t.Fatal("started run omitted its original request", err)
 	}
 	expectedReceipt := preview.IntakeCandidate
 	expectedReceipt.Confirmation = "conversation"
-	if request.RunID != response.RunID || run.RunID != response.RunID || request.AdmissionRoot != root || request.BaseSnapshot != strings.TrimSpace(string(base)) || run.BaseSnapshot != request.BaseSnapshot || !reflect.DeepEqual(request.IntakeConfirmationReceipt, expectedReceipt) || !reflect.DeepEqual(run.IntakeConfirmationReceipt, &expectedReceipt) {
+	if request.RunID != runID || run.RunID != runID || request.AdmissionRoot != root || request.BaseSnapshot != strings.TrimSpace(string(base)) || run.BaseSnapshot != request.BaseSnapshot || !reflect.DeepEqual(request.IntakeConfirmationReceipt, expectedReceipt) || !reflect.DeepEqual(run.IntakeConfirmationReceipt, &expectedReceipt) {
 		t.Fatal("started run changed the original root, identity, baseline, intake, configuration or confirmation source", request, run)
 	}
 	if run.Configuration.Name != configuration.Name || !reflect.DeepEqual(run.Configuration.Configuration, configuration.Configuration) || !reflect.DeepEqual(request.FlowSelection, configuration.Configuration.FlowSelection) || !reflect.DeepEqual(request.FlowSelection, run.FlowSelection) {
 		t.Fatal("started run changed the selected saved configuration", configuration, run.Configuration)
 	}
-	paths, err = facade.OriginalPayloadPaths(filepath.Join(root, facade.EngineNamespace, response.RunID, "payloads", "intake"))
+	paths, err := app.OriginalPayloadPaths(filepath.Join(root, app.EngineNamespace, runID, "payloads", "intake"))
 	if err != nil || len(paths) != 1 {
 		t.Fatal("started run omitted its complete original intake", paths, err)
 	}
-	var retained facade.IntakePreview
+	var retained app.IntakePreview
 	intakeBody, err := os.ReadFile(paths[0])
 	if err != nil || json.Unmarshal(intakeBody, &retained) != nil {
 		t.Fatal("cannot read the retained original intake", err)
@@ -307,7 +270,7 @@ func confirmInstalledFixtureStart(t *testing.T, command *exec.Cmd, root, documen
 	return run, nil
 }
 
-func confirmFacadeFixtureControl(t *testing.T, f *facade.Facade, candidate facade.ControlCandidate) (protocol.Acceptance, facade.Run, error) {
+func confirmFacadeFixtureControl(t *testing.T, f *app.Application, candidate app.ControlCandidate) (workflow.Acceptance, app.Run, error) {
 	t.Helper()
 	serverInput, hostOutput, err := os.Pipe()
 	if err != nil {
@@ -321,20 +284,20 @@ func confirmFacadeFixtureControl(t *testing.T, f *facade.Facade, candidate facad
 	}
 	defer hostInput.Close()
 	defer serverOutput.Close()
-	var acceptance protocol.Acceptance
-	var run facade.Run
+	var acceptance workflow.Acceptance
+	var run app.Run
 	var submitErr error
 	done := make(chan int, 1)
 	go func() {
 		var errors bytes.Buffer
-		code := ServeTools(serverInput, serverOutput, &errors, nil, func(name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		code := serveContextTools(serverInput, serverOutput, &errors, nil, func(name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			var selected, original any
 			expected, _ := json.Marshal(candidate)
 			_ = json.Unmarshal(expected, &original)
 			if name != "facade_control" || json.Unmarshal(raw, &selected) != nil || !reflect.DeepEqual(selected, original) {
 				return nil, fmt.Errorf("facade fixture changed the original control request")
 			}
-			acceptance, run, submitErr = f.SubmitControl(candidate, func(value any) error {
+			acceptance, run, submitErr = f.SubmitControl(host.Call{}, candidate, func(value any) error {
 				confirmed, err := json.Marshal(value)
 				if err != nil || !bytes.Equal(confirmed, expected) {
 					return fmt.Errorf("facade confirmation changed the complete original candidate")
@@ -348,7 +311,9 @@ func confirmFacadeFixtureControl(t *testing.T, f *facade.Facade, candidate facad
 		done <- code
 	}()
 	_, exchangeErr := exchangeConfirmationFixture(t, hostInput, hostOutput, "facade_control", candidate, func(displayed map[string]any) {
-		checkFixtureControlDisplay(t, displayed, candidate, candidate.Run)
+		if displayed["title"] != "确认当前操作" {
+			t.Fatal("facade window exposed candidate details", displayed)
+		}
 	})
 	_ = hostOutput.Close()
 	if code := <-done; code != 0 {

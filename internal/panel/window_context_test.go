@@ -3,6 +3,7 @@ package panel
 import (
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/installation"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,7 +15,6 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 // Shared-service windows retain the installed host selected by their own caller.
@@ -55,24 +55,24 @@ func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := validate.ResolveEngineAdmission(root, ""); err == nil || !strings.Contains(err.Error(), "conflicting active registry records") {
+	if _, err := installation.ResolveEngineAdmission(root, ""); err == nil || !strings.Contains(err.Error(), "conflicting active registry records") {
 		t.Fatalf("dual-host negative control: %v", err)
 	}
 	t.Setenv("CURSOR_TRACE_ID", "calling-cursor-host")
-	if inherited, err := validate.ResolveEngineAdmission(root, ""); err != nil || inherited.Provider != "cursor" {
+	if inherited, err := installation.ResolveEngineAdmission(root, ""); err != nil || inherited.Provider != "cursor" {
 		t.Fatal("automatic admission did not follow its original host environment", inherited, err)
 	}
 	cli := programCLI(t, "cursor-cli")
 	putJSON(t, projectConfigPath(root), `{"cursorExecutable":`+mustJSON(t, cli)+`,"devinExecutable":`+mustJSON(t, cli)+`}`)
-	firstState, err := (Backend{Root: root, Home: home, PackageRoot: first.Target}).State()
+	firstState, err := (Backend{Application: testDependencies(), Root: root, Home: home, PackageRoot: first.Target}).State()
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondState, err := (Backend{Root: root, Home: home, PackageRoot: second.Target}).State()
+	secondState, err := (Backend{Application: testDependencies(), Root: root, Home: home, PackageRoot: second.Target}).State()
 	if err != nil || firstState.ExecutionContext == secondState.ExecutionContext {
 		t.Fatal("distinct explicit hosts shared execution context", err)
 	}
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	windows := []Window{}
 	for i, target := range []string{first.Target, second.Target} {
 		runID := fmt.Sprintf("context-run-%d", i)
@@ -108,15 +108,25 @@ func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
 		return response.StatusCode, output
 	}
 	query := "?root=" + url.QueryEscape(root)
+	canonicalRoot, err := CanonicalRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, platform := range []string{"cursor", "devin"} {
+		target := []string{first.Target, second.Target}[i]
+		backend := Backend{Application: testDependencies(), Root: canonicalRoot, Home: home, PackageRoot: target}
+		current, err := backend.State()
+		if err != nil {
+			t.Fatal(err)
+		}
 		status, body := request("GET", "/api/state"+query, windows[i].ID, "")
 		var state State
-		if status != 200 || json.Unmarshal(body, &state) != nil || state.ExecutionDefaults == nil || state.ExecutionDefaults.Provider != platform {
+		if status != 200 || json.Unmarshal(body, &state) != nil || state.ExecutionContext != current.ExecutionContext {
 			t.Fatalf("state %s: %d %s", platform, status, body)
 		}
 		status, body = request("GET", "/api/gates"+query, windows[i].ID, "")
 		var gates GateList
-		if status != 200 || json.Unmarshal(body, &gates) != nil || !strings.EqualFold(filepath.Clean(gates.Dirs["package"]), filepath.Join([]string{first.Target, second.Target}[i], "gates")) {
+		if status != 200 || json.Unmarshal(body, &gates) != nil || !strings.EqualFold(filepath.Clean(gates.Dirs["package"]), filepath.Join(target, "gates")) {
 			t.Fatalf("gate target %s: %d %s", platform, status, body)
 		}
 		status, body = request("GET", "/api/execution-options"+query+"&configuration="+url.QueryEscape("默认")+"&node=development", windows[i].ID, "")
@@ -147,8 +157,8 @@ func TestPanelWindowsKeepInstalledHostContext(t *testing.T) {
 			t.Fatalf("foreign request accepted: %d %s", status, body)
 		}
 	}
-	h := &handler{home: home, server: server}
-	backend, err := windows[0].session.backend(h.home)
+	h := &handler{server: server}
+	backend, err := windows[0].session.backend(h.server.home)
 	if err != nil || !strings.EqualFold(backend.PackageRoot, first.Target) {
 		t.Fatal("window backend lost original package", backend, err)
 	}

@@ -11,15 +11,13 @@ import (
 	"time"
 )
 
-type replyPresentation struct {
-	UserReply string `json:"userReply"`
-	Invalid   any    `json:"invalid,omitempty"`
+type programFacts struct {
+	Marker string `json:"marker"`
 }
 
-func (replyPresentation) String() string { return "当前选择已处理。" }
-
-func TestServePresentedFailureKeepsOriginalStructuredReply(t *testing.T) {
-	for _, scenario := range []string{"success", "presented error", "ordinary error", "unencodable presentation"} {
+func TestServedReplySeparatesItsTextFromProgramFacts(t *testing.T) {
+	const text = "当前选择已处理。"
+	for _, scenario := range []string{"success", "failure with a reply", "failure alone", "text alone", "unencodable facts"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -28,18 +26,20 @@ func TestServePresentedFailureKeepsOriginalStructuredReply(t *testing.T) {
 			defer feed.Close()
 			var output, diagnostics panelWaitBuffer
 			done := make(chan int, 1)
-			original := replyPresentation{UserReply: "就这一次\r\n保留原文字  "}
+			facts := programFacts{Marker: "就这一次\r\n保留原文字  "}
 			go func() {
 				done <- ServeToolsWithContext(ctx, input, &output, &diagnostics, nil, func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error) {
 					switch scenario {
 					case "success":
-						return original, nil
-					case "presented error":
-						return original, errors.New("actual cancellation")
-					case "ordinary error":
+						return MCPToolResult{Text: text, Program: facts}, nil
+					case "failure with a reply":
+						return MCPToolResult{Text: text, Program: facts}, errors.New("actual cancellation")
+					case "failure alone":
 						return map[string]string{"ignored": "ordinary value"}, errors.New("ordinary failure")
+					case "text alone":
+						return MCPToolResult{Text: text}, nil
 					default:
-						return replyPresentation{Invalid: make(chan int)}, errors.New("actual cancellation")
+						return MCPToolResult{Program: make(chan int)}, errors.New("actual cancellation")
 					}
 				}, nil, nil)
 			}()
@@ -60,31 +60,33 @@ func TestServePresentedFailureKeepsOriginalStructuredReply(t *testing.T) {
 			if err := json.Unmarshal([]byte(output.String()), &frame); err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "unencodable presentation" {
-				if frame.Error == nil || !strings.Contains(frame.Error.Message, "actual cancellation") || !strings.Contains(frame.Error.Message, "unsupported type") || len(frame.Result.StructuredContent) != 0 {
-					t.Fatal("unencodable value became structured evidence", output.String())
+			if scenario == "unencodable facts" {
+				if frame.Error == nil || !strings.Contains(frame.Error.Message, "actual cancellation") || !strings.Contains(frame.Error.Message, "unsupported type") {
+					t.Fatal("unencodable facts became a reply", output.String())
 				}
 				return
 			}
-			if frame.Error != nil || len(frame.Result.Content) != 1 {
-				t.Fatal("original MCP tool result missing", output.String())
+			expected := map[string]struct {
+				text   string
+				failed bool
+				facts  bool
+			}{
+				"success":              {text: text, facts: true},
+				"failure with a reply": {text: text + "\n\nactual cancellation", failed: true, facts: true},
+				"failure alone":        {text: "ordinary failure", failed: true},
+				"text alone":           {text: text},
+			}[scenario]
+			if frame.Error != nil || len(frame.Result.Content) != 1 || frame.Result.Content[0].Text != expected.text || frame.Result.IsError != expected.failed {
+				t.Fatal("the reader lost part of the reply", output.String())
 			}
-			if scenario == "ordinary error" {
-				if !frame.Result.IsError || frame.Result.Content[0].Text != "ordinary failure" || len(frame.Result.StructuredContent) != 0 {
-					t.Fatal("ordinary failure changed", output.String())
+			var actual programFacts
+			if len(frame.Result.StructuredContent) != 0 {
+				if err := json.Unmarshal(frame.Result.StructuredContent, &actual); err != nil {
+					t.Fatal(err)
 				}
-				return
 			}
-			var actual replyPresentation
-			if err := json.Unmarshal(frame.Result.StructuredContent, &actual); err != nil || actual.UserReply != original.UserReply {
-				t.Fatal("original user reply was not returned structurally", err, output.String())
-			}
-			text := original.String()
-			if scenario == "presented error" {
-				text = "actual cancellation"
-			}
-			if frame.Result.IsError != (scenario == "presented error") || frame.Result.Content[0].Text != text {
-				t.Fatal("actual success/error content was replaced by reply JSON", output.String())
+			if expected.facts && actual != facts || !expected.facts && len(frame.Result.StructuredContent) != 0 {
+				t.Fatal("program facts do not match the reply", output.String())
 			}
 		})
 	}

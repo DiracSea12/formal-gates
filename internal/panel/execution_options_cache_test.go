@@ -2,20 +2,28 @@ package panel
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"formal-gates/internal/installation"
+	"io"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/host"
-	"formal-gates/internal/validate"
+	"formal-gates/internal/settings"
 )
 
 type countedPanelPlatform struct {
@@ -26,8 +34,10 @@ type countedPanelPlatform struct {
 	useNativeModel bool
 }
 
-func (p *countedPanelPlatform) HostDescriptor() *host.Descriptor { return &p.descriptor }
-func (p *countedPanelPlatform) SelectionOptions(_, _ string, native map[string]string, model string) (host.SelectionCatalogue, error) {
+func (p *countedPanelPlatform) HostDescriptor() *host.Descriptor {
+	return &p.descriptor
+}
+func (p *countedPanelPlatform) SelectionOptionsContext(ctx context.Context, _, _, _ string, native map[string]string, model string) (host.SelectionCatalogue, error) {
 	p.reads.Add(1)
 	p.lastModel.Store(model)
 	p.lastNative.Store(maps.Clone(native))
@@ -44,11 +54,11 @@ func (p *countedPanelPlatform) SelectionOptions(_, _ string, native map[string]s
 
 // installPanelRuntime registers a project installation whose provider is the
 // given platform, as a project-scope install leaves it.
-func installPanelRuntime(t *testing.T, home, root, provider string) *facade.Admission {
+func installPanelRuntime(t *testing.T, home, root, provider string) *app.Admission {
 	t.Helper()
 	admission, registryPath := panelAdmission(t, root, "panel-options", provider)
-	putJSON(t, filepath.Join(admission.Target, "formal-gates.manifest.json"), `{}`)
-	receipt, err := validate.PackageReceipt(admission.Target)
+	putJSON(t, filepath.Join(admission.Target, "formal-gates.manifest.json"), `{"package_parts":["formal-gates.manifest.json","bin/","prompts/","gates/"]}`)
+	receipt, err := installation.PackageReceipt(admission.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +78,9 @@ func installPanelRuntime(t *testing.T, home, root, provider string) *facade.Admi
 			record := item.(map[string]any)
 			record["packageDigest"], record["installedDigest"] = receipt.Digest, receipt.Digest
 			launcher, _ = record["launcherPath"].(string)
+		}
+		if name == "registry.json.bootstrap.json" {
+			document["packageDigest"] = receipt.Digest
 		}
 		if data, err = json.Marshal(document); err != nil {
 			t.Fatal(err)
@@ -89,122 +102,216 @@ func installPanelRuntime(t *testing.T, home, root, provider string) *facade.Admi
 			t.Fatal(err)
 		}
 	}
+	admission.LauncherPath = launcher
+	if err := os.WriteFile(launcher, panelFixtureRuntime(t), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	original := os.Args[0]
 	os.Args[0] = launcher
-	t.Cleanup(func() { os.Args[0] = original })
+	t.Cleanup(func() {
+		os.Args[0] = original
+	})
 	return admission
+}
+
+// installPanelCursorHost installs the panel for Cursor and configures the
+// named fixture CLI as its program. Nodes that follow the installation's
+// platform read their catalogue through Cursor's own adapter, whatever the
+// machine installs.
+func installPanelCursorHost(t *testing.T, home, root, cli string) string {
+	t.Helper()
+	installPanelRuntime(t, home, root, host.Cursor)
+	program := programCLI(t, cli)
+	putJSON(t, userConfigPath(home), mustJSON(t, map[string]string{"cursorExecutable": program}))
+	return program
 }
 
 func TestPanelExecutionOptionsReadPlatformCatalogueOnceAcrossNodesUntilRefreshed(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: strings.ToLower(t.Name()), InstallName: strings.ToLower(t.Name()), Installable: true}}
-	if err := host.Register(platform); err != nil {
-		t.Fatal(err)
-	}
 	home, root := panelHome(t), t.TempDir()
-	installPanelRuntime(t, home, root, platform.descriptor.ID)
-	handler := NewHandler(home, "127.0.0.1:1234", "token")
+	installPanelRuntime(t, home, root, host.Cursor)
+	program := programCLI(t, "cursor-cli")
+	checkReads := tracePanelModelReads(t)
+	putJSON(t, projectConfigPath(root), mustJSON(t, map[string]string{"cursorExecutable": program}))
+	handler := panelTestHandler(t, home, "127.0.0.1:1234", "token")
 	get := func(node string, refresh bool) {
 		t.Helper()
-		query := url.Values{"root": {root}, "node": {node}, "platform": {platform.descriptor.ID}}
+		query := url.Values{"root": {root}, "node": {node}, "platform": {host.Cursor}}
 		if refresh {
 			query.Set("refresh", "1")
 		}
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest("GET", "http://127.0.0.1:1234/api/execution-options?"+query.Encode(), nil))
-		var body struct {
-			Node struct {
-				ID string `json:"id"`
-			} `json:"node"`
-			Platform  string `json:"platform"`
-			Catalogue struct {
-				Source string `json:"source"`
-			} `json:"catalogue"`
-		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || recorder.Code != 200 || body.Node.ID != node || body.Platform != platform.descriptor.ID || body.Catalogue.Source != "panel fixture metadata" {
+		var body app.ExecutionOptions
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || recorder.Code != 200 ||
+			body.Node.ID != node || body.Platform != host.Cursor ||
+			len(body.Catalogue.Models) != 1 || body.Catalogue.Models[0].Value != "native-model" {
 			t.Fatalf("%s options: %d %s %v", node, recorder.Code, recorder.Body.String(), err)
 		}
 	}
 	for _, node := range []string{"product-review", "development", "qa-blackbox", "development"} {
 		get(node, false)
 	}
-	if got := platform.reads.Load(); got != 1 {
-		t.Fatalf("native catalogue reads across nodes = %d, want 1", got)
-	}
-	if model, _ := platform.lastModel.Load().(string); model != "" {
-		t.Fatalf("catalogue read model = %q, want the platform default", model)
-	}
+	checkReads(program)
 	get("development", true)
-	if got := platform.reads.Load(); got != 2 {
-		t.Fatalf("native catalogue reads after refresh = %d, want 2", got)
+	checkReads(program, program)
+}
+
+// unansweredPanelPlatform answers a model query only by its cancellation.
+type unansweredPanelPlatform struct {
+	descriptor         host.Descriptor
+	started, cancelled chan struct{}
+}
+
+func (p *unansweredPanelPlatform) HostDescriptor() *host.Descriptor { return &p.descriptor }
+
+func (p *unansweredPanelPlatform) SelectionOptionsContext(ctx context.Context, _, _, _ string, _ map[string]string, _ string) (host.SelectionCatalogue, error) {
+	close(p.started)
+	<-ctx.Done()
+	close(p.cancelled)
+	return host.SelectionCatalogue{}, ctx.Err()
+}
+
+func TestPanelModelQueryEndsWithItsClient(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
 	}
+	home, root := panelHome(t), t.TempDir()
+	installPanelRuntime(t, home, root, host.Cursor)
+	platform := &unansweredPanelPlatform{descriptor: host.Descriptor{ID: "panel-unanswered"}, started: make(chan struct{}), cancelled: make(chan struct{})}
+	if err := host.Register(platform); err != nil {
+		t.Fatal(err)
+	}
+	server, _, stop := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
+	query := url.Values{"root": {root}, "node": {"development"}, "platform": {"panel-unanswered"}}
+	ctx, disconnect := context.WithCancel(t.Context())
+	request, err := http.NewRequestWithContext(ctx, "GET", "http://"+server.Addr()+"/api/execution-options?"+query.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan string, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			answered <- err.Error()
+			return
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		answered <- string(body)
+	}()
+	select {
+	case <-platform.started:
+	case answer := <-answered:
+		t.Fatalf("the platform was not asked: %s", answer)
+	}
+	disconnect()
+	select {
+	case <-platform.cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the query outlived its client")
+	}
+	// The server's cleanup requires it to stop.
+	stop()
 }
 
 func TestPanelExecutionDefaultsIgnoreConfigurationNodeOverrides(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	base := &countedPanelPlatform{descriptor: host.Descriptor{ID: "paneldefaultshost", InstallName: "paneldefaultshost", Installable: true}}
-	override := &countedPanelPlatform{descriptor: host.Descriptor{ID: "paneldefaultsoverride", InstallName: "paneldefaultsoverride", Installable: true}}
-	for _, platform := range []*countedPanelPlatform{base, override} {
-		if err := host.Register(platform); err != nil {
-			t.Fatal(err)
-		}
-	}
 	home, root := panelHome(t), t.TempDir()
-	installPanelRuntime(t, home, root, base.descriptor.ID)
-	putJSON(t, projectConfigPath(root), `{"model":"host-model","reasoningEffort":"high","configurations":{"默认":{"execution":{"development":{"provider":"paneldefaultsoverride","model":"override-model"}}},"副本":{}}}`)
-	handler := NewHandler(home, "127.0.0.1:1234", "token")
+	installPanelRuntime(t, home, root, host.Cursor)
+	base := programCLI(t, "cursor-model-host-native-model")
+	override := programCLI(t, "devin-cli")
+	checkReads := tracePanelModelReads(t)
+	putJSON(t, projectConfigPath(root), mustJSON(t, map[string]any{
+		"cursorExecutable": base, "devinExecutable": override,
+		"model": "host-model", "reasoningEffort": "high",
+		"configurations": map[string]any{
+			"默认": map[string]any{"execution": map[string]map[string]string{
+				"development": {"provider": host.Devin, "model": "override-model"},
+			}},
+			"副本": map[string]any{},
+		},
+	}))
+	handler := panelTestHandler(t, home, "127.0.0.1:1234", "token")
 	query := url.Values{"root": {root}, "node": {"development"}}
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest("GET", "http://127.0.0.1:1234/api/execution-options?"+query.Encode(), nil))
-	var defaults facade.ExecutionOptions
-	if err := json.Unmarshal(recorder.Body.Bytes(), &defaults); err != nil || recorder.Code != 200 {
-		t.Fatalf("options: %d %s %v", recorder.Code, recorder.Body.String(), err)
+	type optionsView struct {
+		app.ExecutionOptions
+		Inherited settings.ExecutionChoice `json:"inherited"`
 	}
-	if defaults.Effective.Provider != base.descriptor.ID || defaults.Effective.Model != "host-model" || defaults.Effective.ReasoningEffort != "high" || defaults.Platform != base.descriptor.ID {
+	get := func() optionsView {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest("GET", "http://127.0.0.1:1234/api/execution-options?"+query.Encode(), nil))
+		var result optionsView
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || recorder.Code != 200 {
+			t.Fatalf("options: %d %s %v", recorder.Code, recorder.Body.String(), err)
+		}
+		return result
+	}
+	defaults := get()
+	if defaults.Effective.Provider != host.Cursor || defaults.Effective.Model != "host-model" || defaults.Effective.ReasoningEffort != "high" || defaults.Platform != host.Cursor {
 		t.Fatalf("host defaults inherited the development override: %+v", defaults)
 	}
-	if len(defaults.Catalogue.Models) != 1 || defaults.Catalogue.Models[0].Value != base.descriptor.ID+"-model" || base.reads.Load() != 1 || override.reads.Load() != 0 {
+	if len(defaults.Catalogue.Models) != 1 || defaults.Catalogue.Models[0].Value != "host-native-model" {
 		t.Fatal("native catalogue was resolved for the overriding platform")
+	}
+	if !defaults.Inherited.Equal(defaults.Effective) {
+		t.Fatalf("same-platform defaults were not projected: %+v", defaults.Inherited)
+	}
+	checkReads(base)
+	query.Set("platform", host.Devin)
+	if other := get(); !other.Inherited.Equal(settings.ExecutionChoice{Provider: host.Devin}) || !other.Effective.Equal(defaults.Effective) {
+		t.Fatalf("a new platform inherited unrelated options: %+v", other)
 	}
 }
 
-func panelFrozenExecutionRuns(t *testing.T, home, root string, platform *countedPanelPlatform) (string, string) {
+type panelExecutionDefaults struct {
+	run, model, effort, nativeModel string
+	program                         string
+}
+
+func panelFrozenExecutionRuns(t *testing.T, home, root string) []panelExecutionDefaults {
 	t.Helper()
-	platform.useNativeModel = true
-	if err := host.Register(platform); err != nil {
-		t.Fatal(err)
-	}
-	admission := installPanelRuntime(t, home, root, platform.descriptor.ID)
+	admission := installPanelRuntime(t, home, root, host.Cursor)
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
 	panelGit(t, root, "init", "-q")
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "requirements.md")
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial requirement")
 	base := panelGit(t, root, "rev-parse", "HEAD")
-	writeSettings := func(model, effort, native string) {
-		t.Helper()
-		data, err := json.Marshal(map[string]any{"model": model, "reasoningEffort": effort, "codexExecutable": native, "configuration": "工作", "configurations": map[string]any{"工作": map[string]any{}, "其他": map[string]any{}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		putJSON(t, projectConfigPath(root), string(data))
-	}
-	start := func(id string) {
-		t.Helper()
-		_, _, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: "工作", Admission: admission, Request: facade.StartRequest{RunID: id, Provider: platform.descriptor.ID, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}})
-		if err != nil {
-			t.Fatal(err)
+	// The product review overrides the platform; every other node displays the
+	// run's Cursor defaults.
+	work := settings.DefaultConfiguration()
+	work.Execution = map[string]settings.ExecutionChoice{"product-review": {Provider: host.Codex}}
+	for _, node := range definition.ExecutionNodes() {
+		if !node.Switchless {
+			work.SetFlowNodeEnabled(node.ID, node.ID == "product-review")
 		}
 	}
-	writeSettings("first-model", "low", "first-native")
-	start("first-run")
-	writeSettings("second-model", "high", "second-native")
-	start("second-run")
-	writeSettings("library-model", "xhigh", "library-native")
-	return "first-run", "second-run"
+	work.QAModes = []string{}
+	defaults := []panelExecutionDefaults{
+		{run: "first-run", model: "first-model", effort: "low", nativeModel: "first-native-model"},
+		{run: "second-run", model: "second-model", effort: "high", nativeModel: "second-native-model"},
+		{model: "library-model", effort: "xhigh", nativeModel: "library-native-model"},
+	}
+	for index := range defaults {
+		input := &defaults[index]
+		input.program = programCLI(t, "cursor-model-"+input.nativeModel)
+		putJSON(t, projectConfigPath(root), mustJSON(t, map[string]any{
+			"model": input.model, "reasoningEffort": input.effort, "cursorExecutable": input.program, "configuration": "工作",
+			"configurations": map[string]any{"工作": work, "其他": map[string]any{}},
+		}))
+		if input.run != "" {
+			_, _, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Admission: admission, Request: app.StartRequest{RunID: input.run, Provider: host.Cursor, VCS: "git", BaseSnapshot: base, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return defaults
 }
 
 func TestPanelExecutionDefaultsUseSelectedRunFrozenContext(t *testing.T) {
@@ -212,45 +319,77 @@ func TestPanelExecutionDefaultsUseSelectedRunFrozenContext(t *testing.T) {
 		return
 	}
 	home, root := panelHome(t), t.TempDir()
-	platform := &countedPanelPlatform{descriptor: host.Descriptor{ID: "panelruncontext", InstallName: "panelruncontext", Installable: true}}
-	first, second := panelFrozenExecutionRuns(t, home, root, platform)
+	defaults := panelFrozenExecutionRuns(t, home, root)
+	checkReads := tracePanelModelReads(t)
 	before := map[string][]byte{}
-	for _, id := range []string{first, second} {
-		path := filepath.Join(root, facade.EngineNamespace, id, "state.json")
+	for _, view := range defaults[:2] {
+		path := filepath.Join(root, app.EngineNamespace, view.run, "state.json")
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		before[path] = data
 	}
-	b := Backend{Root: root, Home: home}
-	query := facade.ExecutionSelectionInput{Node: "development"}
-	get := func(run string) facade.ExecutionOptions {
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
+	query := app.ExecutionSelectionInput{Node: "development"}
+	check := func(view panelExecutionDefaults) {
 		t.Helper()
-		got, err := b.ExecutionDefaults(run, query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	for _, test := range []struct{ run, model, effort, native string }{
-		{first, "first-model", "low", "first-native"},
-		{second, "second-model", "high", "second-native"},
-		{"", "library-model", "xhigh", "library-native"},
-	} {
-		got := get(test.run)
-		if got.Effective.Provider != platform.descriptor.ID || got.Effective.Model != test.model || got.Effective.ReasoningEffort != test.effort || len(got.Catalogue.Models) != 1 || got.Catalogue.Models[0].Value != test.native+"-model" {
-			t.Fatalf("%s used wrong defaults or native catalogue: %+v", test.run, got)
+		got, err := b.ExecutionDefaults(t.Context(), view.run, query)
+		if err != nil || got.Effective.Provider != host.Cursor || got.Platform != host.Cursor ||
+			got.Effective.Model != view.model || got.Effective.ReasoningEffort != view.effort ||
+			len(got.Catalogue.Models) != 1 || got.Catalogue.Models[0].Value != view.nativeModel {
+			t.Fatalf("%s used wrong defaults or native catalogue: %+v (%v)", view.run, got, err)
 		}
 	}
-	_ = get(first)
-	if platform.reads.Load() != 3 {
-		t.Fatalf("native catalogue was not shared by the same frozen context: %d", platform.reads.Load())
+	for _, view := range defaults {
+		check(view)
+		if view.run != "" {
+			run, err := b.Application.Open(root, view.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			choice, err := run.FrozenExecutionDefaults()
+			if err != nil || !choice.Equal(settings.ExecutionChoice{Provider: host.Cursor, Model: view.model, ReasoningEffort: view.effort}) {
+				t.Fatalf("program validation would use other defaults for %s: %+v (%v)", view.run, choice, err)
+			}
+		}
 	}
+	check(defaults[0])
+	check(defaults[1])
+	checkReads(defaults[0].program, defaults[1].program, defaults[2].program)
 	for path, original := range before {
 		current, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(original, current) {
 			t.Fatalf("options query changed run state %s: %v", path, err)
+		}
+	}
+}
+
+// panelModelReads counts the native catalogue calls traced so far.
+func panelModelReads() int32 {
+	records, _ := os.ReadFile(os.Getenv("FORMAL_GATES_PROGRAM_TRACE"))
+	return int32(bytes.Count(records, []byte("\n")))
+}
+
+func tracePanelModelReads(t *testing.T) func(...string) {
+	t.Helper()
+	trace := filepath.Join(t.TempDir(), "native-arguments.jsonl")
+	t.Setenv("FORMAL_GATES_PROGRAM_TRACE", trace)
+	return func(programs ...string) {
+		t.Helper()
+		records := strings.Split(strings.TrimSpace(readText(t, trace)), "\n")
+		if len(records) != len(programs) {
+			t.Fatalf("native catalogue calls = %d, want %d: %v", len(records), len(programs), records)
+		}
+		for index, program := range programs {
+			var invocation struct {
+				Executable string   `json:"executable"`
+				Args       []string `json:"args"`
+			}
+			if err := json.Unmarshal([]byte(records[index]), &invocation); err != nil ||
+				!vcs.SamePath(invocation.Executable, program) || !slices.Equal(invocation.Args, []string{"models"}) {
+				t.Fatalf("native catalogue call %d = %q, want %s models: %v", index+1, records[index], program, err)
+			}
 		}
 	}
 }

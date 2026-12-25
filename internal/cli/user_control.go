@@ -1,33 +1,39 @@
 package cli
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"reflect"
-	"sort"
 	"strings"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 )
 
-var errUserControlCancelled = errors.New("USER_CONTROL_CANCELLED: 已取消本次输入，尚未提交本次决定")
+const workflowCancelledText = "用户已取消，决定未提交，原待办保留。需要作答时用原参数再次执行，会重新打开表单。"
+
+var errUserControlCancelled = errors.New(workflowCancelledText)
+
+const workflowWindowUnavailable = "当前主会话无法打开表单，原待办保留。请用户在支持表单的宿主中继续并在专用窗口确认，或在交互终端亲自确认。"
 
 type workflowControlFeedbackRequired struct {
+	show     *workflowWorkItem
 	feedback string
 	sources  []map[string]string
+	problem  string
+	display  *workflowInlineDisplay
 }
 
 func (required *workflowControlFeedbackRequired) Error() string {
-	return "HOST_FEEDBACK_REQUIRED: 请先在当前聊天说明本次问题和具体改法，再继续确认\n" + required.feedback
+	return "HOST_FEEDBACK_REQUIRED: " + required.problem + "\n" + required.feedback
 }
 
-func workflowRequirementPackage(candidate facade.ControlCandidate) *protocol.RequirementDecisionPackage {
-	if request := candidate.Event.Request; request != nil && request.Control == protocol.ControlRequestRequirementChange {
+func workflowRequirementPackage(candidate app.ControlCandidate) *workflow.RequirementDecisionPackage {
+	if request := candidate.Event.Request; request != nil && request.Control == workflow.ControlRequestRequirementChange {
 		return request.Package
 	}
 	if decision := candidate.Event.Decide; decision != nil {
@@ -38,203 +44,184 @@ func workflowRequirementPackage(candidate facade.ControlCandidate) *protocol.Req
 	return nil
 }
 
-func workflowReviewRequirementPackage(run facade.Run, pkg *protocol.RequirementDecisionPackage) bool {
-	if pkg == nil || pkg.Source != protocol.RequirementSourceReviewFindingP1 && pkg.Source != protocol.RequirementSourceReviewFindingP2 {
+func workflowReviewRequirementPackage(run app.Run, pkg *workflow.RequirementDecisionPackage) bool {
+	if pkg == nil || pkg.Source != workflow.RequirementSourceReviewFindingP1 && pkg.Source != workflow.RequirementSourceReviewFindingP2 {
 		return false
 	}
+	remaining := map[string]bool{}
+	for _, digest := range pkg.FindingDigests {
+		remaining[digest] = true
+	}
+	blocking := false
 	for _, action := range run.Review.Actions {
 		for _, candidate := range action.Candidates {
-			if candidate.Excluded {
+			if candidate.Excluded || candidate.AdvisoryOnly {
 				continue
 			}
 			for _, finding := range candidate.Findings {
-				if finding.Digest == pkg.FindingDigest && (finding.EffectiveDecision == "CONFIRM" || finding.EffectiveDecision == "RESEVERITIZE") {
-					blocking := finding.Severity == "P0" || finding.Severity == "P1"
-					return blocking == (pkg.Source == protocol.RequirementSourceReviewFindingP1)
+				if remaining[finding.Digest] && (finding.EffectiveDecision == "CONFIRM" || finding.EffectiveDecision == "RESEVERITIZE") {
+					blocking = blocking || finding.Severity == "P0" || finding.Severity == "P1"
+					delete(remaining, finding.Digest)
 				}
 			}
 		}
 	}
-	return false
+	return len(remaining) == 0 && blocking == (pkg.Source == workflow.RequirementSourceReviewFindingP1)
 }
 
-func requireWorkflowControlFeedback(streams IO, candidate facade.ControlCandidate, recovery bool) error {
-	if !streams.feedbackInChat() {
-		return nil
-	}
-	source := workflowControlFeedbackSource(candidate, recovery)
-	if workflowPresentationContinues(streams, []map[string]string{source}) {
-		return nil
-	}
-	return &workflowControlFeedbackRequired{feedback: workflowControlFeedbackText(candidate, recovery), sources: []map[string]string{source}}
+func requireWorkflowControlFeedback(streams IO, candidate app.ControlCandidate, recovery bool) error {
+	return requireWorkflowConfirmation(streams, workflowInlineRun{candidate.Root, candidate.Run.RunID}, workflowConfirmationValues(candidate.Run), []workflowConfirmationItem{workflowControlPresentation(candidate, recovery)})
 }
 
-func workflowUserControlConfirmation(streams IO, f *facade.Facade, candidate facade.ControlCandidate) (func(any) error, error) {
-	material := workflowReviewRequirementPackage(candidate.Run, workflowRequirementPackage(candidate))
-	decision := candidate.Event.Decide != nil && candidate.Event.Decide.Review == nil
-	if streams.nativeForm == nil || !material && !decision {
+func workflowUserControlConfirmation(streams IO, candidate app.ControlCandidate) (func(any) error, error) {
+	// Every user-exclusive control uses the host's own window when it has one.
+	if streams.nativeForm == nil && !streams.feedbackInChat() {
 		return terminalControlConfirmation(streams)
 	}
 	return workflowInteractionConfirmation(streams, func(value any) error {
-		original, ok := value.(facade.ControlCandidate)
+		original, ok := value.(app.ControlCandidate)
 		if !ok {
 			return fmt.Errorf("user control is missing its original candidate")
 		}
 		if err := requireWorkflowControlFeedback(streams, original, false); err != nil {
 			return err
 		}
-		message := "需求修订"
-		operation := "采用本次修订并继续"
-		if original.Event.Decide != nil {
-			for _, ask := range original.Run.PendingAsks {
-				if ask.RequestID == string(original.Event.Decide.Request) {
-					for _, option := range ask.Options {
-						if option.ID == original.Event.Decide.Choice {
-							operation = option.Label
-						}
-					}
-				}
-			}
-			message = operation
+		if streams.nativeForm == nil {
+			return fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: %s", workflowWindowUnavailable)
 		}
-		form := harness.Form{ChoiceText: &harness.FormChoiceText{Choice: "choice", Text: "reason"}, Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
-			"choice": workflowChoiceProperty("本次决定", []protocol.AskOption{{ID: "CONFIRM", Label: operation}, {ID: "CANCEL", Label: "取消本次确认"}}),
-			"reason": map[string]any{"type": "string", "title": "补充说明", "description": "采用可留空；保留原需求时请说明理由。"},
-		}, "required": []string{"choice"}}}
-		if !material {
-			form = harness.Form{Message: workflowControlFeedbackText(original, false), RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
-				"choice": workflowChoiceProperty("本次决定", []protocol.AskOption{{ID: "confirm", Label: "确认"}, {ID: "cancel", Label: "取消"}}),
-			}, "required": []string{"choice"}}}
-		}
-		if err := workflowUserFormResponse(streams, original, &form); err != nil {
-			return fmt.Errorf("USER_CONTROL_REQUIRED: 本次材料确认未提交；可修改后重试，已接纳的先前决定仍保留：%w", err)
-		}
-		var answer struct {
-			Choice string `json:"choice"`
-			Reason string `json:"reason"`
-		}
-		if err := harness.StrictDecode(form.Content, &answer); err != nil {
-			return fmt.Errorf("本次决定未提交：响应不符合表单，请重新选择：%w", err)
-		}
-		if material && answer.Choice != "CONFIRM" || !material && (form.Action != "accept" || answer.Choice != "confirm") {
-			return fmt.Errorf("USER_CONTROL_REQUIRED: 已取消本次决定，当前待办保留；先前已接纳的决定不受影响")
-		}
-		current, err := f.PrepareControl(original.Input)
+		form, err := workflowControlForm(original)
 		if err != nil {
 			return err
 		}
-		if err := workflowControlCandidateCurrent(original, current); err != nil {
-			return err
-		}
-		if material && original.Event.Decide != nil && original.Event.Decide.Choice != "proceed" && strings.TrimSpace(answer.Reason) == "" {
-			return form.Reject("本次决定未提交：保留原需求必须说明理由")
+		action, _, err := workflowConfirmationAnswer(form, workflowUserFormResponse(streams, original, form))
+		switch {
+		case err != nil:
+			return fmt.Errorf("USER_CONTROL_REQUIRED: 本次确认未提交，当前待办保留；可修改后重试，已接纳的先前决定仍保留：%w", err)
+		case action == "decline":
+			return errUserControlCancelled
+		case action != "accept":
+			// Closing the window leaves the question open; only declining settles it.
+			return errors.New(workflowCancelledText)
 		}
 		return nil
 	}), nil
 }
 
-// The material request and its Ask retain distinct acceptances; a saved
-// decision is accepted only for its own original candidate.
-func submitWorkflowUserControl(streams IO, f *facade.Facade, original facade.ControlCandidate, confirm func(any) error) (acceptance protocol.Acceptance, run facade.Run, err error) {
-	material := workflowReviewRequirementPackage(original.Run, workflowRequirementPackage(original))
-	requestAccepted := false
-	defer func() {
-		if requestAccepted && err != nil {
-			err = fmt.Errorf("修订请求已接纳，本次采用决定尚未提交；原待办保留：%w", err)
-		}
-	}()
+// submitWorkflowUserControl collects the actual response before committing the
+// exact request or decision. A complete revision opens and adopts its Ask atomically.
+func submitWorkflowUserControl(streams IO, f *app.Application, original app.ControlCandidate, confirm func(any) error) (workflow.Acceptance, app.Run, error) {
 	if _, recorded, err := f.RecordedControl(original); err != nil || recorded {
 		if err != nil {
-			return protocol.Acceptance{}, facade.Run{}, err
+			return workflow.Acceptance{}, app.Run{}, err
 		}
-		return f.SubmitUserControl(original, confirm)
+		caller, _ := workflowCaller(streams)
+		return f.SubmitUserControl(caller, original, confirm)
 	}
-	if original.Event.Request != nil {
-		acceptance, run, err = f.SubmitUserControl(original, confirm)
-		requestAccepted = err == nil
-	} else {
-		// A saved decision describes the original operation. Its optional user
-		// text is collected, and the candidate rechecked, before preparing the
-		// event that carries that text.
-		err = confirm(original)
-		run = original.Run
+	if streams.userReply != nil {
+		*streams.userReply = workflowUserReply{}
 	}
-	if err != nil {
-		return acceptance, run, err
+	if workflowRequestJoinsDecisions(original) {
+		if acceptance, run, grouped, err := confirmWorkflowDecisions(streams, f, original.Root, original.Run, &original); grouped || err != nil {
+			return acceptance, run, err
+		}
+	}
+	if err := confirm(original); err != nil {
+		return workflow.Acceptance{}, original.Run, err
 	}
 	if streams.userReply == nil || streams.userReply.Choice == "" {
-		return acceptance, run, fmt.Errorf("本次材料决定缺少原生响应；已接纳的请求保留，请继续当前待办")
+		return workflow.Acceptance{}, original.Run, fmt.Errorf("本次决定缺少原生响应，尚未提交；原待办保留")
+	}
+	if original.AcceptsNativeControlReply() {
+		return submitWorkflowNativeControlReply(streams, f, original)
 	}
 	answer := *streams.userReply
-	input := original.Input
-	if original.Event.Request != nil {
-		input = facade.ControlInput{Choice: "proceed"}
-		for index, ask := range run.PendingAsks {
-			if ask.RequestID == acceptance.RequestID && ask.Control == protocol.ControlRequestRequirementChange {
-				input.Ask = index + 1
-			}
-		}
-		if input.Ask == 0 {
-			return acceptance, run, fmt.Errorf("已接纳修订请求，但对应原待办不可得；请查看当前流程后继续")
-		}
-	}
-	if material {
-		input.Reason = answer.Reason
-	}
-	input.UserInput, err = workflowNativeUserInput(streams)
+	input, err := workflowNativeUserInput(streams)
 	if err != nil {
-		return acceptance, run, err
+		return workflow.Acceptance{}, original.Run, err
 	}
-	if material && strings.TrimSpace(input.Reason) == "" && input.Choice == "proceed" {
-		input.Reason = facade.AcceptedReviewWithoutComment
-	}
-	decision, err := f.PrepareControl(input)
-	if err != nil {
-		return acceptance, run, err
-	}
-	// The decision is prepared after the user answered, so it must still be the
-	// operation the user saw.
-	if material {
-		if decision.Run.Revision != run.Revision || !reflect.DeepEqual(workflowRequirementPackage(original), workflowRequirementPackage(decision)) {
-			return acceptance, run, fmt.Errorf("修订请求已保留，但材料或待办已变化；请查看更新内容后重试")
-		}
-	} else if err := workflowControlCandidateCurrent(original, decision); err != nil {
-		return acceptance, run, err
-	}
-	// The native response authorizes only this exact package and current Ask.
-	// No nested submission occurs inside the request's confirmation callback.
-	acceptance, run, err = f.SubmitUserControl(decision, func(any) error { return workflowInteractionContextError(streams) })
+	caller, _ := workflowCaller(streams)
+	acceptance, run, err := f.SubmitNativeControlReply(caller, original, input, func(any) error {
+		return workflowInteractionContextError(streams)
+	})
 	if err == nil {
-		recordWorkflowUserReply(streams, decision, answer.Choice, answer.Reason)
+		recordWorkflowUserReply(streams, original, answer.Choice, answer.Reason)
 	}
 	return acceptance, run, err
 }
 
-func workflowControlCandidateCurrent(original, current facade.ControlCandidate) error {
-	expectedEvent, actualEvent := original.Event, current.Event
-	if expectedEvent.Decide != nil && actualEvent.Decide != nil {
-		expected, actual := *expectedEvent.Decide, *actualEvent.Decide
-		expected.UserInput, actual.UserInput = nil, nil
-		expectedEvent.Decide, actualEvent.Decide = &expected, &actual
+// submitWorkflowNativeControlReply consumes the same response on receipt and on
+// reconnect. A continuation can select only the candidate and session it binds.
+func submitWorkflowNativeControlReply(streams IO, f *app.Application, candidate app.ControlCandidate) (workflow.Acceptance, app.Run, error) {
+	reply := streams.userReply
+	if reply == nil || reply.Action != "accept" || reply.RunID != candidate.Run.RunID {
+		return workflow.Acceptance{}, app.Run{}, fmt.Errorf("原生回复与本次展示的待办不匹配，决定未提交")
 	}
-	expectedEvent.ID, actualEvent.ID = "comparison", "comparison"
-	expected, err := expectedEvent.CanonicalBytes()
+	input, err := workflowNativeUserInput(streams)
 	if err != nil {
-		return err
+		return workflow.Acceptance{}, app.Run{}, err
 	}
-	actual, err := actualEvent.CanonicalBytes()
-	if err != nil {
-		return err
+	if input == nil || !reply.hasPendingControl() {
+		return workflow.Acceptance{}, app.Run{}, fmt.Errorf("原生决定缺少原会话，决定未提交")
 	}
-	if current.Run.Revision != original.Run.Revision || !reflect.DeepEqual(current.Run.Configuration, original.Run.Configuration) || !bytes.Equal(expected, actual) || !reflect.DeepEqual(current.Intake, original.Intake) || !reflect.DeepEqual(current.ReviewDelta, original.ReviewDelta) || !reflect.DeepEqual(current.Continuation, original.Continuation) || !reflect.DeepEqual(current.FullTestInvocation, original.FullTestInvocation) || !reflect.DeepEqual(current.Reset, original.Reset) || !reflect.DeepEqual(current.DevelopmentPlan, original.DevelopmentPlan) {
-		return fmt.Errorf("确认期间原待办或材料已变化，本次决定未提交")
+	if reply.Control.Session != input.Session {
+		return workflow.Acceptance{}, app.Run{}, fmt.Errorf("原生回复与本次会话或原候选不匹配，决定未提交")
 	}
-	return nil
+	var original *workflow.Event
+	if reply.Control.OriginalCandidate != 0 {
+		displayed, err := reply.Control.candidateAt(candidate.Root, reply.Control.OriginalCandidate)
+		if err != nil {
+			return workflow.Acceptance{}, app.Run{}, err
+		}
+		original = &displayed.Event
+		if request := candidate.Event.Request; request != nil && len(request.Additional) == 0 {
+			expected, expectedErr := workflowControlReplyDigest(displayed)
+			provided, providedErr := workflowControlReplyDigest(candidate)
+			if expectedErr != nil || providedErr != nil || expected != provided {
+				return workflow.Acceptance{}, app.Run{}, fmt.Errorf("原生回复与本次会话或原候选不匹配，决定未提交")
+			}
+			candidate, err = reply.Control.candidateAt(candidate.Root, reply.Control.CandidateIndex)
+			if err != nil {
+				return workflow.Acceptance{}, app.Run{}, err
+			}
+		}
+	}
+	digest, err := reply.Control.candidateDigest(candidate)
+	if err != nil || reply.Control.CandidateDigest != digest || reply.RunID != candidate.Run.RunID || !reply.matchesRequest(candidate) || reply.Revision != candidate.Run.Revision {
+		return workflow.Acceptance{}, app.Run{}, fmt.Errorf("原生回复与本次会话或原候选不匹配，决定未提交")
+	}
+	if original != nil {
+		candidate.Event, err = candidate.Event.WithOriginalRequest(*original)
+		if err != nil {
+			return workflow.Acceptance{}, app.Run{}, err
+		}
+	}
+	input.ContentDigest = definition.Digest([]byte(reply.Content))
+	caller, _ := workflowCaller(streams)
+	acceptance, run, err := f.SubmitNativeControlReply(caller, candidate, input, func(any) error {
+		return workflowInteractionContextError(streams)
+	})
+	if acceptance.EventID == "" {
+		return acceptance, run, recordRejectedWorkflowReply(streams, candidate, err)
+	}
+	recordWorkflowInlineAdmission(streams, candidate.Run.RunID)
+	if err == nil {
+		recordWorkflowUserReply(streams, candidate, reply.Choice, reply.Reason)
+	}
+	return acceptance, run, err
 }
 
-func workflowUserFormResponse(streams IO, original facade.ControlCandidate, form *harness.Form) error {
+// workflowReviewInvalidation is the operator's reason to invalidate a whole
+// review result; voiding a result is the user's decision in the native window.
+func workflowReviewInvalidation(candidate app.ControlCandidate) string {
+	if observation := candidate.Event.Observation; observation != nil && observation.Review != nil {
+		return observation.Review.InvalidReason
+	}
+	return ""
+}
+
+func workflowUserFormResponse(streams IO, original app.ControlCandidate, form *harness.Form) error {
 	err := workflowInteractionConfirmation(streams, streams.nativeForm)(form)
-	if captureErr := captureWorkflowFormResponse(streams, original, form); captureErr != nil {
+	if captureErr := captureWorkflowFormResponse(streams, original, form, err); captureErr != nil {
 		return errors.Join(err, captureErr)
 	}
 	return err
@@ -258,6 +245,9 @@ func workflowInteractionConfirmation(streams IO, confirm func(any) error) func(a
 		if err := workflowInteractionContextError(streams); err != nil {
 			return err
 		}
+		if streams.holdInteraction != nil {
+			streams.holdInteraction()
+		}
 		if err := confirm(value); err != nil {
 			return err
 		}
@@ -272,15 +262,30 @@ func terminalControlConfirmation(streams IO) (func(any) error, error) {
 		return nil, err
 	}
 	return func(value any) error {
-		candidate, ok := value.(facade.ControlCandidate)
+		candidate, ok := value.(app.ControlCandidate)
 		if !ok {
 			return fmt.Errorf("user control is missing its original candidate")
 		}
-		var preview strings.Builder
-		if err := writeUserControlPreview(&preview, candidate); err != nil {
+		if err := requireWorkflowControlFeedback(streams, candidate, false); err != nil {
 			return err
 		}
-		return confirmTerminalChoice(streams, preview.String())
+		form, err := workflowControlForm(candidate)
+		if err != nil {
+			return err
+		}
+		action, _, err := workflowConfirmationAnswer(form, workflowNativeForm(streams)(form))
+		if err != nil {
+			return err
+		}
+		if action == "accept" {
+			return workflowInteractionContextError(streams)
+		}
+		if streams.groupDigest != "" {
+			if err := captureWorkflowFormResponse(streams, candidate, form, err); err != nil {
+				return err
+			}
+		}
+		return errUserControlCancelled
 	}, nil
 }
 
@@ -292,8 +297,9 @@ func interactiveTerminal(streams IO) bool {
 
 func terminalControlInput(streams IO) (*os.File, error) {
 	input, ok := streams.Stdin.(*os.File)
-	if !ok || !userTerminal(input) || streams.confirmation != nil {
-		return nil, fmt.Errorf("USER_CONTROL_REQUIRED: 请打开流程面板，或在交互式终端执行此命令；管道输入和宿主权限批准不能替代本次业务决定")
+	output, visible := streams.Stderr.(*os.File)
+	if !ok || !visible || !userTerminal(input) || !userTerminal(output) || streams.confirmation != nil {
+		return nil, fmt.Errorf("USER_CONTROL_REQUIRED: 本次决定需要当前宿主的用户确认窗口（通过 MCP confirm_control 提交原候选）或交互式终端；管道输入和宿主权限批准不能替代本次业务决定")
 	}
 	return input, nil
 }
@@ -303,11 +309,13 @@ func confirmTerminalChoice(streams IO, preview string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { finish(err) }()
-	if _, err := fmt.Fprint(streams.Stderr, preview, "\n确认执行此操作？输入 yes 确认，其他输入取消： "); err != nil {
+	defer func() {
+		finish(err)
+	}()
+	if _, err := fmt.Fprintln(streams.Stderr, preview); err != nil {
 		return err
 	}
-	answer, err := readWorkflowTerminalLine(streams, reader)
+	answer, err := readWorkflowTerminalLine(streams, reader, "输入 yes 接受，其他输入取消： ")
 	if err != nil && err != io.EOF {
 		return err
 	}
@@ -319,92 +327,54 @@ func confirmTerminalChoice(streams IO, preview string) (err error) {
 
 // A keyboard cancellation settles the same pending request with its existing
 // keep-current option, so a reset or requirement barrier cannot remain active.
-func cancelUserControl(f *facade.Facade, candidate facade.ControlCandidate) (protocol.Acceptance, facade.Run, error) {
+// The note the user entered while declining is the decline's reason.
+func cancelUserControl(f *app.Application, caller host.Call, candidate app.ControlCandidate, note string) (workflow.Acceptance, app.Run, error) {
 	if candidate.Event.Decide == nil {
-		return protocol.Acceptance{}, facade.Run{}, errUserControlCancelled
+		return workflow.Acceptance{}, app.Run{}, errUserControlCancelled
 	}
 	run, err := f.Show()
 	if err != nil {
-		return protocol.Acceptance{}, facade.Run{}, err
+		return workflow.Acceptance{}, app.Run{}, err
 	}
 	for index, ask := range run.PendingAsks {
 		if ask.RequestID != string(candidate.Event.Decide.Request) {
 			continue
 		}
 		choice := "decline"
-		if ask.Control == protocol.ControlRequestRequirementChange {
+		if ask.Control == workflow.ControlRequestRequirementChange {
 			choice = "abort"
+		}
+		if string(candidate.Event.Decide.Choice) == choice {
+			break
 		}
 		for _, option := range ask.Options {
 			if string(option.ID) != choice {
 				continue
 			}
-			decline, err := f.PrepareControl(facade.ControlInput{Ask: index + 1, Choice: choice, Reason: "用户取消当前操作，保留原流程"})
-			if err != nil {
-				return protocol.Acceptance{}, facade.Run{}, err
+			reason := note
+			if strings.TrimSpace(reason) == "" {
+				reason = "用户取消当前操作，保留原流程"
 			}
-			return f.SubmitUserControl(decline, func(any) error { return nil })
+			decline, err := f.PrepareControl(app.ControlInput{Ask: index + 1, Choice: choice, Reason: reason})
+			if err != nil {
+				return workflow.Acceptance{}, app.Run{}, err
+			}
+			return f.SubmitUserControl(caller, decline, func(any) error {
+				return nil
+			})
 		}
 	}
-	return protocol.Acceptance{}, facade.Run{}, errUserControlCancelled
+	return workflow.Acceptance{}, app.Run{}, errUserControlCancelled
 }
 
-func writeUserControlPreview(out io.Writer, candidate facade.ControlCandidate) error {
-	if workflowReviewRequirementPackage(candidate.Run, workflowRequirementPackage(candidate)) {
-		_, err := io.WriteString(out, workflowControlFeedbackText(candidate, false)+"\n")
-		return err
-	}
-	var text strings.Builder
-	fmt.Fprintf(&text, "\n项目：%s\n流程：%s，版本：%d\n", candidate.Root, candidate.Run.RunID, candidate.Run.Revision)
-	if p := candidate.Continuation; p != nil {
-		fmt.Fprintf(&text, "从 %s 转到 %s (%s)\n", strings.Join(p.From, "、"), p.To.Label, p.To.ID)
-		for _, effect := range p.Effects {
-			fmt.Fprintln(&text, "影响："+effect)
-		}
-		for _, work := range p.Work {
-			fmt.Fprintf(&text, "工作处置：%s — %s\n", work.Disposition, work.Reason)
-		}
-	}
-	if request := candidate.Event.Request; request != nil {
-		fmt.Fprintf(&text, "本次请求：%s\n", workflowControlTitle(request.Control))
-		if p := request.Package; p != nil {
-			fmt.Fprintf(&text, "需求版本：%s → %s\n重新执行：产品审 %t，技术审 %t，路线 %t，拓扑 %t\n", candidate.Run.Review.RequirementRevision, p.CandidateRevision, p.RedoProductReview, p.RedoStartReadiness, p.RedoRoute, p.RedoTopology)
-		}
-	}
-	if decision := candidate.Event.Decide; decision != nil {
-		label := string(decision.Choice)
-		for _, ask := range candidate.Run.PendingAsks {
-			if ask.RequestID == string(decision.Request) {
-				for _, option := range ask.Options {
-					if option.ID == decision.Choice {
-						label = option.Label
-					}
-				}
-			}
-		}
-		fmt.Fprintf(&text, "本次决定：%s\n理由：%s\n", label, candidate.Input.Reason)
-	}
-	if p := candidate.Reset; p != nil {
-		fmt.Fprintln(&text, "保留："+strings.Join(p.Preserve, "；"))
-		fmt.Fprintln(&text, "清除："+strings.Join(p.Clear, "；"))
-		fmt.Fprintln(&text, "涉及子流程："+strings.Join(p.Children, "、"))
-	}
-	if p := candidate.FullTestInvocation; p != nil {
-		fmt.Fprintf(&text, "完整测试调用：%s\n工具：%s\n参数：%q\n工作目录：%s\n源码版本：%s\n源码摘要：%s\n", p.Command, p.Tool, p.Arguments, p.WorkingDirectory, p.SourceIdentity, p.SourceDigest)
-		keys := make([]string, 0, len(p.Environment))
-		for key := range p.Environment {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			fmt.Fprintf(&text, "调用环境 %s=%q\n", key, p.Environment[key])
-		}
-	}
-	if candidate.Event.Decide != nil && candidate.Event.Decide.Review != nil && candidate.Event.Decide.Review.Correction != nil || candidate.Event.Observation != nil && candidate.Event.Observation.Review != nil {
-		if err := writeWorkflowReviewFeedback(&text, candidate.Run.Review); err != nil {
-			return err
-		}
-	}
-	_, err := io.WriteString(out, text.String())
-	return err
+// workflowRequestJoinsDecisions reports a request asked for together with the
+// other pending decisions. A finding correction and a QA repair keep their own window.
+func workflowRequestJoinsDecisions(candidate app.ControlCandidate) bool {
+	request := candidate.Event.Request
+	return request != nil && !candidate.CorrectsFinding() && !request.AdoptsQAArtifactRepair() && (request.Adoption != nil || request.Control == workflow.ControlContinueNode)
+}
+
+// workflowControlNeedsInput binds a native reply only for requests that carry user input.
+func workflowControlNeedsInput(candidate app.ControlCandidate, conversationEligible bool) bool {
+	return candidate.Event.Request != nil && candidate.Event.Request.Control == workflow.ControlContinueNode || candidate.CorrectsFinding() || candidate.Event.Request.AdoptsQAArtifactRepair() || workflowRequirementPackage(candidate) != nil || !conversationEligible && candidate.Event.Decide != nil && candidate.Event.Decide.Review == nil
 }

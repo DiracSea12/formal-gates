@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 // Browser reports one usable managed-browser installation. Kind is "app" for
@@ -24,7 +25,9 @@ type Browser struct {
 // ErrBrowserUnavailable reports that no managed browser or desktop exists.
 type ErrBrowserUnavailable struct{ Reason string }
 
-func (e *ErrBrowserUnavailable) Error() string { return "managed browser unavailable: " + e.Reason }
+func (e *ErrBrowserUnavailable) Error() string {
+	return "managed browser unavailable: " + e.Reason
+}
 
 // desktopAvailable reports a graphical session on platforms that need one.
 func desktopAvailable() bool {
@@ -64,11 +67,14 @@ func chromiumPaths() []string {
 			filepath.Join(programFiles, `Chromium\Application\chrome.exe`),
 		}
 	case "darwin":
-		return []string{
-			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		home, _ := os.UserHomeDir()
+		var paths []string
+		for _, applications := range []string{"/Applications", filepath.Join(home, "Applications")} {
+			for _, executable := range []string{"Google Chrome.app/Contents/MacOS/Google Chrome", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Chromium.app/Contents/MacOS/Chromium"} {
+				paths = append(paths, filepath.Join(applications, executable))
+			}
 		}
+		return paths
 	default:
 		for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"} {
 			if path, err := exec.LookPath(name); err == nil {
@@ -117,7 +123,7 @@ func FindBrowser() (Browser, error) {
 
 // LaunchBrowser returns a command that opens url in a managed window on the
 // caller-provided profile directory. Starting and owning it — job-object or
-// process-group lifetime — is the caller's job via harness.StartOwnedProcess.
+// process-group lifetime — is the caller's job via processowner.StartOwnedProcess.
 func (b Browser) LaunchBrowser(url, profileDir string) (*exec.Cmd, error) {
 	if err := os.MkdirAll(profileDir, 0o700); err != nil {
 		return nil, err
@@ -139,14 +145,26 @@ func (b Browser) LaunchBrowser(url, profileDir string) (*exec.Cmd, error) {
 	}
 }
 
-// BrowserProfileDir is the per-project, per-window managed profile base under
+// browserProfileDir is the per-project, per-window managed profile base under
 // the user cache; each distinct window gets its own subdirectory so browsers
 // never share a profile's single-instance forwarding.
-func BrowserProfileDir(root, windowID string) (string, error) {
+func browserProfileDir(root, windowID string) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256([]byte(root))
 	return filepath.Join(cache, "formal-gates", "panel-browser", hex.EncodeToString(sum[:8]), windowID), nil
+}
+
+// removeBrowserProfile waits for the stopped browser's cached files to release.
+func removeBrowserProfile(profile string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := os.RemoveAll(profile)
+		if err == nil || !browserProfileBusy(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }

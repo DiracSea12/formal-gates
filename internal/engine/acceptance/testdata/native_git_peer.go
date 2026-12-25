@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -38,13 +39,17 @@ func main() {
 	for len(operation) > 0 {
 		if len(operation) >= 2 && operation[0] == "-c" {
 			operation = operation[2:]
-		} else if strings.HasPrefix(operation[0], "--git-dir=") || strings.HasPrefix(operation[0], "--work-tree=") {
+		} else if strings.HasPrefix(operation[0], "--git-dir=") || strings.HasPrefix(operation[0], "--work-tree=") || operation[0] == "--literal-pathspecs" {
 			operation = operation[1:]
 		} else {
 			break
 		}
 	}
 	match := false
+	message := ""
+	if at := slices.Index(operation, "-m"); at >= 0 && at+1 < len(operation) {
+		message = operation[at+1]
+	}
 	if len(operation) >= 2 {
 		switch os.Getenv("CANDIDATE_NATIVE_STAGE") + ":" + operation[0] {
 		case "workspace:worktree":
@@ -55,18 +60,18 @@ func main() {
 			match = operation[1] == "remove"
 		case "promotion:merge":
 			match = operation[1] == "--ff-only"
-		case "squash:reset":
-			match = operation[1] == "--soft"
+		case "squash:update-ref":
+			match = operation[1] == "HEAD"
 		case "track:add":
 			match = operation[1] == "--all"
 		case "pin:update-ref":
-			match = true
+			match = strings.HasPrefix(operation[1], "refs/")
 		case "artifact:restore":
 			match = strings.HasPrefix(operation[1], "--source=")
 		case "freeze:commit":
-			match = operation[1] == "-m" && len(operation) > 2 && strings.HasPrefix(operation[2], "formal-gates candidate ")
-		case "delivery:commit":
-			match = operation[1] == "-m" && len(operation) > 2 && strings.HasPrefix(operation[2], "formal-gates delivery ")
+			match = strings.Contains(message, "formal-gates candidate ")
+		case "promotion:commit-tree", "delivery:commit-tree":
+			match = strings.Contains(message, "formal-gates 流程：")
 		}
 	}
 	if result == 0 && match {

@@ -1,49 +1,91 @@
 package cli
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/harness"
 )
 
+// Only semantic choices belong to the host tool. The CLI also accepts local
+// files and exact run identities which the host must resolve for itself.
+var controlFieldNames = slices.Sorted(maps.Keys(registerNextArguments(flag.NewFlagSet("workflow next", flag.ContinueOnError)).groups))
+
+func (call *toolCall) nextCommand(raw json.RawMessage) (confirmationCommand, error) {
+	var input struct {
+		Root   string `json:"root"`
+		Run    *int   `json:"run"`
+		Fields []struct {
+			Name  string  `json:"name"`
+			Value *string `json:"value"`
+		} `json:"fields"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	args := []string{"--root", root}
+	if input.Run != nil {
+		if *input.Run < 1 {
+			return confirmationCommand{}, fmt.Errorf("select an original run position")
+		}
+		args = append(args, "--run", strconv.Itoa(*input.Run))
+	}
+	for _, field := range input.Fields {
+		if !slices.Contains(controlFieldNames, field.Name) || field.Value == nil {
+			return confirmationCommand{}, fmt.Errorf("workflow_next requires an ordered semantic name and value, got %q", field.Name)
+		}
+		args = append(args, "--"+field.Name+"="+*field.Value)
+	}
+	return confirmationCommand{args, runWorkflowNext}, nil
+}
+
 type controlChildArguments struct {
-	choice facade.ChildChoice
-	work   map[int]*facade.WorkChoice
+	choice app.ChildChoice
+	work   map[int]*app.WorkChoice
 }
 
 type controlArguments struct {
-	fs                    *flag.FlagSet
-	groups                map[string]string
-	reviewVerification    facade.ReviewVerificationInput
-	reviewEvidence        stringListFlag
-	selectedReviewFinding *protocol.ReviewFindingVerification
-	value                 facade.ControlInput
-	requirement           facade.RequirementChangeInput
-	validation            facade.ValidationControlInput
-	request               string
-	validationMode        string
-	owners                stringListFlag
-	redo                  stringListFlag
-	changedItems          stringListFlag
-	transitiveImpact      stringListFlag
-	carryReasons          stringListFlag
-	cases                 stringListFlag
-	obligations           stringListFlag
-	remedies              stringListFlag
-	work                  map[int]*facade.WorkChoice
-	children              map[int]*controlChildArguments
-	selectedWork          *facade.WorkChoice
-	selectedChild         *controlChildArguments
-	selectedChildWork     *facade.WorkChoice
+	fs                *flag.FlagSet
+	groups            map[string]string
+	value             app.ControlInput
+	requirement       app.RequirementChangeInput
+	validation        app.ValidationControlInput
+	request           string
+	validationMode    string
+	redo              stringListFlag
+	changedItems      stringListFlag
+	transitiveImpact  stringListFlag
+	carryReasons      stringListFlag
+	cases             stringListFlag
+	remedies          stringListFlag
+	work              map[int]*app.WorkChoice
+	children          map[int]*controlChildArguments
+	selectedWork      *app.WorkChoice
+	selectedChild     *controlChildArguments
+	selectedChildWork *app.WorkChoice
+}
+
+func registerNextArguments(fs *flag.FlagSet) *controlArguments {
+	a := registerControlArguments(fs)
+	fs.Var((*positionListFlag)(&a.validation.TargetPositions), "validation-obligation", "target number under the selected validation option")
+	a.groups["validation-obligation"] = "validation"
+	return a
 }
 
 func registerControlArguments(fs *flag.FlagSet) *controlArguments {
-	a := &controlArguments{fs: fs, groups: map[string]string{}, work: map[int]*facade.WorkChoice{}, children: map[int]*controlChildArguments{}}
+	a := &controlArguments{fs: fs, groups: map[string]string{}, work: map[int]*app.WorkChoice{}, children: map[int]*controlChildArguments{}}
 	text := func(name string, target *string, group, help string) {
 		fs.StringVar(target, name, "", help)
 		a.groups[name] = group
@@ -60,46 +102,11 @@ func registerControlArguments(fs *flag.FlagSet) *controlArguments {
 		fs.Func(name, help, set)
 		a.groups[name] = group
 	}
-	number("review-result", &a.reviewVerification.Result, "review-verification", "current result requiring independent review verification")
-	list("review-evidence", &a.reviewEvidence, "review-verification", "independent evidence in the displayed check order")
-	text("review-invalid-reason", &a.reviewVerification.InvalidReason, "review-verification", "independent reason the original result is invalid or incomplete")
-	function("review-finding-valid", "review-verification", "accept or discard the next original finding (true/false)", func(value string) error {
-		valid, err := strconv.ParseBool(value)
-		if err != nil {
-			return err
-		}
-		a.reviewVerification.Findings = append(a.reviewVerification.Findings, protocol.ReviewFindingVerification{Valid: valid})
-		a.selectedReviewFinding = &a.reviewVerification.Findings[len(a.reviewVerification.Findings)-1]
-		return nil
-	})
-	function("review-finding-reason", "review-verification", "independent evidence for the selected original finding", func(value string) error {
-		if a.selectedReviewFinding == nil {
-			return fmt.Errorf("select --review-finding-valid first")
-		}
-		a.selectedReviewFinding.Reason = strings.TrimSpace(value)
-		return nil
-	})
-	function("review-finding-severity", "review-verification", "independently corrected severity for the selected finding", func(value string) error {
-		if a.selectedReviewFinding == nil {
-			return fmt.Errorf("select --review-finding-valid first")
-		}
-		a.selectedReviewFinding.Severity = value
-		return nil
-	})
-	function("review-finding-severity-rationale", "review-verification", "rationale for independently corrected severity", func(value string) error {
-		if a.selectedReviewFinding == nil {
-			return fmt.Errorf("select --review-finding-valid first")
-		}
-		a.selectedReviewFinding.SeverityRationale = value
-		return nil
-	})
 	text("request", &a.request, "control", "semantic control request")
 	number("ask", &a.value.Ask, "control", "current Ask number")
 	number("node", &a.value.Node, "control", "current business node number to continue from")
 	text("choice", &a.value.Choice, "control", "offered semantic choice")
 	text("reason", &a.value.Reason, "control", "decision reason")
-	text("parallel", &a.value.Parallel, "control", "parallelization choice")
-	list("owner", &a.owners, "control", "current owner number; zero selects master merge")
 	number("review", &a.value.Review, "control", "current review number")
 	number("candidate", &a.value.Candidate, "control", "current review candidate number")
 	number("finding", &a.value.Finding, "control", "current finding number")
@@ -108,20 +115,17 @@ func registerControlArguments(fs *flag.FlagSet) *controlArguments {
 	text("invalidity", &a.value.Invalidity, "control", "result invalidity explanation")
 
 	text("classification", &a.requirement.Classification, "requirement", "requirement change classification")
-	list("redo", &a.redo, "requirement", "review, topology or route to redo")
-	list("changed-item", &a.changedItems, "requirement", "changed requirement meaning")
+	list("redo", &a.redo, "requirement", "business item to redo: "+strings.Join(app.RequirementRedoChoices(), ", "))
+	list("changed-item", &a.changedItems, "requirement", "changed requirement meaning or plan scope; it refreshes an existing development plan")
 	list("transitive-impact", &a.transitiveImpact, "requirement", "transitive impact explanation")
 	list("carry-reason", &a.carryReasons, "requirement", "carry justification")
-	number("requirement-review", &a.requirement.Review, "requirement", "review supplying the requirement change finding")
-	number("requirement-candidate", &a.requirement.Candidate, "requirement", "candidate supplying the requirement change finding")
-	number("requirement-finding", &a.requirement.Finding, "requirement", "finding supplying the requirement change")
-	function("work", "requirement", "select current requirement work number for subsequent work fields", func(value string) error {
+	function("work", "requirement", "select current requirement work number whose program disposition the following fields deviate from", func(value string) error {
 		n, err := controlPosition(value)
 		if err != nil {
 			return err
 		}
 		if a.work[n] == nil {
-			a.work[n] = &facade.WorkChoice{}
+			a.work[n] = &app.WorkChoice{}
 		}
 		a.selectedWork = a.work[n]
 		return nil
@@ -146,7 +150,7 @@ func registerControlArguments(fs *flag.FlagSet) *controlArguments {
 			return err
 		}
 		if a.children[n] == nil {
-			a.children[n] = &controlChildArguments{work: map[int]*facade.WorkChoice{}}
+			a.children[n] = &controlChildArguments{work: map[int]*app.WorkChoice{}}
 		}
 		a.selectedChild, a.selectedChildWork = a.children[n], nil
 		return nil
@@ -160,7 +164,7 @@ func registerControlArguments(fs *flag.FlagSet) *controlArguments {
 			return err
 		}
 		if a.selectedChild.work[n] == nil {
-			a.selectedChild.work[n] = &facade.WorkChoice{}
+			a.selectedChild.work[n] = &app.WorkChoice{}
 		}
 		a.selectedChildWork = a.selectedChild.work[n]
 		return nil
@@ -179,33 +183,26 @@ func registerControlArguments(fs *flag.FlagSet) *controlArguments {
 		a.selectedChildWork.Reason = value
 		return nil
 	})
-	function("child-receipt", "requirement", "receipt disposition for the selected child", func(value string) error {
-		if a.selectedChild == nil {
-			return fmt.Errorf("--child-receipt requires a preceding --child")
-		}
-		a.selectedChild.choice.Receipt = value
-		return nil
+	childText := func(name, help string, set func(*app.ChildChoice, string)) {
+		function(name, "requirement", help, func(value string) error {
+			if a.selectedChild == nil {
+				return fmt.Errorf("--%s requires a preceding --child", name)
+			}
+			set(&a.selectedChild.choice, value)
+			return nil
+		})
+	}
+	childText("child-receipt", "receipt disposition for the selected child", func(child *app.ChildChoice, value string) {
+		child.Receipt = value
 	})
-	function("child-candidate", "requirement", "candidate disposition for the selected child", func(value string) error {
-		if a.selectedChild == nil {
-			return fmt.Errorf("--child-candidate requires a preceding --child")
-		}
-		a.selectedChild.choice.Candidate = value
-		return nil
+	childText("child-candidate", "candidate disposition for the selected child", func(child *app.ChildChoice, value string) {
+		child.Candidate = value
 	})
-	function("child-route", "requirement", "route disposition for the selected child", func(value string) error {
-		if a.selectedChild == nil {
-			return fmt.Errorf("--child-route requires a preceding --child")
-		}
-		a.selectedChild.choice.Route = value
-		return nil
+	childText("child-route", "route disposition for the selected child", func(child *app.ChildChoice, value string) {
+		child.Route = value
 	})
-	function("child-reason", "requirement", "reason for the selected child dispositions", func(value string) error {
-		if a.selectedChild == nil {
-			return fmt.Errorf("--child-reason requires a preceding --child")
-		}
-		a.selectedChild.choice.Reason = value
-		return nil
+	childText("child-reason", "reason for the selected child dispositions", func(child *app.ChildChoice, value string) {
+		child.Reason = value
 	})
 
 	text("validation-kind", &a.validation.Kind, "validation", "validation action kind")
@@ -213,65 +210,47 @@ func registerControlArguments(fs *flag.FlagSet) *controlArguments {
 	text("validation-category", &a.validation.Category, "validation", "validation category")
 	number("validation-target", &a.validation.Target, "validation", "current validation target number")
 	list("validation-case", &a.cases, "validation", "current QA case number")
-	list("validation-obligation", &a.obligations, "validation", "current validation obligation number")
 	list("validation-remedies", &a.remedies, "validation", "validation remedy choice")
-	text("validation-remedy", &a.validation.Remedy, "validation", "validation remedy choice")
 	return a
 }
 
-func (a *controlArguments) input() (facade.ControlInput, bool, error) {
-	provided, requirementProvided, validationProvided, reviewProvided := false, false, false, false
-	a.fs.Visit(func(f *flag.Flag) {
-		group, ok := a.groups[f.Name]
+func (a *controlArguments) input() (app.ControlInput, bool, error) {
+	provided, requirementProvided, validationProvided := false, false, false
+	a.fs.Visit(func(argument *flag.Flag) {
+		group, ok := a.groups[argument.Name]
 		provided = provided || ok
-		reviewProvided = reviewProvided || group == "review-verification"
 		requirementProvided = requirementProvided || group == "requirement"
 		validationProvided = validationProvided || group == "validation"
 	})
 	out := a.value
-	if reviewProvided {
-		v := a.reviewVerification
-		v.Verification = []string(a.reviewEvidence)
-		out.ReviewVerification = &v
-	}
-	out.Request = protocol.ControlKind(a.request)
+	out.Request = workflow.ControlKind(a.request)
 	if out.Node != 0 && out.Request == "" {
-		out.Request = protocol.ControlContinueNode
+		out.Request = workflow.ControlContinueNode
 	}
 	var err error
-	if out.Owners, err = controlNumbers(a.owners); err != nil {
-		return out, provided, fmt.Errorf("--owner: %w", err)
-	}
 	if requirementProvided {
-		r := a.requirement
-		r.Redo = []string(a.redo)
-		r.Impact = protocol.RequirementImpact{ChangedItems: []string(a.changedItems), TransitiveImpacts: []string(a.transitiveImpact), CarryReasons: []string(a.carryReasons)}
-		if r.Work, err = orderedControlWork(a.work); err != nil {
-			return out, provided, fmt.Errorf("requirement work: %w", err)
-		}
+		requirement := a.requirement
+		requirement.Redo = []string(a.redo)
+		requirement.Impact = workflow.RequirementImpact{ChangedItems: []string(a.changedItems), TransitiveImpacts: []string(a.transitiveImpact), CarryReasons: []string(a.carryReasons)}
+		requirement.Work = orderedControlWork(a.work)
 		for n := 1; n <= len(a.children); n++ {
 			child := a.children[n]
 			if child == nil {
 				return out, provided, fmt.Errorf("missing --child %d", n)
 			}
 			choice := child.choice
-			if choice.Work, err = orderedControlWork(child.work); err != nil {
-				return out, provided, fmt.Errorf("child %d work: %w", n, err)
-			}
-			r.Children = append(r.Children, choice)
+			choice.Work = orderedControlWork(child.work)
+			requirement.Children = append(requirement.Children, choice)
 		}
-		out.Requirement = &r
+		out.Requirement = &requirement
 	}
 	if validationProvided {
-		v := a.validation
-		v.Mode, v.Remedies = coverage.ReviewKind(a.validationMode), []string(a.remedies)
-		if v.Cases, err = controlNumbers(a.cases); err != nil {
+		validation := a.validation
+		validation.Mode, validation.Remedies = qa.ReviewKind(a.validationMode), []string(a.remedies)
+		if validation.Cases, err = controlNumbers(a.cases); err != nil {
 			return out, provided, fmt.Errorf("--validation-case: %w", err)
 		}
-		if v.Obligations, err = controlNumbers(a.obligations); err != nil {
-			return out, provided, fmt.Errorf("--validation-obligation: %w", err)
-		}
-		out.Validation = &v
+		out.Validation = &validation
 	}
 	return out, provided, nil
 }
@@ -296,14 +275,15 @@ func controlNumbers(values []string) ([]int, error) {
 	return out, nil
 }
 
-func orderedControlWork(values map[int]*facade.WorkChoice) ([]facade.WorkChoice, error) {
-	var out []facade.WorkChoice
-	for n := 1; n <= len(values); n++ {
-		choice := values[n]
-		if choice == nil {
-			return nil, fmt.Errorf("missing work position %d", n)
+// orderedControlWork places each named work choice at its position; an unnamed
+// position keeps the program's disposition.
+func orderedControlWork(values map[int]*app.WorkChoice) []app.WorkChoice {
+	var out []app.WorkChoice
+	for n, choice := range values {
+		if n > len(out) {
+			out = append(out, make([]app.WorkChoice, n-len(out))...)
 		}
-		out = append(out, *choice)
+		out[n-1] = *choice
 	}
-	return out, nil
+	return out
 }

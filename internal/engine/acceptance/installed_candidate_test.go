@@ -3,51 +3,61 @@ package acceptance_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/host"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/decision"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
-	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
 	"sync"
 )
 
-const candidateDocument = "# Delivery\n\n## 需求点\n\n### REQ-001：Command\n\n#### 要求\nThe command validates its input.\n\n#### 验收条件\n- AC-001：Valid input succeeds and invalid input is rejected.\n\n#### 来源\nUser contract.\n"
+// candidateRequirement binds the scenario's complete plan in the confirmed route draft.
+func candidateRequirement(plan *developmentplan.GranularityReview) string {
+	draft, err := json.Marshal(plan)
+	if err != nil {
+		panic(err)
+	}
+	return "# Delivery\n\n## 需求点\n\n### REQ-001：Command\n\n#### 要求\nThe command validates its input.\n\n#### 验收条件\n- AC-001：Valid input succeeds and invalid input is rejected.\n\n#### 来源\nUser contract.\n\n```formal-gates-plan\n" + string(draft) + "\n```\n"
+}
 
 // candidateDriver supplies simulated host and worker facts through the typed
-// facade. User controls use the installed MCP service and native effects use
+// app. User controls use the installed MCP service and native effects use
 // its CLI; Git calls create project inputs or independently inspect those effects.
 type candidateAcceptance struct {
-	event        protocol.Event
-	receipt      protocol.Acceptance
+	event        workflow.Event
+	receipt      workflow.Acceptance
 	confirmation int
-	candidate    facade.ControlCandidate
+	candidate    app.ControlCandidate
 }
 
 type candidateDriver struct {
 	p                                 installedStartProject
 	t                                 *testing.T
-	run                               facade.Run
+	run                               app.Run
 	runID                             string
 	seq                               int
 	mode                              string
-	plan                              *protocol.GranularityReview
+	plan                              *developmentplan.GranularityReview
 	pauseOnInterrupt                  bool
 	implementation                    string
 	unknownReceipt                    bool
@@ -56,10 +66,20 @@ type candidateDriver struct {
 	candidateTree                     string
 	env                               []string
 	breakMarker, breakLog, breakStage string
+	expectedNativeError               string
+	observedNativeError               error
+	holdCompletion                    bool
+	heldCompletion                    *workflow.Event
 	accepted                          []candidateAcceptance
 }
 
 func newCandidateDriver(t *testing.T, mode string, requirementPath ...string) *candidateDriver {
+	t.Helper()
+	return newCandidateDriverWithPlan(t, mode, candidatePlan([]string{"AC-001"}), requirementPath...)
+}
+
+func newCandidateDriverWithPlan(t *testing.T, mode string, plan *developmentplan.GranularityReview, requirementPath ...string) *candidateDriver {
+	t.Helper()
 	p := newInstalledStartProject(t)
 	write := func(path, body string) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(p.project, path)), 0755); err != nil {
@@ -73,7 +93,7 @@ func newCandidateDriver(t *testing.T, mode string, requirementPath ...string) *c
 	if len(requirementPath) > 0 {
 		path = requirementPath[0]
 	}
-	write(path, candidateDocument)
+	write(path, candidateRequirement(plan))
 	write("go.mod", "module candidate-app\n\ngo 1.22\n")
 	write("old_test.go", "package main\nimport \"testing\"\nfunc TestOld(t *testing.T) {}\n")
 	write("remove_test.go", "package main\nimport \"testing\"\nfunc TestRemove(t *testing.T) {}\n")
@@ -81,11 +101,11 @@ func newCandidateDriver(t *testing.T, mode string, requirementPath ...string) *c
 	p.git(t, "add", "--all")
 	p.git(t, "commit", "-qm", "Candidate project inputs")
 	p.base = p.git(t, "rev-parse", "HEAD")
-	p.prepareIntake(t, path)
+	p.prepareIntake(t, path, p.base)
 	p.install(t, "codex", "global")
 	saveCandidateConfiguration(t, p, mode)
 	runID := p.start(t)
-	d := &candidateDriver{p: p, t: t, mode: mode, runID: runID}
+	d := &candidateDriver{p: p, t: t, mode: mode, runID: runID, plan: plan}
 	d.drive()
 	return d
 }
@@ -115,35 +135,64 @@ func saveCandidateConfiguration(t *testing.T, p installedStartProject, mode stri
 	}
 	p.selectIntake(t, "验证")
 }
-func (d *candidateDriver) id() protocol.EventID {
+func (d *candidateDriver) id() workflow.EventID {
 	d.seq++
-	return protocol.EventID(fmt.Sprintf("semantic-%d", d.seq))
+	return workflow.EventID(fmt.Sprintf("semantic-%d", d.seq))
 }
-func (d *candidateDriver) submit(e protocol.Event) {
+func (d *candidateDriver) submit(e workflow.Event) {
 	d.t.Helper()
 	if e.ID == "" {
 		e.ID = d.id()
 	}
-	opened, err := facade.Open(d.p.project, d.runID)
-	if err != nil {
-		d.t.Fatal(err)
+	var completion *workflow.Event
+	if e.Result != nil && e.Result.Execution.ExecutionID == "" {
+		operation := d.execution(e.Result.ActionID)
+		e.Result.Execution = operation.Ref
+		progress := e.Result.Validation != nil && (e.Result.Validation.Status == "CONTINUE" || e.Result.Validation.Checkpoint)
+		if !progress {
+			ended := installedExecutionEvent(d.t, operation, d.id(), workflow.ExecutionEnded, workflow.ExecutionCompleted)
+			completion = &ended
+		}
 	}
-	acceptance, run, err := opened.Submit(e)
+	acceptance, run, err := d.submitObservation(e)
+	// An accepted event reports the native refusal of its follow-up work in
+	// Run.Blocked; other refusals fail the submission itself.
+	if blocked := run.Blocked[d.runID]; err == nil && d.expectedNativeError != "" && blocked != "" {
+		err = errors.New(blocked)
+	}
 	if err != nil {
-		d.t.Fatalf("simulated %s observation: %v", e.Kind, err)
+		if d.expectedNativeError == "" || !strings.Contains(err.Error(), d.expectedNativeError) || acceptance.EventID != string(e.ID) {
+			d.t.Fatalf("simulated %s observation: %v", e.Kind, err)
+		}
+		d.observedNativeError = err
+		opened, openErr := applicationDependencies().Open(d.p.project, d.runID)
+		if openErr != nil {
+			d.t.Fatal(openErr)
+		}
+		run, err = opened.Show()
+		if err != nil {
+			d.t.Fatal(err)
+		}
 	}
 	if strings.Contains(acceptance.Status, "REJECTED") || acceptance.Status == "OBSOLETE_RESULT" {
 		d.t.Fatalf("simulated %s observation rejected: %+v", e.Kind, acceptance)
 	}
 	d.run = run
 	d.accepted = append(d.accepted, candidateAcceptance{event: e, receipt: acceptance})
+	if completion != nil {
+		if d.holdCompletion {
+			d.heldCompletion = completion
+		} else {
+			d.submit(*completion)
+		}
+	}
 }
 
-func (d *candidateDriver) prepareControl(input facade.ControlInput) candidateAcceptance {
+func (d *candidateDriver) prepareControl(input app.ControlInput) candidateAcceptance {
 	d.t.Helper()
 	body := d.call(installedJSON(d.t, input), "workflow", "next", "--machine", "--root", d.p.project, "--run-id", d.runID, "--decision", "-")
 	var response struct {
-		facade.ControlCandidate
+		app.ControlCandidate
 		Position int `json:"confirmationCandidate"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil || response.Position < 1 {
@@ -155,10 +204,10 @@ func (d *candidateDriver) prepareControl(input facade.ControlInput) candidateAcc
 	return candidateAcceptance{event: response.Event, confirmation: response.Position, candidate: response.ControlCandidate}
 }
 
-func (d *candidateDriver) control(input facade.ControlInput) candidateAcceptance {
+func (d *candidateDriver) control(input app.ControlInput) candidateAcceptance {
 	d.t.Helper()
 	record := d.prepareControl(input)
-	record.receipt, d.run = d.confirmControl(record)
+	record.receipt, d.run = d.confirmControl(record, false)
 	if strings.Contains(record.receipt.Status, "REJECTED") || record.receipt.Status == "OBSOLETE_RESULT" {
 		d.t.Fatalf("confirmed control was not accepted: %+v", record.receipt)
 	}
@@ -166,18 +215,18 @@ func (d *candidateDriver) control(input facade.ControlInput) candidateAcceptance
 	return record
 }
 
-func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.Acceptance, facade.Run) {
+func (d *candidateDriver) confirmControl(record candidateAcceptance, singleStep bool) (workflow.Acceptance, app.Run) {
 	d.t.Helper()
-	paths, err := facade.OriginalPayloadPaths(filepath.Join(d.p.project, facade.EngineNamespace, d.runID, "payloads", "control"))
+	paths, err := app.OriginalPayloadPaths(filepath.Join(d.p.project, app.EngineNamespace, d.runID, "payloads", "control"))
 	if err != nil || record.confirmation < 1 || record.confirmation > len(paths) {
 		d.t.Fatalf("original control candidate missing: %v", err)
 	}
-	var saved facade.ControlCandidate
-	if err := json.Unmarshal(readInstalledFile(d.t, paths[record.confirmation-1]), &saved); err != nil || !reflect.DeepEqual(saved, record.candidate) {
+	var saved app.ControlCandidate
+	if err := json.Unmarshal(readInstalledFile(d.t, paths[record.confirmation-1]), &saved); err != nil || !reflect.DeepEqual(saved, record.candidate.ForPersistence()) {
 		d.t.Fatalf("saved control changed the complete original candidate: %v", err)
 	}
 	tool := "confirm_control"
-	opened, err := facade.Open(d.p.project, d.runID)
+	opened, err := applicationDependencies().Open(d.p.project, d.runID)
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -195,42 +244,57 @@ func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.A
 	if eligible {
 		tool = "confirm_conversation"
 	}
+	// One run answers for itself; several are offered by number.
+	shown := d.p.call(d.t, nil, "workflow", "show", "--root", d.p.project)
+	position := 1
+	if startedRun(shown) != d.runID {
+		offered := regexp.MustCompile(`(?m)^(\d+)\. ` + regexp.QuoteMeta(d.runID) + `，`).FindSubmatch(shown)
+		if offered == nil {
+			d.t.Fatalf("original control run is absent from the published run choices: %s", shown)
+		}
+		if position, err = strconv.Atoi(string(offered[1])); err != nil {
+			d.t.Fatal(err)
+		}
+	}
 	displayed := false
-	body, err := d.p.confirmation(d.t, tool, map[string]any{"root": d.p.project, "candidate": record.confirmation}, func(original map[string]any) {
-		displayed = true
-		candidate := record.candidate
-		lines := []string{}
-		for key, value := range original {
-			name, _ := json.Marshal(key)
-			content, err := json.Marshal(value)
-			if err != nil {
-				d.t.Fatal(err)
+	var body []byte
+	if singleStep {
+		if !eligible {
+			d.t.Fatal("single-step request is not a conversation control")
+		}
+		body = d.call(nil, "workflow", "submit", "--machine", "--root", d.p.project, "--run-id", d.runID, "--confirmation-candidate", fmt.Sprint(record.confirmation), "--conversation")
+	} else {
+		body, err = d.p.confirmation(d.t, tool, map[string]any{"root": d.p.project, "run": position, "candidate": record.confirmation}, func(original map[string]any) {
+			displayed = true
+			if decision := record.event.Decide; decision != nil {
+				matched := false
+				for _, ask := range record.candidate.Run.PendingAsks {
+					if ask.RequestID != string(decision.Request) {
+						continue
+					}
+					for _, option := range ask.Options {
+						if option.ID != decision.Choice {
+							continue
+						}
+						matched = true
+						if original["title"] != strings.Join(strings.Fields(option.Label), " ") {
+							d.t.Fatal("confirmation title changed the original decision label", original)
+						}
+					}
+				}
+				if !matched {
+					d.t.Fatal("confirmation lost its original request and decision option")
+				}
 			}
-			lines = append(lines, "  "+string(name)+": "+string(content))
-		}
-		message := "Confirm this exact operation:\n{\n" + strings.Join(lines, ",\n") + "\n}"
-		if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
-			d.t.Fatalf("control confirmation exceeded its display budget: %s", message)
-		}
-		assertControlDisplayValue(d.t, original, "root", candidate.Root)
-		assertControlDisplayValue(d.t, original, "input", candidate.Input)
-		assertControlDisplayValue(d.t, original, "run", map[string]any{"runId": candidate.Run.RunID, "revision": candidate.Run.Revision, "status": candidate.Run.Status})
-		if candidate.Input.Choice != "" && original["decision"] != candidate.Input.Choice {
-			d.t.Fatal("confirmation changed the original decision", original)
-		}
-		if plan := candidate.DevelopmentPlan; plan != nil {
-			if original["planDigest"] != plan.Confirmation.Digest {
-				d.t.Fatal("confirmation changed the original development plan binding", original)
-			}
-			if _, present := original["proposal"]; present {
-				assertControlDisplayValue(d.t, original, "proposal", plan.Proposal)
-			} else if original["_display"] == nil {
-				d.t.Fatal("confirmation omitted the plan without a display notice", original)
-			}
-		}
-	}, d.env...)
+		}, d.env...)
+	}
+	interrupted := err != nil
 	if err != nil {
-		d.t.Fatal(err)
+		if !errors.Is(err, io.EOF) {
+			d.t.Fatal(err)
+		}
+		d.run = d.p.run(d.t, "show", d.runID)
+		d.observeNativeInterruption(err, nil, nil)
 	}
 	if record.event.Decide != nil && tool == "confirm_control" && !displayed {
 		d.t.Fatal("new user decision bypassed the original native form")
@@ -238,10 +302,14 @@ func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.A
 	if tool == "confirm_conversation" && displayed {
 		d.t.Fatal("conversation decision unexpectedly used a native form")
 	}
-	if !strings.Contains(string(body), d.runID) {
+	if !interrupted && !strings.Contains(string(body), d.runID) {
 		d.t.Fatalf("control response omitted its run: %s", body)
 	}
-	_, state := d.p.bindings(d.t, d.runID, "codex")
+	var request app.StartRequest
+	if err := json.Unmarshal(readInstalledFile(d.t, filepath.Join(d.p.project, app.EngineNamespace, d.runID, "request.json")), &request); err != nil {
+		d.t.Fatal(err)
+	}
+	_, state := d.p.bindings(d.t, d.runID, request.Provider)
 	accepted := state.Events[string(record.event.ID)]
 	digest, err := record.event.Digest()
 	if err != nil || accepted.Digest != digest {
@@ -254,46 +322,18 @@ func (d *candidateDriver) confirmControl(record candidateAcceptance) (protocol.A
 	return receipt, d.p.run(d.t, "show", d.runID)
 }
 
-// Display excerpts must retain original text; complete business values are
-// checked against the saved candidate and accepted event, never decoded here.
-func assertControlDisplayValue(t *testing.T, display map[string]any, key string, expected any) {
-	t.Helper()
-	body := installedJSON(t, expected)
-	var value any
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatal(err)
-	}
-	if reflect.DeepEqual(display[key], value) {
-		return
-	}
-	text, ok := value.(string)
-	if !ok {
-		compact, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text = string(compact)
-	}
-	excerpt, ok := display[key].(string)
-	parts := strings.Split(excerpt, " … ")
-	text = strings.Join(strings.Fields(text), " ")
-	if !ok || display["_display"] == nil || len(parts) != 2 || parts[0] == "" || parts[1] == "" || !strings.HasPrefix(text, parts[0]) || !strings.HasSuffix(text, parts[1]) {
-		t.Fatalf("confirmation %s differs from the original value: %v", key, display[key])
-	}
-}
-
 // replayAccepted exercises the retained event ledger after candidate payloads
 // have been reclaimed, using each already recorded original control or worker event.
-func (d *candidateDriver) replayAccepted(record candidateAcceptance) (protocol.Acceptance, facade.Run) {
+func (d *candidateDriver) replayAccepted(record candidateAcceptance) (workflow.Acceptance, app.Run) {
 	d.t.Helper()
-	opened, err := facade.Open(d.p.project, d.runID)
+	opened, err := applicationDependencies().Open(d.p.project, d.runID)
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	var acceptance protocol.Acceptance
-	var run facade.Run
+	var acceptance workflow.Acceptance
+	var run app.Run
 	if record.confirmation != 0 {
-		acceptance, run, err = opened.SubmitControl(record.candidate, nil)
+		acceptance, run, err = opened.SubmitControl(host.Call{}, record.candidate, nil)
 	} else {
 		acceptance, run, err = opened.Submit(record.event)
 	}
@@ -303,7 +343,7 @@ func (d *candidateDriver) replayAccepted(record candidateAcceptance) (protocol.A
 	return acceptance, run
 }
 
-func (d *candidateDriver) ask(control protocol.ControlKind) int {
+func (d *candidateDriver) ask(control workflow.ControlKind) int {
 	d.t.Helper()
 	for i, ask := range d.run.PendingAsks {
 		if ask.Control == control {
@@ -329,12 +369,7 @@ func (d *candidateDriver) call(input []byte, args ...string) []byte {
 func (d *candidateDriver) drive() {
 	d.t.Helper()
 	d.driveOnce()
-	for d.run.Next.Kind == decision.KindHostAction && d.run.Next.HostAction != nil {
-		if len(d.run.FullTestApprovalRequired) != 0 {
-			d.approveFullTest(d.run.FullTestApprovalRequired[0])
-			d.driveOnce()
-			continue
-		}
+	for d.run.Next.Kind == workflow.KindHostAction && d.run.Next.HostAction != nil {
 		pending := false
 		for _, intent := range d.run.AdapterIntents {
 			if intent.Adapter != nil && intent.Adapter.Operation == "op.check" && slices.Contains(d.run.Next.HostAction.Steps, intent.Step) {
@@ -350,39 +385,6 @@ func (d *candidateDriver) drive() {
 	}
 }
 
-func (d *candidateDriver) approveFullTest(action string) {
-	d.t.Helper()
-	target := 0
-	for i, check := range facade.FullTestChecks(d.run) {
-		if check.ActionID == action {
-			target = i + 1
-		}
-	}
-	if target == 0 {
-		d.t.Fatal("full test approval lost its original check")
-	}
-	process := filepath.Join(d.p.project, facade.EngineNamespace, d.runID, "checks", strings.ReplaceAll(action, ":", "-"), "process.json")
-	if _, err := os.Stat(process); !os.IsNotExist(err) {
-		d.t.Fatalf("full tests started before the fixture user's decision: %v", err)
-	}
-	request := d.control(facade.ControlInput{Request: protocol.ControlValidation, Validation: &facade.ValidationControlInput{Kind: protocol.CheckFullTests, Target: target}})
-	invocation := request.candidate.FullTestInvocation
-	if invocation == nil || invocation.Command != "go test -timeout=0 ./..." || invocation.Tool == "" || len(invocation.Arguments) == 0 || invocation.WorkingDirectory == "" || invocation.Environment["FORMAL_GATES_WORKSPACE"] != invocation.WorkingDirectory || invocation.SourceIdentity == "" || invocation.SourceDigest == "" {
-		d.t.Fatalf("fixture user received an incomplete or unexpected full test invocation: %+v", invocation)
-	}
-	relative, err := filepath.Rel(d.p.project, invocation.WorkingDirectory)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-		d.t.Fatalf("full test escaped its fixture project: %s %v", invocation.WorkingDirectory, err)
-	}
-	if _, err := os.Stat(process); !os.IsNotExist(err) {
-		d.t.Fatalf("full tests started before approval: %v", err)
-	}
-	approved := d.control(facade.ControlInput{Ask: d.ask(protocol.ControlValidation), Choice: "approve", Reason: "Fixture user approved the exact isolated project's complete test invocation"})
-	if !reflect.DeepEqual(approved.candidate.FullTestInvocation, invocation) {
-		d.t.Fatal("approved full test differs from the original invocation")
-	}
-}
-
 func (d *candidateDriver) driveOnce() {
 	d.t.Helper()
 	args := []string{"workflow", "drive", "--machine", "--root", d.p.project, "--run-id", d.runID}
@@ -392,51 +394,7 @@ func (d *candidateDriver) driveOnce() {
 	output, stderr, err := installedOutput(cmd)
 	d.t.Logf("installed argv=%v exit=%v elapsed=%s", cmd.Args, err, time.Since(started))
 	if err != nil {
-		if d.breakMarker == "" {
-			d.t.Fatalf("installed drive: %v\n%s%s", err, output, stderr)
-		}
-		if _, statErr := os.Stat(d.breakMarker); statErr != nil {
-			d.t.Fatalf("unplanned drive failure: %v\n%s%s", err, output, stderr)
-		}
-		d.t.Logf("native %s process interruption: %v %s%s", d.breakStage, err, output, stderr)
-		if d.breakStage == "cleanup" {
-			d.assertAcceptedReplay(false)
-		}
-		if d.unknownReceipt {
-			d.unknownReceipt = false
-			var intent protocol.HostActionIntent
-			for _, pending := range d.run.AdapterIntents {
-				if pending.Adapter != nil && pending.Adapter.Operation == "op.workspace" {
-					intent = pending
-				}
-			}
-			if intent.ActionID == "" {
-				d.t.Fatal("lost-response window has no original workspace intent")
-			}
-			d.unknownAction = intent.ActionID
-			event, eventErr := protocol.NewAdapterHostActionReceiptEvent(d.id(), intent.ActionID, intent.Adapter.Operation, "codex", intent.Correlation, intent.PayloadDigest, protocol.HostActionStatusUnknown, "", map[string]any{})
-			if eventErr != nil {
-				d.t.Fatal(eventErr)
-			}
-			d.submit(event)
-			var stored struct {
-				Content protocol.State `json:"content"`
-			}
-			raw := readInstalledFile(d.t, filepath.Join(d.p.project, facade.EngineNamespace, d.runID, "state.json"))
-			if err := json.Unmarshal(raw, &stored); err != nil {
-				d.t.Fatal(err)
-			}
-			if stored.Content.HostActionReceipts[intent.ActionID].Status != protocol.HostActionStatusUnknown {
-				d.t.Fatal("unknown response was not durably accepted")
-			}
-			d.t.Logf("durable uncertain responsibility: action=%s state=%s", intent.ActionID, raw)
-		}
-		if d.pauseOnInterrupt {
-			output = d.call(nil, "workflow", "status", "--machine", "--root", d.p.project, "--run-id", d.runID)
-			d.run = facade.Run{}
-			if err := json.Unmarshal(output, &d.run); err != nil {
-				d.t.Fatal(err)
-			}
+		if d.observeNativeInterruption(err, output, stderr) {
 			return
 		}
 		cmd = d.p.command(nil, args...)
@@ -446,16 +404,66 @@ func (d *candidateDriver) driveOnce() {
 			d.t.Fatalf("native resume: %v\n%s%s", err, output, stderr)
 		}
 	}
-	d.run = facade.Run{}
+	d.run = app.Run{}
 	if err := json.Unmarshal(output, &d.run); err != nil {
 		d.t.Fatal(err)
 	}
 }
 
-func candidatePlan(points []string) *protocol.GranularityReview {
-	return &protocol.GranularityReview{Reason: "One command is a cohesive deliverable.", VerificationTier: "FINAL", Batches: []protocol.DevelopmentBatch{{ID: "command", RequirementPoints: points, Subtasks: []protocol.DevelopmentSubtask{{ID: "input", Description: "Validate input"}}, Deliverable: "Command validates input", PublicEntry: "app", Artifacts: []string{"app.go"}, Interfaces: "Command arguments", StateBoundary: "No persistent command state", Risk: "Invalid input", DoD: []protocol.DevelopmentCriterion{{ID: "behavior", Description: "Command contract holds"}}, Checks: []protocol.DevelopmentCheck{{ID: "build", Purpose: protocol.CheckFullBuild, Goal: "Build the complete command project"}, {ID: "tests", Purpose: protocol.CheckFullTests, Goal: "Run the complete command project suite"}}, Rollback: "Revert app.go", Recovery: "Run command again", Handoff: "Command ready", ContextCost: "One small package"}}}
+func (d *candidateDriver) observeNativeInterruption(err error, output, stderr []byte) bool {
+	d.t.Helper()
+	if d.breakMarker == "" {
+		d.t.Fatalf("unplanned native failure: %v\n%s%s", err, output, stderr)
+	}
+	if _, statErr := os.Stat(d.breakMarker); statErr != nil {
+		d.t.Fatalf("native failure lacks its exact interception marker: %v\n%s%s", err, output, stderr)
+	}
+	d.t.Logf("native %s process interruption: %v %s%s", d.breakStage, err, output, stderr)
+	if d.breakStage == "cleanup" {
+		d.assertAcceptedReplay(false)
+	}
+	if d.unknownReceipt {
+		d.unknownReceipt = false
+		var intent workflow.HostActionIntent
+		_, state := d.p.bindings(d.t, d.runID, "codex")
+		for _, pending := range state.PendingHostActions {
+			if pending.Adapter != nil && pending.Adapter.Operation == "op.workspace" {
+				intent = pending
+			}
+		}
+		if intent.ActionID == "" {
+			d.t.Fatal("lost-response window has no original workspace intent")
+		}
+		d.unknownAction = intent.ActionID
+		event, eventErr := workflow.NewAdapterHostActionReceiptEvent(d.id(), intent.ActionID, intent.Adapter.Operation, "codex", intent.Correlation, intent.PayloadDigest, workflow.HostActionStatusUnknown, "", "", map[string]any{})
+		if eventErr != nil {
+			d.t.Fatal(eventErr)
+		}
+		d.submit(event)
+		_, state = d.p.bindings(d.t, d.runID, "codex")
+		digest, digestErr := event.Digest()
+		recorded := state.Events[string(event.ID)]
+		if digestErr != nil || recorded.Digest != digest || recorded.Acceptance.Status != "ACCEPTED" {
+			d.t.Fatal("unknown response was not durably accepted")
+		}
+		receipt := state.HostActionReceipts[intent.ActionID]
+		if receipt.Status != workflow.HostActionStatusUnknown && (receipt.Status != workflow.HostActionStatusExecuted || receipt.AdapterEvidence == nil || state.ReconciledEffects[intent.ActionID].Intent.PayloadDigest != intent.PayloadDigest) {
+			d.t.Fatal("unknown operation was settled without its original typed completion", receipt)
+		}
+		d.t.Logf("durable uncertain responsibility: action=%s receipt=%+v", intent.ActionID, state.HostActionReceipts[intent.ActionID])
+	}
+	if d.pauseOnInterrupt {
+		d.run = d.p.run(d.t, "status", d.runID)
+		return true
+	}
+	return false
+}
+
+func candidatePlan(points []string) *developmentplan.GranularityReview {
+	return &developmentplan.GranularityReview{Reason: "One command is a cohesive deliverable.", VerificationTier: "FINAL", Batches: []developmentplan.DevelopmentBatch{{ID: "command", RequirementPoints: points, Subtasks: []developmentplan.DevelopmentSubtask{{ID: "input", Description: "Validate input"}}, Deliverable: "Command validates input", PublicEntry: "app", Artifacts: []string{"app.go"}, Interfaces: "Command arguments", StateBoundary: "No persistent command state", Risk: "Invalid input", DoD: []developmentplan.DevelopmentCriterion{{ID: "behavior", Description: "Command contract holds"}}, Checks: []developmentplan.DevelopmentCheck{{ID: "build", Purpose: developmentplan.CheckFullBuild, Goal: "Build the complete command project"}, {ID: "tests", Purpose: developmentplan.CheckFullTests, Goal: "Run the complete command project suite"}}, Rollback: "Revert app.go", Recovery: "Run command again", Handoff: "Command ready", ContextCost: "One small package"}}}
 }
 func (d *candidateDriver) reviews() {
+	document := candidateRequirement(d.plan)
 	for _, kind := range []review.Action{review.ProductReview, review.StartReadiness} {
 		var id string
 		for action, pending := range d.run.PendingActions {
@@ -466,33 +474,19 @@ func (d *candidateDriver) reviews() {
 		if id == "" {
 			d.t.Fatalf("missing review %s", kind)
 		}
-		event, err := protocol.NewSpawnReceiptEvent(d.id(), id, "codex", id, protocol.SpawnStatusSpawned)
-		if err != nil {
-			d.t.Fatal(err)
-		}
-		d.submit(event)
-		d.observeLifecycle(id)
+		d.registerExecution(id)
 		var material worker.Material
 		if err := json.Unmarshal(readInstalledFile(d.t, d.run.WorkerMaterials[id].Path), &material); err != nil {
 			d.t.Fatal(err)
 		}
-		if material.Input.Pending.ActionID != id || material.Input.Provider != "codex" || material.Input.Review == nil || material.Input.Review.Action != kind || material.Input.Review.RequirementRevision != d.p.intake.RequirementRevision || material.Input.RequirementDocument.Content == "" {
+		if material.Input.Pending.ActionID != id || material.Input.Provider != "codex" || material.Input.Review == nil || material.Input.Review.Action != kind || material.Input.Review.RequirementRevision != d.p.intake.RequirementRevision || material.Input.RequirementDocument.Content != document {
 			d.t.Fatal("independent check found a different or incomplete original review input")
 		}
-		result := protocol.ReviewResultEvidence{Action: kind, DispatchID: id, RequirementRevision: d.p.intake.RequirementRevision, Status: "PASS", Findings: []review.Finding{}}
+		result := workflow.ReviewResultEvidence{Action: kind, DispatchID: id, RequirementRevision: d.p.intake.RequirementRevision, Status: "PASS", Findings: []review.Finding{}}
 		if kind == review.StartReadiness {
-			points := requirement.PointIDs(material.Input.RequirementPoints)
-			result.GranularityReview = candidatePlan(points)
-			if d.plan != nil {
-				result.GranularityReview = d.plan
-				for i := range d.plan.Batches {
-					if !d.plan.Batches[i].Spike {
-						d.plan.Batches[i].RequirementPoints = slices.Clone(points)
-					}
-				}
-			}
+			result.GranularityReview = d.plan
 		}
-		event, err = protocol.NewReviewWorkerResultEvent(d.id(), id, "codex", string(d.id()), result)
+		event, err := workflow.NewReviewWorkerResultEvent(d.id(), id, "codex", string(d.id()), result)
 		if err != nil {
 			d.t.Fatal(err)
 		}
@@ -505,10 +499,10 @@ func (d *candidateDriver) reviews() {
 			d.t.Fatal("independent check found changed raw content or an unexpected finding", raw)
 		}
 		if kind == review.StartReadiness {
-			if err := protocol.ValidateGranularity(raw.Review.GranularityReview); err != nil {
+			if err := developmentplan.ValidateGranularity(raw.Review.GranularityReview); err != nil {
 				d.t.Fatal(err)
 			}
-			if err := protocol.ValidateProjectChecks(raw.Review.GranularityReview); err != nil {
+			if err := developmentplan.ValidateProjectChecks(raw.Review.GranularityReview); err != nil {
 				d.t.Fatal(err)
 			}
 			for _, batch := range raw.Review.GranularityReview.Batches {
@@ -520,10 +514,10 @@ func (d *candidateDriver) reviews() {
 				}
 			}
 		}
-		if source := readInstalledFile(d.t, filepath.Join(d.p.project, d.p.intake.RequirementSource)); string(source) != candidateDocument {
+		if source := readInstalledFile(d.t, filepath.Join(d.p.project, d.p.intake.RequirementSource)); string(source) != document {
 			d.t.Fatal("independent check consumed a different confirmed command requirement")
 		}
-		d.control(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Findings: []protocol.ReviewFindingVerification{}, Verification: []string{
+		d.control(app.ControlInput{ReviewVerification: &app.ReviewVerificationInput{Digest: raw.Digest, Findings: []workflow.ReviewFindingVerification{}, Verification: []string{
 			"Compared the original action, Codex provider and confirmed requirement revision in its complete issued material.",
 			"The original raw PASS has no findings; readiness, when supplied, has finite duties and passes the project-check validator.",
 			"Read the complete confirmed command source and compared the original raw result with the issued review contract.",
@@ -535,20 +529,15 @@ func (d *candidateDriver) reviews() {
 		}}})
 		d.drive()
 	}
-	if len(d.run.WorkerMaterials) != 0 {
-		d.t.Fatal("topology entry still has native worker material")
+	for _, pending := range d.run.PendingActions {
+		if pending.ReviewSeries != "" {
+			d.t.Fatal("completed reviews retained a pending review worker", pending)
+		}
 	}
-	body := d.call(nil, "workflow", "drive", "--machine", "--root", d.p.project, "--run-id", d.runID, "--single-step=false")
-	var consumed struct {
-		Run      facade.Run `json:"run"`
-		Boundary string     `json:"boundary"`
+	if !d.run.Review.RouteConfirmed || d.run.Review.Topology == nil || d.run.Review.Topology.Decision != "no-split" || len(d.run.PendingAsks) != 0 || !reflect.DeepEqual(d.run.Review.ReadinessProposal, d.plan) {
+		d.t.Fatal("a proposal without plan differences was not adopted as the exact reviewed development plan")
 	}
-	if err := json.Unmarshal(body, &consumed); err != nil || consumed.Boundary != string(decision.KindAsk) || len(consumed.Run.WorkerMaterials) != 0 {
-		d.t.Fatalf("public drive did not reach the engine-owned topology Ask: %v %s", err, body)
-	}
-	d.run = consumed.Run
-	d.control(facade.ControlInput{Ask: d.ask(protocol.ControlConfirmTopology), Choice: "no-split", Reason: "One command project"})
-	d.drive()
+	var body []byte
 	var names []string
 	switch d.mode {
 	case "none":
@@ -558,8 +547,11 @@ func (d *candidateDriver) reviews() {
 	case "whitebox":
 		names = []string{"quality", "whitebox"}
 	}
-	preview := d.prepareControl(facade.ControlInput{Request: protocol.ControlSelectRoute})
-	catalog := preview.candidate.Event.Request.RouteGates
+	var catalog []string
+	body = d.call(nil, "package", "route-candidates", "--root", d.p.source)
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		d.t.Fatal(err)
+	}
 	if d.mode == "both" {
 		names = slices.Clone(catalog)
 	}
@@ -569,21 +561,29 @@ func (d *candidateDriver) reviews() {
 			d.t.Fatalf("declared validation gate %s is not in the original route choices", name)
 		}
 	}
-	d.control(facade.ControlInput{Request: protocol.ControlSelectRoute})
-	d.control(facade.ControlInput{Ask: d.ask(protocol.ControlSelectRoute), Choice: "approve", Reason: "Confirm the original development plan with the bound configuration"})
 	actual, expected := slices.Clone(d.run.Review.SelectedGates), slices.Clone(names)
 	slices.Sort(actual)
 	slices.Sort(expected)
 	if !slices.Equal(actual, expected) {
 		d.t.Fatalf("confirmed validation differs from the saved configuration: got %v want %v", d.run.Review.SelectedGates, names)
 	}
+	if d.pauseOnInterrupt && d.breakMarker != "" {
+		if _, err := os.Stat(d.breakMarker); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			d.t.Fatal(err)
+		}
+	}
 	d.drive()
 }
-func (d *candidateDriver) business(id string, result protocol.ValidationResult) {
+func (d *candidateDriver) business(id string, result workflow.ValidationResult) {
 	d.t.Helper()
 	input, ok := d.run.ValidationInputs[id]
-	if !ok || input.Binding != result.Binding || input.Workspace == nil || input.Workspace.ID != input.Binding.WorkspaceID || input.Workspace.Path == d.p.project {
-		d.t.Fatalf("worker input lacks its exact isolated binding: %+v", input)
+	if !ok || input.Binding != result.Binding || input.Workspace == nil || input.Workspace.ID != input.Binding.WorkspaceID {
+		d.t.Fatalf("worker input lacks its exact workspace binding: %+v", input)
+	}
+	if (input.Workspace.Path == d.p.project) != (input.Handler == "engine.development.batch.v6") {
+		d.t.Fatalf("worker workspace does not match its development or validation responsibility: %+v", input)
 	}
 	if input.Workspace.Status != "READY" || input.Workspace.Owner != d.runID {
 		d.t.Fatal("worker resource owner is not admitted")
@@ -595,34 +595,16 @@ func (d *candidateDriver) business(id string, result protocol.ValidationResult) 
 			d.t.Fatal("execution source is not Qn")
 		}
 	}
-	if input.Handler == "engine.qa.design.v6" && input.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox && input.Workspace.Source != input.Binding.Candidate {
+	if input.Handler == "engine.qa.design.v6" && input.Manifest.Binding.ReviewKind == qa.ReviewWhitebox && input.Workspace.Source != input.Binding.Candidate {
 		d.t.Fatal("whitebox authoring source is not Dn")
 	}
 	if head := d.p.git(d.t, "-C", input.Workspace.Path, "rev-parse", "HEAD"); head != expected {
 		d.t.Fatalf("worker consumed native identity %s, expected %s", head, expected)
 	}
-	event, err := protocol.NewSpawnReceiptEvent(d.id(), id, "codex", id, protocol.SpawnStatusSpawned)
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	d.submit(event)
-	d.observeLifecycle(id)
-	event = protocol.Event{ID: d.id(), Kind: protocol.KindWorkerResult, Result: &protocol.WorkerResultPayload{ActionID: id, Provider: "codex", Outcome: "PASS", PayloadDigest: string(d.id()), Validation: &result}}
+	d.registerExecution(id)
+	event := workflow.Event{ID: d.id(), Kind: workflow.KindWorkerResult, Result: &workflow.WorkerResultPayload{ActionID: id, Provider: "codex", Outcome: "PASS", PayloadDigest: string(d.id()), Validation: &result}}
 	d.submit(event)
 	d.submit(event)
-}
-func (d *candidateDriver) observeLifecycle(action string) {
-	// This installed workflow fixture supplies synthetic host facts.
-	for _, event := range []string{protocol.LifecycleStart, protocol.LifecycleStop} {
-		fact, err := protocol.NewLifecycleEventEvent(d.id(), "codex", action, event)
-		if err != nil {
-			d.t.Fatal(err)
-		}
-		d.submit(fact)
-	}
-	if err := lifecycle.ObserveNativeCompletion(d.p.project, d.runID, action, "codex", action); err != nil {
-		d.t.Fatal(err)
-	}
 }
 func (d *candidateDriver) write(root, path, body string, mode os.FileMode) {
 	d.t.Helper()
@@ -630,7 +612,7 @@ func (d *candidateDriver) write(root, path, body string, mode os.FileMode) {
 		d.t.Fatal(err)
 	}
 }
-func (d *candidateDriver) develop(id string, input protocol.ValidationInput, extraPaths ...string) {
+func (d *candidateDriver) develop(id string, input workflow.ValidationInput, extraPaths ...string) {
 	if input.Handler != "engine.development.batch.v6" || input.Development == nil {
 		d.t.Fatal("wrong development method")
 	}
@@ -653,19 +635,19 @@ func (d *candidateDriver) develop(id string, input protocol.ValidationInput, ext
 	} else if failed, ok := err.(*exec.ExitError); !ok || failed.ExitCode() != 2 {
 		d.t.Fatalf("development empty input: %v %s", err, output)
 	}
-	completion := &protocol.DevelopmentCompletion{DoD: map[string]string{"behavior": "Input contract holds"}, Handoff: "Command ready"}
+	completion := &developmentplan.DevelopmentCompletion{DoD: map[string]string{"behavior": "Input contract holds"}, Handoff: "Command ready"}
 	for _, point := range input.Development.Batch.RequirementPoints {
 		completion.RequirementResults = append(completion.RequirementResults, requirement.PointResult{PointID: point, Status: "PASS", Evidence: "The assigned app.go contribution builds and accepts ok with exit 0 while rejecting empty input with exit 2."})
 	}
-	d.business(id, protocol.ValidationResult{Binding: input.Binding, Status: "PASS", Development: &protocol.DevelopmentEvidence{Paths: append([]string{"app.go"}, extraPaths...), Summary: "Implemented input validation", Commands: []string{"go build ./...", "go test -timeout=0 ./..."}, Completion: completion}})
+	d.business(id, workflow.ValidationResult{Binding: input.Binding, Status: "PASS", Development: &workflow.DevelopmentEvidence{Paths: append([]string{"app.go"}, extraPaths...), Summary: "Implemented input validation", Commands: []string{"go build ./...", "go test -timeout=0 ./..."}, Completion: completion}})
 }
-func (d *candidateDriver) designResult(input protocol.ValidationInput) protocol.ValidationResult {
+func (d *candidateDriver) designResult(input workflow.ValidationInput) workflow.ValidationResult {
 	manifest := input.Manifest
 	manifest.Cases = nil
 	manifest.Edges = nil
 	mode := manifest.Binding.ReviewKind
-	result := protocol.ValidationResult{Binding: input.Binding, Status: "PASS"}
-	if mode == coverage.ReviewWhitebox {
+	result := workflow.ValidationResult{Binding: input.Binding, Status: "PASS"}
+	if mode == qa.ReviewWhitebox {
 		d.authoring = input.Workspace.Path
 		d.write(d.authoring, "candidate_test.go", "package main\nimport \"testing\"\nfunc TestValid(t *testing.T) {if !valid(\"ok\"){t.Fatal(\"valid input\")}}\nfunc TestInvalid(t *testing.T) {if valid(\"\"){t.Fatal(\"invalid input\")}}\n", 0644)
 		if err := os.Remove(filepath.Join(d.authoring, "remove_test.go")); err != nil {
@@ -679,50 +661,42 @@ func (d *candidateDriver) designResult(input protocol.ValidationInput) protocol.
 			d.t.Fatal(err)
 		}
 		d.p.git(d.t, "-C", d.authoring, "update-index", "--chmod=+x", "mode_test.go")
-		result.Development = &protocol.DevelopmentEvidence{Paths: []string{"candidate_test.go", "remove_test.go", "old_test.go", "renamed_test.go", "mode_test.go"}, Summary: "Structural input cases and owned test changes"}
+		result.Development = &workflow.DevelopmentEvidence{Paths: []string{"candidate_test.go", "remove_test.go", "old_test.go", "renamed_test.go", "mode_test.go"}, Summary: "Structural input cases and owned test changes"}
 	}
 	for i, scenario := range []string{"SUCCESS", "FAILURE"} {
-		item := coverage.AcceptanceCase{CaseID: fmt.Sprintf("%s-%d", mode, i), Scenario: scenario, Oracle: "Input contract holds"}
-		if mode == coverage.ReviewWhitebox {
-			item.Mode = coverage.CaseWhitebox
+		item := qa.AcceptanceCase{CaseID: fmt.Sprintf("%s-%d", mode, i), Scenario: scenario, Oracle: "Input contract holds"}
+		if mode == qa.ReviewWhitebox {
 			item.TestRef = "candidate_test.go::" + []string{"TestValid", "TestInvalid"}[i]
 		} else {
-			item.Mode = coverage.CaseBlackbox
 			item.PublicEntry = "app"
 			item.Preconditions = "Command built"
 			item.Steps = "Invoke command with input"
-			command := executablePath(".gates-command")
-			item.Operations = []coverage.Operation{{Kind: coverage.OperationArgv, Argv: []string{"go", "build", "-o", command, "."}}, {Kind: coverage.OperationArgv, Argv: []string{"./" + command, []string{"ok", ""}[i]}}}
+			command := executablePath(fmt.Sprintf(".gates-command-%d", i))
+			item.Operations = []qa.Operation{{Kind: qa.OperationArgv, Argv: []string{"go", "build", "-o", command, "."}}, {Kind: qa.OperationArgv, Argv: []string{"./" + command, []string{"ok", ""}[i]}}}
 			item.Oracle = []string{"Valid input exits zero", "Empty input returns a nonzero exit"}[i]
 		}
 		manifest.Cases = append(manifest.Cases, item)
-		manifest.Edges = append(manifest.Edges, coverage.CoverageEdge{SourceID: "REQ-001", PointID: "AC-001", CaseID: item.CaseID})
+		manifest.Edges = append(manifest.Edges, qa.CoverageEdge{SourceID: "REQ-001", PointID: "AC-001", CaseID: item.CaseID})
 	}
 	result.Manifest = &manifest
 	return result
 }
-func (d *candidateDriver) design(id string, input protocol.ValidationInput) {
+func (d *candidateDriver) design(id string, input workflow.ValidationInput) {
 	d.business(id, d.designResult(input))
 }
-func (d *candidateDriver) caseReview(id string, input protocol.ValidationInput) {
-	result := coverage.ReviewResult{Binding: input.Manifest.Binding, Scope: coverage.ScopeFull}
+func (d *candidateDriver) caseReview(id string, input workflow.ValidationInput) {
+	result := qa.ReviewResult{Binding: input.Manifest.Binding, Scope: qa.ScopeFull}
 	for _, source := range input.Manifest.Sources {
-		result.SourceDecisions = append(result.SourceDecisions, coverage.ReviewDecision{ID: source, Status: coverage.StatusPass, Reason: "Cases cover the command requirement"})
+		result.SourceDecisions = append(result.SourceDecisions, qa.ReviewDecision{ID: source, Status: qa.StatusPass, Reason: "Cases cover the command requirement"})
 	}
 	for _, point := range input.Manifest.Points {
-		result.PointDecisions = append(result.PointDecisions, coverage.ReviewDecision{ID: point.PointID, Status: coverage.StatusPass, Reason: "Positive and negative input cases cover the point"})
+		result.PointDecisions = append(result.PointDecisions, qa.ReviewDecision{ID: point.PointID, Status: qa.StatusPass, Reason: "Positive and negative input cases cover the point"})
 	}
 	for _, item := range input.Manifest.Cases {
-		result.CaseDecisions = append(result.CaseDecisions, coverage.ReviewDecision{ID: item.CaseID, Status: coverage.StatusPass, Reason: "Concrete command or Go test oracle"})
+		result.CaseDecisions = append(result.CaseDecisions, qa.ReviewDecision{ID: item.CaseID, Status: qa.StatusPass, Reason: "Concrete command or Go test oracle"})
 	}
-	if input.Manifest.Binding.ReviewKind == coverage.ReviewBlackbox {
-		expected := protocol.BlackboxCasesMarkdown(d.runID, input.Manifest)
-		if body := readInstalledFile(d.t, filepath.Join(input.Workspace.Path, ".gates", "cases", "blackbox.md")); string(body) != expected {
-			d.t.Fatal("isolated blackbox mirror does not match review manifest")
-		}
-	}
-	d.business(id, protocol.ValidationResult{Binding: input.Binding, Status: "PASS", Review: &result})
-	if input.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
+	d.business(id, workflow.ValidationResult{Binding: input.Binding, Status: "PASS", Review: &result})
+	if input.Manifest.Binding.ReviewKind == qa.ReviewWhitebox {
 		// After the reviewed artifact is immutable, opposite mutable bytes must not
 		// influence the assembled candidate. Runtime residue is not another input.
 		d.write(d.authoring, "mode_test.go", "package main\n", 0644)
@@ -733,12 +707,25 @@ func (d *candidateDriver) caseReview(id string, input protocol.ValidationInput) 
 		d.write(d.authoring, "remove_test.go", "package main\n", 0644)
 	}
 }
-func (d *candidateDriver) assertTargetUnchanged() {
+func (d *candidateDriver) assertTargetMatchesAcceptedWorkspace() {
 	d.t.Helper()
-	if head := d.p.git(d.t, "rev-parse", "HEAD"); head != d.p.base {
-		d.t.Fatalf("validation moved target HEAD: %s", head)
+	resources := map[string]workflow.NativeResource{}
+	if d.run.Termination != nil {
+		resources = d.run.Termination.NativeResources
+	} else {
+		_, state := d.p.bindings(d.t, d.runID, "codex")
+		resources = state.NativeResources
 	}
-	if d.p.git(d.t, "write-tree") != d.p.git(d.t, "rev-parse", d.p.base+"^{tree}") {
+	expected := d.p.base
+	for _, resource := range resources {
+		if resource.Borrowed && resource.Path == d.p.project && resource.Identity != "" {
+			expected = resource.Identity
+		}
+	}
+	if head := d.p.git(d.t, "rev-parse", "HEAD"); head != expected {
+		d.t.Fatalf("target HEAD differs from its accepted workspace: %s want %s", head, expected)
+	}
+	if d.p.git(d.t, "write-tree") != d.p.git(d.t, "rev-parse", expected+"^{tree}") {
 		d.t.Fatal("validation changed the target index")
 	}
 	if out := d.p.git(d.t, "diff", "HEAD", "--"); out != "" {
@@ -746,11 +733,18 @@ func (d *candidateDriver) assertTargetUnchanged() {
 	}
 }
 func (d *candidateDriver) untilValidation() {
+	interrupted := func() bool {
+		_, err := os.Stat(d.breakMarker)
+		return d.pauseOnInterrupt && err == nil
+	}
 	for n := 0; n < 30; n++ {
+		if interrupted() {
+			return
+		}
 		if d.run.Validation != nil && d.run.Validation.Candidate != nil {
 			d.candidate = d.run.Validation.Candidate.Identity
 			d.candidateTree = d.run.Validation.Candidate.Digest
-			d.assertTargetUnchanged()
+			d.assertTargetMatchesAcceptedWorkspace()
 			return
 		}
 		var ids []string
@@ -778,9 +772,15 @@ func (d *candidateDriver) untilValidation() {
 			default:
 				d.t.Fatalf("unexpected worker %s", input.Handler)
 			}
+			if interrupted() {
+				return
+			}
 		}
 		d.drive()
-		d.assertTargetUnchanged()
+		if interrupted() {
+			return
+		}
+		d.assertTargetMatchesAcceptedWorkspace()
 	}
 	d.t.Fatal("candidate did not freeze")
 }
@@ -804,22 +804,22 @@ func (d *candidateDriver) executeWorkers() {
 		if input.Binding.Candidate != d.candidate {
 			d.t.Fatal("execution is not bound to exact Qn")
 		}
-		result := protocol.ValidationResult{Binding: input.Binding, Status: "PASS"}
+		result := workflow.ValidationResult{Binding: input.Binding, Status: "PASS"}
 		if input.Handler == "engine.qa.execution.v4" {
 			if input.Execution == nil || input.Execution.Candidate.Identity != d.candidate || input.Whitelist == nil {
 				d.t.Fatal("wrong execution method or input identity")
 			}
-			report := coverage.ExecutionReport{Binding: *input.Execution}
+			report := qa.ExecutionReport{Binding: *input.Execution}
 			for _, fact := range input.ExecutionFacts {
 				if !slices.Contains(input.PendingCases, fact.CaseID) {
 					continue
 				}
-				item := slices.IndexFunc(input.Manifest.Cases, func(item coverage.AcceptanceCase) bool { return item.CaseID == fact.CaseID })
+				item := slices.IndexFunc(input.Manifest.Cases, func(item qa.AcceptanceCase) bool { return item.CaseID == fact.CaseID })
 				if item < 0 || len(fact.Operations) == 0 {
 					d.t.Fatal("native facts have no approved case")
 				}
 				last := fact.Operations[len(fact.Operations)-1]
-				if input.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
+				if input.Manifest.Binding.ReviewKind == qa.ReviewWhitebox {
 					if last.Evidence.GoResult != "pass" || last.Evidence.ExitCode != 0 {
 						d.t.Fatalf("Qn precise Go case failed: %+v", last.Evidence)
 					}
@@ -838,7 +838,7 @@ func (d *candidateDriver) executeWorkers() {
 				}
 				for _, edge := range input.Whitelist.Entries {
 					if edge.CaseID == fact.CaseID {
-						report.Records = append(report.Records, coverage.ExecutionRecord{ReviewKind: edge.ReviewKind, SourceID: edge.SourceID, PointID: edge.PointID, CaseID: edge.CaseID, Procedure: procedure, Observation: observation, Comparison: "Actual command exit or exact Go run/pass matches the approved input oracle", Provenance: coverage.ProvenanceExecuted, Result: coverage.ExecutedPass})
+						report.Records = append(report.Records, qa.ExecutionRecord{ReviewKind: edge.ReviewKind, SourceID: edge.SourceID, PointID: edge.PointID, CaseID: edge.CaseID, Procedure: procedure, Observation: observation, Comparison: "Actual command exit or exact Go run/pass matches the approved input oracle", Provenance: qa.ProvenanceExecuted, Result: qa.ExecutedPass})
 					}
 				}
 				report.Binding.ActualCaseIDs = append(report.Binding.ActualCaseIDs, fact.CaseID)
@@ -847,7 +847,7 @@ func (d *candidateDriver) executeWorkers() {
 				d.t.Fatal("approved execution edges lack complete native facts")
 			}
 			result.Execution = &report
-			result.Tool, result.Environment = protocol.ExecutionIdentities(input.ExecutionFacts)
+			result.Tool, result.Environment = workflow.ExecutionIdentities(input.ExecutionFacts)
 		} else if input.Handler == "engine.gate.v3" {
 			result = d.gateResult(id, input)
 		} else {
@@ -856,12 +856,12 @@ func (d *candidateDriver) executeWorkers() {
 		d.business(id, result)
 	}
 }
-func (d *candidateDriver) gateResult(id string, input protocol.ValidationInput) protocol.ValidationResult {
+func (d *candidateDriver) gateResult(id string, input workflow.ValidationInput) workflow.ValidationResult {
 	d.t.Helper()
 	if input.Gate == nil || input.Workspace == nil || input.Gate.Candidate.Identity != input.Binding.Candidate || input.Workspace.Source != input.Binding.Candidate {
 		d.t.Fatal("gate lost its exact immutable source or workspace")
 	}
-	result := protocol.ValidationResult{Binding: input.Binding, Status: "PASS"}
+	result := workflow.ValidationResult{Binding: input.Binding, Status: "PASS"}
 	cmd := exec.Command("go", "test", "-timeout=0", "./...")
 	cmd.Dir = input.Workspace.Path
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -881,15 +881,20 @@ func (d *candidateDriver) gateResult(id string, input protocol.ValidationInput) 
 	} else if failed, ok := err.(*exec.ExitError); !ok || failed.ExitCode() != 2 {
 		d.t.Fatalf("Qn gate empty input: %v %s", err, output)
 	}
-	var material worker.Material
-	if err := json.Unmarshal(readInstalledFile(d.t, d.run.WorkerMaterials[id].Path), &material); err != nil {
+	reference := d.run.WorkerMaterials[id]
+	material, _, err := worker.ReadMaterialFile(reference.Path, reference.Digest)
+	if err != nil {
 		d.t.Fatal(err)
 	}
+	if input.RequirementDocument == nil || !reflect.DeepEqual(material.Input.RequirementDocument, *input.RequirementDocument) {
+		d.t.Fatal("gate material differs from its frozen requirement document")
+	}
+	input.RequirementDocument = nil
 	if material.Input.Validation == nil || !reflect.DeepEqual(*material.Input.Validation, input) || len(material.Input.RequirementPoints) == 0 {
 		d.t.Fatal("gate material differs from its issued input or lacks requirement points")
 	}
 	for _, point := range material.Input.RequirementPoints {
-		result.RequirementResults = append(result.RequirementResults, protocol.RequirementDecision{PointID: point.ID, Status: "PASS", Evidence: "The assembled candidate passes its Go tests, accepts ok with exit 0 and rejects empty input with exit 2 under the admitted native Git workflow."})
+		result.RequirementResults = append(result.RequirementResults, workflow.RequirementDecision{PointID: point.ID, Status: "PASS", Evidence: "The assembled candidate passes its Go tests, accepts ok with exit 0 and rejects empty input with exit 2 under the admitted native Git workflow."})
 	}
 	return result
 }
@@ -911,12 +916,7 @@ func (d *candidateDriver) assertClean() {
 		if resource.Status != "CLEANED" {
 			d.t.Fatalf("unclean resource %+v", resource)
 		}
-		if _, err := os.Stat(resource.Path); !os.IsNotExist(err) {
-			d.t.Fatalf("resource directory remains: %v", err)
-		}
-		if ref := d.p.git(d.t, "for-each-ref", "--format=%(objectname)", resource.Ref); ref != "" {
-			d.t.Fatalf("resource ref remains %s", ref)
-		}
+		d.assertResourceReclaimed(resource)
 	}
 	trees := d.p.git(d.t, "worktree", "list", "--porcelain")
 	d.t.Logf("native cleanup worktrees=%s refs=%s Qn entries=\n%s\nF entries=\n%s", trees, d.p.git(d.t, "for-each-ref", "--format=%(refname) %(objectname)", "refs/formal-gates/"), d.p.git(d.t, "ls-tree", "-r", "--full-tree", d.candidate), d.p.git(d.t, "ls-tree", "-r", "--full-tree", head))
@@ -925,7 +925,7 @@ func (d *candidateDriver) assertClean() {
 	}
 	var cleanup int
 	for _, receipt := range state.HostActionReceipts {
-		if receipt.AdapterOperation == "op.cleanup" && receipt.Status == protocol.HostActionStatusExecuted {
+		if receipt.AdapterOperation == "op.cleanup" && receipt.Status == workflow.HostActionStatusExecuted {
 			cleanup++
 		}
 	}
@@ -947,12 +947,8 @@ func (d *candidateDriver) assertClean() {
 			d.t.Fatalf("native executable mode lost: %s", out)
 		}
 	}
-	if d.mode == "blackbox" || d.mode == "both" {
-		manifest := state.Validation.Sets[coverage.ReviewBlackbox].Manifest
-		expected := protocol.BlackboxCasesMarkdown(state.RunID, manifest)
-		if body := string(readInstalledFile(d.t, filepath.Join(d.p.project, ".gates", "results", state.RunID+".blackbox-cases.md"))); body != expected {
-			d.t.Fatalf("tracked blackbox artifact differs from approved manifest")
-		}
+	if cases := d.p.git(d.t, "ls-tree", "-r", "--name-only", head, "--", ".gates/results"); cases != "" {
+		d.t.Fatalf("the delivery carries the run's cases: %s", cases)
 	}
 	raw, _ := json.Marshal(state)
 	d.t.Logf("terminal native proof: base=%s Qn=%s tree=%s F=%s resources/state/receipts=%s", d.p.base, d.candidate, d.candidateTree, head, raw)
@@ -966,11 +962,30 @@ func (d *candidateDriver) assertClean() {
 	d.assertAcceptedReplay(true)
 }
 
+func (d *candidateDriver) assertResourceReclaimed(resource workflow.NativeResource) {
+	d.t.Helper()
+	if resource.Borrowed {
+		if resource.Path != d.p.project || resource.Ref != "" {
+			d.t.Fatal("borrowed resource lost its main workspace binding", resource)
+		}
+		if _, err := os.Stat(resource.Path); err != nil {
+			d.t.Fatal("cleanup removed the main workspace", err)
+		}
+		return
+	}
+	if _, err := os.Stat(resource.Path); !os.IsNotExist(err) {
+		d.t.Fatalf("resource directory remains: %s %v", resource.Path, err)
+	}
+	if ref := d.p.git(d.t, "for-each-ref", "--format=%(objectname)", resource.Ref); ref != "" {
+		d.t.Fatalf("resource ref remains %s", ref)
+	}
+}
+
 // Replaying accepted business facts must preserve every receipt and durable
 // byte, including events accepted before the final gate or abort decision.
 func (d *candidateDriver) assertAcceptedReplay(terminal bool) {
 	d.t.Helper()
-	dir := filepath.Join(d.p.project, facade.EngineNamespace, d.runID)
+	dir := filepath.Join(d.p.project, app.EngineNamespace, d.runID)
 	before := map[string][]byte{}
 	for _, name := range []string{"state.json", "terminal-summary.intent.json", "terminal-summary.json"} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -1001,7 +1016,7 @@ func (d *candidateDriver) assertAcceptedReplay(terminal bool) {
 		}
 	}
 	if terminal && len(d.accepted) > 0 {
-		var summary facade.TerminalSummary
+		var summary app.TerminalSummary
 		if err := json.Unmarshal(before["terminal-summary.json"], &summary); err != nil {
 			d.t.Fatal(err)
 		}
@@ -1009,17 +1024,14 @@ func (d *candidateDriver) assertAcceptedReplay(terminal bool) {
 		if summary.LastEvent == nil || !reflect.DeepEqual(summary.LastEvent.Acceptance, last.receipt) {
 			d.t.Fatal("native cleanup replaced the frozen terminal business receipt")
 		}
-		conflict, err := protocol.NewRequestEvent(last.event.ID, protocol.ControlAbort, protocol.AskOption{ID: "abort", Label: "Stop"})
-		if err != nil {
-			d.t.Fatal(err)
-		}
+		conflict := testkit.RequestEvent(last.event.ID, workflow.ControlAbort, workflow.AskOption{ID: "abort", Label: "Stop"})
 		unknown := last.event
 		unknown.ID = d.id()
 		for _, item := range []struct {
-			event protocol.Event
+			event workflow.Event
 			code  string
-		}{{conflict, string(protocol.CodeDuplicateEventMismatch)}, {unknown, string(protocol.CodeNotInitialized)}} {
-			opened, err := facade.Open(d.p.project, d.runID)
+		}{{conflict, string(workflow.CodeDuplicateEventMismatch)}, {unknown, string(workflow.CodeNotInitialized)}} {
+			opened, err := applicationDependencies().Open(d.p.project, d.runID)
 			if err != nil {
 				d.t.Fatal(err)
 			}
@@ -1046,7 +1058,9 @@ func (d *candidateDriver) assertAcceptedReplay(terminal bool) {
 	}
 }
 func TestInstalledCandidateLifecycle(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	for _, mode := range []string{"none", "blackbox", "whitebox", "both"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -1078,10 +1092,26 @@ printf '%s' "$PWD" >> "$CANDIDATE_NATIVE_LOG"
 printf '\t%s' "$@" >> "$CANDIDATE_NATIVE_LOG"
 printf '\n' >> "$CANDIDATE_NATIVE_LOG"
 match=false
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+ -c) shift 2 ;;
+ --git-dir=*|--work-tree=*|--literal-pathspecs) shift ;;
+ *) break ;;
+ esac
+done
+message=
+for argumentValue in "$@"; do
+ if [ "$argumentValue" = "-m" ]; then
+  message=next
+ elif [ "$message" = next ]; then
+  message=$argumentValue
+  break
+ fi
+done
 case "$CANDIDATE_NATIVE_STAGE:$1:$2" in
- workspace:worktree:add|checkout:reset:--hard|cleanup:worktree:remove|promotion:merge:--ff-only|squash:reset:--soft|track:add:--all|pin:update-ref:*|artifact:restore:--source=*) match=true ;;
- freeze:commit:-m) case "$3" in "formal-gates candidate "*) match=true ;; esac ;;
- delivery:commit:-m) case "$3" in "formal-gates delivery "*) match=true ;; esac ;;
+ workspace:worktree:add|checkout:reset:--hard|cleanup:worktree:remove|promotion:merge:--ff-only|squash:update-ref:HEAD|track:add:--all|pin:update-ref:refs/*|artifact:restore:--source=*) match=true ;;
+ freeze:commit:*) case "$message" in *"formal-gates candidate "*) match=true ;; esac ;;
+ promotion:commit-tree:*|delivery:commit-tree:*) case "$message" in *"formal-gates 流程："*) match=true ;; esac ;;
 esac
 if [ "$result" -eq 0 ] && [ "$match" = true ] && [ ! -f "$CANDIDATE_NATIVE_MARKER" ]; then
  : > "$CANDIDATE_NATIVE_MARKER"
@@ -1106,6 +1136,7 @@ func TestNativeGitInterceptionParent(t *testing.T) {
 		panic(err)
 	}
 	command := exec.Command(os.Getenv("FORMAL_GATES_GIT_INTERCEPTION_PEER"), arguments...)
+	command.Env = append(os.Environ(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=candidate.environment", "GIT_CONFIG_VALUE_0=native environment")
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -1170,7 +1201,7 @@ func assertNativeGitInterception(t *testing.T, stage string) {
 		}
 		command := exec.Command(parent, "-test.run=^TestNativeGitInterceptionParent$")
 		command.Dir = cwd
-		command.Env = append(os.Environ(), "FORMAL_GATES_GIT_INTERCEPTION_PARENT=1", "FORMAL_GATES_GIT_INTERCEPTION_ARGS="+string(body), "FORMAL_GATES_GIT_INTERCEPTION_PEER="+peer, "CANDIDATE_NATIVE_GIT="+realGit, "CANDIDATE_NATIVE_LOG="+log, "CANDIDATE_NATIVE_MARKER="+marker, "CANDIDATE_NATIVE_STAGE="+stage, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=candidate.environment", "GIT_CONFIG_VALUE_0=native environment")
+		command.Env = append(os.Environ(), "FORMAL_GATES_GIT_INTERCEPTION_PARENT=1", "FORMAL_GATES_GIT_INTERCEPTION_ARGS="+string(body), "FORMAL_GATES_GIT_INTERCEPTION_PEER="+peer, "CANDIDATE_NATIVE_GIT="+realGit, "CANDIDATE_NATIVE_LOG="+log, "CANDIDATE_NATIVE_MARKER="+marker, "CANDIDATE_NATIVE_STAGE="+stage)
 		output, callErr := command.CombinedOutput()
 		expectedLog.WriteString(cwd + "\t" + strings.Join(arguments, "\t") + "\n")
 		if actual := string(readInstalledFile(t, log)); actual != expectedLog.String() {
@@ -1208,7 +1239,9 @@ func assertNativeGitInterception(t *testing.T, stage string) {
 }
 
 func TestInstalledCandidateResumesNativeWrites(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	for _, stage := range []string{"workspace", "track", "artifact", "pin", "unknown", "freeze", "promotion", "squash", "delivery", "cleanup"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
@@ -1223,7 +1256,7 @@ func TestInstalledCandidateResumesNativeWrites(t *testing.T) {
 			d.untilValidation()
 			d.execute()
 			d.assertClean()
-			if stage == "unknown" && (d.unknownAction == "" || d.run.Termination.HostActionReceipts[d.unknownAction].Status != protocol.HostActionStatusExecuted) {
+			if stage == "unknown" && (d.unknownAction == "" || d.run.Termination.HostActionReceipts[d.unknownAction].Status != workflow.HostActionStatusExecuted) {
 				t.Fatal("unknown native responsibility did not reconcile through its original receipt")
 			}
 			if _, err := os.Stat(d.breakMarker); err != nil {
@@ -1231,17 +1264,17 @@ func TestInstalledCandidateResumesNativeWrites(t *testing.T) {
 			}
 			native := string(readInstalledFile(t, d.breakLog))
 			t.Logf("raw native command trace:\n%s", native)
-			// Successful recovery must not repeat promotion or either squash prefix.
-			for _, command := range []string{"\tmerge\t--ff-only\t", "\treset\t--soft\t"} {
-				if strings.Count(native, command) != 1 {
-					t.Fatalf("native prefix count for %q: %d", command, strings.Count(native, command))
-				}
+			// The final HEAD update is the durable commit organization boundary.
+			if count := strings.Count(native, "\tupdate-ref\tHEAD\t"); count != 1 {
+				t.Fatalf("final HEAD update count: %d", count)
 			}
 		})
 	}
 }
 func TestInstalledCandidateConcurrentDrive(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "both")
 	d.reviews()
 	for id, input := range d.run.ValidationInputs {
@@ -1271,7 +1304,9 @@ func TestInstalledCandidateConcurrentDrive(t *testing.T) {
 }
 
 func TestInstalledAcceptedEventsReplayInParallelWithTerminalDrive(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "none")
 	d.reviews()
 	d.untilValidation()
@@ -1306,31 +1341,19 @@ func TestInstalledAcceptedEventsReplayInParallelWithTerminalDrive(t *testing.T) 
 	d.assertClean()
 }
 func TestInstalledCandidateAbortCleansRegisteredResources(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "both")
 	d.reviews()
-	// A transport can truthfully report that an unsigned worker never started.
-	for id := range d.run.PendingActions {
-		event, err := protocol.NewSpawnReceiptWithFailureClass(d.id(), id, "codex", id, protocol.SpawnStatusFailed, authoring.FailureBusinessReject)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d.submit(event)
-	}
-	d.control(facade.ControlInput{Request: protocol.ControlAbort})
-	d.control(facade.ControlInput{Ask: d.ask(protocol.ControlAbort), Choice: "abort", Reason: "Stop run"})
+	d.control(app.ControlInput{Request: workflow.ControlAbort})
 	d.drive()
 	if d.run.Status != "ABORTED" || d.run.Termination == nil || !d.run.Termination.ResourcesCleaned() {
 		t.Fatalf("abort did not clean native resources: %+v", d.run)
 	}
-	d.assertTargetUnchanged()
+	d.assertTargetMatchesAcceptedWorkspace()
 	for _, r := range d.run.Termination.NativeResources {
-		if _, err := os.Stat(r.Path); !os.IsNotExist(err) {
-			t.Fatalf("aborted resource remains: %s %v", r.Path, err)
-		}
-		if ref := d.p.git(t, "for-each-ref", "--format=%(objectname)", r.Ref); ref != "" {
-			t.Fatalf("aborted ref remains: %s", ref)
-		}
+		d.assertResourceReclaimed(r)
 	}
 	t.Logf("abort typed resource proof: %+v", d.run.Termination)
 	d.assertAcceptedReplay(true)
@@ -1338,27 +1361,38 @@ func TestInstalledCandidateAbortCleansRegisteredResources(t *testing.T) {
 
 func (d *candidateDriver) expectNativeError(fragment string) {
 	d.t.Helper()
+	if d.expectedNativeError != "" && (d.observedNativeError == nil || !strings.Contains(d.observedNativeError.Error(), fragment)) {
+		d.t.Fatal("automatic submission did not reject the invalid native content", d.observedNativeError)
+	}
+	head := d.p.git(d.t, "rev-parse", "HEAD")
+	index := d.p.git(d.t, "write-tree")
+	diff := d.p.git(d.t, "diff", "HEAD", "--")
 	cmd := d.p.command(nil, "workflow", "drive", "--root", d.p.project, "--run-id", d.runID)
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), fragment) {
 		d.t.Fatalf("native boundary accepted invalid content: %v %s", err, out)
 	}
 	d.t.Logf("native rejection: argv=%v exit=%v raw=%s", cmd.Args, err, out)
-	d.assertTargetUnchanged()
+	if d.p.git(d.t, "rev-parse", "HEAD") != head || d.p.git(d.t, "write-tree") != index || d.p.git(d.t, "diff", "HEAD", "--") != diff {
+		d.t.Fatal("rejected native operation changed the main workspace HEAD, index or tracked content")
+	}
 }
 func TestInstalledCandidateRejectsUndeclaredContent(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "none")
 	d.reviews()
 	for id, input := range d.run.ValidationInputs {
 		if input.Handler == "engine.development.batch.v6" {
-			d.write(input.Workspace.Path, "notes.txt", "unrelated user content\n", 0644)
+			d.write(input.Workspace.Path, "other.go", "package main\n", 0644)
+			d.expectedNativeError = "undeclared change: other.go"
 			d.develop(id, input)
-			d.expectNativeError("undeclared change: notes.txt")
+			d.expectNativeError("undeclared change: other.go")
 			if head := d.p.git(t, "-C", input.Workspace.Path, "rev-parse", "HEAD"); head != d.p.base {
 				t.Fatal("invalid freeze moved its source HEAD")
 			}
-			if body := readInstalledFile(t, filepath.Join(input.Workspace.Path, "notes.txt")); string(body) != "unrelated user content\n" {
+			if body := readInstalledFile(t, filepath.Join(input.Workspace.Path, "other.go")); string(body) != "package main\n" {
 				t.Fatal("invalid freeze cleaned undeclared content")
 			}
 			return
@@ -1367,7 +1401,9 @@ func TestInstalledCandidateRejectsUndeclaredContent(t *testing.T) {
 	t.Fatal("missing development worker")
 }
 func TestInstalledWhiteboxRejectsProductionInput(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "whitebox")
 	d.reviews()
 	for n := 0; n < 6; n++ {
@@ -1376,10 +1412,11 @@ func TestInstalledWhiteboxRejectsProductionInput(t *testing.T) {
 				d.develop(id, input)
 				continue
 			}
-			if input.Handler == "engine.qa.design.v6" && input.Manifest.Binding.ReviewKind == coverage.ReviewWhitebox {
+			if input.Handler == "engine.qa.design.v6" && input.Manifest.Binding.ReviewKind == qa.ReviewWhitebox {
 				result := d.designResult(input)
 				d.write(input.Workspace.Path, "app.go", "package main\nfunc main() {}\nfunc valid(s string) bool {return true}\n", 0644)
 				result.Development.Paths = append(result.Development.Paths, "app.go")
+				d.expectedNativeError = "whitebox change is not test-owned: app.go"
 				d.business(id, result)
 				d.expectNativeError("whitebox change is not test-owned: app.go")
 				if head := d.p.git(t, "-C", input.Workspace.Path, "rev-parse", "HEAD"); head != input.Workspace.Source {
@@ -1394,13 +1431,16 @@ func TestInstalledWhiteboxRejectsProductionInput(t *testing.T) {
 }
 
 func TestInstalledPromotionRejectsTargetChanges(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	for _, change := range []string{"dirty", "drift"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			d := newCandidateDriver(t, "none")
 			d.reviews()
 			d.untilValidation()
+			d.holdCompletion = true
 			d.executeWorkers()
 			d.write(d.p.project, "app.go", "package main\nfunc main() {println(\"ordinary user change\")}\n", 0644)
 			expectedError := "unsubmitted git changes"
@@ -1412,6 +1452,11 @@ func TestInstalledPromotionRejectsTargetChanges(t *testing.T) {
 			head := d.p.git(t, "rev-parse", "HEAD")
 			index := d.p.git(t, "write-tree")
 			body := readInstalledFile(t, filepath.Join(d.p.project, "app.go"))
+			if d.heldCompletion == nil {
+				t.Fatal("target change did not precede the real final worker termination")
+			}
+			d.expectedNativeError = expectedError
+			d.submit(*d.heldCompletion)
 			cmd := d.p.command(nil, "workflow", "drive", "--root", d.p.project, "--run-id", d.runID)
 			out, err := cmd.CombinedOutput()
 			if err == nil || !strings.Contains(string(out), expectedError) {
@@ -1426,7 +1471,9 @@ func TestInstalledPromotionRejectsTargetChanges(t *testing.T) {
 }
 
 func TestInstalledCandidatePreservesUndeclaredIndexEdit(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "none")
 	d.reviews()
 	for id, input := range d.run.ValidationInputs {
@@ -1442,6 +1489,7 @@ func TestInstalledCandidatePreservesUndeclaredIndexEdit(t *testing.T) {
 			t.Fatal("fixture working bytes are not restored")
 		}
 		head, index := d.p.git(t, "-C", root, "rev-parse", "HEAD"), d.p.git(t, "-C", root, "write-tree")
+		d.expectedNativeError = "undeclared change: mode_test.go"
 		d.develop(id, input)
 		d.expectNativeError("undeclared change: mode_test.go")
 		if d.p.git(t, "-C", root, "rev-parse", "HEAD") != head || d.p.git(t, "-C", root, "write-tree") != index || string(readInstalledFile(t, filepath.Join(root, "mode_test.go"))) != string(original) {
@@ -1453,7 +1501,9 @@ func TestInstalledCandidatePreservesUndeclaredIndexEdit(t *testing.T) {
 }
 
 func TestInstalledGateRetainsChangedProductionEmbed(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "none")
 	d.reviews()
 	d.implementation = "package main\nimport (\"os\"; _ \"embed\")\n//go:embed old_test.go\nvar content string\nfunc main(){if len(os.Args)!=2 || !valid(os.Args[1]){os.Exit(2)}}\nfunc valid(s string)bool{return s!=\"\"}\n"
@@ -1482,10 +1532,12 @@ func TestInstalledGateRetainsChangedProductionEmbed(t *testing.T) {
 }
 
 func TestInstalledRequirementBarrierPreventsCandidateWrites(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	d := newCandidateDriver(t, "none")
 	d.reviews()
-	var workspaces []protocol.NativeResource
+	var workspaces []workflow.NativeResource
 	for id, input := range d.run.ValidationInputs {
 		if input.Handler == "engine.development.batch.v6" {
 			d.develop(id, input)
@@ -1495,16 +1547,23 @@ func TestInstalledRequirementBarrierPreventsCandidateWrites(t *testing.T) {
 	if len(d.run.AdapterIntents) == 0 {
 		t.Fatal("no issued candidate responsibility")
 	}
-	workspaceFacts := make([][4]string, len(workspaces))
-	for i, workspace := range workspaces {
-		workspaceFacts[i] = [4]string{
+	facts := func(workspace workflow.NativeResource) [4]string {
+		ref := ""
+		if workspace.Ref != "" {
+			ref = d.p.git(t, "show-ref", "--verify", "--hash", workspace.Ref)
+		}
+		return [4]string{
 			d.p.git(t, "-C", workspace.Path, "rev-parse", "HEAD"),
 			d.p.git(t, "-C", workspace.Path, "write-tree"),
 			d.p.git(t, "-C", workspace.Path, "status", "--porcelain"),
-			d.p.git(t, "show-ref", "--verify", "--hash", workspace.Ref),
+			ref,
 		}
 	}
-	d.control(facade.ControlInput{Request: protocol.ControlRequestRequirementChange})
+	workspaceFacts := make([][4]string, len(workspaces))
+	for i, workspace := range workspaces {
+		workspaceFacts[i] = facts(workspace)
+	}
+	d.control(app.ControlInput{Request: workflow.ControlRequestRequirementChange})
 	before := d.p.git(t, "worktree", "list", "--porcelain")
 	d.drive()
 	if d.run.PendingRequirementAsk == nil {
@@ -1514,15 +1573,9 @@ func TestInstalledRequirementBarrierPreventsCandidateWrites(t *testing.T) {
 		t.Fatal("barrier executed candidate write")
 	}
 	for i, workspace := range workspaces {
-		after := [4]string{
-			d.p.git(t, "-C", workspace.Path, "rev-parse", "HEAD"),
-			d.p.git(t, "-C", workspace.Path, "write-tree"),
-			d.p.git(t, "-C", workspace.Path, "status", "--porcelain"),
-			d.p.git(t, "show-ref", "--verify", "--hash", workspace.Ref),
-		}
+		after := facts(workspace)
 		if after != workspaceFacts[i] {
 			t.Fatalf("barrier changed development workspace %s: %v != %v", workspace.ID, after, workspaceFacts[i])
 		}
 	}
-	d.assertTargetUnchanged()
 }

@@ -3,6 +3,7 @@ package acceptance_test
 import (
 	"bytes"
 	"encoding/json"
+	"formal-gates/internal/engine/testkit"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,16 +13,15 @@ import (
 	"sync"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/decision"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
-	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/prompts"
 )
 
-func nativeWorktreeAddCount(trace string, resource protocol.NativeResource) int {
+func nativeWorktreeAddCount(trace string, resource workflow.NativeResource) int {
 	count := 0
 	for _, line := range strings.Split(trace, "\n") {
 		prefix, arguments, found := strings.Cut(line, "\tworktree\tadd\t")
@@ -48,7 +48,7 @@ func nativeWorktreeAddCount(trace string, resource protocol.NativeResource) int 
 func TestNativeWorktreeAddCountUsesRecordedIdentity(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	resource := protocol.NativeResource{Path: filepath.Join(root, "workspace"), Source: strings.Repeat("a", 40)}
+	resource := workflow.NativeResource{Path: filepath.Join(root, "workspace"), Source: strings.Repeat("a", 40)}
 	line := func(cwd, prefix, path, source string, options ...string) string {
 		if len(options) == 0 {
 			options = []string{"--detach"}
@@ -78,10 +78,12 @@ func TestNativeWorktreeAddCountUsesRecordedIdentity(t *testing.T) {
 	}
 }
 
-// Probe edits stay in their issued root until normal resource cleanup. The
-// successor consumes the original conclusion and shares delivery edits only.
+// Probe edits remain in frozen evidence. Serial delivery reuses the editing
+// root after taking the production start and consumes the original conclusion.
 func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	for _, scenario := range []struct {
 		name, tier, mode string
 		interrupt, abort bool
@@ -93,31 +95,31 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
-			d := newCandidateDriver(t, scenario.mode)
-			d.plan = candidatePlan(nil)
-			command := d.plan.Batches[0]
+			draft := candidatePlan([]string{"AC-001"})
+			command := draft.Batches[0]
 			spike := command
 			spike.ID, spike.Spike = "investigate", true
 			spike.RequirementPoints = nil
-			spike.Subtasks = []protocol.DevelopmentSubtask{{ID: "uncertainty", Description: "Establish the command input boundary"}}
+			spike.Subtasks = []plan.DevelopmentSubtask{{ID: "uncertainty", Description: "Establish the command input boundary"}}
 			spike.Deliverable, spike.Artifacts, spike.Handoff = "Input boundary conclusion", []string{"probe.go"}, "Use the established input boundary"
 			command.DependsOn = []string{spike.ID}
 			extension := command
 			extension.ID, extension.DependsOn, extension.Artifacts = "extension", []string{command.ID}, []string{"app.go", "extension.go"}
-			extension.Subtasks = []protocol.DevelopmentSubtask{{ID: "extend", Description: "Consume the implemented input boundary"}}
-			d.plan.Batches = []protocol.DevelopmentBatch{spike, command, extension}
-			d.plan.VerificationTier = scenario.tier
+			extension.Subtasks = []plan.DevelopmentSubtask{{ID: "extend", Description: "Consume the implemented input boundary"}}
+			draft.Batches = []plan.DevelopmentBatch{spike, command, extension}
+			draft.VerificationTier = scenario.tier
 			if scenario.tier == "CHECKPOINT" {
-				d.plan.CheckpointGroups = [][]string{{spike.ID}, {command.ID, extension.ID}}
-				d.plan.CheckpointReason = "The implementation consumes the established input boundary"
+				draft.CheckpointGroups = [][]string{{spike.ID}, {command.ID, extension.ID}}
+				draft.CheckpointReason = "The implementation consumes the established input boundary"
 			}
+			d := newCandidateDriverWithPlan(t, scenario.mode, draft)
 			stage := "observe"
 			if scenario.interrupt {
 				stage = "workspace"
 			}
 			d.breakNative(stage)
 			d.reviews()
-			find := func(batchID string) (string, protocol.ValidationInput) {
+			find := func(batchID string) (string, workflow.ValidationInput) {
 				t.Helper()
 				for id, input := range d.run.ValidationInputs {
 					if input.Handler == "engine.development.batch.v6" && input.Development != nil && input.Development.Batch.ID == batchID {
@@ -125,7 +127,7 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 					}
 				}
 				t.Fatalf("missing issued development input %s", batchID)
-				return "", protocol.ValidationInput{}
+				return "", workflow.ValidationInput{}
 			}
 			spikeAction, spikeInput := find(spike.ID)
 			probe := "package main\nfunc uncertainInput(s string) bool { return len(s)>0 }\n"
@@ -135,16 +137,16 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 			if out, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("probe build: %v %s", err, out)
 			}
-			conclusion := protocol.ValidationResult{Binding: spikeInput.Binding, Status: "PASS", Development: &protocol.DevelopmentEvidence{
+			conclusion := workflow.ValidationResult{Binding: spikeInput.Binding, Status: "PASS", Development: &workflow.DevelopmentEvidence{
 				Paths: []string{"probe.go"}, Summary: "Nonempty command input is accepted; empty input is rejected",
 				Commands:   []string{"go build ./...", "go test -timeout=0 ./..."},
-				Completion: &protocol.DevelopmentCompletion{DoD: map[string]string{"behavior": "Input boundary established"}, Handoff: spike.Handoff},
+				Completion: &plan.DevelopmentCompletion{DoD: map[string]string{"behavior": "Input boundary established"}, Handoff: spike.Handoff},
 			}}
 			d.business(spikeAction, conclusion)
 			if scenario.abort {
-				d.abort()
+				d.abort("codex")
 				d.drive()
-				d.assertTargetUnchanged()
+				d.assertTargetMatchesAcceptedWorkspace()
 				d.assertAbortedResources()
 				if _, ok := d.run.Termination.NativeResources[spikeInput.Workspace.ID]; !ok || !reflect.DeepEqual(d.run.Termination.Results[spikeAction].Validation, &conclusion) {
 					t.Fatal("abort omitted the spike resource responsibility or its conclusion")
@@ -152,6 +154,11 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 				return
 			}
 			var group sync.WaitGroup
+			type nativeFailure struct {
+				output []byte
+				err    error
+			}
+			failures := make(chan nativeFailure, 2)
 			for n := 0; n < 2; n++ {
 				group.Add(1)
 				go func() {
@@ -159,52 +166,110 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 					cmd := d.p.command(nil, "workflow", "drive", "--root", d.p.project, "--run-id", d.runID)
 					cmd.Env = append(cmd.Env, d.env...)
 					if out, err := cmd.CombinedOutput(); err != nil && !strings.Contains(string(out), "REVISION_CONFLICT") && !strings.Contains(string(out), "LOCK_HELD") {
-						t.Errorf("concurrent resource drive: %v %s", err, out)
+						failures <- nativeFailure{out, err}
 					}
 				}()
 			}
 			group.Wait()
+			close(failures)
+			for failure := range failures {
+				if !scenario.interrupt {
+					t.Fatalf("concurrent resource drive: %v %s", failure.err, failure.output)
+				}
+				d.observeNativeInterruption(failure.err, failure.output, nil)
+			}
 			d.drive()
 			commandAction, commandInput := find(command.ID)
 			_, state := d.p.bindings(t, d.runID, "codex")
 			if !reflect.DeepEqual(commandInput.Development.Dependencies[spike.ID], state.Results[spikeAction]) || !reflect.DeepEqual(state.Results[spikeAction].Validation, &conclusion) {
 				t.Fatal("successor lost the original spike action, binding or full conclusion")
 			}
-			if spikeInput.Workspace.ID == commandInput.Workspace.ID || spikeInput.Workspace.Path == commandInput.Workspace.Path || spikeInput.Workspace.Ref == commandInput.Workspace.Ref || commandInput.Workspace.Source != d.p.base {
-				t.Fatal("probe edits share the delivery resource or change its source")
+			if spikeInput.Workspace.ID != commandInput.Workspace.ID || spikeInput.Workspace.Path != commandInput.Workspace.Path || spikeInput.Workspace.Ref != commandInput.Workspace.Ref || commandInput.Workspace.Source != d.p.base || d.p.git(t, "rev-parse", commandInput.Workspace.Identity+"^{tree}") != d.p.git(t, "rev-parse", d.p.base+"^{tree}") {
+				t.Fatalf("serial delivery did not reuse the original resource at its exact production start: spike=%+v command=%+v base=%s", spikeInput.Workspace, commandInput.Workspace, d.p.base)
+			}
+			if _, err := os.Stat(filepath.Join(commandInput.Workspace.Path, "probe.go")); !os.IsNotExist(err) {
+				t.Fatal("experimental edits entered the delivery workspace", err)
+			}
+			var spikeSource string
+			for action, receipt := range state.HostActionReceipts {
+				intent := state.ReconciledEffects[action].Intent
+				if receipt.AdapterOperation != "op.candidate" || receipt.Status != workflow.HostActionStatusExecuted || intent == nil || intent.Adapter == nil {
+					continue
+				}
+				var parameters workflow.CandidateParameters
+				if err := json.Unmarshal(installedJSON(t, intent.Adapter.Params), &parameters); err != nil {
+					t.Fatal(err)
+				}
+				if parameters.Stage != "CHECK_SOURCE" || parameters.SourceResults[spikeAction] != state.Results[spikeAction].Digest {
+					continue
+				}
+				var proof workflow.CandidateEvidence
+				if err := json.Unmarshal(installedJSON(t, receipt.AdapterEvidence.Values), &proof); err != nil || proof.ParametersDigest != intent.PayloadDigest || proof.WorkspaceID != spikeInput.Workspace.ID {
+					t.Fatal("spike source lost its exact native proof", err)
+				}
+				spikeSource = proof.Identity
+			}
+			if spikeSource == "" {
+				t.Fatal("spike has no frozen source evidence")
 			}
 			if state.Validation.Candidate != nil || len(state.Validation.Waves) != 0 || d.run.PromotedSnapshot != "" {
 				t.Fatal("spike-only completion produced a candidate or validation wave")
 			}
 			trace := string(readInstalledFile(t, d.breakLog))
-			if strings.Count(trace, "\tworktree\tadd\t") != len(state.NativeResources) {
-				t.Fatalf("resource resume or concurrent drive repeated a native add:\n%s", trace)
-			}
+			owned := 0
+			var interruptedResource workflow.NativeResource
 			for _, resource := range state.NativeResources {
-				if nativeWorktreeAddCount(trace, resource) != 1 {
+				expected := 0
+				if !resource.Borrowed {
+					expected = 1
+					owned++
+					interruptedResource = resource
+				}
+				if nativeWorktreeAddCount(trace, resource) != expected {
 					t.Fatalf("native add differs from its unique registered path and source: %+v\n%s", resource, trace)
 				}
 			}
+			if strings.Count(trace, "\tworktree\tadd\t") != owned {
+				t.Fatalf("resource resume or concurrent drive repeated a native add:\n%s", trace)
+			}
 			if scenario.interrupt {
+				if owned != 1 {
+					t.Fatalf("interception fixture has %d owned workspaces, want one", owned)
+				}
 				if _, err := os.Stat(d.breakMarker); err != nil {
 					t.Fatalf("spike workspace was not interrupted after a native prefix: %v", err)
 				}
-				found := false
-				for id, receipt := range state.HostActionReceipts {
-					if receipt.AdapterOperation != "op.workspace" || receipt.AdapterEvidence == nil {
+				created := 0
+				for id, effect := range state.ReconciledEffects {
+					intent := effect.Intent
+					if intent == nil || intent.Adapter == nil || intent.Adapter.Operation != "op.workspace" {
 						continue
 					}
-					var evidence protocol.WorkspaceEvidence
+					var parameters workflow.WorkspaceParameters
+					if err := json.Unmarshal(installedJSON(t, intent.Adapter.Params), &parameters); err != nil {
+						t.Fatal(err)
+					}
+					if parameters.Resource.ID != interruptedResource.ID || parameters.Resource.Status != "PLANNED" || parameters.Start != "" {
+						continue
+					}
+					created++
+					expected := interruptedResource
+					expected.Status, expected.Identity = "PLANNED", ""
+					receipt, exists := state.HostActionReceipts[id]
+					if !exists || receipt.AdapterEvidence == nil {
+						t.Fatalf("native resume omitted the original typed workspace creation receipt: %s", id)
+					}
+					var evidence workflow.WorkspaceEvidence
 					raw := installedJSON(t, receipt.AdapterEvidence.Values)
 					if err := json.Unmarshal(raw, &evidence); err != nil {
 						t.Fatal(err)
 					}
-					if evidence.Resource.ID == spikeInput.Workspace.ID {
-						found = receipt.ActionID == id && receipt.Status == protocol.HostActionStatusExecuted && evidence.Resource == *spikeInput.Workspace && evidence.ParametersDigest == receipt.PayloadDigest
+					if parameters.Resource != expected || intent.ActionID != id || receipt.ActionID != id || receipt.AdapterOperation != "op.workspace" || receipt.Status != workflow.HostActionStatusExecuted || receipt.PayloadDigest != intent.PayloadDigest || evidence.ParametersDigest != intent.PayloadDigest || evidence.Resource != interruptedResource {
+						t.Fatalf("native resume changed the original spike workspace creation receipt: action=%s parameters=%+v evidence=%+v receipt=%+v", id, parameters, evidence, receipt)
 					}
 				}
-				if !found {
-					t.Fatal("native resume omitted the original spike typed workspace receipt")
+				if created != 1 {
+					t.Fatalf("native resume retained %d creation receipts for the original spike workspace", created)
 				}
 			}
 			d.develop(commandAction, commandInput)
@@ -251,14 +316,13 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 			d.drive()
 			_, commandState := d.p.bindings(t, d.runID, "codex")
 			extensionAction, extensionInput := find(extension.ID)
-			if extensionInput.Workspace.Source != commandSource || extensionInput.Workspace.Identity != commandSource || extensionInput.Workspace.ID == commandInput.Workspace.ID || extensionInput.Workspace.Path == commandInput.Workspace.Path {
-				t.Fatal("dependent development did not receive the exact validated predecessor source in its own resource")
+			if extensionInput.Workspace.Source != d.p.base || d.p.git(t, "rev-parse", extensionInput.Workspace.Identity+"^{tree}") != d.p.git(t, "rev-parse", commandSource+"^{tree}") || extensionInput.Workspace.ID != commandInput.Workspace.ID || extensionInput.Workspace.Path != commandInput.Workspace.Path || extensionInput.Workspace.Ref != commandInput.Workspace.Ref {
+				t.Fatal("dependent development did not take the exact validated predecessor in the shared resource")
 			}
 			if !reflect.DeepEqual(extensionInput.Development.Dependencies[command.ID], commandState.Results[commandAction]) || extensionInput.Development.Dependencies[command.ID].Validation.Development.Completion.Handoff == "" {
 				t.Fatal("ordinary members lost the complete original dependency or handoff")
 			}
-			source := exec.Command("git", "-C", commandInput.Workspace.Path, "show", commandSource+":app.go")
-			original, err := source.Output()
+			original, err := (vcs.ExecRunner{}).RunRaw(d.p.project, "git", nil, "show", commandSource+":app.go")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,16 +335,17 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 			d.drive()
 			d.untilValidation()
 			_, state = d.p.bindings(t, d.runID, "codex")
-			if string(readInstalledFile(t, filepath.Join(spikeInput.Workspace.Path, "probe.go"))) != probe {
-				t.Fatal("candidate preparation altered the retained probe source")
+			probeEvidence, err := (vcs.ExecRunner{}).RunRaw(d.p.project, "git", nil, "show", spikeSource+":probe.go")
+			if err != nil || !bytes.Equal(probeEvidence, []byte(probe)) {
+				t.Fatal("candidate preparation altered the frozen probe bytes", err)
 			}
-			for _, snapshot := range []string{state.Validation.DevelopmentSnapshot, d.candidate} {
+			for _, snapshot := range []string{state.DevelopmentSnapshot(), d.candidate} {
 				if snapshot == "" || d.p.git(t, "ls-tree", "--name-only", snapshot, "--", "probe.go") != "" || !strings.Contains(d.p.git(t, "show", snapshot+":app.go"), "extended(s)") || d.p.git(t, "show", snapshot+":extension.go") != "package main\nfunc extended(s string) bool { return len(s)>0 }" {
 					t.Fatal("development or validation snapshot lost delivery content isolation")
 				}
 			}
 			wave := state.Validation.Waves[len(state.Validation.Waves)-1]
-			if len(wave.SourceTasks) != 2 || slices.Contains(wave.SourceTasks, spikeInput.Binding.Task) || !slices.Contains(wave.SourceTasks, commandInput.Binding.Task) || !slices.Contains(wave.SourceTasks, extensionInput.Binding.Task) || wave.Scope != coverage.ScopeFull || len(wave.CheckpointTasks) != 0 {
+			if len(wave.SourceTasks) != 2 || slices.Contains(wave.SourceTasks, spikeInput.Binding.Task) || !slices.Contains(wave.SourceTasks, commandInput.Binding.Task) || !slices.Contains(wave.SourceTasks, extensionInput.Binding.Task) || wave.Scope != qa.ScopeFull || len(wave.CheckpointTasks) != 0 {
 				t.Fatal("final validation sources differ from the complete delivery plan")
 			}
 			d.execute()
@@ -291,7 +356,7 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 			}
 			for _, receipt := range terminal.HostActionReceipts {
 				if receipt.AdapterOperation == "op.cleanup" {
-					var proof protocol.WorkspaceCleanupReceipt
+					var proof workflow.WorkspaceCleanupReceipt
 					if err := json.Unmarshal(installedJSON(t, receipt.AdapterEvidence.Values), &proof); err != nil || len(proof.Resources) != len(terminal.NativeResources) {
 						t.Fatal("cleanup receipt omitted an owned resource")
 					}
@@ -309,44 +374,46 @@ func TestInstalledSpikeArtifactsRemainOutsideDelivery(t *testing.T) {
 // Checkpoint validation releases the next confirmed development group while
 // preserving the target. Delivery includes every group and approved artifact.
 func TestInstalledCheckpointDeliversTheCompletePlan(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	for _, mode := range []string{"none", "blackbox"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			d := newCandidateDriver(t, mode)
-			d.plan = candidatePlan(nil)
-			extension := d.plan.Batches[0]
+			draft := candidatePlan([]string{"AC-001"})
+			extension := draft.Batches[0]
 			extension.ID = "extension"
-			extension.Subtasks = []protocol.DevelopmentSubtask{{ID: "extend", Description: "Use the validated command in an extension"}}
+			extension.Subtasks = []plan.DevelopmentSubtask{{ID: "extend", Description: "Use the validated command in an extension"}}
 			extension.DependsOn = []string{"command"}
 			extension.Artifacts = []string{"app.go", "extension.go"}
-			d.plan.Batches = append(d.plan.Batches, extension)
-			d.plan.VerificationTier = "CHECKPOINT"
-			d.plan.CheckpointGroups = [][]string{{"command"}, {"extension"}}
-			d.plan.CheckpointReason = "The extension consumes the verified command boundary"
+			draft.Batches = append(draft.Batches, extension)
+			draft.VerificationTier = "CHECKPOINT"
+			draft.CheckpointGroups = [][]string{{"command"}, {"extension"}}
+			draft.CheckpointReason = "The extension consumes the verified command boundary"
+			d := newCandidateDriverWithPlan(t, mode, draft)
 			d.breakNative("observe")
 			d.reviews()
 			d.untilValidation()
 			intermediate := d.candidate
 			d.executeWorkers()
 			d.drive()
-			d.assertTargetUnchanged()
+			d.assertTargetMatchesAcceptedWorkspace()
 			if d.run.PromotedSnapshot != "" || d.run.Status != "ACTIVE" {
 				t.Fatalf("checkpoint closed delivery: %+v", d.run)
 			}
 			wave := d.run.Validation.Waves[len(d.run.Validation.Waves)-1]
-			if wave.Status != "COMPLETE" || wave.Scope != coverage.ScopeFull || len(wave.SourceTasks) != 1 || len(wave.CheckpointTasks) != 1 {
+			if wave.Status != "COMPLETE" || wave.Scope != qa.ScopeFull || len(wave.SourceTasks) != 1 || len(wave.CheckpointTasks) != 1 {
 				t.Fatalf("checkpoint lost its exact group: %+v", wave)
 			}
 			var action string
-			var input protocol.ValidationInput
+			var input workflow.ValidationInput
 			for id, in := range d.run.ValidationInputs {
 				if in.Handler == "engine.development.batch.v6" && in.Development != nil && in.Development.Batch.ID == "extension" {
 					action, input = id, in
 				}
 			}
-			if action == "" || input.Workspace == nil || input.Workspace.Source != intermediate || len(input.Development.Dependencies) != 1 || input.Development.Dependencies["command"].Validation.Development.Completion.Handoff == "" {
-				t.Fatal("checkpoint omitted the exact successor workspace or dependency evidence")
+			if action == "" || input.Workspace == nil || input.Workspace.Source != d.p.base || d.p.git(t, "rev-parse", input.Workspace.Identity+"^{tree}") != d.p.git(t, "rev-parse", intermediate+"^{tree}") || len(input.Development.Dependencies) != 1 || input.Development.Dependencies["command"].Validation.Development.Completion.Handoff == "" {
+				t.Fatalf("checkpoint omitted the exact successor workspace or dependency evidence: action=%s workspace=%+v intermediate=%s base=%s", action, input.Workspace, intermediate, d.p.base)
 			}
 			before := installedJSON(t, d.run)
 			worktrees := d.p.git(t, "worktree", "list", "--porcelain")
@@ -368,7 +435,7 @@ func TestInstalledCheckpointDeliversTheCompletePlan(t *testing.T) {
 			if string(installedJSON(t, d.run)) != string(before) || d.p.git(t, "worktree", "list", "--porcelain") != worktrees || d.p.git(t, "for-each-ref", "--format=%(refname) %(objectname)", "refs/formal-gates/") != refs {
 				t.Fatal("checkpoint replay changed frontier or native resource responsibility")
 			}
-			d.assertTargetUnchanged()
+			d.assertTargetMatchesAcceptedWorkspace()
 			trace := string(readInstalledFile(t, d.breakLog))
 			if strings.Contains(trace, "\tmerge\t--ff-only\t") || strings.Contains(trace, "\tworktree\tremove\t") || strings.Contains(trace, "\tupdate-ref\t-d\t") {
 				t.Fatal("intermediate checkpoint promoted or cleaned resources")
@@ -394,7 +461,7 @@ func TestInstalledCheckpointDeliversTheCompletePlan(t *testing.T) {
 				t.Fatal("final candidate omitted a confirmed group")
 			}
 			final := d.run.Validation.Waves[len(d.run.Validation.Waves)-1]
-			if final.Scope != coverage.ScopeFull || len(final.SourceTasks) != 2 || len(final.CheckpointTasks) != 0 {
+			if final.Scope != qa.ScopeFull || len(final.SourceTasks) != 2 || len(final.CheckpointTasks) != 0 {
 				t.Fatalf("final candidate retained an intermediate validation scope: %+v", final)
 			}
 			d.execute()
@@ -407,34 +474,21 @@ func TestInstalledCheckpointDeliversTheCompletePlan(t *testing.T) {
 	}
 }
 
-func (d *candidateDriver) abort() {
+func (d *candidateDriver) abort(provider string) {
 	d.t.Helper()
-	_, original := d.p.bindings(d.t, d.runID, "codex")
-	// Unsigned workers are never presumed stopped; the transport reports the
-	// observable fact that no agent was started before the user cancels.
-	for id := range d.run.PendingActions {
-		if _, spawned := original.SpawnReceipts[id]; spawned {
-			observed, err := lifecycle.VerifyDispatch(d.p.project, d.runID, id)
-			if err != nil || !observed.StartObserved || !observed.StopObserved {
-				d.t.Fatalf("spawned worker has no original start/stop evidence: %+v %v", observed, err)
-			}
-			for _, kind := range []string{protocol.LifecycleStart, protocol.LifecycleStop} {
-				event, err := protocol.NewCorrelatedLifecycleEvent(d.id(), "codex", id, observed.Identity, kind)
-				if err != nil {
-					d.t.Fatal(err)
-				}
-				d.submit(event)
-			}
+	_, original := d.p.bindings(d.t, d.runID, provider)
+	request := d.prepareControl(app.ControlInput{Request: workflow.ControlAbort, Reason: "Stop interrupted run"})
+	request.receipt, d.run = d.confirmControl(request, true)
+	d.accepted = append(d.accepted, request)
+	for _, attempt := range original.ActiveAttempts() {
+		execution, exists := attempt.CurrentExecution()
+		if !exists || execution.ClaimRevision == 0 || execution.Termination() != nil {
 			continue
 		}
-		event, err := protocol.NewSpawnReceiptWithFailureClass(d.id(), id, "codex", id, protocol.SpawnStatusFailed, "BUSINESS_REJECT")
-		if err != nil {
-			d.t.Fatal(err)
-		}
-		d.submit(event)
+		operation := d.execution(attempt.ActionID)
+		d.submit(installedExecutionEvent(d.t, operation, d.id(), workflow.ExecutionEnded, workflow.ExecutionInterrupted))
 	}
-	d.control(facade.ControlInput{Request: protocol.ControlAbort})
-	d.control(facade.ControlInput{Ask: d.ask(protocol.ControlAbort), Choice: "abort", Reason: "Stop interrupted run"})
+
 }
 
 func (d *candidateDriver) showTerminal() {
@@ -450,14 +504,12 @@ func (d *candidateDriver) assertAbortedResources() {
 	d.t.Helper()
 	d.showTerminal()
 	state := d.run.Termination
-	if d.run.Status != "ABORTED" || state == nil || !state.ResourcesCleaned() || len(state.PendingHostActions) != 0 || len(state.PendingActions) != 0 {
+	if d.run.Status != "ABORTED" || state == nil || !state.ResourcesCleaned() || len(state.PendingHostActions) != 0 || len(state.PendingActions()) != 0 {
 		d.t.Fatalf("abort retained an execution responsibility: %+v", d.run)
 	}
 	cleanupProofs := 0
 	for _, r := range state.NativeResources {
-		if _, err := os.Stat(r.Path); !os.IsNotExist(err) || d.p.git(d.t, "for-each-ref", "--format=%(objectname)", r.Ref) != "" {
-			d.t.Fatalf("aborted resource remains: %+v err=%v", r, err)
-		}
+		d.assertResourceReclaimed(r)
 	}
 	if trees := d.p.git(d.t, "worktree", "list", "--porcelain"); strings.Count(trees, "worktree ") != 1 {
 		d.t.Fatalf("abort native registrations remain: %s", trees)
@@ -465,10 +517,10 @@ func (d *candidateDriver) assertAbortedResources() {
 	for _, receipt := range state.HostActionReceipts {
 		if receipt.AdapterOperation == "op.cleanup" {
 			cleanupProofs++
-			if receipt.Status != protocol.HostActionStatusExecuted || receipt.AdapterEvidence == nil {
+			if receipt.Status != workflow.HostActionStatusExecuted || receipt.AdapterEvidence == nil {
 				d.t.Fatal("cleanup has no actual typed completion")
 			}
-			var proof protocol.WorkspaceCleanupReceipt
+			var proof workflow.WorkspaceCleanupReceipt
 			raw, err := json.Marshal(receipt.AdapterEvidence.Values)
 			if err != nil || json.Unmarshal(raw, &proof) != nil || proof.ParametersDigest != receipt.PayloadDigest || len(proof.Resources) != len(state.NativeResources) {
 				d.t.Fatal("cleanup receipt omitted its exact resource set")
@@ -496,24 +548,26 @@ func (d *candidateDriver) assertAbortedResources() {
 // Abort consumes the original intent after a real successful native prefix;
 // it does not finish that cancelled operation to manufacture a success receipt.
 func TestInstalledAbortReclaimsInterruptedNativePrefixes(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	for _, stage := range []string{"workspace", "pin", "track", "freeze"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
-			d := newCandidateDriver(t, "none", ".gates/input/requirements.md")
+			d := newCandidateDriver(t, "whitebox", ".gates/input/requirements.md")
 			d.pauseOnInterrupt = true
 			if stage == "workspace" || stage == "pin" {
 				d.breakNative(stage)
 				d.reviews()
+				d.untilValidation()
 			} else {
 				d.reviews()
+				d.breakNative(stage)
 				for id, in := range d.run.ValidationInputs {
 					if in.Handler == "engine.development.batch.v6" {
 						d.develop(id, in)
 					}
 				}
-				d.breakNative(stage)
-				d.drive()
 			}
 			if _, err := os.Stat(d.breakMarker); err != nil {
 				t.Fatalf("native prefix was not interrupted: %v", err)
@@ -523,30 +577,38 @@ func TestInstalledAbortReclaimsInterruptedNativePrefixes(t *testing.T) {
 			if len(state.PendingHostActions) == 0 {
 				t.Fatal("interruption lost its original native intent")
 			}
-			d.abort()
+			head := d.p.git(t, "rev-parse", "HEAD")
+			index := d.p.git(t, "write-tree")
+			diff := d.p.git(t, "diff", "HEAD", "--")
+			d.abort("codex")
 			d.drive()
-			d.assertTargetUnchanged()
+			if d.p.git(t, "rev-parse", "HEAD") != head || d.p.git(t, "write-tree") != index || d.p.git(t, "diff", "HEAD", "--") != diff {
+				t.Fatal("abort changed the main workspace native prefix")
+			}
 			d.assertAbortedResources()
 			after := string(readInstalledFile(t, d.breakLog))
+			t.Logf("interruption trace:\n%s\nfinal trace:\n%s", trace, after)
 			for _, command := range []string{"\tworktree\tadd\t", "\tadd\t--all\t", "\tcommit\t-m\t", "\tupdate-ref\trefs/"} {
 				if strings.Count(after, command) != strings.Count(trace, command) {
 					t.Fatalf("cancelled native prefix continued %q", command)
 				}
 			}
-			t.Logf("interruption trace:\n%s\nfinal trace:\n%s", trace, after)
 		})
 	}
 }
 
 func TestInstalledUnknownIncompleteWorkspaceRemainsObserved(t *testing.T) {
-	t.Parallel()
-	d := newCandidateDriver(t, "none", ".gates/input/requirements.md")
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
+	d := newCandidateDriver(t, "whitebox", ".gates/input/requirements.md")
 	d.pauseOnInterrupt = true
 	d.unknownReceipt = true
 	d.breakNative("workspace")
 	d.reviews()
+	d.untilValidation()
 	before := string(readInstalledFile(t, d.breakLog))
-	statePath := filepath.Join(d.p.project, facade.EngineNamespace, d.runID, "state.json")
+	statePath := filepath.Join(d.p.project, app.EngineNamespace, d.runID, "state.json")
 	stateBytes := readInstalledFile(t, statePath)
 	revision := d.run.Revision
 	_, state := d.p.bindings(t, d.runID, "codex")
@@ -561,7 +623,7 @@ func TestInstalledUnknownIncompleteWorkspaceRemainsObserved(t *testing.T) {
 	if d.run.Revision != revision || !reflect.DeepEqual(stateBytes, readInstalledFile(t, statePath)) {
 		t.Fatal("UNKNOWN observation changed its durable state")
 	}
-	if state.HostActionReceipts[d.unknownAction].Status != protocol.HostActionStatusUnknown || !reflect.DeepEqual(state.PendingHostActions[d.unknownAction], intent) || len(state.HostActionFailures[d.unknownAction]) != 0 || d.run.Status == "ABORTED" {
+	if state.HostActionReceipts[d.unknownAction].Status != workflow.HostActionStatusUnknown || !reflect.DeepEqual(state.PendingHostActions[d.unknownAction], intent) || len(state.HostActionFailures[d.unknownAction]) != 0 || d.run.Status == "ABORTED" {
 		t.Fatal("incomplete UNKNOWN was falsely completed or cancelled")
 	}
 	after := string(readInstalledFile(t, d.breakLog))
@@ -576,19 +638,22 @@ func TestInstalledUnknownIncompleteWorkspaceRemainsObserved(t *testing.T) {
 // Actual Abort withdraws an exact partial UNKNOWN and then cleans its resource.
 // The uncertain response and original intent remain immutable evidence.
 func TestInstalledAbortWithdrawsIncompleteUnknownWorkspace(t *testing.T) {
-	t.Parallel()
-	d := newCandidateDriver(t, "none", ".gates/input/requirements.md")
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
+	d := newCandidateDriver(t, "whitebox", ".gates/input/requirements.md")
 	d.pauseOnInterrupt = true
 	d.unknownReceipt = true
 	d.breakNative("checkout")
 	d.reviews()
+	d.untilValidation()
 	_, state := d.p.bindings(t, d.runID, "codex")
 	intent, pending := state.PendingHostActions[d.unknownAction]
 	unknown := state.HostActionReceipts[d.unknownAction]
-	if !pending || unknown.Status != protocol.HostActionStatusUnknown || len(state.HostActionFailures[d.unknownAction]) != 0 {
+	if !pending || unknown.Status != workflow.HostActionStatusUnknown || len(state.HostActionFailures[d.unknownAction]) != 0 {
 		t.Fatal("partial UNKNOWN has no original unresolved responsibility")
 	}
-	var params protocol.WorkspaceParameters
+	var params workflow.WorkspaceParameters
 	if err := json.Unmarshal(installedJSON(t, intent.Adapter.Params), &params); err != nil {
 		t.Fatal(err)
 	}
@@ -602,10 +667,10 @@ func TestInstalledAbortWithdrawsIncompleteUnknownWorkspace(t *testing.T) {
 		t.Fatal("UNKNOWN fixture does not have the exact incomplete workspace prefix")
 	}
 	before := string(readInstalledFile(t, d.breakLog))
-	d.abort()
+	d.abort("codex")
 	accepted := d.accepted[len(d.accepted)-1].receipt
 	d.drive()
-	d.assertTargetUnchanged()
+	d.assertTargetMatchesAcceptedWorkspace()
 	d.assertAbortedResources()
 	terminal := d.run.Termination
 	effect := terminal.ReconciledEffects[intent.ActionID]
@@ -616,7 +681,7 @@ func TestInstalledAbortWithdrawsIncompleteUnknownWorkspace(t *testing.T) {
 	if observation == nil || observation.ParametersDigest != intent.PayloadDigest || observation.Resource != r || !observation.WorktreeExists || observation.RefIdentity != ref || observation.Prefix == nil || observation.Prefix.Head != head || observation.Prefix.Tree != tree || observation.Prefix.IndexTree != index || !observation.Prefix.Clean || observation.Prefix.StagedOnly || len(observation.Prefix.Changes) != 0 {
 		t.Fatalf("withdrawal omitted its exact original resource/prefix: %+v", observation)
 	}
-	var summary facade.TerminalSummary
+	var summary app.TerminalSummary
 	if err := json.Unmarshal(readInstalledFile(t, d.run.SummaryPath), &summary); err != nil {
 		t.Fatal(err)
 	}
@@ -635,22 +700,25 @@ func TestInstalledAbortWithdrawsIncompleteUnknownWorkspace(t *testing.T) {
 // A completed UNKNOWN operation supplies its original typed evidence during
 // Abort; observation cannot re-execute it or replace the accepted decision.
 func TestInstalledAbortObservesCompletedUnknownWorkspace(t *testing.T) {
-	t.Parallel()
-	d := newCandidateDriver(t, "none", ".gates/input/requirements.md")
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
+	d := newCandidateDriver(t, "whitebox", ".gates/input/requirements.md")
 	d.pauseOnInterrupt = true
 	d.unknownReceipt = true
 	d.breakNative("pin")
 	d.reviews()
+	d.untilValidation()
 	if _, err := os.Stat(d.breakMarker); err != nil {
 		t.Fatalf("completed native prefix not interrupted: %v", err)
 	}
-	d.abort()
+	d.abort("codex")
 	before := string(readInstalledFile(t, d.breakLog))
 	d.drive()
-	d.assertTargetUnchanged()
+	d.assertTargetMatchesAcceptedWorkspace()
 	d.assertAbortedResources()
 	receipt, ok := d.run.Termination.HostActionReceipts[d.unknownAction]
-	if !ok || receipt.Status != protocol.HostActionStatusExecuted || receipt.AdapterOperation != "op.workspace" || receipt.AdapterEvidence == nil {
+	if !ok || receipt.Status != workflow.HostActionStatusExecuted || receipt.AdapterOperation != "op.workspace" || receipt.AdapterEvidence == nil {
 		t.Fatalf("UNKNOWN responsibility lost its original typed completion: %+v", receipt)
 	}
 	after := string(readInstalledFile(t, d.breakLog))
@@ -665,21 +733,31 @@ func TestInstalledAbortObservesCompletedUnknownWorkspace(t *testing.T) {
 // Lost cleanup responses preserve authoritative control and the original
 // business receipt until the user keeps the requirement or aborts the run.
 func TestInstalledCleanupControlRemainsAuthoritative(t *testing.T) {
-	t.Parallel()
-	for _, control := range []protocol.ControlKind{protocol.ControlRequestRequirementChange, protocol.ControlAbort} {
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
+	for _, control := range []workflow.ControlKind{workflow.ControlRequestRequirementChange, workflow.ControlAbort} {
 		t.Run(string(control), func(t *testing.T) {
 			t.Parallel()
 			d := newCandidateDriver(t, "none")
 			d.reviews()
 			d.untilValidation()
-			d.executeWorkers()
 			d.pauseOnInterrupt = true
 			d.breakNative("cleanup")
-			d.drive()
+			d.executeWorkers()
 			if d.run.Status != "FINALIZING_CLEANUP" {
 				t.Fatalf("no genuine cleanup prefix: %s", d.run.Status)
 			}
-			d.control(facade.ControlInput{Request: control})
+			request := d.prepareControl(app.ControlInput{Request: control})
+			request.candidate.Event.Request.Adoption = nil
+			request.event = request.candidate.Event
+			position, err := app.SaveOriginalControlCandidate(filepath.Join(d.p.project, app.EngineNamespace, d.runID, "payloads", "control"), request.candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.confirmation = position
+			request.receipt, d.run = d.confirmControl(request, true)
+			d.accepted = append(d.accepted, request)
 			target := func() string {
 				return strings.Join([]string{d.p.git(t, "rev-parse", "HEAD"), d.p.git(t, "rev-parse", "HEAD^{tree}"), d.p.git(t, "write-tree"), d.p.git(t, "status", "--porcelain=v1")}, "\n")
 			}
@@ -691,9 +769,9 @@ func TestInstalledCleanupControlRemainsAuthoritative(t *testing.T) {
 			}
 			promotionReceipt := originalState.HostActionReceipts[promotion.OperationID]
 			before := d.p.git(t, "worktree", "list", "--porcelain") + d.p.git(t, "for-each-ref", "--format=%(refname) %(objectname)", "refs/formal-gates/")
-			statePath := filepath.Join(d.p.project, facade.EngineNamespace, d.runID, "state.json")
+			statePath := filepath.Join(d.p.project, app.EngineNamespace, d.runID, "state.json")
 			stateBytes := readInstalledFile(t, statePath)
-			var next decision.NextResult
+			var next workflow.NextResult
 			for _, command := range []string{"next", "show", "status"} {
 				out := d.call(nil, "workflow", command, "--machine", "--root", d.p.project, "--run-id", d.runID)
 				if command == "next" {
@@ -701,20 +779,20 @@ func TestInstalledCleanupControlRemainsAuthoritative(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					var run facade.Run
+					var run app.Run
 					if err := json.Unmarshal(out, &run); err != nil {
 						t.Fatal(err)
 					}
 					next = run.Next
 				}
-				if next.Kind != decision.KindAsk {
+				if next.Kind != workflow.KindAsk {
 					t.Fatalf("%s hid the active Ask: %s", command, out)
 				}
 			}
 			if !reflect.DeepEqual(stateBytes, readInstalledFile(t, statePath)) {
 				t.Fatal("read projection wrote State")
 			}
-			if control == protocol.ControlRequestRequirementChange {
+			if control == workflow.ControlRequestRequirementChange {
 				d.drive()
 				if after := d.p.git(t, "worktree", "list", "--porcelain") + d.p.git(t, "for-each-ref", "--format=%(refname) %(objectname)", "refs/formal-gates/"); after != before {
 					t.Fatal("requirement barrier wrote native cleanup")
@@ -724,7 +802,7 @@ func TestInstalledCleanupControlRemainsAuthoritative(t *testing.T) {
 					t.Fatal("requirement barrier changed original native facts")
 				}
 			}
-			decide := d.control(facade.ControlInput{Ask: d.ask(control), Choice: "abort", Reason: "Resolve the active cleanup control"})
+			decide := d.control(app.ControlInput{Ask: d.ask(control), Choice: "abort", Reason: "Resolve the active cleanup control"})
 			original := d.accepted[len(d.accepted)-1].receipt
 			_, decided := d.p.bindings(t, d.runID, "codex")
 			repeated, _ := d.replayAccepted(decide)
@@ -734,24 +812,24 @@ func TestInstalledCleanupControlRemainsAuthoritative(t *testing.T) {
 			}
 			d.drive()
 			want := "COMPLETE"
-			if control == protocol.ControlAbort {
+			if control == workflow.ControlAbort {
 				want = "ABORTED"
 			}
 			if d.run.Status != want || d.run.Termination == nil || !d.run.Termination.ResourcesCleaned() || len(d.run.Termination.PendingHostActions) != 0 {
 				t.Fatalf("control did not close its genuine debt: %s %+v", d.run.Status, d.run.Termination)
 			}
-			var summary facade.TerminalSummary
+			var summary app.TerminalSummary
 			d.showTerminal()
 			if err := json.Unmarshal(readInstalledFile(t, d.run.SummaryPath), &summary); err != nil {
 				t.Fatal(err)
 			}
-			if control == protocol.ControlAbort && (summary.LastEvent == nil || !reflect.DeepEqual(summary.LastEvent.Acceptance, original)) {
+			if control == workflow.ControlAbort && (summary.LastEvent == nil || !reflect.DeepEqual(summary.LastEvent.Acceptance, original)) {
 				t.Fatalf("abort identity changed: %+v != %+v", summary.LastEvent, original)
 			}
 			if target() != targetBefore || !reflect.DeepEqual(d.run.Termination.CandidatePromotion, promotion) || !reflect.DeepEqual(d.run.Termination.HostActionReceipts[promotion.OperationID], promotionReceipt) {
 				t.Fatal("cleanup control changed delivered native content or its original promotion proof")
 			}
-			if control == protocol.ControlAbort {
+			if control == workflow.ControlAbort {
 				d.assertAbortedResources()
 			} else {
 				d.assertClean()

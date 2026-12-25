@@ -1,6 +1,6 @@
 package harness
 
-// ZCode adapter tests that need no host process: the selection mechanism's
+// ZCode adapter tests with scripted peers: the selection mechanism's
 // refusal branches, the account overlay construction, the respond table, the
 // error classification, the notification filter, materialize's event
 // contract, reconcile eligibility and the routing dispatch. The app-server
@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,9 +18,36 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"formal-gates/internal/engine/testkit"
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
+
+	"formal-gates/internal/engine/worker"
 )
+
+func TestZcodeSelectionProbeWaitsForOptions(t *testing.T) {
+	directory, workspace := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
+	executable, echo := startPeer(t, peerScript{Workspace: workspace, Steps: []peerStep{
+		{On: `"method":"session/create"`, Params: map[string]any{"workspace": map[string]any{"workspacePath": workspace, "workspaceKey": workspace}, "persistence": "immediate", "titleGenerationEnabled": false}, Send: `{"id":"@ID@","result":{"protocol":{"name":"ZCode Protocol","version":1},"session":{"sessionId":"probe-session"},"settings":{"model":{"available":[{"ref":{"providerId":"provider","modelId":"native-model"},"name":"Native model"}]}}}}`},
+		{On: `"method":"session/read"`, Params: map[string]any{"sessionId": "probe-session"}, Send: `{"id":"@ID@","result":{"session":{"sessionId":"probe-session"},"settings":{"model":{"available":[]}}}}`},
+		{On: `"method":"session/read"`, SleepSecs: 0.01, Send: `{"method":"state.updated","params":{"scope":"session","sessionId":"probe-session","patch":{"model":{"current":{"providerId":"provider","modelId":"native-model"},"available":[{"ref":{"providerId":"provider","modelId":"native-model"},"name":"Native model"}]}}}}`},
+		{On: `"method":"session/close"`, Params: map[string]any{"sessionId": "probe-session"}, Send: `{"id":"@ID@","result":{}}`},
+	}})
+	request := map[string]any{"binding": map[string]any{"launch": map[string]any{"executable": executable}}, "workspace": workspace, "read_only": true, "selection_options": true}
+	result, err := zcodeExecute(request, directory, true, ExecutionServices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogue := result["selection_options"].(host.SelectionCatalogue)
+	if catalogue.Current.Model != `{"modelId":"native-model","providerId":"provider"}` || len(catalogue.Models) != 1 || catalogue.Models[0].Value != catalogue.Current.Model {
+		t.Fatalf("probe returned unready selection: %+v", catalogue)
+	}
+	if frames := readTestFile(t, echo); strings.Contains(frames, `"method":"session/setModel"`) || strings.Contains(frames, `"method":"session/prompt"`) {
+		t.Fatalf("probe admitted execution: %s", frames)
+	}
+}
 
 // zcodePathHash is the sha256 of a path string, the revision's path hash.
 func zcodePathHash(t *testing.T, path string) string {
@@ -165,6 +193,114 @@ func TestZcodeSelectionMechanism(t *testing.T) {
 	}
 }
 
+// TestZcodeSelectionWaitsForRuntimeSettings exercises the native preference
+// negotiation before settings arrive and stops on explicit empty catalogues.
+func TestZcodeSelectionWaitsForRuntimeSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, reported, wanted, failure string
+	}{
+		{"current arrives after preferences", `{}`, `{"model":{"current":{"providerId":"p1","modelId":"m1"},"available":[{"ref":{"providerId":"p1","modelId":"m1"}}]}}`, "", ""},
+		{"empty advertised stops before later update", `{"model":{"current":{"providerId":"p1","modelId":"m0"},"available":[]}}`, `{"model":{"current":{"providerId":"p1","modelId":"m0"},"available":[{"ref":{"providerId":"p1","modelId":"m1"}}]}}`, `{"providerId":"p1","modelId":"m1"}`, "NATIVE_MODEL_UNAVAILABLE: native platform reported an empty model catalogue"},
+		{"empty advertised without current stops before later update", `{"model":{"available":[]}}`, `{}`, "", "NATIVE_MODEL_UNAVAILABLE: native platform reported an empty model catalogue"},
+		{"default arrives with current-only readback", `{"model":{"available":[{"ref":{"providerId":"p1","modelId":"m0"}},{"ref":{"providerId":"p1","modelId":"m1"}}]}}`, `{"model":{"current":{"providerId":"p1","modelId":"m0"},"available":[{"ref":{"providerId":"p1","modelId":"m0"}}]}}`, `{"providerId":"p1","modelId":"m1"}`, ""},
+		{"advertised arrives after preferences", `{"model":{"current":{"providerId":"p1","modelId":"m0"}}}`, `{"model":{"current":{"providerId":"p1","modelId":"m0"},"available":[{"ref":{"providerId":"p1","modelId":"m1"}}]}}`, `{"providerId":"p1","modelId":"m1"}`, ""},
+		{"explicit no current", `{}`, `{"model":{"current":null,"available":[{"ref":{"providerId":"p1","modelId":"m1"}}]}}`, "", "ZCODE_CONFIG: native selected model missing"},
+		{"explicit empty advertised stops", `{}`, `{"model":{"current":null,"available":[]}}`, `{"providerId":"p1","modelId":"m1"}`, "NATIVE_MODEL_UNAVAILABLE: native platform reported an empty model catalogue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readback := tc.initial
+			if tc.name == "default arrives with current-only readback" {
+				readback = `{"model":{"available":[]}}`
+			}
+			executable, echo := startPeer(t, peerScript{Steps: []peerStep{
+				{On: `"method":"session/read"`, Params: map[string]any{"sessionId": "s-1"}, Send: `{"id":"server-1","method":"session/requestRuntimePreferences","params":{"sessionId":"s-1"}}`},
+				{On: `"method":"session/read"`, Send: `{"id":"@ID@","result":{"session":{"sessionId":"s-1"},"settings":` + readback + `}}`},
+				{On: `"code":-32601`, Send: `{"method":"state.updated","params":{"scope":"session","sessionId":"child","patch":{"model":{"current":null,"available":[]}}}}`},
+				{On: `"code":-32601`, Send: `{"method":"state.updated","params":{"scope":"server","sessionId":"s-1","patch":{"model":{"current":null,"available":[]}}}}`},
+				{On: `"code":-32601`, Send: `{"method":"state.updated","params":{"scope":"session","sessionId":"s-1","patch":{"status":"idle"}}}`},
+				{On: `"code":-32601`, SleepSecs: 0.01, Send: `{"method":"state.updated","params":{"scope":"session","sessionId":"s-1","patch":` + tc.reported + `}}`},
+				{On: `"method":"session/setModel"`, Send: `{"id":"@ID@","result":{"settings":{"model":{"current":{"providerId":"p1","modelId":"m1"}}}}}`},
+			}})
+			directory := t.TempDir()
+			z, err := newZcodeClient(map[string]any{"executable": executable}, directory, directory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer z.client.close()
+			z.identity = "s-1"
+			snapshot := decodeTestJSON(t, `{"protocol":{"name":"ZCode Protocol","version":1},"session":{"sessionId":"s-1"},"settings":`+tc.initial+`}`)
+			wanted, err := zcodeReference(tc.wanted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = z.awaitSelection(snapshot)
+			var selection map[string]any
+			if err == nil {
+				selection, err = z.applySelection(snapshot, wanted, "")
+			}
+			if tc.failure != "" {
+				if err == nil || blockedText(t, err) != tc.failure {
+					t.Fatalf("error = %v, want %s", err, tc.failure)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if selection["model"] != `{"modelId":"m1","providerId":"p1"}` {
+					t.Fatalf("selection = %v", selection)
+				}
+			}
+			if strings.Contains(tc.name, "stops before later update") {
+				if err := z.client.close(); err != nil {
+					t.Fatal(err)
+				}
+				if frames := readTestFile(t, echo); frames != "" {
+					t.Fatalf("completed empty report sent another request: %s", frames)
+				}
+				return
+			}
+			frames := readTestFile(t, echo)
+			if !strings.Contains(frames, `"method":"session/read"`) || !strings.Contains(frames, "native runtime preferences fallback") {
+				t.Fatalf("missing preference negotiation/readback: %s", frames)
+			}
+			if tc.failure != "" && strings.Contains(frames, `"method":"session/setModel"`) {
+				t.Fatalf("empty model report must not select: %s", frames)
+			}
+		})
+	}
+}
+
+func TestZcodeSelectionReadsSessionSettings(t *testing.T) {
+	for _, beforeReply := range []bool{false, true} {
+		t.Run(strconv.FormatBool(beforeReply), func(t *testing.T) {
+			settings := `{"model":{"current":{"providerId":"p1","modelId":"m1"},"available":[{"ref":{"providerId":"p1","modelId":"m1"}}]}}`
+			steps := []peerStep{}
+			if beforeReply {
+				steps = append(steps, peerStep{On: `"method":"session/read"`, Send: `{"method":"state.updated","params":{"scope":"session","sessionId":"s-1","patch":` + settings + `}}`})
+				settings = `{}`
+			}
+			steps = append(steps, peerStep{On: `"method":"session/read"`, Send: `{"id":"@ID@","result":{"session":{"sessionId":"s-1"},"settings":` + settings + `}}`})
+			executable, _ := startPeer(t, peerScript{Steps: steps})
+			directory := t.TempDir()
+			z, err := newZcodeClient(map[string]any{"executable": executable}, directory, directory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer z.client.close()
+			z.identity = "s-1"
+			snapshot := decodeTestJSON(t, `{"protocol":{"name":"ZCode Protocol","version":1},"session":{"sessionId":"s-1"}}`)
+			err = z.awaitSelection(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selection, err := z.applySelection(snapshot, nil, "")
+			if err != nil || selection["model"] != `{"modelId":"m1","providerId":"p1"}` {
+				t.Fatalf("selection = %v, error = %v", selection, err)
+			}
+		})
+	}
+}
+
 // TestZcodeBundledCatalogueAndEnvironment pins the catalogue candidates and
 // the environment pair: a host that resolves its own catalogue keeps its
 // behaviour, and a host that cannot gets both variables named together.
@@ -188,7 +324,7 @@ func TestZcodeBundledCatalogueAndEnvironment(t *testing.T) {
 	if got := zcodeBundledProviderCatalogue(script); got != "" {
 		t.Fatalf("no candidate = %q", got)
 	}
-	if env := zcodeProviderEnvironment(script); env != nil {
+	if env := zcodeProviderEnvironment(script, os.Getenv("ZCODE_DATA_BASE_DIR")); env != nil {
 		t.Fatalf("environment must be nil, got %v", env)
 	}
 
@@ -204,7 +340,7 @@ func TestZcodeBundledCatalogueAndEnvironment(t *testing.T) {
 	if got := zcodeBundledProviderCatalogue(script); got != resources {
 		t.Fatalf("resources candidate = %q, want %q", got, resources)
 	}
-	env := zcodeProviderEnvironment(script)
+	env := zcodeProviderEnvironment(script, os.Getenv("ZCODE_DATA_BASE_DIR"))
 	if env == nil || env[zcodeBuiltinCatalogueEnv] != resources || env[zcodePersonalConfigEnv] == "" {
 		t.Fatalf("environment pair = %v", env)
 	}
@@ -220,7 +356,7 @@ func TestZcodeBundledCatalogueAndEnvironment(t *testing.T) {
 	if got := zcodeBundledProviderCatalogue(script); got != "" {
 		t.Fatalf("host candidate must win, got %q", got)
 	}
-	if env := zcodeProviderEnvironment(script); env != nil {
+	if env := zcodeProviderEnvironment(script, os.Getenv("ZCODE_DATA_BASE_DIR")); env != nil {
 		t.Fatalf("environment must be nil, got %v", env)
 	}
 
@@ -303,35 +439,15 @@ func zcodeTestStore(t *testing.T, keys []string) string {
 	return data
 }
 
-func zcodeTestCredentialHelper(t *testing.T) {
+// zcodeTestDeniedTools is the official parameter value that keeps a turn from
+// creating scheduled tasks and makes the host wait for every tool server.
+var zcodeTestDeniedTools = []any{"CronCreate", "CronUpdate", "CronDelete"}
+
+func zcodeTestCredentialHelper(t *testing.T) string {
 	t.Helper()
-	source, err := os.ReadFile(zcodeCredentialHelper)
-	if err != nil {
-		t.Fatal(err)
-	}
-	helper, err := zcodeCredentialHelperPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous, readErr := os.ReadFile(helper)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		t.Fatal(readErr)
-	}
-	if err := os.MkdirAll(filepath.Dir(helper), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(helper, source, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if readErr == nil {
-			if err := os.WriteFile(helper, previous, 0600); err != nil {
-				t.Error(err)
-			}
-		} else if err := os.Remove(helper); err != nil {
-			t.Error(err)
-		}
-	})
+	directory := t.TempDir()
+	nativeTestPackageRequest(t, directory)
+	return directory
 }
 
 // zcodeTestAccountClient uses the bound Node executable and the package's real
@@ -342,8 +458,8 @@ func zcodeTestAccountClient(t *testing.T, data string) *zcodeClient {
 	if err != nil {
 		t.Skip("node is not available")
 	}
-	zcodeTestCredentialHelper(t)
-	return &zcodeClient{executable: resolveNativePath(node), hostData: data, environment: map[string]string{"HOME": data, "USERPROFILE": data, "ZCODE_DATA_BASE_DIR": data, zcodeCredentialHelperEnv: filepath.Join(data, ".zcode", "v2", zcodeCredentialsFile)}}
+	directory := zcodeTestCredentialHelper(t)
+	return &zcodeClient{directory: directory, executable: resolveNativePath(node), hostData: data, environment: map[string]string{"HOME": data, "USERPROFILE": data, "ZCODE_DATA_BASE_DIR": data, zcodeCredentialHelperEnv: filepath.Join(data, ".zcode", "v2", zcodeCredentialsFile)}}
 }
 
 // TestZcodeBuiltinProviderRevision pins the revision format: the catalogue's
@@ -419,7 +535,7 @@ func TestZcodeAccountRulesAndProvisioning(t *testing.T) {
 		"account-provider:coding-plan:p9:account:u9:api-key",
 	})
 	t.Setenv("ZCODE_DATA_BASE_DIR", data)
-	provisioned, err := zcodeProvisionedAccountProviders(catalogue, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	provisioned, err := zcodeProvisionedAccountProviders(zcodeTestAccountRules(t, catalogue), zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +546,7 @@ func TestZcodeAccountRulesAndProvisioning(t *testing.T) {
 
 	// No store at all: empty, never a refusal.
 	t.Setenv("ZCODE_DATA_BASE_DIR", t.TempDir())
-	if provisioned, err = zcodeProvisionedAccountProviders(catalogue, zcodeTestAccountClient(t, zcodeHostDataDirectory())); err != nil || len(provisioned) != 0 {
+	if provisioned, err = zcodeProvisionedAccountProviders(zcodeTestAccountRules(t, catalogue), zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")), ""); err != nil || len(provisioned) != 0 {
 		t.Fatalf("absent store = %v %v", provisioned, err)
 	}
 
@@ -444,7 +560,7 @@ func TestZcodeAccountRulesAndProvisioning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ZCODE_DATA_BASE_DIR", broken)
-	_, err = zcodeProvisionedAccountProviders(catalogue, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	_, err = zcodeProvisionedAccountProviders(zcodeTestAccountRules(t, catalogue), zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")), "")
 	if err == nil || err.Error() != "ZCODE_ACCOUNT_CONFIG: cannot read the host credential store "+
 		filepath.Join(broken, ".zcode", "v2", "credentials.json") {
 		t.Fatalf("broken store: %v", err)
@@ -453,7 +569,7 @@ func TestZcodeAccountRulesAndProvisioning(t *testing.T) {
 		[]byte("[1]"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = zcodeProvisionedAccountProviders(catalogue, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	_, err = zcodeProvisionedAccountProviders(zcodeTestAccountRules(t, catalogue), zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")), "")
 	if err == nil || err.Error() != "ZCODE_ACCOUNT_CONFIG: the host credential store is not an index: "+
 		filepath.Join(broken, ".zcode", "v2", "credentials.json") {
 		t.Fatalf("non-index store: %v", err)
@@ -476,7 +592,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	base := "zcode-builtin:7:" + zcodePathHash(t, resolved)
 
 	// No request, no host plan: the store's own order.
-	overlay, err := zcodeAccountProviderConfiguration(catalogue, nil, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	overlay, err := zcodeAccountProviderConfiguration(catalogue, nil, zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +613,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	overlay, err = zcodeAccountProviderConfiguration(catalogue, wanted, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	overlay, err = zcodeAccountProviderConfiguration(catalogue, wanted, zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +625,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	overlay, err = zcodeAccountProviderConfiguration(catalogue, other, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	overlay, err = zcodeAccountProviderConfiguration(catalogue, other, zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +639,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 		0o644); err != nil {
 		t.Fatal(err)
 	}
-	overlay, err = zcodeAccountProviderConfiguration(catalogue, nil, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	overlay, err = zcodeAccountProviderConfiguration(catalogue, nil, zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +649,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 
 	// A host with nothing provisioned stays empty.
 	t.Setenv("ZCODE_DATA_BASE_DIR", t.TempDir())
-	overlay, err = zcodeAccountProviderConfiguration(catalogue, nil, zcodeTestAccountClient(t, zcodeHostDataDirectory()))
+	overlay, err = zcodeAccountProviderConfiguration(catalogue, nil, zcodeTestAccountClient(t, os.Getenv("ZCODE_DATA_BASE_DIR")))
 	if err != nil || overlay != nil {
 		t.Fatalf("empty host = %v %v", overlay, err)
 	}
@@ -558,7 +674,7 @@ func TestZcodeAccountProvisioningFollowsActiveIdentity(t *testing.T) {
 			if err := os.WriteFile(store, []byte(tc.document), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if got := zcodeRequestAuth(client.executable, "p1", "", client.environment); got != tc.credential {
+			if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "", client.environment); got != tc.credential {
 				t.Fatalf("native current-account credential = %q, want %q", got, tc.credential)
 			}
 			configuration, err := zcodeAccountProviderConfiguration(catalogue, nil, client)
@@ -569,7 +685,7 @@ func TestZcodeAccountProvisioningFollowsActiveIdentity(t *testing.T) {
 				if configuration != nil {
 					t.Fatalf("logged-out retained key granted account availability: %v", configuration)
 				}
-			} else if !valuesEqual(getOf(configuration, "providers"), []any{"p1"}) || !valuesEqual(getOf(getOf(getOf(getOf(configuration, "configuration"), "providers"), "p1"), "access"), map[string]any{"type": zcodeAccountAccessType, "entitled": true}) {
+			} else if !proofcodec.ValuesEqual(getOf(configuration, "providers"), []any{"p1"}) || !proofcodec.ValuesEqual(getOf(getOf(getOf(getOf(configuration, "configuration"), "providers"), "p1"), "access"), map[string]any{"type": zcodeAccountAccessType, "entitled": true}) {
 				t.Fatalf("current account is missing from the overlay: %v", configuration)
 			}
 		})
@@ -616,14 +732,14 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 	// The current id addresses its own retained key; the id sits between two
 	// other retained accounts, so neither the first nor the last key is taken.
 	write(login("u-b"))
-	if got := zcodeRequestAuth(client.executable, "p1", "zhipu", client.environment); got != "credential-b" {
+	if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "zhipu", client.environment); got != "credential-b" {
 		t.Fatalf("desktop current-account credential = %q", got)
 	}
 	configuration, err := zcodeAccountProviderConfiguration(catalogue, nil, client)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if configuration == nil || !valuesEqual(getOf(configuration, "providers"), []any{"p1"}) {
+	if configuration == nil || !proofcodec.ValuesEqual(getOf(configuration, "providers"), []any{"p1"}) {
 		t.Fatalf("desktop login is missing from the overlay: %v", configuration)
 	}
 	// The runtime-headers answer spends the same account's credential, from
@@ -648,13 +764,13 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 
 	// A current id without its own retained key borrows no other account's.
 	write(login("u-d"))
-	if got := zcodeRequestAuth(client.executable, "p1", "zhipu", client.environment); got != "" {
+	if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "zhipu", client.environment); got != "" {
 		t.Fatalf("a keyless account id spent another account's credential: %q", got)
 	}
 
 	// A login switch moves the current account to another retained key.
 	write(login("u-a"))
-	if got := zcodeRequestAuth(client.executable, "p1", "zhipu", client.environment); got != "credential-a" {
+	if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "zhipu", client.environment); got != "credential-a" {
 		t.Fatalf("desktop switched-account credential = %q", got)
 	}
 
@@ -663,7 +779,7 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 	other := login("u-b")
 	other["oauth:active_provider"] = zcodeTestEncrypt(t, secret, "zai")
 	write(other)
-	if got := zcodeRequestAuth(client.executable, "p1", "zhipu", client.environment); got != "" {
+	if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "zhipu", client.environment); got != "" {
 		t.Fatalf("another family's login spent a credential: %q", got)
 	}
 	if configuration, err = zcodeAccountProviderConfiguration(catalogue, nil, client); err != nil || configuration != nil {
@@ -676,7 +792,7 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 		"account-provider:coding-plan:p1:account:u-b:api-key": zcodeTestEncrypt(t, secret, "credential-b"),
 		"account-provider:coding-plan:p1:account:u-c:api-key": zcodeTestEncrypt(t, secret, "credential-c"),
 	})
-	if got := zcodeRequestAuth(client.executable, "p1", "zhipu", client.environment); got != "" {
+	if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "zhipu", client.environment); got != "" {
 		t.Fatalf("a logged-out store spent a credential: %q", got)
 	}
 	if configuration, err = zcodeAccountProviderConfiguration(catalogue, nil, client); err != nil || configuration != nil {
@@ -686,7 +802,7 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 	// Only the bound environment can read the login's records.
 	write(login("u-b"))
 	unbound := map[string]string{"ZCODE_DATA_BASE_DIR": nativeHome, zcodeCredentialHelperEnv: store}
-	if got := zcodeRequestAuth(client.executable, "p1", "zhipu", unbound); got != "" {
+	if got, _, _ := zcodeCredential(client.directory, client.executable, "p1", "zhipu", unbound); got != "" {
 		t.Fatal("parent environment silently decrypted another native environment")
 	}
 }
@@ -708,6 +824,14 @@ func zcodeSuccessEvents() []string {
 	}
 }
 
+// zcodeInputFrames are the recorded input that opens a turn and its acceptance.
+func zcodeInputFrames(identity, input any) []any {
+	return []any{
+		map[string]any{"request": map[string]any{"id": "send", "method": "session/send", "params": map[string]any{"sessionId": identity, "inputId": input, "content": "Original task"}}},
+		map[string]any{"id": "send", "result": map[string]any{"sessionId": identity, "accepted": true}},
+	}
+}
+
 // zcodeWriteEvidence lands the source binding and the event lines.
 func zcodeWriteEvidence(t *testing.T, directory, source string, events []string) {
 	t.Helper()
@@ -715,8 +839,14 @@ func zcodeWriteEvidence(t *testing.T, directory, source string, events []string)
 		t.Fatal(err)
 	}
 	body := ""
-	if len(events) > 0 {
-		body = strings.Join(events, "\n") + "\n"
+	if len(events) != 0 {
+		binding := decodeTestJSON(t, source)
+		for _, frame := range zcodeInputFrames(getOf(binding, "sessionId"), getOf(binding, "inputId")) {
+			body += mustCanonical(t, frame) + "\n"
+		}
+	}
+	for _, event := range events {
+		body += mustCanonical(t, map[string]any{"method": "session/event", "params": decodeTestJSON(t, event)}) + "\n"
 	}
 	if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -727,12 +857,12 @@ func zcodeWriteEvidence(t *testing.T, directory, source string, events []string)
 // 合同): inputId/turnId association, monotonic seq, success-only completion,
 // the original semantic submission and the receipt shape.
 func TestZcodeMaterializeSource(t *testing.T) {
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+	directory := nativeSemanticToolFixture(t)
 	peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "observed"})
 	zcodeWriteEvidence(t, directory,
 		`{"sessionId": "s-1", "inputId": "in-1", "selection": {"model": "ref", "reasoning_effort": "low"}}`,
 		zcodeSuccessEvents())
-	receipt, err := zcodeMaterializeSource(directory)
+	receipt, err := zcodeObserve(directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,13 +870,13 @@ func TestZcodeMaterializeSource(t *testing.T) {
 		textOf(receipt["native_turn"]) != "t-1" || textOf(receipt["input_id"]) != "in-1" {
 		t.Fatalf("receipt = %v", receipt)
 	}
-	if !valuesEqual(receipt["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) {
+	if !proofcodec.ValuesEqual(receipt["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) {
 		t.Fatalf("selection = %v", receipt["selection"])
 	}
-	if !valuesEqual(receipt["usage_evidence"], map[string]any{"inputTokens": jsonNumber("9"), "outputTokens": jsonNumber("2")}) {
+	if !proofcodec.ValuesEqual(receipt["usage_evidence"], map[string]any{"inputTokens": jsonNumber("9"), "outputTokens": jsonNumber("2")}) {
 		t.Fatalf("usage = %v", receipt["usage_evidence"])
 	}
-	if !valuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile))) {
+	if !proofcodec.ValuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) {
 		t.Fatalf("files = %v", receipt["files"])
 	}
 	if _, err := os.Stat(filepath.Join(directory, "answer.raw.txt")); !os.IsNotExist(err) {
@@ -770,10 +900,10 @@ func TestZcodeMaterializeSourceRefusals(t *testing.T) {
 		events []string
 		want   string
 	}{
-		{"turn failed", []string{start, failed}, "ZCODE_EXECUTION: turn failed"},
-		{"result not success", []string{start, errored}, "ZCODE_EXECUTION: turn failed"},
+		{"turn failed", []string{start, failed}, `ZCODE_EXECUTION: turn failed: {"inputId":"in-1"}`},
+		{"result not success", []string{start, errored}, `ZCODE_EXECUTION: turn failed: {"inputId":"in-1","resultType":"error"}`},
 		{"completion missing", []string{start}, "ZCODE_RESULT: matching native completion is missing"},
-		{"no events at all", nil, "ZCODE_RESULT: matching native completion is missing"},
+		{"no events at all", nil, "ZCODE_BINDING: original input request is missing"},
 		{"duplicate start", []string{start,
 			`{"sessionId": "s-1", "seq": 2, "type": "turn.started", "turnId": "t-2", "payload": {"inputId": "in-1"}}`},
 			"ZCODE_BINDING: duplicate/missing start"},
@@ -796,17 +926,23 @@ func TestZcodeMaterializeSourceRefusals(t *testing.T) {
 		{"float sequence",
 			[]string{`{"sessionId": "s-1", "seq": 1.5, "type": "turn.started", "turnId": "t-1", "payload": {"inputId": "in-1"}}`},
 			"ZCODE_BINDING: invalid sequence"},
-		{"mixed session evidence",
+		{"another session cannot complete root",
 			[]string{start, `{"sessionId": "s-2", "seq": 2, "type": "turn.completed", "turnId": "t-1", "payload": {"inputId": "in-1", "resultType": "success"}}`},
-			"BINDING: mixed session evidence"},
+			"ZCODE_RESULT: matching native completion is missing"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			directory := t.TempDir()
 			zcodeWriteEvidence(t, directory, source, tc.events)
-			_, err := zcodeMaterializeSource(directory)
+			_, err := zcodeObserve(directory, ExecutionServices{})
 			if blocked, ok := err.(*blockedError); !ok || blocked.message != tc.want {
 				t.Fatalf("err = %v (%T), want %q", err, err, tc.want)
+			}
+			class := (&nativeInvocationError{err}).failureClass()
+			// An unexplained native terminal cannot debit the business budget.
+			wantClass := "USER_ACTION_REQUIRED"
+			if string(class) != wantClass {
+				t.Fatalf("failure class = %s, want %s", class, wantClass)
 			}
 		})
 	}
@@ -815,14 +951,14 @@ func TestZcodeMaterializeSourceRefusals(t *testing.T) {
 // TestZcodeMaterializeSourceRejectsChangedSavedSemantics verifies the materialized
 // payload against the original successful semantic submission.
 func TestZcodeMaterializeSourceRejectsChangedSavedSemantics(t *testing.T) {
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+	directory := nativeSemanticToolFixture(t)
 	peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "observed"})
 	zcodeWriteEvidence(t, directory,
 		`{"sessionId": "s-1", "inputId": "in-1", "selection": {}}`, zcodeSuccessEvents())
 	if err := os.WriteFile(filepath.Join(directory, "answer.json"), []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := zcodeMaterializeSource(directory)
+	_, err := zcodeObserve(directory, ExecutionServices{})
 	if err == nil || err.Error() != "NATIVE_RESULT: saved semantics differ from original tool submission" {
 		t.Fatalf("err = %v", err)
 	}
@@ -832,7 +968,7 @@ func TestZcodeMaterializeSourceRejectsChangedSavedSemantics(t *testing.T) {
 // source evidence, without submitting another semantic result.
 func TestZcodeReconcileEligibility(t *testing.T) {
 	fixture := func() string {
-		directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+		directory := nativeSemanticToolFixture(t)
 		peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "observed"})
 		zcodeWriteEvidence(t, directory,
 			`{"sessionId": "s-1", "inputId": "in-1", "selection": {"model": "ref", "reasoning_effort": "low"}}`,
@@ -840,13 +976,13 @@ func TestZcodeReconcileEligibility(t *testing.T) {
 		return directory
 	}
 	directory := fixture()
-	names := []string{"native-source.json", "native-events.jsonl", nativeToolCallsFile, nativeToolContextFile}
+	names := []string{"native-source.json", "native-events.jsonl", worker.ToolCallsFile, nativeToolContextFile}
 	originalProofs := proofsOf(t, directory, names)
-	source, err := zcodeReconcile(directory, map[string]any{"exit_code": 0, "error": ""})
+	source, err := zcodeNative.reconcile(directory, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
 	if err != nil || source["identity"] != "s-1" || source["native_turn"] != "t-1" || source["input_id"] != "in-1" {
 		t.Fatalf("recovered source = %v %v", source, err)
 	}
-	if !valuesEqual(source["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) || !valuesEqual(originalProofs, proofsOf(t, directory, names)) {
+	if !proofcodec.ValuesEqual(source["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) || !proofcodec.ValuesEqual(originalProofs, proofsOf(t, directory, names)) {
 		t.Fatal("recovery changed original selection or semantic evidence")
 	}
 	if string(readTestFileBytes(t, filepath.Join(directory, "answer.json"))) != `{"status":"PASS","summary":"observed"}` {
@@ -854,7 +990,7 @@ func TestZcodeReconcileEligibility(t *testing.T) {
 	}
 	for _, process := range []map[string]any{{"exit_code": 1, "error": ""}, {"exit_code": 0, "error": "interrupted"}} {
 		other := fixture()
-		_, err := zcodeReconcile(other, process)
+		_, err := zcodeNative.reconcile(other, process, ExecutionServices{})
 		if err == nil || err.Error() != "ZCODE_RECONCILE: original native process did not complete successfully" {
 			t.Fatalf("failed original process: %v", err)
 		}
@@ -894,7 +1030,7 @@ func TestZcodeRespondTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustCanonical(t, reply.payload); got != `{"result":{"errorMessage":"no provisioned request credential for p1","headersApplied":false}}` ||
+	if got := mustCanonical(t, reply.payload); got != `{"result":{"errorMessage":"ZCODE_LOGIN_REQUIRED: 登录已失效，请运行 zcode login 重新登录，或把 zcodeExecutable 设为 ZCode 桌面程序来使用套餐","headersApplied":false}}` ||
 		reply.status != "provider-runtime-headers-unavailable" {
 		t.Fatalf("missing credential = %s %s", got, reply.status)
 	}
@@ -931,16 +1067,14 @@ func TestZcodeRespondRuntimeHeadersWithCredential(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	root, err := nativePackageRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	directory := t.TempDir()
+	root := nativeTestPackageRequest(t, directory)
 	packageDir := filepath.Join(root, "internal", "harness")
 	if err := os.MkdirAll(packageDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	helper := filepath.Join(packageDir, zcodeCredentialHelper)
-	if err := os.WriteFile(helper, []byte("process.stdout.write('key-for-' + process.argv[2]);\n"), 0o644); err != nil {
+	if err := os.WriteFile(helper, []byte("process.stdout.write(JSON.stringify({secret: 'key-for-' + process.argv[2], expiresAt: 0}));\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	store := filepath.Join(t.TempDir(), "credentials.json")
@@ -949,7 +1083,6 @@ func TestZcodeRespondRuntimeHeadersWithCredential(t *testing.T) {
 	}
 	t.Setenv(zcodeCredentialHelperEnv, store)
 
-	directory := t.TempDir()
 	for _, name := range []string{"protocol.jsonl", "host.stderr", "interaction-status.json", "native-events.jsonl"} {
 		if err := os.WriteFile(filepath.Join(directory, name), nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -974,38 +1107,6 @@ func TestZcodeRespondRuntimeHeadersWithCredential(t *testing.T) {
 
 // TestZcodeClassify pins the resume classification: -32004 plus the host's
 // "Session not found:" prefix, and nothing else.
-func TestZcodeClassify(t *testing.T) {
-	err := zcodeClassify("session/resume",
-		decodeTestJSON(t, `{"code": -32004, "message": "Session not found: s-1"}`),
-		map[string]any{"sessionId": "s-1"})
-	unavailable, ok := err.(*sessionUnavailableError)
-	if !ok {
-		t.Fatalf("err = %T %v", err, err)
-	}
-	if unavailable.message != "ZCODE_SESSION_UNAVAILABLE: Session not found: s-1" ||
-		textOf(unavailable.identity) != "s-1" || unavailable.method != "session/resume" ||
-		textOf(unavailable.code) != "-32004" {
-		t.Fatalf("unavailable = %+v", unavailable)
-	}
-
-	for _, tc := range []struct {
-		name     string
-		method   string
-		errValue string
-	}{
-		{"wrong method", "session/create", `{"code": -32004, "message": "Session not found: s-1"}`},
-		{"wrong code", "session/resume", `{"code": -32602, "message": "Session not found: s-1"}`},
-		{"wrong prefix", "session/resume", `{"code": -32004, "message": "gone"}`},
-	} {
-		if err := zcodeClassify(tc.method, decodeTestJSON(t, tc.errValue), map[string]any{}); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-	}
-}
-
-// TestZcodeNotificationFilter pins the notification hook: only session/event
-// params of the bound identity are recorded, child sessions are not, and the
-// evidence line is canonical.
 func TestZcodeNotificationFilter(t *testing.T) {
 	directory := t.TempDir()
 	z := &zcodeClient{directory: directory}
@@ -1034,49 +1135,14 @@ func TestZcodeNotificationFilter(t *testing.T) {
 	if len(z.events) != 1 || textOf(z.events[0]["turnId"]) != "t-1" {
 		t.Fatalf("events = %v", z.events)
 	}
-	want := `{"payload":{"inputId":"in-1"},"seq":1,"sessionId":"s-1","turnId":"t-1","type":"turn.started"}` + "\n"
-	if got := readTestFileBytes(t, filepath.Join(directory, "native-events.jsonl")); string(got) != want {
-		t.Fatalf("native-events.jsonl:\n got %s\nwant %s", got, want)
+	want := decodeTestJSON(t, messages[1]).(map[string]any)["params"]
+	if !proofcodec.ValuesEqual(z.events[0], want) {
+		t.Fatalf("buffered event=%v, want %v", z.events[0], want)
 	}
-}
+	if _, err := os.Stat(filepath.Join(directory, "native-events.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("notification hook wrote the transport-owned log: %v", err)
+	}
 
-// TestZcodeInteractionObserved pins the attribution rule's truth table: only
-// the host's permission.resolved receipt naming the held requestId, a
-// tool.updated progress event naming the held toolCallId, or a turn terminal
-// event naming the held turnId confirm a delivered hold; same-session
-// metadata (titleUpdated, session.updated) and telemetry never do.
-func TestZcodeInteractionObserved(t *testing.T) {
-	hold := &nativePendingHold{params: map[string]any{
-		"requestId": "req-1", "sessionId": "s-1", "turnId": "t-1", "toolCallId": "tc-1"}}
-	cases := []struct {
-		name    string
-		message string
-		want    bool
-	}{
-		{"receipt names the held request", `{"method": "session/event", "params": {"sessionId": "s-1", "seq": 57, "type": "permission.resolved", "turnId": "t-1", "payload": {"decision": "allow", "reason": "Approved once", "requestId": "req-1", "toolCallId": "tc-1"}}}`, true},
-		{"receipt names another request", `{"method": "session/event", "params": {"sessionId": "s-1", "type": "permission.resolved", "payload": {"requestId": "req-2", "toolCallId": "tc-1"}}}`, false},
-		{"tool progress names the held call", `{"method": "session/event", "params": {"sessionId": "s-1", "seq": 58, "type": "tool.updated", "turnId": "t-1", "payload": {"kind": "started", "toolCallId": "tc-1", "toolName": "Bash"}}}`, true},
-		{"tool progress names another call", `{"method": "session/event", "params": {"sessionId": "s-1", "turnId": "t-1", "type": "tool.updated", "payload": {"toolCallId": "tc-2"}}}`, false},
-		{"turn terminal names the held turn", `{"method": "session/event", "params": {"sessionId": "s-1", "seq": 71, "type": "turn.completed", "turnId": "t-1", "payload": {"inputId": "in-1", "resultType": "success"}}}`, true},
-		{"turn terminal names another turn", `{"method": "session/event", "params": {"sessionId": "s-1", "type": "turn.completed", "turnId": "t-2", "payload": {"inputId": "in-1"}}}`, false},
-		{"turn start is not terminal", `{"method": "session/event", "params": {"sessionId": "s-1", "type": "turn.started", "turnId": "t-1", "payload": {"inputId": "in-1"}}}`, false},
-		{"title update names session and turn", `{"method": "session/event", "params": {"sessionId": "s-1", "seq": 4, "type": "session.titleUpdated", "turnId": "t-1", "payload": {"title": "t", "source": "first_input"}}}`, false},
-		{"settings update of the same session", `{"method": "session/event", "params": {"sessionId": "s-1", "type": "session.updated", "payload": {"mode": "build"}}}`, false},
-		{"telemetry is not a session event", `{"method": "process/mcpTelemetry", "params": {"event": "heartbeat"}}`, false},
-	}
-	for _, test := range cases {
-		if got := zcodeInteractionObserved(hold, decodeTestJSON(t, test.message).(map[string]any)); got != test.want {
-			t.Errorf("%s: got %v", test.name, got)
-		}
-	}
-	// A user-input hold carries no toolCallId, so tool progress cannot be
-	// attributed to it even when it names some call.
-	userInput := &nativePendingHold{params: map[string]any{
-		"requestId": "ui-1", "sessionId": "s-1", "turnId": "t-1"}}
-	message := decodeTestJSON(t, `{"method": "session/event", "params": {"sessionId": "s-1", "type": "tool.updated", "payload": {"toolCallId": "tc-1"}}}`).(map[string]any)
-	if zcodeInteractionObserved(userInput, message) {
-		t.Error("tool progress must not confirm a hold without a toolCallId")
-	}
 }
 
 // zcodeStreamEvent renders one streamed assistant/message notification whose
@@ -1107,11 +1173,10 @@ func zcodeDrainEvents(z *zcodeClient, position int) int {
 }
 
 // TestZcodeEventsReleasedUnderLongStream pins the receive buffer's retention
-// bound: a stream of 1536 synthetic events (16KB payloads, ~24MB in total,
-// the shape the review's synthetic probe measured), delivered in batches the
-// way the reader goroutine lands them, never lets the retained slice grow
+// bound: 1536 events (16KB payloads, ~24MB in total) delivered through the
+// shared transport never let the retained slice grow
 // past one batch; every event still reaches native-events.jsonl; and the
-// coarse heap contrast against the pre-fix pattern (append-only, cursor
+// coarse heap contrast against an append-only negative control (cursor
 // advanced, nothing released) shows the consumed events are collectable, not
 // merely hidden behind the cursor.
 func TestZcodeEventsReleasedUnderLongStream(t *testing.T) {
@@ -1123,6 +1188,23 @@ func TestZcodeEventsReleasedUnderLongStream(t *testing.T) {
 	const events = batches * batch // 1536
 	directory := t.TempDir()
 	z := &zcodeClient{directory: directory, identity: "s-1"}
+	feed := func(z *zcodeClient, seq int) {
+		t.Helper()
+		z.client.messages.put(zcodeStreamEvent(seq))
+		if _, err := z.client.receive(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect := func(z *zcodeClient) {
+		t.Helper()
+		file, err := os.OpenFile(filepath.Join(z.directory, "native-events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { file.Close() })
+		z.client = &nativeClient{directory: z.directory, messages: newNativeQueue(), eventsFile: file, hooks: nativeHooks{notification: z.notification}}
+	}
+	connect(z)
 
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -1130,7 +1212,7 @@ func TestZcodeEventsReleasedUnderLongStream(t *testing.T) {
 	position := 0
 	peak := 0
 	for seq := 1; seq <= events; seq++ {
-		z.notification(zcodeStreamEvent(seq))
+		feed(z, seq)
 		if len(z.events) > peak {
 			peak = len(z.events)
 		}
@@ -1161,14 +1243,15 @@ func TestZcodeEventsReleasedUnderLongStream(t *testing.T) {
 		t.Fatalf("native-events.jsonl lines = %d, want %d", strings.Count(string(body), "\n"), events)
 	}
 
-	// The pre-fix retention pattern over the same stream: append-only, the
-	// cursor advanced, nothing released. The whole transcript stays reachable.
+	// The append-only negative control advances the cursor without releasing
+	// consumed slots, keeping the whole transcript reachable.
 	retained := &zcodeClient{directory: t.TempDir(), identity: "s-1"}
+	connect(retained)
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	cursor := 0
 	for seq := 1; seq <= events; seq++ {
-		retained.notification(zcodeStreamEvent(events + seq))
+		feed(retained, events+seq)
 		if cursor < len(retained.events) {
 			_ = textOf(getOf(retained.events[cursor], "sessionId"))
 			cursor++
@@ -1228,23 +1311,23 @@ func TestZcodeValidateBindingAndVerifySource(t *testing.T) {
 		t.Fatalf("valid binding: %v", err)
 	}
 
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+	directory := nativeSemanticToolFixture(t)
 	peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "observed"})
 	zcodeWriteEvidence(t, directory, `{"sessionId":"s-1","inputId":"in-1","selection":{}}`, zcodeSuccessEvents())
-	receipt, err := zcodeMaterializeSource(directory)
+	receipt, err := zcodeObserve(directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	proofs := objectOrEmpty(receipt["files"])
-	if err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}, "zcode"); err != nil {
+	if _, err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}, "zcode", ExecutionServices{}); err != nil {
 		t.Fatalf("valid source: %v", err)
 	}
-	if err := verifyNativeSource(directory, map[string]any{"provider": "dsh", "identity": "s-1", "files": proofs}, "zcode"); err == nil ||
+	if _, err := verifyNativeSource(directory, map[string]any{"provider": "dsh", "identity": "s-1", "files": proofs}, "zcode", ExecutionServices{}); err == nil ||
 		err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
 		t.Fatalf("foreign source: %v", err)
 	}
-	if err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1",
-		"files": map[string]any{nativeToolCallsFile: proofs[nativeToolCallsFile]}}, "zcode"); err == nil ||
+	if _, err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1",
+		"files": map[string]any{worker.ToolCallsFile: proofs[worker.ToolCallsFile]}}, "zcode", ExecutionServices{}); err == nil ||
 		err.Error() != "EVIDENCE_MISSING: native source proofs absent" {
 		t.Fatalf("short proof set: %v", err)
 	}
@@ -1257,11 +1340,46 @@ func TestZcodeImplementationRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if impl.capture == nil || impl.execute == nil {
+	if impl.program == nil || impl.execute == nil {
 		t.Fatalf("zcode implementation = %+v", impl)
 	}
 	if _, err := nativeImplementationFor("ghost"); err == nil ||
 		err.Error() != "UNSUPPORTED_NATIVE_HOST: ghost; execution adapters: dsh, zcode, claude, codex, workbuddy, cursor, devin" {
 		t.Fatalf("unknown provider: %v", err)
 	}
+}
+
+func TestZcodeSelectionEstablishmentTimesOut(t *testing.T) {
+	for _, readback := range []bool{false, true} {
+		t.Run(strconv.FormatBool(readback), func(t *testing.T) {
+			steps := []peerStep{}
+			if readback {
+				steps = append(steps, peerStep{On: `"method":"session/read"`, Params: map[string]any{"sessionId": "s-1"}, Send: `{"id":"@ID@","result":{"session":{"sessionId":"s-1"},"settings":{}}}`})
+			}
+			executable, _ := startPeer(t, peerScript{Steps: steps})
+			directory := t.TempDir()
+			z, err := newZcodeClient(map[string]any{"executable": executable}, directory, directory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer z.client.close()
+			z.identity = "s-1"
+			z.client.hooks.defaultTimeout = 200 * time.Millisecond
+			started := time.Now()
+			err = z.awaitSelection(map[string]any{})
+			var blocked *blockedError
+			if !errors.As(err, &blocked) || !blocked.host || blocked.model || !strings.Contains(err.Error(), "model readiness") || time.Since(started) > 2*time.Second {
+				t.Fatalf("readback=%v elapsed=%v error=%v", readback, time.Since(started), err)
+			}
+		})
+	}
+}
+
+func zcodeTestAccountRules(t *testing.T, catalogue string) map[string]any {
+	t.Helper()
+	rules, err := zcodeCatalogueAccountRules(catalogue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rules
 }

@@ -7,6 +7,8 @@
 adapter 负责 provider/root 探测、status/diff/untracked、base/current/ancestry、工作区
 创建、显式 track/add/open/reopen、resolve 核验、集成、commit/submit、snapshot、Git
 压缩、已授权 reset/rollback、cleanup 和崩溃对账。只跟踪明确交付路径，不加入无关文件。
+项目 `.gates/config.json` 是程序自有配置，不纳入版本控制，也不作为开发基准输入；
+已跟踪或未跟踪的配置改动都由公共就绪检测豁免，程序不代为提交。Git、SVN、P4 与各操作系统遵循同一规则。
 
 Windows 上的 Git 工作区受原生 Git 路径长度限制；项目路径过深时，请移到更浅的目录。
 
@@ -23,7 +25,7 @@ reviewer/QA 使用 Controller 绑定 provider、base/current、definition 版本
 | P4 | client/view、已提交 changelist、文件摘要/类型与 workspace。 |
 
 候选冻结包含全部交付文件、白盒测试和 FROZEN case-set；外部产物使用独立 digest 与
-summary 绑定。Git 基线到当前超过一条提交时，adapter 在最后必需验证之前压缩为同树
+summary 绑定。Git 基线到当前超过一条提交，或唯一的提交没有写明交付内容时，adapter 在最后必需验证之前压缩为同树
 最终候选；SVN/P4 不压缩。Seal 只固化已验证身份，不压缩或增加候选内容。
 
 promotion 可以保持原身份或由精确 receipt 证明内容等价；不得猜测提交号不同仍等价。
@@ -37,3 +39,15 @@ promotion 可以保持原身份或由精确 receipt 证明内容等价；不得�
 终态清理覆盖 resource registry 中全部 workspace/client/ref/changelist；先可恢复
 intent/summary，再逐项 observe，取得无残留 receipt 后才 Complete。异常按当前 retry、
 Wait、Operator 或明确失败处理，不动态降级为代理写 VCS。
+
+工作区登记同时绑定位置与归属。单工作区开发借用主工作区，程序只提交本次声明的交付路径；
+写墙与 VCS 共用代码/运行状态边界，范围外的主代理记录（含已暂存、未跟踪记录）保留原值及暂存状态。
+Git 组织交付历史时以已验证候选树创建交付提交并更新 HEAD，不重置用户记录。
+程序的提交先写明改了什么，末尾是所属操作的识别信息，恢复凭它认出已完成的提交；因此这些提交不运行项目的 Git 提交钩子。
+借用工作区的清理不删除目录、工作树或用户 client；隔离资源仍按原登记逐项清理。
+
+`workflow diagnose --resources` 将原生工作树、目录和 ref 与活动状态核对，归档状态只提供原资源证据，
+不继续占用资源。状态已删除但原生工作树或 ref 仍存在时也可列出。
+`workflow diagnose --cleanup-resources` 清理其中没有活动归属的程序资源并重新清点；活动资源始终保留。
+SVN/P4 清理复用保存的原生 handle；无法找到原 handle 时明确报错，不猜测服务器资源。
+终态发布前再次检查登记资源的原生注册、目录及 ref，结果与原资源收据保留在终态摘要中。

@@ -33,9 +33,7 @@ func TestSnapshotComparisonPreservesNativeBytesWithoutWorkspaceWrites(t *testing
 				if err := p.Track([]string{"body.txt"}); err != nil {
 					t.Fatal(err)
 				}
-				if err := p.Commit("fixture values"); err != nil {
-					t.Fatal(err)
-				}
+				nativeCommand(t, p.runner, root, "git", "commit", "-m", "fixture values")
 			} else {
 				p, runner = nativeFixture(t, name)
 			}
@@ -80,7 +78,7 @@ func TestSnapshotComparisonPreservesNativeBytesWithoutWorkspaceWrites(t *testing
 			if err := p.Track([]string{"body.txt"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("comparison source"); err != nil {
+			if err := p.Commit("comparison source", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			head, err := p.Resolve()
@@ -135,9 +133,7 @@ func TestWorkingTreeComparisonUsesReadOnlyNativeCommands(t *testing.T) {
 	if err := p.Track([]string{"original.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("Comparison source"); err != nil {
-		t.Fatal(err)
-	}
+	nativeCommand(t, p.runner, root, "git", "commit", "-m", "Comparison source")
 	base, err := p.Resolve()
 	if err != nil {
 		t.Fatal(err)

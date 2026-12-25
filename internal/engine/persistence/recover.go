@@ -102,7 +102,7 @@ func (s *Store) Recover() (RecoveryReport, error) {
 // installation admission and both state-directory locks. Save uses the
 // reconciled revision as its CAS basis before persisting another intent.
 func (s *Store) recoverLocked() (RecoveryReport, error) {
-	current, err := s.readDocument()
+	current, err := s.readLockedDocument()
 	if err != nil {
 		return RecoveryReport{}, err
 	}
@@ -141,7 +141,7 @@ func (s *Store) recoverLocked() (RecoveryReport, error) {
 			if execErr := s.executeCommit(intent.Temp); execErr != nil {
 				return RecoveryReport{}, fmt.Errorf("persistence: recover: redo commit: %w", execErr)
 			}
-			reread, readErr := s.readDocument()
+			reread, readErr := s.readLockedDocument()
 			if readErr != nil {
 				return RecoveryReport{}, fmt.Errorf("persistence: recover: verify after redo: %w", readErr)
 			}
@@ -170,21 +170,7 @@ func (s *Store) readStagedDocument(name string) (*document, error) {
 	if err != nil {
 		return nil, err
 	}
-	var doc document
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("persistence: decode staged %s: %w", name, err)
-	}
-	if err := validateEnvelope(doc.envelope(), s.cfg); err != nil {
-		return nil, err
-	}
-	compact, err := compactContent(doc.Content)
-	if err != nil {
-		return nil, err
-	}
-	if observed := contentDigestOf(compact); observed != doc.ContentDigest {
-		return nil, &IntegrityMismatchError{Path: filepath.Join(s.dir, name), Expected: doc.ContentDigest, Observed: observed}
-	}
-	return &doc, nil
+	return s.verifyDocument(data)
 }
 
 // sweepOrphanTemps 清扫目录内全部崩溃遗留暂存文件（写 temp 成功但尚未

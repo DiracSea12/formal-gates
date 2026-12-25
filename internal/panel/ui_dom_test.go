@@ -12,45 +12,29 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	goruntime "runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/app"
+	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/settings"
+	"formal-gates/internal/testservice"
 )
 
-// panelBrowser locates an installed Chromium-family browser for headless DOM
-// driving; nothing is downloaded. The installed-path order prefers Edge, then
-// Chrome, because Chrome refuses an ephemeral DevTools browser under the
-// redirected USERPROFILE that the DOM fixtures set. The PATH lookup prefers
-// chrome, then msedge, then chromium.
+// panelBrowser locates the installed Chromium-family browser the panel itself
+// would launch, for headless DOM driving; nothing is downloaded.
 func panelBrowser(t *testing.T) string {
 	t.Helper()
 	visualPanelAvailable(t)
-	candidates := []string{
-		`C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe`,
-		`C:/Program Files/Google/Chrome/Application/chrome.exe`,
-		`C:/Program Files (x86)/Google/Chrome/Application/chrome.exe`,
+	path := firstExisting(chromiumPaths())
+	if path == "" {
+		t.Skip("no installed chromium browser")
 	}
-	for _, path := range candidates {
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-	}
-	for _, name := range []string{"chrome", "msedge", "chromium"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
-	}
-	t.Skip("no installed chromium browser")
-	return ""
+	return path
 }
 
 // visualPanelAvailable skips a test that needs a real browser window on hosts
@@ -108,20 +92,21 @@ func domDriverMiddleware(t *testing.T, ready chan<- struct{}) func(http.Handler)
 // completion quickly.
 func runDOM(t *testing.T, browser, url string, args ...string) string {
 	t.Helper()
-	profile := t.TempDir()
+	profile := domBrowserProfile(t)
+	defer domBrowserMutex.Unlock()
 	// CI Linux runners restrict unprivileged user namespaces, so the headless
 	// test browser runs without the OS sandbox; it only ever loads the locally
 	// served test page. Container runners mount a small /dev/shm, so
 	// --disable-dev-shm-usage keeps Chromium on temp-file shared memory instead
 	// of exhausting that mount.
-	cmdArgs := append([]string{"--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--no-first-run", "--disable-extensions",
-		"--user-data-dir=" + profile, "--virtual-time-budget=240000", "--dump-dom"}, args...)
+	cmdArgs := append(domBrowserArguments(profile), "--virtual-time-budget=240000", "--dump-dom")
+	cmdArgs = append(cmdArgs, args...)
 	cmdArgs = append(cmdArgs, url)
 	// The virtual-time dump of the heavier probes legitimately takes minutes on
 	// a loaded runner; a genuinely stuck browser still fails at the deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	out, err := browserCommand(ctx, browser, cmdArgs...).CombinedOutput()
+	out, err := testservice.CombinedOutput(t, ctx, browserCommand(browser, cmdArgs...))
 	if ctx.Err() != nil {
 		t.Fatalf("browser timed out; partial dump is not evidence:\n%.20000s", out)
 	}
@@ -133,6 +118,37 @@ func runDOM(t *testing.T, browser, url string, args ...string) string {
 		t.Fatalf("browser run failed without a complete dump: %v bytes=%d\n%.20000s", err, len(out), out)
 	}
 	return string(out)
+}
+
+var domBrowserMutex sync.Mutex
+
+// Edge names machine-wide pipes after the profile directory, so the test
+// browser uses its own directory name instead of a running browser's Default.
+func domBrowserArguments(profile string) []string {
+	return []string{"--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--no-first-run", "--disable-extensions",
+		"--disable-features=AutofillAiWalletPrivatePasses", "--user-data-dir=" + profile, "--profile-directory=FormalGatesDOM"}
+}
+
+// Chromium's Wallet reauthentication probe can attempt a blank-password
+// Windows logon. The suite shares one profile and disables that startup probe.
+func domBrowserProfile(t *testing.T) string {
+	t.Helper()
+	domBrowserMutex.Lock()
+	profile := os.Getenv("FORMAL_GATES_DOM_PROFILE")
+	if profile == "" {
+		domBrowserMutex.Unlock()
+		t.Fatal("DOM browser profile is not owned by the test suite")
+	}
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		domBrowserMutex.Unlock()
+		t.Fatal(err)
+	}
+	// A reused profile must not publish the previous browser's debugging port.
+	if err := os.Remove(filepath.Join(profile, "DevToolsActivePort")); err != nil && !os.IsNotExist(err) {
+		domBrowserMutex.Unlock()
+		t.Fatal(err)
+	}
+	return profile
 }
 
 // dumpedDOMComplete reports whether the browser printed the driver's finished
@@ -170,7 +186,7 @@ func domResults(t *testing.T, dump string) {
 
 func startDomServer(t *testing.T, b Backend, ready chan struct{}, wraps ...func(http.Handler) http.Handler) (*Server, context.CancelFunc) {
 	t.Helper()
-	server, err := NewServer(b.Home)
+	server, err := NewServer(b.Home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +200,9 @@ func startDomServer(t *testing.T, b Backend, ready chan struct{}, wraps ...func(
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ctx) }()
+	go func() {
+		done <- server.Serve(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -241,7 +259,7 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := make(chan struct{}, 4)
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, ready)
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +269,7 @@ func TestPanelDOMLibraryFlows(t *testing.T) {
 	t.Logf("window result after run: %+v", window.Result())
 	domResults(t, dump)
 	// Server-side truth: the writes the DOM drove must have landed.
-	state, err := Backend{Root: root, Home: home}.State()
+	state, err := Backend{Application: testDependencies(), Root: root, Home: home}.State()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +302,7 @@ func TestPanelDOMSaveTarget(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", "工作", nil); err != nil {
 		t.Fatal(err)
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +310,7 @@ func TestPanelDOMSaveTarget(t *testing.T) {
 	keepDomWindowAlive(t, server, window.ID)
 	dump := cdpDOM(t, browser, window.URL+"&probe=savetarget", 390, 844)
 	domResults(t, dump)
-	state, err := (Backend{Root: root, Home: home}).State()
+	state, err := (Backend{Application: testDependencies(), Root: root, Home: home}).State()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +337,7 @@ func TestPanelDOMSupersededIntake(t *testing.T) {
 	root := t.TempDir()
 	candidate := intakeFixture(t, root)
 	ready := make(chan struct{}, 4)
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, ready)
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -363,9 +381,10 @@ func recordSaves(l *saveLog) func(http.Handler) http.Handler {
 				body, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				var req struct {
-					RunID string `json:"runId"`
+					Operation string `json:"operation"`
+					RunID     string `json:"runId"`
 				}
-				if err := json.Unmarshal(body, &req); err == nil {
+				if err := json.Unmarshal(body, &req); err == nil && req.Operation == "save" {
 					l.mu.Lock()
 					l.runIDs = append(l.runIDs, req.RunID)
 					l.mu.Unlock()
@@ -395,14 +414,14 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 	candidate := intakeFixture(t, root)
 	saved := &saveLog{}
 	ready := make(chan struct{}, 4)
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready, recordSaves(saved))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, ready, recordSaves(saved))
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	keepDomWindowAlive(t, server, window.ID)
 	// Once the page has saved and re-dirtied its draft, supersede the
-	// candidate so the window returns to the library while keeping the draft.
+	// candidate so the page ends the selection with its reason.
 	go func() {
 		select {
 		case <-ready:
@@ -425,19 +444,36 @@ func TestPanelDOMIntakeIgnoresExistingRun(t *testing.T) {
 	}
 }
 
-// browserCommand runs a browser, or the probe that launches one, in the
-// user's real environment, and makes a deadline stop the whole process tree:
-// stopping only the started process leaves browser children running across
-// test runs.
-func browserCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = browserEnvironment()
-	if goruntime.GOOS == "windows" {
-		cmd.Cancel = func() error {
-			return exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F").Run()
-		}
+// TestPanelDOMPollingKeepsUnchangedContent: a poll that reads nothing new must
+// leave the list in place, and content that did change still reaches the page.
+func TestPanelDOMPollingKeepsUnchangedContent(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
 	}
-	return cmd
+	browser := panelBrowser(t)
+	home, root := panelHome(t), t.TempDir()
+	candidate := intakeFixture(t, root)
+	selectionConfig(t, root, home, "面板")
+	selectionConfig(t, root, home, "备选")
+	if _, err := settings.UseConfiguration(root, home, "project", "面板", nil); err != nil {
+		t.Fatal(err)
+	}
+	backend := Backend{Application: testDependencies(), Root: root, Home: home}
+	server, _ := startDomServer(t, backend, make(chan struct{}, 4))
+	intake, err := server.NewWindow(root, candidate, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, intake.ID)
+	domResults(t, cdpDOM(t, browser, intake.URL+"&probe=polling", 1440, 900))
+	ended := RunSummary{RunID: "ended-run", Status: "COMPLETE", Configuration: "备选"}
+	library, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{ended}, nil))
+	window, err := library.NewWindow(root, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, library, window.ID)
+	domResults(t, cdpDOM(t, browser, window.URL+"&probe=endedrun", 1440, 900))
 }
 
 // cdpDOM drives the panel through the test-only CDP probe so the page runs at
@@ -451,8 +487,15 @@ func cdpDOM(t *testing.T, browser, url string, width, height int, screenshots ..
 	// The probe allows 180s for browser startup and 110s for the page run.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	args := append([]string{filepath.Join("testdata", "cdp_probe.js"), browser, url, fmt.Sprint(width), fmt.Sprint(height)}, screenshots...)
-	out, err := browserCommand(ctx, node, args...).CombinedOutput()
+	profile := domBrowserProfile(t)
+	defer domBrowserMutex.Unlock()
+	shot := ""
+	if len(screenshots) > 0 {
+		shot = screenshots[0]
+	}
+	args := []string{filepath.Join("testdata", "cdp_probe.js"), browser, url, fmt.Sprint(width), fmt.Sprint(height), shot, profile}
+	args = append(args, domBrowserArguments(profile)...)
+	out, err := testservice.CombinedOutput(t, ctx, browserCommand(node, args...))
 	if ctx.Err() != nil {
 		t.Fatalf("cdp probe timed out:\n%.2000s", out)
 	}
@@ -469,7 +512,7 @@ func TestPanelDOMMobileBounds(t *testing.T) {
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -486,7 +529,7 @@ func TestPanelDOMDesktopScreenshot(t *testing.T) {
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil)
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -497,13 +540,13 @@ func TestPanelDOMDesktopScreenshot(t *testing.T) {
 		out = t.TempDir()
 	}
 	shot := filepath.Join(out, fmt.Sprintf("desktop-%d.png", time.Now().Unix()))
-	profile := t.TempDir()
+	profile := domBrowserProfile(t)
+	defer domBrowserMutex.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// Same headless-browser constraint as runDOM.
-	cmd := browserCommand(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir="+profile,
-		"--window-size=1440,900", "--virtual-time-budget=15000", "--screenshot="+shot, window.URL)
-	if body, err := cmd.CombinedOutput(); err != nil {
+	cmd := browserCommand(browser, append(domBrowserArguments(profile), "--window-size=1440,900", "--virtual-time-budget=15000", "--screenshot="+shot, window.URL)...)
+	if body, err := testservice.CombinedOutput(t, ctx, cmd); err != nil {
 		// The rendered file is the evidence: a browser that wrote it but could
 		// not be reaped cleanly still produced the artifact under test.
 		if info, statErr := os.Stat(shot); statErr != nil || info.Size() < 10000 {
@@ -524,7 +567,7 @@ func TestPanelDOMQAToggles(t *testing.T) {
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -574,7 +617,7 @@ func TestPanelDOMGateSelection(t *testing.T) {
 				mux.Handle("/", next)
 				return mux
 			}
-			server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(&tupleLog{}), gateDirectory)
+			server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(&tupleLog{}), gateDirectory)
 			window, err := server.NewWindow(root, "", "", "")
 			if err != nil {
 				t.Fatal(err)
@@ -652,7 +695,10 @@ func TestPanelDOMGateDeletePreservesConcurrentDraftConflict(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			next.ServeHTTP(recorder, r)
 			if request.Operation == "delete" && recorder.Code == http.StatusOK {
-				_, err := settings.EditConfiguration(b.Root, b.Home, "project", "工作", nil, func(c *settings.Configuration) error { c.RoundLimits = map[string]int{"product-review": 5}; return nil })
+				_, err := settings.EditConfiguration(b.Root, b.Home, "project", "工作", nil, func(c *settings.Configuration) error {
+					c.RoundLimits = map[string]int{"product-review": 5}
+					return nil
+				})
 				if err != nil {
 					t.Error(err)
 				}
@@ -716,7 +762,7 @@ func TestPanelDOMTwoRuns(t *testing.T) {
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -734,7 +780,7 @@ func TestPanelDOMOpensRequestedRun(t *testing.T) {
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "panel-run-2", "")
 	if err != nil {
 		t.Fatal(err)
@@ -752,7 +798,7 @@ func TestPanelDOMRunAlreadyOpenKeepsSelection(t *testing.T) {
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
 	panelBoundRun(t, root, home, "panel-run-2", "备选")
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	if _, err := server.NewWindow(root, "", "panel-run", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +828,7 @@ func TestPanelDOMRevisionConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := make(chan struct{}, 4)
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, ready)
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -794,7 +840,7 @@ func TestPanelDOMRevisionConflict(t *testing.T) {
 		case <-time.After(60 * time.Second):
 			return
 		}
-		b := Backend{Root: root, Home: home}
+		b := Backend{Application: testDependencies(), Root: root, Home: home}
 		st, err := b.State()
 		if err != nil {
 			t.Errorf("external edit state: %v", err)
@@ -834,7 +880,7 @@ func TestPanelDOMSaveCancel(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", "工作", nil); err != nil {
 		t.Fatal(err)
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -975,32 +1021,15 @@ func execselMiddleware(log *tupleLog) func(http.Handler) http.Handler {
 // same-node response must never append into the newer form, an unsaved draft
 // still queries the catalogue through the builtin base, and a duplicate new
 // name is refused without touching the draft or library.
-// withoutExecutables drops PATH entries that provide any of names, so a
-// fixture can rely on a platform being absent whatever the machine installs.
-func withoutExecutables(t *testing.T, names ...string) {
-	t.Helper()
-	var kept []string
-	for _, directory := range filepath.SplitList(os.Getenv("PATH")) {
-		provides := false
-		for _, name := range names {
-			if _, err := exec.LookPath(filepath.Join(directory, name)); err == nil {
-				provides = true
-			}
-		}
-		if !provides {
-			kept = append(kept, directory)
-		}
-	}
-	t.Setenv("PATH", strings.Join(kept, string(os.PathListSeparator)))
-}
-
 func TestPanelDOMDynamicSelect(t *testing.T) {
 	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
 		return
 	}
 	browser := panelBrowser(t)
 	home := panelHome(t)
-	withoutExecutables(t, "devin", "devin-desktop")
+	// A configured program location bypasses discovery, so devin stays
+	// unrecognized even where the machine registers a Devin installation.
+	putJSON(t, userConfigPath(home), mustJSON(t, map[string]string{"devinExecutable": filepath.Join(home, "missing", "devin.exe")}))
 	root := t.TempDir()
 	if _, err := settings.SaveConfiguration(root, home, "project", "工作", "", nil); err != nil {
 		t.Fatal(err)
@@ -1008,7 +1037,7 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", "工作", nil); err != nil {
 		t.Fatal(err)
 	}
-	// A saved provider whose executable is absent from PATH must stay visible
+	// A saved provider whose executable is not recognized must stay visible
 	// (marked 未识别), and a saved provider that names the orchestrating host
 	// must render as a clean 宿主（主代理） state, not a dumped internal error.
 	adapterless := settings.Configuration{Execution: map[string]settings.ExecutionChoice{"repair": {Provider: "devin"}}}
@@ -1020,7 +1049,7 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := &tupleLog{}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(log))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4), execselMiddleware(log))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -1052,26 +1081,14 @@ func TestPanelDOMDynamicSelect(t *testing.T) {
 			t.Fatalf("catalogue query did not use its library or bound run context: %q", entry)
 		}
 	}
-	// Nodes and configurations share each provider/model answer; an explicit
-	// platform asks once for its own key, and a refresh invalidates only its
-	// platform's entries.
+	// Native catalogues are requested when their tuple is first opened.
 	want := []string{
-		"development|||",
-		"development|codex||",
-		"development|zcode||",
-		"development|zcode|model-B2|",
-		"development|zcode|model-B|",
-		"development|devin||",
-		"development|default||",
-		"development|codex|model-A|",
-		"development|codex|model-A|",
-		"development|codex|model-A|",
-		"development|codex|model-A|",
-		"development|zcode||options-lock",
+		"development|||", "development|codex||", "development|zcode||", "development|zcode|model-B2|", "development|zcode|model-B|", "development|devin||", "development|default||", "development|codex|model-A|", "development|codex|model-A|", "development|codex|model-A|", "development|codex|model-A|", "development|zcode||options-lock",
 	}
 	if got := log.all(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("option queries = %v, want exactly %v", got, want)
+		t.Fatalf("option queries = %v, want %v", got, want)
 	}
+
 }
 
 // injectStateMiddleware serves the real backend state plus the test's extra
@@ -1108,23 +1125,23 @@ func TestPanelDOMZoomFloorKeepsClickedNode(t *testing.T) {
 	browser := panelBrowser(t)
 	home := panelHome(t)
 	root := t.TempDir()
-	backend := Backend{Root: root, Home: home}
+	backend := Backend{Application: testDependencies(), Root: root, Home: home}
 	injected := RunSummary{
 		RunID: "zoom-run", Status: "RUNNING", Configuration: "默认",
-		Flow: &protocol.FlowProgress{
+		Flow: &workflow.FlowProgress{
 			PlanConfirmed: true,
-			DevelopmentBatches: []protocol.DevelopmentBatchProgress{
-				{ID: "b1", Required: true, Status: runtime.TaskTerminal},
-				{ID: "b2", Required: true, DependsOn: []string{"b1"}, Status: runtime.TaskRunning},
-				{ID: "ab", Owner: "a", Required: false, DependsOn: []string{"za"}},
-				{ID: "za", Owner: "z", Required: false},
+			DevelopmentBatches: []workflow.DevelopmentBatchProgress{
+				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b1"}, Required: true, Status: workflow.TaskTerminal},
+				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b2", DependsOn: []string{"b1"}}, Required: true, Status: workflow.TaskRunning},
+				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "ab", Owner: "a", DependsOn: []string{"za"}}, Required: false},
+				{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "za", Owner: "z"}, Required: false},
 			},
 		},
 		Slices: []SliceProgress{
-			{ID: "a", RunID: "zoom-a", Status: "RUNNING", Flow: &protocol.FlowProgress{PlanConfirmed: true,
-				DevelopmentBatches: []protocol.DevelopmentBatchProgress{{ID: "ab", Required: true, DependsOn: []string{"za"}, Status: runtime.TaskQueued}}}},
-			{ID: "z", RunID: "zoom-z", Status: "RUNNING", Flow: &protocol.FlowProgress{PlanConfirmed: true,
-				DevelopmentBatches: []protocol.DevelopmentBatchProgress{{ID: "za", Required: true, Status: runtime.TaskTerminal}}}},
+			{ID: "a", RunID: "zoom-a", Status: "RUNNING", Flow: &workflow.FlowProgress{PlanConfirmed: true,
+				DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "ab", DependsOn: []string{"za"}}, Required: true, Status: workflow.TaskQueued}}}},
+			{ID: "z", RunID: "zoom-z", Status: "RUNNING", Flow: &workflow.FlowProgress{PlanConfirmed: true,
+				DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "za"}, Required: true, Status: workflow.TaskTerminal}}}},
 		},
 	}
 	server, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, []RunSummary{injected}, nil))
@@ -1150,7 +1167,7 @@ func TestPanelDOMBoundRunsBadge(t *testing.T) {
 	if _, err := settings.SaveConfiguration(root, home, "project", "别的", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	backend := Backend{Root: root, Home: home}
+	backend := Backend{Application: testDependencies(), Root: root, Home: home}
 	bindings := map[string][]string{"别的": {"ghost-1", "ghost-2", "ghost-3"}}
 	server, _ := startDomServer(t, backend, make(chan struct{}, 4), injectStateMiddleware(backend, nil, bindings))
 	window, err := server.NewWindow(root, "", "", "")
@@ -1187,7 +1204,7 @@ func TestPanelDOMBadConfigRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := make(chan struct{}, 4)
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, ready)
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, ready)
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -1214,18 +1231,43 @@ func TestPanelDOMBadConfigRecovery(t *testing.T) {
 // behaviour.
 const flowCanvasProbe = `
 (async () => {
-const R = [];
+const results = [];
 let step = "init";
-const fin0 = () => { let p = document.querySelector("#probeResult"); if (!p) { p = document.createElement("pre"); p.id = "probeResult"; document.body.appendChild(p); } p.textContent = "RESULT\n" + R.join("\n"); };
-const ok = (n, c) => { R.push((c ? "PASS" : "FAIL") + " " + n); fin0(); };
+const renderResults = () => {
+	let p = document.querySelector("#probeResult");
+	if (!p) {
+		p = document.createElement("pre");
+		p.id = "probeResult";
+		document.body.appendChild(p);
+	}
+	p.textContent = "RESULT\n" + results.join("\n");
+};
+const ok = (n, c) => {
+	results.push((c ? "PASS" : "FAIL") + " " + n);
+	renderResults();
+};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pace = () => fetch("/api/state?root=" + encodeURIComponent(BOOT.root)).catch(() => {});
-const until = async (fn, n) => { for (let i = 0; i < (n || 240); i++) { const v = await fn(); if (v) return v; await pace(); await sleep(50); } return null; };
+const until = async (fn, n) => {
+	for (let i = 0; i < (n || 240); i++) {
+		const v = await fn();
+		if (v) {
+			return v;
+		}
+		await pace();
+		await sleep(50);
+	}
+	return null;
+};
 const q = s => document.querySelector(s);
 const click = e => e && e.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 const viewOf = () => ({ x: view.x, y: view.y, z: view.z });
 const same = (a, b) => a.x === b.x && a.y === b.y && a.z === b.z;
-const labelOf = key => { const n = q('.node[data-key="' + key + '"]'); const t = n && n.querySelector(".t"); return t ? t.textContent : null; };
+const labelOf = key => {
+	const n = q('.node[data-key="' + key + '"]');
+	const t = n && n.querySelector(".t");
+	return t ? t.textContent : null;
+};
 
 // The injected run renders once init() has loaded state; every step below
 // inspects that render.
@@ -1252,11 +1294,16 @@ ok("actual batch gate cards never overlap", batchBoxes.every((a, i) => batchBoxe
 // legend matches what the canvas draws.
 step = "node header";
 const nodes = [...document.querySelectorAll(".node")];
-ok("status pill sits in the title row", nodes.every(n => { const st = n.querySelector(".st"); return !st || st.parentElement.classList.contains("head"); }));
+ok("status pill sits in the title row", nodes.every(n => {
+	const st = n.querySelector(".st");
+	return !st || st.parentElement.classList.contains("head");
+}));
 ok("status pills are never empty", nodes.every(n => [...n.querySelectorAll(".st")].every(st => st.textContent.trim() !== "")));
 const overlap = nodes.filter(n => {
 	const t = n.querySelector(".t"), st = n.querySelector(".st");
-	if (!t || !st) return false;
+	if (!t || !st) {
+		return false;
+	}
 	const a = t.getBoundingClientRect(), b = st.getBoundingClientRect();
 	return a.width > 0 && b.width > 0 && a.right > b.left + 1 && a.left < b.right - 1 && a.bottom > b.top + 1 && a.top < b.bottom - 1;
 }).length;
@@ -1267,6 +1314,21 @@ const rail = resp => getComputedStyle(q('.node[data-resp="' + resp + '"]'), "::b
 ok("responsibility rails carry distinct colours", rail("development") !== rail("gate") && rail("gate") === "rgb(246, 196, 83)" && rail("repair") !== rail("qa-blackbox"));
 ok("legend lists the repair cycle", document.querySelectorAll(".legend span").length === 6 && getComputedStyle(q(".legend .sw.loop")).borderTopStyle === "dashed");
 ok("legend swatch matches the ended node look", getComputedStyle(q(".legend .sw.done")).backgroundColor === getComputedStyle(q(".node.done")).backgroundColor);
+
+// Step "node states": a node waiting on a dependency says what it waits for and
+// is neither drawn running nor beside the work it waits on; only a running
+// node breathes, with a gentle brightness pulse that reduced motion stops.
+step = "node states";
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const whitebox = q('.node[data-key="n-qa-whitebox"]');
+const liveUnit = q('.node[data-key="n-dev-b2"]'), waitingUnit = q('.node[data-key="n-dev-b3"]');
+ok("issued unit follows the actual native activity", !!liveUnit && liveUnit.classList.contains("running") && liveUnit.querySelector(".st").textContent === "运行中");
+ok("dependent unit does not inherit its running sibling", !!waitingUnit && waitingUnit.classList.contains("waiting") && !waitingUnit.classList.contains("running") && waitingUnit.querySelector(".st").textContent === "等待" && waitingUnit.textContent.includes("b3 等待 b2 通过门") && getComputedStyle(waitingUnit).animationName === "none");
+ok("dependency wait is labelled and static", !!whitebox && whitebox.classList.contains("waiting") && !whitebox.classList.contains("running") && whitebox.querySelector(".st").textContent === "等待开发候选" && getComputedStyle(whitebox).animationName === "none");
+ok("whitebox design follows the development candidate", graph.edges.some(e => e.a === "op-merge" && e.b === "n-qa-whitebox") && !graph.edges.some(e => e.a === "n-start-readiness" && e.b === "n-qa-whitebox"));
+const pulse = getComputedStyle(q(".node.running"));
+ok("running node breathes in brightness (reduce=" + still + ")", pulse.animationName === (still ? "none" : "breathe") && pulse.animationDuration === "2.4s");
+ok("ended node is static", getComputedStyle(q(".node.done")).animationName === "none");
 
 step = "shared gate configuration lock";
 click(q('.node[data-key="n-gate-b1"]'));
@@ -1299,7 +1361,11 @@ for (const p of loops) {
 	for (let d = 0; d <= len; d += 2) {
 		const pt = p.getPointAtLength(d);
 		samples++;
-		for (const b of boxes()) if (pt.x > b.x + 1 && pt.x < b.x + b.w - 1 && pt.y > b.y + 1 && pt.y < b.y + b.h - 1) inside++;
+		for (const b of boxes()) {
+			if (pt.x > b.x + 1 && pt.x < b.x + b.w - 1 && pt.y > b.y + 1 && pt.y < b.y + b.h - 1) {
+				inside++;
+			}
+		}
 	}
 }
 ok("repair loop never enters a node box (" + inside + " of " + samples + " samples inside)", samples > 0 && inside === 0);
@@ -1332,12 +1398,23 @@ step = "pan boundary and view retention";
 const canvasEl = q("#canvas");
 const down = (x, y) => canvasEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: x, clientY: y }));
 const up = () => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-const drag = (x0, y0, x1, y1) => { down(x0, y0); window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x1, clientY: y1 })); up(); };
-const settleClick = () => { down(320, 320); up(); click(canvasEl); };
+const drag = (x0, y0, x1, y1) => {
+	down(x0, y0);
+	window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x1, clientY: y1 }));
+	up();
+};
+const settleClick = () => {
+	down(320, 320);
+	up();
+	click(canvasEl);
+};
 // The visible canvas band starts at the drawer inset and ends where the
 // inspector starts; the pan boundary keeps the content covering that band, so
 // a drag can leave at most VIEW_PAD of gap at a band edge.
-const band = () => { const L = drawerInset(); return { L, W: canvasEl.clientWidth - inspectorInset() - L }; };
+const band = () => {
+	const L = drawerInset();
+	return { L, W: canvasEl.clientWidth - inspectorInset() - L };
+};
 const contentLeft = () => view.x + contentBox().x0 * view.z;
 const contentRight = () => view.x + contentBox().x1 * view.z;
 drag(300, 300, 3300, 2300);
@@ -1376,7 +1453,10 @@ await until(() => !q(".inspector.open"));
 // edge at the drawer inset plus the margin). Closing that untouched view must
 // re-fit the canvas over the freed width, i.e. to the closed-drawer fit
 // position with drawer inset L=0 and margin m=30.
-if (q("#drawer").classList.contains("open")) { click(q("#libBtn")); await until(() => !q("#drawer").classList.contains("open")); }
+if (q("#drawer").classList.contains("open")) {
+	click(q("#libBtn"));
+	await until(() => !q("#drawer").classList.contains("open"));
+}
 click(q("#libBtn"));
 await until(() => q("#drawer").classList.contains("open"));
 const drawerView = viewOf();
@@ -1458,12 +1538,12 @@ const qaBefore = q('.node[data-key="v-qa-b"]');
 click(qaBefore);
 await until(() => q(".inspector .tg"));
 click(q(".inspector .tg"));
-await until(() => q('.node[data-key="v-qa-b"]') !== qaBefore);
+await until(() => q('.node[data-key="v-qa-b"]').classList.contains("disabled"));
 ok("a configuration change rebuilds the graph DOM and its node state",
 	q('.node[data-key="v-qa-b"]') !== qaBefore && q('.node[data-key="v-qa-b"]').classList.contains("disabled"));
 ok("a changed node keeps its flash hint", q('.node[data-key="v-qa-b"]').classList.contains("flash"));
-R.push("END");
-fin0();
+results.push("END");
+renderResults();
 })().catch(e => {
 	const p = document.createElement("pre");
 	p.id = "probeResult";
@@ -1524,21 +1604,23 @@ func TestPanelDOMFlowCanvasRendering(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", "视觉", nil); err != nil {
 		t.Fatal(err)
 	}
-	backend := Backend{Root: root, Home: home}
+	backend := Backend{Application: testDependencies(), Root: root, Home: home}
 	injected := RunSummary{
 		RunID: "flow-run", Status: "RUNNING", Configuration: "视觉",
-		Nodes: []protocol.ExecutionNodeState{
+		Nodes: []workflow.ExecutionNodeState{
 			{Node: "development", Enabled: true, Running: true, Editable: true},
 			{Node: "product-review", Enabled: true, Completed: true},
 			{Node: "gate", Enabled: true, Running: true, Editable: false},
+			{Node: "qa-whitebox", Enabled: true, Owed: true, Waiting: true, WaitingReason: "等待开发候选", Editable: true},
 		},
-		Flow: &protocol.FlowProgress{PlanConfirmed: true, DevelopmentBatches: []protocol.DevelopmentBatchProgress{
-			{ID: "b1", Required: true, Status: runtime.TaskTerminal, Gate: &protocol.DevelopmentGateProgress{Status: "PASS", Selected: []string{"quality"}}},
-			{ID: "b2", Required: true, DependsOn: []string{"b1"}, Status: runtime.TaskRunning, Gate: &protocol.DevelopmentGateProgress{Status: "QUEUED", Selected: []string{"quality"}}},
+		Flow: &workflow.FlowProgress{PlanConfirmed: true, DevelopmentBatches: []workflow.DevelopmentBatchProgress{
+			{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b1"}, Required: true, Status: workflow.TaskTerminal, Gate: &workflow.DevelopmentGateProgress{Status: "PASS", Selected: []string{"quality"}}},
+			{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b2", DependsOn: []string{"b1"}}, Required: true, Status: workflow.TaskIssued, Running: true, Gate: &workflow.DevelopmentGateProgress{Status: "QUEUED", Selected: []string{"quality"}}},
+			{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "b3", DependsOn: []string{"b2"}}, Required: true, Status: workflow.TaskQueued, WaitingReason: "b3 等待 b2 通过门", Gate: &workflow.DevelopmentGateProgress{Status: "QUEUED", Selected: []string{"quality"}}},
 		}},
 		Slices: []SliceProgress{
-			{ID: "core", RunID: "flow-core", Status: "RUNNING", Flow: &protocol.FlowProgress{PlanConfirmed: true,
-				DevelopmentBatches: []protocol.DevelopmentBatchProgress{{ID: "sb1", Required: true, Status: runtime.TaskRunning, Gate: &protocol.DevelopmentGateProgress{Status: "RUNNING", Selected: []string{"quality"}}}}}},
+			{ID: "core", RunID: "flow-core", Status: "RUNNING", Flow: &workflow.FlowProgress{PlanConfirmed: true,
+				DevelopmentBatches: []workflow.DevelopmentBatchProgress{{DevelopmentBatch: developmentplan.DevelopmentBatch{ID: "sb1"}, Required: true, Status: workflow.TaskRunning, Running: true, Gate: &workflow.DevelopmentGateProgress{Status: "RUNNING", Selected: []string{"quality"}}}}}},
 		},
 	}
 	server, _ := startDomServer(t, backend, nil,
@@ -1580,14 +1662,14 @@ func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", "项目路线", nil); err != nil {
 		t.Fatal(err)
 	}
-	plan := protocol.GranularityReview{Reason: "接口与页面分片，合并后联调", VerificationTier: "FINAL"}
+	plan := developmentplan.GranularityReview{Reason: "接口与页面分片，合并后联调", VerificationTier: "CHECKPOINT", CheckpointReason: "逐段核对接口、页面与合并联调", CheckpointGroups: [][]string{{"api"}, {"page"}, {"wire"}}}
 	for i, owner := range []string{"server", "web", "master-merge"} {
 		id := []string{"api", "page", "wire"}[i]
-		batch := protocol.DevelopmentBatch{ID: id, Owner: owner, Deliverable: "完成 " + id, RequirementPoints: []string{"REQ-001/AC-001"},
-			Subtasks:    []protocol.DevelopmentSubtask{{ID: id + "-task", Description: "实现职责"}},
+		batch := developmentplan.DevelopmentBatch{ID: id, Owner: owner, Deliverable: "完成 " + id, RequirementPoints: []string{"AC-001"},
+			Subtasks:    []developmentplan.DevelopmentSubtask{{ID: id + "-task", Description: "实现职责"}},
 			PublicEntry: "app.go", Artifacts: []string{"app.go"}, Interfaces: "函数调用", StateBoundary: "无持久状态", Risk: "普通输入边界",
-			DoD:      []protocol.DevelopmentCriterion{{ID: id + "-done", Description: "验收通过"}},
-			Checks:   []protocol.DevelopmentCheck{{ID: "build", Purpose: protocol.CheckFullBuild, Command: "go build ./..."}, {ID: "tests", Purpose: protocol.CheckFullTests, Command: "go test ./..."}},
+			DoD:      []developmentplan.DevelopmentCriterion{{ID: id + "-done", Description: "验收通过"}},
+			Checks:   []developmentplan.DevelopmentCheck{{ID: "build", Purpose: developmentplan.CheckFullBuild, Command: "go build ./..."}, {ID: "tests", Purpose: developmentplan.CheckFullTests, Command: "go test ./..."}},
 			Rollback: "回退提交", Recovery: "重复构建", Handoff: "明确输入输出", ContextCost: "小范围",
 		}
 		if i > 0 {
@@ -1600,7 +1682,7 @@ func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement+"\n```formal-gates-plan\n"+string(data)+"\n```\n")
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := app.PrepareIntake(root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1610,14 +1692,14 @@ func TestPanelDOMIntakeDevelopmentPlan(t *testing.T) {
 	}
 	candidate := filepath.Join(root, "intake.json")
 	putJSON(t, candidate, string(data))
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil, domProbeMiddleware(t, intakeDevelopmentPlanProbe))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil, domProbeMiddleware(t, intakeDevelopmentPlanProbe))
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	keepDomWindowAlive(t, server, window.ID)
 	domResults(t, runDOM(t, browser, window.URL, "--window-size=1440,900"))
-	if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, app.EngineNamespace)); !os.IsNotExist(err) {
 		t.Fatalf("viewing an intake created workflow state: %v", err)
 	}
 }
@@ -1627,13 +1709,23 @@ const intakeDevelopmentPlanProbe = `
 const results = [];
 const q = selector => document.querySelector(selector);
 const ok = (name, condition) => results.push((condition ? "PASS " : "FAIL ") + name);
-const wait = async condition => { for (let i = 0; i < 180; i++) { if (condition()) return true; await new Promise(r => setTimeout(r, 50)); } return false; };
+const wait = async condition => {
+	for (let i = 0; i < 180; i++) {
+		if (condition()) {
+			return true;
+		}
+		await new Promise(r => setTimeout(r, 50));
+	}
+	return false;
+};
 const click = element => element && element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 await wait(() => q('.node[data-key="n-dev-wire"]'));
 ok("intake window receives the material-bound draft", !!winInfo.flow && winInfo.flow.planSource === "draft" && winInfo.flow.planConfirmed === false);
 ok("draft stage is visible", [...document.querySelectorAll(".group")].some(g => g.textContent.includes("待审路线")));
+ok("draft source is explicit", [...document.querySelectorAll(".group")].some(g => g.textContent.includes("草案")));
 const development = () => [...document.querySelectorAll('.node[data-resp="development"]')];
 ok("only original project batches are rendered", development().map(n => n.dataset.key).sort().join() === ["n-dev-wire", "sl-dev-server-api", "sl-dev-web-page"].sort().join());
+ok("every card shows its real delivery and checkpoint segment", development().every(n => n.querySelector(".delivery")?.textContent === "完成 " + graph.nodes.find(g => g.key === n.dataset.key).batch.id && n.textContent.includes("检查点第 " + graph.nodes.find(g => g.key === n.dataset.key).batch.checkpoint + " 段")));
 ok("cross-slice dependency leaves the preceding batch gate", graph.edges.some(e => e.a === "sl-batch-gate-server-api" && e.b === "sl-dev-web-page"));
 ok("integration batch follows mainline merge", graph.edges.some(e => e.a === "op-merge" && e.b === "n-dev-wire"));
 ok("draft batches show selection rather than execution", development().every(n => n.querySelector(".st").textContent === "已选择" && !n.classList.contains("running")));
@@ -1643,9 +1735,19 @@ const boxes = [...document.querySelectorAll(".node")].map(n => ({ x: parseFloat(
 ok("draft cards do not overlap", boxes.every((a, i) => boxes.slice(i + 1).every(b => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)));
 click(q('.node[data-key="sl-dev-web-page"]'));
 await wait(() => q(".inspector .tg"));
+const detail = q(".unit-plan")?.textContent || "";
+ok("clicked unit exposes the same complete topology contract", ["草案", "交付：完成 page", "子任务：实现职责", "负责验收条件：AC-001", "工作区：web", "工作区依据：小范围", "依赖：api", "检查点分段：第 2 段", "无独立并行单元"].every(text => detail.includes(text)));
 click(q(".inspector .tg"));
-ok("one toggle updates every repeated development instance", development().length === 3 && development().every(n => n.classList.contains("disabled")));
+ok("one toggle updates every repeated development instance", await wait(() => development().length === 3 && development().every(n => n.classList.contains("disabled"))));
 ok("development toggle preserves separate gate choices", [...document.querySelectorAll('.node[data-resp="gate"]')].every(n => !n.classList.contains("disabled")));
-const output = document.createElement("pre"); output.id = "probeResult"; output.textContent = "RESULT\n" + results.join("\n") + "\nEND"; document.body.appendChild(output);
-})().catch(error => { const output = document.createElement("pre"); output.id = "probeResult"; output.textContent = "RESULT\nFAIL intake route: " + error.message + "\nEND"; document.body.appendChild(output); });
+const output = document.createElement("pre");
+output.id = "probeResult";
+output.textContent = "RESULT\n" + results.join("\n") + "\nEND";
+document.body.appendChild(output);
+})().catch(error => {
+	const output = document.createElement("pre");
+	output.id = "probeResult";
+	output.textContent = "RESULT\nFAIL intake route: " + error.message + "\nEND";
+	document.body.appendChild(output);
+});
 `

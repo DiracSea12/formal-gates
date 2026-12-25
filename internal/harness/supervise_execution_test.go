@@ -11,6 +11,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"formal-gates/internal/processowner"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func TestSuperviseOrdinaryCheckPreservesBackgroundDescendant(t *testing.T) {
@@ -47,7 +51,7 @@ func TestSuperviseCheckRunsUntilCompletion(t *testing.T) {
 	command := "printf 'before completion'; sleep 60 & child=$!; printf '%s' \"$child\" > child.pid; sleep 0.25; printf ' after completion'"
 	writeRequest(t, dir, map[string]any{"kind": "approved-development-check", "argv": []string{"/bin/sh", "-c", command}, "cwd": dir, "timeout_nanos": int64(120 * time.Millisecond)})
 	cmd := exec.Command(supervisorBinary(t), "harness", "supervise", dir)
-	cmd.SysProcAttr = supervisorSysProcAttr()
+	cmd.SysProcAttr = processowner.Attributes()
 	started := time.Now()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("supervisor: %v %s", err, out)
@@ -82,9 +86,8 @@ func TestSuperviseCheckRunsUntilCompletion(t *testing.T) {
 	if err != nil || string(out) != "before completion after completion" {
 		t.Fatalf("original completion output %q: %v", out, err)
 	}
-	streams := receipt["streams"].(map[string]any)
-	kind, refusal := VerifyProcess(dir, receipt, receipt, map[string]any{"kind": "approved-development-check", "argv": []any{"/bin/sh", "-c", command}, "cwd": dir, "timeout_nanos": int64(120 * time.Millisecond)}, []Proof{{Name: "stdout.log", Expected: streams["stdout.log"].(map[string]any)}, {Name: "stderr.log", Expected: streams["stderr.log"].(map[string]any)}})
+	refusal := proofcodec.VerifyProcess(dir, receipt, map[string]any{"kind": "approved-development-check", "argv": []any{"/bin/sh", "-c", command}, "cwd": dir, "timeout_nanos": int64(120 * time.Millisecond)})
 	if refusal != "" {
-		t.Fatalf("completion proof %s: %s", kind, refusal)
+		t.Fatalf("completion proof %s: %s", "", refusal)
 	}
 }

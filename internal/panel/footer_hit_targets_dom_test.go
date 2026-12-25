@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
@@ -30,7 +30,7 @@ func TestPanelDOMFooterSaveAndSelection(t *testing.T) {
 			if _, err := settings.UseConfiguration(root, home, "project", "面板", nil); err != nil {
 				t.Fatal(err)
 			}
-			server, _ := startDomServer(t, Backend{Root: root, Home: home}, nil)
+			server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, nil)
 			window, err := server.NewWindow(root, candidate, "", "")
 			if err != nil {
 				t.Fatal(err)
@@ -38,7 +38,7 @@ func TestPanelDOMFooterSaveAndSelection(t *testing.T) {
 			keepDomWindowAlive(t, server, window.ID)
 			url := window.URL + fmt.Sprintf("&probe=footer&scale=%d&edge=%s", viewport.scale, viewport.edge)
 			domResults(t, cdpDOM(t, browser, url, viewport.width, viewport.height))
-			state, err := (Backend{Root: root, Home: home}).State()
+			state, err := (Backend{Application: testDependencies(), Root: root, Home: home}).State()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestPanelDOMFooterSaveAndSelection(t *testing.T) {
 			if result := window.Result(); result.Status != "selected" || result.Configuration != "面板" {
 				t.Fatalf("footer selection did not commit the saved configuration: %+v", result)
 			}
-			if _, err := facade.CheckIntakeSelection(root, candidate, "面板"); err != nil {
+			if _, err := app.CheckIntakeSelection(root, candidate, "面板", ""); err != nil {
 				t.Fatal("saved selection is invalid:", err)
 			}
 		})

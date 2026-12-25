@@ -11,12 +11,17 @@ package harness
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	proofcodec "formal-gates/internal/harness/proof"
+
+	"formal-gates/internal/engine/worker"
 )
 
 type immediateReplyWriter struct {
@@ -29,7 +34,7 @@ func (immediateReplyWriter) Close() error                     { return nil }
 // mustCanonical is the canonical JSON text of value, for byte-shape asserts.
 func mustCanonical(t *testing.T, value any) string {
 	t.Helper()
-	encoded, err := CanonicalJSON(value)
+	encoded, err := proofcodec.CanonicalJSON(value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,11 +76,11 @@ func TestNativeValueSemantics(t *testing.T) {
 		{"s", "s", true},
 	}
 	for _, tc := range equals {
-		if got := valuesEqual(tc.a, tc.b); got != tc.want {
-			t.Fatalf("valuesEqual(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
+		if got := proofcodec.ValuesEqual(tc.a, tc.b); got != tc.want {
+			t.Fatalf("proofcodec.ValuesEqual(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
-		if got := valuesEqual(tc.b, tc.a); got != tc.want {
-			t.Fatalf("valuesEqual(%v, %v) = %v, want %v (symmetry)", tc.b, tc.a, got, tc.want)
+		if got := proofcodec.ValuesEqual(tc.b, tc.a); got != tc.want {
+			t.Fatalf("proofcodec.ValuesEqual(%v, %v) = %v, want %v (symmetry)", tc.b, tc.a, got, tc.want)
 		}
 	}
 
@@ -139,26 +144,23 @@ func TestReadNativeLine(t *testing.T) {
 // channel，不用有界 channel), and every item carries its arrival sequence.
 func TestNativeQueueUnbounded(t *testing.T) {
 	queue := newNativeQueue()
-	wait := 30 * time.Millisecond
-	if _, _, ok := queue.get(&wait); ok {
-		t.Fatal("empty queue must time out")
-	}
-	for i := 0; i < 100; i++ {
-		queue.put(i)
-	}
-	for i := 0; i < 100; i++ {
-		value, seq, ok := queue.get(&wait)
-		if !ok || value.(int) != i || seq != int64(i+1) {
-			t.Fatalf("get %d = %v %d %v", i, value, seq, ok)
+	for _, wait := range []time.Duration{30 * time.Millisecond, 0} {
+		for i := range 100 {
+			queue.put(i)
 		}
-	}
-	if got := queue.arrived(); got != 100 {
-		t.Fatalf("arrived = %d, want 100", got)
+		for i := range 100 {
+			if value, ok := queue.get(&wait); !ok || value != i {
+				t.Fatalf("get %d with wait %v = %v %v", i, wait, value, ok)
+			}
+		}
+		if _, ok := queue.get(&wait); ok {
+			t.Fatalf("empty queue must time out with wait %v", wait)
+		}
 	}
 	// A nil wait blocks until a producer arrives.
 	arrived := make(chan any, 1)
 	go func() {
-		value, _, _ := queue.get(nil)
+		value, _ := queue.get(nil)
 		arrived <- value
 	}()
 	select {
@@ -177,10 +179,10 @@ func TestNativeQueueUnbounded(t *testing.T) {
 	}
 }
 
-// TestNativeHeldAnswerObservationBoundary pins answer delivery's arrival
+// TestNativeHeldAnswerDelivery pins answer delivery's arrival
 // boundary. Messages already queued before the answer cannot acknowledge it,
 // while a continuation emitted synchronously from the answer write can.
-func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
+func TestNativeHeldAnswerDelivery(t *testing.T) {
 	newHold := func() *nativePendingHold {
 		return &nativePendingHold{
 			requestID: "reply-1",
@@ -197,13 +199,13 @@ func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
 	}
 	writeAnswer := func(t *testing.T, directory string) {
 		t.Helper()
-		body := []byte(`{"request_id":"reply-1","option":"allow","cancel":false}`)
+		body := []byte(`{"request_id":"reply-1","option":"allow","cancel":false,"connection":0}`)
 		if err := os.WriteFile(filepath.Join(directory, "interaction-answer.json"), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	t.Run("immediate continuation is observed", func(t *testing.T) {
+	t.Run("answer remains delivered", func(t *testing.T) {
 		directory := t.TempDir()
 		queue := newNativeQueue()
 		hold := newHold()
@@ -216,9 +218,6 @@ func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
 			directory: directory,
 			messages:  queue,
 			holdings:  []*nativePendingHold{hold},
-			hooks: nativeHooks{observes: func(*nativePendingHold, map[string]any) bool {
-				return true
-			}},
 		}
 		queue.put(map[string]any{"kind": "before-answer"})
 		var sent []byte
@@ -232,8 +231,8 @@ func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
 		if !client.deliverOneAnswer() {
 			t.Fatal("answer file was not consumed")
 		}
-		if hold.status != "delivered" || hold.deliveredArrival != 1 {
-			t.Fatalf("after delivery: status = %q boundary = %d, want delivered at 1", hold.status, hold.deliveredArrival)
+		if hold.status != "delivered" {
+			t.Fatalf("after delivery: status = %q, want delivered", hold.status)
 		}
 		wantFrame := mustCanonical(t, map[string]any{
 			"id": "frame-1", "result": map[string]any{"outcome": "selected"},
@@ -245,23 +244,6 @@ func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
 			t.Fatalf("reply choice = %+v, want option allow without cancel", replyChoice)
 		}
 
-		value, arrival, ok := queue.get(nil)
-		if !ok {
-			t.Fatal("pre-answer message missing")
-		}
-		client.observePendings(value.(map[string]any), arrival)
-		if hold.status != "delivered" {
-			t.Fatalf("pre-answer message changed status to %q", hold.status)
-		}
-
-		value, arrival, ok = queue.get(nil)
-		if !ok {
-			t.Fatal("immediate continuation missing")
-		}
-		client.observePendings(value.(map[string]any), arrival)
-		if hold.status != "observed" {
-			t.Fatalf("immediate continuation left status at %q", hold.status)
-		}
 		pending, err := readJSONFile(filepath.Join(directory, "interaction-pending.json"))
 		if err != nil {
 			t.Fatal(err)
@@ -271,8 +253,8 @@ func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
 			t.Fatalf("pending records = %v, want one", pending)
 		}
 		record := objectOrEmpty(records[0])
-		if textOf(record["request_id"]) != "reply-1" || textOf(record["status"]) != "observed" {
-			t.Fatalf("pending record = %v, want reply-1 observed", record)
+		if textOf(record["request_id"]) != "reply-1" || textOf(record["status"]) != "delivered" {
+			t.Fatalf("pending record = %v, want reply-1 delivered", record)
 		}
 	})
 
@@ -292,8 +274,8 @@ func TestNativeHeldAnswerObservationBoundary(t *testing.T) {
 		if !client.deliverOneAnswer() {
 			t.Fatal("answer file was not consumed")
 		}
-		if hold.status != "pending" || hold.deliveredArrival != 0 {
-			t.Fatalf("failed send: status = %q boundary = %d, want pending at 0", hold.status, hold.deliveredArrival)
+		if hold.status != "pending" {
+			t.Fatalf("failed send: status = %q, want pending", hold.status)
 		}
 	})
 }
@@ -335,15 +317,16 @@ func TestTransportPerMessageWaitHasNoTotalDeadline(t *testing.T) {
 				},
 			}
 			var received []any
-			client.hooks.received = func(message any) {
+			client.hooks.received = func(message any) error {
 				received = append(received, message)
 				if len(received) == 1 {
 					time.Sleep(budget)
 				}
+				return nil
 			}
 			client.stdin = immediateReplyWriter{write: func(body []byte) (int, error) {
 				frame := decodeTestJSON(t, string(body))
-				if getOf(frame, "method") != "initialize" || !valuesEqual(getOf(frame, "params"), map[string]any{}) {
+				if getOf(frame, "method") != "initialize" || !proofcodec.ValuesEqual(getOf(frame, "params"), map[string]any{}) {
 					t.Fatalf("request frame = %s", body)
 				}
 				for i := 0; i < 12; i++ {
@@ -370,22 +353,14 @@ func TestTransportPerMessageWaitHasNoTotalDeadline(t *testing.T) {
 	}
 }
 
-// TestReadJSONFileSemantics pins infra.read: duplicate keys are refused with
-// the HarnessError family, a missing file keeps the OS error text, a malformed
+// A missing file keeps the OS error text; a malformed
 // document is an invalid-JSON error, and trailing data after the document is
 // refused.
 func TestReadJSONFileSemantics(t *testing.T) {
 	directory := t.TempDir()
 
-	path := filepath.Join(directory, "duplicate.json")
-	if err := os.WriteFile(path, []byte(`{"a": 1, "b": 2, "a": 3}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := readJSONFile(path)
-	if _, ok := err.(*bindingError); !ok || err.Error() != "duplicate JSON field: a" {
-		t.Fatalf("duplicate keys: %v (%T)", err, err)
-	}
-
+	var err error
+	var path string
 	absent := filepath.Join(directory, "absent.json")
 	_, err = readJSONFile(absent)
 	pathErr, ok := err.(*os.PathError)
@@ -410,7 +385,7 @@ func TestReadJSONFileSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(value, map[string]any{"z": json.Number("1"), "a": json.Number("2")}) {
+	if !proofcodec.ValuesEqual(value, map[string]any{"z": json.Number("1"), "a": json.Number("2")}) {
 		t.Fatalf("value = %v", value)
 	}
 	if id, ok := value.(map[string]any); !ok {
@@ -443,8 +418,6 @@ func TestNativeErrorTexts(t *testing.T) {
 	}{
 		{&blockedError{message: "DSH_STOP: aborted"}, "RuntimeBlocked: DSH_STOP: aborted"},
 		{&bindingError{message: "HOST_BINDING: provider differs"}, "HarnessError: HOST_BINDING: provider differs"},
-		{&sessionUnavailableError{blockedError: blockedError{message: "DSH_SESSION_UNAVAILABLE: gone"}},
-			"SessionUnavailable: DSH_SESSION_UNAVAILABLE: gone"},
 		{io.EOF, "EOF"},
 	}
 	for _, tc := range cases {
@@ -459,8 +432,8 @@ func TestNativeErrorTexts(t *testing.T) {
 // record of the session is streamed to the handler in file order.
 func TestForEachSessionEvent(t *testing.T) {
 	directory := t.TempDir()
-	path := filepath.Join(directory, "native-events.jsonl")
-	if err := os.WriteFile(path, []byte("{\"sessionId\": \"s-1\"}\n{\"sessionId\": \"s-2\"}\n"), 0o644); err != nil {
+	path := filepath.Join(directory, "session-events.jsonl")
+	if err := os.WriteFile(path, []byte("{\"event\":{},\"sessionId\": \"s-1\"}\n{\"event\":{},\"sessionId\": \"s-2\"}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err := forEachSessionEvent(directory, "s-1", func(map[string]any) error { return nil })
@@ -476,7 +449,7 @@ func TestForEachSessionEvent(t *testing.T) {
 		t.Fatalf("malformed line: %v", err)
 	}
 
-	if err := os.WriteFile(path, []byte("{\"sessionId\": \"s-1\", \"n\": 1}\n{\"sessionId\": \"s-1\", \"n\": 2}\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("{\"event\":{},\"sessionId\": \"s-1\", \"n\": 1}\n{\"event\":{},\"sessionId\": \"s-1\", \"n\": 2}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var seen []any
@@ -490,7 +463,7 @@ func TestForEachSessionEvent(t *testing.T) {
 		t.Fatalf("records = %v", seen)
 	}
 
-	if err := os.WriteFile(path, []byte("{\"sessionId\": \"s-1\"}\r\n{\"sessionId\": \"s-1\"}\r"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("{\"event\":{},\"sessionId\": \"s-1\"}\r\n{\"event\":{},\"sessionId\": \"s-1\"}\r"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	count := 0
@@ -526,16 +499,115 @@ func TestNativeEventStreamPreservesProtocolFrames(t *testing.T) {
 		map[string]any{"id": json.Number("4"), "result": map[string]any{"threadId": "rpc"}},
 		map[string]any{"sessionId": "acp"}, long, nil,
 	}
-	if !valuesEqual(seen, want) {
+	if !proofcodec.ValuesEqual(seen, want) {
 		t.Fatal("event order, JSON values or native protocol fields changed")
+	}
+}
+
+func TestNativeTransportPreservesTypedDiagnosticsUntilTerminalResult(t *testing.T) {
+	const peer = "FORMAL_GATES_NATIVE_DIAGNOSTIC_PEER"
+	const diagnostics = "original native stderr\n"
+	frames := []string{
+		`{"type":"system","subtype":"api_retry","error":"unknown","session_id":"session"}`,
+		`{"type":"assistant","error":"server_error","session_id":"session","user_message_uuid":"input"}`,
+		`{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"Original API connection failure","session_id":"session","user_message_uuid":"input"}`,
+	}
+	if os.Getenv(peer) == "1" {
+		if _, err := os.Stdout.WriteString(strings.Join(frames, "\n") + "\n"); err != nil {
+			os.Exit(2)
+		}
+		if _, err := os.Stderr.WriteString(diagnostics); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	client, err := newNativeClientWithEnv(nativeHooks{requestPrefix: "NATIVE_RPC"},
+		[]string{executable, "-test.run=^TestNativeTransportPreservesTypedDiagnosticsUntilTerminalResult$"},
+		directory, directory, map[string]string{peer: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.close()
+
+	var want []any
+	for _, frame := range frames {
+		expected := decodeTestJSON(t, frame)
+		want = append(want, expected)
+		got, err := client.receive(nil)
+		if err != nil || !proofcodec.ValuesEqual(got, expected) {
+			t.Fatalf("native frame changed: got %v, error %v, want %s", got, err, frame)
+		}
+	}
+	if _, err := client.receive(nil); !errors.Is(err, errNativeOutputClosed) {
+		t.Fatalf("native stdout closure was not reported: %v", err)
+	}
+	if err := client.close(); err != nil {
+		t.Fatal(err)
+	}
+	var saved []any
+	if err := forEachNativeEvent(directory, func(value any) error {
+		saved = append(saved, value)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !proofcodec.ValuesEqual(saved, want) {
+		t.Fatalf("native evidence lost original diagnostics or terminal order: %v", saved)
+	}
+	if body, err := os.ReadFile(filepath.Join(directory, "host.stderr")); err != nil || string(body) != diagnostics {
+		t.Fatalf("native stderr = %q, %v", body, err)
+	}
+}
+
+func TestNativeTransportRoutesProtocolErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame, wantError string
+	}{
+		{"explicit stream error", `{"type":"error","error":{"message":"native refusal"}}`, "native refusal"},
+		{"untyped error", `{"error":{"message":"unaddressed refusal"}}`, "unaddressed refusal"},
+		{"JSON-RPC error", `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"RPC refusal"}}`, "RPC refusal"},
+		{"typed JSON-RPC error", `{"jsonrpc":"2.0","id":null,"type":"response","error":{"message":"typed RPC refusal"}}`, "typed RPC refusal"},
+		{"method error", `{"method":"error","params":{"error":{"message":"original method failure"},"willRetry":false}}`, "original method failure"},
+		{"retryable method diagnostic", `{"method":"error","params":{"error":{"message":"original retry"},"willRetry":true}}`, ""},
+		{"addressed error reply", `{"jsonrpc":"2.0","id":7,"error":{"message":"original request refusal"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := decodeTestJSON(t, tc.frame)
+			c := &nativeClient{hooks: nativeHooks{requestPrefix: "NATIVE_RPC"}, messages: newNativeQueue()}
+			c.messages.put(frame)
+			got, err := c.receive(nil)
+			if tc.wantError != "" {
+				if got != nil || err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("receive = %v, %v, want original error %q", got, err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || !proofcodec.ValuesEqual(got, frame) {
+				t.Fatalf("receive = %v, %v, want original frame %s", got, err, tc.frame)
+			}
+		})
 	}
 }
 
 // TestEvidenceSourceShape pins the receipt: provider, identity, the caller's
 // extra keys, then proofs for the original evidence files; usage_evidence is null when
 // empty.
+func evidenceSource(directory, provider string, identity any, extra map[string]any) (map[string]any, error) {
+	submission, err := submittedToolFacts(directory, "", ExecutionServices{})
+	if err != nil {
+		return nil, err
+	}
+	return submission.evidenceSource(directory, provider, identity, extra, ExecutionServices{})
+}
+
 func TestEvidenceSourceShape(t *testing.T) {
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+	directory := nativeSemanticToolFixture(t)
 	peerSubmitSemantics(directory, map[string]any{"status": "PASS"})
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "s-1", "turn": 1}); err != nil {
 		t.Fatal(err)
@@ -544,7 +616,7 @@ func TestEvidenceSourceShape(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(events), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeSubmittedAnswer(directory); err != nil {
+	if _, err := writeSubmittedAnswer(directory, "", ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err := evidenceSource(directory, "dsh", "s-1", map[string]any{
@@ -559,18 +631,18 @@ func TestEvidenceSourceShape(t *testing.T) {
 		"provider": "dsh", "identity": "s-1",
 		"native_turn": json.Number("1"), "transcript": "/t/transcript.jsonl",
 		"usage_evidence": nil,
-		"files":          proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile)),
+		"files":          proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile)),
 	}
-	if !valuesEqual(receipt, want) {
+	if !proofcodec.ValuesEqual(receipt, want) {
 		t.Fatalf("receipt = %s", mustCanonical(t, receipt))
 	}
 }
 
 func TestNativeSourceRejectsToolWorkspaceMismatch(t *testing.T) {
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
-	peerSubmitSemantics(directory, map[string]any{"status": "PASS"})
-	writeEvidence(t, directory, `{"sessionId":"s-1","turn":1}`, []string{peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})})
-	if err := writeSubmittedAnswer(directory); err != nil {
+	directory := nativeSemanticToolFixture(t)
+	peerSubmitSemantics(directory, map[string]any{"status": "PASS"}, openDSHTurn(t, directory, "s-1"))
+	completeDSHTurn(t, directory, "s-1")
+	if _, err := writeSubmittedAnswer(directory, "1", ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
 	source, err := evidenceSource(directory, "dsh", "s-1", nil)
@@ -595,7 +667,7 @@ func TestNativeSourceRejectsToolWorkspaceMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	objectOrEmpty(source["files"])[nativeToolContextFile] = proof
-	if err := verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "native tool context differs from original workspace" {
+	if _, err := verifyNativeSource(directory, source, "dsh", ExecutionServices{}); err == nil || err.Error() != "native tool context differs from original workspace" {
 		t.Fatalf("source verification accepted different tool workspace: %v", err)
 	}
 }

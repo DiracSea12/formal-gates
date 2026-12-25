@@ -5,83 +5,95 @@ package harness
 // subcommand: one child process speaks newline-delimited JSON-RPC 2.0 over
 // stdio and this adapter is the ACP client. Account authentication belongs
 // to the native CLI and its inherited environment. A dispatch is initialize,
-// session/new (session/load for a carried identity), session/set_mode when
+// session/new, session/set_mode when
 // an explicit permission mode applies, session/set_config_option
 // for a requested model or effort, and session/prompt with the issued prompt
 // text; the turn ends when the host answers stopReason "end_turn".
 //
 // Turn evidence is the original protocol traffic: every inbound frame lands
-// in native-events.jsonl verbatim through the received hook. Client-directed
+// in native-events.jsonl through the shared transport. Client-directed
 // session/request_permission calls stay pending until the controlling host
 // answers the original permission request through the shared interaction relay.
 //
-// This devin build answers session/close and session/resume with "method not
-// found" and session/load answers ACP-created sessions with -32016
-// session_not_found, so no close call is issued and ACP sessions do not
-// outlive their process; a carried identity is still attempted through
-// session/load and the host's answer classifies the typed unavailable record.
-// The Electron desktop shell (Devin.exe, devin-desktop) is never launched:
-// the only child ever spawned is `<devinExecutable> acp`.
+// Desktop discovery requires the original desktop session and permission
+// binding. The standalone ACP route owns only the CLI's own session.
 
 import (
 	"bytes"
+	"fmt"
+	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
-	"formal-gates/internal/settings"
 )
+
+var devinNative = nativeImplementation{
+	nativePaths: devinPaths,
+	options:     []nativeOptionRule{{name: "permission_mode", words: devinPermissionModes}},
+	commands: []platformCommand{
+		{name: "devin-tool-permission", arguments: 2, usage: "harness devin-tool-permission requires the original job directory and invocation endpoint", run: devinToolPermission},
+	},
+	execute:         devinExecute,
+	observe:         devinObserve,
+	verifyStart:     acpVerifyStart,
+	controllerInput: &nativeControllerToolInput{hookField: devinNativeCallField, bind: devinControllerToolCall},
+	inputFailures:   devinInputFailures,
+	interactionSpec: devinInteractions.lookup,
+	readCalls:       devinNativeCalls,
+}
 
 // devinStartupTimeout bounds ACP startup only; a prompt waits for the host to
 // finish its own turn. A variable only so tests can shorten it.
-var devinStartupTimeout = 40 * time.Second
+const devinStartupTimeout = 40 * time.Second
+
+var devinRPCInteractions = slices.Concat(acpInteractions, nativeInteractionSpecs{devinFormInteraction})
+var devinInteractions = slices.Concat(devinRPCInteractions, nativeInteractionSpecs{devinQuestionInteraction})
 
 func devinHooks() nativeHooks {
 	hooks := acpHooks("DEVIN", devinStartupTimeout)
-	hooks.classify = devinClassifySessionUnavailable
+	hooks.interactions = devinRPCInteractions
 	return hooks
 }
 
-// devinClassifySessionUnavailable is the narrow Devin error classification:
-// the host's own session_not_found answer (or a load method it does not
-// implement) for a carried identity is the typed unavailable record; never
-// treat a timeout or a model error as proof that a session was destroyed.
-func devinClassifySessionUnavailable(method string, errValue any, params map[string]any) error {
-	if method != "session/load" {
-		return nil
-	}
-	code := getOf(errValue, "code")
-	message := textOf(getOf(errValue, "message"))
-	kind := textOf(getOf(getOf(errValue, "data"), "cognition.ai/errorKind"))
-	missing := kind == "session_not_found" || strings.HasPrefix(message, "Session not found") ||
-		valuesEqual(code, -32601)
-	if missing {
-		return &sessionUnavailableError{
-			blockedError: blockedError{message: "DEVIN_SESSION_UNAVAILABLE: " + message},
-			identity:     getOrOf(params, "sessionId", ""),
-			method:       method,
-			code:         code,
+// Devin's ACP elicitation/create preserves the wire id independently of the
+// requestId, sessionId and toolCallId carried inside the original parameters.
+var devinFormInteraction = nativeInteractionSpec{
+	method: "elicitation/create",
+	project: func(record map[string]any) nativeInteractionProjection {
+		projection := nativeElicitationProjection(record)
+		projection.inputIdentity = nativeInputIdentity{Session: nativeSelectionString(record["sessionId"]), Call: nativeSelectionString(record["toolCallId"])}
+		return projection
+	},
+	requestID: func(_ map[string]any, frameID any) (string, error) {
+		if frameID == nil {
+			return "", &bindingError{message: "DEVIN_INTERACTION: original frame identity is required"}
 		}
-	}
-	return nil
+		return nativeSerializeID(frameID), nil
+	},
+	summary: func(params map[string]any) string { return textOf(params["message"]) },
+	options: func(map[string]any) any { return nativeDecisionOptions([]any{"accept", "decline", "cancel"}) },
+	body:    func(params map[string]any) map[string]any { return params },
+	reply:   nativeElicitationReply,
 }
 
 // devinCapable is Devin's handshake gate over the host's initialize answer:
 // ACP protocol version 1.
 func devinCapable(initialize any) error {
-	if !valuesEqual(getOf(initialize, "protocolVersion"), 1) {
+	if !proofcodec.ValuesEqual(getOf(initialize, "protocolVersion"), 1) {
 		return &blockedError{message: "DEVIN_CAPABILITY: ACP protocol version 1 required"}
 	}
 	return nil
 }
 
-func devinExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
-	dispatch, err := newACPDispatch(request, directory, devinCaptureBinding)
+func devinExecute(request any, directory string, probe bool, services ExecutionServices) (map[string]any, error) {
+	dispatch, err := newNativeDispatch(request, directory, devinPaths.capture)
 	if err != nil {
 		return nil, err
 	}
@@ -89,44 +101,43 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 		return devinSelectionOptions(dispatch.executable, dispatch.workspace, dispatch.environment)
 	}
 
-	// The events transcript opens before the child does: the host may send
-	// notifications ahead of the initialize answer, and every inbound frame
-	// lands verbatim through the received hook.
-	events, err := os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	defer events.Close()
-	var eventsErr error
 	hooks := devinHooks()
-	hooks.received = func(message any) {
-		if eventsErr != nil {
-			return
+	if signedGrant(request).Method == host.GrantHandoff {
+		hooks.recordRequest = func(frame map[string]any) bool { return frame["method"] == "session/prompt" }
+	}
+	hooks.received = func(message any) error {
+		if getOf(message, "method") == "session/update" && getOf(getOf(getOf(message, "params"), "update"), "status") == "failed" {
+			return verifyNativeInput(directory)
 		}
-		line, canonErr := CanonicalJSON(message)
-		if canonErr != nil {
-			eventsErr = canonErr
-			return
-		}
-		if _, err := events.Write(append(line, '\n')); err != nil {
-			eventsErr = err
-		}
+		return nil
 	}
 	var servers []any
+	var interaction net.Listener
+	argv := []string{dispatch.executable, "acp"}
 	if !probe {
-		server, err := devinToolServer(directory)
+		interaction, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		defer interaction.Close()
+		server, err := nativeToolServer(directory)
 		if err != nil {
 			return nil, err
 		}
 		servers = []any{server}
+		config, err := devinToolConfiguration(directory, server, interaction.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		argv = []string{dispatch.executable, "--config", config, "acp"}
 	}
 	session, err := dispatch.connect(acpSessionSpec{
-		prefix:  "DEVIN",
-		argv:    []string{dispatch.executable, "acp"},
-		servers: servers,
-		hooks:   hooks,
-		resume:  "session/load",
-		capable: devinCapable,
+		clientCapabilities: map[string]any{"elicitation": map[string]any{"form": map[string]any{}}},
+		prefix:             "DEVIN",
+		argv:               argv,
+		servers:            servers,
+		hooks:              hooks,
+		capable:            devinCapable,
 	})
 	if err != nil {
 		return nil, err
@@ -138,6 +149,9 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 	if err := session.configure(); err != nil {
 		return nil, err
 	}
+	if err := devinConfigurePermission(session); err != nil {
+		return nil, err
+	}
 	if probe {
 		return map[string]any{
 			"provider":     "devin",
@@ -147,90 +161,45 @@ func devinExecute(request any, directory string, probe bool, services ...Executi
 			"model_calls":  0,
 		}, nil
 	}
-	// An explicit permission_mode selects the host mode; otherwise the session
-	// retains its host mode. Business read-only policy belongs to the managed
-	// workspace tools, since Devin's ask profile excludes MCP tools.
-	// Advertised modes validate the name because set_mode accepts unknown modes.
-	mode, _ := getOrOf(request, "permission_mode", "").(string)
-	if mode != "" {
-		if advertised := nativeStringValues(getOf(getOf(session.created, "modes"), "availableModes"), "id"); len(advertised) > 0 {
-			found := false
-			for _, id := range advertised {
-				if id == mode {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return nil, &blockedError{
-					message: "DEVIN_CONFIG: host does not offer session mode " + mode,
-				}
-			}
+	serveNativeInteractions(interaction, session.client, &devinQuestionInteraction, func(input map[string]any) error {
+		if _, err := devinHookRequest(directory, input); err != nil {
+			return err
 		}
-		if _, err := session.client.request("session/set_mode",
-			map[string]any{"sessionId": session.identity, "modeId": mode}); err != nil {
-			return nil, err
+		if input["session_id"] != session.identity || input["tool_name"] != "ask_user_question" {
+			return fmt.Errorf("DEVIN_INTERACTION: original session question is required")
 		}
-	}
+		return nil
+	})
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{
 		"sessionId": session.identity, "workspace": dispatch.workspace, "selection": session.configured}); err != nil {
 		return nil, err
 	}
-	response, err := session.turn(services)
+	response, err := session.turn()
 	if err != nil {
 		return nil, err
 	}
-	if eventsErr != nil {
-		return nil, eventsErr
-	}
-	if err := session.endTurn(response); err != nil {
-		return nil, err
-	}
-	source, err := devinObserve(directory, session.identity)
-	if err != nil {
-		return nil, err
-	}
-	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
-		return nil, err
-	}
-	return source, nil
-}
-
-func devinToolServer(directory string) (map[string]any, error) {
-	server, err := nativeToolServer(directory)
-	if err != nil {
-		return nil, err
-	}
-	digest, err := CanonicalDigest(resolveNativePath(directory))
-	if err != nil {
-		return nil, err
-	}
-	// Devin retains existing server names, so each invocation names its own callback.
-	server["name"] = "formal-gates-" + digest
-	return server, nil
+	return nil, session.endTurn(response)
 }
 
 // devinObserve turns the recorded ACP traffic into the bound source receipt.
 // The terminal fact is the host's own prompt answer: one result frame carrying
 // stopReason, the session-bearing frames all bound to this session, and no
 // second terminal result after it.
-func devinObserve(directory string, identity any) (map[string]any, error) {
+func devinObserve(directory string, services ExecutionServices) (map[string]any, error) {
+	acknowledged, request, err := readACPRecoveryInputs(directory, "DEVIN")
+	if err != nil {
+		return nil, err
+	}
+	identity := getOf(acknowledged, "identity")
 	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 	if err != nil {
 		return nil, err
 	}
-	if !valuesEqual(getOf(source, "sessionId"), identity) {
+	if !proofcodec.ValuesEqual(getOf(source, "sessionId"), identity) {
 		return nil, &blockedError{message: "DEVIN_BINDING: native source does not match the session"}
 	}
-	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
-	if err != nil {
-		return nil, err
-	}
-	if !valuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
+	if !proofcodec.ValuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
 		return nil, &blockedError{message: "DEVIN_BINDING: workspace changed"}
-	}
-	if requested, _ := getOf(request, "identity").(string); requested != "" && requested != identity {
-		return nil, &blockedError{message: "DEVIN_BINDING: resumed native session identity changed"}
 	}
 	var terminal map[string]any
 	err = forEachNativeEvent(directory, func(value any) error {
@@ -238,7 +207,7 @@ func devinObserve(directory string, identity any) (map[string]any, error) {
 		if !ok {
 			return &blockedError{message: "DEVIN_NATIVE: native message is not an object"}
 		}
-		if session, _ := getOf(getOf(frame, "params"), "sessionId").(string); session != "" && !valuesEqual(session, identity) {
+		if session, _ := getOf(getOf(frame, "params"), "sessionId").(string); session != "" && !proofcodec.ValuesEqual(session, identity) {
 			return &blockedError{message: "DEVIN_BINDING: mixed native session identities"}
 		}
 		if isLiveMethod(frame["method"]) {
@@ -260,82 +229,58 @@ func devinObserve(directory string, identity any) (map[string]any, error) {
 	if terminal == nil {
 		return nil, &blockedError{message: "DEVIN_RESULT: terminal prompt result is missing"}
 	}
-	if !valuesEqual(terminal["stopReason"], "end_turn") {
-		return nil, &blockedError{message: "DEVIN_RESULT: native turn was not completed: " + textOf(terminal["stopReason"])}
+	if !proofcodec.ValuesEqual(terminal["stopReason"], "end_turn") {
+		reason, _ := terminal["stopReason"].(string)
+		return nil, &blockedError{message: "DEVIN_RESULT: native turn was not completed: " + textOf(terminal["stopReason"]), model: reason != "" && reason != "cancelled"}
 	}
 	selection := getOf(source, "selection")
-	for _, name := range []string{"model", "reasoning_effort"} {
-		requested, _ := getOrOf(request, name, "").(string)
-		if requested == "" {
-			continue
-		}
-		selected, _ := getOf(selection, name).(string)
-		if selected != requested {
-			return nil, &blockedError{message: "DEVIN_BINDING: native model selection differs"}
-		}
+	if err := checkACPSelection(request, selection, "DEVIN_BINDING: native model selection differs"); err != nil {
+		return nil, err
 	}
-	if err := writeSubmittedAnswer(directory); err != nil {
+	mode := requestOption(request, "permission_mode")
+	if mode != "" && getOf(selection, "mode") != mode {
+		return nil, &blockedError{message: "DEVIN_BINDING: native permission mode differs"}
+	}
+	submission, err := writeSubmittedAnswer(directory, "", services)
+	if err != nil {
 		return nil, err
 	}
 	var usage any
 	if terminal["usage"] != nil {
 		usage = []any{map[string]any{"event": "session/prompt", "usage": terminal["usage"]}}
 	}
-	return evidenceSource(directory, "devin", identity, map[string]any{
-		"selection":      selection,
+	return submission.evidenceSource(directory, "devin", identity, map[string]any{
+		"selection":      getOrOf(acknowledged, "selection", map[string]any{}),
 		"native_result":  terminal,
 		"usage_evidence": usage,
 		"transcript":     filepath.Join(directory, "native-events.jsonl"),
-	})
-}
-
-// Recovery retains the original session, workspace and host selection.
-func devinReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
-	recover := func() (map[string]any, error) {
-		identity, _, err := readACPRecoveryInputs(directory, "DEVIN")
-		if err != nil {
-			return nil, err
-		}
-		source, err := devinObserve(directory, getOf(identity, "identity"))
-		if err != nil {
-			return nil, err
-		}
-		source["selection"] = getOrOf(identity, "selection", map[string]any{})
-		return source, nil
-	}
-	return recoverNativeSource(directory, process, "DEVIN", recover)
+	}, services)
 }
 
 // devinSelectionOptions is the honest model catalogue: the CLI's own
 // `models list --format json` output, never ACP config options and never an
-// invented list. An unauthenticated account, a missing executable or an
-// unparseable answer reports an empty catalogue whose source names the
-// observed reason.
+// invented list. An unauthenticated account, a missing executable or a
+// malformed answer reports the platform's original failure text.
 func devinSelectionOptions(executable, workspace string, environment map[string]string) (map[string]any, error) {
 	catalogue := host.SelectionCatalogue{Source: "devin models list --format json"}
-	cmd := exec.Command(executable, "models", "list", "--format", "json")
-	cmd.Dir = workspace
-	cmd.Env = nativeChildEnvironment(environment)
+	cmd := nativeCommand([]string{executable, "models", "list", "--format", "json"}, workspace, environment)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		reason := strings.TrimSpace(stderr.String())
-		if reason == "" {
-			reason = err.Error()
-		}
-		catalogue.Source += ": " + reason
-		return map[string]any{"selection_options": catalogue, "model_calls": 0}, nil
+		return nil, &blockedError{message: "DEVIN_MODELS: " + err.Error() + "\n" + nativeLogExcerpt(bytes.NewReader(stderr.Bytes()), int64(stderr.Len())), host: true}
 	}
 	value, err := decodeNativeJSON(out)
 	if err != nil {
-		catalogue.Source += ": unparseable output"
-		return map[string]any{"selection_options": catalogue, "model_calls": 0}, nil
+		return nil, &blockedError{message: "DEVIN_MODELS: " + err.Error() + "\n" + nativeLogExcerpt(bytes.NewReader(out), int64(len(out))), host: true}
 	}
 	catalogue.Models = devinListedModels(value)
-	if len(catalogue.Models) == 0 {
-		catalogue.Source += ": no models reported"
+	option := host.SelectionOption{ID: "permission_mode", Label: "原生权限模式", Kind: "select"}
+	for _, mode := range devinPermissionModes {
+		option.Choices = append(option.Choices, host.SelectionOptionValue{Value: mode, Label: mode})
 	}
+	catalogue.Options = append(catalogue.Options, option)
+	catalogue.Source = nativeSelectionSource(catalogue, out, stderr.Bytes())
 	return map[string]any{"selection_options": catalogue, "model_calls": 0}, nil
 }
 
@@ -359,7 +304,10 @@ func devinListedModels(value any) []host.ModelOption {
 				if label == "" {
 					label = uid
 				}
-				number := func(key string) int { n, _ := strconv.Atoi(textOf(typed[key])); return n }
+				number := func(key string) int {
+					value, _ := strconv.Atoi(textOf(typed[key]))
+					return value
+				}
 				out = append(out, host.ModelOption{Value: uid, Label: label, Family: family, FamilyLabel: familyLabel, ContextTokens: number("max_context_tokens"), OutputTokens: number("max_output_tokens")})
 				return
 			}
@@ -376,47 +324,97 @@ func devinListedModels(value any) []host.ModelOption {
 	return out
 }
 
-var devinCaptureBinding = nativeCapture(devinResolvePaths, devinConfiguredBinding)
+var devinPaths = nativePaths{provider: "devin", program: devinProgram}
 
-func devinResolvePaths(native, sources map[string]string) error {
-	executable := settings.Values{Native: native}.NativeString("devinExecutable")
-	path, executableSource, err := nativeExecutablePath(executable)
-	if err != nil && executable == "devin" {
-		// The desktop bundle ships the standalone agent at one fixed location
-		// inside its own resources tree; the devin-desktop launcher on PATH is
-		// only the anchor that names the install root, never a candidate.
-		for _, name := range []string{"devin", "devin.exe"} {
-			if candidate, _, ok := nativeAnchorLaunch([]string{"devin-desktop"}, "..", "resources", "app", "extensions", "windsurf", "devin", "bin", name); ok {
-				path, executableSource, err = candidate, "desktop bundle", nil
-				break
-			}
-		}
+const devinDesktopUnavailable = "DEVIN_DESKTOP_EXECUTION_UNAVAILABLE: Devin Desktop's public interface does not expose the session and permission binding required by this plugin"
+const devinBundledCLIDirectory = "resources/app/extensions/windsurf/devin/bin"
+const devinMacDesktopLauncher = "Resources/app/bin/devin-desktop"
+
+func devinDesktopFromPath() bool {
+	var relative []string
+	switch runtime.GOOS {
+	case "windows":
+		relative = []string{"..", "Devin.exe"}
+	case "darwin":
+		relative = []string{"..", "..", "..", "Info.plist"}
+	case "linux":
+		relative = []string{"..", "devin-desktop"}
+	default:
+		return false
 	}
-	if err != nil {
-		return &blockedError{message: "DEVIN_UNAVAILABLE: devin is not on PATH"}
-	}
-	recordNativePaths(native, sources,
-		map[string]string{"devinExecutable": resolveNativePath(path)},
-		map[string]string{"devinExecutable": executableSource})
-	return nil
+	_, _, found := nativeAnchorLaunch([]string{"devin-desktop"}, relative...)
+	return found
 }
 
-func devinConfiguredBinding(config settings.Values) (map[string]any, error) {
-	executable := config.Native["devinExecutable"]
-	if executable == "" {
-		return nil, &blockedError{message: "DEVIN_CONFIG: frozen native paths required"}
+func devinDesktopInstalled() bool {
+	if devinDesktopFromPath() {
+		return true
 	}
-	binding, err := buildCaptureBinding("devin", map[string]any{"executable": executable})
+	switch runtime.GOOS {
+	case "windows":
+		if nativeInstalledExecutable("Devin", "Devin.exe") != "" {
+			return true
+		}
+		for _, root := range []string{filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs"), os.Getenv("ProgramFiles")} {
+			if filepath.IsAbs(root) && nativeRegularFile(filepath.Join(root, "Devin", "Devin.exe")) {
+				return true
+			}
+		}
+	case "darwin":
+		launcher := filepath.Join("Applications", "Devin.app", "Contents", filepath.FromSlash(devinMacDesktopLauncher))
+		if nativeRegularFile(filepath.Join("/", launcher)) {
+			return true
+		}
+		home, err := os.UserHomeDir()
+		return err == nil && nativeRegularFile(filepath.Join(home, launcher))
+	case "linux":
+		return nativeRegularFile("/usr/share/devin-desktop/devin-desktop")
+	}
+	return false
+}
+
+func devinDesktopCommand(path string) bool {
+	directory := filepath.Dir(path)
+	switch strings.ToLower(filepath.Base(path)) {
+	case "devin-desktop", "devin-desktop.cmd", "devin-desktop.exe":
+		return true
+	case "devin", "devin.exe":
+		if strings.HasSuffix(strings.ToLower(filepath.ToSlash(directory)), "/"+devinBundledCLIDirectory) {
+			return true
+		}
+		if runtime.GOOS == "windows" {
+			return nativeRegularFile(filepath.Join(directory, "bin", "devin-desktop.cmd"))
+		}
+	}
+	return runtime.GOOS == "darwin" && filepath.Base(directory) == "MacOS" &&
+		nativeRegularFile(filepath.Join(directory, "..", filepath.FromSlash(devinMacDesktopLauncher)))
+}
+
+func devinExecutablePath(executable string, desktopInstalled func() bool) (string, string, error) {
+	path, source, err := nativeCLIOnly(executable, devinDesktopCommand, desktopInstalled, "devin")
+	if err == host.ErrNativeProgramRecognized {
+		return "", "", &blockedError{message: devinDesktopUnavailable, programRecognized: true}
+	}
 	if err != nil {
-		return nil, err
+		return "", "", &blockedError{message: "DEVIN_UNAVAILABLE: devin is not on PATH"}
 	}
-	home, _, err := nativeUserHome("")
-	if err != nil {
-		return nil, err
-	}
-	binding["environment"] = map[string]any{"HOME": resolveNativePath(home)}
-	if runtime.GOOS == "windows" {
-		binding["environment"].(map[string]any)["USERPROFILE"] = resolveNativePath(home)
-	}
-	return binding, nil
+	return resolveNativePath(path), source, nil
+}
+
+func devinProgram(native map[string]string) (nativeFound, error) {
+	path, source, err := devinExecutablePath(native["devinExecutable"], devinDesktopInstalled)
+	return nativeFound{"devinExecutable": {path, source}}, err
+}
+
+func devinNativeCalls(directory, identity string) ([]host.InvocationToolCall, error) {
+	return acpNativeCalls(directory, identity, func(update any) (string, string) {
+		name, _ := getOf(update, "name").(string)
+		meta := getOf(update, "_meta")
+		if original, ok := getOf(meta, "cognition.ai/inferenceToolName").(string); ok {
+			name = original
+		} else if original, ok := getOf(meta, "cognition.ai/toolName").(string); ok {
+			name = original
+		}
+		return "", name
+	})
 }

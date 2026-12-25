@@ -15,8 +15,30 @@ import (
 
 	"formal-gates/internal/harness"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	readline "github.com/nyaosorg/go-readline-ny"
 	"github.com/nyaosorg/go-readline-ny/keys"
 )
+
+// Acquire the actual console before observing writes to the admitted form.
+func observeTerminalForm(streams IO, form *harness.Form, order []string, observer io.Writer) (err error) {
+	reader, finish, err := workflowTerminalReader(streams)
+	if err != nil {
+		return err
+	}
+	defer func() { finish(err) }()
+	streams.Stderr = io.MultiWriter(streams.Stderr, observer)
+	return readWorkflowTerminalFields(streams, reader, form, order)
+}
+
+func waitForTerminalPrompt(t *testing.T, ready <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the terminal did not display the original prompt")
+	}
+}
 
 // The opt-in fixture uses the actual terminal protocol and keyboard reader.
 // Its responses concern only these isolated forms, not a formal workflow run.
@@ -43,7 +65,7 @@ func TestWorkflowTerminalInputSerializesCompleteChildForms(t *testing.T) {
 			}
 			return written, err
 		})
-		streams := IO{Context: ctx, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: io.MultiWriter(os.Stdout, observed), terminal: newWorkflowTerminal(ctx, cancel, os.Stdin)}
+		streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, terminal: newWorkflowTerminal(ctx, cancel, os.Stdin)}
 		form := func(message, choice string) *harness.Form {
 			return &harness.Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"choice": map[string]any{"type": "string", "title": "Choice", "enum": []string{choice}, "enumNames": []string{"Original " + choice}},
@@ -58,9 +80,9 @@ func TestWorkflowTerminalInputSerializesCompleteChildForms(t *testing.T) {
 			fmt.Fprintln(os.Stdout, "\nInput fixture: paste four lines: one / two spaces + exact one + two spaces / two / two spaces + exact two + two spaces.")
 		}
 		firstDone, secondDone := make(chan error, 1), make(chan error, 1)
-		go func() { firstDone <- readTerminalWorkflowForm(streams, first, []string{"choice", "text"}) }()
-		<-ready
-		go func() { secondDone <- readTerminalWorkflowForm(streams, second, []string{"choice", "text"}) }()
+		go func() { firstDone <- observeTerminalForm(streams, first, []string{"choice", "text"}, observed) }()
+		waitForTerminalPrompt(t, ready)
+		go func() { secondDone <- observeTerminalForm(streams, second, []string{"choice", "text"}, observed) }()
 		errFirst, errSecond := <-firstDone, <-secondDone
 		cancel()
 		if err := streams.terminal.Close(); err != nil {
@@ -102,20 +124,19 @@ func TestWorkflowTerminalCancelledReadRejectsLateAnswer(t *testing.T) {
 	ready := make(chan struct{})
 	var once sync.Once
 	out := reviewConfirmationWriter(func(body []byte) (int, error) {
-		n, err := os.Stdout.Write(body)
 		if bytes.Contains(body, []byte("Choice")) {
 			once.Do(func() { close(ready) })
 		}
-		return n, err
+		return len(body), nil
 	})
-	streams := IO{Context: ctx, Stdin: os.Stdin, Stderr: out, terminal: newWorkflowTerminal(ctx, cancel, os.Stdin)}
+	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdin: os.Stdin, Stderr: os.Stderr, terminal: newWorkflowTerminal(ctx, cancel, os.Stdin)}
 	defer streams.terminal.Close()
 	form := harness.Form{Message: "Isolated terminal cancellation", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"choice": map[string]any{"type": "string", "title": "Choice", "enum": []string{"approve"}},
 	}, "required": []string{"choice"}}}
 	done := make(chan error, 1)
-	go func() { done <- readTerminalWorkflowForm(streams, &form, []string{"choice"}) }()
-	<-ready
+	go func() { done <- observeTerminalForm(streams, &form, []string{"choice"}, out) }()
+	waitForTerminalPrompt(t, ready)
 	time.Sleep(100 * time.Millisecond)
 	cancel()
 	select {
@@ -164,17 +185,16 @@ func TestWorkflowTerminalCancelledChildPreservesNextInput(t *testing.T) {
 	ready := make(chan struct{})
 	var once sync.Once
 	out := reviewConfirmationWriter(func(body []byte) (int, error) {
-		n, err := os.Stdout.Write(body)
 		if bytes.Contains(body, []byte("Cancelled child choice")) {
 			once.Do(func() { close(ready) })
 		}
-		return n, err
+		return len(body), nil
 	})
-	streams := IO{Context: child, Stdin: os.Stdin, Stderr: out, terminal: session}
+	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: child, Stdin: os.Stdin, Stderr: os.Stderr, terminal: session}
 	form := harness.Form{Message: "Child cancels automatically; do not type yet.", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"choice": map[string]any{"type": "string", "title": "Cancelled child choice", "enum": []string{"approve"}}}, "required": []string{"choice"}}}
 	done := make(chan error, 1)
-	go func() { done <- readTerminalWorkflowForm(streams, &form, []string{"choice"}) }()
-	<-ready
+	go func() { done <- observeTerminalForm(streams, &form, []string{"choice"}, out) }()
+	waitForTerminalPrompt(t, ready)
 	select {
 	case err := <-done:
 		t.Fatal("terminal did not remain in its original input wait", err)
@@ -214,5 +234,103 @@ func TestWorkflowTerminalCancelledChildPreservesNextInput(t *testing.T) {
 	var answer struct{ Text string }
 	if err := json.Unmarshal(next.Content, &answer); err != nil || answer.Text != "first-next-line" {
 		t.Fatal("a closed reader stole the next owner's first input", answer.Text, err)
+	}
+}
+
+// Native key events feed the same editor as the real terminal reader.
+func TestWorkflowTerminalConfirmationUsesAcceptDeclineAndOptionalNote(t *testing.T) {
+	if !userTerminal(os.Stdout) {
+		t.Skip("keyboard editor requires a console; run the compiled test binary in a terminal")
+	}
+	for _, tc := range []struct{ keys, action, note string }{{"1\n\n", "accept", ""}, {"2\n  稍后处理  \n", "decline", "  稍后处理  "}, {"0\n", "cancel", ""}} {
+		t.Run(tc.action, func(t *testing.T) {
+			ctx := context.Background()
+			var out bytes.Buffer
+			reader := interactionKeyboard(tc.keys)
+			form := harness.ConfirmationForm("当前操作")
+			err := readWorkflowTerminalFields(IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stderr: &out}, reader, &form, []string{"reason"})
+			if tc.action == "cancel" {
+				if !errors.Is(err, errUserControlCancelled) {
+					t.Fatal(err)
+				}
+				return
+			}
+			action, note, err := workflowConfirmationAnswer(&form, err)
+			visible := ansi.Strip(out.String())
+			if err != nil || action != tc.action || note != tc.note || strings.ContainsAny(visible, "？?") || strings.Contains(visible, "本次操作") || !strings.Contains(visible, "说明（选填） — 可留空。只供参考，不改变所选结果。") {
+				t.Fatal(action, note, err, out.String())
+			}
+		})
+	}
+}
+
+func TestNativeQuestionTerminalCancelKeepsSharedInput(t *testing.T) {
+	if !userTerminal(os.Stdin) || !userTerminal(os.Stdout) {
+		t.Skip("keyboard editor requires a console; run the compiled test binary in a terminal")
+	}
+	root, stop := context.WithCancel(context.Background())
+	terminal := newWorkflowTerminal(root, stop, os.Stdin)
+	defer func() { stop(); _ = terminal.Close() }()
+	streams := IO{Context: root, Stdin: os.Stdin, Stderr: os.Stderr, terminal: terminal}
+	form := func() *harness.Form {
+		return &harness.Form{Message: "Original native choice", RequestedSchema: map[string]any{
+			"properties": map[string]any{"choice": map[string]any{"type": "string", "enum": []string{"original"}}},
+			"required":   []string{"choice"},
+		}}
+	}
+	read := workflowNativeForm(streams)
+	terminal.pending = []uv.Event{uv.PasteEvent{Content: "\n1\n"}}
+	first := form()
+	if err := read(first); err != nil || first.Action != "cancel" || len(first.Content) != 0 || root.Err() != nil {
+		t.Fatal("explicit native cancellation stopped the shared terminal or produced content", first, root.Err(), err)
+	}
+	second := form()
+	if err := read(second); err != nil || string(second.Content) != `{"choice":"original"}` {
+		t.Fatal("the next native decision lost its original input", second, err)
+	}
+}
+
+func TestNativeQuestionTerminalInterruptedReadLeavesOriginalDecisionOpen(t *testing.T) {
+	if !userTerminal(os.Stdout) {
+		t.Skip("keyboard editor requires a console; run the compiled test binary in a terminal")
+	}
+	for _, tc := range []struct {
+		name   string
+		events []uv.Event
+		want   error
+	}{
+		{name: "disconnected", want: io.EOF},
+		{name: "interrupted", events: []uv.Event{uv.KeyPressEvent{Code: 'c', Mod: uv.ModCtrl}}, want: readline.CtrlC},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			disconnected := make(chan struct{})
+			close(disconnected)
+			keyboard := &workflowTerminal{ctx: context.Background(), output: os.Stdout, done: disconnected, pending: tc.events}
+			form := harness.Form{Message: "Original native choice", RequestedSchema: map[string]any{
+				"properties": map[string]any{"choice": map[string]any{"type": "string", "enum": []string{"original"}}},
+				"required":   []string{"choice"},
+			}}
+			err := readWorkflowTerminalFields(IO{Stderr: &output}, keyboard, &form, []string{"choice"})
+			if !errors.Is(err, tc.want) || form.Action != "" || len(form.Content) != 0 {
+				t.Fatal("interrupted input became an explicit keyboard response", form, err)
+			}
+		})
+	}
+}
+
+func TestWorkflowTerminalOptionalReasonRequiresExplicitConfirmationMarker(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, marked := range []bool{false, true} {
+		form := harness.ConfirmationForm("当前操作")
+		if !marked {
+			delete(form.RequestedSchema, "x-formal-gates-confirmation")
+		}
+		var out bytes.Buffer
+		err := readWorkflowTerminalFields(IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stderr: &out}, &workflowTerminal{}, &form, []string{"reason"})
+		if !errors.Is(err, context.Canceled) || strings.Contains(out.String(), "1 接受 / 2 拒绝") != marked {
+			t.Fatal("terminal inferred confirmation from the reason field", marked, out.String(), err)
+		}
 	}
 }

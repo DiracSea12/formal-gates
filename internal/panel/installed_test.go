@@ -6,6 +6,7 @@ import (
 
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
+	"formal-gates/internal/validate/nativefixture"
 )
 
 func executionPlatformNames() []string {
@@ -18,25 +19,6 @@ func executionPlatformNames() []string {
 	return platforms
 }
 
-// nativeFixtureValues binds one platform's own native configuration fields so
-// its resolver sees a complete path-only configuration.
-func nativeFixtureValues(t *testing.T, provider string, fixture host.NativeFixture) map[string]string {
-	t.Helper()
-	adapter, err := host.LookupAdapter(provider)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binder, ok := adapter.(host.NativeFixtureProvider)
-	if !ok {
-		t.Fatalf("native path fixture unavailable for %q", provider)
-	}
-	values, err := binder.FixtureNativePaths(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return values
-}
-
 func TestInstalledExecutablesFollowPATHVerdicts(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
@@ -47,8 +29,8 @@ func TestInstalledExecutablesFollowPATHVerdicts(t *testing.T) {
 	}
 	// A configured absolute executable path is its own installed proof; a
 	// configured name missing from PATH is not.
-	native := nativeFixtureValues(t, "devin", host.NativeFixture{Executable: os.Args[0]})
-	for field, value := range nativeFixtureValues(t, "codex", host.NativeFixture{Executable: "formal-gates-definitely-missing-executable-name"}) {
+	native := testkit.NativeFixturePaths(t, "devin", nativefixture.Options{Executable: os.Args[0]})
+	for field, value := range testkit.NativeFixturePaths(t, "codex", nativefixture.Options{Executable: "formal-gates-definitely-missing-executable-name"}) {
 		native[field] = value
 	}
 	installed := installedExecutables(native, platforms)
@@ -73,11 +55,11 @@ func TestZCodeInstallationFollowsItsDispatchResolution(t *testing.T) {
 		return
 	}
 	platforms := executionPlatformNames()
-	// The platform materializes the script its dispatch resolution requires,
+	// The fixture materializes the script dispatch resolution requires,
 	// and an absolute stand-in executable keeps the test independent of the
 	// machine's own node install.
 	scriptDir := t.TempDir()
-	native := nativeFixtureValues(t, "zcode", host.NativeFixture{Executable: os.Args[0], ScriptDir: scriptDir})
+	native := testkit.NativeFixturePaths(t, "zcode", nativefixture.Options{Executable: os.Args[0], ScriptDir: scriptDir})
 	if installed := installedExecutables(native, platforms); !installed["zcode"] {
 		t.Fatalf("zcode dispatch resolution was ignored: %+v", installed)
 	}

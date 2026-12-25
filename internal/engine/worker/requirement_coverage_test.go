@@ -6,30 +6,31 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/protocol"
+	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
 
-func requirementInput(handler string) protocol.WorkerInput {
+func requirementInput(handler string) workflow.WorkerInput {
 	points := []requirement.Point{
 		{ID: "AC-001", RequirementID: "REQ-001", Requirement: "Both valid and invalid input retain the public contract", Source: "confirmed user request", Text: "Valid input returns the value", Oracle: "actual value"},
 		{ID: "AC-002", RequirementID: "REQ-001", Requirement: "Both valid and invalid input retain the public contract", Source: "confirmed user request", Text: "Invalid input returns an error", Oracle: "actual error"},
 	}
-	return protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: OutputCodec, Handler: handler, Provider: "host", Pending: protocol.PendingAction{ActionID: "issued", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "Confirmed complete input contract"}, RequirementPoints: points, Validation: &protocol.ValidationInput{}}
+	return workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: OutputCodec, Handler: handler, Provider: "host", Pending: workflow.PendingAction{ActionID: "issued", AttemptID: "attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "Confirmed complete input contract"}, RequirementPoints: points, Validation: &workflow.ValidationInput{}}
 }
 
 func TestRequirementCompletionBindsOriginalPointsAcrossRecovery(t *testing.T) {
 	input := requirementInput("engine.development.batch.v6")
-	input.Validation.Development = &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "input", RequirementPoints: []string{"AC-001", "AC-002"}, DoD: []protocol.DevelopmentCriterion{{ID: "criterion", Description: "Input behavior"}}}}
+	input.Validation.Development = &workflow.DevelopmentInput{Batch: developmentplan.DevelopmentBatch{ID: "input", RequirementPoints: []string{"AC-001", "AC-002"}, DoD: []developmentplan.DevelopmentCriterion{{ID: "criterion", Description: "Input behavior"}}}}
 	raw := []byte(`{"summary":"Implemented the confirmed input contract","completion":{"dod":["Both paths tested"],"handoff":"Ready","requirements":["Public result matches the requested value","Public error matches the requested rejection"]}}`)
 	original, err := DecodeResultWithPaths(input, "result", raw, "actual-output", []string{"input.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	frozen, _ := json.Marshal(input)
-	var recovered protocol.WorkerInput
+	var recovered workflow.WorkerInput
 	if err := json.Unmarshal(frozen, &recovered); err != nil {
 		t.Fatal(err)
 	}
@@ -51,21 +52,12 @@ func TestRequirementCompletionBindsOriginalPointsAcrossRecovery(t *testing.T) {
 	if err != nil || continuation.Result.Validation.Status != "CONTINUE" || continuation.Result.Validation.Development.Completion != nil {
 		t.Fatalf("unfinished point was represented as completion: %v", err)
 	}
-	schema, err := ResultSchema(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	completion := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["completion"].(map[string]any)
-	rows := completion["properties"].(map[string]any)["requirements"].(map[string]any)
-	if rows["minItems"] != 2 || rows["maxItems"] != 2 {
-		t.Fatal("completion schema lost exact scope or parent requirement semantics")
-	}
 }
 
 func TestGateRequirementDecisionsRetainFindingSeverity(t *testing.T) {
 	input := requirementInput("engine.gate.v3")
-	input.Validation.Gate = &protocol.GateInput{Gate: "implementation"}
-	raw := []byte(`{"findings":[{"severity":"P2","message":"Bounded input issue"}],"requirements":[{"status":"PASS","evidence":"Public valid path inspected"},{"status":"FAIL","evidence":"The documented invalid path has bounded impact","findings":[1]}]}`)
+	input.Validation.Gate = &workflow.GateInput{Gate: "implementation"}
+	raw := []byte(`{"findings":[{"title":"Bounded input issue","severity":"P2","message":"Bounded input issue","actualError":"The documented invalid input path has an incorrect outcome.","deferralImpact":"Only invalid input is affected; the valid path still works.","suggestedChange":"Make invalid input follow the documented rejection behavior."}],"requirements":[{"status":"PASS","evidence":"Public valid path inspected"},{"status":"FAIL","evidence":"The documented invalid path has bounded impact","findings":[1]}]}`)
 	original, err := DecodeResultWithPaths(input, "result", raw, "actual-review", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -88,13 +80,13 @@ func TestGateRequirementDecisionsRetainFindingSeverity(t *testing.T) {
 
 func TestPlanRequirementAssignmentsUsePublishedPointOrder(t *testing.T) {
 	input := requirementInput("engine.readiness.plan.v6")
-	input.Review = &protocol.WorkerReviewInput{Action: review.StartReadiness}
+	input.Review = &workflow.WorkerReviewInput{Action: review.StartReadiness}
 	raw := []byte(`{"reason":"One input contract","verificationTier":"FINAL","batches":[{"deliverable":"Input contract","requirements":[2,1]}]}`)
 	var plan Granularity
 	if err := json.Unmarshal(raw, &plan); err != nil {
 		t.Fatal(err)
 	}
-	result, err := DecodeGranularity(input, &plan, nil, nil, false)
+	result, err := decodeGranularity(input, &plan, nil, nil, false, &developmentplan.ProposalReferences{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,26 +98,27 @@ func TestPlanRequirementAssignmentsUsePublishedPointOrder(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"batches":[{"reuse":1,"risk":"Invalid input impact"}]}`), &revision); err != nil {
 		t.Fatal(err)
 	}
-	changed, err := DecodeGranularity(input, &revision, nil, nil, false)
+	changed, err := decodeGranularity(input, &revision, nil, nil, false, &developmentplan.ProposalReferences{})
 	if err != nil || !reflect.DeepEqual(changed.Batches[0].RequirementPoints, result.Batches[0].RequirementPoints) {
 		t.Fatalf("unchanged assignment was rewritten: %v", err)
 	}
 	input.Handler, input.Review = "engine.development.batch.v6", nil
-	input.Validation.Development = &protocol.DevelopmentInput{Batch: changed.Batches[0]}
+	input.Validation.Development = &workflow.DevelopmentInput{Batch: changed.Batches[0]}
 	catalog, err := prompts.LoadPromptCatalog("../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	material, err := Render(input, catalog)
-	if err != nil {
+	if _, err := renderFixture(input, catalog); err != nil {
 		t.Fatal(err)
 	}
-	completion := material.ResultSchema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["completion"].(map[string]any)
-	rows := completion["properties"].(map[string]any)["requirements"].(map[string]any)["prefixItems"].([]any)
+	completion := publishedFields(t, input)["completion"].(map[string]any)["properties"].(map[string]any)
+	if !strings.Contains(completion["requirements"].(map[string]any)["description"].(string), "按 context 的 points 顺序") {
+		t.Fatal("completion format does not name the published point order")
+	}
 	_, sections := contextBytes(t, input)
 	for i, point := range input.RequirementPoints {
-		if !reflect.DeepEqual(sections["points"][i], point) || !strings.Contains(rows[i].(map[string]any)["description"].(string), "context points") {
-			t.Fatal("published point order or required evidence was lost")
+		if !reflect.DeepEqual(sections["points"][i], point) {
+			t.Fatal("published point order was lost")
 		}
 	}
 	completed, err := DecodeResultWithPaths(input, "result", []byte(`{"summary":"Implemented both input paths","completion":{"dod":[],"handoff":"Ready","requirements":["Actual valid result","Actual invalid error"]}}`), "actual-output", []string{"input.go"})
@@ -140,12 +133,12 @@ func TestPlanRequirementAssignmentsUsePublishedPointOrder(t *testing.T) {
 
 func TestRequirementMaterialsKeepQualityAndHonestExecutionDuties(t *testing.T) {
 	input := requirementInput("engine.development.batch.v6")
-	input.Validation.Development = &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "input", RequirementPoints: []string{"AC-001", "AC-002"}}}
+	input.Validation.Development = &workflow.DevelopmentInput{Batch: developmentplan.DevelopmentBatch{ID: "input", RequirementPoints: []string{"AC-001", "AC-002"}}}
 	catalog, err := prompts.LoadPromptCatalog("../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	material, err := Render(input, catalog)
+	material, err := renderFixture(input, catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +151,7 @@ func TestRequirementMaterialsKeepQualityAndHonestExecutionDuties(t *testing.T) {
 			t.Fatal("on-demand original point omitted", required)
 		}
 	}
-	for _, required := range []string{"正确性", "可读性", "可维护性", "不能声称 QA 实测通过"} {
+	for _, required := range []string{"正确性", "可读性", "可维护性", "没有执行事实的检查和 QA，以及修复后还没复验的检查，都写待验证"} {
 		if !strings.Contains(material.Prompt, required) {
 			t.Fatal("independent engineering duty missing", required)
 		}
@@ -168,8 +161,8 @@ func TestRequirementMaterialsKeepQualityAndHonestExecutionDuties(t *testing.T) {
 
 func TestRepairCompletionCoversOnlyConfirmedAffectedContribution(t *testing.T) {
 	input := requirementInput("engine.repair.v7")
-	input.Validation.Repair = &protocol.RepairInput{}
-	raw := []byte(`{"summary":"Restored invalid input rejection","granularityReview":{"reason":"One affected path","verificationTier":"FINAL","batches":[{"deliverable":"Invalid input path","requirements":[2],"dod":[{"description":"Invalid input rejection restored"}]}]},"completion":{"dod":["Original failure restored"],"handoff":"Ready","requirements":["Actual invalid input error restored"]}}`)
+	input.Validation.Repair = &workflow.RepairInput{}
+	raw := []byte(`{"summary":"Restored invalid input rejection","granularityReview":{"reason":"One affected path","verificationTier":"FINAL","batches":[{"executionRequirements":["WORKSPACE"],"subtasks":[{"description":"Restore rejection"}],"deliverable":"Invalid input path","publicEntry":"app","interfaces":"app output","stateBoundary":"none","risk":"local","rollback":"revert","recovery":"resume","handoff":"ready","contextCost":"one duty","requirements":[2],"dod":[{"description":"Invalid input rejection restored"}]}]},"completion":{"dod":["Original failure restored"],"handoff":"Ready","requirements":["Actual invalid input error restored"]}}`)
 	event, err := DecodeResultWithPaths(input, "result", raw, "actual-repair", []string{"input.go"})
 	if err != nil {
 		t.Fatal(err)
@@ -178,21 +171,11 @@ func TestRepairCompletionCoversOnlyConfirmedAffectedContribution(t *testing.T) {
 	if len(results) != 1 || results[0].PointID != "AC-002" || results[0].Evidence != "Actual invalid input error restored" {
 		t.Fatalf("repair expanded beyond the selected original obligation: %+v", results)
 	}
-	schema, err := ResultSchema(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	alternatives := schema["anyOf"].([]any)
-	completed := alternatives[len(alternatives)-1].(map[string]any)
-	rows := completed["properties"].(map[string]any)["completion"].(map[string]any)["properties"].(map[string]any)["requirements"].(map[string]any)
-	if rows["prefixItems"] != nil || rows["minItems"] != nil || rows["maxItems"] != nil {
-		t.Fatal("first repair completion was frozen to the whole choice inventory")
-	}
 }
 
 func TestStandaloneRepairRequiresActualAffectedPointEvidence(t *testing.T) {
 	input := requirementInput("engine.repair.v7")
-	input.Validation.Repair = &protocol.RepairInput{RequiredPoints: input.RequirementPoints[1:]}
+	input.Validation.Repair = &workflow.RepairInput{RequiredPoints: input.RequirementPoints[1:]}
 	if _, err := DecodeResultWithPaths(input, "result", []byte(`{"summary":"Restored invalid input rejection"}`), "actual-repair", []string{"input.go"}); err == nil {
 		t.Fatal("standalone repair accepted summary-only completion without actual affected point evidence")
 	}
@@ -206,21 +189,13 @@ func TestStandaloneRepairRequiresActualAffectedPointEvidence(t *testing.T) {
 		t.Fatalf("standalone evidence lost its exact original duty: %+v", development)
 	}
 	frozen, _ := json.Marshal(input)
-	var recovered protocol.WorkerInput
+	var recovered workflow.WorkerInput
 	if err := json.Unmarshal(frozen, &recovered); err != nil {
 		t.Fatal(err)
 	}
 	replay, err := DecodeResultWithPaths(recovered, "result", raw, "actual-repair", []string{"input.go"})
 	if err != nil || !reflect.DeepEqual(event, replay) {
 		t.Fatalf("recovery changed standalone point binding: %v", err)
-	}
-	schema, err := ResultSchema(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)["requirements"].(map[string]any)
-	if rows["minItems"] != 1 || rows["maxItems"] != 1 {
-		t.Fatal("standalone schema used the complete planning inventory instead of actual duties")
 	}
 	_, repairContext := contextBytes(t, input)
 	if !reflect.DeepEqual(repairContext["repairPoints"], []any{input.RequirementPoints[1]}) {
@@ -246,8 +221,8 @@ func TestStandaloneRepairRequiresActualAffectedPointEvidence(t *testing.T) {
 func TestRepairMemberUsesOnlyItsBatchContributionEvidence(t *testing.T) {
 	input := requirementInput("engine.repair.v7")
 	input.RequirementPoints = input.RequirementPoints[1:]
-	input.Validation.Repair = &protocol.RepairInput{}
-	input.Validation.Development = &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "input", RequirementPoints: []string{"AC-002"}, DoD: []protocol.DevelopmentCriterion{{ID: "criterion", Description: "Invalid input rejection"}}}}
+	input.Validation.Repair = &workflow.RepairInput{}
+	input.Validation.Development = &workflow.DevelopmentInput{Batch: developmentplan.DevelopmentBatch{ID: "input", RequirementPoints: []string{"AC-002"}, DoD: []developmentplan.DevelopmentCriterion{{ID: "criterion", Description: "Invalid input rejection"}}}}
 	raw := []byte(`{"summary":"Restored invalid input rejection","completion":{"dod":["Original invalid input failure restored"],"handoff":"Ready","requirements":["Actual invalid input error restored"]}}`)
 	event, err := DecodeResultWithPaths(input, "result", raw, "actual-member-repair", []string{"input.go"})
 	if err != nil {

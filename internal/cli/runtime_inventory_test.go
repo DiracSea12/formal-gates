@@ -3,24 +3,30 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"formal-gates/internal/engine/testkit"
+	"fmt"
+	"formal-gates/internal/installation"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testing.T) {
+	dependencies := testDependencies()
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	originalResolver := dependencies.ResolveInstallation
+	dependencies.ResolveInstallation = installation.ResolveRunInstallation
+	t.Cleanup(func() { dependencies.ResolveInstallation = originalResolver })
 	cache := t.TempDir()
 	t.Setenv("LOCALAPPDATA", cache)
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -42,32 +48,34 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 	launcher := filepath.Join(home, ".local", "bin", installTestBinaryName())
 	previous := os.Args[0]
 	os.Args[0] = launcher
-	defer func() { os.Args[0] = previous }()
-	report, err := validate.Install(validate.InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, BinaryTarget: launcher, Force: true})
+	defer func() {
+		os.Args[0] = previous
+	}()
+	report, err := installation.Install(installation.InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, BinaryTarget: launcher, Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := report.Targets[0].TargetPath
-	if _, err := validate.Install(validate.InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, BinaryTarget: launcher, Bootstrap: true}); err != nil {
+	if _, err := installation.Install(installation.InstallOptions{Source: source, Host: "codex", Scope: "project", Project: project, BinaryTarget: launcher, Bootstrap: true}); err != nil {
 		t.Fatal(err)
 	}
-	admission, err := validate.ResolveEngineAdmission(project, target)
+	admission, err := installation.ResolveEngineAdmission(project, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(admission.RuntimeFiles.Files) == 0 {
-		t.Fatal("no verified installed leaves")
+	if !admission.RuntimeFiles.ContainsFile(filepath.Join(target, "README.md")) {
+		t.Fatal("the installed package is missing from the inventory")
 	}
 	mustWriteCLI(t, filepath.Join(project, ".codex", "user-notes.md"), "Submit original project note\n")
 	mustWriteCLI(t, filepath.Join(project, "requirements.md"), cliStructuredRequirement("Return accepted output.")+"\n## 方案\n\nUse the existing output owner.\n")
+	for _, args := range [][]string{{"init"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.invalid"}, {"add", "requirements.md", "AGENTS.md", ".codex/hooks.json", ".codex/config.toml", ".codex/user-notes.md"}, {"commit", "-m", "Confirmed inputs"}} {
+		cliGit(t, project, args...)
+	}
 	var output, failures bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "start", "--root", project, "--precheck", "--materials"}, IO{Stdout: &output, Stderr: &failures}); code != 0 {
+	if code := Run("formal-gates", []string{"workflow", "start", "--root", project, "--precheck", "--materials"}, IO{Application: dependencies, Services: testExecutionServices(), Stdout: &output, Stderr: &failures}); code != 0 {
 		t.Fatal(code, &failures)
 	}
-	var choices []requirementDocumentChoice
-	if err := json.Unmarshal(output.Bytes(), &choices); err != nil {
-		t.Fatal(err)
-	}
+	choices := repliedMaterials(t, output.String())
 	note := false
 	for _, item := range choices {
 		if admission.RuntimeFiles.ContainsFile(filepath.Join(project, filepath.FromSlash(item.Path))) {
@@ -78,28 +86,31 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 	if !note {
 		t.Fatal("ordinary host-adjacent user material was hidden")
 	}
-	for _, args := range [][]string{{"init"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@example.invalid"}, {"add", "requirements.md", "AGENTS.md", ".codex/hooks.json", ".codex/user-notes.md"}, {"commit", "-m", "Confirmed inputs"}} {
-		cliGit(t, project, args...)
-	}
 	base := strings.TrimSpace(cliGit(t, project, "rev-parse", "HEAD"))
 	setIntakePanelPreference(t, project, false)
 	output.Reset()
 	failures.Reset()
-	if code := Run("formal-gates", []string{"workflow", "start", "--root", project, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Stdout: &output, Stderr: &failures}); code != 0 {
+	if code := Run("formal-gates", []string{"workflow", "start", "--root", project, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Application: dependencies, Services: testExecutionServices(), Stdout: &output, Stderr: &failures}); code != 0 {
 		t.Fatal(code, &failures)
 	}
-	var intake struct {
-		facade.IntakePreview
-		Intake int `json:"intake"`
-	}
-	if err := json.Unmarshal(output.Bytes(), &intake); err != nil {
-		t.Fatal(err)
-	}
+	intake, _ := repliedIntake(t, project, output.String())
 	// A selection is the user's own interaction; the fixture records it directly.
 	chooseCLIIntake(t, project, &intake.IntakeCandidate, settings.DefaultConfigurationName)
-	f, run, err := facade.Start(facade.StartOptions{Root: project, ArtifactRoot: project, RuntimeFiles: admission.RuntimeFiles, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}, Request: facade.StartRequest{RunID: "inventory", VCS: "git", Provider: admission.Provider, BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: intake.IntakeCandidate}})
+	f, run, err := dependencies.Start(app.StartOptions{Root: project, ArtifactRoot: project, Owner: controllerBinding(project, admission.Provider, feedbackParent), Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}, Request: app.StartRequest{RunID: "inventory", VCS: "git", Provider: admission.Provider, BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: intake.IntakeCandidate}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	requestPath := filepath.Join(project, app.EngineNamespace, run.RunID, "request.json")
+	requestBody, err := os.ReadFile(requestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var startRequest map[string]json.RawMessage
+	if err := json.Unmarshal(requestBody, &startRequest); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := startRequest["runtimeFiles"]; exists {
+		t.Fatal("start request repeats the verified installation inventory")
 	}
 	for len(run.WorkerMaterials) == 0 {
 		run, err = f.Drive()
@@ -110,26 +121,37 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 			t.Fatal(run.Next)
 		}
 	}
-	reopened, err := facade.Open(project, run.RunID)
+	// Older requests may carry inventory from their original installation.
+	// Reopening and workspace access still use the verified current installation.
+	startRequest["runtimeFiles"], err = json.Marshal(map[string]any{"files": []string{filepath.Join(project, ".codex", "user-notes.md")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, material := range run.WorkerMaterials {
-		request, _, directory, _, err := reopened.WorkerExecutionRequest(material, "")
-		if err != nil {
-			t.Fatal(err)
+	legacyRequest, err := json.Marshal(startRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(requestPath, legacyRequest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := dependencies.Open(project, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for action := range run.WorkerMaterials {
+		operation := workflowExecutionFixture(t, reopened, action)
+		if accepted, _, err := reopened.Submit(workflowExecutionEvent(t, operation, workflow.ExecutionStarted, "")); err != nil || accepted.Status != "ACCEPTED" {
+			t.Fatal(accepted, err)
 		}
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			t.Fatal(err)
-		}
-		body, _ := json.Marshal(request)
-		if err := os.WriteFile(filepath.Join(directory, "native-request.json"), body, 0600); err != nil {
-			t.Fatal(err)
+		directory := operation.Directory
+		published, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
+		if err != nil || !bytes.Equal(published, operation.Request) || definition.Digest(published) != operation.RequestDigest {
+			t.Fatal("published native request differs from the issued claim", err)
 		}
 		for attempt := 0; attempt < 2; attempt++ {
 			var result, errors bytes.Buffer
 			query := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"search","query":"Submit"}}}`
-			if code := harness.NativeTools(directory, strings.NewReader(query), &result, &errors, harness.ExecutionServices{Admit: facade.AdmitExecution}); code != 0 {
+			if code := harness.NativeTools(directory, strings.NewReader(query), &result, &errors, harness.ExecutionServices{AdmitWorkspace: dependencies.AdmitWorkspaceExecution}); code != 0 {
 				t.Fatal(code, &errors)
 			}
 			var reply struct {
@@ -161,24 +183,43 @@ func TestInstalledRuntimeInventoryStaysOutsideOriginalProjectMaterials(t *testin
 				t.Fatal("original user content was not read", result.String())
 			}
 		}
-		changed := map[string]any{}
-		for key, value := range request {
-			changed[key] = value
-		}
-		changed["runtime_files"] = map[string]any{"files": []string{filepath.Join(project, ".codex/user-notes.md")}}
-		if release, err := facade.AdmitExecution(directory, changed); err == nil {
-			if release != nil {
-				release()
-			}
-			t.Fatal("request replaced its original installed inventory")
+	}
+	// Editing an installed program file outside the installer leaves the open run
+	// and project discovery on the registered installation.
+	mustWriteCLI(t, filepath.Join(target, "README.md"), "changed runtime")
+	materials, _, err := intakeMaterials(project, "")
+	if err != nil {
+		t.Fatal("project discovery lost the registered installation", err)
+	}
+	for _, material := range materials {
+		if admission.RuntimeFiles.ContainsFile(filepath.Join(project, filepath.FromSlash(material.Path))) {
+			t.Fatal("project discovery published an installed file", material)
 		}
 	}
-	// A registered damaged target is an error, not an uninstalled discovery fallback.
-	if err := os.WriteFile(filepath.Join(target, "README.md"), []byte("changed runtime"), 0600); err != nil {
+	current, err := dependencies.Open(project, run.RunID)
+	if err != nil {
+		t.Fatal("the open run lost its registered installation", err)
+	}
+	if _, err := current.Drive(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := intakeMaterials(project); err == nil {
-		t.Fatal("damaged installed inventory was treated as an uninstalled project")
+	// A new run reads the package and is refused before it leaves any state.
+	engine := filepath.Join(project, app.EngineNamespace)
+	before, err := os.ReadDir(engine)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("default registry and original launcher provided %d verified leaves; precheck and two reopened admitted searches preserved user notes and rejected inventory replacement", len(admission.RuntimeFiles.Files))
+	output.Reset()
+	failures.Reset()
+	args := []string{"workflow", "start", "--root", project, "--intake", "1", "--configuration", settings.DefaultConfigurationName, "--run-id", "refused"}
+	if code := Run("formal-gates", args, IO{Application: dependencies, Services: testExecutionServices(), Stdout: &output, Stderr: &failures}); code == 0 || !strings.Contains(failures.String(), "UNREGISTERED_INSTALL: candidate target identity cannot be verified: ") {
+		t.Fatal("a new run accepted a changed installed program", code, output.String(), failures.String())
+	}
+	after, err := os.ReadDir(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatal("the refused run left state", before, after)
+	}
 }

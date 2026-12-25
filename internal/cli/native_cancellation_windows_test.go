@@ -3,44 +3,62 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/settings"
 
 	"golang.org/x/sys/windows"
 )
 
+func nativePeerDependencies() (app.Dependencies, harness.ExecutionServices) {
+	dependencies := testDependencies()
+	services := testExecutionServices()
+	dependencies.PerformExecution = func(ctx context.Context, operation workflow.ExecutionOperation) (workflow.ExecutionObservation, error) {
+		return harness.PerformExecution(ctx, operation, services)
+	}
+	services.Observed = dependencies.ExecutionObserved
+	return dependencies, services
+}
+
 // The native peer acknowledges its issued identity without calling a model.
 // The supervisor, process tree and termination consumer execute their real code.
 func TestMain(m *testing.M) {
+	if os.Getenv("FORMAL_GATES_REPAIR_PROGRAM_PEER") == "1" {
+		os.Exit(repairProgramPeer())
+	}
+	if os.Getenv("FORMAL_GATES_CONFIRMATION_SERVE_PEER") == "1" {
+		os.Exit(Run("formal-gates", os.Args[1:], IO{
+			Application: testDependencies(), Services: testExecutionServices(),
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+		}))
+	}
 	if os.Getenv("WORKFLOW_HOST_BOUNDARY_PEER") == "1" {
 		os.Exit(workflowHostBoundaryPeer())
 	}
 	if os.Getenv("WINDOWS_NATIVE_CANCELLATION_PEER") != "1" {
-		testkit.PinGoCaches()
 		testkit.IsolateHostEnvironment()
-		os.Exit(m.Run())
+		os.Exit(testkit.RunWithIsolatedHome(m.Run))
 	}
-	facade.NativeStartVerifier = harness.NativeStartEvidence
-	facade.NativeJobAlive = harness.NativeJobAlive
-	facade.NativeJobStopped = harness.NativeJobStopped
+	dependencies, services := nativePeerDependencies()
 	if len(os.Args) != 4 {
 		os.Exit(91)
 	}
 	directory := os.Args[3]
 	if os.Args[1] == "harness" && os.Args[2] == "supervise" {
-		os.Exit(harness.Supervise(directory, harness.ExecutionServices{Admit: facade.AdmitExecution}))
+		os.Exit(harness.Supervise(directory, services))
 	}
 	if os.Args[1] == "harness" && os.Args[2] == "native" {
 		var request map[string]any
@@ -66,7 +84,7 @@ func TestMain(m *testing.M) {
 	}
 	var operation struct {
 		Root, RunID, Directory string
-		Intent                 protocol.HostActionIntent
+		Execution              workflow.ExecutionRef
 	}
 	if err := readJSONFileInto(directory, &operation); err != nil {
 		os.Exit(95)
@@ -83,12 +101,16 @@ func TestMain(m *testing.M) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	} else {
-		var f *facade.Facade
-		f, err = facade.Open(operation.Root, operation.RunID)
+		var f *app.Application
+		f, err = dependencies.Open(operation.Root, operation.RunID)
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			err = terminateWorkflowWorker(ctx, f, operation.Intent, IO{})
+			var result app.AdvanceResult
+			result, err = f.AdmitAndAdvance(ctx, app.Session{Subscribe: true})
+			if err == nil && len(result.Blocked) != 0 {
+				err = fmt.Errorf("original native operation remains unavailable: %v", result.Blocked)
+			}
 		}
 	}
 	if err != nil {
@@ -99,13 +121,9 @@ func TestMain(m *testing.M) {
 }
 
 func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
-	previousStart, previousAlive, previousStopped := facade.NativeStartVerifier, facade.NativeJobAlive, facade.NativeJobStopped
-	facade.NativeStartVerifier, facade.NativeJobAlive, facade.NativeJobStopped = harness.NativeStartEvidence, harness.NativeJobAlive, harness.NativeJobStopped
-	t.Cleanup(func() {
-		facade.NativeStartVerifier, facade.NativeJobAlive, facade.NativeJobStopped = previousStart, previousAlive, previousStopped
-	})
 	for _, stoppedBeforeDrive := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stoppedBeforeDrive=%t", stoppedBeforeDrive), func(t *testing.T) {
+			dependencies := testDependencies()
 			root := t.TempDir()
 			testkit.ConfigureNativePaths(t, root, "devin")
 			home, err := os.UserHomeDir()
@@ -124,19 +142,7 @@ func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
 			if _, err := settings.UseConfiguration(root, home, "project", "取消", nil); err != nil {
 				t.Fatal(err)
 			}
-			f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, Request: facade.StartRequest{RunID: "owned-cancellation", BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: writerIntakeReceipt(t, root)}, Admission: engineWriterAdmission(t, root)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			run, err := f.Drive()
-			if err != nil || len(run.WorkerMaterials) != 1 {
-				t.Fatal("original worker not issued", err)
-			}
-			var material facade.WorkerMaterial
-			for _, value := range run.WorkerMaterials {
-				material = value
-			}
-			native, outer, directory, _, err := f.WorkerExecutionRequest(material, "")
+			admission, _, err := testkit.FixtureInstallation(*engineWriterAdmission(t, root))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,11 +150,39 @@ func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			proof, refusal := harness.FileProof(executable)
-			if refusal != "" {
-				t.Fatal(refusal)
+			payload, err := os.ReadFile(executable)
+			if err != nil {
+				t.Fatal(err)
 			}
-			native["binding"] = map[string]any{"provider": "devin", "launch": map[string]any{"executable": executable}, "files": map[string]any{executable: map[string]any{"sha256": proof.SHA256, "size": proof.Size}}}
+			if err := os.WriteFile(admission.LauncherPath, payload, 0700); err != nil {
+				t.Fatal(err)
+			}
+			f, _, err := dependencies.Start(app.StartOptions{Root: testkit.WithVCSRunner(root, frozenGitRunner{}), ArtifactRoot: root, Request: app.StartRequest{RunID: "owned-cancellation", BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: writerIntakeReceipt(t, root)}, Admission: &admission})
+			if err != nil {
+				t.Fatal(err)
+			}
+			issued, err := f.AdmitAndAdvance(context.Background(), app.Session{ReceiveOperations: func() bool { return true }})
+			if err != nil || len(issued.Operations) != 1 {
+				t.Fatal("original execution not issued", err)
+			}
+			op := issued.Operations[0]
+			if op.Kind != workflow.ExecutionStart || op.Parent != "" {
+				t.Fatal("fixture did not issue an independent runner", op.Kind, op.Parent)
+			}
+			directory := op.Directory
+			archiveNativeConsumer(t, root, op)
+			original := readNativeConsumerFile(t, filepath.Join(directory, "native-request.json"))
+			outerPath := filepath.Join(directory, "request.json")
+			originalOuter := readNativeConsumerFile(t, outerPath)
+			var outer struct {
+				Argv []string `json:"argv"`
+			}
+			if err := json.Unmarshal(originalOuter, &outer); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(outer.Argv, []string{admission.LauncherPath, "harness", "native", directory}) || !bytes.Equal(op.Request, original) {
+				t.Fatalf("original signed runner differs from its registered launcher or request: %q", outer.Argv)
+			}
 			write := func(path string, value any) {
 				t.Helper()
 				body, err := json.Marshal(value)
@@ -157,26 +191,6 @@ func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
 				}
 				mustWriteCLI(t, path, string(body))
 			}
-			write(filepath.Join(directory, "native-request.json"), native)
-			write(filepath.Join(directory, "request.json"), outer)
-			var argv []string
-			body, err := json.Marshal(outer["argv"])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(body, &argv); err != nil {
-				t.Fatal(err)
-			}
-			payload, err := os.ReadFile(executable)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(argv[0]), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(argv[0]+".exe", payload, 0700); err != nil {
-				t.Fatal(err)
-			}
 			launch := func(path string, args ...string) *exec.Cmd {
 				command := exec.Command(path, args...)
 				command.Env = append(os.Environ(), "WINDOWS_NATIVE_CANCELLATION_PEER=1")
@@ -184,54 +198,57 @@ func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
 				command.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 				return command
 			}
-			supervisor := launch(argv[0], "harness", "supervise", directory)
+			supervisor := launch(admission.LauncherPath, "harness", "supervise", directory)
+			journal, err := os.Create(filepath.Join(directory, "supervisor.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			supervisor.Stderr = journal
+			t.Cleanup(func() { journal.Close() })
 			if err := supervisor.Start(); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = supervisor.Process.Kill(); _ = supervisor.Wait() })
+			t.Cleanup(func() {
+				_ = supervisor.Process.Kill()
+				_ = supervisor.Wait()
+			})
 			deadline := time.Now().Add(10 * time.Second)
+			var native struct{ PID int }
 			for {
-				if _, err := os.Stat(filepath.Join(directory, "native-process.json")); err == nil {
+				if err := readJSONFileInto(filepath.Join(directory, "native-process.json"), &native); err == nil {
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatal("original native peer did not acknowledge")
+					t.Fatal("original native peer did not acknowledge", string(readNativeConsumerFile(t, filepath.Join(directory, "supervisor.log"))))
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if err := f.ObserveWorkerStart(material, directory, harness.NativeStartEvidence); err != nil {
-				t.Fatal(err)
+			if native.PID <= 0 || native.PID == supervisor.Process.Pid {
+				t.Fatalf("original supervisor did not launch a separate native child: %d", native.PID)
 			}
-			// 中断属于用户专属控制，经面板/终端同款用户确认入口提交原始候选。
-			request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
+			child, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(native.PID))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := submitCLIControlWithHost(t, f, request); err != nil {
-				t.Fatal(err)
+			defer windows.CloseHandle(child)
+			if state, err := windows.WaitForSingleObject(child, 0); err != nil || state != uint32(windows.WAIT_TIMEOUT) || !harness.NativeJobAlive(directory) {
+				t.Fatalf("original child or supervisor was not live before abort: %d %v", state, err)
 			}
-			decision, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, run, err = submitCLIControlWithHost(t, f, decision); err != nil {
-				t.Fatal(err)
-			}
-			run, err = f.Drive()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var intent protocol.HostActionIntent
+			run := abortNativeConsumer(t, f)
+			var intent workflow.HostActionIntent
 			for _, value := range run.AdapterIntents {
 				if value.Terminate != nil {
 					intent = value
 				}
 			}
-			if intent.Terminate == nil || intent.Terminate.WorkerActionID != material.ActionID || intent.Terminate.Identity != "owned-native" {
-				t.Fatal("abort lost original signed termination target", intent)
+			if intent.Terminate == nil || intent.Terminate.Execution != op.Ref {
+				t.Fatal("abort lost original execution target", intent)
+			}
+			if !bytes.Equal(original, readNativeConsumerFile(t, filepath.Join(directory, "native-request.json"))) {
+				t.Fatal("startup changed signed native request")
 			}
 			operation := filepath.Join(t.TempDir(), "operation.json")
-			write(operation, map[string]any{"Root": root, "RunID": run.RunID, "Directory": directory, "Intent": intent})
+			write(operation, map[string]any{"Root": root, "RunID": run.RunID, "Directory": directory, "Execution": op.Ref})
 			mode := "terminate"
 			if stoppedBeforeDrive {
 				mode = "stop"
@@ -239,18 +256,31 @@ func TestWorkflowWithoutConsoleAcceptsOriginalStoppedTree(t *testing.T) {
 			if output, err := launch(executable, "operation", mode, operation).CombinedOutput(); err != nil {
 				t.Fatalf("original cancellation failed: %v %s", err, output)
 			}
+			if state, err := windows.WaitForSingleObject(child, 5000); err != nil || state != windows.WAIT_OBJECT_0 {
+				t.Fatalf("cancellation did not stop the original native child: %d %v", state, err)
+			}
+			dependencies.PerformExecution = func(ctx context.Context, operation workflow.ExecutionOperation) (workflow.ExecutionObservation, error) {
+				return harness.PerformExecution(ctx, operation, testExecutionServices())
+			}
 			for range 2 {
-				f, err = facade.Open(root, run.RunID)
+				f, err = dependencies.Open(root, run.RunID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				run, err = f.Drive()
+				result, advanceErr := f.AdmitAndAdvance(context.Background(), app.Session{Perform: func(ctx context.Context, operation workflow.ExecutionOperation) (workflow.ExecutionObservation, error) {
+					return harness.PerformExecution(ctx, operation, testExecutionServices())
+				}})
+				run, err = result.Run, advanceErr
 				if err != nil || run.Status != "ABORTED" || !harness.NativeJobStopped(directory) {
 					t.Fatal("original cancellation/recovery did not finish", run.Status, err)
 				}
 			}
 			if _, err := os.Stat(filepath.Join(directory, "exit.json")); !os.IsNotExist(err) {
 				t.Fatal("force-stopped owner acquired a fabricated execution receipt", err)
+			}
+			if !bytes.Equal(original, readNativeConsumerFile(t, filepath.Join(directory, "native-request.json"))) ||
+				!bytes.Equal(originalOuter, readNativeConsumerFile(t, outerPath)) {
+				t.Fatal("stop or recovery rewrote the original runner request")
 			}
 		})
 	}

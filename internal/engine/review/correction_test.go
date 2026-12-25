@@ -11,7 +11,7 @@ import (
 func TestSettledFindingsUseLatestUserDispositionWithoutChangingLedger(t *testing.T) {
 	const runID = "run-settled-findings"
 	finding := Finding{Severity: "P2", Message: "input boundary", Requirement: "AC-001", NormalPath: "normal entry", ActualError: "missing boundary", Locations: []string{"requirements.md:5"}}
-	set, first := mustRecord(t, NewSet(), runID, ProductReview, Dispatch{ID: "product-original", RequirementRevision: "rev-1"}, Result{Status: "PASS", Findings: []Finding{finding, {Severity: "P3", Message: "unsettled concern"}}})
+	set, first := mustRecord(t, NewSet(), runID, ProductReview, Dispatch{ID: "product-original", RequirementRevision: "rev-1"}, Result{Status: "PASS", Findings: []Finding{finding, {Severity: "P2", Message: "unsettled concern"}}})
 	apply := func(candidate RawCandidate, index int, decision, severity, reason string) {
 		t.Helper()
 		series, _ := set.Series(candidate.Action)
@@ -38,10 +38,10 @@ func TestSettledFindingsUseLatestUserDispositionWithoutChangingLedger(t *testing
 		t.Fatalf("settled facts = %+v", values)
 	}
 	product, readiness := values[0], values[1]
-	if product.Action != ProductReview || product.RequirementRevision != "rev-1" || product.Finding.ID != first.Findings[0].ID || product.Finding.Message != finding.Message || product.Decision != "RESEVERITIZE" || product.EffectiveSeverity != "P3" || product.Reason != "latest original correction" {
+	if product.Action != ProductReview || product.RequirementRevision != "rev-1" || product.Finding.ID != first.Findings[0].ID || product.Finding.Message != finding.Message || product.Decision != "RESEVERITIZE" || product.EffectiveSeverity != "P3" {
 		t.Fatalf("latest source decision was lost: %+v", product)
 	}
-	if readiness.Action != StartReadiness || readiness.Decision != "INVALIDATE_FINDING" || readiness.Reason != "premise rejected" {
+	if readiness.Action != StartReadiness || readiness.Decision != "INVALIDATE_FINDING" {
 		t.Fatalf("technical settlement was lost: %+v", readiness)
 	}
 	var reopened Set
@@ -67,7 +67,7 @@ func TestSettledFindingsKeepDismissalUntilItsRoundIsExcluded(t *testing.T) {
 	const runID = "run-dismissed-finding"
 	set, candidate := mustRecord(t, NewSet(), runID, ProductReview, Dispatch{ID: "product", RequirementRevision: "rev-1"}, Result{Status: "PASS", Findings: []Finding{{Severity: "P2", Message: "settled concern"}}})
 	set = mustApply(t, set, runID, "rev-1", CorrectionInput{Action: ProductReview, DispatchID: candidate.DispatchID, RequirementRevision: candidate.RequirementRevision, ResultDigest: candidate.ResultDigest, FindingID: candidate.Findings[0].ID, Decision: "DISMISS", Reason: "premise checked", Source: "user", UserAuthorized: true})
-	if facts := SettledFindings(set); len(facts) != 1 || facts[0].Decision != "DISMISS" || facts[0].Reason != "premise checked" {
+	if facts := SettledFindings(set); len(facts) != 1 || facts[0].Decision != "DISMISS" {
 		t.Fatalf("dismissed fact = %+v", facts)
 	}
 	set = mustApply(t, set, runID, "rev-1", CorrectionInput{Action: ProductReview, DispatchID: candidate.DispatchID, RequirementRevision: candidate.RequirementRevision, ResultDigest: candidate.ResultDigest, Decision: "INVALIDATE_RESULT", Invalidity: "STALE", Reason: "round excluded", Source: "user", UserAuthorized: true})
@@ -125,7 +125,7 @@ func TestFindingDecisionMatrixProjectsSeverityAndBlocking(t *testing.T) {
 			if series.Effective.Status != tc.wantStatus || len(series.Effective.BlockingFindingIDs) != tc.wantBlocking || len(series.Effective.AdvisoryFindingIDs) != tc.wantAdvisory {
 				t.Fatalf("projection = %s blocking=%v advisory=%v", series.Effective.Status, series.Effective.BlockingFindingIDs, series.Effective.AdvisoryFindingIDs)
 			}
-			if series.Completed != 1 || len(series.RawCandidates) != 1 {
+			if series.Completed() != 1 || len(series.RawCandidates) != 1 {
 				t.Fatalf("disposition changed round accounting: %#v", series)
 			}
 			if err := Validate(runID, next); err != nil {
@@ -200,7 +200,7 @@ func TestCorrectionChainMustSupersedeTheCurrentDecision(t *testing.T) {
 	if series.Effective.Status != "PASS" || len(series.Effective.AdvisoryFindingIDs) != 0 {
 		t.Fatalf("dismissed finding must leave no projection: %#v", series.Effective)
 	}
-	if series.Completed != 1 {
+	if series.Completed() != 1 {
 		t.Fatalf("corrections must not consume rounds: %#v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -247,21 +247,22 @@ func TestSeverityCorrectionsPreserveOriginalAndAcceptedRationale(t *testing.T) {
 	}
 }
 
-func TestRevisionConflictLeavesTheLedgerUntouched(t *testing.T) {
+func TestDecisionOnAnEarlierDispositionLeavesTheLedgerUntouched(t *testing.T) {
 	runID := "run-cas"
 	set := NewSet()
 	set, candidate := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-cas", RequirementRevision: "rev-1"}, Result{Status: "FAIL", Findings: []Finding{{Severity: "P1", Message: "cas finding"}}})
+	input := CorrectionInput{
+		Action: ProductReview, DispatchID: candidate.DispatchID, ResultDigest: candidate.ResultDigest, RequirementRevision: candidate.RequirementRevision,
+		FindingID: candidate.Findings[0].ID, Decision: "DISMISS", Reason: "user rejects the blocker", Source: "user", UserAuthorized: true,
+	}
+	set = mustApply(t, set, runID, "rev-1", input)
 	snapshot, err := json.Marshal(set)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := CorrectionInput{
-		Action: ProductReview, DispatchID: candidate.DispatchID, ResultDigest: candidate.ResultDigest, RequirementRevision: candidate.RequirementRevision,
-		FindingID: candidate.Findings[0].ID, Decision: "DISMISS", Reason: "user rejects the blocker", Source: "user", UserAuthorized: true,
-		ExpectedEffectiveRevision: 1 + 5,
-	}
-	if _, err := ApplyCorrection(set, runID, "rev-1", input); err == nil || !strings.Contains(err.Error(), "correction conflict") {
-		t.Fatalf("stale revision was accepted: %v", err)
+	input.Decision, input.Reason = "CONFIRM", "decided while the finding was still open"
+	if _, err := ApplyCorrection(set, runID, "rev-1", input); err == nil {
+		t.Fatal("a decision taken before the current disposition was accepted")
 	}
 	after, err := json.Marshal(set)
 	if err != nil {
@@ -284,7 +285,7 @@ func TestWholeResultInvalidationRecyclesTheRoundAndKeepsEvidence(t *testing.T) {
 		FindingID: candidate.Findings[0].ID, Decision: "DISMISS", Reason: "user rejects the false blocker", Source: "user", UserAuthorized: true,
 	})
 	series, _ := set.Series(ProductReview)
-	if series.Completed != 1 || series.Effective.Status != "PASS" || len(series.Adjudications) != 1 {
+	if series.Completed() != 1 || series.Effective.Status != "PASS" || len(series.Adjudications) != 1 {
 		t.Fatalf("dismiss did not clear the blocker: %#v", series)
 	}
 	set = mustApply(t, set, runID, "rev-1", CorrectionInput{
@@ -292,7 +293,7 @@ func TestWholeResultInvalidationRecyclesTheRoundAndKeepsEvidence(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "MISBOUND", Reason: "operator verified a whole-result misbinding", Source: "user", UserAuthorized: true,
 	})
 	series, _ = set.Series(ProductReview)
-	if series.Completed != 0 || series.Effective.Status != "PENDING" || series.Effective.ResultDigest != candidate.ResultDigest || series.Effective.RawStatus != "FAIL" {
+	if series.Completed() != 0 || series.Effective.Status != "PENDING" || series.Effective.ResultDigest != candidate.ResultDigest || series.Effective.RawStatus != "FAIL" {
 		t.Fatalf("invalidation did not return the projection to pending: %#v", series.Effective)
 	}
 	if len(series.RawCandidates) != 1 || len(series.Adjudications) != 1 || len(series.Corrections) != 1 {
@@ -362,7 +363,7 @@ func TestHistoricalInvalidationKeepsTheCurrentEffectiveResult(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "INVALID", Reason: "user invalidates the historical result", Source: "user", UserAuthorized: true,
 	})
 	series, _ = set.Series(ProductReview)
-	if series.Completed != 1 || len(series.RawCandidates) != 2 || len(series.Corrections) != 1 || !ResultExcluded(series, first.ResultDigest) {
+	if series.Completed() != 1 || len(series.RawCandidates) != 2 || len(series.Corrections) != 1 || !ResultExcluded(series, first.ResultDigest) {
 		t.Fatalf("historical invalidation did not preserve evidence while removing one round: %#v", series)
 	}
 	if series.Effective.Status != "PASS" || series.Effective.ResultDigest != second.ResultDigest || series.Effective.Revision != beforeRevision+1 {
@@ -411,7 +412,7 @@ func TestFindingCorrectionRequiresTheCurrentRequirementRevision(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "STALE", Reason: "user invalidates the prior-revision result", Source: "user", UserAuthorized: true,
 	})
 	series, _ := set.Series(StartReadiness)
-	if series.Completed != 0 || len(series.RawCandidates) != 1 || series.Effective.Status != "PENDING" {
+	if series.Completed() != 0 || len(series.RawCandidates) != 1 || series.Effective.Status != "PENDING" {
 		t.Fatalf("prior-revision invalidation did not return the series to pending: %#v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -450,7 +451,7 @@ func TestUpstreamBlockingStalesStartReadinessOneWay(t *testing.T) {
 	if len(downstream.Effective.BlockingFindingIDs) != 0 || len(downstream.Effective.AdvisoryFindingIDs) != 0 || !strings.EqualFold(downstream.Effective.DownstreamImpact[0], "slicing") {
 		t.Fatalf("staled start-readiness kept projections or lost its impact marker: %#v", downstream.Effective)
 	}
-	if downstream.Completed != 1 || len(downstream.RawCandidates) != 1 {
+	if downstream.Completed() != 1 || len(downstream.RawCandidates) != 1 {
 		t.Fatalf("upstream correction mutated the downstream ledger: %#v", downstream)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -521,8 +522,8 @@ func TestUpstreamVoidHoldsPendingUntilANewRoundRebuildsIt(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "STALE", Reason: "the round predates the upstream correction", Source: "user", UserAuthorized: true,
 	})
 	series = mustSeries(t, set, StartReadiness)
-	if series.Effective.Status != "PENDING" || !series.UpstreamVoid || series.Completed != 0 {
-		t.Fatalf("whole-result invalidation mishandled the void: status=%s void=%v completed=%d", series.Effective.Status, series.UpstreamVoid, series.Completed)
+	if series.Effective.Status != "PENDING" || !series.UpstreamVoid || series.Completed() != 0 {
+		t.Fatalf("whole-result invalidation mishandled the void: status=%s void=%v completed=%d", series.Effective.Status, series.UpstreamVoid, series.Completed())
 	}
 	if err := Validate(runID, set); err != nil {
 		t.Fatal(err)
@@ -531,8 +532,8 @@ func TestUpstreamVoidHoldsPendingUntilANewRoundRebuildsIt(t *testing.T) {
 	// 新一轮 start-readiness：重建自身结论，失效清除、effective 复活。
 	set, _ = mustRecord(t, set, runID, StartReadiness, Dispatch{ID: "dispatch-readiness-2", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	series = mustSeries(t, set, StartReadiness)
-	if series.UpstreamVoid || series.Effective.Status != "PASS" || series.Completed != 1 {
-		t.Fatalf("a fresh round must rebuild the series conclusion: void=%v %#v completed=%d", series.UpstreamVoid, series.Effective, series.Completed)
+	if series.UpstreamVoid || series.Effective.Status != "PASS" || series.Completed() != 1 {
+		t.Fatalf("a fresh round must rebuild the series conclusion: void=%v %#v completed=%d", series.UpstreamVoid, series.Effective, series.Completed())
 	}
 	if err := Validate(runID, set); err != nil {
 		t.Fatal(err)
@@ -587,7 +588,7 @@ func TestStaleSeriesKeepsAccountingAndUnselectedAction(t *testing.T) {
 			if !slices.Equal(series.Effective.DownstreamImpact, downstreamImpact(action)) {
 				t.Fatalf("%s lost its stale impact marker: %#v", action, series.Effective)
 			}
-			if series.Completed != 1 || len(series.RawCandidates) != 1 || series.FreshFloor != 7 || !series.FreshOwed {
+			if series.Completed() != 1 || len(series.RawCandidates) != 1 || series.FreshFloor != 7 || !series.FreshOwed {
 				t.Fatalf("%s accounting or redo obligation is wrong: %#v", action, series)
 			}
 			want := cloneSet(t, original)
@@ -610,7 +611,7 @@ func TestStaleSeriesKeepsAccountingAndUnselectedAction(t *testing.T) {
 			}
 			staled, _ = mustRecord(t, staled, runID, action, Dispatch{ID: "dispatch-fresh", RequirementRevision: "rev-2"}, Result{Status: "PASS"})
 			fresh := mustSeries(t, staled, action)
-			if fresh.Effective.Status != "PASS" || fresh.Effective.RequirementRevision != "rev-2" || fresh.Completed != 2 {
+			if fresh.Effective.Status != "PASS" || fresh.Effective.RequirementRevision != "rev-2" || fresh.Completed() != 2 {
 				t.Fatalf("fresh revision did not reopen the series: %#v", fresh)
 			}
 		})
@@ -636,13 +637,13 @@ func TestConfirmedBlockingProjectionBindsTheRequirementRevision(t *testing.T) {
 	// 直至被驳回/判无效或换到已确认的新 revision。
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-again", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	series = mustSeries(t, set, ProductReview)
-	if series.Completed != 2 || series.Effective.Status != "FAIL" || len(series.Effective.BlockingFindingIDs) != 1 {
+	if series.Completed() != 2 || series.Effective.Status != "FAIL" || len(series.Effective.BlockingFindingIDs) != 1 {
 		t.Fatalf("the confirmed blocker must survive the later PASS round: %#v", series.Effective)
 	}
 	set = StaleSeries(set, ProductReview, "requirement-change:req-product", 9)
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-changed", RequirementRevision: "rev-2"}, Result{Status: "PASS"})
 	series = mustSeries(t, set, ProductReview)
-	if series.Effective.RequirementRevision != "rev-2" || series.Completed != 3 {
+	if series.Effective.RequirementRevision != "rev-2" || series.Completed() != 3 {
 		t.Fatalf("changed revision did not become the bound revision: %#v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -650,7 +651,7 @@ func TestConfirmedBlockingProjectionBindsTheRequirementRevision(t *testing.T) {
 	}
 }
 
-func TestCorrectionRequiresUserAuthorizationReasonAndSource(t *testing.T) {
+func TestCorrectionRequiresUserAuthorizationAndSource(t *testing.T) {
 	runID := "run-auth"
 	set := NewSet()
 	set, candidate := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-auth", RequirementRevision: "rev-1"}, Result{Status: "FAIL", Findings: []Finding{{Severity: "P1", Message: "auth finding"}}})
@@ -661,10 +662,19 @@ func TestCorrectionRequiresUserAuthorizationReasonAndSource(t *testing.T) {
 	if _, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput { c := binding; c.UserAuthorized = false; return c }()); err == nil || !strings.Contains(err.Error(), "user authorization") {
 		t.Fatalf("unauthorized correction was accepted: %v", err)
 	}
-	if _, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput { c := binding; c.Reason = ""; return c }()); err == nil || !strings.Contains(err.Error(), "non-empty reason") {
-		t.Fatalf("reasonless correction was accepted: %v", err)
+	// A finding decision stands without a note; voiding a whole result says why.
+	unexplained, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput { c := binding; c.Reason = ""; return c }())
+	if err != nil || Validate(runID, unexplained) != nil || unexplained.ProductReview.Adjudications[0].Reason != "" {
+		t.Fatal("a decision without a note was refused or given one", err, unexplained.ProductReview.Adjudications)
 	}
-	if _, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput { c := binding; c.Source = ""; return c }()); err == nil || !strings.Contains(err.Error(), "non-empty reason") {
+	if _, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput {
+		c := binding
+		c.Decision, c.FindingID, c.Invalidity, c.Reason = "INVALIDATE_RESULT", "", "INVALID", ""
+		return c
+	}()); err == nil || !strings.Contains(err.Error(), "non-empty reason") {
+		t.Fatalf("unexplained whole-result invalidation was accepted: %v", err)
+	}
+	if _, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput { c := binding; c.Source = ""; return c }()); err == nil || !strings.Contains(err.Error(), "non-empty source") {
 		t.Fatalf("sourceless correction was accepted: %v", err)
 	}
 	if _, err := ApplyCorrection(set, runID, "rev-1", func() CorrectionInput { c := binding; c.Action = Action("qa-review"); return c }()); err == nil || !strings.Contains(err.Error(), "unknown pre-development review action") {
@@ -739,7 +749,7 @@ func TestDeferredFindingRetainsOriginalSeverityAndReasonAcrossReopen(t *testing.
 		t.Fatal(err)
 	}
 	facts := SettledFindings(reopened)
-	if reopened.ProductReview.Effective.Status != "PASS" || len(facts) != 1 || facts[0].Decision != "DEFER" || facts[0].EffectiveSeverity != "P1" || facts[0].Finding.Message != candidate.Findings[0].Message || facts[0].Reason == "" || !reflect.DeepEqual(reopened.ProductReview.RawCandidates[0], candidate) {
+	if reopened.ProductReview.Effective.Status != "PASS" || len(facts) != 1 || facts[0].Decision != "DEFER" || facts[0].EffectiveSeverity != "P1" || facts[0].Finding.Message != candidate.Findings[0].Message || reopened.ProductReview.Adjudications[0].Reason == "" || !reflect.DeepEqual(reopened.ProductReview.RawCandidates[0], candidate) {
 		t.Fatal("deferral concealed the original concern, lost its consequence, or claimed a correction", facts)
 	}
 }

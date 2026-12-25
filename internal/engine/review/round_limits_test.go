@@ -41,7 +41,7 @@ func TestRoundLimitsKeepReviewSeriesIndependent(t *testing.T) {
 	for n := 0; n < 5; n++ {
 		set, _ = mustRecord(t, set, "run", StartReadiness, Dispatch{ID: fmt.Sprint(n), RequirementRevision: "req"}, Result{Status: "PASS"})
 	}
-	if set.ProductReview.RemainingAutomatic != 0 || set.StartReadiness.RemainingAutomatic != 59 {
+	if set.ProductReview.RemainingAutomatic() != 0 || set.StartReadiness.RemainingAutomatic() != 59 {
 		t.Fatal("review series shared their automatic capacity")
 	}
 }
@@ -68,7 +68,7 @@ func TestRoundLimitIntervalsPreserveExecutedAndIssuedRounds(t *testing.T) {
 	set = AdmitRound(set, ProductReview, "fourth", 11)
 	set = SetLimit(set, ProductReview, 1, 12)
 	set, fourth := mustRecord(t, set, "run", ProductReview, Dispatch{ID: "fourth", RequirementRevision: "req"}, Result{Status: "PASS"})
-	if set.ProductReview.Completed != 4 || set.ProductReview.RemainingAutomatic != 0 {
+	if set.ProductReview.Completed() != 4 || set.ProductReview.RemainingAutomatic() != 0 {
 		t.Fatal("lowering the limit revoked an issued automatic round")
 	}
 	if _, _, err := RecordCandidate(set, "run", ProductReview, Dispatch{ID: "ungranted", RequirementRevision: "req"}, Result{Status: "PASS"}, verifiedByOperator()); err == nil {
@@ -78,7 +78,7 @@ func TestRoundLimitIntervalsPreserveExecutedAndIssuedRounds(t *testing.T) {
 		Action: ProductReview, DispatchID: fourth.DispatchID, ResultDigest: fourth.ResultDigest, RequirementRevision: "req",
 		Decision: "INVALIDATE_RESULT", Invalidity: "INVALID", Reason: "result belongs to the wrong input", Source: "user", UserAuthorized: true,
 	})
-	if set.ProductReview.Completed != 3 || set.ProductReview.DispatchRounds["fourth"].Revision != 11 {
+	if set.ProductReview.Completed() != 3 || set.ProductReview.DispatchRounds["fourth"].Revision != 11 {
 		t.Fatal("whole-result invalidation changed the original execution identity")
 	}
 	if err := Validate("run", set); err != nil {
@@ -101,7 +101,7 @@ func TestRoundLimitChangesRetainAuthorizationAndReplacementIdentity(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, "run", ProductReview, "second", noDispatchInFlight)
+	set = mustBind(t, set, "run", ProductReview, "second", nil)
 	set = AdmitRound(set, ProductReview, "second", 2)
 	authorization := set.ProductReview.Authorizations[0].ID
 	set = SetLimit(set, ProductReview, 64, 3)
@@ -122,10 +122,32 @@ func TestRoundLimitChangesRetainAuthorizationAndReplacementIdentity(t *testing.T
 		t.Fatal("restoration changed round identities or intervals")
 	}
 	restored, _ = mustRecord(t, restored, "run", ProductReview, Dispatch{ID: "replacement", RequirementRevision: "req", AuthorizationID: authorization}, Result{Status: "PASS"})
-	if restored.ProductReview.Completed != 2 || restored.ProductReview.ExtraConsumed != 1 {
+	if restored.ProductReview.Completed() != 2 || occupiedExtraAuthorizations(restored.ProductReview) != 1 {
 		t.Fatal("an already authorized round lost its independent slot")
 	}
 	if err := Validate("run", restored); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUserInitiatedRedoStartsANewRoundEpoch(t *testing.T) {
+	set := NewSet()
+	for n := 0; n < 3; n++ {
+		set, _ = mustRecord(t, set, "run", StartReadiness, Dispatch{ID: fmt.Sprint(n), RequirementRevision: "req"}, Result{Status: "PASS"})
+	}
+	if set.StartReadiness.NextRoundRequirement() != nextRequirementUser {
+		t.Fatal("the automatic limit did not bound the review loop")
+	}
+	set = RestartRounds(set, StartReadiness, 2)
+	if series := set.StartReadiness; series.Completed() != 3 || series.LimitedRounds() != 0 || series.RemainingAutomatic() != 3 || series.NextRoundRequirement() != nextRequirementAutomatic {
+		t.Fatalf("a user-initiated redo kept consuming the original rounds: %#v", series)
+	}
+	set = AdmitRound(set, StartReadiness, "after-change", 2)
+	set, _ = mustRecord(t, set, "run", StartReadiness, Dispatch{ID: "after-change", RequirementRevision: "changed"}, Result{Status: "PASS"})
+	if set.StartReadiness.Completed() != 4 || set.StartReadiness.LimitedRounds() != 1 {
+		t.Fatalf("the new epoch does not count its own rounds: %#v", set.StartReadiness)
+	}
+	if err := Validate("run", set); err != nil {
+		t.Fatal("a restarted round epoch is not a legal ledger", err)
 	}
 }

@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"cmp"
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,23 +13,69 @@ import (
 	"strconv"
 	"strings"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/harness"
+	"formal-gates/internal/installation"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
+
+func (call *toolCall) settingsCommand(raw json.RawMessage, packageRoot string) (confirmationCommand, error) {
+	var input struct {
+		Root          string `json:"root"`
+		Operation     string `json:"operation"`
+		Configuration string `json:"configuration"`
+		Gates         bool   `json:"gates"`
+		ExecutionNode string `json:"executionNode"`
+		Platform      string `json:"platform"`
+		Model         string `json:"model"`
+	}
+	if err := harness.StrictDecode(raw, &input); err != nil {
+		return confirmationCommand{}, err
+	}
+	root, err := call.root(input.Root)
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return confirmationCommand{}, err
+	}
+	switch input.Operation {
+	case "", "show":
+		if input.ExecutionNode != "" || input.Platform != "" || input.Model != "" {
+			return confirmationCommand{}, fmt.Errorf("executionNode, platform and model require execution-options")
+		}
+		return confirmationCommand{execute: func(_ []string, streams IO) (int, error) {
+			return printSettings(root, home, input.Configuration, input.Gates, packageRoot, streams)
+		}}, nil
+	case "execution-options":
+		if input.Gates {
+			return confirmationCommand{}, fmt.Errorf("gates requires show")
+		}
+		if input.ExecutionNode == "" && (input.Platform != "" || input.Model != "") {
+			return confirmationCommand{}, fmt.Errorf("platform and model require executionNode")
+		}
+		execution := app.ExecutionSelectionInput{Node: input.ExecutionNode, Platform: input.Platform, Model: input.Model}
+		return confirmationCommand{execute: func(_ []string, streams IO) (int, error) {
+			return printSettingsExecutionOptions(root, home, input.Configuration, execution, packageRoot, streams)
+		}}, nil
+	default:
+		return confirmationCommand{}, fmt.Errorf("settings supports only show and execution-options")
+	}
+}
 
 func runSettings(args []string, streams IO) (int, error) {
 	code, err := runSettingsCommand(args, streams, nil, nil)
-	var required *facade.ConfigurationUserControlRequired
+	var required *app.ConfigurationUserControlRequired
 	if !errors.As(err, &required) {
 		return code, err
 	}
 	if confirmErr := confirmTerminalChoice(streams, required.Change.Preview()); confirmErr != nil {
 		return 1, confirmErr
 	}
-	return runSettingsCommand(args, streams, func(change facade.ConfigurationChange) error {
+	return runSettingsCommand(args, streams, func(change app.ConfigurationChange) error {
 		if change.Digest != required.Change.Digest {
 			return fmt.Errorf("configuration effects changed after user confirmation; reload and retry")
 		}
@@ -34,7 +83,7 @@ func runSettings(args []string, streams IO) (int, error) {
 	}, nil)
 }
 
-func runSettingsCommand(args []string, streams IO, approve func(facade.ConfigurationChange) error, wrap func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {
+func runSettingsCommand(args []string, streams IO, approve func(app.ConfigurationChange) error, wrap func(settings.ConfigurationWriteGuard) settings.ConfigurationWriteGuard) (int, error) {
 	command := "show"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
@@ -67,7 +116,7 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 	noGates := fs.Bool("no-gates", false, "select no ordinary gates")
 	var gates stringListFlag
 	fs.Var(&gates, "gate", "ordinary gate name or displayed position; repeatable")
-	execution := facade.ExecutionSelectionInput{}
+	execution := app.ExecutionSelectionInput{}
 	fs.StringVar(&execution.Node, "execution-node", "", "execution group name or displayed position")
 	fs.StringVar(&execution.Platform, "platform", "", "native platform name or displayed position")
 	fs.StringVar(&execution.Model, "model", "", "native model name, label or displayed position")
@@ -94,7 +143,9 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 		return 1, homeErr
 	}
 	supplied := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { supplied[f.Name] = true })
+	fs.Visit(func(argument *flag.Flag) {
+		supplied[argument.Name] = true
+	})
 	if scalarName != "" {
 		if *field != 0 {
 			return 1, fmt.Errorf("select a field by name or by --field")
@@ -138,7 +189,7 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 	}
 	profileEdit := *flowNode != "" || *qaMode != "" || execution.Node != "" || *roundLimit != "" || *allGates || *noGates || len(gates) != 0
 	guard := func(root string) settings.ConfigurationWriteGuard {
-		check := facade.ConfigurationWriteGuard(root, approve)
+		check := streams.Application.ConfigurationWriteGuard(root, approve)
 		if wrap != nil {
 			check = wrap(check)
 		}
@@ -181,7 +232,9 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 				return 1, err
 			}
 		case "delete", "rename":
-			resolveBindings := func() (map[string][]string, error) { return facade.BoundConfigurations(*root) }
+			resolveBindings := func() (map[string][]string, error) {
+				return streams.Application.BoundConfigurations(*root)
+			}
 			var err error
 			if command == "delete" {
 				_, err = settings.DeleteConfiguration(*root, *userHome, *scope, *configuration, resolveBindings, expected, guard(*root))
@@ -194,30 +247,21 @@ func runSettingsCommand(args []string, streams IO, approve func(facade.Configura
 				return 1, err
 			}
 		case "set", "remove":
-			categories := 0
-			for _, present := range []bool{*flowNode != "", *qaMode != "", execution.Node != "", *roundLimit != "", *allGates || *noGates || len(gates) != 0} {
-				if present {
-					categories++
-				}
-			}
-			if categories != 1 {
-				return 1, fmt.Errorf("select one flow node, QA group, execution group, round limit or ordinary gate set")
-			}
 			if command == "remove" && execution.Node == "" && *roundLimit == "" {
 				return 1, fmt.Errorf("settings remove accepts a scalar field, an execution group to inherit or a round limit to restore its default")
 			}
-			edit := settingsProfileEdit{root: *root, home: *userHome, command: command, flowNode: *flowNode, qaMode: *qaMode, enabled: *enabled, roundLimit: *roundLimit, value: *value, execution: execution, supplied: supplied, allGates: *allGates, noGates: *noGates, gates: gates}
+			edit := settingsProfileEdit{context: cmp.Or(streams.Context, context.Background()), root: *root, home: *userHome, command: command, flowNode: *flowNode, qaMode: *qaMode, enabled: *enabled, roundLimit: *roundLimit, value: *value, execution: execution, supplied: supplied, allGates: *allGates, noGates: *noGates, gates: gates}
 			_, err := settings.EditConfiguration(*root, *userHome, *scope, *configuration, expected, edit.apply, guard(*root))
 			if err != nil {
 				return 1, err
 			}
 		case "execution-options":
-			return printSettingsExecutionOptions(*root, *userHome, *configuration, execution, streams)
+			return printSettingsExecutionOptions(*root, *userHome, *configuration, execution, "", streams)
 		default:
 			return 1, fmt.Errorf("settings command must be show, save, set, remove, use, rename, delete or execution-options")
 		}
 	}
-	return printSettings(*root, *userHome, *configuration, *listGates, streams)
+	return printSettings(*root, *userHome, *configuration, *listGates, "", streams)
 }
 
 func settingsNode(nodes []definition.FlowNode, value string) (definition.FlowNode, error) {
@@ -242,20 +286,20 @@ func settingsChoice(choices []string, input, label string) (string, error) {
 	return "", fmt.Errorf("unknown %s %q (available: %v)", label, input, choices)
 }
 
-func settingsExecutionContext(root, home string, configuration settings.Configuration, node string) (validate.EngineAdmission, map[string]string, settings.ExecutionChoice, error) {
+func settingsExecutionContext(root, home string, configuration settings.Configuration, node string) (installation.EngineAdmission, map[string]string, settings.ExecutionChoice, error) {
 	effective, err := settings.Load(root, home)
 	if err != nil {
-		return validate.EngineAdmission{}, nil, settings.ExecutionChoice{}, err
+		return installation.EngineAdmission{}, nil, settings.ExecutionChoice{}, err
 	}
-	admission, err := validate.ResolveEngineAdmission(root, "")
+	admission, err := installation.ResolveEngineAdmission(root, "")
 	if err != nil {
 		return admission, nil, settings.ExecutionChoice{}, err
 	}
-	return admission, effective.Values.Native, configuration.EffectiveExecutionChoice(node, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort}), nil
+	return admission, effective.Values.Native, configuration.EffectiveExecutionChoice(node, defaultExecutionChoice(admission, effective.Values)), nil
 }
 
-func settingsGates(root, home string) ([]string, error) {
-	admission, err := validate.ResolveEngineAdmission(root, "")
+func settingsGates(root, home, packageRoot, provider string) ([]string, error) {
+	admission, err := installation.ResolveHostedEngineAdmission(root, packageRoot, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -263,18 +307,10 @@ func settingsGates(root, home string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(catalog.RouteCandidates(), func(gate string) bool { return gate == prompts.BlackboxQAID || gate == prompts.WhiteboxQAID }), nil
+	return catalog.RouteCandidates(), nil
 }
 
-func numberedModels(options facade.ExecutionOptions) []map[string]any {
-	models := []map[string]any{}
-	for i, model := range options.Catalogue.Models {
-		models = append(models, map[string]any{"model": i + 1, "name": model.Value, "label": model.Label, "efforts": numberedChoices(model.Efforts), "effortsReported": model.Efforts != nil, "defaultEffort": model.DefaultEffort})
-	}
-	return models
-}
-
-func printSettings(root, home, selection string, listGates bool, streams IO) (int, error) {
+func printSettings(root, home, selection string, listGates bool, packageRoot string, streams IO) (int, error) {
 	effective, options, err := settings.LoadConfigurations(root, home)
 	if err != nil {
 		return 1, err
@@ -283,51 +319,51 @@ func printSettings(root, home, selection string, listGates bool, streams IO) (in
 	if err != nil {
 		return 1, err
 	}
-	fields, err := settings.EditableFields(effective)
-	if err != nil {
-		return 1, err
-	}
-	flow := []map[string]any{}
-	for i, node := range definition.MainFlowNodes() {
-		enabled := selected.Configuration.FlowSelection == nil || !slices.Contains(selected.Configuration.FlowSelection.Disabled, node.ID)
-		flow = append(flow, map[string]any{"node": i + 1, "name": node.ID, "description": node.Description, "enabled": enabled})
-	}
-	qa := []map[string]any{}
-	for i, mode := range []string{prompts.BlackboxQAID, prompts.WhiteboxQAID} {
-		qa = append(qa, map[string]any{"mode": i + 1, "name": mode, "enabled": selected.Configuration.QAModeEnabled(mode)})
-	}
-	execution := []map[string]any{}
-	for i, node := range definition.ExecutionNodes() {
-		execution = append(execution, map[string]any{"node": i + 1, "name": node.ID, "description": node.Description, "execution": selected.Configuration.Execution[node.ID]})
-	}
-	roundLimits := []map[string]any{}
-	for i, node := range settings.RoundLimitNodes {
-		_, saved := selected.Configuration.RoundLimits[node]
-		roundLimits = append(roundLimits, map[string]any{"limit": i + 1, "name": node, "value": selected.Configuration.RoundLimit(node), "default": !saved})
-	}
-	view := map[string]any{"effective": effective, "fields": fields, "configurations": options, "configuration": selected.Name, "flowNodes": flow, "qaModes": qa, "executionNodes": execution, "roundLimits": roundLimits, "revisions": effective.Revisions}
+	text := settingsText(effective.Values, options, selected)
 	if listGates {
-		available, err := settingsGates(root, home)
+		available, err := settingsGates(root, home, packageRoot, streams.connectionProvider())
 		if err != nil {
 			return 1, err
 		}
-		view["gates"] = numberedChoices(available)
+		text += "\n\n" + workflowNumberedText("可选的普通门（gate）", numberedNames(available))
 	}
-	return printJSON(streams.Stdout, view)
+	// The settings command edits what the settings tool only shows.
+	if streams.nativeTool == "" {
+		fields, err := settings.EditableFields(effective)
+		if err != nil {
+			return 1, err
+		}
+		text += "\n\n" + settingsFieldsText(fields, effective.Revisions)
+	}
+	return printText(streams.Stdout, text)
 }
 
 // settingsProfileEdit is the one workflow choice a settings set or remove
 // makes in a saved configuration.
 type settingsProfileEdit struct {
+	context                                      context.Context
 	root, home, command                          string
 	flowNode, qaMode, enabled, roundLimit, value string
-	execution                                    facade.ExecutionSelectionInput
+	execution                                    app.ExecutionSelectionInput
 	supplied                                     map[string]bool
 	allGates, noGates                            bool
 	gates                                        []string
 }
 
 func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
+	categories := 0
+	for _, present := range []bool{e.flowNode != "", e.qaMode != "", e.execution.Node != "", e.roundLimit != "", e.allGates || e.noGates || len(e.gates) != 0} {
+		if present {
+			categories++
+		}
+	}
+	if categories != 1 {
+		return fmt.Errorf("select one flow node, QA group, execution group, round limit or ordinary gate set")
+	}
+	if e.allGates && e.noGates || (e.allGates || e.noGates) && len(e.gates) != 0 {
+		return fmt.Errorf("select --all-gates, --no-gates or explicit --gate choices")
+	}
+
 	if e.flowNode != "" || e.qaMode != "" {
 		on, err := strconv.ParseBool(e.enabled)
 		if err != nil {
@@ -340,7 +376,7 @@ func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
 			}
 			selected.SetFlowNodeEnabled(node.ID, on)
 		} else {
-			mode, err := settingsChoice([]string{prompts.BlackboxQAID, prompts.WhiteboxQAID}, e.qaMode, "QA group")
+			mode, err := settingsChoice([]string{settings.BlackboxQAID, settings.WhiteboxQAID}, e.qaMode, "QA group")
 			if err != nil {
 				return err
 			}
@@ -366,7 +402,7 @@ func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
 		if err != nil {
 			return err
 		}
-		choice, err := facade.PrepareExecutionSelection(e.root, options.Target, native, current, e.execution)
+		choice, err := app.PrepareExecutionSelection(e.context, e.root, options.LauncherPath, options.Target, native, current, e.execution)
 		if err != nil {
 			return err
 		}
@@ -395,16 +431,13 @@ func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
 		selected.RoundLimits[node] = limit
 		return nil
 	}
-	if e.allGates && e.noGates || (e.allGates || e.noGates) && len(e.gates) != 0 {
-		return fmt.Errorf("select --all-gates, --no-gates or explicit --gate choices")
-	}
 	if e.allGates {
 		selected.Gates = nil
 		return nil
 	}
 	chosen := []string{}
 	if len(e.gates) != 0 {
-		available, err := settingsGates(e.root, e.home)
+		available, err := settingsGates(e.root, e.home, "", "")
 		if err != nil {
 			return err
 		}
@@ -422,7 +455,7 @@ func (e settingsProfileEdit) apply(selected *settings.Configuration) error {
 
 // printSettingsExecutionOptions shows the native choices of one execution
 // node, or of every node, for a saved configuration.
-func printSettingsExecutionOptions(root, home, configuration string, execution facade.ExecutionSelectionInput, streams IO) (int, error) {
+func printSettingsExecutionOptions(root, home, configuration string, execution app.ExecutionSelectionInput, packageRoot string, streams IO) (int, error) {
 	effective, options, err := settings.LoadConfigurations(root, home)
 	if err != nil {
 		return 1, err
@@ -431,38 +464,47 @@ func printSettingsExecutionOptions(root, home, configuration string, execution f
 	if err != nil {
 		return 1, err
 	}
-	admission, err := validate.ResolveEngineAdmission(root, "")
+	admission, err := installation.ResolveHostedEngineAdmission(root, packageRoot, streams.connectionProvider())
 	if err != nil {
 		return 1, err
 	}
-	query := func(node definition.FlowNode, input facade.ExecutionSelectionInput) (map[string]any, error) {
-		current := selected.Configuration.EffectiveExecutionChoice(node.ID, settings.ExecutionChoice{Provider: admission.Provider, Model: effective.Values.Model, ReasoningEffort: effective.Values.ReasoningEffort})
-		queried, err := facade.QueryExecutionOptions(root, admission.Target, effective.Values.Native, current, input)
+	query := func(node definition.FlowNode, input app.ExecutionSelectionInput) (app.ExecutionOptions, error) {
+		current := selected.Configuration.EffectiveExecutionChoice(node.ID, defaultExecutionChoice(admission, effective.Values))
+		return app.QueryExecutionOptions(cmp.Or(streams.Context, context.Background()), root, admission.LauncherPath, admission.Target, effective.Values.Native, current, input)
+	}
+	name := "配置：" + selected.Name + "\n\n"
+	if execution.Node != "" {
+		node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
 		if err != nil {
-			return nil, fmt.Errorf("execution node %q: %w", node.ID, err)
+			return 1, err
 		}
-		return map[string]any{"options": queried, "platforms": numberedChoices(queried.Platforms), "models": numberedModels(queried)}, nil
-	}
-	if execution.Node == "" {
-		// 同一进程内复用可用的原生目录，逐节点保留查询结果或错误。
-		nodes := []map[string]any{}
-		for _, node := range definition.ExecutionNodes() {
-			view, err := query(node, facade.ExecutionSelectionInput{Node: node.ID})
-			if err != nil {
-				view = map[string]any{"node": node, "error": err.Error()}
-			}
-			nodes = append(nodes, view)
+		queried, err := query(node, execution)
+		if err != nil {
+			return 1, fmt.Errorf("execution node %q: %w", node.ID, err)
 		}
-		return printJSON(streams.Stdout, map[string]any{"configuration": selected.Name, "nodes": nodes})
+		return printText(streams.Stdout, name+executionOptionsText(queried))
 	}
-	node, err := settingsNode(definition.ExecutionNodes(), execution.Node)
-	if err != nil {
-		return 1, err
+	// Nodes on one platform share its catalogue and its failure.
+	failures := app.CatalogueFailures{}
+	var nodes, platforms, models []string
+	for index, node := range definition.ExecutionNodes() {
+		line := fmt.Sprintf("%d. %s：", index+1, definition.DutyName(node.ID))
+		queried, err := query(node, app.ExecutionSelectionInput{Node: node.ID, Failures: failures})
+		if err != nil {
+			nodes = append(nodes, line+"查询失败，"+err.Error())
+			continue
+		}
+		nodes, platforms = append(nodes, line+executionChoiceText(queried.Effective)), numberedNames(queried.Platforms)
+		if listed := executionModelsText(queried); !slices.Contains(models, listed) {
+			models = append(models, listed)
+		}
 	}
-	view, err := query(node, execution)
-	if err != nil {
-		return 1, err
-	}
-	view["configuration"] = selected.Name
-	return printJSON(streams.Stdout, view)
+	return printText(streams.Stdout, name+strings.Join(append([]string{
+		workflowNumberedText("各项工作由谁执行（execution-node）", nodes),
+		workflowNumberedText("可选的平台（platform）", platforms),
+	}, models...), "\n\n"))
+}
+
+func defaultExecutionChoice(admission installation.EngineAdmission, values settings.Values) settings.ExecutionChoice {
+	return settings.ExecutionChoice{Provider: admission.Provider, Model: values.Model, ReasoningEffort: values.ReasoningEffort}
 }

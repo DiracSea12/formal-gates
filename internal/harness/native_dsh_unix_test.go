@@ -4,20 +4,22 @@ package harness
 
 // The ACP execute sequence over the scripted fake peer: the full new-session
 // turn through RunNative (the narrow command itself), the probe path, and the
-// refusal ladder (capability, identity, config readback, stop reason, session
-// unavailability, the permission boundary). POSIX-only because the peer runs
+// refusal ladder (capability, identity, config readback, session creation,
+// stop reason, the permission boundary). POSIX-only because the peer runs
 // behind a #!/bin/sh wrapper.
 
 import (
 	"bytes"
+	"formal-gates/internal/host"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"formal-gates/internal/cost"
-
 	"formal-gates/internal/engine/testkit"
+	proofcodec "formal-gates/internal/harness/proof"
+
+	"formal-gates/internal/engine/worker"
 )
 
 const dshTestPrompt = "Review the requirement."
@@ -55,7 +57,8 @@ func newDSHScenario(t *testing.T, steps []peerStep, customize func(request map[s
 		t.Fatal(err)
 	}
 	request := map[string]any{
-		"provider": "dsh",
+		"package_root": nativeTestPackage(t),
+		"provider":     "dsh",
 		"binding": map[string]any{"provider": "dsh",
 			"launch": map[string]any{"executable": executable},
 			"files":  map[string]any{executable: proof}},
@@ -65,7 +68,6 @@ func newDSHScenario(t *testing.T, steps []peerStep, customize func(request map[s
 		"model":            "",
 		"reasoning_effort": "",
 		"prompt":           dshTestPrompt,
-		"schema":           decodeTestJSON(t, dshTestSchema),
 	}
 	if customize != nil {
 		customize(request)
@@ -77,7 +79,7 @@ func newDSHScenario(t *testing.T, steps []peerStep, customize func(request map[s
 }
 
 // successSteps is the happy ACP sequence: capability handshake, session/new
-// with one unconfigured option, a set_config_option readback, a completed
+// with a different current model, a set_config_option readback, a completed
 // turn's evidence and the close.
 func successSteps() []peerStep {
 	events := peerEvent("s-1", "assistant/message", map[string]any{"turn": 1, "step": 0,
@@ -91,11 +93,11 @@ func successSteps() []peerStep {
 		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
 	return []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model"}, {"id": "reasoning_effort", "currentValue": "high"}]}}`},
-		{On: `"method":"session/set_config_option"`, Send: `{"id": "@ID@", "result": {"configOptions": [{"id": "model", "currentValue": "test-model"}, {"id": "reasoning_effort", "currentValue": "high"}]}}`},
+		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "other-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}, {"id": "reasoning_effort", "currentValue": "high", "options": [{"value":"high"}]}]}}`},
+		{On: `"method":"session/set_config_option"`, Send: `{"id": "@ID@", "result": {"configOptions": [{"id": "model", "currentValue": "test-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}, {"id": "reasoning_effort", "currentValue": "high", "options": [{"value":"high"}]}]}}`},
 		{On: `"method":"session/prompt"`, Semantics: map[string]any{"status": "PASS", "summary": "observed", "findings": []any{}, "check_reviews": map[string]any{}}, Files: []peerFile{
 			{Path: "native-source.json", Body: `{"sessionId": "s-1", "inputId": "in-1", "turn": 1, "transcriptPath": "/t/root.jsonl"}`},
-			{Path: "native-events.jsonl", Body: events},
+			{Path: "session-events.jsonl", Body: events},
 		}, Send: `{"id": "@ID@", "result": {"stopReason": "end_turn"}}`},
 		{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 	}
@@ -114,7 +116,7 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 	})
 	var errout bytes.Buffer
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -137,10 +139,11 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 		t.Fatalf("native_turn = %v", turn)
 	}
 	selection := objectOrEmpty(value)["selection"]
-	if !valuesEqual(selection, map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+	if !proofcodec.ValuesEqual(selection, map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 		t.Fatalf("selection = %v", selection)
 	}
-	if !valuesEqual(objectOrEmpty(value)["files"], proofsOf(t, scenario.directory, append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile))) {
+	files := append(append([]string{}, nativeSourceFiles...), "session-events.jsonl", worker.ToolCallsFile, nativeToolContextFile)
+	if !proofcodec.ValuesEqual(objectOrEmpty(value)["files"], proofsOf(t, scenario.directory, files)) {
 		t.Fatalf("files = %v", objectOrEmpty(value)["files"])
 	}
 	usage := listOf(objectOrEmpty(value)["usage_evidence"])
@@ -156,12 +159,12 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(identityRecord, map[string]any{
+	if !proofcodec.ValuesEqual(identityRecord, map[string]any{
 		"identity":  "s-1",
 		"workspace": scenario.workspace,
 		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
 		"acknowledgement": map[string]any{"sessionId": "s-1", "configOptions": []any{
-			map[string]any{"id": "model"}, map[string]any{"id": "reasoning_effort", "currentValue": "high"},
+			map[string]any{"id": "model", "currentValue": "other-model", "options": []any{map[string]any{"value": "test-model"}, map[string]any{"value": "other-model"}, map[string]any{"value": "probe-model"}}}, map[string]any{"id": "reasoning_effort", "currentValue": "high", "options": []any{map[string]any{"value": "high"}}},
 		}},
 	}) {
 		t.Fatalf("identity.json = %v", identityRecord)
@@ -171,7 +174,7 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(sourceRecord, value) {
+	if !proofcodec.ValuesEqual(sourceRecord, value) {
 		t.Fatalf("source.json = %v, stdout = %v", sourceRecord, value)
 	}
 	if _, err := os.Stat(filepath.Join(scenario.directory, "answer.raw.txt")); !os.IsNotExist(err) {
@@ -235,7 +238,7 @@ func frameByMethod(t *testing.T, echo, method string) map[string]any {
 func TestRunNativeProbePath(t *testing.T) {
 	steps := []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "probe-model"}]}}`},
+		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "probe-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 		{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 	}
 	scenario := newDSHScenario(t, steps, func(request map[string]any) {
@@ -243,7 +246,7 @@ func TestRunNativeProbePath(t *testing.T) {
 	})
 	var errout bytes.Buffer
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -252,7 +255,7 @@ func TestRunNativeProbePath(t *testing.T) {
 		t.Fatalf("model_calls = %v", calls)
 	}
 	selection := objectOrEmpty(value)["selection"]
-	if !valuesEqual(selection, map[string]any{"model": "probe-model"}) {
+	if !proofcodec.ValuesEqual(selection, map[string]any{"model": "probe-model"}) {
 		t.Fatalf("selection = %v", selection)
 	}
 	executable := textOf(objectOrEmpty(objectOrEmpty(scenario.request["binding"])["launch"])["executable"])
@@ -288,9 +291,9 @@ func TestDSHExecuteRefusals(t *testing.T) {
 	}
 	configSteps := []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model"}]}}`},
+		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue":"other-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 		// The host does not apply the requested value.
-		{On: `"method":"session/set_config_option"`, Send: `{"id": "@ID@", "result": {"configOptions": [{"id": "model", "currentValue": "other-model"}]}}`},
+		{On: `"method":"session/set_config_option"`, Send: `{"id": "@ID@", "result": {"configOptions": [{"id": "model", "currentValue": "other-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]}]}}`},
 	}
 	stopSteps := func() []peerStep {
 		steps := successSteps()
@@ -308,7 +311,7 @@ func TestDSHExecuteRefusals(t *testing.T) {
 		customize func(request map[string]any)
 		want      string
 	}{
-		{"capability", capabilitySteps, nil, "RuntimeBlocked: DSH_CAPABILITY: ACP v1 resume/close required"},
+		{"capability", capabilitySteps, nil, "RuntimeBlocked: DSH_CAPABILITY: ACP v1 close required"},
 		{"identity missing", identitySteps, nil, "RuntimeBlocked: DSH_BINDING: missing or changed identity"},
 		{"config readback", configSteps, func(request map[string]any) { request["model"] = "test-model" },
 			"RuntimeBlocked: DSH_CONFIG: model selection was not applied"},
@@ -319,7 +322,7 @@ func TestDSHExecuteRefusals(t *testing.T) {
 			scenario := newDSHScenario(t, tc.steps, tc.customize)
 			var errout bytes.Buffer
 			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 			if code != 1 || stdout != "" {
 				t.Fatalf("code = %d stdout = %q", code, stdout)
 			}
@@ -333,44 +336,35 @@ func TestDSHExecuteRefusals(t *testing.T) {
 	}
 }
 
-// TestDSHExecuteResumeUnavailable pins the SessionUnavailable classification:
-// the -32004 "Session not found" refusal becomes the typed exception, the
-// five-key native-error.json lands, and identity.json does not.
-func TestDSHExecuteResumeUnavailable(t *testing.T) {
+func TestDSHSessionCreationRefusalPreservesOriginalRPCError(t *testing.T) {
 	steps := []peerStep{
-		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/resume"`, Send: `{"id": "@ID@", "error": {"code": -32004, "message": "Session not found: s-1"}}`},
+		{On: `"method":"initialize"`, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"close":{}}}}}`},
+		{On: `"method":"session/new"`, Send: `{"id":"@ID@","error":{"code":-32004,"message":"Session not found: s-1"}}`},
 	}
-	scenario := newDSHScenario(t, steps, func(request map[string]any) {
-		request["identity"] = "s-1"
-	})
-	request := decodeTestJSON(t, string(readTestFileBytes(t, filepath.Join(scenario.directory, "native-request.json"))))
-	_, err := dshExecute(request, scenario.directory, false)
-	unavailable, ok := err.(*sessionUnavailableError)
-	if !ok {
-		t.Fatalf("expected sessionUnavailableError, got %T: %v", err, err)
+	scenario := newDSHScenario(t, steps, nil)
+	source, err := dshNative.run(scenario.request, scenario.directory, ExecutionServices{})
+	const original = `DSH_NATIVE session/new: {"code":-32004,"message":"Session not found: s-1"}`
+	blocked, ok := err.(*blockedError)
+	if source != nil || !ok || !blocked.host || blocked.message != original {
+		t.Fatalf("original session creation refusal = %v, %T %v", source, err, err)
 	}
-	if unavailable.message != "DSH_SESSION_UNAVAILABLE: Session not found: s-1" ||
-		textOf(unavailable.identity) != "s-1" || unavailable.method != "session/resume" ||
-		textOf(unavailable.code) != "-32004" {
-		t.Fatalf("unavailable = %+v", unavailable)
-	}
-
 	var errout bytes.Buffer
-	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-	if code != 1 || stdout != "" {
-		t.Fatalf("code = %d stdout = %q", code, stdout)
+	writeNativeError(scenario.directory, err, &errout)
+	record, readErr := readJSONFile(filepath.Join(scenario.directory, "native-error.json"))
+	want := "RuntimeBlocked: " + original
+	if readErr != nil || !proofcodec.ValuesEqual(record, map[string]any{"error": want}) || errout.String() != want+"\n" {
+		t.Fatalf("original error evidence = %v, %v, %q", record, readErr, errout.String())
 	}
-	record, rerr := readJSONFile(filepath.Join(scenario.directory, "native-error.json"))
-	if rerr != nil {
-		t.Fatal(rerr)
+	echo := readTestFile(t, scenario.echoPath)
+	created := frameByMethod(t, echo, "session/new")
+	if !proofcodec.ValuesEqual(created["params"], map[string]any{"cwd": scenario.workspace, "mcpServers": []any{}}) ||
+		strings.Count(echo, `"method":"session/new"`) != 1 || strings.Contains(echo, `"method":"session/prompt"`) {
+		t.Fatalf("refused creation changed the original request or started a turn: %s", echo)
 	}
-	if got := mustCanonical(t, record); got != `{"error":"SessionUnavailable: DSH_SESSION_UNAVAILABLE: Session not found: s-1","error_kind":"SESSION_UNAVAILABLE","identity":"s-1","method":"session/resume","native_code":-32004}` {
-		t.Fatalf("record = %s", got)
-	}
-	if _, statErr := os.Stat(filepath.Join(scenario.directory, "identity.json")); !os.IsNotExist(statErr) {
-		t.Fatal("a refused resume must not land identity.json")
+	for _, name := range []string{"identity.json", "source.json", "answer.json"} {
+		if _, err := os.Stat(filepath.Join(scenario.directory, name)); !os.IsNotExist(err) {
+			t.Fatalf("refused creation published %s: %v", name, err)
+		}
 	}
 }
 
@@ -383,14 +377,14 @@ func TestDSHExecuteResumeUnavailable(t *testing.T) {
 func TestDSHExecutePermissionDisconnectInvalidates(t *testing.T) {
 	steps := []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
+		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "native-model", "options": [{"value":"native-model"}]}]}}`},
 		{On: `"method":"session/prompt"`, Send: `{"jsonrpc": "2.0", "id": 41, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "call-9"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}, {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}]}}`},
 		{On: `"method":"session/prompt"`, Close: true},
 	}
 	scenario := newDSHScenario(t, steps, nil)
 	var errout bytes.Buffer
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 1 {
 		t.Fatalf("code = %d", code)
 	}
@@ -420,14 +414,14 @@ func TestDSHExecutePermissionDisconnectInvalidates(t *testing.T) {
 func TestDSHExecuteMissingPromptKey(t *testing.T) {
 	steps := []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
+		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "native-model", "options": [{"value":"native-model"}]}]}}`},
 		{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 	}
 	scenario := newDSHScenario(t, steps, nil)
-	// Rebuild the request file without prompt/schema at all.
+	// Rebuild the request file without a prompt.
 	request := map[string]any{}
 	for key, value := range scenario.request {
-		if key == "prompt" || key == "schema" {
+		if key == "prompt" {
 			continue
 		}
 		request[key] = value
@@ -437,7 +431,7 @@ func TestDSHExecuteMissingPromptKey(t *testing.T) {
 	}
 	var errout bytes.Buffer
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 1 {
 		t.Fatalf("code = %d", code)
 	}
@@ -446,16 +440,30 @@ func TestDSHExecuteMissingPromptKey(t *testing.T) {
 	}
 }
 
-// Continuation keeps the explicit native session, model and current prompt.
-func TestDSHNativeContinuation(t *testing.T) {
-	meteredMessage := func(seq, turn, input, cache, output int) string {
-		return mustCanonical(t, map[string]any{"sessionId": "s-1", "event": map[string]any{
+func TestDSHNativeUsageFollowsEachOriginalExecution(t *testing.T) {
+	checkUsage := func(directory, session string, want host.Usage) {
+		t.Helper()
+		original := filepath.Join(directory, "session-events.jsonl")
+		if got, err := parseUsageFiles("deepseek-harness", original); err != nil || got != want {
+			t.Fatalf("session %s native event usage = %+v, %v; want %+v", session, got, err, want)
+		}
+		selected, err := runnerUsageSource(t, "dsh", directory)
+		if err != nil {
+			t.Errorf("session %s metering source: %v", session, err)
+			return
+		}
+		if got, err := parseUsageFiles("deepseek-harness", selected); err != nil || got != want {
+			t.Errorf("session %s selected metering source %s usage = %+v, %v; want %+v", session, selected, got, err, want)
+		}
+	}
+	meteredMessage := func(session string, seq, input, cache, output int) string {
+		return mustCanonical(t, map[string]any{"sessionId": session, "event": map[string]any{
 			"seq": seq, "type": "assistant/message", "data": map[string]any{
-				"turn": turn, "step": 1, "usage": map[string]any{"inputTokens": input, "cacheReadTokens": cache, "outputTokens": output},
+				"turn": 1, "step": 1, "usage": map[string]any{"inputTokens": input, "cacheReadTokens": cache, "outputTokens": output},
 			}}})
 	}
 	firstSteps := successSteps()
-	message := meteredMessage(1, 1, 12, 4, 3)
+	message := meteredMessage("s-1", 1, 12, 4, 3)
 	compaction := mustCanonical(t, map[string]any{"sessionId": "s-1", "event": map[string]any{
 		"seq": 2, "type": "compaction/summary", "data": map[string]any{
 			"llmStreamCall": true, "usage": map[string]any{"inputTokens": 3, "cacheReadTokens": 2, "outputTokens": 1},
@@ -466,48 +474,45 @@ func TestDSHNativeContinuation(t *testing.T) {
 	first := newDSHScenario(t, firstSteps, func(request map[string]any) {
 		request["model"], request["reasoning_effort"] = "test-model", "high"
 	})
-	original, err := runNativeJob(first.directory)
+	original, err := runNativeJob(first.directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage, err := cost.ParseTranscript("deepseek-harness", textOf(original["transcript"]))
-	if want := (cost.Usage{InputCacheMissTokens: 15, InputCacheHitTokens: 6, OutputTokens: 4}); err != nil || usage != want {
-		t.Fatalf("original invocation message/compaction usage = %+v, %v; want %+v", usage, err, want)
-	}
+	checkUsage(first.directory, "s-1", host.Usage{InputCacheMissTokens: 15, InputCacheHitTokens: 6, OutputTokens: 4})
 	before := readTestFileBytes(t, filepath.Join(first.directory, "source.json"))
 	steps := successSteps()
-	steps[1].On = `"method":"session/resume"`
-	steps[1].Send = `{"id":"@ID@","result":{"sessionId":"s-1","configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"}]}}`
+	steps[1].Send = `{"id":"@ID@","result":{"sessionId":"s-2","configOptions":[{"id":"model","currentValue":"test-model", "options": [{"value":"test-model"},{"value":"other-model"},{"value":"probe-model"}]},{"id":"reasoning_effort","currentValue":"high", "options": [{"value":"high"}]}]}}`
 	steps = append(steps[:2], steps[3:]...)
-	steps[2].Semantics = map[string]any{"status": "PASS", "summary": "continued exact task", "findings": []any{}, "check_reviews": map[string]any{}}
-	steps[2].Params = map[string]any{"sessionId": "s-1", "prompt": []any{map[string]any{"type": "text", "text": "Continue the exact second task."}}}
-	steps[2].Files[0].Body = `{"sessionId":"s-1","inputId":"in-2","turn":2}`
-	steps[2].Files[1].Body = meteredMessage(3, 2, 23, 6, 5) + "\n" + peerEvent("s-1", "turn/end", map[string]any{"turn": 2, "reason": map[string]any{"kind": "completed"}}) + "\n"
-	continued := newDSHScenario(t, steps, func(request map[string]any) {
-		request["workspace"], request["identity"], request["prompt"] = first.workspace, original["identity"], "Continue the exact second task."
+	const prompt = "Review the exact second task."
+	steps[2].Semantics = map[string]any{"status": "PASS", "summary": "observed second task", "findings": []any{}, "check_reviews": map[string]any{}}
+	steps[2].Params = map[string]any{"sessionId": "s-2", "prompt": []any{map[string]any{"type": "text", "text": prompt}}}
+	steps[2].Files[0].Body = `{"sessionId":"s-2","inputId":"in-2","turn":1,"transcriptPath":"/t/root.jsonl"}`
+	steps[2].Files[1].Body = meteredMessage("s-2", 1, 23, 6, 5) + "\n" + peerEvent("s-2", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
+	steps[3].Params = map[string]any{"sessionId": "s-2"}
+	second := newDSHScenario(t, steps, func(request map[string]any) {
+		request["workspace"], request["prompt"] = first.workspace, prompt
 		request["model"], request["reasoning_effort"] = "test-model", "high"
 	})
-	source, err := runNativeJob(continued.directory)
+	source, err := runNativeJob(second.directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source["identity"] != original["identity"] || !valuesEqual(source["native_turn"], 2) || valuesEqual(source["usage_evidence"], original["usage_evidence"]) || !bytes.Equal(before, readTestFileBytes(t, filepath.Join(first.directory, "source.json"))) {
-		t.Fatalf("continuation: %v", source)
+	if original["identity"] != "s-1" || source["identity"] != "s-2" || !proofcodec.ValuesEqual(source["native_turn"], 1) ||
+		proofcodec.ValuesEqual(source["usage_evidence"], original["usage_evidence"]) || !bytes.Equal(before, readTestFileBytes(t, filepath.Join(first.directory, "source.json"))) {
+		t.Fatalf("second execution changed original identity, metering, or source: %v, %v", original, source)
 	}
-	answer, err := readJSONFile(filepath.Join(continued.directory, "answer.json"))
-	if err != nil || getOf(answer, "summary") != "continued exact task" {
-		t.Fatalf("continued answer: %v %v", answer, err)
+	answer, err := readJSONFile(filepath.Join(second.directory, "answer.json"))
+	if err != nil || getOf(answer, "summary") != "observed second task" {
+		t.Fatalf("second execution answer: %v %v", answer, err)
 	}
-	echo := readTestFile(t, continued.echoPath)
-	resume := frameByMethod(t, echo, "session/resume")
-	if !valuesEqual(getOf(resume, "params"), map[string]any{"cwd": first.workspace, "sessionId": original["identity"], "mcpServers": []any{}}) || strings.Contains(echo, `"method":"session/new"`) || strings.Contains(echo, `"method":"session/set_config_option"`) {
-		t.Fatalf("continued input: %s", echo)
+	echo := readTestFile(t, second.echoPath)
+	created := frameByMethod(t, echo, "session/new")
+	if !proofcodec.ValuesEqual(created["params"], map[string]any{"cwd": first.workspace, "mcpServers": []any{}}) ||
+		strings.Count(echo, `"method":"session/new"`) != 1 || strings.Contains(echo, `"method":"session/set_config_option"`) {
+		t.Fatalf("second execution input: %s", echo)
 	}
-	if err := verifyNativeSource(continued.directory, source, "dsh"); err != nil {
+	if _, err := verifyNativeSource(second.directory, source, "dsh", ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	usage, err = cost.ParseTranscript("deepseek-harness", textOf(source["transcript"]))
-	if want := (cost.Usage{InputCacheMissTokens: 23, InputCacheHitTokens: 6, OutputTokens: 5}); err != nil || usage != want {
-		t.Fatalf("continued invocation usage = %+v, %v; want %+v", usage, err, want)
-	}
+	checkUsage(second.directory, "s-2", host.Usage{InputCacheMissTokens: 23, InputCacheHitTokens: 6, OutputTokens: 5})
 }

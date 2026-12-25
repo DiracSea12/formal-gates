@@ -16,10 +16,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 // answerWhenPending blocks until one request id is pending in the job's
-// evidence directory, then answers it once through the real CLI entry.
+// evidence directory, then queues its original answer once.
 func answerWhenPending(t *testing.T, directory, requestID string, respond func(errout *bytes.Buffer) int) {
 	t.Helper()
 	pendingPath := filepath.Join(directory, "interaction-pending.json")
@@ -37,7 +39,7 @@ func answerWhenPending(t *testing.T, directory, requestID string, respond func(e
 	}
 	var errout bytes.Buffer
 	if code := respond(&errout); code != 0 {
-		t.Fatalf("native-respond for %s exited %d: %s", requestID, code, errout.String())
+		t.Fatalf("answer for %s exited %d: %s", requestID, code, errout.String())
 	}
 }
 
@@ -95,7 +97,7 @@ func dshPermissionSteps(continuationOn string, extraPermissions ...string) []pee
 		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
 	steps := []peerStep{
 		{On: `"method":"initialize"`, Send: `{"id": "@ID@", "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}}`},
-		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
+		{On: `"method":"session/new"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "configOptions": [{"id": "model", "currentValue": "native-model", "options": [{"value":"native-model"}]}]}}`},
 		{On: `"method":"session/prompt"`, Send: `{"jsonrpc": "2.0", "id": 41, "method": "session/request_permission", "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "call-9"}, "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}, {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}]}}`},
 	}
 	for _, extra := range extraPermissions {
@@ -125,7 +127,7 @@ func runDSHWithAnswerer(t *testing.T, steps []peerStep, requestID string, respon
 	}()
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	<-done
 	return code, errout.String(), scenario.directory
 }
@@ -158,8 +160,10 @@ func TestInteractionDSHAnswerContinuesSameTurn(t *testing.T) {
 	}
 	// Fact one of the three: the user's decision stayed persisted in the
 	// consumed answer file; facts two and three are the observed status.
-	consumed := objectOrEmpty(decodeTestJSON(t,
-		readTestFile(t, filepath.Join(directory, "interaction-answer.consumed.json"))))
+	consumed, err := readNativeConsumedAnswer(directory, record)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if textOf(getOf(consumed, "request_id")) != "41" || textOf(getOf(consumed, "option")) != "allow-once" {
 		t.Fatalf("consumed answer = %s", mustCanonical(t, consumed))
 	}
@@ -215,7 +219,7 @@ func TestInteractionDSHDualRequest(t *testing.T) {
 	}()
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	<-done
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %s", code, errout.String())
@@ -268,7 +272,7 @@ func TestInteractionDSHJobRefusesBadAnswers(t *testing.T) {
 	}()
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	<-done
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %s", code, errout.String())
@@ -381,7 +385,7 @@ func runZcodeWithAnswerer(t *testing.T, steps func(string) []peerStep, requestID
 	}()
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	<-done
 	return code, errout.String(), scenario
 }
@@ -448,7 +452,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 		frame = strings.Replace(frame, `[{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]`, `[]`, 1)
 		steps := zcodeInteractionSteps(frame, `"action":"accept"`)
 		code, errors, scenario := runZcodeWithAnswerer(t, steps, "ui-1", func(directory string, errout *bytes.Buffer) int {
-			return confirmHeldQuestion(t, directory, 1, nativeSelection{Responses: []nativeQuestionResponse{{Text: "Original explanation"}}}, errout)
+			return submitHeldQuestion(t, directory, nativeSelection{Responses: []nativeQuestionResponse{{Text: "Original explanation"}}}, errout)
 		})
 		if code != 0 || errors != "" {
 			t.Fatal(code, errors)
@@ -462,7 +466,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 			`"action":"accept"`)
 		code, errout, scenario := runZcodeWithAnswerer(t, steps, "ui-1",
 			func(directory string, errout *bytes.Buffer) int {
-				return confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
+				return submitHeldQuestion(t, directory, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1}}}}, errout)
 			})
 		if code != 0 || errout != "" {
 			t.Fatalf("code = %d stderr = %q", code, errout)
@@ -481,7 +485,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 			`"action":"cancel"`)
 		code, errout, scenario := runZcodeWithAnswerer(t, steps, "ui-1",
 			func(directory string, errout *bytes.Buffer) int {
-				return confirmHeldQuestion(t, directory, 1, nativeSelection{Cancel: true}, errout)
+				return submitHeldQuestion(t, directory, nativeSelection{Cancel: true}, errout)
 			})
 		if code != 0 || errout != "" {
 			t.Fatalf("code = %d stderr = %q", code, errout)
@@ -600,7 +604,7 @@ func TestInteractionZcodeWaitsForUserAndTerminal(t *testing.T) {
 	}()
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	<-done
 	if code != 0 {
 		t.Fatalf("the original turn must survive the held decision: %d %s", code, errout.String())
@@ -724,16 +728,16 @@ func TestInteractionZcodeReceiptConfirms(t *testing.T) {
 // TestInteractionZcodeQuestionBodyShown pins the display contract of a held
 // user-input request: the summary is the actual question text (the generic
 // prompt only titles it) and the pending record carries the host's questions
-// and prompt verbatim, so native-show lets the user see what they are
-// answering before native-respond speaks for them.
+// and prompt verbatim so native show can display the original request.
 func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 	steps := zcodeInteractionSteps(zcodeUserInputFrame("server-9", "ui-1", "Which database should be used?"),
 		`"action":"accept"`)
 	code, errout, scenario := runZcodeWithAnswerer(t, steps, "ui-1",
 		func(directory string, errout *bytes.Buffer) int {
 			var out bytes.Buffer
-			view := nativeQuestionView(pendingStatus(t, directory, "ui-1"), 1)
-			body, err := CanonicalJSON(view)
+			pending := pendingStatus(t, directory, "ui-1")
+			view := nativeQuestionView(pending, nativeTestProjection(t, directory, pending), 1)
+			body, err := proofcodec.CanonicalJSON(view)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -748,7 +752,7 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 			if summary := textOf(record["summary"]); summary != "Pick one: Which database should be used?" {
 				t.Fatalf("summary = %q", summary)
 			}
-			if !valuesEqual(record["questions"], []any{map[string]any{
+			if !proofcodec.ValuesEqual(record["questions"], []any{map[string]any{
 				"question": "Which database should be used?", "header": "Choice",
 				"options": []any{
 					map[string]any{"value": "yes", "label": "Yes"},
@@ -759,7 +763,7 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 			if textOf(record["prompt"]) != "Pick one" {
 				t.Fatalf("prompt = %v", record["prompt"])
 			}
-			return confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
+			return submitHeldQuestion(t, directory, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1}}}}, errout)
 		})
 	if code != 0 || errout != "" {
 		t.Fatalf("code = %d stderr = %q", code, errout)

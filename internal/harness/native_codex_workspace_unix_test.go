@@ -16,9 +16,11 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
@@ -47,17 +49,17 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(s.workspace, ".gates", "tmp"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			input := protocol.WorkerInput{
-				InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "normal-run", Provider: "codex", VCS: "git", Handler: "engine.development.batch.v6",
-				Pending:             protocol.PendingAction{ActionID: "original-action", AttemptID: "original-attempt"},
+			input := workflow.WorkerInput{
+				InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "normal-run", Provider: "codex", VCS: "git", Handler: "engine.development.batch.v6",
+				Pending:             workflow.PendingAction{ActionID: "original-action", AttemptID: "original-attempt"},
 				RequirementDocument: requirement.FrozenRequirementProjection{Content: "Create app.go and run the declared check after every edit"},
-				Validation: &protocol.ValidationInput{
-					Workspace: &protocol.NativeResource{ID: "original-workspace", Path: s.workspace, Source: git("rev-parse", "HEAD")},
-					Development: &protocol.DevelopmentInput{Batch: protocol.DevelopmentBatch{ID: "confirmed-batch", Checks: []protocol.DevelopmentCheck{
-						{ID: "edit", Purpose: protocol.CheckEdit, Goal: "Run the declared source check after every edit"},
-						{ID: "build", Purpose: protocol.CheckFullBuild, Command: "true"},
-						{ID: "tests", Purpose: protocol.CheckFullTests, Command: "true"},
-					}, DoD: []protocol.DevelopmentCriterion{{ID: "delivery", Description: "The confirmed app.go exists"}}}},
+				Validation: &workflow.ValidationInput{
+					Workspace: &workflow.NativeResource{ID: "original-workspace", Path: s.workspace, Source: git("rev-parse", "HEAD")},
+					Development: &workflow.DevelopmentInput{Batch: plan.DevelopmentBatch{ID: "confirmed-batch", Checks: []plan.DevelopmentCheck{
+						{ID: "edit", Purpose: plan.CheckEdit, Goal: "Run the declared source check after every edit"},
+						{ID: "build", Purpose: plan.CheckFullBuild, Command: "true"},
+						{ID: "tests", Purpose: plan.CheckFullTests, Command: "true"},
+					}, DoD: []plan.DevelopmentCriterion{{ID: "delivery", Description: "The confirmed app.go exists"}}}},
 				},
 			}
 			catalog := prompts.PromptCatalog{Base: "Independent responsibility", Actions: []prompts.PromptDefinition{{ID: "development-worker"}}}
@@ -66,7 +68,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 				if err := os.MkdirAll(s.directory, 0700); err != nil {
 					t.Fatal(err)
 				}
-				material, err := worker.Render(input, catalog)
+				material, err := worker.Render(input, catalog, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -74,7 +76,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 				if err := writeAtomicJSON(path, material); err != nil {
 					t.Fatal(err)
 				}
-				s.request["read_only"], s.request["schema"], s.request["prompt"] = material.ReadOnly, material.ResultSchema, material.Prompt
+				s.request["read_only"], s.request["prompt"] = material.ReadOnly, material.Prompt
 				s.request["engine"] = map[string]any{"workerMaterial": map[string]any{"path": path, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID, "readOnly": material.ReadOnly}}
 				s.peer.Answer = answer
 				s.save(t)
@@ -82,18 +84,21 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 					t.Fatal(err)
 				}
 				original := codexPlain(t, s.request)
-				service := ExecutionServices{Admit: func(directory string, request map[string]any) (func(), error) {
-					if directory != s.directory || !valuesEqual(request, original) {
-						return nil, fmt.Errorf("execution differs from its original issued request")
-					}
-					return func() {}, nil
-				}}
-				source, err := codexExecute(s.request, s.directory, false, service)
+				service := ExecutionServices{
+					WorkspacePaths: fixtureWorkspacePaths,
+					AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
+						if directory != s.directory || !proofcodec.ValuesEqual(request, original) {
+							return worker.WorkspaceAccess{}, fmt.Errorf("execution differs from its original issued request")
+						}
+						return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
+					},
+				}
+				source, err := codexNative.run(s.request, s.directory, service)
 				if err != nil {
 					stderr, _ := os.ReadFile(filepath.Join(s.directory, "host.stderr"))
 					t.Fatalf("native call: %v %s", err, stderr)
 				}
-				if err := codexVerifySource(s.directory, source); err != nil {
+				if _, err := codexVerifySource(s.directory, source, ExecutionServices{}); err != nil {
 					t.Fatal(err)
 				}
 				return source, material
@@ -120,22 +125,19 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			if err := json.Unmarshal(declaration, &tools); err != nil || len(tools) != 2 || getOf(tools[0], "name") != nativeWorkspaceTool {
 				t.Fatalf("original workspace declaration: %s %v", declaration, err)
 			}
-			var actions []string
-			for _, branch := range listOf(getOf(getOf(tools[0], "inputSchema"), "oneOf")) {
-				actions = append(actions, textOf(getOf(getOf(getOf(branch, "properties"), "action"), "const")))
-			}
+			actions := declaredWorkspaceActions(tools[0])
 			if !slices.Contains(actions, "create") || !slices.Contains(actions, "replace") {
 				t.Fatalf("persistent development contract cannot edit after preparation: %v", actions)
 			}
-			evidence, err := NativeWorkerResultEvidence("codex", s.directory, first)
+			evidence, err := NativeWorkerResultEvidence("codex", s.directory, first, ExecutionServices{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared, err := worker.DecodeResultWithPaths(input, "prepared", evidence.Answer, evidence.Digest, []string{})
+			prepared, err := worker.DecodeResultWithFacts(input, "prepared", evidence.Answer, evidence.Digest, []string{}, nil)
 			if err != nil || prepared.Result.Validation.Status != "CONTINUE" || prepared.Result.Validation.Development.Completion != nil {
 				t.Fatal("preparation did not retain the original unfinished development duty", err)
 			}
-			input.Validation.Development.Result = &protocol.WorkerResult{ActionID: prepared.Result.ActionID, Digest: evidence.Digest, Outcome: prepared.Result.Outcome, Validation: prepared.Result.Validation}
+			input.Validation.Development.Result = &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: prepared.Result.ActionID, Outcome: prepared.Result.Outcome, Validation: prepared.Result.Validation}, Digest: evidence.Digest}
 			s.request["identity"] = first["identity"]
 			s.directory = filepath.Join(filepath.Dir(s.directory), "continued")
 			result, err := json.Marshal(map[string]any{"written": true, "checks": []any{map[string]any{"check": 1, "exitCode": sample.exit, "error": "", "stdout": "checked", "stderr": "diagnostic"}}})
@@ -144,7 +146,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			}
 			s.peer.Replies = []any{map[string]any{"success": true, "contentItems": []any{map[string]any{"type": "inputText", "text": string(result)}}}}
 			second, current := execute(map[string]any{"summary": "Created the confirmed app.go", "remainingWork": "Complete the confirmed development duty"})
-			if current.ReadOnly || current.Input.Pending != initial.Input.Pending || second["identity"] != first["identity"] || valuesEqual(second["native_turn"], first["native_turn"]) {
+			if current.ReadOnly || current.Input.Pending != initial.Input.Pending || second["identity"] != first["identity"] || proofcodec.ValuesEqual(second["native_turn"], first["native_turn"]) {
 				t.Fatal("prepared development did not continue its original writable action and thread")
 			}
 			retained, err := os.ReadFile(toolPath)
@@ -173,7 +175,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 					t.Fatal("edit did not execute the accepted original command", err)
 				}
 				receipt, err := editCheckReceipt(directory, objectOrEmpty(request))
-				if err != nil || !valuesEqual(getOf(receipt, "exit_code"), sample.exit) {
+				if err != nil || !proofcodec.ValuesEqual(getOf(receipt, "exit_code"), sample.exit) {
 					t.Fatal("original edit check receipt changed its actual exit", err, receipt)
 				}
 				for name, expected := range map[string]string{"stdout.log": "checked", "stderr.log": "diagnostic"} {
@@ -187,8 +189,8 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 				t.Fatal("original thread did not perform exactly one authorized mutation", edits)
 			}
 			rpc, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
-			recovered, err := codexReconcile(s.directory, map[string]any{"exit_code": 0})
-			if err != nil || !valuesEqual(recovered, second) {
+			recovered, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
+			if err != nil || !proofcodec.ValuesEqual(recovered, second) {
 				t.Fatal("recovery changed the original source", err)
 			}
 			repeated, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
@@ -202,19 +204,16 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 
 func TestCodexReviewerKeepsReadOnlyWorkspaceContract(t *testing.T) {
 	t.Parallel()
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, Provider: "codex", Handler: "engine.review.worker.v3", Pending: protocol.PendingAction{ActionID: "review", AttemptID: "review-attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "Review the confirmed requirement"}, Review: &protocol.WorkerReviewInput{Action: review.ProductReview}}
-	material, err := worker.Render(input, prompts.PromptCatalog{Base: "Independent responsibility", Actions: []prompts.PromptDefinition{{ID: "product-review"}}})
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Provider: "codex", Handler: "engine.review.worker.v3", Pending: workflow.PendingAction{ActionID: "review", AttemptID: "review-attempt"}, RequirementDocument: requirement.FrozenRequirementProjection{Content: "Review the confirmed requirement"}, Review: &workflow.WorkerReviewInput{Action: review.ProductReview}}
+	material, err := worker.Render(input, prompts.PromptCatalog{Base: "Independent responsibility", Actions: []prompts.PromptDefinition{{ID: "product-review"}}}, nil)
 	if err != nil || !material.ReadOnly {
 		t.Fatal("reviewer material is not read-only", err)
 	}
-	tools, err := codexToolSchemas(&nativeWorkspaceTools{readOnly: material.ReadOnly, material: &material})
+	tools, err := (&nativeWorkspaceTools{readOnly: material.ReadOnly, material: &material}).projectedSchemas(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, branch := range listOf(getOf(getOf(tools[0], "inputSchema"), "oneOf")) {
-		action := textOf(getOf(getOf(getOf(branch, "properties"), "action"), "const"))
-		if !slices.Contains([]string{"list", "read", "search", "requirement", "comparison"}, action) {
-			t.Fatal("read-only reviewer received a workspace mutation", action)
-		}
+	if actions := declaredWorkspaceActions(tools[0]); !slices.Equal(actions, []string{"list", "read", "search", "context", "requirement"}) {
+		t.Fatal("read-only reviewer received other workspace actions", actions)
 	}
 }

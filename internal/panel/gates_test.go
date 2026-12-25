@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"formal-gates/internal/installation"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,15 +16,15 @@ import (
 	"strings"
 	"testing"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 func TestPanelDeleteGateCleansHiddenConfigurations(t *testing.T) {
@@ -105,7 +107,7 @@ func TestPanelConcurrentGateSavesRejectStaleRevision(t *testing.T) {
 	}
 	b, _, _ := gateFixture(t)
 	useGlobalGateFixture(t, b)
-	otherPanel := Backend{Root: t.TempDir(), Home: b.Home}
+	otherPanel := Backend{Application: testDependencies(), Root: t.TempDir(), Home: b.Home}
 	if _, err := b.CreateGate("shared", []string{"user"}, "# 共享门\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +194,7 @@ func gateFixture(t *testing.T) (Backend, string, map[string]string) {
 	putJSON(t, filepath.Join(user, "quality.md"), "# 用户质量门\n\n用户层内容。\n")
 	putJSON(t, filepath.Join(project, "quality.md"), "# 项目质量门\n\n项目层内容。\n")
 	putJSON(t, filepath.Join(project, "custom.md"), "只有正文，没有标题。\n")
-	return Backend{Root: root, Home: home}, admission.Target, dirs
+	return Backend{Application: testDependencies(), Root: root, Home: home}, admission.Target, dirs
 }
 
 func listedGate(t *testing.T, b Backend, id string) (GateView, bool) {
@@ -248,9 +250,6 @@ func TestPanelGatesListMergedLayersWithFileRevisions(t *testing.T) {
 	}
 	if slices.Contains(list.Candidates, "merge-gate") || slices.Contains(list.Candidates, "blackbox") || !slices.Contains(list.Candidates, "custom") || !slices.Contains(list.Candidates, "complexity-gate") {
 		t.Fatalf("candidates = %v", list.Candidates)
-	}
-	if !slices.Contains(list.Reserved, "merge-gate") || !slices.Contains(list.Reserved, "whitebox") {
-		t.Fatalf("reserved = %v", list.Reserved)
 	}
 }
 
@@ -467,23 +466,58 @@ func TestPanelHTTPGateWritesCarryRevisions(t *testing.T) {
 		return
 	}
 	b, _, dirs := gateFixture(t)
-	server, host, token := panelHTTPServer(t, b)
-	post := func(body string) int {
+	server, _, _ := startPanelServer(t, b)
+	window, err := server.NewWindow(b.Root, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := server.NewWindow(b.Root, "", "", "")
+	if err != nil || other.ID == window.ID {
+		t.Fatalf("open another library window: %v", err)
+	}
+	host := server.Addr()
+	request := func(method, windowID, path, body string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(method, "http://"+host+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("X-Formal-Gates-Token", server.token)
+		req.Header.Set("X-Formal-Gates-Window", windowID)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		output, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, output
+	}
+	postFrom := func(windowID, body string) (int, []byte) {
 		t.Helper()
 		var payload map[string]any
 		if err := json.Unmarshal([]byte(body), &payload); err != nil {
 			t.Fatal(err)
 		}
 		payload["root"] = b.Root
-		response := panelPost(t, server, host, token, "/api/gates", mustJSON(t, payload))
-		response.Body.Close()
-		return response.StatusCode
+		return request(http.MethodPost, windowID, "/api/gates", mustJSON(t, payload))
+	}
+	post := func(body string) int {
+		t.Helper()
+		status, _ := postFrom(window.ID, body)
+		return status
 	}
 	if status := post(`{"operation":"create","id":"api-gate","layers":["project"],"content":"# 接口门\n"}`); status != http.StatusOK {
 		t.Fatalf("create = %d", status)
 	}
-	if status := post(`{"operation":"create","id":"api-gate","layers":["project"],"content":"# 再来\n"}`); status != http.StatusBadRequest {
-		t.Fatalf("duplicate create = %d", status)
+	const replace = `{"operation":"create","id":"api-gate","layers":["project"],"content":"# 再来\n"}`
+	status, body := postFrom(other.ID, replace)
+	var failure struct{ Error string }
+	if status != http.StatusBadRequest || json.Unmarshal(body, &failure) != nil || failure.Error != "门 api-gate 已存在于项目层" {
+		t.Fatalf("duplicate create = %d %s", status, body)
 	}
 	revision := mustGate(t, b, "api-gate").Revision
 	path := mustJSON(t, mustGate(t, b, "api-gate").Path)
@@ -500,18 +534,31 @@ func TestPanelHTTPGateWritesCarryRevisions(t *testing.T) {
 	if status := post(`{"operation":"delete","id":"api-gate","layer":"project","revision":"` + revision + `"}`); status != http.StatusBadRequest {
 		t.Fatalf("delete without overlay revisions = %d", status)
 	}
-	if status := post(`{"operation":"delete","id":"api-gate","layer":"project","path":` + path + `,"layers":["project"],"revision":"` + revision + `","expected":` + mustJSON(t, panelRevisions(t, b)) + `}`); status != http.StatusOK {
-		t.Fatalf("delete = %d", status)
+	status, body = request(http.MethodGet, window.ID, "/api/gates?root="+url.QueryEscape(b.Root), "")
+	var cached GateList
+	if status != http.StatusOK || json.Unmarshal(body, &cached) != nil || !slices.ContainsFunc(cached.Gates, func(g GateView) bool {
+		return g.ID == "api-gate" && g.Layer == "project" && g.Revision == revision
+	}) {
+		t.Fatalf("original catalog = %d %s", status, body)
+	}
+	if status, body := postFrom(other.ID, `{"operation":"delete","id":"api-gate","layer":"project","path":`+path+`,"layers":["project"],"revision":"`+revision+`","expected":`+mustJSON(t, panelRevisions(t, b))+`}`); status != http.StatusOK {
+		t.Fatalf("delete from another window = %d %s", status, body)
+	}
+	if status, body := postFrom(window.ID, replace); status != http.StatusOK {
+		t.Fatalf("create without refreshing the original catalog = %d %s", status, body)
+	}
+	if got := readText(t, filepath.Join(dirs["project"], "api-gate.md")); got != "# 再来\n" {
+		t.Fatalf("replacement file = %q", got)
 	}
 	if status := post(`{"operation":"rename","id":"quality"}`); status != http.StatusBadRequest {
 		t.Fatalf("unknown operation = %d", status)
 	}
-	request, err := http.NewRequest("POST", server.URL+"/api/gates", strings.NewReader(`{"operation":"create","id":"x","layers":["project"],"content":"x"}`))
+	tokenless, err := http.NewRequest("POST", "http://"+host+"/api/gates", strings.NewReader(`{"operation":"create","id":"x","layers":["project"],"content":"x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Origin", "http://"+host)
-	response, err := http.DefaultClient.Do(request)
+	tokenless.Header.Set("Origin", "http://"+host)
+	response, err := http.DefaultClient.Do(tokenless)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,13 +577,6 @@ func TestPanelGateAPIRejectsReservedIDsWithoutWritingLayers(t *testing.T) {
 	}
 	b, _, dirs := gateFixture(t)
 	server, host, token := panelHTTPServer(t, b)
-	list, err := b.Gates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(list.Reserved, settings.ReservedGateIDs()) || !slices.Contains(list.Reserved, "merge") {
-		t.Fatalf("public creation contract = %v", list.Reserved)
-	}
 	before := map[string]string{}
 	for _, id := range settings.ReservedGateIDs() {
 		if path := filepath.Join(dirs["package"], id+".md"); id == "merge-gate" {
@@ -567,19 +607,16 @@ func TestPanelGateAPIRejectsReservedIDsWithoutWritingLayers(t *testing.T) {
 	}
 }
 
-func registeredPanelInstall(t *testing.T, root, home string) *facade.Admission {
+func registeredPanelInstall(t *testing.T, root, home string) *app.Admission {
 	t.Helper()
-	source, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
+	source := panelInstallSource(t)
 	name := "formal-gates"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
 	launcher := filepath.Join(home, "stable", name)
 	registry := filepath.Join(home, ".formal-gates", "registry.json")
-	report, err := validate.Install(validate.InstallOptions{Source: source, Host: "codex", Scope: "global", RegistryPath: registry, BinaryTarget: launcher, Force: true, SkipHooks: true})
+	report, err := installation.Install(installation.InstallOptions{Source: source, Host: "codex", Scope: "global", RegistryPath: registry, BinaryTarget: launcher, Force: true, SkipHooks: true})
 	if err != nil {
 		t.Fatalf("install fixture: %v", err)
 	}
@@ -589,7 +626,7 @@ func registeredPanelInstall(t *testing.T, root, home string) *facade.Admission {
 	original := os.Args[0]
 	os.Args[0] = launcher
 	t.Cleanup(func() { os.Args[0] = original })
-	return &facade.Admission{Target: report.Targets[0].TargetPath, Root: root, RegistryPath: registry, Provider: "codex"}
+	return &app.Admission{Target: report.Targets[0].TargetPath, Root: root, RegistryPath: registry, Provider: "codex"}
 }
 
 // TestPanelGateHTTPUsesTheWindowProject exercises the real service protocol
@@ -600,7 +637,7 @@ func TestPanelGateHTTPUsesTheWindowProject(t *testing.T) {
 	}
 	b, _, _ := gateFixture(t)
 	useGlobalGateFixture(t, b)
-	other := Backend{Root: t.TempDir(), Home: b.Home}
+	other := Backend{Application: testDependencies(), Root: t.TempDir(), Home: b.Home}
 	server, host, token := panelHTTPServer(t, b)
 	post := func(root string, body map[string]any) int {
 		t.Helper()
@@ -641,30 +678,12 @@ func TestPanelGateEditOnNativeInstalledRuntime(t *testing.T) {
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	source, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	launcher := filepath.Join(home, "stable", "formal-gates.exe")
-	if runtime.GOOS != "windows" {
-		launcher = strings.TrimSuffix(launcher, ".exe")
-	}
-	registry := filepath.Join(home, ".formal-gates", "registry.json")
-	report, err := validate.Install(validate.InstallOptions{Source: source, Host: "codex", Scope: "global", RegistryPath: registry, BinaryTarget: launcher, Force: true, SkipHooks: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Targets) != 1 {
-		t.Fatalf("installation targets: %+v", report.Targets)
-	}
-	before, err := validate.LoadRegistry(registry)
+	registry := registeredPanelInstall(t, root, home).RegistryPath
+	before, err := installation.LoadRegistry(registry)
 	if err != nil || len(before.Records) != 1 || before.Records[0].RuntimeDigest == "" {
 		t.Fatalf("installed runtime identity: %+v %v", before, err)
 	}
-	old := os.Args[0]
-	os.Args[0] = launcher
-	t.Cleanup(func() { os.Args[0] = old })
-	backend := Backend{Root: root, Home: home}
+	backend := Backend{Application: testDependencies(), Root: root, Home: home}
 	gate := mustGate(t, backend, "complexity-gate")
 	content := gate.Content + "\nUser-edited gate text.\n"
 	if err := backend.SaveGate(gate.ID, gate.Layer, gate.Path, content, gate.Revision); err != nil {
@@ -674,10 +693,10 @@ func TestPanelGateEditOnNativeInstalledRuntime(t *testing.T) {
 	if current.Content != content {
 		t.Fatalf("installed gate content = %q", current.Content)
 	}
-	if _, err := validate.ResolveEngineAdmission(root, "", registry); err != nil {
+	if _, err := installation.ResolveEngineAdmission(root, "", registry); err != nil {
 		t.Fatalf("edited gate made installation unregistered: %v", err)
 	}
-	after, err := validate.LoadRegistry(registry)
+	after, err := installation.LoadRegistry(registry)
 	if err != nil || after.Records[0].RuntimeDigest != before.Records[0].RuntimeDigest {
 		t.Fatalf("gate edit changed runtime identity: %+v %v", after, err)
 	}
@@ -687,25 +706,16 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	const provider = host.Claude
 	home := panelHome(t)
-	if _, err := host.Lookup(facade.DefaultProvider); err != nil {
-		descriptor, lookupErr := host.Lookup(host.Default)
-		if lookupErr != nil {
-			t.Fatal(lookupErr)
-		}
-		descriptor.ID, descriptor.Aliases = facade.DefaultProvider, nil
-		if err := host.Register(&descriptor); err != nil {
-			t.Fatal(err)
-		}
-	}
 	rootA := t.TempDir()
 	registeredPanelInstall(t, rootA, home)
-	panel := Backend{Root: rootA, Home: home}
+	panel := Backend{Application: testDependencies(), Root: rootA, Home: home}
 	if _, err := panel.CreateGate("quality", []string{"user"}, "# Shared gate\n"); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	testkit.ConfigureNativePaths(t, root, "zcode")
+	testkit.ConfigureNativePaths(t, root, provider)
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
 	putJSON(t, filepath.Join(root, "app.go"), "package main\nfunc main() {}\n")
 	if _, err := settings.SaveConfiguration(root, home, "project", "工作", "", nil); err != nil {
@@ -724,8 +734,8 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", ".")
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "init")
 	base := panelGit(t, root, "rev-parse", "HEAD")
-	admission, _ := panelAdmission(t, root, "retained-panel", facade.DefaultProvider)
-	f, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: "工作", Request: facade.StartRequest{RunID: "retained", Provider: facade.DefaultProvider, VCS: "git", BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission, Capacity: 2})
+	admission, _ := panelAdmission(t, root, "retained-panel", provider)
+	f, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Request: app.StartRequest{RunID: "retained", Provider: provider, VCS: "git", BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission, Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -737,14 +747,8 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 	for id := range run.PendingActions {
 		action = id
 	}
-	receipt, err := protocol.NewSpawnReceiptEvent("fixture-spawn", action, facade.DefaultProvider, action, protocol.SpawnStatusSpawned)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, run, err = f.Submit(receipt); err != nil {
-		t.Fatal(err)
-	}
-	plan := &protocol.GranularityReview{Reason: "A single command delivery", VerificationTier: "FINAL", Batches: []protocol.DevelopmentBatch{{ID: "command", RequirementPoints: []string{"REQ-001"}, Subtasks: []protocol.DevelopmentSubtask{{ID: "input", Description: "Implement command"}}, Deliverable: "Validated input", PublicEntry: "app run", Artifacts: []string{"app.go"}, Interfaces: "Command input", StateBoundary: "No durable state", Risk: "Invalid input", DoD: []protocol.DevelopmentCriterion{{ID: "contract", Description: "Valid and invalid inputs work"}}, Checks: []protocol.DevelopmentCheck{{ID: "build", Purpose: protocol.CheckFullBuild, Command: "go build ./..."}}, Rollback: "Revert", Recovery: "Retry", Handoff: "Record", ContextCost: "One command"}}}
+	operation := panelExecution(t, f, action)
+	plan := &developmentplan.GranularityReview{Reason: "A single command delivery", VerificationTier: "FINAL", Batches: []developmentplan.DevelopmentBatch{{ID: "command", RequirementPoints: []string{"REQ-001"}, Subtasks: []developmentplan.DevelopmentSubtask{{ID: "input", Description: "Implement command"}}, Deliverable: "Validated input", PublicEntry: "app run", Artifacts: []string{"app.go"}, Interfaces: "Command input", StateBoundary: "No durable state", Risk: "Invalid input", DoD: []developmentplan.DevelopmentCriterion{{ID: "contract", Description: "Valid and invalid inputs work"}}, Checks: []developmentplan.DevelopmentCheck{{ID: "build", Purpose: developmentplan.CheckFullBuild, Command: "go build ./..."}}, Rollback: "Revert", Recovery: "Retry", Handoff: "Record", ContextCost: "One command"}}}
 	raw, err := os.ReadFile(run.WorkerMaterials[action].Path)
 	if err != nil {
 		t.Fatal(err)
@@ -754,57 +758,30 @@ func TestPanelRetainedRunBlocksSharedGateDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan.Batches[0].RequirementPoints = requirement.PointIDs(material.Input.RequirementPoints)
-	result := protocol.Event{ID: "fixture-result", Kind: protocol.KindWorkerResult, Result: &protocol.WorkerResultPayload{ActionID: action, Provider: facade.DefaultProvider, Outcome: protocol.OutcomePass, PayloadDigest: "fixture-result-digest", Validation: &protocol.ValidationResult{Binding: run.ValidationInputs[action].Binding, Status: "PASS", GranularityReview: plan}}}
-	if accepted, next, submitErr := f.Submit(result); submitErr != nil {
-		t.Fatal(submitErr)
-	} else {
-		if accepted.Status != "ACCEPTED" {
-			t.Fatalf("plan result: %+v", accepted)
-		}
-		run = next
+	result := workflow.Event{ID: "fixture-result", Kind: workflow.KindWorkerResult, Result: &workflow.WorkerResultPayload{Execution: operation.Ref, ActionID: action, Provider: provider, Outcome: workflow.OutcomePass, PayloadDigest: "fixture-result-digest", Validation: &workflow.ValidationResult{Binding: run.ValidationInputs[action].Binding, Status: "PASS", GranularityReview: plan}}}
+	accepted, _, err := f.Submit(result)
+	if err != nil {
+		t.Fatal(err)
 	}
+	panelExecutionEnded(t, f, operation)
 	run, err = f.Drive()
 	if err != nil {
 		t.Fatal(err)
 	}
-	topologyRequest, err := protocol.NewRequestEvent("fixture-topology", protocol.ControlConfirmTopology, protocol.AskOption{ID: "no-split", Label: "no-split"})
-	if err != nil {
-		t.Fatal(err)
+	if !reflect.DeepEqual(run.Review.ReadinessProposal, plan) {
+		t.Fatalf("fixture did not retain the submitted plan: acceptance=%+v proposal=%+v rejected=%+v", accepted, run.Review.ReadinessProposal, run.RejectedResults)
 	}
-	if accepted, next, err := f.Submit(topologyRequest); err != nil || accepted.Status != "ACCEPTED" {
-		t.Fatalf("topology request: %+v %v", accepted, err)
-	} else {
-		run = next
+	var inputs []app.ControlInput
+	for index, ask := range run.PendingAsks {
+		if ask.Control == workflow.ControlReviewFindingDecision {
+			inputs = append(inputs, app.ControlInput{Ask: index + 1, Choice: "CONFIRM"})
+		}
 	}
-
-	candidate, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "no-split", Reason: "single command"})
+	candidate, err := f.PrepareControlDecisions(run, inputs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run = concurrentGateDeletionAndControl(t, panel, f, candidate, "retained")
-	run, err = f.Drive()
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate, err = f.PrepareControl(facade.ControlInput{Request: protocol.ControlSelectRoute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if accepted, next, err := f.SubmitControl(candidate, nil); err != nil || accepted.Status != "ACCEPTED" {
-		t.Fatalf("route request: %+v %v", accepted, err)
-	} else {
-		run = next
-	}
-
-	candidate, err = f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "approve"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if accepted, next, err := f.SubmitConversationControl(candidate); err != nil || accepted.Status != "ACCEPTED" {
-		t.Fatalf("route choice: %+v %v", accepted, err)
-	} else {
-		run = next
-	}
 	if !run.Review.RouteConfirmed {
 		t.Fatalf("route not confirmed: %+v", run.Review)
 	}

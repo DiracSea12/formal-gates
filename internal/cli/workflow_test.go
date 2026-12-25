@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 
 	"os"
 	"os/exec"
@@ -11,73 +10,17 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/prompts"
-
-	"formal-gates/internal/validate"
 )
 
 func TestCLIWorkflowCandidateRejectsSubmitAlias(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "candidate.json")
 	var stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "candidate", "submit", "--path", path}, IO{Stderr: &stderr}); code == 0 {
+	if code := Run("formal-gates", []string{"workflow", "candidate", "submit", "--path", path}, IO{Application: testDependencies(), Services: testExecutionServices(), Stderr: &stderr}); code == 0 {
 		t.Fatalf("workflow candidate submit unexpectedly succeeded: stderr=%q", stderr.String())
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("rejected submit alias created candidate state: %v", err)
-	}
-}
-
-func TestCLIWorkflowDiagnoseReportsCandidateEngineIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	packageReceipt, err := validate.PackageReceipt(".")
-	if err != nil {
-		t.Fatalf("package digest: %v", err)
-	}
-	request, err := json.Marshal(facade.StartRequest{PackageDigest: packageReceipt.Digest, InstalledTargetIdentity: "diagnostic-target"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWriteCLI(t, filepath.Join(filepath.Dir(path), "request.json"), string(request))
-	mustWriteCLI(t, path, `{
-  "writer": "engine",
-  "stateSchemaVersion": "1",
-  "workflowDefinitionVersion": "unsupported",
-  "definitionSource": "definitions/workflow.json",
-  "definitionDigest": "sha256:unsupported",
-  "packageDigest": "sha256:testkit",
-  "status": "ACTIVE"
-}
-`)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var report facade.DiagnosticReport
-	if err := json.Unmarshal([]byte(runCLI(t, "workflow", "diagnose", "--path", path)), &report); err != nil {
-		t.Fatal(err)
-	}
-	if !report.JSONReadable || report.DetectedVersions["workflowDefinitionVersion"] != "unsupported" {
-		t.Fatalf("detected report = %+v", report)
-	}
-	if report.Supported.StateSchemaVersion != encoder.StateSchemaVersion ||
-		report.Supported.WorkflowDefinitionVersion != definition.WorkflowDefinitionVersion ||
-		report.Supported.DefinitionDigest != definition.WorkflowDefinitionDigest ||
-		report.Supported.PackageDigest != packageReceipt.Digest {
-		t.Fatalf("supported identity = %+v", report.Supported)
-	}
-	if !strings.Contains(report.Recommendation, persistence.UnsupportedRunVersionCode) || !strings.Contains(report.Recommendation, "rebuild") {
-		t.Fatalf("recommendation = %q", report.Recommendation)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("workflow diagnose changed its input")
 	}
 }
 
@@ -86,7 +29,7 @@ func TestCLISubcommandHelpPrintsUsage(t *testing.T) {
 	for _, group := range []string{"workflow", "lifecycle", "canary", "hook"} {
 		for _, flag := range []string{"-h", "--help", "help"} {
 			var stdout, stderr bytes.Buffer
-			code := Run("formal-gates", []string{group, flag}, IO{Stdout: &stdout, Stderr: &stderr})
+			code := Run("formal-gates", []string{group, flag}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 			if code != 0 {
 				t.Fatalf("%s %s code=%d err=%s", group, flag, code, stderr.String())
 			}
@@ -107,7 +50,7 @@ func runCLI(t *testing.T, args ...string) string {
 	t.Helper()
 	clearHostEnv(t)
 	var stdout, stderr bytes.Buffer
-	if code := runWithHostConfirmation(t, args, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := runWithHostConfirmation(t, args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("%s failed: %s", strings.Join(args, " "), stderr.String())
 	}
 	return stdout.String()

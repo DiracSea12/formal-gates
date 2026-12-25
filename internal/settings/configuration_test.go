@@ -215,6 +215,50 @@ func TestFullRouteBuiltinSelectionCopyAndOverlay(t *testing.T) {
 	}
 }
 
+func TestSwitchlessNodeRunsWithItsSourcesAndCannotBeDisabled(t *testing.T) {
+	noGate := &FlowSelection{Disabled: []string{"gate"}}
+	for _, tc := range []struct {
+		name          string
+		configuration Configuration
+		runs          bool
+	}{
+		{"gate only", Configuration{}, true},
+		{"one QA group", Configuration{FlowSelection: noGate, QAModes: []string{"whitebox"}}, true},
+		{"neither", Configuration{FlowSelection: noGate}, false},
+		{"QA without groups", Configuration{FlowSelection: &FlowSelection{Disabled: []string{"gate", "qa"}}}, false},
+	} {
+		if got := tc.configuration.FlowNodeRuns("judgement"); got != tc.runs {
+			t.Errorf("%s: judgements run = %t, want %t", tc.name, got, tc.runs)
+		}
+	}
+	root, home := t.TempDir(), t.TempDir()
+	if _, err := SaveConfiguration(root, home, "project", "工作", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	choice := ExecutionChoice{Provider: host.Codex, Model: "judge-model", ReasoningEffort: "high"}
+	if _, err := EditConfiguration(root, home, "project", "工作", nil, func(configuration *Configuration) error {
+		configuration.Execution = map[string]ExecutionChoice{"judgement": choice}
+		return nil
+	}); err != nil {
+		t.Fatal("the node's execution choice was refused", err)
+	}
+	_, err := EditConfiguration(root, home, "project", "工作", nil, func(configuration *Configuration) error {
+		configuration.SetFlowNodeEnabled("judgement", false)
+		return nil
+	})
+	if want := "验证取舍随黑盒 QA、白盒 QA、质量门启用，不能单独关闭；可以改它的平台、模型和推理强度"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("closing the node = %v, want %q", err, want)
+	}
+	_, options, err := LoadConfigurations(root, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := SelectConfiguration(options, "工作")
+	if err != nil || !saved.Configuration.Execution["judgement"].Equal(choice) || !saved.Configuration.FlowNodeRuns("judgement") {
+		t.Fatalf("the refused edit changed the saved configuration: %+v %v", saved.Configuration, err)
+	}
+}
+
 func TestNamedConfigurationInputUsesLoaderValidationBeforeWriting(t *testing.T) {
 	for _, body := range []string{
 		`{"configuration":"missing"}`,
@@ -399,11 +443,13 @@ func TestConfigurationUseKeepsSameScopeAndBuiltinValues(t *testing.T) {
 	}
 }
 
-func TestRoundLimitsDefaultToThreeAndAcceptOnlyKnownNodesWithinRange(t *testing.T) {
+func TestRoundLimitsHaveDefaultsAndAcceptOnlyKnownNodesWithinRange(t *testing.T) {
+	defaults := map[string]int{}
 	for _, node := range RoundLimitNodes {
-		if limit := DefaultConfiguration().RoundLimit(node); limit != 3 {
-			t.Fatalf("omitted %s round limit = %d, want 3", node, limit)
-		}
+		defaults[node] = DefaultConfiguration().RoundLimit(node)
+	}
+	if want := map[string]int{"product-review": 3, "tech-review": 3, "qa-blackbox": 2, "qa-whitebox": 2, "repair": 3}; !reflect.DeepEqual(defaults, want) {
+		t.Fatalf("omitted round limits = %v, want %v", defaults, want)
 	}
 	for _, body := range []string{
 		`{"configurations":{"甲":{"roundLimits":{"development":3}}}}`,
@@ -427,7 +473,7 @@ func TestRoundLimitsDefaultToThreeAndAcceptOnlyKnownNodesWithinRange(t *testing.
 	for _, node := range RoundLimitNodes {
 		got[node] = effective.Configuration.RoundLimit(node)
 	}
-	if want := map[string]int{"product-review": 1, "tech-review": 3, "qa-blackbox": 3, "qa-whitebox": 3, "repair": 64}; !reflect.DeepEqual(got, want) {
+	if want := map[string]int{"product-review": 1, "tech-review": 3, "qa-blackbox": 2, "qa-whitebox": 2, "repair": 64}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective round limits = %v, want %v", got, want)
 	}
 	clone := CloneConfiguration(effective.Configuration)
@@ -967,9 +1013,15 @@ func TestConfigurationQATogglesNormalizeEffectiveSelection(t *testing.T) {
 	if configuration.QAModeEnabled("blackbox") || configuration.QAModeEnabled("whitebox") {
 		t.Fatal("disabled QA exposed latent modes")
 	}
-	configuration.SetQAMode("whitebox", true)
+	if configuration.FlowNodeRuns("qa-blackbox") || configuration.FlowNodeRuns("qa-whitebox") {
+		t.Fatal("disabled QA exposed a latent execution node")
+	}
+	configuration.SetFlowNodeEnabled("qa-whitebox", true)
 	if !reflect.DeepEqual(configuration.QAModes, []string{"whitebox"}) || !reflect.DeepEqual(configuration.FlowSelection.Disabled, []string{"repair"}) {
 		t.Fatalf("one QA mode restored a latent mode or changed another node: %+v", configuration)
+	}
+	if !configuration.FlowNodeRuns("qa") || configuration.FlowNodeRuns("qa-blackbox") || !configuration.FlowNodeRuns("qa-whitebox") {
+		t.Fatal("the aggregate and its execution nodes disagree with the selected mode")
 	}
 	configuration.SetFlowNodeEnabled("qa", false)
 	if len(configuration.QAModes) != 0 || !reflect.DeepEqual(configuration.FlowSelection.Disabled, []string{"repair", "qa"}) {
@@ -1029,5 +1081,20 @@ func TestExecutionOptionsInheritByKeyWithoutAliasing(t *testing.T) {
 	})
 	if !configuration.EffectiveExecutionChoice("development", defaults).Equal(expected) {
 		t.Fatal("parallel worker changed saved choices")
+	}
+}
+
+func TestEditConfigurationRejectsDifferentSourceScope(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	if _, err := SaveConfiguration(root, home, "project", "Scoped", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	_, err := EditConfiguration(root, home, "user", "Scoped", nil, func(*Configuration) error {
+		changed = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "not the user scope; select its source scope") || changed {
+		t.Fatalf("cross-scope edit: changed=%v err=%v", changed, err)
 	}
 }

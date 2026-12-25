@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/workflow"
 )
 
 func TestGuardPreviewBinary(t *testing.T) {
@@ -59,7 +59,7 @@ func TestGuardPreviewBinary(t *testing.T) {
 	if err := json.Unmarshal(first, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.RequestAllowance != 3 || result.RetryAllowance != 4 || result.TotalAllowance != 7 || result.DistinctExternalTaskKeys != 3 || result.RuntimeIntegration != protocol.GuardRuntimeIntegration || len(result.Basis) == 0 || !strings.HasPrefix(result.BudgetBasisDigest, "sha256:") {
+	if result.RequestAllowance != 3 || result.RetryAllowance != 4 || result.TotalAllowance != 7 || result.DistinctExternalTaskKeys != 3 || result.RuntimeIntegration != workflow.GuardRuntimeIntegration || len(result.Basis) == 0 || !strings.HasPrefix(result.BudgetBasisDigest, "sha256:") {
 		t.Fatalf("result: %s", first)
 	}
 	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {

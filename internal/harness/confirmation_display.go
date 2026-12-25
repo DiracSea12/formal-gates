@@ -1,79 +1,55 @@
 package harness
 
 import (
-	"encoding/json"
-	"slices"
-	"sort"
+	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
-// confirmationMessage bounds the host form to 800 Unicode characters and
-// 12 logical lines. Only this display is shortened; callers retain the original
-// candidate for confirmation, freshness checks and delivery.
-func confirmationMessage(value any) (string, error) {
-	if candidate, ok := value.(nativeAnswerCandidate); ok {
-		view, err := nativeAnswerConfirmationView(candidate)
-		if err != nil {
-			return "", err
-		}
-		value = view
+func confirmationMessage(candidate NativeAnswerCandidate) string {
+	record := candidate.Pending
+	decision := "取消"
+	if !candidate.Selection.Cancel {
+		choice := candidate.Selection.Choice
+		option, _ := nativeOption(record["options"], choice)
+		decision = textOf(nativeOptionLabel(option, choice))
 	}
-	body, err := json.Marshal(value)
+	request := "提交权限决定「" + decision + "」（请求 " + strings.Join(strings.Fields(fmt.Sprint(record["request_id"])), " ") + "）"
+	projection, err := readNativeInteractionProjection(candidate.Directory, record)
 	if err != nil {
-		return "", err
+		return request
 	}
-	var decoded any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return "", err
-	}
-	view, ok := decoded.(map[string]any)
-	if !ok {
-		view = map[string]any{"operation": decoded}
-	}
-	keys := []string{}
-	for _, key := range []string{"answer", "selection", "decision", "input", "root", "run", "directory", "pending", "question", "operation", "planDigest", "revision"} {
-		if _, ok := view[key]; ok {
-			keys = append(keys, key)
+	operation := nativePermissionOperation(candidate.Directory, record, projection.operation)
+	tool := nativePermissionField(operation, "title", "name", "toolName", "tool_name", "kind")
+	var action string
+	for _, input := range []any{operation, operation["rawInput"], operation["input"]} {
+		action = nativePermissionField(input, "command", "file_path", "filePath", "path", "url")
+		if action != "" {
+			break
 		}
 	}
-	rest := []string{}
-	for key := range view {
-		if !slices.Contains(keys, key) {
-			rest = append(rest, key)
-		}
+	if action == "" && record["reason"] != nil {
+		action = strings.TrimSpace(nativeSelectionString(projection.summary))
 	}
-	sort.Strings(rest)
-	keys = append(keys, rest...)
-	omitted := len(keys) > 6
-	if omitted {
-		keys = keys[:6]
+	if tool == "" && action == "" {
+		tool = nativePermissionField(operation, "toolCallId", "tool_use_id")
 	}
-	lines := []string{}
+	parts := []string{request}
+	if tool != "" && tool != action {
+		parts = append(parts, confirmationExcerpt(tool, 48))
+	}
+	if action != "" {
+		parts = append(parts, confirmationExcerpt(action, 144))
+	}
+	return strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(strings.Join(parts, " · "))
+}
+
+func nativePermissionField(input any, keys ...string) string {
 	for _, key := range keys {
-		name, _ := json.Marshal(confirmationExcerpt(key, 24))
-		content, err := json.Marshal(view[key])
-		if err != nil {
-			return "", err
+		if text := strings.TrimSpace(nativeSelectionString(getOf(input, key))); text != "" {
+			return text
 		}
-		line := "  " + string(name) + ": " + string(content)
-		text, ok := view[key].(string)
-		if !ok {
-			text = string(content)
-		}
-		limit := 70
-		for utf8.RuneCountInString(line) > 110 {
-			content, _ = json.Marshal(confirmationExcerpt(strings.Join(strings.Fields(text), " "), limit))
-			line = "  " + string(name) + ": " + string(content)
-			limit /= 2
-			omitted = true
-		}
-		lines = append(lines, line)
 	}
-	if omitted {
-		lines = append(lines, `  "_display": "长内容或其余项目已省略，请核对前文完整候选；确认后提交原完整对象与答复。"`)
-	}
-	return "Confirm this exact operation:\n{\n" + strings.Join(lines, ",\n") + "\n}", nil
+	return ""
 }
 
 func confirmationExcerpt(text string, limit int) string {

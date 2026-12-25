@@ -14,6 +14,26 @@ import (
 	"strings"
 )
 
+var ErrRevisionChanged = errors.New("configuration changed since it was read")
+
+// CheckRevisions compares the opened configuration sources with their current revisions.
+func CheckRevisions(root, home string, expected map[string]string) error {
+	current, err := Revisions(root, home)
+	if err != nil {
+		return err
+	}
+	return checkRevisions(current, expected)
+}
+
+func checkRevisions(current, expected map[string]string) error {
+	for scope, revision := range expected {
+		if current[scope] != revision {
+			return fmt.Errorf("the %s configuration file changed since it was read; reload the settings and retry: %w", scope, ErrRevisionChanged)
+		}
+	}
+	return nil
+}
+
 type EditableField struct {
 	Position int             `json:"position"`
 	Name     string          `json:"name"`
@@ -67,13 +87,15 @@ func EditField(root, home, scope string, position int, value string, remove bool
 		var encoded []byte
 		switch name {
 		case "capacity", "qaCapacity", "tokenCap":
-			number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			var number int64
+			number, err = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 			if err != nil {
 				return fmt.Errorf("%s: expected an integer: %w", name, err)
 			}
 			encoded, err = json.Marshal(number)
 		case "panelSelection":
-			enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+			var enabled bool
+			enabled, err = strconv.ParseBool(strings.TrimSpace(value))
 			if err != nil {
 				return fmt.Errorf("%s: expected true or false: %w", name, err)
 			}
@@ -132,9 +154,18 @@ func LockConfigurations(root, home string) (func(), error) {
 	}, nil
 }
 
-// ConfigurationWriteGuard checks the scope-aware before/after effect inside the
-// existing overlay transaction. It must not wait for user input or take run locks.
-type ConfigurationWriteGuard func(scope string, before, after []ConfigurationOption) error
+// ConfigurationWrite carries original and proposed values for the edited
+// layer and the effective project library.
+type ConfigurationWrite struct {
+	Scope                           string
+	Values                          Values
+	Before, After                   []ConfigurationOption
+	EffectiveBefore, EffectiveAfter []ConfigurationOption
+}
+
+// ConfigurationWriteGuard checks a candidate inside the overlay transaction.
+// User interaction must take place outside it.
+type ConfigurationWriteGuard func(candidate ConfigurationWrite, holdUntilWrite func(func())) error
 
 // editOverlay is the one locked candidate-validation and atomic-write path for
 // scalar fields and named workflow configurations. Each expected revision the
@@ -153,25 +184,16 @@ func editOverlay(root, home, scope string, expected map[string]string, change fu
 
 func editOverlayLocked(root, home, scope string, expected map[string]string, change func(map[string]json.RawMessage, Effective, []ConfigurationOption) error, guards ...ConfigurationWriteGuard) (Effective, error) {
 	files := overlayPaths(root, home)
-	var path string
-	switch scope {
-	case "project":
-		path = files[1]
-	case "user":
-		path = files[0]
-	default:
+	if scope != "project" && scope != "user" {
 		return Effective{}, fmt.Errorf("configuration scope must be project or user")
 	}
+	path := configurationScopePath(files, scope)
 	effective, options, err := LoadConfigurations(root, home)
 	if err != nil && !errors.Is(err, ErrActiveConfigurationMissing) {
 		return Effective{}, err
 	}
-	if len(expected) != 0 {
-		for revisionScope, revision := range expected {
-			if effective.Revisions[revisionScope] != revision {
-				return Effective{}, fmt.Errorf("the %s configuration file changed since it was read; reload the settings and retry", revisionScope)
-			}
-		}
+	if err := checkRevisions(effective.Revisions, expected); err != nil {
+		return Effective{}, err
 	}
 	data, err := atomicfile.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -213,8 +235,16 @@ func editOverlayLocked(root, home, scope string, expected map[string]string, cha
 	if err != nil {
 		return Effective{}, err
 	}
+	var release []func()
+	defer func() {
+		for i := len(release) - 1; i >= 0; i-- {
+			release[i]()
+		}
+	}()
 	for _, guard := range guards {
-		if err := guard(scope, before, after); err != nil {
+		if err := guard(ConfigurationWrite{Scope: scope, Values: effective.Values, Before: before, After: after, EffectiveBefore: options, EffectiveAfter: proposed}, func(unlock func()) {
+			release = append(release, unlock)
+		}); err != nil {
 			return Effective{}, err
 		}
 	}

@@ -3,7 +3,6 @@ package validate
 import (
 	"encoding/json"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,7 +25,7 @@ func TestCurrentArtifactDeclaresEnginePublicAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"workflow start", "workflow drive", "workflow submit", "workflow show", "workflow status", "workflow next", "workflow diagnose", "workflow guard-preview"}
-	if artifact.Owner != "engine" || artifact.Version != definition.WorkflowDefinitionVersion || artifact.Schema != encoder.StateSchemaVersion || !reflect.DeepEqual(artifact.Entrypoints, want) {
+	if artifact.Owner != "engine" || artifact.Version != definition.WorkflowDefinitionVersion || artifact.Schema != definition.StateSchemaVersion || !reflect.DeepEqual(artifact.Entrypoints, want) {
 		t.Fatalf("current artifact authority=%+v", artifact)
 	}
 }

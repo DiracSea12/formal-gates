@@ -1,22 +1,21 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/host"
 )
 
-func workflowReviewFindingPrompt(run facade.Run, finding facade.ReviewFindingFace) string {
+func workflowReviewFindingPrompt(run app.Run, finding app.ReviewFindingFace) string {
 	for _, action := range run.Review.Actions {
 		for report, candidate := range action.Candidates {
-			for number, item := range candidate.Findings {
+			for _, item := range candidate.Findings {
 				if item.ID == finding.ID {
-					return fmt.Sprintf("%s · 报告 %d · 意见 %d", workflowReviewActionTitle(action.Action), report+1, number+1)
+					return fmt.Sprintf("%s · 报告 %d", definition.DutyName(action.Action), report+1)
 				}
 			}
 		}
@@ -26,144 +25,139 @@ func workflowReviewFindingPrompt(run facade.Run, finding facade.ReviewFindingFac
 
 // Original finding Asks own disposition, freshness and recovery. The current
 // host supplies semantic form content independently of its permission mode.
-func presentWorkflowReviewConfirmations(streams IO, f *facade.Facade, root string) error {
+func presentWorkflowReviewConfirmations(streams IO, f *app.Application, root string) error {
 	streams = workflowReviewOutput(streams)
 	streams.replyRoot = root
-	runs, err := f.ControlRuns()
+	runs, err := f.ControlRunStates()
 	if err != nil {
 		return err
 	}
 	for _, run := range runs {
-		if err := requireWorkflowReviewFeedback(streams, run); err != nil {
-			return err
-		}
-		current, err := facade.Open(root, run.RunID)
+		current, err := streams.Application.Open(root, run.RunID)
 		if err != nil {
 			return err
 		}
-		if _, err := confirmWorkflowReviewFindings(streams, current, run); err != nil {
+		if _, err := confirmPendingWorkflowDecisions(streams, current, run); err != nil {
 			return err
-		}
-		if acceptedWorkflowUserReply(streams) != nil {
-			return nil
 		}
 	}
 	return nil
 }
 
-func confirmWorkflowReviewFindings(streams IO, f *facade.Facade, run facade.Run) (bool, error) {
-	index, finding, err := pendingReviewFinding(run)
-	if err != nil || index < 0 {
-		return false, err
+func (streams IO) decisionChannel() (app.DecisionChannel, host.Call) {
+	caller, _, main := workflowConfirmationHost(streams)
+	if streams.nativeForm != nil && main {
+		return app.DecisionNativeForm, caller
 	}
-	if err := requireWorkflowReviewFeedback(streams, run); err != nil {
-		return false, err
+	if streams.nativeForm == nil && interactiveTerminal(streams) {
+		return app.DecisionTerminal, caller
 	}
-	if streams.nativeForm == nil {
-		if interactiveTerminal(streams) {
-			return confirmTerminalReviewFindings(streams, f, run)
-		}
-		return false, fmt.Errorf("USER_CONTROL_REQUIRED: 当前宿主的审查意见表单暂不可用，本次决定未提交；原待办保留，恢复当前宿主的交互能力后可重试")
-	}
-	changed := false
-	for index >= 0 {
-		if err := requireWorkflowReviewFeedback(streams, run); err != nil {
-			return changed, err
-		}
-		ask := run.PendingAsks[index]
-		form := harness.Form{
-			ChoiceText: &harness.FormChoiceText{Choice: "choice", Text: "reason"},
-			Message:    workflowReviewFindingPrompt(run, finding),
-			RequestedSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"choice": workflowChoiceProperty("如何处理这条意见", []protocol.AskOption{{ID: "CONFIRM", Label: "采纳，准备修订材料"}, {ID: "DISMISS", Label: "驳回这条意见"}, {ID: "DEFER", Label: "暂缓处理，保留问题"}}),
-					"reason": map[string]any{"type": "string", "title": "补充说明", "description": "采纳时可留空；驳回或暂缓处理必须说明理由。"},
-				},
-				"required": []string{"choice"},
-			},
-		}
-		if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
-			candidate := facade.ControlCandidate{Run: run, Event: protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID)}}}
-			if captureErr := captureWorkflowFormResponse(streams, candidate, &form); captureErr != nil {
-				err = errors.Join(err, captureErr)
-			}
-			return changed, fmt.Errorf("USER_CONTROL_REQUIRED: 当前这条意见的决定未提交；可修改后重试，先前已接纳的意见处理仍保留：%w", err)
-		}
-		if err := captureWorkflowFormResponse(streams, facade.ControlCandidate{Run: run, Event: protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID)}}}, &form); err != nil {
-			return changed, err
-		}
-		var answer struct {
-			Choice string `json:"choice"`
-			Reason string `json:"reason"`
-		}
-		if err := harness.StrictDecode(form.Content, &answer); err != nil {
-			return changed, fmt.Errorf("审查意见决定未提交：响应不符合本次表单，请重新选择：%w", err)
-		}
-		originalReason := answer.Reason
-		answer.Reason = strings.TrimSpace(answer.Reason)
-		if !slices.Contains([]string{"CONFIRM", "DISMISS", "DEFER"}, answer.Choice) {
-			return changed, fmt.Errorf("审查意见决定未提交：请选择本次表单实际提供的处理方式")
-		}
-		if answer.Reason == "" {
-			if answer.Choice != "CONFIRM" {
-				return changed, form.Reject("审查意见决定未提交：驳回或暂缓处理必须说明理由")
-			}
-			answer.Reason = facade.AcceptedReviewWithoutComment
-		}
-		current, err := f.Show()
-		if err != nil {
-			return changed, err
-		}
-		if current.Revision != run.Revision {
-			return changed, fmt.Errorf("审查意见在确认期间发生变化，本次决定未提交；请阅读更新后的问题和改法再重试")
-		}
-		originalInput, err := workflowNativeUserInput(streams)
-		if err != nil {
-			return changed, err
-		}
-		candidate, err := f.PrepareControl(facade.ControlInput{Ask: index + 1, Choice: answer.Choice, Reason: answer.Reason, UserInput: originalInput})
-		if err != nil {
-			return changed, err
-		}
-		if candidate.Run.Revision != run.Revision || candidate.Event.Decide == nil || string(candidate.Event.Decide.Request) != ask.RequestID {
-			return changed, fmt.Errorf("审查意见的待办已变化，本次响应未提交；请重新选择当前意见")
-		}
-		_, run, err = f.SubmitUserControl(candidate, func(any) error { return workflowInteractionContextError(streams) })
-		if err != nil {
-			return changed, err
-		}
-		changed = true
-		recordWorkflowUserReply(streams, candidate, answer.Choice, originalReason)
-		if acceptedWorkflowUserReply(streams) != nil {
-			return changed, nil
-		}
-		index, finding, err = pendingReviewFinding(run)
-		if err != nil {
-			return changed, err
-		}
-	}
-	return changed, nil
+	return app.DecisionConversation, caller
 }
 
-func pendingReviewFinding(run facade.Run) (int, facade.ReviewFindingFace, error) {
+func confirmPendingWorkflowDecisions(streams IO, f *app.Application, run app.Run) (bool, error) {
+	pendingGroup, err := pendingWorkflowDecisions(streams, f, run)
+	if err != nil {
+		return false, err
+	}
+	var proposal *app.ControlCandidate
+	proposal, streams.groupDigest, streams.reopened = pendingGroup.Next(run, streams.reopen)
+	if proposal != nil {
+		if streams.userReply == nil {
+			streams.userReply = &workflowUserReply{}
+		}
+		accepted, _, err := submitSavedControl(streams, f, *proposal, "", false)
+		if err == errUserControlCancelled && streams.userReply.Action == "decline" {
+			return false, nil
+		}
+		return accepted.EventID != "", err
+	}
+	if pendingGroup.Closed() && !streams.reopened {
+		return false, nil
+	}
+	group := pendingGroup.Offers
+	terminal := pendingGroup.Channel == app.DecisionTerminal
+	windowRequired := pendingGroup.Channel == app.DecisionConversation && streams.feedbackInChat()
+	switch {
+	case len(group) > 1, len(group) == 1 && windowRequired,
+		len(group) == 1 && group[0].Control == workflow.ControlReviewFindingDecision && pendingGroup.Channel == app.DecisionNativeForm:
+		acceptance, _, _, err := confirmPreparedWorkflowDecisions(streams, f, f.Root(), run, nil, group)
+		return acceptance.EventID != "", err
+	case len(group) == 1 && group[0].Control != workflow.ControlReviewFindingDecision && (!terminal || len(run.PendingAsks) == 1 || group[0].Control == workflow.ControlValidation):
+		return confirmWorkflowPendingAsk(streams, f, group[0])
+	case terminal:
+		return confirmTerminalReviewFindings(streams, f, run)
+	case len(group) == 1 && streams.reviewOutput != nil:
+		// A pipe can display the pending finding but cannot answer it.
+		feedback, _ := workflowReviewDecisionText(run)
+		return false, streams.reviewOutput(feedback)
+	}
+	if run.PendingRequirementAsk != nil && run.PendingRequirementAsk.Package != nil {
+		_, _, err := workflowPendingRequirementFeedback(streams, f, f.Root())
+		return false, err
+	}
+	return false, nil
+}
+
+// workflowPendingFinding is one undisposed review finding, rejected place of a
+// QA case set, or the proposed plan.
+type workflowPendingFinding struct {
+	ask          int
+	finding      app.ReviewFindingFace
+	plan         bool
+	presentation workflowConfirmationItem
+	// number is the position the conversation text shows for this item.
+	number  int
+	summary string
+}
+
+func (item workflowPendingFinding) adoptedByDefault() bool {
+	return workflowAdoptedByDefault(item.finding.Verification)
+}
+
+// title names the item in the form by its number in the conversation text and
+// a summary short enough to read on one line.
+func (item workflowPendingFinding) title() string {
+	return fmt.Sprintf("第%d项：%s", item.number, item.summary)
+}
+
+// workflowReviewAskReport is the position of the report a review Ask decides.
+func workflowReviewAskReport(reports []workflowReviewReport, ask app.PendingAskFace) int {
+	return slices.IndexFunc(reports, func(report workflowReviewReport) bool {
+		if report.request != "" {
+			return ask.RequestID == report.request
+		}
+		return report.finding != nil && (ask.ReviewResultDigest == "" || report.source["resultDigest"] == ask.ReviewResultDigest) &&
+			slices.ContainsFunc(ask.Options, func(option workflow.AskOption) bool {
+				return string(option.ID) == "confirm:"+report.finding.ID
+			})
+	})
+}
+
+// The window uses the same numbering and order as the original review.
+func pendingReviewFindings(run app.Run, reports []workflowReviewReport) ([]workflowPendingFinding, error) {
+	var pending []workflowPendingFinding
 	for index, ask := range run.PendingAsks {
-		if ask.Control != protocol.ControlReviewFindingDecision {
+		if ask.Control != workflow.ControlReviewFindingDecision {
 			continue
 		}
-		for _, action := range run.Review.Actions {
-			for _, candidate := range action.Candidates {
-				if candidate.Excluded {
-					continue
-				}
-				for _, finding := range candidate.Findings {
-					if finding.EffectiveDecision == "" && slices.ContainsFunc(ask.Options, func(option protocol.AskOption) bool { return string(option.ID) == "confirm:"+finding.ID }) {
-						return index, finding, nil
-					}
-				}
+		position := workflowReviewAskReport(reports, ask)
+		if position < 0 {
+			return nil, fmt.Errorf("pending review Ask has no original finding or proposed plan")
+		}
+		report := reports[position]
+		item := workflowPendingFinding{ask: index, plan: report.plan, presentation: report.workflowConfirmationItem, number: report.number, summary: report.name}
+		if report.finding != nil {
+			item.finding = *report.finding
+			item.summary = report.finding.Evidence.Title
+			if item.summary == "" {
+				item.summary = workflowReviewFindingPrompt(run, item.finding) + " · " + item.finding.Severity + " 意见"
 			}
 		}
-		return -1, facade.ReviewFindingFace{}, fmt.Errorf("pending review Ask has no original admitted finding")
+		pending = append(pending, item)
 	}
-	return -1, facade.ReviewFindingFace{}, nil
+	slices.SortStableFunc(pending, func(a, b workflowPendingFinding) int {
+		return a.number - b.number
+	})
+	return pending, nil
 }

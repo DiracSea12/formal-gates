@@ -9,8 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/guard"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/workflow"
 )
 
 const previewCLIInput = `{"schemaVersion":1,"requirement":{"id":"r","revision":"1","confirmedRevision":"1"},"batch":{"id":"b","revision":"1","confirmedRevision":"1"},"route":{"id":"route","revision":"1","confirmedRevision":"1"},"topology":{"id":"topology","revision":"1","confirmedRevision":"1"},"definition":{"id":"d","revision":"1","externalSteps":["review/agent"]},"externalTasks":[{"taskKey":"review/agent/a","provenance":{"kind":"DEFINITION","id":"d","revision":"1"}},{"taskKey":"review/agent/b","provenance":{"kind":"DEFINITION","id":"d","revision":"1"},"maxAttempts":4}]}`
@@ -26,22 +25,22 @@ func TestPreviewDelegatesAndReadsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, stderr bytes.Buffer
-	code := Run("formal-gates", []string{"workflow", "guard-preview", "--input", path}, IO{Stdout: &out, Stderr: &stderr})
+	code := Run("formal-gates", []string{"workflow", "guard-preview", "--input", path}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr})
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("code %d stderr %s", code, stderr.String())
 	}
 	var got struct {
-		guard.Result
+		workflow.Result
 		RuntimeIntegration string `json:"runtimeIntegration"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	var b guard.Basis
+	var b workflow.Basis
 	if err := json.Unmarshal([]byte(previewCLIInput), &b); err != nil {
 		t.Fatal(err)
 	}
-	production, err := guard.Calculate(b)
+	production, err := workflow.Calculate(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,11 +48,11 @@ func TestPreviewDelegatesAndReadsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var expected guard.Result
+	var expected workflow.Result
 	if err := json.Unmarshal(productionJSON, &expected); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.Result, expected) || got.RequestAllowance != 2 || got.RetryAllowance != 4 || got.TotalAllowance != 6 || got.RuntimeIntegration != protocol.GuardRuntimeIntegration {
+	if !reflect.DeepEqual(got.Result, expected) || got.RequestAllowance != 2 || got.RetryAllowance != 4 || got.TotalAllowance != 6 || got.RuntimeIntegration != workflow.GuardRuntimeIntegration {
 		t.Fatalf("output %+v", got)
 	}
 	after, err := os.ReadDir(dir)
@@ -84,7 +83,7 @@ func TestPreviewCommonInputFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out, stderr bytes.Buffer
-			code := Run("formal-gates", []string{"workflow", "guard-preview", "--input", path}, IO{Stdout: &out, Stderr: &stderr})
+			code := Run("formal-gates", []string{"workflow", "guard-preview", "--input", path}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr})
 			if code == 0 || !strings.Contains(stderr.String(), tt.fragment) || out.Len() != 0 {
 				t.Fatalf("code %d stderr %s out %s", code, stderr.String(), out.String())
 			}
@@ -103,7 +102,7 @@ func TestPreviewCommonInputFailures(t *testing.T) {
 func TestPreviewMissingArgumentsAndFile(t *testing.T) {
 	for _, args := range [][]string{nil, {"--input", filepath.Join(t.TempDir(), "missing.json")}, {"--input", "a", "extra"}} {
 		var out, stderr bytes.Buffer
-		code, err := runWorkflowGuardPreview(args, IO{Stdout: &out, Stderr: &stderr})
+		code, err := runWorkflowGuardPreview(args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr})
 		if code == 0 || err == nil || out.Len() != 0 {
 			t.Fatalf("args=%v code=%d err=%v", args, code, err)
 		}

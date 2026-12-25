@@ -2,38 +2,63 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
+	"formal-gates/internal/host"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	"formal-gates/internal/lifecycle"
 )
 
 func TestWorkflowPresentationContinuesOnlyPresentedInteractions(t *testing.T) {
-	ask := facade.PendingAskFace{RequestID: "original-ask", Control: protocol.ControlRecovery, Options: []protocol.AskOption{{ID: "resume", Label: "resume"}}}
-	first := facade.ControlCandidate{Root: "original-root", Run: facade.Run{RunID: "first-run", Revision: 4, PendingAsks: []facade.PendingAskFace{ask}}}
-	second := first
+	ask := app.PendingAskFace{RequestID: "original-ask", Control: workflow.ControlRecovery, Execution: &workflow.ExecutionRef{Task: workflow.TaskKey{Node: "review", Step: "review.worker"}}, Options: []workflow.AskOption{{ID: "fresh", Label: "fresh"}}}
+	first := app.ControlCandidate{Root: "original-root", Run: app.Run{RunID: "first-run", Revision: 4, PendingAsks: []app.PendingAskFace{ask}},
+		Event: workflow.Event{Decide: &workflow.DecidePayload{Request: "original-ask", Choice: "fresh"}}}
+	second, progressed, changed := first, first, first
 	second.Run.RunID = "second-run"
-	changed := first
-	changed.Run.Revision++
+	progressed.Run.Revision++
+	ask.Options = append(slices.Clone(ask.Options), workflow.AskOption{ID: "retry", Label: "retry"})
+	changed.Run.PendingAsks = []app.PendingAskFace{ask}
 	forms := 0
-	streams := IO{nativeForm: func(any) error { forms++; return nil }, presentation: []workflowPresentation{{Source: workflowControlFeedbackSource(first, false)}}}
-	if err := requireWorkflowControlFeedback(streams, first, false); err != nil {
-		t.Fatal("a presented interaction did not continue", err)
+	streams := IO{Application: testDependencies(), Services: testExecutionServices(), nativeCall: intakeFixtureCaller(t), nativeForm: func(any) error {
+		forms++
+		return nil
+	}}
+	var shown *workflowControlFeedbackRequired
+	if err := requireWorkflowControlFeedback(streams, first, false); !errors.As(err, &shown) {
+		t.Fatal("the original operation was not shown first", err)
 	}
-	for _, candidate := range []facade.ControlCandidate{second, changed} {
+	streams.presentation.Shown = shown.sources[0][workflowPreparedConfirmation]
+	if err := requireWorkflowControlFeedback(streams, first, false); err == nil {
+		t.Fatal("the caller's own word replaced the original conversation's display")
+	}
+	publishFixtureConfirmation(t, &streams, first.Run, "confirm_control", func(preview IO) error {
+		return requireWorkflowControlFeedback(preview, first, false)
+	})
+	for _, candidate := range []app.ControlCandidate{first, progressed} {
+		if err := requireWorkflowControlFeedback(streams, candidate, false); err != nil {
+			t.Fatal("a presented interaction did not continue", err)
+		}
+	}
+	for _, candidate := range []app.ControlCandidate{second, changed} {
 		var feedback *workflowControlFeedbackRequired
-		if err := requireWorkflowControlFeedback(streams, candidate, false); !errors.As(err, &feedback) || !reflect.DeepEqual(feedback.sources, []map[string]string{workflowControlFeedbackSource(candidate, false)}) {
-			t.Fatal("an unpresented interaction did not return its own feedback", err)
+		if err := requireWorkflowControlFeedback(streams, candidate, false); !errors.As(err, &feedback) || len(feedback.sources) != 1 {
+			t.Fatal("an unpresented interaction did not request its own display", err)
+		}
+		source := feedback.sources[0]
+		if marker := source[workflowPreparedConfirmation]; marker == "" || marker == streams.presentation.Shown {
+			t.Fatal("an unpresented interaction reused the original display", source)
+		}
+		delete(source, workflowPreparedConfirmation)
+		if !reflect.DeepEqual(source, workflowControlFeedbackSource(candidate, false)) {
+			t.Fatal("an unpresented interaction did not return its own source", source)
 		}
 	}
 	if forms != 0 {
@@ -42,32 +67,13 @@ func TestWorkflowPresentationContinuesOnlyPresentedInteractions(t *testing.T) {
 }
 
 func TestWorkflowReplySourceIgnoresLaterAcceptance(t *testing.T) {
-	original := workflowUserReply{RunID: "first-child", RequestID: "original-ask", Revision: 4, Action: "accept", Choice: "resume", Reason: "original text"}
+	original := workflowUserReply{RunID: "first-child", RequestID: "original-ask", Revision: 4, Action: "accept", Choice: "fresh", Reason: "original text"}
 	accepted := original
-	accepted.EventID, accepted.Decision, accepted.Accepted = "original-event", "resume", true
+	accepted.EventID, accepted.Decision, accepted.Accepted = "original-event", "fresh", true
 	changed := original
 	changed.Reason = "changed text"
 	if !reflect.DeepEqual(workflowReplySource(original), workflowReplySource(accepted)) || reflect.DeepEqual(workflowReplySource(original), workflowReplySource(changed)) {
 		t.Fatal("reply source depends on acceptance or ignores the user's text")
-	}
-}
-
-func TestWorkflowPresentationDoesNotDependOnHostTranscript(t *testing.T) {
-	run := admittedReviewFeedbackFixture()
-	text := workflowReviewFeedback(run.Review)
-	for _, source := range []*workflowNativeSource{nil, {Session: "claude-session"}, {Transport: "codex-code-mode"}} {
-		forms := 0
-		streams := IO{nativeSource: source, nativeMetadata: json.RawMessage(`{"itemId":"unrelated"}`), nativeForm: func(any) error { forms++; return nil }}
-		var feedback *workflowReviewFeedbackRequired
-		if err := requireWorkflowReviewFeedback(streams, run); !errors.As(err, &feedback) || feedback.feedback != text || forms != 0 {
-			t.Fatal("current review was not returned before its choice", err, forms)
-		}
-		for _, original := range workflowReviewFeedbackSources(run) {
-			streams.presentation = append(streams.presentation, workflowPresentation{Source: original, Problem: "not an approval"})
-		}
-		if err := requireWorkflowReviewFeedback(streams, run); err != nil || forms != 0 {
-			t.Fatal("presentation depended on host metadata or became a user decision", err, forms)
-		}
 	}
 }
 
@@ -77,7 +83,7 @@ func TestWorkflowMCPPresentationFieldsAreNotUserApproval(t *testing.T) {
 	}
 	nativeReviewHome(t)
 	root, f, request := reviewRequirementCandidate(t)
-	position, err := facade.SaveOriginalCandidate(workflowPayloadDirectory(root, request.Run.RunID, "control"), request)
+	_, position, err := app.SaveOriginalCandidate(workflowPayloadDirectory(root, request.Run.RunID, "control"), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +92,24 @@ func TestWorkflowMCPPresentationFieldsAreNotUserApproval(t *testing.T) {
 	source := workflowControlFeedbackSource(request, false)
 	streams := reviewSourceConversationCaller(t, request.Run, []map[string]string{source}, problem+"\n"+fix)
 	streams.Context = context.Background()
-	args := mustJSON(t, map[string]any{"root": root, "candidate": position, "presentation": []workflowPresentation{{Source: source, Problem: problem, Fix: fix}}})
-	forms := 0
-	_, err = callConfirmationTool("confirm_control", args, streams, func(value any) error {
-		forms++
-		value.(*harness.Form).Content = mustJSON(t, map[string]string{"choice": "CANCEL", "reason": "User chooses another correction."})
+	args := map[string]any{"root": root, "candidate": position, "presentation": workflowPresentation{Shown: host.ConfirmationMarker([]map[string]string{source}, workflowControlFeedbackText(request, false)), Fixes: []string{fix}}}
+	prepared, err := callConfirmationTool("confirm_control", mustJSON(t, args), streams, func(any) error {
+		t.Fatal("the declaration opened a form before the canonical body was displayed")
 		return nil
 	}, root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordConfirmationProof(t, request.Run, *streams.nativeCall, "confirm_control", prepared.(harness.MCPToolResult).Text)
+	forms := 0
+	_, err = callConfirmationTool("confirm_control", mustJSON(t, args), streams, func(value any) error {
+		forms++
+		form := value.(*harness.Form)
+		form.Action, form.UnacceptedContent = "decline", mustJSON(t, map[string]string{"reason": "User chooses another correction."})
+		return errors.New("native confirmation decline")
+	}, root, "")
 	current, showErr := f.Show()
-	if err == nil || forms != 1 || showErr != nil || current.Revision != request.Run.Revision || current.PendingRequirementAsk != nil {
+	if err == nil || forms != 1 || showErr != nil || current.Revision != request.Run.Revision || current.PendingRequirementAsk.Package != nil {
 		t.Fatal("presentation data substituted for the actual user cancellation", forms, err, showErr, current.Revision)
 	}
 }
@@ -112,31 +127,29 @@ func TestWorkflowReviewEmptyPassDoesNotPauseIndependentVerification(t *testing.T
 	}
 	before := snapshotEngineRunTree(t, root, raw.RunID)
 	streams := reviewConversationCaller(t, raw)
-	if err := requireWorkflowReviewFeedback(streams, raw); err != nil {
+	if changed, err := confirmPendingWorkflowDecisions(streams, f, raw); err != nil || changed {
 		t.Fatal("pending empty PASS introduced a read confirmation before independent verification", err)
 	}
 	current, err := f.Show()
 	if err != nil || current.Review.Actions[0].RawResults != 0 || len(current.Review.Actions[0].Unadmitted) != 1 || !reflect.DeepEqual(current.ReviewVerifications, raw.ReviewVerifications) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, raw.RunID)) {
 		t.Fatal("skipping presentation admitted or changed the original raw PASS", err)
 	}
-	_, admitted, err := f.SubmitControl(verification, nil)
+	_, admitted, err := f.SubmitControl(host.Call{}, verification, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if admitted.Review.Actions[0].RawResults != 1 || len(admitted.Review.Actions[0].Unadmitted) != 0 {
 		t.Fatal("independent verification did not admit the original PASS")
 	}
-	if err := requireWorkflowReviewFeedback(reviewConversationCaller(t, admitted), admitted); err != nil {
+	if changed, err := confirmPendingWorkflowDecisions(streams, f, admitted); err != nil || changed {
 		t.Fatal("admitted empty PASS introduced a read confirmation", err)
 	}
 }
 
 func TestWorkflowReviewRejectedEmptyPassStillExplainsTheFailure(t *testing.T) {
-	run := facade.Run{RunID: "original-run", Review: facade.ReviewFace{Actions: []facade.ReviewActionFace{{Action: "product-review", Unadmitted: []facade.ReviewSourceFace{{Status: "PASS", Admission: "REJECTED", Reason: "原报告的独立核验未通过"}}}}}}
-	streams := IO{nativeForm: func(any) error { t.Fatal("feedback opened a form"); return nil }}
-	var feedback *workflowReviewFeedbackRequired
-	if err := requireWorkflowReviewFeedback(streams, run); !errors.As(err, &feedback) || !strings.Contains(feedback.feedback, "独立核验未通过") {
-		t.Fatal("rejected original PASS was hidden as a valid review", err)
+	run := app.Run{RunID: "original-run", Review: app.ReviewFace{Actions: []app.ReviewActionFace{{Action: "product-review", Unadmitted: []app.ReviewSourceFace{{Status: "PASS", Admission: "REJECTED", Reason: "原报告的独立核验未通过"}}}}}}
+	if text := workflowReviewConversationText(run); !strings.Contains(text, "独立核验未通过") {
+		t.Fatal("rejected original PASS was hidden as a valid review", text)
 	}
 }
 
@@ -164,17 +177,15 @@ func TestWorkflowReviewRetainsActualEmptyFailedResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider := material.Input.Provider
-	spawn, err := protocol.NewSpawnReceiptEvent("failed-review-spawn", action, provider, "failed-review-session", protocol.SpawnStatusSpawned)
+	operation := workflowExecutionFixture(t, f, action)
+	if _, _, err := f.Submit(workflowExecutionEvent(t, operation, workflow.ExecutionStarted, "")); err != nil {
+		t.Fatal(err)
+	}
+	event, err := workflow.NewReviewWorkerResultEvent("empty-failed-report", action, provider, "failed-original-result", workflow.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: run.Review.RequirementRevision, Status: "FAIL", Message: "The review returned FAIL without an actionable finding.", Findings: []review.Finding{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Submit(spawn); err != nil {
-		t.Fatal(err)
-	}
-	event, err := protocol.NewReviewWorkerResultEvent("empty-failed-report", action, provider, "failed-original-result", protocol.ReviewResultEvidence{Action: review.ProductReview, DispatchID: action, RequirementRevision: run.Review.RequirementRevision, Status: "FAIL", Message: "The review returned FAIL without an actionable finding.", Findings: []review.Finding{}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	event.Result.Execution = operation.Ref
 	if _, run, err = f.Submit(event); err != nil {
 		t.Fatal(err)
 	}
@@ -184,23 +195,11 @@ func TestWorkflowReviewRetainsActualEmptyFailedResult(t *testing.T) {
 	if text := workflowReviewConversationText(run); !strings.Contains(text, "FAIL") || strings.Contains(text, "没有待处理意见") {
 		t.Fatal("failed original result was hidden as an empty PASS", text)
 	}
-	if err := requireWorkflowReviewFeedback(reviewConversationCaller(t, run), run); err != nil {
+	if changed, err := confirmPendingWorkflowDecisions(reviewConversationCaller(t, run), f, run); err != nil || changed {
 		t.Fatal("failed result awaiting independent verification requested a chat presentation", err)
 	}
-	if err := lifecycle.ObserveNativeCompletion(root, run.RunID, action, provider, "failed-review-session"); err != nil {
+	if _, run, err = f.Submit(workflowExecutionEvent(t, operation, workflow.ExecutionEnded, workflow.ExecutionCompleted)); err != nil {
 		t.Fatal(err)
-	}
-	for index, edge := range []string{protocol.LifecycleStart, protocol.LifecycleStop} {
-		event, err := protocol.NewLifecycleEventEvent(protocol.EventID(fmt.Sprintf("failed-review-life-%d", index)), provider, "failed-review-session", edge)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, run, err = f.Submit(event); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := requireWorkflowReviewFeedback(reviewConversationCaller(t, run), run); err != nil {
-		t.Fatal("failed result awaiting independent verification requested a chat presentation", err)
 	}
 	if len(run.ReviewVerifications) != 1 {
 		t.Fatal("fixture lacks independent verification of the original failed result", run.Next)
@@ -209,30 +208,42 @@ func TestWorkflowReviewRetainsActualEmptyFailedResult(t *testing.T) {
 	for _, check := range review.RequiredVerificationChecks() {
 		checks = append(checks, "The fixture independently compared "+check+" against the original failed report")
 	}
-	verification, err := f.PrepareControl(facade.ControlInput{ReviewVerification: &facade.ReviewVerificationInput{Result: 1, Verification: checks, Findings: []protocol.ReviewFindingVerification{}}})
+	// Voiding the whole result is the user's decision in the host window, not
+	// a chat or terminal-only operation.
+	invalidation, err := f.PrepareControl(app.ControlInput{ReviewVerification: &app.ReviewVerificationInput{Digest: run.ReviewVerifications[0].Digest, InvalidReason: "The report omits its required findings."}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, run, err = f.SubmitControl(verification, nil); err != nil {
+	if eligible, err := f.ConversationControlEligible(invalidation); err != nil || eligible {
+		t.Fatal("result invalidation was accepted as a chat decision", eligible, err)
+	}
+	var told strings.Builder
+	if _, err := printWorkflowCandidate(IO{Application: testDependencies(), Stdout: &told, nativeTool: "workflow_next"}, f, invalidation, 1); err != nil || !strings.Contains(told.String(), "用 confirm_control 提交，candidate = 1") {
+		t.Fatal("the conversation was not told to open the user's window", told.String(), err)
+	}
+	window := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), nativeForm: func(any) error {
+		return nil
+	}}
+	if confirm, err := workflowUserControlConfirmation(window, invalidation); err != nil || confirm == nil {
+		t.Fatal("result invalidation has no native user window", err)
+	}
+	verification, err := f.PrepareControl(app.ControlInput{ReviewVerification: &app.ReviewVerificationInput{Digest: run.ReviewVerifications[0].Digest, Verification: checks, Findings: []workflow.ReviewFindingVerification{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, run, err = f.SubmitControl(host.Call{}, verification, nil); err != nil {
 		t.Fatal(err)
 	}
 	if run.Review.Actions[0].RawResults != 1 || len(run.Review.Actions[0].Unadmitted) != 0 || run.Review.Actions[0].Candidates[0].RawStatus != "FAIL" {
 		t.Fatal("independent verification did not admit the original failed result", run.Review.Actions[0])
 	}
 	streams := reviewConversationCaller(t, run)
-	var missing *workflowReviewFeedbackRequired
-	if err := requireWorkflowReviewFeedback(streams, run); !errors.As(err, &missing) || !strings.Contains(missing.feedback, "FAIL") || strings.Contains(missing.feedback, "没有待处理意见") {
-		t.Fatal("admitted failed result was hidden as an empty PASS", err)
+	if text := workflowReviewConversationText(run); !strings.Contains(text, "FAIL") || strings.Contains(text, "没有待处理意见") {
+		t.Fatal("admitted failed result was hidden as an empty PASS", text)
 	}
 	before := snapshotEngineRunTree(t, root, run.RunID)
-	const problem = "The original report returned FAIL without actionable findings."
-	const fix = "Retain the failure and its blocking status until the user decides the next step."
-	streams = reviewSourceConversationCaller(t, run, workflowReviewFeedbackSources(run), problem+"\n"+fix)
-	for _, source := range workflowReviewFeedbackSources(run) {
-		streams.presentation = append(streams.presentation, workflowPresentation{Source: source, Problem: problem, Fix: fix})
-	}
-	if err := requireWorkflowReviewFeedback(streams, run); err != nil {
-		t.Fatal("actual failed result could not be explained without fabricating a finding", err)
+	if changed, err := confirmPendingWorkflowDecisions(streams, f, run); err != nil || changed {
+		t.Fatal("failed report without a disposition introduced a new decision", err)
 	}
 	current, err := f.Show()
 	if err != nil || current.Revision != run.Revision || !reflect.DeepEqual(current.Review, run.Review) || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, run.RunID)) {

@@ -17,14 +17,21 @@ func TestInstalledProductUsesExactNativeIdentity(t *testing.T) {
 	if err := os.WriteFile(path, []byte("native executable"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	other := filepath.Join(root, "Other.exe")
+	if err := os.WriteFile(other, []byte("different executable"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, display, location, icon, want string }{
 		{"location", "Product 12.1", root, "", path},
 		{"quoted icon", "Product 12.1", "", `"` + path + `",0`, path},
 		{"unquoted icon", "Product", "", path + `,0`, path},
 		{"icon without index", "Product", "", path, path},
+		{"user install", "Product (User)", root, "", path},
+		{"versioned user install", "Product 12.1 (User)", "", `"` + path + `",0`, path},
 		{"different product", "OtherProduct 12.1", root, path, ""},
 		{"companion product", "Product Companion 12.1", root, path, ""},
-		{"different executable", "Product 12.1", "", filepath.Join(root, "Other.exe") + `,0`, ""},
+		{"companion user install", "Product Companion (User)", root, path, ""},
+		{"different executable", "Product (User)", "", other + `,0`, ""},
 		{"missing executable", "Product 12.1", filepath.Join(root, "absent"), "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"formal-gates/internal/testservice"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,25 +95,20 @@ func TestCanaryPrivateP4PIDFileOwnsBackendCleanup(t *testing.T) {
 			server := exec.Command(binary, "--pid-file="+pidFile, "-r", root, "-p", "127.0.0.1:0")
 			var nativeLog bytes.Buffer
 			server.Stdout, server.Stderr = &nativeLog, &nativeLog
-			if err := server.Start(); err != nil {
+			owned, err := testservice.Start(server)
+			if err != nil {
 				t.Fatal(err)
 			}
-			completed := make(chan struct{})
-			var waitErr error
-			go func() {
-				waitErr = server.Wait()
-				close(completed)
-			}()
+			completed := owned.Done()
 			defer func() {
-				_ = server.Process.Kill()
-				<-completed
-				t.Logf("native backend exit=%v output=%s", waitErr, nativeLog.Bytes())
+				_ = owned.Stop()
+				t.Logf("native backend exit=%v output=%s", owned.Join(), nativeLog.Bytes())
 			}()
 			var pid int
 			for {
 				select {
 				case <-completed:
-					t.Fatalf("native backend exited before PID publication: %v", waitErr)
+					t.Fatalf("native backend exited before PID publication: %v", owned.Join())
 				default:
 				}
 				if body, err := os.ReadFile(pidFile); err == nil {
@@ -123,15 +119,15 @@ func TestCanaryPrivateP4PIDFileOwnsBackendCleanup(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			if pid != server.Process.Pid {
-				t.Fatalf("native pid file=%d started process=%d", pid, server.Process.Pid)
+			if pid != owned.Process.Pid {
+				t.Fatalf("native pid file=%d started process=%d", pid, owned.Process.Pid)
 			}
 			pgid, err := syscall.Getpgid(pid)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if mode == "normal" {
-				_ = server.Process.Kill()
+				_ = owned.Process.Kill()
 				<-completed
 				if err = os.Remove(pidFile); err != nil {
 					t.Fatal(err)
@@ -140,7 +136,7 @@ func TestCanaryPrivateP4PIDFileOwnsBackendCleanup(t *testing.T) {
 			canaryStopPrivateBackend(t, pidFile)
 			if mode != "normal" {
 				<-completed
-				if waitErr == nil {
+				if owned.Join() == nil {
 					t.Fatal("expected native backend to be signalled")
 				}
 			}

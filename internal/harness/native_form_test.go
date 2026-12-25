@@ -13,18 +13,33 @@ import (
 
 // The peer answers only after reading the actual form request. EOF follows the
 // tool result, except when the case disconnects while the form is pending.
-func nativeFormPeer(t *testing.T, wire string, output, stderr *bytes.Buffer, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error)) int {
+func nativeFormPeer(t *testing.T, wire string, output, stderr *bytes.Buffer, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), beforeReply ...func(map[string]any)) int {
 	t.Helper()
 	frames := strings.SplitN(wire, "\n", 3)
 	if len(frames) != 3 {
 		t.Fatal("peer requires initialize, original call, and response")
 	}
+	return nativeFormRequestPeer(t, frames[0], frames[1], output, stderr, call, func(frame map[string]any) string {
+		for _, check := range beforeReply {
+			check(frame)
+		}
+		return frames[2]
+	})
+}
+
+func nativeFormRequestPeer(t *testing.T, initialize, request string, output, stderr *bytes.Buffer, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), respond func(map[string]any) string) int {
+	t.Helper()
 	input, feed := io.Pipe()
 	reader, writer := io.Pipe()
-	t.Cleanup(func() { input.Close(); feed.Close(); reader.Close(); writer.Close() })
+	t.Cleanup(func() {
+		input.Close()
+		feed.Close()
+		reader.Close()
+		writer.Close()
+	})
 	done := make(chan int, 1)
 	go func() {
-		code := ServeTools(input, io.MultiWriter(output, writer), stderr, nil, call, nil)
+		code := serveContextTools(input, io.MultiWriter(output, writer), stderr, nil, call, nil)
 		writer.Close()
 		done <- code
 	}()
@@ -43,11 +58,11 @@ func nativeFormPeer(t *testing.T, wire string, output, stderr *bytes.Buffer, cal
 		}
 		return frame
 	}
-	write(frames[0])
+	write(initialize)
 	if frame := read(); frame["id"] != float64(1) || frame["result"] == nil {
 		t.Fatal("initialization response changed", frame)
 	}
-	write(frames[1])
+	write(request)
 	for {
 		frame := read()
 		if frame["method"] == nil {
@@ -65,10 +80,11 @@ func nativeFormPeer(t *testing.T, wire string, output, stderr *bytes.Buffer, cal
 		if (frame["method"] != "elicitation/create" && frame["method"] != "openai/elicitation/create") || frame["id"] != "formal-gates-confirmation-1" {
 			t.Fatal("unexpected form request", frame)
 		}
-		if strings.TrimSpace(frames[2]) == "" {
+		reply := respond(frame)
+		if strings.TrimSpace(reply) == "" {
 			feed.Close()
 		} else {
-			write(frames[2])
+			write(reply)
 		}
 	}
 	feed.Close()
@@ -82,9 +98,11 @@ func TestNativeFormReceivesOnlyItsHostResponseContent(t *testing.T) {
 		accepted                bool
 	}{
 		{"structured acceptance", `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":` + content + `}}`, "", true},
-		{"permission acceptance has no answer", `{"id":"formal-gates-confirmation-1","result":{"action":"accept"}}`, "requires structured content", false},
-		{"null answer", `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":null}}`, "requires structured content", false},
-		{"array answer", `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":[]}}`, "requires structured content", false},
+		{"permission acceptance has no answer", `{"id":"formal-gates-confirmation-1","result":{"action":"accept"}}`, "宿主没有返回用户的选择", false},
+		{"null answer", `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":null}}`, "宿主没有返回用户的选择", false},
+		{"array answer", `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":[]}}`, "宿主没有返回用户的选择", false},
+		{"unknown action", `{"id":"formal-gates-confirmation-1","result":{"action":"later"}}`, "宿主没有返回用户的选择", false},
+		{"host error", `{"id":"formal-gates-confirmation-1","error":{"code":-32001,"message":"Request timed out"}}`, "宿主没有返回用户的选择（原文：", false},
 		{"decline", `{"id":"formal-gates-confirmation-1","result":{"action":"decline","content":` + content + `}}`, "not executed", false},
 		{"cancel", `{"id":"formal-gates-confirmation-1","result":{"action":"cancel","content":` + content + `}}`, "not executed", false},
 		{"disconnect", "", "not received", false},
@@ -190,7 +208,7 @@ func TestNativeFormLeavesBusinessValidationToItsCaller(t *testing.T) {
 }
 
 func choiceTextForm() *Form {
-	return &Form{Message: "Original decision", ChoiceText: &FormChoiceText{Choice: "choice", Text: "reason"}, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"choice": map[string]any{"type": "string", "title": "Decision", "enum": []string{"CONFIRM", "DISMISS", "DEFER"}, "enumNames": []string{"Adopt", "Dismiss", "Defer"}}, "reason": map[string]any{"type": "string", "description": "Dismiss and defer require a reason."}, "parallel": map[string]any{"type": "string"}}, "required": []string{"choice"}}}
+	return &Form{Message: "Original decision", Questions: []FormChoiceText{{Choice: "choice", Text: "reason"}}, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"choice": map[string]any{"type": "string", "title": "Decision", "enum": []string{"CONFIRM", "DISMISS", "DEFER"}, "enumNames": []string{"Adopt", "Dismiss", "Defer"}}, "reason": map[string]any{"type": "string", "description": "Dismiss and defer require a reason."}, "parallel": map[string]any{"type": "string"}}, "required": []string{"choice"}}}
 }
 
 func TestNativeChoiceTextPreservesOriginalInput(t *testing.T) {
@@ -216,7 +234,7 @@ func TestNativeChoiceTextPreservesOriginalInput(t *testing.T) {
 			f := choiceTextForm()
 			tc.wire = nativeChoiceTextWire(t, f, tc.wire)
 			f.RawContent = json.RawMessage(tc.wire)
-			err := f.decodeChoiceText()
+			err := f.decodeQuestions()
 			var unaccepted *FormReplyRequired
 			if (err == nil) != tc.valid || err != nil && !errors.As(err, &unaccepted) {
 				t.Fatal(err)
@@ -240,18 +258,26 @@ func TestNativeChoiceTextUsesAdvertisedExtensionAndOriginalWaiter(t *testing.T) 
 		valid                                     bool
 	}{
 		{"modern", "{\"extensions\":{\"openai/elicitation\":{\"form\":{}}}}", "accept", `{"choice":["@2","  native note  "]}`, "openai/elicitation/create", true},
-		{"standard", "{\"elicitation\":{\"form\":{}}}", "accept", `{"choice":"DISMISS","reason":"  native note  "}`, "elicitation/create", true},
-		{"invalid modern capability", "{\"elicitation\":{\"form\":{}},\"extensions\":{\"openai/elicitation\":{\"form\":null}}}", "accept", `{"choice":"DISMISS","reason":"  native note  "}`, "elicitation/create", true},
+		{"both extensions", `{"extensions":{"openai/form":{},"openai/elicitation":{"form":{}}}}`, "accept", `{"choice":["@2","  native note  "]}`, "openai/elicitation/create", true},
+		{"standard with legacy extension", `{"elicitation":{"form":{}},"extensions":{"openai/form":{}}}`, "accept", `{"choice":"DISMISS","choice-reason":"  native note  "}`, "elicitation/create", true},
+		{"cancel standard with legacy extension", `{"elicitation":{"form":{}},"extensions":{"openai/form":{}}}`, "cancel", `null`, "elicitation/create", false},
+		{"legacy extension without standard", `{"extensions":{"openai/form":{}}}`, "", "", "", false},
+		{"standard", "{\"elicitation\":{\"form\":{}}}", "accept", `{"choice":"DISMISS","choice-reason":"  native note  "}`, "elicitation/create", true},
+		{"invalid modern capability", "{\"elicitation\":{\"form\":{}},\"extensions\":{\"openai/elicitation\":{\"form\":null}}}", "accept", `{"choice":"DISMISS","choice-reason":"  native note  "}`, "elicitation/create", true},
 		{"cancel modern", "{\"extensions\":{\"openai/elicitation\":{\"form\":{}}}}", "cancel", `{"choice":["@2","  native note  "]}`, "openai/elicitation/create", false},
 		{"decline modern", "{\"extensions\":{\"openai/elicitation\":{\"form\":{}}}}", "decline", `{"choice":["@2","  native note  "]}`, "openai/elicitation/create", false},
 		{"free modern", "{\"extensions\":{\"openai/elicitation\":{\"form\":{}}}}", "accept", `{"choice":["new instruction"]}`, "openai/elicitation/create", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := choiceTextForm()
-			if tc.method == "openai/elicitation/create" {
+			extended := tc.method == "openai/elicitation/create"
+			if extended {
 				tc.content = nativeChoiceTextWire(t, f, tc.content)
 			}
-			wire := `{"id":1,"method":"initialize","params":{"capabilities":` + tc.capability + `}}` + "\n" + `{"id":2,"method":"tools/call","params":{"name":"original","arguments":{"identity":"original"}}}` + "\n" + `{"id":"formal-gates-confirmation-1","result":{"action":"` + tc.action + `","content":` + tc.content + `}}` + "\n"
+			wire := `{"id":1,"method":"initialize","params":{"capabilities":` + tc.capability + `}}` + "\n" + `{"id":2,"method":"tools/call","params":{"name":"original","arguments":{"identity":"original"}}}` + "\n"
+			if tc.method != "" {
+				wire += `{"id":"formal-gates-confirmation-1","result":{"action":"` + tc.action + `","content":` + tc.content + `}}` + "\n"
+			}
 			var out, stderr bytes.Buffer
 			var confirmErr error
 			code := nativeFormPeer(t, wire, &out, &stderr, func(name string, args json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
@@ -283,7 +309,7 @@ func TestNativeChoiceTextUsesAdvertisedExtensionAndOriginalWaiter(t *testing.T) 
 				params := objectOrEmpty(frame["params"])
 				properties := objectOrEmpty(objectOrEmpty(params["requestedSchema"])["properties"])
 				choice := objectOrEmpty(properties["choice"])
-				if tc.method == "openai/elicitation/create" {
+				if extended {
 					if len(properties) != 2 || choice["type"] != "array" || objectOrEmpty(choice["items"])["x-openai-suggestions"] == nil || choice["default"] != nil {
 						t.Fatal(properties)
 					}
@@ -293,11 +319,23 @@ func TestNativeChoiceTextUsesAdvertisedExtensionAndOriginalWaiter(t *testing.T) 
 					}
 				}
 			}
+			if tc.method == "" {
+				if count != 0 || confirmErr == nil || !strings.Contains(confirmErr.Error(), "NATIVE_CONFIRMATION_UNAVAILABLE") || f.HostAction != "" {
+					t.Fatal("unsupported host issued a question or recorded a decision", count, confirmErr, f.HostAction)
+				}
+				return
+			}
 			if count != 1 {
 				t.Fatal("cancellation/failure retried", count)
 			}
-			if tc.method == "openai/elicitation/create" && string(f.RawContent) != tc.content {
+			if string(f.RawContent) != tc.content {
 				t.Fatal("original response lost", string(f.RawContent))
+			}
+			if tc.valid && string(f.Content) != `{"choice":"DISMISS","reason":"  native note  "}` {
+				t.Fatal("original choice or note changed", string(f.Content))
+			}
+			if tc.action == "cancel" && (f.Action != "cancel" || len(f.Content) != 0) {
+				t.Fatal("cancelled form submitted an answer", f.Action, string(f.Content))
 			}
 		})
 	}
@@ -307,7 +345,7 @@ func TestNativeChoiceTextRetainsLongUnicodeNote(t *testing.T) {
 	f := choiceTextForm()
 	note := "  " + strings.Repeat("文字🙂", 1500) + "\nlast line  "
 	f.RawContent, _ = json.Marshal(map[string]any{"choice": []string{nativeChoiceTextSuggestion(t, f, 2), note}})
-	if err := f.decodeChoiceText(); err != nil {
+	if err := f.decodeQuestions(); err != nil {
 		t.Fatal(err)
 	}
 	var got struct{ Choice, Reason string }
@@ -323,18 +361,32 @@ func TestNativeChoiceTextLeavesOtherFormsOnStandardChannel(t *testing.T) {
 	code := nativeFormPeer(t, wire, &out, &stderr, func(_ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 		return nil, confirm(f)
 	})
-	if code != 0 || stderr.Len() != 0 || string(f.Content) != `{"choice":"confirm"}` || len(f.RawContent) != 0 || !strings.Contains(out.String(), `"method":"elicitation/create"`) || strings.Contains(out.String(), `"method":"openai/elicitation/create"`) {
+	if code != 0 || stderr.Len() != 0 || string(f.Content) != `{"choice":"confirm"}` || string(f.RawContent) != string(f.Content) || !strings.Contains(out.String(), `"method":"elicitation/create"`) || strings.Contains(out.String(), `"method":"openai/elicitation/create"`) {
+		t.Fatal(code, stderr.String(), out.String())
+	}
+}
+
+// A host with only the extension still shows a form without a choice field,
+// with its original schema.
+func TestNativeExtensionOnlyHostShowsPlainForm(t *testing.T) {
+	f := &Form{Message: "Original confirmation", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"reason": map[string]any{"type": "string"}}, "required": []string{}}}
+	wire := `{"id":1,"method":"initialize","params":{"capabilities":{"extensions":{"openai/elicitation":{"form":{}}}}}}` + "\n" + `{"id":2,"method":"tools/call","params":{"name":"original","arguments":{}}}` + "\n" + `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{"reason":"note"}}}` + "\n"
+	var out, stderr bytes.Buffer
+	code := nativeFormPeer(t, wire, &out, &stderr, func(_ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		return nil, confirm(f)
+	})
+	if code != 0 || stderr.Len() != 0 || f.Action != "accept" || string(f.Content) != `{"reason":"note"}` || !strings.Contains(out.String(), `"method":"openai/elicitation/create"`) || !strings.Contains(out.String(), `"requestedSchema":{"properties":{"reason":{"type":"string"}},"required":[],"type":"object"}`) {
 		t.Fatal(code, stderr.String(), out.String())
 	}
 }
 
 func nativeChoiceTextSuggestion(t *testing.T, f *Form, index int) string {
 	t.Helper()
-	schema, err := f.choiceTextSchema()
+	schema, err := f.questionsSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
-	suggestions := schema["properties"].(map[string]any)[f.ChoiceText.Choice].(map[string]any)["items"].(map[string]any)["x-openai-suggestions"].([]map[string]any)
+	suggestions := schema["properties"].(map[string]any)[f.Questions[0].Choice].(map[string]any)["items"].(map[string]any)["x-openai-suggestions"].([]map[string]any)
 	return suggestions[index]["const"].(string)
 }
 func nativeChoiceTextWire(t *testing.T, f *Form, raw string) string {
@@ -376,14 +428,18 @@ func TestNativeChoiceTextUsesStringMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			schema, err := f.choiceTextSchema()
+			schema, err := f.questionsSchema()
 			if err != nil {
 				t.Fatal(err)
 			}
 			field := schema["properties"].(map[string]any)["choice"].(map[string]any)
 			title, hasTitle := field["title"]
 			description, hasDescription := field["description"]
-			if hasTitle != tc.hasTitle || hasDescription != tc.hasDescription || hasTitle && title != tc.title || hasDescription && description != tc.description {
+			wantDescription := "选项最多选一个。"
+			if tc.hasDescription {
+				wantDescription += "\n\n" + tc.description.(string)
+			}
+			if hasTitle != tc.hasTitle || !hasDescription || hasTitle && title != tc.title || description != wantDescription {
 				t.Fatal("optional metadata changed", field)
 			}
 			after, err := json.Marshal(f.RequestedSchema)
@@ -395,5 +451,77 @@ func TestNativeChoiceTextUsesStringMetadata(t *testing.T) {
 				t.Fatal("original choice contract changed", schema)
 			}
 		})
+	}
+}
+
+// The questions are ones real workers sent with titles, options or notes in
+// place of field names.
+func TestQuestionFieldErrorNamesTheFieldsToUse(t *testing.T) {
+	style := `"style":{"type":"string","title":"说明风格","enum":["面向新读者","面向老读者"]}`
+	signature := `"signature":{"type":"string","title":"落款","enum":["工具维护组","命令使用者"]}`
+	notes := `"styleNote":{"type":"string","title":"说明风格备注（选填）"},"signatureNote":{"type":"string","title":"落款备注（选填）"}`
+	for _, test := range []struct{ name, properties, questions, want string }{
+		{"no note fields", style + "," + signature,
+			`[{"choice":"说明风格","text":"面向新读者 / 面向老读者"},{"choice":"落款","text":"工具维护组 / 命令使用者"}]`,
+			`questions item 1: choice "说明风格" does not name a choice field in requestedSchema.properties; this form has no note fields, so omit questions`},
+		{"note fields", style + "," + signature + "," + notes,
+			`[{"choice":"说明风格：面向新读者 / 面向老读者","text":"请选择说明风格，可附选填备注。"},{"choice":"落款：工具维护组 / 命令使用者","text":"请选择落款，可附选填备注。"}]`,
+			`questions item 1: choice "说明风格：面向新读者 / 面向老读者" does not name a choice field in requestedSchema.properties; use field names: choice is one of ["signature" "style"], text is one of ["signatureNote" "styleNote"]; leave out choices without a note field`},
+		{"later note", style + "," + signature + "," + notes,
+			`[{"choice":"style","text":"styleNote"},{"choice":"signature","text":"请选择落款，可附选填备注。"}]`,
+			`questions item 2: text "请选择落款，可附选填备注。" does not name a note field in requestedSchema.properties; use field names: choice is one of ["signature" "style"], text is one of ["signatureNote" "styleNote"]; leave out choices without a note field`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var form Form
+			if err := json.Unmarshal([]byte(`{"requestedSchema":{"type":"object","properties":{`+test.properties+`},"required":["style","signature"]}}`), &form); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(test.questions), &form.Questions); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := form.standardSchema(); err == nil || err.Error() != test.want {
+				t.Fatalf("got %v\nwant %s", err, test.want)
+			}
+		})
+	}
+}
+
+func TestNativeChoiceTextKeepsMultipleSelectionWithOneOption(t *testing.T) {
+	form := Form{
+		Questions: []FormChoiceText{{Choice: "choice", Text: "note", OptionFields: []string{"only"}}},
+		RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+			"only": map[string]any{"type": "boolean", "title": "Only option", "description": "  Original option detail  "},
+			"note": map[string]any{"type": "string", "description": "  Original note detail\n🙂  "},
+		}},
+	}
+	schema, err := form.questionsSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := schema["properties"].(map[string]any)["choice"].(map[string]any)
+	suggestions := getOf(field["items"], "x-openai-suggestions").([]map[string]any)
+	if field["maxItems"] != 2 || field["description"] != "  Original note detail\n🙂  " || suggestions[0]["description"] != "  Original option detail  " {
+		t.Fatal("multiple selection inherited a single-selection instruction", field)
+	}
+}
+
+func TestNativeChoiceTextPreservesOptionDescriptions(t *testing.T) {
+	for _, multiple := range []bool{false, true} {
+		form := &Form{Questions: []FormChoiceText{{Choice: "choice", Text: "note"}}, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+			"choice": map[string]any{"type": "string", "oneOf": []any{map[string]any{"const": "original", "title": "原选项", "description": "  原选项说明\n🙂  "}}},
+			"only":   map[string]any{"type": "boolean", "title": "原选项", "description": "  原选项说明\n🙂  "},
+			"note":   map[string]any{"type": "string"},
+		}}}
+		if multiple {
+			form.Questions[0].OptionFields = []string{"only"}
+		}
+		schema, err := form.questionsSchema()
+		if err != nil {
+			t.Fatal(err)
+		}
+		options := getOf(getOf(getOf(schema["properties"], "choice"), "items"), "x-openai-suggestions").([]map[string]any)
+		if len(options) != 1 || getOf(options[0], "description") != "  原选项说明\n🙂  " || getOf(options[0], "title") != "原选项" || getOf(options[0], "const") != choiceTextOption(0) {
+			t.Fatal("option description must remain with its original suggestion", schema)
+		}
 	}
 }

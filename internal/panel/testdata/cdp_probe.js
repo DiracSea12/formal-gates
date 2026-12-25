@@ -2,44 +2,35 @@
 // headless with real device metrics (Emulation.setDeviceMetricsOverride),
 // navigates to the panel window, and prints the driver's RESULT block once
 // the in-page script finishes. No production code knows about this file.
-// Usage: node cdp_probe.js <browserPath> <url> <width> <height> [shotPath]
+// Usage: node cdp_probe.js <browserPath> <url> <width> <height> [shotPath] <profilePath>
 "use strict";
-const { spawn, spawnSync } = require("child_process");
-const fs = require("fs"), path = require("path"), os = require("os");
+const { spawn } = require("child_process");
+const fs = require("fs"), path = require("path");
 
-const [bin, url, w = "390", h = "844", shotPath = ""] = process.argv.slice(2);
+const [bin, url, w = "390", h = "844", shotPath = "", profile, ...browserArgs] = process.argv.slice(2);
 const width = parseInt(w), height = parseInt(h);
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "cdp-"));
+if (!profile) throw new Error("profile directory must be owned by the Go fixture");
 // CI Linux runners restrict unprivileged user namespaces, so the headless
 // browser runs without the OS sandbox; it only loads the local test page.
 const proc = spawn(bin, [
-	"--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-extensions",
+	...browserArgs,
 	"--window-size=" + width + "," + height,
-	"--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank",
-], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
-// Killing only the launched process leaves its renderer and utility
-// processes running; they accumulate across runs and slow later launches.
-// Every exit stops the whole browser tree and removes its profile.
-function stopBrowser() {
-	try {
-		if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
-		else process.kill(-proc.pid, "SIGKILL");
-	} catch {}
-	try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
-}
+	"--remote-debugging-port=0", "about:blank",
+], { stdio: ["ignore", "ignore", "pipe"] });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A browser that never starts is diagnosed from its own exit status and
 // stderr tail; a loaded runner can take far longer than a few seconds to
 // publish the debugging port.
 let childStatus = "", stderrTail = "";
 proc.on("error", e => { childStatus = "spawn error: " + (e && e.message); });
-proc.on("exit", (code, signal) => { childStatus = "browser exit=" + code + (signal ? " signal=" + signal : ""); });
+const exited = new Promise(resolve => proc.on("exit", (code, signal) => {
+	childStatus = "browser exit=" + code + (signal ? " signal=" + signal : "");
+	resolve();
+}));
 proc.stderr.on("data", d => { stderrTail = (stderrTail + d).slice(-2000); });
 const bail = msg => {
 	const detail = [childStatus, stderrTail.replace(/\s+/g, " ").trim().slice(-600)].filter(Boolean);
 	console.log("RESULT\nFAIL cdp-probe " + msg + (detail.length ? " (" + detail.join("; ") + ")" : ""));
-	stopBrowser();
-	process.exit(0);
 };
 
 // Startup waits up to 180s: when parallel tests saturate the machine a
@@ -68,20 +59,35 @@ async function devtoolsPort() {
 	let seq = 0;
 	const pending = new Map();
 	ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
+	// A browser that dies mid-run closes the socket. The requests it still owes,
+	// and any later ones, fail; a dying browser's exit status follows shortly
+	// and joins the report.
+	let closed = false;
+	const lost = async () => {
+		await Promise.race([exited, sleep(5000)]);
+		return { error: "browser connection closed" };
+	};
+	ws.onclose = () => {
+		closed = true;
+		for (const reply of pending.values()) lost().then(reply);
+	};
 	const send = (method, params) => new Promise((res, rej) => {
+		const reply = m => m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result);
+		if (closed) return lost().then(reply);
 		const id = ++seq;
-		pending.set(id, m => m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result));
+		pending.set(id, reply);
 		ws.send(JSON.stringify({ id, method, params: params || {} }));
 	});
 	await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 	const footer = new URL(url).searchParams.get("probe") === "footer";
 	await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: footer ? Number(new URL(url).searchParams.get("scale") || 1) : 1, mobile: !footer });
+	// Only a page that has the focus sends focus events.
+	await send("Emulation.setFocusEmulationEnabled", { enabled: true });
 	await send("Page.enable");
 	await send("Page.navigate", { url });
 	if (footer) {
 		console.log(await require("./footer_hit_targets.js")(send, url));
 		ws.close();
-		stopBrowser();
 		return;
 	}
 	// Wait until #domresult reports END or a driver crash.
@@ -99,6 +105,7 @@ async function devtoolsPort() {
 		fs.writeFileSync(shotPath, Buffer.from(shot.data, "base64"));
 	}
 	try { ws.close(); } catch {}
-	stopBrowser();
-	process.exit(0);
-})().catch(e => bail(e && e.message));
+})().catch(e => bail(e && e.message)).finally(() => {
+	// The Go fixture joins the entire owned process tree after this driver exits.
+	process.stdout.end(() => process.exit(0));
+});

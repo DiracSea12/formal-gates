@@ -48,14 +48,31 @@ type svnStatus struct {
 		} `xml:"entry"`
 	} `xml:"target"`
 }
+type svnProperty struct {
+	Name     string `xml:"name,attr"`
+	Encoding string `xml:"encoding,attr"`
+	Value    string `xml:",chardata"`
+}
+
+func svnPropertyValues(properties []svnProperty, values map[string][]byte) error {
+	for _, property := range properties {
+		body := []byte(property.Value)
+		if property.Encoding == "base64" {
+			var err error
+			body, err = base64.StdEncoding.DecodeString(property.Value)
+			if err != nil {
+				return err
+			}
+		}
+		values[property.Name] = body
+	}
+	return nil
+}
+
 type svnProperties struct {
 	Targets []struct {
-		Path       string `xml:"path,attr"`
-		Properties []struct {
-			Name     string `xml:"name,attr"`
-			Encoding string `xml:"encoding,attr"`
-			Value    string `xml:",chardata"`
-		} `xml:"property"`
+		Path       string        `xml:"path,attr"`
+		Properties []svnProperty `xml:"property"`
 	} `xml:"target"`
 }
 type svnLog struct {
@@ -78,9 +95,13 @@ func (p *Provider) svnXML(target any, args ...string) error {
 	}
 	return xml.Unmarshal(body, target)
 }
-func svnURL(id nativeIdentity) string { return id.Scope + "@" + strconv.Itoa(id.Revision) }
+func svnURL(id nativeIdentity) string {
+	return id.Scope + "@" + strconv.Itoa(id.Revision)
+}
 
-func svnLiteral(path string) string { return path + "@" }
+func svnLiteral(path string) string {
+	return path + "@"
+}
 func svnLiterals(paths []string) []string {
 	targets := make([]string, len(paths))
 	for i, path := range paths {
@@ -227,11 +248,11 @@ func (p *Provider) svnChangedPaths() ([]string, error) {
 	for _, target := range status.Targets {
 		for _, entry := range target.Entries {
 			state := entry.Status
-			if (state.Item == "unversioned" || state.Item == "ignored") && p.isRuntimeStatusPath(p.svnPath(entry.Path)) {
+			if state.Item == "ignored" || state.Item == "unversioned" && p.isRuntimeStatusPath(p.svnPath(entry.Path)) {
 				continue
 			}
 			if state.Item != "normal" && state.Item != "none" || state.Props != "normal" && state.Props != "none" && state.Props != "" || state.Switched || state.TreeConflict {
-				if state.Item == "unversioned" || state.Item == "ignored" {
+				if state.Item == "unversioned" {
 					leaves, err := p.untrackedPaths(p.svnPath(entry.Path))
 					if err != nil {
 						return nil, err
@@ -260,20 +281,6 @@ func (p *Provider) svnChangedPaths() ([]string, error) {
 	slices.Sort(paths)
 	return slices.Compact(paths), nil
 }
-func (p *Provider) svnStatus() (string, error) {
-	paths, err := p.svnChangedPaths()
-	if err != nil {
-		return "", err
-	}
-	revisions, err := p.svnWorkingRevisions()
-	if err != nil {
-		return "", err
-	}
-	if len(revisions) > 1 {
-		paths = append(paths, "mixed-revision working copy")
-	}
-	return strings.Join(paths, "\n"), nil
-}
 func (p *Provider) svnWorkingRevisions() (map[int]bool, error) {
 	var info svnInfo
 	if err := p.svnXML(&info, "info", "--xml", "-R", svnLiteral(p.root)); err != nil {
@@ -294,7 +301,47 @@ func (p *Provider) svnWorkingRevisions() (map[int]bool, error) {
 	}
 	return revisions, nil
 }
+
+// svnEntry reads one immutable repository node, including native properties.
+func (p *Provider) svnEntry(id nativeIdentity, path string) (string, error) {
+	address, err := svnRepositoryURL(id.Scope, "/"+strings.TrimPrefix(path, "/"))
+	if err != nil {
+		return "", err
+	}
+	if path == "." {
+		address = id.Scope
+	}
+	target := address + "@" + strconv.Itoa(id.Revision)
+	var info svnInfo
+	if err = p.svnXML(&info, "info", "--xml", "-r", strconv.Itoa(id.Revision), target); err != nil {
+		if strings.Contains(err.Error(), "W170000") || strings.Contains(err.Error(), "E160013") {
+			return "", nil
+		}
+		return "", err
+	}
+	if len(info.Entries) != 1 {
+		return "", fmt.Errorf("SVN snapshot node is not unique: %s", path)
+	}
+	value := nativeEntry{Kind: info.Entries[0].Kind, Properties: map[string][]byte{}}
+	if value.Kind == "file" {
+		value.Content, err = p.runner.RunRaw(p.root, "svn", nil, "cat", target, "-r", strconv.Itoa(id.Revision))
+		if err != nil {
+			return "", err
+		}
+	}
+	var properties svnProperties
+	if err = p.svnXML(&properties, "proplist", "--xml", "--verbose", "-r", strconv.Itoa(id.Revision), target); err != nil {
+		return "", err
+	}
+	for _, node := range properties.Targets {
+		if err = svnPropertyValues(node.Properties, value.Properties); err != nil {
+			return "", err
+		}
+	}
+	return entryValue(value), nil
+}
 func (p *Provider) svnEntries(id nativeIdentity) (map[string]string, error) {
+	target := svnURL(id)
 	var listing struct {
 		Lists []struct {
 			Entries []struct {
@@ -303,7 +350,7 @@ func (p *Provider) svnEntries(id nativeIdentity) (map[string]string, error) {
 			} `xml:"entry"`
 		} `xml:"list"`
 	}
-	if err := p.svnXML(&listing, "list", "--xml", "-R", svnURL(id)); err != nil {
+	if err := p.svnXML(&listing, "list", "--xml", "-R", target); err != nil {
 		return nil, err
 	}
 	entries := map[string]nativeEntry{".": {Kind: "dir"}}
@@ -325,7 +372,7 @@ func (p *Provider) svnEntries(id nativeIdentity) (map[string]string, error) {
 		}
 	}
 	var properties svnProperties
-	if err := p.svnXML(&properties, "proplist", "--xml", "--verbose", "-R", svnURL(id)); err != nil {
+	if err := p.svnXML(&properties, "proplist", "--xml", "--verbose", "-R", target); err != nil {
 		return nil, err
 	}
 	for _, target := range properties.Targets {
@@ -342,16 +389,8 @@ func (p *Provider) svnEntries(id nativeIdentity) (map[string]string, error) {
 			return nil, fmt.Errorf("SVN property has no snapshot node: %s", key)
 		}
 		value.Properties = map[string][]byte{}
-		for _, property := range target.Properties {
-			body := []byte(property.Value)
-			if property.Encoding == "base64" {
-				var err error
-				body, err = base64.StdEncoding.DecodeString(property.Value)
-				if err != nil {
-					return nil, err
-				}
-			}
-			value.Properties[property.Name] = body
+		if err := svnPropertyValues(target.Properties, value.Properties); err != nil {
+			return nil, err
 		}
 		entries[key] = value
 	}
@@ -428,8 +467,14 @@ func (p *Provider) svnTrack(paths []string) error {
 	}
 	return nil
 }
-func (p *Provider) svnCommit(message string) error {
-	if _, err := p.runner.Run(p.root, "svn", "commit", "-m", message, svnLiteral(p.root)); err != nil {
+func (p *Provider) svnCommit(message string, paths []string) error {
+	// Standard input keeps every character: Subversion reads arguments in the
+	// computer's own encoding.
+	args := []string{"commit", "--file", "-", "--encoding", "UTF-8", "--depth", "empty", "--"}
+	for _, path := range paths {
+		args = append(args, svnLiteral(path))
+	}
+	if _, err := p.runner.RunRaw(p.root, "svn", []byte(message), args...); err != nil {
 		return err
 	}
 	// Commit does not advance unchanged WC nodes. Update to the exact observed
@@ -769,11 +814,11 @@ func (p *Provider) svnApply(id nativeIdentity, paths []string) error {
 	return p.svnTrack(paths)
 }
 func (p *Provider) svnPending(base, expected string) (Pending, error) {
-	paths, err := p.svnChangedPaths()
+	paths, err := p.ChangedPaths()
 	if err != nil {
 		return Pending{}, err
 	}
-	entries, err := p.svnIndex()
+	entries, err := p.IndexEntries()
 	if err != nil {
 		return Pending{}, err
 	}
@@ -784,8 +829,8 @@ func (p *Provider) svnPending(base, expected string) (Pending, error) {
 	}
 	for _, target := range status.Targets {
 		for _, entry := range target.Entries {
-			if entry.Status.Item == "unversioned" || entry.Status.Item == "ignored" || entry.Status.Item == "missing" {
-				if p.isRuntimeStatusPath(p.svnPath(entry.Path)) {
+			if entry.Status.Item == "unversioned" || entry.Status.Item == "missing" {
+				if p.excludesTrackedPath(p.svnPath(entry.Path)) || p.recordPath(p.svnPath(entry.Path)) {
 					continue
 				}
 				if entry.Status.Item == "missing" {
@@ -813,52 +858,27 @@ func (p *Provider) svnPending(base, expected string) (Pending, error) {
 	for _, entry := range entries {
 		working[entry.Path] = entry.Metadata
 	}
-	for _, key := range paths {
-		a, b := baseEntries[key], working[key]
-		kind := "M"
-		if a == "" {
-			kind = "A"
+	for _, change := range p.entryChanges(baseEntries, working) {
+		if slices.Contains(paths, change.Path) {
+			result.Changes = append(result.Changes, change)
 		}
-		if b == "" {
-			kind = "D"
-		}
-		result.Changes = append(result.Changes, Change{Path: key, Kind: kind, BaseMode: entryMode(a), Mode: entryMode(b), BaseObject: entryObject(a), Object: entryObject(b), BaseMetadata: a, Metadata: b})
 	}
+
 	if expected != "" {
 		id, err := decodeNative(expected)
 		if err != nil {
 			return result, err
 		}
-		body, err := p.runner.RunRaw(p.root, "svn", nil, "diff", "--force", "--old", svnURL(id), "--new", svnLiteral(p.root))
-		if err != nil {
-			return result, err
-		}
-		result.Equal = len(body) == 0
 		want, err := p.TreeEntries(expected)
 		if err != nil {
 			return result, err
 		}
-		changes := entryChanges(baseEntries, want)
-		replacement := false
-		for _, change := range changes {
-			var a, b nativeEntry
-			if change.BaseMetadata != "" && change.Metadata != "" {
-				if err := json.Unmarshal([]byte(change.BaseMetadata), &a); err != nil {
-					return result, err
-				}
-				if err := json.Unmarshal([]byte(change.Metadata), &b); err != nil {
-					return result, err
-				}
-				replacement = replacement || svnEntryKind(a) != svnEntryKind(b)
-			}
+		changes := p.entryChanges(baseEntries, want)
+		remaining, err := p.ChangedPathsFrom(expected)
+		if err != nil {
+			return result, err
 		}
-		if replacement {
-			current, err := p.workingTreeEntries()
-			if err != nil {
-				return result, err
-			}
-			result.Equal = hashValue(current) == hashValue(want)
-		}
+		result.Equal = len(remaining) == 0
 		result.Prefix = true
 		for _, key := range paths {
 			position := slices.IndexFunc(changes, func(c Change) bool { return c.Path == key })
@@ -936,16 +956,8 @@ func (p *Provider) svnIndex() ([]IndexEntry, error) {
 		if value.Properties == nil {
 			value.Properties = map[string][]byte{}
 		}
-		for _, property := range node.Properties {
-			body := []byte(property.Value)
-			if property.Encoding == "base64" {
-				var err error
-				body, err = base64.StdEncoding.DecodeString(property.Value)
-				if err != nil {
-					return nil, err
-				}
-			}
-			value.Properties[property.Name] = body
+		if err := svnPropertyValues(node.Properties, value.Properties); err != nil {
+			return nil, err
 		}
 		values[key] = value
 	}
@@ -979,7 +991,7 @@ func (p *Provider) svnIndex() ([]IndexEntry, error) {
 					values[path] = value
 				}
 			}
-			if (node.Status.Item == "unversioned" || node.Status.Item == "ignored") && !p.isRuntimeStatusPath(key) {
+			if node.Status.Item == "unversioned" && !p.isRuntimeStatusPath(key) {
 				body, err := workingBytes(materialPath(p.root, key))
 				if err == nil {
 					values[key] = nativeEntry{Kind: "file", Content: body}
@@ -1007,7 +1019,7 @@ func (p *Provider) svnIndex() ([]IndexEntry, error) {
 func (p *Provider) svnMerge(incoming nativeIdentity) error {
 	_, err := p.runner.Run(p.root, "svn", "merge", "--accept", "postpone", svnURL(incoming), p.root)
 	if err != nil {
-		entries, inspect := p.svnIndex()
+		entries, inspect := p.IndexEntries()
 		if inspect != nil {
 			return inspect
 		}
@@ -1022,7 +1034,7 @@ func (p *Provider) svnObserveIntegration(incoming string) (IntegrationObservatio
 	if err != nil {
 		return IntegrationObservation{}, err
 	}
-	entries, err := p.svnIndex()
+	entries, err := p.IndexEntries()
 	if err != nil {
 		return IntegrationObservation{}, err
 	}

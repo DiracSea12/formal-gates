@@ -34,7 +34,7 @@ func TestTerminalCleanupRetiresCheckpointPayload(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			store, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+			store, err := NewStore(dir, testStoreConfig())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +71,7 @@ func TestTerminalCleanupRetiresCheckpointPayload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store, err = NewStore(dir, Config{PackageDigest: testPackageDigest})
+			store, err = NewStore(dir, testStoreConfig())
 			if err != nil {
 				t.Fatal(err)
 			}

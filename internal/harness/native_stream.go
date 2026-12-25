@@ -1,36 +1,40 @@
 package harness
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 
+	"formal-gates/internal/engine/definition"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 )
 
 // streamAdapter supplies platform differences to the shared print-mode lifecycle.
 type streamAdapter struct {
-	usageTranscript    func(string, map[string]any, string, []string) (string, error)
-	prepareInput       func(*nativeClient, any, string, string) error
-	hooks              func([]string) nativeHooks
-	interaction        func(*nativeClient, any) error
-	checkResult        func(any, any) error
-	checkMessage       func(any) error
-	repeatedInit       func(map[string]any, map[string]any) bool
-	provider, prefix   string
-	capture            func() (map[string]any, error)
-	probe              func(map[string]any, string, map[string]string) (map[string]any, error)
-	selectionOptions   func(map[string]any, string, string, map[string]string) (host.SelectionCatalogue, error)
-	arguments          func(any, string, map[string]any, string, map[string]string, string) ([]string, string, error)
-	selection          func(any, any) map[string]any
-	checkSelection     func(any, map[string]any) error
-	sessionUnavailable func(string, string) error
-	cleanup            func(string)
+	usageTranscript  func(string, map[string]any, string, []string) (string, error)
+	prepareInput     func(*nativeClient, any, string, string, map[string]any) error
+	hooks            func([]string) nativeHooks
+	interaction      func(*nativeClient, any) error
+	continueTurn     func(*nativeClient) (bool, error)
+	readFrames       func(string, any, func(any) error) (string, error)
+	checkResult      func(any, any) error
+	checkMessage     func(any) error
+	afterTerminal    func(initialization, terminal, event map[string]any) bool
+	provider, prefix string
+	capture          func() (map[string]any, error)
+	probe            func(map[string]any, string, map[string]string) (map[string]any, error)
+	selectionOptions func(map[string]any, string, string, map[string]string) (host.SelectionCatalogue, error)
+	arguments        func(any, string, map[string]any, string, map[string]string, string) ([]string, string, error)
+	selection        func(any, any) map[string]any
+	checkSelection   func(any, map[string]any) error
 }
 
-func streamExecute(adapter streamAdapter, request any, directory string, probe bool) (map[string]any, error) {
+func streamExecute(adapter streamAdapter, request any, directory string, probe bool, services ExecutionServices) (map[string]any, error) {
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return nil, err
 	}
@@ -63,11 +67,6 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 	if err != nil {
 		return nil, err
 	}
-	events, err := os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	defer events.Close()
 	hooks := nativeHooks{transportPrefix: adapter.prefix + "_NATIVE", closedMessage: "Native output closed"}
 	if adapter.hooks != nil {
 		hooks = adapter.hooks(argv)
@@ -77,48 +76,48 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 		return nil, err
 	}
 	defer client.close()
-	if adapter.cleanup != nil {
-		defer adapter.cleanup(nativeWorkspace)
-	}
 	// Interactive print protocols keep stdin available for original permission
 	// replies until their root terminal result; text protocols end input now.
+	selection := map[string]any{}
 	if adapter.prepareInput != nil {
-		if err := adapter.prepareInput(client, request, directory, prompt); err != nil {
+		if err := adapter.prepareInput(client, request, directory, prompt, selection); err != nil {
 			return nil, err
 		}
 	}
 	if adapter.interaction == nil {
 		client.stdin.Close()
 	}
+	interaction := adapter.interaction
+	if adapter.continueTurn != nil && interaction != nil {
+		original := client.hooks.received
+		client.hooks.received = func(event any) error {
+			if original != nil {
+				if err := original(event); err != nil {
+					return err
+				}
+			}
+			return adapter.interaction(client, event)
+		}
+		interaction = nil
+	}
 	identity := ""
-	selection := map[string]any{}
+	initialized := false
 	nativeSource := map[string]any{"sessionId": identity, "workspace": workspace, "nativeWorkspace": nativeWorkspace, "selection": selection}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
 		return nil, err
 	}
 	var streamErr error
-	var nativeErrors strings.Builder
 	for {
 		message, err := client.receive(nil)
 		if err != nil {
-			if err.Error() != adapter.prefix+"_NATIVE: Native output closed" {
+			if !errors.Is(err, errNativeOutputClosed) {
 				streamErr = err
 			}
 			break
 		}
-		line, err := CanonicalJSON(message)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := events.Write(append(line, '\n')); err != nil {
-			return nil, err
-		}
-		if adapter.interaction != nil {
-			if err := adapter.interaction(client, message); err != nil {
+		if interaction != nil {
+			if err := interaction(client, message); err != nil {
 				return nil, err
-			}
-			if !streamSubagent(message) && getOf(message, "type") == "result" {
-				client.stdin.Close()
 			}
 		}
 		if adapter.checkMessage != nil {
@@ -128,11 +127,6 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 		}
 		if streamSubagent(message) {
 			continue
-		}
-		for _, value := range listOf(getOf(message, "errors")) {
-			if text, ok := value.(string); ok {
-				nativeErrors.WriteString(text + "\n")
-			}
 		}
 		if observed, _ := getOf(message, "session_id").(string); observed != "" {
 			changed := identity == ""
@@ -144,36 +138,40 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 				streamErr = &blockedError{message: adapter.prefix + "_BINDING: mixed native session identities"}
 				break
 			}
-			if valuesEqual(getOf(message, "type"), "system") && valuesEqual(getOf(message, "subtype"), "init") {
+			if !initialized && proofcodec.ValuesEqual(getOf(message, "type"), "system") && proofcodec.ValuesEqual(getOf(message, "subtype"), "init") {
+				initialized = true
 				changed = true
 			}
-			if fragment := adapter.selection(request, message); len(fragment) != 0 {
+			fragment := adapter.selection(request, message)
+			if len(fragment) != 0 {
 				maps.Copy(selection, fragment)
 				nativeSource["selection"] = selection
-				if !changed {
-					if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
-						return nil, err
-					}
-				}
 			}
-			if requested, _ := getOf(request, "identity").(string); requested != "" && requested != identity {
-				// Keep the observed identity as evidence, without publishing it
-				// as the consumer's continuation of the requested session.
+			if changed || len(fragment) != 0 {
 				if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
 					return nil, err
 				}
-				streamErr = &blockedError{message: adapter.prefix + "_BINDING: resumed native session identity changed"}
-				break
 			}
 			if changed {
 				if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{
 					"identity": identity, "workspace": workspace, "nativeWorkspace": nativeWorkspace, "selection": selection, "acknowledgement": message}); err != nil {
 					return nil, err
 				}
-				if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
-					return nil, err
+
+			}
+		}
+		if adapter.interaction != nil && getOf(message, "type") == "result" {
+			if adapter.continueTurn != nil {
+				more, err := adapter.continueTurn(client)
+				if err != nil {
+					streamErr = err
+					break
+				}
+				if more {
+					continue
 				}
 			}
+			client.stdin.Close()
 		}
 	}
 	waitErr := client.close()
@@ -185,65 +183,56 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
 		return nil, err
 	}
-	if stderr, err := os.ReadFile(filepath.Join(directory, "host.stderr")); err == nil {
-		nativeErrors.Write(stderr)
-	}
-	requested, _ := getOf(request, "identity").(string)
-	if waitErr != nil {
-		if unavailable := adapter.sessionUnavailable(requested, nativeErrors.String()); unavailable != nil {
-			return nil, unavailable
-		}
-	}
 	if streamErr != nil {
+		if identity == "" {
+			return nil, &blockedError{message: streamErr.Error(), host: true}
+		}
 		return nil, streamErr
 	}
-	source, err := streamObserve(adapter, directory)
-	if err != nil {
-		return nil, err
-	}
-	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
-		return nil, err
-	}
-	return source, nil
+	return nil, nil
 }
 
 // streamObserve only consumes this invocation's original native evidence.
 // Reaching EOF is useful for draining the stream, never a completion proof.
-func streamObserve(adapter streamAdapter, directory string) (map[string]any, error) {
+func streamObserve(adapter streamAdapter, directory string, services ExecutionServices) (map[string]any, error) {
+	source, _, err := streamSubmission(adapter, directory, services)
+	return source, err
+}
+
+func streamSubmission(adapter streamAdapter, directory string, services ExecutionServices) (map[string]any, *nativeSubmission, error) {
 	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	identity, _ := getOf(source, "sessionId").(string)
+	process := getOf(source, "process")
+	processFailed := !proofcodec.ValuesEqual(getOf(process, "exit_code"), 0) || !proofcodec.ValuesEqual(getOf(process, "error"), "")
+	processFailure := adapter.prefix + "_PROCESS: native process did not exit successfully: " + textOf(process)
 	if identity == "" {
-		return nil, &blockedError{message: adapter.prefix + "_BINDING: native session identity is missing"}
+		if processFailed {
+			return nil, nil, &blockedError{message: processFailure, host: true}
+		}
+		return nil, nil, &blockedError{message: adapter.prefix + "_BINDING: native session identity is missing", host: true}
 	}
 	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !valuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
-		return nil, &blockedError{message: adapter.prefix + "_BINDING: workspace changed"}
-	}
-	if requested, _ := getOf(request, "identity").(string); requested != "" && requested != identity {
-		return nil, &blockedError{message: adapter.prefix + "_BINDING: resumed native session identity changed"}
-	}
-	process := getOf(source, "process")
-	if !valuesEqual(getOf(process, "exit_code"), 0) || !valuesEqual(getOf(process, "error"), "") {
-		return nil, &blockedError{message: adapter.prefix + "_PROCESS: native process did not exit successfully: " + textOf(process)}
+	if !proofcodec.ValuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
+		return nil, nil, &blockedError{message: adapter.prefix + "_BINDING: workspace changed"}
 	}
 	var terminal map[string]any
 	selection := map[string]any{}
 	var initialization map[string]any
 	assistantIDs := []string{}
-	err = forEachNativeEvent(directory, func(value any) error {
+	observe := func(value any) error {
 		event, ok := value.(map[string]any)
 		if !ok {
 			return &blockedError{message: adapter.prefix + "_NATIVE: native message is not an object"}
 		}
 		if !streamSubagent(event) {
 			if terminal != nil {
-				if adapter.repeatedInit != nil && adapter.repeatedInit(initialization, event) {
+				if adapter.afterTerminal != nil && adapter.afterTerminal(initialization, terminal, event) {
 					return nil
 				}
 				return &blockedError{message: adapter.prefix + "_RESULT: root message after terminal result"}
@@ -252,45 +241,61 @@ func streamObserve(adapter streamAdapter, directory string) (map[string]any, err
 				return &blockedError{message: adapter.prefix + "_BINDING: mixed native session identities"}
 			}
 			maps.Copy(selection, adapter.selection(request, event))
-			if valuesEqual(event["type"], "system") && valuesEqual(event["subtype"], "init") {
-				if !valuesEqual(event["session_id"], identity) || !valuesEqual(resolveNativePath(textOf(event["cwd"])), resolveNativePath(textOf(getOrOf(source, "nativeWorkspace", getOf(source, "workspace"))))) {
+			if proofcodec.ValuesEqual(event["type"], "system") && proofcodec.ValuesEqual(event["subtype"], "init") {
+				if !proofcodec.ValuesEqual(event["session_id"], identity) || !proofcodec.ValuesEqual(resolveNativePath(textOf(event["cwd"])), resolveNativePath(textOf(getOrOf(source, "nativeWorkspace", getOf(source, "workspace"))))) {
 					return &blockedError{message: adapter.prefix + "_BINDING: native init does not match the session workspace"}
 				}
 				if initialization == nil {
 					initialization = event
 				}
 			}
-			if adapter.usageTranscript != nil && valuesEqual(event["type"], "assistant") {
+			if adapter.usageTranscript != nil && proofcodec.ValuesEqual(event["type"], "assistant") {
 				assistantIDs = append(assistantIDs, textOf(event["uuid"]))
 			}
-			if valuesEqual(event["type"], "result") {
-				if !valuesEqual(event["session_id"], identity) || !valuesEqual(event["is_error"], false) {
-					return &blockedError{message: adapter.prefix + "_RESULT: native result failed: " + textOf(event)}
+			if proofcodec.ValuesEqual(event["type"], "result") {
+				if !proofcodec.ValuesEqual(event["session_id"], identity) {
+					return &blockedError{message: adapter.prefix + "_BINDING: native result session differs"}
 				}
-				if adapter.checkResult != nil {
-					if err := adapter.checkResult(request, event); err != nil {
-						return err
+				if !proofcodec.ValuesEqual(event["is_error"], false) {
+					if malformed := nativeModelOutputFailure(adapter.prefix, event); malformed != nil {
+						return malformed
 					}
+					return &blockedError{message: adapter.prefix + "_RESULT: native result failed: " + textOf(event)}
 				}
 				terminal = event
 			}
 		}
 		return nil
-	})
+	}
+	turn := ""
+	if adapter.readFrames == nil {
+		err = forEachNativeEvent(directory, observe)
+	} else {
+		turn, err = adapter.readFrames(directory, request, observe)
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if turn == "" && terminal != nil && adapter.checkResult != nil {
+		if err := adapter.checkResult(request, terminal); err != nil {
+			return nil, nil, err
+		}
+	}
+	if processFailed {
+		return nil, nil, &blockedError{message: processFailure}
 	}
 	if terminal == nil {
-		return nil, &blockedError{message: adapter.prefix + "_RESULT: native terminal result is missing"}
+		return nil, nil, &blockedError{message: adapter.prefix + "_RESULT: native terminal result is missing"}
 	}
 	if err := adapter.checkSelection(request, selection); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !valuesEqual(selection, getOf(source, "selection")) {
-		return nil, &blockedError{message: adapter.prefix + "_BINDING: native selection differs from recorded identity"}
+	if !proofcodec.ValuesEqual(selection, getOf(source, "selection")) {
+		return nil, nil, &blockedError{message: adapter.prefix + "_BINDING: native selection differs from recorded identity"}
 	}
-	if err := writeSubmittedAnswer(directory); err != nil {
-		return nil, err
+	submission, err := writeSubmittedAnswer(directory, turn, services)
+	if err != nil {
+		return nil, nil, err
 	}
 	var usage any
 	if terminal["usage"] != nil || terminal["modelUsage"] != nil {
@@ -306,11 +311,49 @@ func streamObserve(adapter streamAdapter, directory string) (map[string]any, err
 			extra["transcript"] = path
 		}
 	}
-	return evidenceSource(directory, adapter.provider, identity, extra)
+	receipt, err := submission.evidenceSource(directory, adapter.provider, identity, extra, services)
+	return receipt, submission, err
 }
 
-func streamReconcile(adapter streamAdapter, directory string, process any) (map[string]any, error) {
-	return recoverNativeSource(directory, process, adapter.prefix, func() (map[string]any, error) { return streamObserve(adapter, directory) })
+func streamContinueTurn(client *nativeClient, services ExecutionServices, terminalError error, released func() bool, resume func(string) error) (bool, error) {
+	var failure *nativeTurnError
+	if !errors.As(terminalError, &failure) {
+		return false, terminalError
+	}
+	for !released() {
+		if _, err := client.receive(nil); err != nil {
+			return false, nativeTurnTransportFailure(failure.turnID, err)
+		}
+	}
+	if err := client.awaitTurnContinuation(context.Background(), failure, services); err != nil {
+		return false, err
+	}
+	err := nativeTurnTransportFailure(failure.turnID, resume(failure.Error()))
+	return err == nil, err
+}
+
+func streamSemanticOmission(prefix, turnID string, initialization any) error {
+	for _, server := range listOf(getOf(initialization, "mcp_servers")) {
+		if getOf(server, "name") != taskToolServer {
+			continue
+		}
+		status := nativeSelectionString(getOf(server, "status"))
+		if status == "" {
+			break
+		}
+		if status == "connected" {
+			tools, ok := getOf(initialization, "tools").([]any)
+			if !ok {
+				break
+			}
+			if slices.Contains(tools, any(taskToolPrefix+nativeSemanticTool)) {
+				return &nativeTurnError{turnID: turnID, err: ErrSemanticSubmissionMissing, failureClass: definition.FailureAgentRecoverable}
+			}
+		}
+		return &nativeTurnError{turnID: turnID, failureClass: definition.FailureTransientEngine,
+			err: &blockedError{message: prefix + "_MCP: original semantic tool is unavailable: " + textOf(server), host: true}}
+	}
+	return ErrSemanticSubmissionMissing
 }
 
 // A subagent's messages are native evidence, but never the root session's
@@ -322,17 +365,4 @@ func streamSelection(_ any, event any) map[string]any {
 		return nil
 	}
 	return map[string]any{"model": getOf(event, "model"), "reasoning_effort": getOf(event, "effort")}
-}
-
-func streamSessionUnavailable(identity, text string) error {
-	if identity == "" {
-		return nil
-	}
-	for _, line := range strings.Split(normalizeNewlines(text), "\n") {
-		if strings.TrimSpace(line) == "No conversation found with session ID: "+identity {
-			return &sessionUnavailableError{blockedError: blockedError{message: strings.TrimSpace(line)},
-				identity: identity, method: "--resume", code: nil}
-		}
-	}
-	return nil
 }

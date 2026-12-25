@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/installation"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/requirement"
-	"formal-gates/internal/validate"
+	"formal-gates/internal/settings"
 )
 
 // canaryRequirementDocument confirms one complete requirement and solution.
@@ -71,13 +72,13 @@ type engineCanary struct {
 	t              *testing.T
 	binary, home   string
 	nativeHost     string
-	run            facade.Run
+	run            app.Run
 	project        string
 	vcs            *vcs.Provider
 	promotion      *canaryPromotionRecovery
 	jobs           string
 	binding        map[string]any
-	installed      validate.InstallReport
+	installed      installation.InstallReport
 	separateRoots  map[string]string
 	sourceBuildEnv []string
 	split          bool
@@ -111,12 +112,12 @@ func (c *engineCanary) fail(format string, args ...any) {
 
 // canaryFailureEvidence requires a real failed QA case and its collected
 // findings; an independent gate verdict does not prescribe the QA outcome.
-func canaryFailureEvidence(wave *protocol.ValidationWave, findings map[string]*protocol.ValidationFinding) error {
+func canaryFailureEvidence(wave *workflow.ValidationWave, findings map[string]*workflow.ValidationFinding) error {
 	qaFailed := false
 	for _, target := range wave.Targets {
-		if target.Kind == "QA" && target.Status == protocol.OutcomeFail && target.Execution != nil {
+		if target.Kind == "QA" && target.Status == workflow.OutcomeFail && target.Execution != nil {
 			for _, record := range target.Execution.Records {
-				if record.Result == coverage.ExecutedFail {
+				if record.Result == qa.ExecutedFail {
 					qaFailed = true
 				}
 			}
@@ -138,24 +139,6 @@ func canaryFailureEvidence(wave *protocol.ValidationWave, findings map[string]*p
 		return fmt.Errorf("first wave did not really fail: qaFailed=%t rawFindings=%d executionFailures=%d", qaFailed, rawFindings, executionFailures)
 	}
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-// workspace is a read-only use of the engine's issued native resource pointer.
-func (c *engineCanary) workspace(input protocol.ValidationInput) string {
-	c.t.Helper()
-	if input.Workspace == nil || input.Workspace.Status != "READY" || input.Binding.WorkspaceID != input.Workspace.ID {
-		c.fail("dispatch lacks its exact ready workspace")
-	}
-	return input.Workspace.Path
 }
 
 func (c *engineCanary) cli(input []byte, args ...string) []byte {
@@ -200,16 +183,6 @@ func (c *engineCanary) cli(input []byte, args ...string) []byte {
 	}
 	return output
 }
-func (c *engineCanary) readRun(command string) facade.Run {
-	return c.readRunID(command, c.currentRunID())
-}
-func (c *engineCanary) readRunID(command, runID string) facade.Run {
-	var run facade.Run
-	if err := json.Unmarshal(c.cli(nil, "workflow", command, "--root", c.project, "--run-id", runID), &run); err != nil {
-		c.fail("decode %s: %v", command, err)
-	}
-	return run
-}
 
 // Candidate builds use the source environment captured before native fixture isolation.
 func (c *engineCanary) buildInstalledCandidate(root string) {
@@ -224,14 +197,14 @@ func (c *engineCanary) buildInstalledCandidate(root string) {
 	}
 }
 
-func (c *engineCanary) install(base string, intake facade.IntakeConfirmationReceipt) {
+func (c *engineCanary) install(base string, intake app.IntakeConfirmationReceipt) {
 	root := c.separateRoots["source"]
 	c.binary = filepath.Join(c.home, ".local", "bin", "formal-gates")
 	if err := os.MkdirAll(filepath.Dir(c.binary), 0700); err != nil {
 		c.fail("binary directory: %v", err)
 	}
 	c.buildInstalledCandidate(root)
-	receipt, err := validate.PackageReceipt(root)
+	receipt, err := installation.PackageReceipt(root)
 	if err != nil {
 		c.fail("package receipt: %v", err)
 	}
@@ -301,8 +274,8 @@ func (c *engineCanary) install(base string, intake facade.IntakeConfirmationRece
 		c.fail("installed start through the simulated MCP host: %v", err)
 	}
 	c.run = started
-	var request facade.StartRequest
-	if err := json.Unmarshal(readTestFileBytes(c.t, filepath.Join(c.project, facade.EngineNamespace, c.run.RunID, "request.json")), &request); err != nil || c.run.BaseSnapshot != base || request.VCS != c.vcs.Name() {
+	var request app.StartRequest
+	if err := json.Unmarshal(readTestFileBytes(c.t, filepath.Join(c.project, app.EngineNamespace, c.run.RunID, "request.json")), &request); err != nil || c.run.BaseSnapshot != base || request.VCS != c.vcs.Name() {
 		c.fail("native start changed the original baseline/provider: %s %s %v", c.run.BaseSnapshot, request.VCS, err)
 	}
 	c.promotion = installCanaryPromotionRecovery(c)
@@ -467,23 +440,22 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		return environment
 	}
 	script, _ := getOf(getOf(c.binding, "launch"), "script").(string)
-	if script == "" {
-		var configured bool
-		script, configured = os.LookupEnv("FORMAL_GATES_ZCODE_SCRIPT")
-		if !configured {
-			script = zcodeDefaultScript
-		}
+	if c.binding == nil {
+		script = os.Getenv("FORMAL_GATES_ZCODE_SCRIPT")
 	}
-	script = resolveNativePath(zcodeExpandUser(script))
-	bundled := zcodeBundledProviderCatalogue(script)
-	directory := filepath.Dir(script)
-	for _, path := range []string{
-		filepath.Join(directory, "provider", "zcode-builtin.json"),
-		filepath.Join(directory, "..", "..", "..", "..", "..", "config", "provider", "zcode-builtin.json"),
-	} {
-		if nativeRegularFile(path) {
-			bundled = resolveNativePath(path)
-			break
+	bundled := ""
+	if script != "" {
+		script = resolveNativePath(zcodeExpandUser(script))
+		bundled = zcodeBundledProviderCatalogue(script)
+		directory := filepath.Dir(script)
+		for _, path := range []string{
+			filepath.Join(directory, "provider", "zcode-builtin.json"),
+			filepath.Join(directory, "..", "..", "..", "..", "..", "config", "provider", "zcode-builtin.json"),
+		} {
+			if nativeRegularFile(path) {
+				bundled = resolveNativePath(path)
+				break
+			}
 		}
 	}
 	searchPath := os.Getenv("PATH")
@@ -516,7 +488,14 @@ func (c *engineCanary) captureBinding() error {
 	if err != nil {
 		return err
 	}
-	binding, err := impl.capture()
+	native, sources := map[string]string{}, map[string]string{}
+	if c.nativeName() == canaryProvider {
+		native = loadedNativeValues(c.t).Native
+	}
+	if err := impl.resolve(native, sources); err != nil {
+		return err
+	}
+	binding, err := impl.binding(settings.Values{Native: native})
 	if err != nil {
 		return err
 	}

@@ -7,10 +7,10 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"formal-gates/internal/host"
-	"formal-gates/internal/settings"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,133 +18,237 @@ import (
 	"runtime"
 	"strings"
 
+	"formal-gates/internal/commandline"
 	"formal-gates/internal/coordination"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
 )
 
-var cursorCaptureBinding = nativeCapture(cursorResolvePaths, cursorConfiguredBinding)
+var cursorNative = nativeImplementation{
+	nativePaths: cursorPaths,
+	options: []nativeOptionRule{
+		{name: "trust", words: []string{"true", "false"}},
+		{name: "force", words: []string{"true", "false"}},
+	},
+	commands: []platformCommand{
+		{name: "cursor-tool-permission", arguments: 1, usage: "harness cursor-tool-permission requires the original job directory", run: cursorToolPermission},
+	},
+	execute:         cursorExecute,
+	observe:         cursorObserve,
+	verifySource:    cursorVerifySource,
+	cleanup:         cursorInvocationCleanup,
+	continuation:    cursorContinuationEvidence,
+	verifyStart:     cursorVerifyStart,
+	controllerInput: &nativeControllerToolInput{hookField: cursorHookCallField, bind: cursorCommandToolCall},
+	readCalls:       cursorNativeCalls,
+}
 
-func cursorResolvePaths(native, sources map[string]string) error {
-	config := settings.Values{Native: native}
-	executable := config.NativeString("cursorExecutable")
-	path, executableSource, err := nativeExecutablePath(executable)
+var cursorPaths = nativePaths{
+	provider: "cursor", program: cursorProgram, locate: cursorLocate, bind: cursorBind,
+	settings: []nativeSetting{
+		{name: "cursorConfigRoot", variable: "CURSOR_CONFIG_DIR"},
+		{name: "cursorDataRoot", variable: "CURSOR_DATA_DIR", directory: ".cursor"},
+		{name: "cursorCompileCache", variable: "NODE_COMPILE_CACHE"},
+		{name: "cursorCredentialStore", variable: "AGENT_CLI_CREDENTIAL_STORE"},
+	},
+}
+
+func cursorLaunchPath(executable, configDir string) (string, string, error) {
+	if executable != "cursor-agent" {
+		return nativeExecutablePath(executable)
+	}
+	// The installed Agent Worker keeps its CLI inside editor global storage.
+	var worker string
+	if configDir != "" {
+		worker = resolveNativePath(filepath.Join(configDir, "Cursor", "User", "globalStorage", "anysphere.cursor-agent-worker", "agent-cli", ".local"))
+	}
+	path, source, err := nativeStandaloneCLI(executable, func(path string) bool {
+		relative, err := filepath.Rel(worker, path)
+		return err == nil && filepath.IsLocal(relative)
+	})
+	if err == nil {
+		return path, source, nil
+	}
+	if runtime.GOOS == "windows" {
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			root := filepath.Join(local, "cursor-agent")
+			if cli, origin, ok := nativeFixedLaunch(filepath.Join(root, "cursor-agent.exe"), filepath.Join(root, "cursor-agent.cmd")); ok {
+				return cli, origin, nil
+			}
+		}
+	}
+	if worker != "" {
+		launcher := filepath.Join(worker, "bin", "cursor-agent")
+		if runtime.GOOS == "windows" {
+			installed, lookupErr := cursorWindowsRuntimeRoot(filepath.Join(worker, "share", "cursor-agent"), false)
+			if lookupErr != nil {
+				return "", "", err
+			}
+			launcher = filepath.Join(installed, "cursor-agent.cmd")
+		}
+		if cli, origin, ok := nativeFixedLaunch(launcher); ok {
+			return cli, origin, nil
+		}
+	}
+	return "", "", err
+}
+
+// cursorProgram also finds the account directory the CLI reads on Windows,
+// since the editor keeps a CLI of its own there.
+func cursorProgram(native map[string]string) (nativeFound, error) {
+	found := nativeFound{}
+	configDir, _ := os.UserConfigDir()
+	if runtime.GOOS == "windows" {
+		appData := nativeOrigin{native["cursorAppData"], "APPDATA"}
+		if appData.value == "" {
+			appData.value = configDir
+		}
+		if profile, err := os.UserHomeDir(); appData.value == "" && err == nil {
+			appData = nativeOrigin{filepath.Join(profile, "AppData", "Roaming"), "USERPROFILE"}
+		}
+		configDir = appData.value
+		if appData.value != "" {
+			found["cursorAppData"] = nativeOrigin{resolveNativePath(appData.value), appData.source}
+		}
+	}
+	path, source, err := cursorLaunchPath(native["cursorExecutable"], configDir)
 	if err != nil {
-		return &blockedError{message: "CURSOR_UNAVAILABLE: cursor-agent is not on PATH"}
+		return nil, &blockedError{message: "CURSOR_UNAVAILABLE: cursor-agent is not on PATH"}
 	}
-	home := config.NativeString("cursorHome")
-	explicitHome := home != ""
-	home, homeSource, err := nativeUserHome(home)
-	if err != nil {
-		return err
+	found["cursorExecutable"] = nativeOrigin{resolveNativePath(path), source}
+	return found, nil
+}
+
+func cursorLocate(native map[string]string, homeChosen bool) (nativeFound, error) {
+	return nativeFound{
+		"cursorConfigRoot":      cursorFindConfig(native, homeChosen),
+		"cursorCompileCache":    cursorFindCache(native, homeChosen),
+		"cursorCredentialStore": cursorFindCredentialStore(native["cursorCredentialStore"]),
+	}, nil
+}
+
+func cursorFindConfig(native map[string]string, homeChosen bool) nativeOrigin {
+	if root := native["cursorConfigRoot"]; root != "" {
+		return nativeOrigin{resolveNativePath(root), "cursorHome"}
 	}
-	nativeHome := native["cursorConfigRoot"]
-	configSource := "cursorHome"
-	if nativeHome == "" {
-		if !explicitHome {
-			nativeHome = os.Getenv("CURSOR_CONFIG_DIR")
-			if nativeHome != "" {
-				configSource = "CURSOR_CONFIG_DIR"
-			} else if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-				nativeHome = filepath.Join(xdg, "cursor")
-				configSource = "XDG_CONFIG_HOME"
-			}
+	if !homeChosen {
+		if root := os.Getenv("CURSOR_CONFIG_DIR"); root != "" {
+			return nativeOrigin{resolveNativePath(root), "CURSOR_CONFIG_DIR"}
 		}
-		if nativeHome == "" {
-			nativeHome = filepath.Join(home, ".cursor")
-		}
-	}
-	data := native["cursorDataRoot"]
-	dataSource := "cursorHome"
-	if data == "" {
-		if !explicitHome {
-			data = os.Getenv("CURSOR_DATA_DIR")
-			if data != "" {
-				dataSource = "CURSOR_DATA_DIR"
-			}
-		}
-		if data == "" {
-			data = filepath.Join(home, ".cursor")
+		if root := os.Getenv("XDG_CONFIG_HOME"); root != "" {
+			return nativeOrigin{resolveNativePath(filepath.Join(root, "cursor")), "XDG_CONFIG_HOME"}
 		}
 	}
-	cache := native["cursorCompileCache"]
-	cacheSource := "cursorHome"
-	if cache == "" {
-		if !explicitHome {
-			cache = os.Getenv("NODE_COMPILE_CACHE")
-			if cache != "" {
-				cacheSource = "NODE_COMPILE_CACHE"
-			}
+	return nativeOrigin{resolveNativePath(filepath.Join(native["cursorHome"], ".cursor")), "cursorHome"}
+}
+
+func cursorFindCache(native map[string]string, homeChosen bool) nativeOrigin {
+	if cache := native["cursorCompileCache"]; cache != "" {
+		return nativeOrigin{resolveNativePath(cache), "cursorHome"}
+	}
+	if !homeChosen {
+		if cache := os.Getenv("NODE_COMPILE_CACHE"); cache != "" {
+			return nativeOrigin{resolveNativePath(cache), "NODE_COMPILE_CACHE"}
 		}
-		if cache == "" {
-			if runtime.GOOS == "darwin" {
-				cache = filepath.Join(home, "Library", "Caches", "cursor-compile-cache")
-			} else {
-				cache = filepath.Join(home, ".cache", "cursor-compile-cache")
-			}
+		if local := os.Getenv("LOCALAPPDATA"); runtime.GOOS == "windows" && cursorWindowsScript(native["cursorExecutable"]) && local != "" {
+			return nativeOrigin{resolveNativePath(filepath.Join(local, "cursor-compile-cache")), "LOCALAPPDATA"}
 		}
 	}
-	store := native["cursorCredentialStore"]
-	storeSource := "AGENT_CLI_CREDENTIAL_STORE"
+	caches := ".cache"
+	if runtime.GOOS == "darwin" {
+		caches = filepath.Join("Library", "Caches")
+	}
+	return nativeOrigin{resolveNativePath(filepath.Join(native["cursorHome"], caches, "cursor-compile-cache")), "cursorHome"}
+}
+
+func cursorFindCredentialStore(store string) nativeOrigin {
 	if store == "" {
 		store = os.Getenv("AGENT_CLI_CREDENTIAL_STORE")
 	}
-	if store != "file" && store != "memory" {
-		store = "default"
-		storeSource = "platform default"
+	if store == "file" || store == "memory" {
+		return nativeOrigin{store, "AGENT_CLI_CREDENTIAL_STORE"}
 	}
-	recordNativePaths(native, sources,
-		map[string]string{"cursorExecutable": resolveNativePath(path), "cursorHome": resolveNativePath(home), "cursorConfigRoot": resolveNativePath(nativeHome), "cursorDataRoot": resolveNativePath(data), "cursorCompileCache": resolveNativePath(cache), "cursorCredentialStore": store},
-		map[string]string{"cursorExecutable": executableSource, "cursorHome": homeSource, "cursorConfigRoot": configSource, "cursorDataRoot": dataSource, "cursorCompileCache": cacheSource, "cursorCredentialStore": storeSource},
-	)
-	return nil
+	return nativeOrigin{"default", "platform default"}
 }
 
-func cursorConfiguredBinding(config settings.Values) (map[string]any, error) {
-	executable, home, nativeHome := config.Native["cursorExecutable"], config.Native["cursorHome"], config.Native["cursorConfigRoot"]
-	data, cache, store := config.Native["cursorDataRoot"], config.Native["cursorCompileCache"], config.Native["cursorCredentialStore"]
-	if executable == "" || home == "" || nativeHome == "" || data == "" || cache == "" || store == "" {
-		return nil, &blockedError{message: "CURSOR_CONFIG: frozen native paths required"}
+func cursorBind(native map[string]string, binding map[string]any) error {
+	executable := native["cursorExecutable"]
+	environment := objectOrEmpty(binding["environment"])
+	if appData := native["cursorAppData"]; runtime.GOOS == "windows" && appData != "" {
+		environment["APPDATA"] = appData
 	}
-	launch := map[string]any{"executable": executable}
-	// The native wrapper executes these siblings and loads chunks relative to
-	// index.js. Proof their bytes without relocating the host's runtime layout.
-	for _, item := range []struct{ key, name string }{{"node", "node"}, {"script", "index.js"}} {
-		path := filepath.Join(filepath.Dir(executable), item.name)
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			launch[item.key] = resolveNativePath(path)
-		}
-	}
-	binding, err := buildCaptureBinding("cursor", launch)
-	if err != nil {
-		return nil, err
-	}
-	binding["environment"] = map[string]any{"HOME": home, "CURSOR_CONFIG_DIR": nativeHome, "CURSOR_DATA_DIR": data, "NODE_COMPILE_CACHE": cache, "AGENT_CLI_CREDENTIAL_STORE": store}
-	return binding, nil
-}
-func cursorInheritInvocation(directory string, request map[string]any, source any) error {
-	if source == nil {
-		var err error
-		source, err = readJSONFile(filepath.Join(directory, "identity.json"))
+	if runtime.GOOS == "windows" && cursorWindowsScript(executable) {
+		launch, wrapperEnvironment, err := cursorWindowsLaunch(executable)
 		if err != nil {
 			return err
 		}
+		binding["launch"] = launch
+		maps.Copy(environment, wrapperEnvironment)
+		return nil
 	}
-	request["native_store"] = getOf(source, "native_store")
-	return nil
-}
-func cursorVerifySource(directory string, source any) error {
-	if err := verifyNativeSource(directory, source, "cursor"); err != nil {
-		return err
-	}
-	observed, err := cursorObserve(directory)
-	if err != nil {
-		return err
-	}
-	for key, value := range observed {
-		if !valuesEqual(value, getOf(source, key)) {
-			return &blockedError{message: "CURSOR_BINDING: receipt differs from original native source: " + key}
+	// The native wrapper executes these siblings and loads chunks relative
+	// to index.js. Proof their bytes in the host's runtime layout.
+	for operand, name := range map[string]string{"node": "node", "script": "index.js"} {
+		if path := filepath.Join(filepath.Dir(executable), name); nativeRegularFile(path) {
+			objectOrEmpty(binding["launch"])[operand] = resolveNativePath(path)
 		}
 	}
 	return nil
+}
+
+func cursorVerifySource(directory string, source any, services ExecutionServices) (*nativeSubmission, error) {
+	submission, err := verifyNativeSource(directory, source, "cursor", services)
+	if err != nil {
+		return nil, err
+	}
+	observed, err := cursorSource(directory)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range observed {
+		if !proofcodec.ValuesEqual(value, getOf(source, key)) {
+			return nil, &blockedError{message: "CURSOR_BINDING: receipt differs from original native source: " + key}
+		}
+	}
+	return submission, nil
+}
+
+func cursorContinuationEvidence(directory, identity string) (workflow.NativeHandle, error) {
+	original, err := cursorSource(directory)
+	if err != nil {
+		return workflow.NativeHandle{}, err
+	}
+	if original["identity"] != identity {
+		return workflow.NativeHandle{}, &bindingError{message: "CURSOR_BINDING: continuation differs from the verified original session"}
+	}
+	body, err := json.Marshal(map[string]any{"sessionId": identity, "requestId": original["native_request"], "store": original["native_store"]})
+	return workflow.NativeHandle{Provider: host.Cursor, Payload: body}, err
+}
+
+func cursorContinuationBinding(request any) (map[string]any, error) {
+	handle := getOf(request, "continuation")
+	if handle == nil {
+		return nil, nil
+	}
+	value := objectOrEmpty(getOf(handle, "payload"))
+	if getOf(getOf(request, "engine"), "execution") == nil || nativeSelectionString(getOf(request, "sourceResult")) == "" ||
+		getOf(handle, "provider") != host.Cursor || !cursorUUID.MatchString(nativeSelectionString(value["sessionId"])) ||
+		nativeSelectionString(value["requestId"]) == "" || nativeSelectionString(value["store"]) == "" {
+		return nil, &bindingError{message: "CURSOR_BINDING: continuation requires its issued original session, request and store"}
+	}
+	return value, nil
+}
+
+func cursorVerifyStart(request, acknowledgement any, identity string) error {
+	continuation, err := cursorContinuationBinding(request)
+	if err != nil {
+		return err
+	}
+	if continuation != nil && continuation["sessionId"] != identity {
+		return &bindingError{message: "CURSOR_BINDING: native init differs from the issued original session"}
+	}
+	return nativeInitAcknowledgement(request, acknowledgement, identity)
 }
 
 // Bracket parameters are Cursor's public model syntax, including effort.
@@ -196,6 +300,17 @@ func cursorStore(config, workspace, identity string) string {
 	return resolveNativePath(filepath.Join(config, "chats", hex.EncodeToString(sum[:]), identity, "store.db"))
 }
 
+func cursorRequireStore(store, missing string) error {
+	info, err := os.Stat(store)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return &bindingError{message: "CURSOR_BINDING: " + missing + ": " + store}
+	}
+	return nil
+}
+
 var cursorUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // Capture only native model fields. cli-config also contains authentication
@@ -209,7 +324,7 @@ func cursorSelectionSnapshot(config string, event any) (map[string]any, error) {
 	}
 	model := objectOrEmpty(getOf(value, "model"))
 	selected := objectOrEmpty(getOf(value, "selectedModel"))
-	if !valuesEqual(getOf(model, "displayName"), getOf(event, "model")) {
+	if !proofcodec.ValuesEqual(getOf(model, "displayName"), getOf(event, "model")) {
 		return nil, &blockedError{message: "CURSOR_CONFIG: native selection does not match init"}
 	}
 	parameters := []any{}
@@ -233,9 +348,9 @@ func cursorCheckSelection(request, snapshot any) (map[string]any, error) {
 		return nil, err
 	}
 	base := strings.SplitN(argument, "[", 2)[0]
-	matches := base == "" || base == actual || valuesEqual(base, getOf(model, "displayModelId")) || valuesEqual(base, getOf(selected, "modelId"))
+	matches := base == "" || base == actual || proofcodec.ValuesEqual(base, getOf(model, "displayModelId")) || proofcodec.ValuesEqual(base, getOf(selected, "modelId"))
 	for _, alias := range listOf(getOf(model, "aliases")) {
-		matches = matches || valuesEqual(alias, base)
+		matches = matches || proofcodec.ValuesEqual(alias, base)
 	}
 	if !matches {
 		return nil, &blockedError{message: "CURSOR_CONFIG: model selection was not applied"}
@@ -255,21 +370,23 @@ func cursorCheckSelection(request, snapshot any) (map[string]any, error) {
 }
 
 // cursorToolPlugin uses Cursor's native plugin and generic permission hooks.
-// PreToolUse blocks builtins; BeforeMCPExecution supplies the actual server key.
-func cursorToolPlugin(directory string) (string, error) {
+// BeforeMCPExecution supplies the plugin-qualified server identity.
+func cursorToolPlugin(directory, root string) error {
 	server, err := nativeToolServer(directory)
 	if err != nil {
-		return "", err
+		return err
 	}
-	root := filepath.Join(directory, "cursor-tools")
+	servers, err := nativeToolConfiguration(directory, nil)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(root, ".cursor-plugin"), 0700); err != nil {
-		return "", err
+		return err
 	}
 	if err := os.MkdirAll(filepath.Join(root, "hooks"), 0700); err != nil {
-		return "", err
+		return err
 	}
-	quote := func(text string) string { return "'" + strings.ReplaceAll(text, "'", "'\\''") + "'" }
-	command := quote(textOf(server["command"])) + " harness cursor-tool-permission " + quote(directory)
+	command := commandline.QuoteArg(textOf(server["command"])) + " harness cursor-tool-permission " + commandline.QuoteArg(directory)
 	hook := map[string]any{"command": command, "matcher": "*", "failClosed": true}
 	for _, file := range []struct {
 		name string
@@ -277,29 +394,72 @@ func cursorToolPlugin(directory string) (string, error) {
 	}{
 		{".cursor-plugin/plugin.json", map[string]any{"name": "formal-gates-runtime", "hooks": "hooks/hooks.json"}},
 		{"hooks/hooks.json", map[string]any{"version": 1, "hooks": map[string]any{"preToolUse": []any{hook}, "beforeMCPExecution": []any{hook}}}},
-		{".mcp.json", map[string]any{"mcpServers": map[string]any{"formal-gates": map[string]any{"command": server["command"], "args": server["args"]}}}},
+		{".mcp.json", servers},
 	} {
 		if err := writeAtomicJSON(filepath.Join(root, file.name), file.body); err != nil {
-			return "", err
+			return err
 		}
 	}
-	return root, nil
+	return nil
 }
 
-// CursorToolPermission checks original hook facts against the issued native
-// request. Actual workspace operations remain with NativeTools and its admission.
-func CursorToolPermission(directory string, in io.Reader, out, errout io.Writer, services ...ExecutionServices) int {
-	var input struct {
-		Event  string `json:"hook_event_name"`
-		Tool   string `json:"tool_name"`
-		Server string `json:"mcp_server_name"`
-		Cwd    string `json:"cwd"`
+func cursorPluginCleanup(root string) error {
+	if root == "" {
+		return nil
 	}
+	if !cursorTemporaryPluginRoot(root) {
+		return fmt.Errorf("CURSOR_CLEANUP: plugin root is not an invocation temporary directory")
+	}
+	return os.RemoveAll(filepath.Clean(root))
+}
+
+func cursorTemporaryPluginRoot(root string) bool {
+	root = filepath.Clean(root)
+	name := filepath.Base(root)
+	return filepath.IsAbs(root) && resolveNativePath(filepath.Dir(root)) == resolveNativePath(os.TempDir()) &&
+		strings.HasPrefix(name, "formal-gates-cursor-") && name != "formal-gates-cursor-"
+}
+
+func cursorInvocationCleanup(directory string) error {
+	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root, _ := getOf(source, "pluginRoot").(string)
+	return cursorPluginCleanup(root)
+}
+
+func cursorToolSource(directory string) (root, session string, err error) {
+	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
+	if err != nil {
+		return "", "", err
+	}
+	root, _ = getOf(source, "pluginRoot").(string)
+	if root == "" {
+		return "", "", fmt.Errorf("Cursor original plugin assets are unavailable")
+	}
+	return root, nativeSelectionString(getOf(source, "sessionId")), nil
+}
+
+// cursorPluginQualifier is what Cursor puts before a plugin MCP server's
+// .mcp.json key to name that server.
+func cursorPluginQualifier(root string) string {
+	return "plugin-" + filepath.Base(root) + "-"
+}
+
+// cursorToolPermission checks original hook facts against the issued native
+// request. Actual workspace operations remain with NativeTools and its admission.
+func cursorToolPermission(args []string, in io.Reader, out, errout io.Writer, services ExecutionServices) int {
+	directory := args[0]
+	var input cursorToolHook
 	if err := json.NewDecoder(in).Decode(&input); err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	tools, err := newNativeWorkspaceTools(directory, services...)
+	tools, err := newNativeWorkspaceTools(directory, services)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
@@ -321,50 +481,71 @@ func CursorToolPermission(directory string, in io.Reader, out, errout io.Writer,
 	if release != nil {
 		defer release()
 	}
+	commands := nativeCommands(request)
+	tool := input.Tool
+	if input.Event == "preToolUse" {
+		tool = strings.TrimPrefix(tool, "MCP:")
+	}
+	controlled := tools.offersControllerCommand()
+	bind := controlled && tools.handsOffCommands() && (tool == nativeCommandTool || tool == nativeWorkspaceTool && tools.controllerEditChecks)
+	managed := tool == nativeWorkspaceTool || tool == nativeSemanticTool || controlled && tool == nativeCommandTool
+	sameWorkspace := input.Cwd == "" || resolveNativePath(input.Cwd) == tools.workspace
 	allowed := false
+	var root, session string
 	switch input.Event {
 	case "preToolUse":
-		allowed = (input.Tool == "MCP:"+nativeWorkspaceTool || input.Tool == "MCP:"+nativeSemanticTool) && resolveNativePath(input.Cwd) == tools.workspace
+		allowed = commands || strings.HasPrefix(input.Tool, "MCP:") && managed && sameWorkspace
+		if allowed && bind {
+			root, session, err = cursorToolSource(directory)
+		}
 	case "beforeMCPExecution":
-		allowed = input.Server == "formal-gates" && (input.Tool == nativeWorkspaceTool || input.Tool == nativeSemanticTool) && (input.Cwd == "" || resolveNativePath(input.Cwd) == tools.workspace)
+		root, session, err = cursorToolSource(directory)
+		allowed = input.Server == cursorPluginQualifier(root)+taskToolServer && managed && sameWorkspace
 	}
-	permission := "deny"
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	response := map[string]any{"permission": "deny"}
 	if allowed {
-		permission = "allow"
+		response["permission"] = "allow"
 	}
-	if err := json.NewEncoder(out).Encode(map[string]any{"permission": permission}); err != nil {
+	if allowed && bind {
+		if err := input.bindCommand(root, session, tool, tools.workspace, response); err != nil {
+			fmt.Fprintln(errout, err)
+			return 1
+		}
+	}
+	if allowed && commands {
+		if err := recordNativeToolWrite(directory, objectOrEmpty(request), map[string]any{"tool_name": input.Tool, "tool_input": input.Input, "cwd": input.Cwd}, services); err != nil {
+			var rejection *workflow.RejectedError
+			if !errors.As(err, &rejection) || rejection.Code != workflow.CodeChangeBarrierActive {
+				fmt.Fprintln(errout, err)
+				return 1
+			}
+			response = map[string]any{"permission": "deny", "user_message": err.Error(), "agent_message": err.Error()}
+		}
+	}
+	if err := json.NewEncoder(out).Encode(response); err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
 	}
 	return 0
 }
 
-func cursorExecute(request any, directory string, probe bool, services ...ExecutionServices) (map[string]any, error) {
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return nil, err
-	}
-	binding, err := nativeExecutionBinding(request, cursorCaptureBinding)
+func cursorExecute(request any, directory string, probe bool, services ExecutionServices) (result map[string]any, resultErr error) {
+	dispatch, err := newNativeDispatch(request, directory, cursorPaths.capture)
 	if err != nil {
 		return nil, err
 	}
-	launch := objectOrEmpty(getOf(binding, "launch"))
-	executable, _ := getOf(launch, "executable").(string)
-	if executable == "" {
-		return nil, &bindingError{message: "CURSOR_BINDING: missing executable"}
+	launch := objectOrEmpty(getOf(dispatch.binding, "launch"))
+	prefix := nativeArgv(launch)
+	if getOf(launch, "node") != nil {
+		prefix = prefix[:1]
 	}
-	prefix := []string{executable}
-	// A wrapper names its sibling node for closure proofs. A direct node launch
-	// names only executable and script and must pass that entry to every command.
-	if script, _ := launch["script"].(string); script != "" && getOf(launch, "node") == nil {
-		prefix = append(prefix, script)
-	}
-	environment := nativeBindingEnvironment(binding)
-	workspace := resolveNativePath(textOf(getOf(request, "workspace")))
+	environment, workspace := dispatch.environment, dispatch.workspace
 	command := func(args ...string) *exec.Cmd {
-		cmd := exec.Command(prefix[0], append(append([]string{}, prefix[1:]...), args...)...)
-		cmd.Dir = workspace
-		cmd.Env = nativeChildEnvironment(environment)
-		return cmd
+		return nativeCommand(append(append([]string{}, prefix...), args...), workspace, environment)
 	}
 	if probe {
 		if getOf(request, "selection_options") == true {
@@ -390,10 +571,11 @@ func cursorExecute(request any, directory string, probe bool, services ...Execut
 	if !ok {
 		return nil, fmt.Errorf("prompt must be a string")
 	}
-	readOnly, ok := getOf(request, "read_only").(bool)
-	if !ok {
-		return nil, fmt.Errorf("read_only must be a boolean")
+	continuation, err := cursorContinuationBinding(request)
+	if err != nil {
+		return nil, err
 	}
+	readOnly := dispatch.readOnly
 	model, _, err := cursorModelArgument(request)
 	if err != nil {
 		return nil, err
@@ -411,60 +593,47 @@ func cursorExecute(request any, directory string, probe bool, services ...Execut
 		return nil, err
 	}
 	defer releaseSelection()
-	identity, _ := getOf(request, "identity").(string)
-	nativeSource := map[string]any{"sessionId": identity, "workspace": workspace, "selection": map[string]any{}, "native_config": config}
-	store := ""
-	if identity == "" {
-		cmd := command("create-chat")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		output, createErr := cmd.Output()
-		identity = strings.TrimSpace(string(output))
-		nativeSource["create_chat"] = map[string]any{"stdout": string(output), "stderr": stderr.String(), "exit_code": nil}
-		if cmd.ProcessState != nil {
-			nativeSource["create_chat"].(map[string]any)["exit_code"] = cmd.ProcessState.ExitCode()
-		}
-		if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
+	nativeSource := map[string]any{"workspace": workspace, "selection": map[string]any{}, "native_config": config}
+	identity := nativeSelectionString(continuation["sessionId"])
+	if continuation == nil {
+		identity, err = cursorCreateChat(command("create-chat"), directory, nativeSource)
+		if err != nil {
 			return nil, err
 		}
-		if createErr != nil {
-			return nil, &blockedError{message: "CURSOR_CREATE: " + createErr.Error() + ": " + stderr.String()}
+	}
+	store := cursorStore(config, workspace, identity)
+	if continuation != nil {
+		if continuation["store"] != store {
+			return nil, &bindingError{message: "CURSOR_BINDING: original session store differs from the issued workspace or native config"}
 		}
-		if !cursorUUID.MatchString(identity) {
-			return nil, &blockedError{message: "CURSOR_BINDING: create-chat did not return a native UUID"}
+		if err := cursorRequireStore(store, "original session has no persisted store"); err != nil {
+			return nil, err
 		}
-		store = cursorStore(config, workspace, identity)
-	} else {
-		store, _ = getOf(request, "native_store").(string)
-		if !cursorUUID.MatchString(identity) || store == "" || resolveNativePath(store) != cursorStore(config, workspace, identity) {
-			return nil, &blockedError{message: "CURSOR_BINDING: saved native store does not match the session workspace"}
-		}
-		store = resolveNativePath(store)
 	}
 	nativeSource["sessionId"] = identity
 	nativeSource["native_store"] = store
-	// create-chat allocates an identity; the first native resume opens its store.
-	// A saved identity must already have that store before another prompt starts.
-	if savedIdentity, _ := getOf(request, "identity").(string); savedIdentity != "" {
-		if info, err := os.Stat(store); err != nil || !info.Mode().IsRegular() {
-			if err != nil && !os.IsNotExist(err) {
-				return nil, err
-			}
-			nativeSource["native_resource_missing"] = map[string]any{"path": store, "identity": identity, "method": "--resume"}
-			if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
-				return nil, err
-			}
-			return nil, &sessionUnavailableError{blockedError: blockedError{message: "CURSOR_SESSION_UNAVAILABLE: native-resource-missing: " + store}, identity: identity, method: "--resume", code: nil}
-		}
-	}
-	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
-		return nil, err
-	}
-	plugin, err := cursorToolPlugin(directory)
+	plugin, err := os.MkdirTemp("", "formal-gates-cursor-")
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err := cursorPluginCleanup(plugin); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
+	nativeSource["pluginRoot"] = plugin
+	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), nativeSource); err != nil {
+		return nil, err
+	}
+	if err := cursorToolPlugin(directory, plugin); err != nil {
+		return nil, err
+	}
 	argv := append(append([]string{}, prefix...), "-p", "--output-format", "stream-json", "--workspace", workspace, "--resume", identity, "--plugin-dir", plugin)
+	for _, option := range []string{"trust", "force"} {
+		if requestOption(request, option) == "true" {
+			argv = append(argv, "--"+option)
+		}
+	}
 	if readOnly {
 		argv = append(argv, "--mode", "ask")
 	}
@@ -472,11 +641,6 @@ func cursorExecute(request any, directory string, probe bool, services ...Execut
 		argv = append(argv, "--model", model)
 	}
 	argv = append(argv, prompt)
-	events, err := os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	defer events.Close()
 	client, err := newNativeClientWithEnv(nativeHooks{transportPrefix: "CURSOR_NATIVE", closedMessage: "Cursor output closed"}, argv, workspace, directory, environment)
 	if err != nil {
 		return nil, err
@@ -487,28 +651,18 @@ func cursorExecute(request any, directory string, probe bool, services ...Execut
 	for {
 		event, err := client.receive(nil)
 		if err != nil {
-			if err.Error() != "CURSOR_NATIVE: Cursor output closed" {
+			if !errors.Is(err, errNativeOutputClosed) {
 				streamErr = err
 			}
 			break
 		}
-		line, err := CanonicalJSON(event)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := events.Write(append(line, '\n')); err != nil {
-			return nil, err
-		}
-		if nativeSource["native_selection"] == nil && valuesEqual(getOf(event, "type"), "system") && valuesEqual(getOf(event, "subtype"), "init") {
-			if !valuesEqual(getOf(event, "session_id"), identity) || resolveNativePath(textOf(getOf(event, "cwd"))) != workspace {
+		if nativeSource["native_selection"] == nil && proofcodec.ValuesEqual(getOf(event, "type"), "system") && proofcodec.ValuesEqual(getOf(event, "subtype"), "init") {
+			if !proofcodec.ValuesEqual(getOf(event, "session_id"), identity) || resolveNativePath(textOf(getOf(event, "cwd"))) != workspace {
 				streamErr = &blockedError{message: "CURSOR_BINDING: native init does not match the created or resumed session"}
 				break
 			}
-			if info, err := os.Stat(store); err != nil || !info.Mode().IsRegular() {
-				streamErr = &bindingError{message: "CURSOR_BINDING: native init has no persisted store: " + store}
-				if err != nil && !os.IsNotExist(err) {
-					streamErr = err
-				}
+			if err := cursorRequireStore(store, "native init has no persisted store"); err != nil {
+				streamErr = err
 				break
 			}
 			snapshot, err := cursorSelectionSnapshot(config, event)
@@ -544,20 +698,38 @@ func cursorExecute(request any, directory string, probe bool, services ...Execut
 	if streamErr != nil {
 		return nil, streamErr
 	}
-	source, err := cursorObserve(directory)
-	if err != nil {
-		return nil, err
+	return nil, nil
+}
+
+func cursorCreateChat(cmd *exec.Cmd, directory string, source map[string]any) (string, error) {
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, startErr := cmd.Output()
+	proof := map[string]any{"stdout": string(output), "stderr": stderr.String(), "exit_code": nil}
+	if cmd.ProcessState != nil {
+		proof["exit_code"] = cmd.ProcessState.ExitCode()
 	}
-	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
-		return nil, err
+	source["create_chat"] = proof
+	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), source); err != nil {
+		return "", err
 	}
-	return source, nil
+	if startErr != nil {
+		return "", &blockedError{message: "CURSOR_CREATE: " + startErr.Error() + ": " + stderr.String()}
+	}
+	identity := strings.TrimSpace(string(output))
+	if !cursorUUID.MatchString(identity) {
+		return "", &blockedError{message: "CURSOR_BINDING: create-chat did not return a native UUID"}
+	}
+	return identity, nil
 }
 
 // The public models command reports selection IDs and labels, but omits the
 // parameter definitions its native model service uses for effort selection.
 func cursorSelectionOptions(command func(...string) *exec.Cmd) (host.SelectionCatalogue, error) {
 	catalogue := host.SelectionCatalogue{Source: "Cursor models; effort options not reported by CLI"}
+	for _, option := range []struct{ id, label string }{{"trust", "工作区信任（--trust）"}, {"force", "免审批执行（--force）"}} {
+		catalogue.Options = append(catalogue.Options, host.SelectionOption{ID: option.id, Label: option.label, Kind: "select", Choices: []host.SelectionOptionValue{{Value: "false", Label: "原生默认（不传参数）"}, {Value: "true", Label: "启用原生参数"}}})
+	}
 	cmd := command("models")
 	cmd.Env = append(cmd.Env, "NO_COLOR=1", "CLICOLOR=0")
 	output, err := cmd.CombinedOutput()
@@ -590,7 +762,19 @@ func cursorSelectionOptions(command func(...string) *exec.Cmd) (host.SelectionCa
 	return catalogue, nil
 }
 
-func cursorObserve(directory string) (map[string]any, error) {
+func cursorObserve(directory string, services ExecutionServices) (map[string]any, error) {
+	result, err := cursorSource(directory)
+	if err != nil {
+		return nil, err
+	}
+	submission, err := writeSubmittedAnswer(directory, "", services)
+	if err != nil {
+		return nil, err
+	}
+	return submission.evidenceSource(directory, "cursor", result["identity"], result, services)
+}
+
+func cursorSource(directory string) (map[string]any, error) {
 	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 	if err != nil {
 		return nil, err
@@ -599,22 +783,24 @@ func cursorObserve(directory string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	continuation, err := cursorContinuationBinding(request)
+	if err != nil {
+		return nil, err
+	}
 	identity, _ := getOf(source, "sessionId").(string)
 	workspace := textOf(getOf(source, "workspace"))
 	store := textOf(getOf(source, "native_store"))
 	config := textOf(getOf(source, "native_config"))
-	if bound := getOf(getOf(getOf(request, "binding"), "environment"), "CURSOR_CONFIG_DIR"); bound != nil && !valuesEqual(bound, config) {
+	if bound := getOf(getOf(getOf(request, "binding"), "environment"), "CURSOR_CONFIG_DIR"); bound != nil && !proofcodec.ValuesEqual(bound, config) {
 		return nil, &blockedError{message: "CURSOR_BINDING: native config differs"}
 	}
 	if !cursorUUID.MatchString(identity) || store != cursorStore(config, workspace, identity) || workspace != resolveNativePath(textOf(getOf(request, "workspace"))) {
 		return nil, &blockedError{message: "CURSOR_BINDING: source session workspace or native store differs"}
 	}
-	if previous, _ := getOf(request, "identity").(string); previous != "" && (previous != identity || !valuesEqual(getOf(request, "native_store"), store)) {
-		return nil, &blockedError{message: "CURSOR_BINDING: resumed native session or store changed"}
+	if continuation != nil && (continuation["sessionId"] != identity || continuation["store"] != store) {
+		return nil, &bindingError{message: "CURSOR_BINDING: source differs from the issued original session or store"}
 	}
-	if !valuesEqual(getOf(getOf(source, "process"), "exit_code"), 0) || !valuesEqual(getOf(getOf(source, "process"), "error"), "") {
-		return nil, &blockedError{message: "CURSOR_PROCESS: native process did not exit successfully"}
-	}
+	processFailed := !proofcodec.ValuesEqual(getOf(getOf(source, "process"), "exit_code"), 0) || !proofcodec.ValuesEqual(getOf(getOf(source, "process"), "error"), "")
 	initialized := false
 	var terminal map[string]any
 	err = forEachNativeEvent(directory, func(value any) error {
@@ -630,16 +816,25 @@ func cursorObserve(directory string) (map[string]any, error) {
 		if terminal != nil {
 			return &blockedError{message: "CURSOR_RESULT: native message after terminal result"}
 		}
-		if valuesEqual(event["type"], "system") && valuesEqual(event["subtype"], "init") {
-			if initialized || !valuesEqual(event["session_id"], identity) || resolveNativePath(textOf(event["cwd"])) != workspace || !valuesEqual(event["model"], getOf(getOf(getOf(source, "native_selection"), "model"), "displayName")) {
+		if proofcodec.ValuesEqual(event["type"], "system") && proofcodec.ValuesEqual(event["subtype"], "init") {
+			if initialized || !proofcodec.ValuesEqual(event["session_id"], identity) || resolveNativePath(textOf(event["cwd"])) != workspace || !proofcodec.ValuesEqual(event["model"], getOf(getOf(getOf(source, "native_selection"), "model"), "displayName")) {
 				return &blockedError{message: "CURSOR_BINDING: native init does not match source"}
 			}
 			initialized = true
 		}
-		if valuesEqual(event["type"], "result") {
+		if proofcodec.ValuesEqual(event["type"], "result") {
 			requestID, _ := event["request_id"].(string)
-			if !initialized || !valuesEqual(event["session_id"], identity) || !valuesEqual(event["subtype"], "success") || !valuesEqual(event["is_error"], false) || requestID == "" {
-				return &blockedError{message: "CURSOR_RESULT: native result failed or lacks its request identity"}
+			if !initialized || !proofcodec.ValuesEqual(event["session_id"], identity) || requestID == "" {
+				return &blockedError{message: "CURSOR_BINDING: native result lacks its original session/request identity"}
+			}
+			if continuation != nil && continuation["requestId"] == requestID {
+				return &bindingError{message: "CURSOR_BINDING: resumed result repeats the original request"}
+			}
+			if !proofcodec.ValuesEqual(event["subtype"], "success") || !proofcodec.ValuesEqual(event["is_error"], false) {
+				if malformed := nativeModelOutputFailure("CURSOR", event); malformed != nil {
+					return malformed
+				}
+				return &blockedError{message: "CURSOR_RESULT: native result failed: " + textOf(event)}
 			}
 			terminal = event
 		}
@@ -648,6 +843,9 @@ func cursorObserve(directory string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if processFailed {
+		return nil, &blockedError{message: "CURSOR_PROCESS: native process did not exit successfully: " + textOf(getOf(source, "process"))}
+	}
 	if terminal == nil {
 		return nil, &blockedError{message: "CURSOR_RESULT: native terminal result is missing"}
 	}
@@ -655,14 +853,8 @@ func cursorObserve(directory string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !valuesEqual(selection, getOf(source, "selection")) {
+	if !proofcodec.ValuesEqual(selection, getOf(source, "selection")) {
 		return nil, &blockedError{message: "CURSOR_BINDING: native selection differs from source"}
 	}
-	if err := writeSubmittedAnswer(directory); err != nil {
-		return nil, err
-	}
-	return evidenceSource(directory, "cursor", identity, map[string]any{"native_store": store, "selection": selection, "native_request": terminal["request_id"], "native_result": terminal, "usage_evidence": terminal["usage"]})
-}
-func cursorReconcile(directory string, process any, services ...ExecutionServices) (map[string]any, error) {
-	return recoverNativeSource(directory, process, "CURSOR", func() (map[string]any, error) { return cursorObserve(directory) })
+	return map[string]any{"identity": identity, "native_store": store, "selection": selection, "native_request": terminal["request_id"], "native_result": terminal, "usage_evidence": terminal["usage"]}, nil
 }

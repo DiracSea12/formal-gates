@@ -104,7 +104,9 @@ func viewFields(row string) []string {
 	}
 	return fields
 }
-func viewRow(left, right string) string { return strconv.Quote(left) + " " + strconv.Quote(right) }
+func viewRow(left, right string) string {
+	return strconv.Quote(left) + " " + strconv.Quote(right)
+}
 func normalizeP4View(view []string, client string, h WorkspaceHandle) []string {
 	var result []string
 	for _, row := range view {
@@ -114,26 +116,31 @@ func normalizeP4View(view []string, client string, h WorkspaceHandle) []string {
 			continue
 		}
 		left := fields[0]
-		if h.Depot != "" {
-			marker := ""
-			if strings.ContainsAny(left[:1], "-+&") {
-				marker, left = left[:1], left[1:]
-			}
-			if strings.HasPrefix(left, h.Depot+"/") {
-				origin := "//"
-				if h.Stream != "" {
-					source, _ := decodeNative(h.Source)
-					origin = source.Stream + "/"
-				}
-				left = origin + strings.TrimPrefix(left, h.Depot+"/")
-			}
-			left = marker + left
+		marker := ""
+		if strings.ContainsAny(left[:1], "-+&") {
+			marker, left = left[:1], left[1:]
 		}
+		bound := Provider{handle: h}
+		left = marker + bound.p4Origin(left)
 		right := strings.Replace(fields[1], "//"+client+"/", "//project/", 1)
 		result = append(result, viewRow(left, right))
 	}
 	return result
 }
+
+// p4RootsClient reports whether the current client, which leaves no marker on
+// disk, is rooted at the project. Without a configured, reachable server there
+// is no current client; p4 itself would spend seconds looking for its default
+// server name.
+func (p *Provider) p4RootsClient() bool {
+	server, err := p.p4Raw(nil, "set", "-q", "P4PORT")
+	if err != nil || len(server) == 0 {
+		return false
+	}
+	info, err := p.p4JSON("info")
+	return err == nil && len(info) == 1 && info[0]["clientRoot"] != "" && SamePath(info[0]["clientRoot"], p.root)
+}
+
 func (p *Provider) p4Spec() (map[string]string, error) {
 	client := p.handle.Client
 	if client == "" {
@@ -273,32 +280,27 @@ func (p *Provider) p4ResolveAt(revision, workspace string) (string, error) {
 			}
 			logical = filepath.ToSlash(relative)
 		}
-		origin := file["depotFile"]
-		if p.handle.Depot != "" && strings.HasPrefix(origin, p.handle.Depot+"/") {
-			if p.handle.Stream != "" {
-				source, _ := decodeNative(p.handle.Source)
-				origin = source.Stream + "/" + strings.TrimPrefix(origin, p.handle.Depot+"/")
-			} else {
-				origin = "//" + strings.TrimPrefix(origin, p.handle.Depot+"/")
-			}
-		}
+		origin := p.p4Origin(file["depotFile"])
 		identity.Files = append(identity.Files, nativeAddress{Depot: file["depotFile"], Path: logical, Origin: origin})
 	}
 	slices.SortFunc(identity.Files, func(a, b nativeAddress) int { return strings.Compare(a.Depot, b.Depot) })
 	return encodeNative(identity), nil
 }
-func (p *Provider) p4IdentityJSON(id nativeIdentity, args ...string) ([]map[string]string, error) {
+func (p *Provider) p4Identity(id nativeIdentity) *Provider {
 	bound := *p
 	bound.handle.Source = encodeNative(id)
-	return bound.p4JSON(args...)
+	return &bound
 }
+
+// p4FileSpec writes a path as a file argument.
+var p4FileSpec = strings.NewReplacer("@", "%40", "#", "%23", "*", "%2A", "%", "%25")
+
 func (p *Provider) p4Entries(id nativeIdentity) (map[string]string, error) {
 	entries := map[string]string{".": entryValue(nativeEntry{Kind: "view", View: id.View, LineEnd: id.LineEnd, Charset: id.Charset, StreamSpec: id.StreamSpec})}
 	if len(id.Files) == 0 {
 		return entries, nil
 	}
-	bound := *p
-	bound.handle.Source = encodeNative(id)
+	bound := p.p4Identity(id)
 	files := map[string]map[string]string{}
 	var input strings.Builder
 	for _, address := range id.Files {
@@ -325,11 +327,11 @@ func (p *Provider) p4Entries(id nativeIdentity) (map[string]string, error) {
 		if file["action"] == "delete" || file["action"] == "move/delete" {
 			continue
 		}
-		body, err := bound.p4Raw(nil, "-G", "print", "-q", "-K", address.Depot+"#"+file["rev"])
+		printed, err := bound.p4Raw(nil, "-G", "print", "-q", "-K", address.Depot+"#"+file["rev"])
 		if err != nil {
 			return nil, err
 		}
-		body, err = p4PrintContent(body)
+		body, err := p4PrintContent(printed)
 		if err != nil {
 			return nil, err
 		}
@@ -416,7 +418,10 @@ func p4PrintString(body []byte) ([]byte, []byte, error) {
 }
 
 func (p *Provider) p4ChangedPaths() ([]string, error) {
-	client := p.p4Client()
+	client, err := p.p4Client()
+	if err != nil {
+		return nil, err
+	}
 	records, err := p.p4JSON("reconcile", "-n", "//"+client+"/...")
 	if err != nil {
 		return nil, err
@@ -440,26 +445,22 @@ func (p *Provider) p4ChangedPaths() ([]string, error) {
 			}
 			logical = filepath.ToSlash(relative)
 		}
-		if !p.isRuntimeStatusPath(logical) || record["change"] != "" {
+		if !p.isRuntimeStatusPath(logical) || record["change"] != "" || record["action"] != "add" {
 			paths = append(paths, logical)
 		}
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths), nil
 }
-func (p *Provider) p4Client() string {
+func (p *Provider) p4Client() (string, error) {
 	if p.handle.Client != "" {
-		return p.handle.Client
+		return p.handle.Client, nil
 	}
 	spec, err := p.p4Spec()
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return spec["Client"]
-}
-func (p *Provider) p4Status() (string, error) {
-	paths, err := p.p4ChangedPaths()
-	return strings.Join(paths, "\n"), err
+	return spec["Client"], nil
 }
 func (p *Provider) p4Track(paths []string) error {
 	if len(paths) == 0 {
@@ -472,9 +473,18 @@ func (p *Provider) p4Track(paths []string) error {
 	_, err := p.p4Raw(nil, args...)
 	return err
 }
-func (p *Provider) p4Commit(message string) error {
-	client := p.p4Client()
-	pending, err := p.p4JSON("changes", "-l", "-s", "pending", "-c", client)
+
+// p4Changes lists changes with their complete descriptions. Descriptions pass
+// in UTF-8 whatever character set the client keeps its files in.
+func (p *Provider) p4Changes(args ...string) ([]map[string]string, error) {
+	return p.p4JSON(append([]string{"-Q", "utf8", "changes", "-l"}, args...)...)
+}
+func (p *Provider) p4Commit(message string, paths []string) error {
+	client, err := p.p4Client()
+	if err != nil {
+		return err
+	}
+	pending, err := p.p4Changes("-s", "pending", "-c", client)
 	if err != nil {
 		return err
 	}
@@ -489,24 +499,49 @@ func (p *Provider) p4Commit(message string) error {
 		}
 	}
 	if !submitted {
-		if _, err = p.p4Raw(nil, "submit", "-d", message); err != nil {
+		spec := "Change: new\nClient: " + client + "\nDescription:\n\t" + strings.ReplaceAll(message, "\n", "\n\t") + "\nFiles:\n"
+		opened, err := p.p4JSON("opened", "//"+client+"/...")
+		if err != nil {
+			return err
+		}
+		for _, file := range opened {
+			logical := strings.TrimPrefix(file["clientFile"], "//"+client+"/")
+			if slices.Contains(paths, logical) {
+				spec += "\t" + file["depotFile"] + "\n"
+			}
+		}
+		_, err = p.p4Raw([]byte(spec), "-Q", "utf8", "submit", "-i")
+		if err != nil {
 			return err
 		}
 	}
-	changes, err := p.p4JSON("changes", "-l", "-s", "submitted", "-c", client, "//"+client+"/...")
+	changes, err := p.p4Changes("-s", "submitted", "-c", client, "//"+client+"/...")
 	if err != nil {
 		return err
 	}
 	for _, change := range changes {
 		if strings.TrimSuffix(change["desc"], "\n") == message {
-			_, err = p.p4Raw(nil, "sync", "-f", "//"+client+"/...@"+change["change"])
-			return err
+			return p.p4Synchronize(change["change"])
 		}
 	}
 	return fmt.Errorf("P4 submit has no exact operation change")
 }
+
+func (p *Provider) p4Synchronize(revision string) error {
+	client, err := p.p4Client()
+	if err != nil {
+		return err
+	}
+	_, err = p.p4Raw(nil, "sync", "//"+client+"/...@"+revision)
+	if err != nil {
+		return err
+	}
+	_, err = p.PrepareEditing(true)
+	return err
+}
+
 func (p *Provider) p4Message(id nativeIdentity) (string, error) {
-	records, err := p.p4IdentityJSON(id, "describe", "-s", strconv.Itoa(id.Revision))
+	records, err := p.p4Identity(id).p4JSON("-Q", "utf8", "describe", "-s", strconv.Itoa(id.Revision))
 	if err != nil {
 		return "", err
 	}
@@ -520,7 +555,7 @@ func (p *Provider) p4Ancestor(a, b nativeIdentity) error {
 		return fmt.Errorf("P4 source revision is beyond descendant")
 	}
 	for _, address := range a.Files {
-		sources, err := p.p4IdentityJSON(a, "files", address.Depot+"@"+strconv.Itoa(a.Revision))
+		sources, err := p.p4Identity(a).p4JSON("files", address.Depot+"@"+strconv.Itoa(a.Revision))
 		if err != nil {
 			return err
 		}
@@ -536,7 +571,7 @@ func (p *Provider) p4Ancestor(a, b nativeIdentity) error {
 			if address.Origin != target.Origin {
 				continue
 			}
-			records, err := p.p4IdentityJSON(b, "filelog", "-i", target.Depot+"@"+strconv.Itoa(b.Revision))
+			records, err := p.p4Identity(b).p4JSON("filelog", "-i", target.Depot+"@"+strconv.Itoa(b.Revision))
 			if err != nil {
 				return err
 			}
@@ -572,7 +607,7 @@ func (p *Provider) p4Count(a, b nativeIdentity) (int, error) {
 	if a.Scope != b.Scope {
 		return 0, fmt.Errorf("P4 count requires one View scope")
 	}
-	records, err := p.p4IdentityJSON(b, "changes", "-s", "submitted", "//"+b.Client+"/...@"+strconv.Itoa(a.Revision+1)+","+strconv.Itoa(b.Revision))
+	records, err := p.p4Identity(b).p4JSON("changes", "-s", "submitted", "//"+b.Client+"/...@"+strconv.Itoa(a.Revision+1)+","+strconv.Itoa(b.Revision))
 	return len(records), err
 }
 func formFields(record map[string]string, keys []string) string {
@@ -585,14 +620,15 @@ func formFields(record map[string]string, keys []string) string {
 	return form.String()
 }
 func (p *Provider) p4WorkspaceExists(workspace string, h WorkspaceHandle) (bool, error) {
-	records, err := p.p4JSON("clients", "-e", h.Client)
+	bound := p.At(workspace, h)
+	records, err := bound.p4JSON("clients", "-e", h.Client)
 	if err != nil {
 		return false, err
 	}
 	if !slices.ContainsFunc(records, func(r map[string]string) bool { return r["client"] == h.Client }) {
 		return false, nil
 	}
-	spec, err := p.At(workspace, h).p4Spec()
+	spec, err := bound.p4Spec()
 	if err != nil {
 		return false, err
 	}
@@ -607,7 +643,7 @@ func (p *Provider) p4WorkspaceExists(workspace string, h WorkspaceHandle) (bool,
 	return true, nil
 }
 func (p *Provider) p4WorkspaceRevision(h WorkspaceHandle, message string) (int, error) {
-	changes, err := p.p4JSON("changes", "-l", "-s", "submitted", h.Depot+"/...")
+	changes, err := p.At(p.root, h).p4JSON("changes", "-l", "-s", "submitted", h.Depot+"/...")
 	if err != nil {
 		return 0, err
 	}
@@ -628,7 +664,7 @@ func (p *Provider) p4WorkspaceRevision(h WorkspaceHandle, message string) (int, 
 
 func (p *Provider) p4CreateWorkspace(workspace string, id nativeIdentity, message string, h WorkspaceHandle) error {
 	bound := p.At(workspace, h)
-	original, err := p.p4IdentityJSON(id, "client", "-o", id.Client)
+	original, err := p.p4Identity(id).p4JSON("client", "-o", id.Client)
 	if err != nil {
 		return err
 	}
@@ -641,7 +677,7 @@ func (p *Provider) p4CreateWorkspace(workspace string, id nativeIdentity, messag
 	sourceSpec["Options"] = strings.Replace(sourceSpec["Options"], "noallwrite", "allwrite", 1)
 	var view, branchView []string
 	if h.Stream != "" {
-		template, err := p.p4IdentityJSON(id, "stream", "-o", id.Stream)
+		template, err := p.p4Identity(id).p4JSON("stream", "-o", id.Stream)
 		if err != nil {
 			return err
 		}
@@ -705,7 +741,7 @@ func (p *Provider) p4CreateWorkspace(workspace string, id nativeIdentity, messag
 	if _, err = bound.p4Raw([]byte(form), "client", "-i"); err != nil {
 		return err
 	}
-	created, err := bound.p4WorkspaceRevision(h, message)
+	created, err := p.p4WorkspaceRevision(h, message)
 	if err != nil {
 		return err
 	}
@@ -735,14 +771,15 @@ func (p *Provider) p4CreateWorkspace(workspace string, id nativeIdentity, messag
 	return err
 }
 func (p *Provider) p4WorkspaceAbsent(workspace string, h WorkspaceHandle) (bool, error) {
-	clients, err := p.p4JSON("clients", "-e", h.Client)
+	bound := p.At(workspace, h)
+	clients, err := bound.p4JSON("clients", "-e", h.Client)
 	if err != nil {
 		return false, err
 	}
 	if slices.ContainsFunc(clients, func(r map[string]string) bool { return r["client"] == h.Client }) {
 		return false, nil
 	}
-	branches, err := p.p4JSON("branches", "-e", h.Branch)
+	branches, err := bound.p4JSON("branches", "-e", h.Branch)
 	if err != nil {
 		return false, err
 	}
@@ -750,7 +787,7 @@ func (p *Provider) p4WorkspaceAbsent(workspace string, h WorkspaceHandle) (bool,
 		return false, nil
 	}
 	if h.Stream != "" {
-		streams, err := p.p4JSON("streams", h.Stream)
+		streams, err := bound.p4JSON("streams", h.Stream)
 		if err != nil {
 			return false, err
 		}
@@ -796,15 +833,13 @@ func (p *Provider) p4CleanupWorkspace(workspace, message string, h WorkspaceHand
 		if err != nil {
 			return err
 		}
-		active := false
-		for _, file := range files {
-			active = active || file["action"] != "delete" && file["action"] != "move/delete"
-		}
-		if active {
+		if slices.ContainsFunc(files, func(file map[string]string) bool {
+			return file["action"] != "delete" && file["action"] != "move/delete"
+		}) {
 			if _, err = bound.p4Raw(nil, "delete", h.Depot+"/..."); err != nil {
 				return err
 			}
-			if err = bound.p4Commit(message); err != nil {
+			if _, err = bound.p4Raw(nil, "submit", "-d", message); err != nil {
 				return err
 			}
 		}
@@ -851,6 +886,21 @@ func (p *Provider) p4Apply(id nativeIdentity, paths []string) error {
 	if err != nil {
 		return err
 	}
+	held, err := p.p4Entries(current)
+	if err != nil {
+		return err
+	}
+	var files []string
+	for _, key := range paths {
+		if key != "." {
+			files = append(files, "//"+current.Client+"/"+p4FileSpec.Replace(key))
+		}
+	}
+	if len(files) != 0 {
+		if err := p.p4Restore(current, files, "-a", "-e", "-d"); err != nil {
+			return err
+		}
+	}
 	for _, key := range paths {
 		if key == "." {
 			if hashValue(id.View) != hashValue(current.View) || id.LineEnd != current.LineEnd || id.Charset != current.Charset || id.StreamSpec != current.StreamSpec {
@@ -858,16 +908,26 @@ func (p *Provider) p4Apply(id nativeIdentity, paths []string) error {
 			}
 			continue
 		}
+		if entries[key] == held[key] {
+			continue
+		}
+		// A borrowed workspace keeps its files writable, and P4 replaces or
+		// deletes only read-only files. The next synchronization restores both.
+		file := materialPath(p.root, key)
+		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
+			if err := os.Chmod(file, info.Mode().Perm()&^0222); err != nil {
+				return err
+			}
+		} else if err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		var value nativeEntry
 		if encoded := entries[key]; encoded != "" {
 			if err = json.Unmarshal([]byte(encoded), &value); err != nil {
 				return err
 			}
 		}
-		wanted := value.Layers
-		if len(wanted) == 0 && value.Kind != "" {
-			wanted = []nativeEntry{value}
-		}
+		wanted := p4Layers(value)
 		for _, layer := range wanted {
 			position := slices.IndexFunc(id.Files, func(a nativeAddress) bool { return a.Path == key && a.Origin == layer.Origin })
 			if position < 0 {
@@ -892,6 +952,37 @@ func (p *Provider) p4Apply(id nativeIdentity, paths []string) error {
 	}
 	return nil
 }
+
+// p4Restore closes the opened files, records the revision as the one held, then
+// cleans the files that differ from it.
+func (p *Provider) p4Restore(id nativeIdentity, files []string, clean ...string) error {
+	revision := "@" + strconv.Itoa(id.Revision)
+	list := []byte(strings.Join(files, "\n"))
+	held := []byte(strings.Join(files, revision+"\n") + revision)
+	for _, step := range []struct {
+		files []byte
+		args  []string
+	}{{list, []string{"revert"}}, {held, []string{"sync", "-k"}}, {list, append([]string{"clean"}, clean...)}} {
+		if _, err := p.p4Raw(step.files, append([]string{"-x", "-"}, step.args...)...); err != nil {
+			return err
+		}
+	}
+	_, err := p.PrepareEditing(true)
+	return err
+}
+
+// p4Revert restores every source and keeps the files that P4 does not hold.
+func (p *Provider) p4Revert(identity string) error {
+	id, err := decodeNative(identity)
+	if err != nil {
+		return err
+	}
+	client, err := p.p4Client()
+	if err != nil {
+		return err
+	}
+	return p.p4Restore(id, []string{"//" + client + "/..."}, "-e", "-d")
+}
 func (p *Provider) p4TargetAddress(origin string) string {
 	if p.handle.Depot == "" {
 		return origin
@@ -914,7 +1005,10 @@ func (p *Provider) p4Index() ([]IndexEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := p.p4Client()
+	client, err := p.p4Client()
+	if err != nil {
+		return nil, err
+	}
 	opened, err := p.p4JSON("fstat", "-Or", "-Op", "//"+client+"/...")
 	if err != nil {
 		return nil, err
@@ -964,11 +1058,11 @@ func (p *Provider) p4Index() ([]IndexEntry, error) {
 	return result, nil
 }
 func (p *Provider) p4Pending(base, expected string) (Pending, error) {
-	paths, err := p.p4ChangedPaths()
+	paths, err := p.ChangedPaths()
 	if err != nil {
 		return Pending{}, err
 	}
-	entries, err := p.p4Index()
+	entries, err := p.IndexEntries()
 	if err != nil {
 		return Pending{}, err
 	}
@@ -981,7 +1075,7 @@ func (p *Provider) p4Pending(base, expected string) (Pending, error) {
 	for _, entry := range entries {
 		current[entry.Path] = entry.Metadata
 	}
-	for _, change := range entryChanges(baseEntries, current) {
+	for _, change := range p.entryChanges(baseEntries, current) {
 		if slices.Contains(paths, change.Path) {
 			result.Changes = append(result.Changes, change)
 		}
@@ -996,8 +1090,11 @@ func (p *Provider) p4Pending(base, expected string) (Pending, error) {
 		if err != nil {
 			return result, err
 		}
-		expectedChanges := entryChanges(baseEntries, want)
-		client := p.p4Client()
+		expectedChanges := p.entryChanges(baseEntries, want)
+		client, err := p.p4Client()
+		if err != nil {
+			return result, err
+		}
 		opened, err := p.p4JSON("fstat", "-Or", "-Op", "//"+client+"/...")
 		if err != nil {
 			return result, err
@@ -1018,10 +1115,7 @@ func (p *Provider) p4Pending(base, expected string) (Pending, error) {
 			if change.Metadata != "" {
 				_ = json.Unmarshal([]byte(change.Metadata), &value)
 			}
-			layers := value.Layers
-			if len(layers) == 0 && value.Kind != "" {
-				layers = []nativeEntry{value}
-			}
+			layers := p4Layers(value)
 			for _, layer := range layers {
 				position := slices.IndexFunc(id.Files, func(a nativeAddress) bool { return a.Path == change.Path && a.Origin == layer.Origin })
 				if position < 0 {
@@ -1040,7 +1134,7 @@ func (p *Provider) p4Pending(base, expected string) (Pending, error) {
 				for key, address := range record {
 					if strings.HasPrefix(key, "resolveFromFile") && address == source.Depot {
 						end, _ := strconv.Atoi(record["resolveEndFromRev"+strings.TrimPrefix(key, "resolveFromFile")])
-						files, err := p.p4IdentityJSON(id, "files", source.Depot+"@"+strconv.Itoa(id.Revision))
+						files, err := p.p4Identity(id).p4JSON("files", source.Depot+"@"+strconv.Itoa(id.Revision))
 						if err != nil {
 							return result, err
 						}
@@ -1052,6 +1146,7 @@ func (p *Provider) p4Pending(base, expected string) (Pending, error) {
 					}
 				}
 				equal = equal && proven
+				prefix = prefix && proven && record["type"] == layer.Filetype
 			}
 			if change.Mode == "000000" {
 				equal = equal && slices.ContainsFunc(opened, func(r map[string]string) bool {
@@ -1059,18 +1154,14 @@ func (p *Provider) p4Pending(base, expected string) (Pending, error) {
 				})
 			}
 		}
-		for _, change := range result.Changes {
-			if !slices.ContainsFunc(expectedChanges, func(c Change) bool { return c.Path == change.Path }) {
+		for _, path := range paths {
+			if !slices.ContainsFunc(expectedChanges, func(c Change) bool { return c.Path == path }) {
 				equal = false
-			}
-		}
-		for _, record := range opened {
-			if record["action"] == "" {
-				continue
-			}
-			logical := strings.TrimPrefix(record["clientFile"], "//"+client+"/")
-			if !slices.ContainsFunc(expectedChanges, func(c Change) bool { return c.Path == logical }) {
-				prefix = false
+				if slices.ContainsFunc(opened, func(record map[string]string) bool {
+					return record["action"] != "" && strings.TrimPrefix(record["clientFile"], "//"+client+"/") == path
+				}) {
+					prefix = false
+				}
 			}
 		}
 		result.Equal = equal
@@ -1085,7 +1176,7 @@ func (p *Provider) p4Merge(incoming nativeIdentity) error {
 		return err
 	}
 	if incoming.Stream != "" && spec["Stream"] != "" {
-		if _, err = p.p4JSON("integrate", "-S", incoming.Stream, "//"+p.p4Client()+"/...@"+strconv.Itoa(incoming.Revision)); err != nil {
+		if _, err = p.p4JSON("integrate", "-S", incoming.Stream, "//"+spec["Client"]+"/...@"+strconv.Itoa(incoming.Revision)); err != nil {
 			return err
 		}
 	} else {
@@ -1113,11 +1204,15 @@ func (p *Provider) p4ObserveIntegration(base, incoming string) (IntegrationObser
 	if err != nil {
 		return IntegrationObservation{}, err
 	}
-	entries, err := p.p4Index()
+	entries, err := p.IndexEntries()
 	if err != nil {
 		return IntegrationObservation{}, err
 	}
-	records, err := p.p4JSON("fstat", "-Or", "//"+p.p4Client()+"/...")
+	client, err := p.p4Client()
+	if err != nil {
+		return IntegrationObservation{}, err
+	}
+	records, err := p.p4JSON("fstat", "-Or", "//"+client+"/...")
 	if err != nil {
 		return IntegrationObservation{}, err
 	}
@@ -1209,4 +1304,11 @@ func (p *Provider) p4Origin(address string) string {
 		}
 	}
 	return "//" + strings.TrimPrefix(address, p.handle.Depot+"/")
+}
+
+func p4Layers(value nativeEntry) []nativeEntry {
+	if len(value.Layers) == 0 && value.Kind != "" {
+		return []nativeEntry{value}
+	}
+	return value.Layers
 }

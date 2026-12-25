@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,8 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/harness"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 )
@@ -25,33 +27,67 @@ type observedPanelTransport struct {
 	base    http.RoundTripper
 	address string
 	opened  chan struct{}
+	waiting chan context.Context
 	once    sync.Once
 }
 
 func (t *observedPanelTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Host == t.address && waitsForIntakePanel(request) {
+		t.waiting <- request.Context()
+	}
 	response, err := t.base.RoundTrip(request)
 	if err == nil && request.URL.Host == t.address && request.URL.Path == "/api/windows/open" && response.StatusCode == http.StatusOK {
-		t.once.Do(func() { close(t.opened) })
+		t.once.Do(func() {
+			close(t.opened)
+		})
 	}
 	return response, err
 }
 func waitSelectionOutput(t *testing.T, out *lockedTestBuffer, token string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(out.String(), token) {
-		if time.Now().After(deadline) {
-			t.Fatalf("missing %q: %s", token, out.String())
+	waitSelectionOutputUntil(t, out, token, nil)
+}
+
+func waitSelectionOutputUntil(t *testing.T, out *lockedTestBuffer, token string, finished <-chan struct{}) {
+	t.Helper()
+	// The wait ends on the token, the writer finishing or the test's wait bound.
+	ctx := testWaitContext(t, t.Context())
+	for {
+		// Checking and subscribing share the writer's lock.
+		out.mu.Lock()
+		if strings.Contains(string(out.buf), token) {
+			out.mu.Unlock()
+			return
 		}
-		time.Sleep(time.Millisecond)
+		if out.changed == nil {
+			out.changed = make(chan struct{})
+		}
+		changed := out.changed
+		out.mu.Unlock()
+		select {
+		case <-changed:
+		case <-finished:
+			if strings.Contains(out.String(), token) {
+				return
+			}
+			t.Fatalf("output ended without %q: %s", token, out.String())
+		case <-ctx.Done():
+			if strings.Contains(out.String(), token) {
+				return
+			}
+			t.Fatalf("missing %q: %s (%v)", token, out.String(), ctx.Err())
+		}
 	}
 }
 
-func TestConversationSelectsPendingPanelAndStartsConfirmedIntake(t *testing.T) {
+func TestConversationSelectsAfterPanelClosesAndStartsConfirmedIntake(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	for _, form := range []string{"name", "position", "default", "terminal"} {
-		t.Run(form, func(t *testing.T) { exercisePendingPanelSelection(t, true, form) })
+	for _, form := range []string{"name", "position", "default", "terminal", "cancelled"} {
+		t.Run(form, func(t *testing.T) {
+			exercisePendingPanelSelection(t, true, form)
+		})
 	}
 }
 
@@ -62,16 +98,33 @@ func TestPanelClickResolvesConfigureBeforeServiceStops(t *testing.T) {
 	exercisePendingPanelSelection(t, false, "name")
 }
 
+func TestPanelChoiceAnswersWaitingSelection(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	for _, form := range []string{"panel-proposed", "panel-other"} {
+		t.Run(form, func(t *testing.T) {
+			exercisePendingPanelSelection(t, true, form)
+		})
+	}
+}
+
 func exercisePendingPanelSelection(t *testing.T, conversation bool, form string) {
 	t.Helper()
 	cache := t.TempDir()
 	t.Setenv("LOCALAPPDATA", cache)
 	t.Setenv("XDG_CACHE_HOME", cache)
 	root := t.TempDir()
+	const session, toolUseID = "panel-selection-owner", "toolu_select_intake"
+	if conversation && form != "terminal" {
+		claudeHome := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+		recordClaudeSession(t, claudeHome, root, session)
+	}
 	startAdmittedEngineRun(t, root)
 	saveReviewOnlyConfiguration(t, root)
 	cliStartRepo(t, root)
-	preview, err := facade.PrepareIntake(root, "requirements.md", "", nil, true)
+	preview, err := app.PrepareIntake(root, "requirements.md", "", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,17 +132,17 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
+	if err := app.IdentifyIntake(&preview.IntakeCandidate); err != nil {
 		t.Fatal(err)
 	}
-	if err := facade.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
+	if err := app.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
 		t.Fatal(err)
 	}
-	candidate, position, err := facade.SaveOriginalPayload(workflowPayloadDirectory(canonical, "", "intake"), mustJSON(t, preview.IntakeCandidate))
+	candidate, position, err := app.SaveOriginalPayload(workflowPayloadDirectory(canonical, "", "intake"), mustJSON(t, preview.IntakeCandidate))
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := filepath.Glob(filepath.Join(root, facade.EngineNamespace, "*", "state.json"))
+	before, err := filepath.Glob(filepath.Join(root, app.EngineNamespace, "*", "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +150,12 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shown struct {
-		Configurations []settings.ConfigurationOption `json:"configurations"`
-	}
-	if err := json.Unmarshal(settingsCommand(t, root, home, "show"), &shown); err != nil {
+	_, options, err := settings.LoadConfigurations(root, home)
+	if err != nil {
 		t.Fatal(err)
 	}
 	var chosen settings.ConfigurationOption
-	for _, option := range shown.Configurations {
+	for _, option := range options {
 		if option.Active {
 			chosen = option
 			break
@@ -121,41 +172,63 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 		selection = ""
 	}
 	expectedConfiguration := chosen.Name
+	if form == "panel-other" {
+		expectedConfiguration = "other"
+		if _, err := settings.SaveConfiguration(root, home, "project", expectedConfiguration, chosen.Name, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service, err := panel.PrepareService(ctx, home)
+	service, err := panel.PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
 	serviceStopped := make(chan struct{})
 	var serviceErr error
-	go func() { defer close(serviceStopped); serviceErr = service.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); <-serviceStopped; service.Release() })
-	window, err := service.Server.NewWindow(root, candidate, "", "")
+	go func() {
+		defer close(serviceStopped)
+		serviceErr = service.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-serviceStopped
+		service.Release()
+	})
+	descriptor, err := service.OpenWindow(ctx, root, candidate, "", "")
+	window := panel.Window{ID: descriptor.Window, URL: descriptor.URL}
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := http.DefaultTransport
-	observer := &observedPanelTransport{base: original, address: service.Instance.Addr, opened: make(chan struct{})}
+	observer := &observedPanelTransport{base: original, address: service.Instance.Addr, opened: make(chan struct{}), waiting: make(chan context.Context, 4)}
 	http.DefaultTransport = observer
-	defer func() { http.DefaultTransport = original }()
+	defer func() {
+		http.DefaultTransport = original
+	}()
 	in, feed := io.Pipe()
 	defer in.Close()
 	defer feed.Close()
 	var out, stderr lockedTestBuffer
 	done := make(chan error, 1)
+	dependencies := testDependencies()
+	dependencies.NativeConfigRoot = harness.NativeConfigRoot
 	go func() {
-		code, err := runWorkflowServe([]string{"--root", root}, IO{Context: ctx, Stdin: in, Stdout: &out, Stderr: &stderr})
+		code, err := runWorkflowServe([]string{"--root", root}, IO{Application: dependencies, Services: testExecutionServices(), Context: ctx, Stdin: in, Stdout: &out, Stderr: &stderr})
 		if err == nil && code != 0 {
 			err = fmt.Errorf("serve exit %d", code)
 		}
 		done <- err
 	}()
 	encoder := json.NewEncoder(feed)
-	send := func(id int, name string, args any) {
+	send := func(id int, name string, args any, metadata ...map[string]string) {
 		t.Helper()
-		if err := encoder.Encode(map[string]any{"id": id, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}); err != nil {
+		params := map[string]any{"name": name, "arguments": args}
+		if len(metadata) != 0 {
+			params["_meta"] = metadata[0]
+		}
+		if err := encoder.Encode(map[string]any{"id": id, "method": "tools/call", "params": params}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,66 +241,182 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	case <-time.After(10 * time.Second):
 		t.Fatalf("configure did not open existing panel: %s %s", out.String(), stderr.String())
 	}
-	select {
-	case <-window.Done:
-		t.Fatal("opening panel completed selection")
-	default:
+	if _, result, err := panelTestWindowStatus(ctx, service.Instance, window.ID); err != nil || result != nil {
+		t.Fatal("opening panel completed selection", result, err)
 	}
+	clickPanel := func() {
+		t.Helper()
+		if err := selectPanelTestWindow(ctx, service.Instance, root, home, window.ID, expectedConfiguration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// awaitPanel returns the context of a selection call waiting on the panel.
+	awaitPanel := func() context.Context {
+		t.Helper()
+		select {
+		case waiting := <-observer.waiting:
+			return waiting
+		case <-time.After(10 * time.Second):
+			t.Fatalf("selection did not wait for its open panel: %s %s", out.String(), stderr.String())
+			return nil
+		}
+	}
+	closePanel := func() {
+		t.Helper()
+		if strings.Contains(out.String(), `"method":"elicitation/create"`) {
+			t.Fatal("selection opened a form beside its open panel", out.String())
+		}
+		if err := closePanelTestWindow(ctx, service.Instance, window.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closesPanel := conversation && !strings.HasPrefix(form, "panel-")
 	if conversation {
-		if form == "terminal" {
-			if _, err := runWorkflowSelect([]string{"--root", root, "--intake", strconv.Itoa(position), "--configuration", expectedConfiguration}, IO{nativeForm: acceptIntakeForm, Stdout: io.Discard}); err != nil {
+		if !closesPanel {
+			send(6, "select_intake", map[string]any{"intake": position, "configuration": chosen.Name})
+			awaitPanel()
+			clickPanel()
+			waitSelectionOutput(t, &out, `"id":6`)
+			assertPanelSelection(t, out.String(), expectedConfiguration)
+			selection = expectedConfiguration
+		} else if form == "terminal" {
+			go func() {
+				<-observer.waiting
+				if err := closePanelTestWindow(ctx, service.Instance, window.ID); err != nil {
+					t.Error(err)
+				}
+			}()
+			if _, err := presentIntakeSelection(t, func(streams IO) (any, error) {
+				return runWorkflowSelect([]string{"--root", root, "--intake", strconv.Itoa(position), "--configuration", expectedConfiguration}, streams)
+			}, IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: acceptIntakeForm, Stdout: io.Discard}); err != nil {
 				t.Fatal(err)
 			}
 		} else {
-			send(4, "select_intake", map[string]any{"intake": position, "configuration": expectedConfiguration})
+			answer := func(id int) map[string]any {
+				t.Helper()
+				waitSelectionOutput(t, &out, fmt.Sprintf(`"id":%d`, id))
+				for _, line := range strings.Split(out.String(), "\n") {
+					var frame struct {
+						ID     int            `json:"id"`
+						Result map[string]any `json:"result"`
+					}
+					if json.Unmarshal([]byte(line), &frame) == nil && frame.ID == id {
+						return frame.Result
+					}
+				}
+				t.Fatalf("missing reply to call %d", id)
+				return nil
+			}
+			configuration := selection
+			if configuration == "" {
+				configuration = expectedConfiguration
+			}
+			arguments := map[string]any{"intake": position, "configuration": configuration}
+			if form == "cancelled" {
+				send(7, "select_intake", arguments)
+				waiting := awaitPanel()
+				if err := encoder.Encode(map[string]any{"method": "notifications/cancelled", "params": map[string]any{"requestId": 7}}); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-waiting.Done():
+				case <-time.After(10 * time.Second):
+					t.Fatal("cancelled selection kept waiting on its panel")
+				}
+				if open, result, err := panelTestWindowStatus(ctx, service.Instance, window.ID); err != nil || !open || result != nil {
+					t.Fatal("cancelled selection changed its panel", open, result, err)
+				}
+			}
+			send(4, "select_intake", arguments)
+			awaitPanel()
+			closePanel()
+			if view := replyText(t, answer(4)); !strings.Contains(view, "未获得主对话的原生会话身份") || strings.Contains(out.String(), `"method":"elicitation/create"`) {
+				t.Fatal("selection without a native controller opened a form", view)
+			}
+			arguments["source"] = map[string]string{"session": session}
+			metadata := map[string]string{"claudecode/toolUseId": toolUseID}
+			send(5, "select_intake", arguments, metadata)
+			view := replyText(t, answer(5))
+			send(8, "worker", map[string]any{"operation": "operations", "arguments": map[string]string{"call": toolUseID}, "source": arguments["source"]})
+			var facts workflowHostFacts
+			if err := json.Unmarshal(claudePayload(t, answer(8)).Result, &facts); err != nil || len(facts.FeedbackDeliveries) != 1 {
+				t.Fatal("the plugin did not learn what the selection shows", facts, err)
+			}
+			marker, body := facts.FeedbackDeliveries[0].ConfirmationMarker, facts.FeedbackDeliveries[0].Feedback
+			if marker == "" || strings.Contains(view, body) || !strings.Contains(body, "配置「"+expectedConfiguration+"」") || strings.Contains(out.String(), `"method":"elicitation/create"`) {
+				t.Fatal("selection opened a form before its original native display", view)
+			}
+			recordClaudeDisplay(t, session, toolUseID, marker)
+			send(6, "select_intake", arguments, metadata)
 			waitSelectionOutput(t, &out, `"method":"elicitation/create"`)
-			if err := encoder.Encode(map[string]any{"id": "formal-gates-confirmation-1", "result": map[string]any{"action": "accept", "content": map[string]any{"choice": "select"}}}); err != nil {
+			var formID json.RawMessage
+			for _, line := range strings.Split(out.String(), "\n") {
+				var frame struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params struct {
+						Schema map[string]any `json:"requestedSchema"`
+					} `json:"params"`
+				}
+				if json.Unmarshal([]byte(line), &frame) == nil && frame.Method == "elicitation/create" {
+					formID = frame.ID
+					assertStandardConfirmationSchema(t, frame.Params.Schema)
+				}
+			}
+			if len(formID) == 0 {
+				t.Fatal("original selection form has no native request identity")
+			}
+			if err := encoder.Encode(map[string]any{"id": formID, "result": map[string]any{"action": "accept", "content": map[string]any{}}}); err != nil {
 				t.Fatal(err)
 			}
-			waitSelectionOutput(t, &out, `"id":4`)
+			waitSelectionOutput(t, &out, `"id":6`)
 		}
-		send(3, "confirm_start", map[string]any{"intake": position, "configuration": selection})
+		send(3, "select_intake", map[string]any{"intake": position, "configuration": selection})
 		waitSelectionOutput(t, &out, `"id":3`)
 	} else {
-		revisions, err := settings.Revisions(root, home)
-		if err != nil {
-			t.Fatal(err)
-		}
-		expected, _ := json.Marshal(revisions)
-		body := fmt.Sprintf(`{"window":%q,"configuration":%q,"expected":%s}`, window.ID, expectedConfiguration, expected)
-		request, err := http.NewRequestWithContext(ctx, "POST", "http://"+service.Instance.Addr+"/api/window/select", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Origin", "http://"+service.Instance.Addr)
-		request.Header.Set("X-Formal-Gates-Token", service.Instance.Token)
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("panel click: %d", response.StatusCode)
-		}
-		waitSelectionOutput(t, &out, `selected`)
-		selectedStates, err := filepath.Glob(filepath.Join(root, facade.EngineNamespace, "*", "state.json"))
+		clickPanel()
+		waitSelectionOutput(t, &out, "用户已选择配置「"+expectedConfiguration+"」")
+		selectedStates, err := filepath.Glob(filepath.Join(root, app.EngineNamespace, "*", "state.json"))
 		if err != nil || !reflect.DeepEqual(before, selectedStates) {
 			t.Fatal("configuration selection alone started a run", selectedStates, err)
 		}
-		send(3, "confirm_start", map[string]any{"intake": position, "configuration": selection})
+		send(3, "select_intake", map[string]any{"intake": position, "configuration": selection})
 		waitSelectionOutput(t, &out, `"id":3`)
 	}
-	select {
-	case <-window.Done:
-	default:
-		t.Fatal("startup did not resolve the pending configuration panel")
+	// The original configure waiter receives the result before the last-window service exits.
+	waitSelectionOutput(t, &out, `"id":2`)
+	var result *string
+	replyDecoder := json.NewDecoder(bytes.NewReader(out.Bytes()))
+	for {
+		var frame struct {
+			ID     json.RawMessage `json:"id"`
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := replyDecoder.Decode(&frame); err != nil {
+			if err == io.EOF {
+				break
+			}
+			t.Fatal(err)
+		}
+		if string(frame.ID) == "2" {
+			if len(frame.Result.Content) != 1 {
+				t.Fatal("configure result lacks its original answer", frame)
+			}
+			result = &frame.Result.Content[0].Text
+			break
+		}
 	}
-	result := window.Result()
-	if result.Status != "selected" || result.Configuration != expectedConfiguration {
-		t.Fatalf("panel choice: %+v", result)
+	if result == nil {
+		t.Fatal("original configure waiter did not resolve", out.String())
 	}
-	open, _, err := service.WindowStatus(ctx, window.ID)
+	if chosen := strings.Contains(*result, "用户已选择配置「"+expectedConfiguration+"」"); chosen == closesPanel {
+		t.Fatalf("panel choice: %s", *result)
+	}
+	open, _, err := panelTestWindowStatus(ctx, service.Instance, window.ID)
 	if err != nil {
 		// The service stops once its last window closes, so this status read
 		// can lose to that shutdown; only a stopped service with no shutdown
@@ -243,8 +432,6 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	} else if open {
 		t.Fatalf("conversation left its panel open: %v %v", open, err)
 	}
-	waitSelectionOutput(t, &out, `selected`)
-	waitSelectionOutput(t, &out, `"id":3`)
 	feed.Close()
 	select {
 	case err := <-done:
@@ -254,7 +441,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve did not finish")
 	}
-	after, err := filepath.Glob(filepath.Join(root, facade.EngineNamespace, "*", "state.json"))
+	after, err := filepath.Glob(filepath.Join(root, app.EngineNamespace, "*", "state.json"))
 	if err != nil || len(after) != len(before)+1 {
 		t.Fatalf("confirmed startup did not create exactly one run: before=%v after=%v err=%v", before, after, err)
 	}
@@ -267,7 +454,7 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 		t.Fatal("last-window service did not stop after delivering selected")
 	}
 	decoder := json.NewDecoder(strings.NewReader(out.String()))
-	var started facade.Run
+	var started string
 	for decoder.More() {
 		var frame struct {
 			ID     any `json:"id"`
@@ -285,23 +472,41 @@ func exercisePendingPanelSelection(t *testing.T, conversation bool, form string)
 			if frame.Result.IsError || len(frame.Result.Content) != 1 {
 				t.Fatal("confirmed startup returned an error", frame)
 			}
-			if err := json.Unmarshal([]byte(frame.Result.Content[0].Text), &started); err != nil {
-				t.Fatal(err)
-			}
+			started = repliedRun(t, frame.Result.Content[0].Text)
 		}
 	}
-	var request facade.StartRequest
-	if err := readJSONFileInto(filepath.Join(root, facade.EngineNamespace, started.RunID, "request.json"), &request); err != nil {
+	var request app.StartRequest
+	if err := readJSONFileInto(filepath.Join(root, app.EngineNamespace, started, "request.json"), &request); err != nil {
 		t.Fatal(err)
 	}
 	forms := 0
-	if conversation && form != "terminal" {
+	if closesPanel && form != "terminal" {
 		forms = 1
 	}
 	if got := strings.Count(out.String(), `"method":"elicitation/create"`); got != forms {
 		t.Fatalf("selection/start forms=%d want=%d", got, forms)
 	}
-	if started.Status != "ACTIVE" || request.IntakeConfirmationReceipt.Confirmation != "conversation" || request.IntakeConfirmationReceipt.Digest != preview.IntakeCandidate.Digest {
-		t.Fatal("confirmed startup did not preserve its conversation source", started.RunID, started.Status)
+	if request.IntakeConfirmationReceipt.Confirmation != "conversation" || request.IntakeConfirmationReceipt.Digest != preview.IntakeCandidate.Digest {
+		t.Fatal("confirmed startup did not preserve its conversation source", started)
 	}
+}
+
+// assertPanelSelection checks that the selection call returned the choice made
+// in the panel without opening a form of its own.
+func assertPanelSelection(t *testing.T, output, configuration string) {
+	t.Helper()
+	for _, line := range strings.Split(output, "\n") {
+		var frame struct {
+			ID     json.RawMessage `json:"id"`
+			Result map[string]any  `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &frame) != nil || string(frame.ID) != "6" {
+			continue
+		}
+		if text := replyText(t, frame.Result); frame.Result["isError"] == true || !strings.Contains(text, "用户选定配置「"+configuration+"」") {
+			t.Fatalf("panel choice %q was not returned: %s", configuration, text)
+		}
+		return
+	}
+	t.Fatal("selection call did not return", output)
 }

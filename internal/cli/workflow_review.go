@@ -6,52 +6,27 @@ import (
 	"io"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/workflow"
 )
 
-type workflowReviewFeedbackRequired struct {
-	feedback string
-	sources  []map[string]string
-}
-
-func (*workflowReviewFeedbackRequired) reason() string {
-	return "REVIEW_FEEDBACK_REQUIRED: 尚有当前审查问题未呈现在当前聊天；请先说明本次问题和具体改法，再继续处理意见"
-}
-
-func (required *workflowReviewFeedbackRequired) Error() string {
-	return required.reason() + "\n" + required.feedback
-}
-
-func requireWorkflowReviewFeedback(streams IO, run facade.Run) error {
-	feedback, reports := workflowReviewDecisionText(run)
-	if feedback == "" || !slices.ContainsFunc(reports, func(report workflowReviewReport) bool { return report.NeedsPresentation }) {
+func writeTerminalReview(streams IO, feedback string, reports []workflowReviewReport) error {
+	if !slices.ContainsFunc(reports, func(report workflowReviewReport) bool { return report.NeedsPresentation }) {
 		return nil
 	}
-	if !streams.feedbackInChat() {
-		if streams.reviewOutput != nil {
-			return streams.reviewOutput(feedback)
-		}
-		return writeWorkflowReviewText(streams.Stderr, feedback)
+	if streams.reviewOutput != nil {
+		return streams.reviewOutput(feedback)
 	}
-	var sources []map[string]string
-	for _, report := range reports {
-		if report.NeedsPresentation {
-			sources = append(sources, report.Source)
-		}
-	}
-	if workflowPresentationContinues(streams, sources) {
-		return nil
-	}
-	return &workflowReviewFeedbackRequired{feedback: feedback, sources: sources}
+	return writeWorkflowReviewText(streams.Stderr, feedback)
 }
 
 func workflowReviewOutput(streams IO) IO {
-	if streams.reviewOutput == nil && streams.nativeSource == nil && streams.nativeForm == nil && streams.nativeConfirmation == nil {
+	if streams.reviewOutput == nil && streams.nativeSource == nil && !streams.feedbackInChat() {
 		printed := map[string]bool{}
 		var mutex sync.Mutex
 		streams.reviewOutput = func(text string) error {
@@ -70,28 +45,60 @@ func workflowReviewOutput(streams IO) IO {
 	return streams
 }
 
-// NeedsPresentation marks the reports the user reads in chat before the next
-// interaction. A result still awaiting independent verification (admission
-// PENDING) is not presented yet: its admission outcome, either the candidate
-// the user disposes of or the rejection, is presented once instead. Its text
-// remains in the readable projection.
+// NeedsPresentation identifies reports the terminal prints before user input.
+// Unverified results remain available in the run's readable projection.
 type workflowReviewReport struct {
-	Text              string
-	Source            map[string]string
+	workflowConfirmationItem
 	NeedsPresentation bool
+	finding           *app.ReviewFindingFace
+	// request is the decision on a rejected place of a QA case set or on the
+	// proposed plan, and name is its short title.
+	request, name string
+	plan          bool
+	// number identifies an item awaiting the user's decision, in reading order.
+	number int
 }
 
-func workflowReviewDecisionText(run facade.Run) (string, []workflowReviewReport) {
+func workflowFindingText(finding review.Finding) string {
+	return workflowFindingPresentation(finding).text()
+}
+
+func workflowFindingPresentation(finding review.Finding) workflowConfirmationItem {
+	problem := strings.TrimSpace(finding.ActualError)
+	if problem == "" {
+		problem = finding.Message
+	}
+	return workflowConfirmationItem{problem: "问题：" + problem, fix: finding.SuggestedChange, needsFix: true, reason: finding.SeverityRationale, effects: finding.DeferralImpact}
+}
+
+func workflowReviewDecisionText(run app.Run) (string, []workflowReviewReport) {
 	var reports []workflowReviewReport
-	appendFinding := func(action, dispatch, revision, resultDigest, findingDigest string, report, number int, finding review.Finding, severity string, present bool) {
-		text := fmt.Sprintf("%s · 报告 %d · 意见 %d [%s]：%s", workflowReviewActionTitle(action), report, number, severity, finding.Message)
-		if finding.ActualError != "" {
-			text += "\n问题：" + finding.ActualError
+	decisions := 0
+	appendFinding := func(action, dispatch, revision, resultDigest, findingDigest string, report, number int, finding review.Finding, severity string, verification *workflow.ReviewFindingVerification, present bool, admitted *app.ReviewFindingFace) {
+		decision := 0
+		text := workflowFindingHeading(action, report, number, severity, finding.Title)
+		if admitted != nil {
+			decisions++
+			decision = decisions
+			text = fmt.Sprintf("第%d项：%s", decision, text)
 		}
-		if finding.DeferralImpact != "" {
-			text += "\n影响：" + finding.DeferralImpact
+		item := workflowFindingPresentation(finding)
+		text += "\n" + item.problem
+		if workflowFindingInvalid(verification) {
+			text += "\n核实结论：主代理核实认为这条意见不成立：" + strings.TrimSpace(verification.Reason)
+		} else if verification != nil && strings.TrimSpace(verification.Reason) != "" {
+			text += "\n核实说明：" + strings.TrimSpace(verification.Reason)
 		}
-		reports = append(reports, workflowReviewReport{Text: text, NeedsPresentation: present, Source: map[string]string{"runId": run.RunID, "action": action, "dispatchId": dispatch, "revision": revision, "resultDigest": resultDigest, "findingDigest": findingDigest, "finding": fmt.Sprint(number)}})
+		if admitted != nil && !workflowAdoptedByDefault(verification) {
+			text += "\n默认处置：不采纳。要采纳请自行勾选。"
+		}
+		source := map[string]string{"runId": run.RunID, "action": action, "dispatchId": dispatch, "revision": revision, "resultDigest": resultDigest, "findingDigest": findingDigest, "finding": fmt.Sprint(number)}
+		if verification != nil {
+			body, _ := json.Marshal(verification)
+			source["verificationDigest"] = definition.Digest(body)
+		}
+		item.problem, item.source = text, source
+		reports = append(reports, workflowReviewReport{workflowConfirmationItem: item, NeedsPresentation: present, finding: admitted, number: decision})
 	}
 	lastAction := -1
 	for index, action := range run.Review.Actions {
@@ -101,152 +108,148 @@ func workflowReviewDecisionText(run facade.Run) (string, []workflowReviewReport)
 	}
 	for actionIndex, action := range run.Review.Actions {
 		for index, candidate := range action.Candidates {
-			if candidate.Excluded {
+			if candidate.Excluded || candidate.AdvisoryOnly {
 				continue
 			}
 			if len(candidate.Findings) == 0 && index == len(action.Candidates)-1 && actionIndex == lastAction {
-				text := fmt.Sprintf("%s：%s，没有待处理意见。", workflowReviewActionTitle(action.Action), candidate.RawStatus)
+				text := fmt.Sprintf("%s：%s，没有待处理意见。", definition.DutyName(action.Action), candidate.RawStatus)
 				if candidate.RawStatus != "PASS" {
-					text = fmt.Sprintf("%s：原报告状态为 %s，未提供具体意见；原阻塞状态保留。", workflowReviewActionTitle(action.Action), candidate.RawStatus)
+					text = fmt.Sprintf("%s\n问题：审查没有给出可处理的具体意见（%s）。\n影响：当前审查仍未通过，后续工作等待处理。\n建议改法：补齐具体问题、影响和建议后重新提交原审查。", definition.DutyName(action.Action), candidate.RawStatus)
 				}
-				reports = append(reports, workflowReviewReport{Text: text, NeedsPresentation: candidate.RawStatus != "PASS", Source: map[string]string{"runId": run.RunID, "action": action.Action, "dispatchId": candidate.DispatchID, "revision": candidate.RequirementRevision, "resultDigest": candidate.ResultDigest, "finding": "0"}})
+				source := map[string]string{"runId": run.RunID, "action": action.Action, "dispatchId": candidate.DispatchID, "revision": candidate.RequirementRevision, "resultDigest": candidate.ResultDigest, "finding": "0"}
+				reports = append(reports, workflowReviewReport{workflowConfirmationItem: workflowConfirmationItem{problem: text, source: source}, NeedsPresentation: candidate.RawStatus != "PASS"})
 			}
 			for number, finding := range candidate.Findings {
 				if finding.EffectiveDecision == "" {
-					appendFinding(action.Action, candidate.DispatchID, candidate.RequirementRevision, candidate.ResultDigest, finding.Digest, index+1, number+1, finding.Evidence, finding.Severity, true)
+					appendFinding(action.Action, candidate.DispatchID, candidate.RequirementRevision, candidate.ResultDigest, finding.Digest, index+1, number+1, finding.Evidence, finding.Severity, finding.Verification, true, &candidate.Findings[number])
 				}
 			}
 		}
 		for _, source := range action.Unadmitted {
 			rejected := source.Admission != "PENDING"
 			for number, finding := range source.Findings {
-				appendFinding(action.Action, source.DispatchID, source.RequirementRevision, source.ResultDigest, finding.Digest, len(action.Candidates)+1, number+1, finding, finding.Severity, rejected)
+				appendFinding(action.Action, source.DispatchID, source.RequirementRevision, source.ResultDigest, finding.Digest, len(action.Candidates)+1, number+1, finding, finding.Severity, nil, rejected, nil)
 			}
 			if len(source.Findings) == 0 {
-				text := fmt.Sprintf("%s：原结果尚未接纳（原状态 %s），未提供具体意见。", workflowReviewActionTitle(action.Action), source.Status)
-				if source.Reason != "" {
-					text += "\n问题：" + source.Reason
+				text := fmt.Sprintf("%s：%s，等待独立核实后接纳。", definition.DutyName(action.Action), source.Status)
+				if rejected {
+					problem, impact, remedy := source.ActualError, source.DeferralImpact, source.SuggestedChange
+					if problem == "" {
+						problem = source.Reason
+					}
+					if problem == "" {
+						problem = fmt.Sprintf("审查结果尚未接纳（%s），没有可处理的具体意见。", source.Status)
+					}
+					if impact == "" {
+						impact = "本次审查不能作为继续流程的依据。"
+					}
+					if remedy == "" {
+						remedy = "针对上述具体原因核对原审查任务与材料，再由原任务修正后重新提交。"
+					}
+					text = definition.DutyName(action.Action) + "\n问题：" + problem + "\n影响：" + impact + "\n建议改法：" + remedy
 				}
-				reports = append(reports, workflowReviewReport{Text: text, NeedsPresentation: rejected, Source: map[string]string{"runId": run.RunID, "action": action.Action, "dispatchId": source.DispatchID, "revision": source.RequirementRevision, "resultDigest": source.ResultDigest, "admission": source.Admission, "finding": "0"}})
+				identity := map[string]string{"runId": run.RunID, "action": action.Action, "dispatchId": source.DispatchID, "revision": source.RequirementRevision, "resultDigest": source.ResultDigest, "admission": source.Admission, "finding": "0"}
+				reports = append(reports, workflowReviewReport{workflowConfirmationItem: workflowConfirmationItem{problem: text, source: identity}, NeedsPresentation: rejected})
 			}
 		}
 	}
-	parts := make([]string, 0, len(reports))
+	if proposal := run.Review.PlanProposal; proposal != nil {
+		item := workflowPlanProposalItem(run)
+		decisions++
+		item.problem = fmt.Sprintf("第%d项：%s\n%s", decisions, workflowPlanTitle, item.problem)
+		reports = append(reports, workflowReviewReport{workflowConfirmationItem: item, NeedsPresentation: true, request: proposal.Request, name: workflowPlanTitle, plan: true, number: decisions})
+	}
+	for _, item := range workflowReviewNoticeItems(run) {
+		reports = append(reports, workflowReviewReport{workflowConfirmationItem: item})
+	}
+	items := make([]workflowConfirmationItem, 0, len(reports))
 	for _, report := range reports {
-		parts = append(parts, report.Text)
+		items = append(items, report.workflowConfirmationItem)
 	}
-	return strings.Join(parts, "\n\n"), reports
+	return workflowConfirmationBody(items), reports
 }
 
-func workflowReviewActionTitle(action string) string {
-	switch action {
-	case "product-review":
-		return "产品审"
-	case "start-readiness":
-		return "技术审"
-	}
-	return action
+// workflowReviewNoticeItems follow the items awaiting a decision.
+func workflowReviewNoticeItems(run app.Run) []workflowConfirmationItem {
+	return workflowPlanNoticeItems(run)
 }
 
-func workflowReviewFeedback(face facade.ReviewFace) string {
-	text, _ := workflowReviewDecisionText(facade.Run{Review: face})
-	return text
+// workflowFindingHeading locates a finding in its report.
+func workflowFindingHeading(action string, report, number int, severity, title string) string {
+	heading := fmt.Sprintf("%s · 报告 %d · 意见 %d [%s]", definition.DutyName(action), report, number, severity)
+	if title != "" {
+		heading += "：" + title
+	}
+	return heading
 }
 
-func writeWorkflowReviewFeedback(out io.Writer, face facade.ReviewFace) error {
-	text := workflowReviewFeedback(face)
-	if text == "" {
-		return nil
+// workflowFindingDisposition names a finding's decision for the user.
+func workflowFindingDisposition(decision, severity string) string {
+	switch decision {
+	case "":
+		return "未处置"
+	case "CONFIRM":
+		return "采纳"
+	case "DISMISS":
+		return "不采纳"
+	case "RESEVERITIZE":
+		return "严重级别改为 " + severity
+	case "DEFER":
+		return "暂不处理"
+	case "INVALIDATE_FINDING":
+		return "意见作废"
 	}
-	return writeWorkflowReviewText(out, text)
+	return "整份审查结果作废"
+}
+
+// workflowFindingCorrection explains the disposition a correction changes. A
+// whole result has no single finding.
+func workflowFindingCorrection(candidate app.ControlCandidate) workflowConfirmationItem {
+	input := candidate.Input
+	action := candidate.Run.Review.Actions[input.Review-1]
+	after := workflowFindingDisposition(input.Choice, input.Severity)
+	report := fmt.Sprintf("%s · 报告 %d", definition.DutyName(action.Action), input.Candidate)
+	item, name, before := workflowConfirmationItem{problem: report, action: after + "，重新审查。"}, "「"+report+"」", "有效"
+	if input.Finding != 0 {
+		finding := action.Candidates[input.Candidate-1].Findings[input.Finding-1]
+		before, name = workflowFindingDisposition(finding.EffectiveDecision, finding.Severity), "对话所列意见"
+		if finding.Evidence.Title != "" {
+			name = "「" + finding.Evidence.Title + "」"
+		}
+		item = workflowFindingPresentation(finding.Evidence)
+		heading := workflowFindingHeading(action.Action, input.Candidate, input.Finding, finding.Severity, finding.Evidence.Title)
+		item.problem = fmt.Sprintf("%s\n原处置：%s；改为：%s\n%s", heading, before, after, item.problem)
+	}
+	change := fmt.Sprintf("由%s改为%s。", before, after)
+	item.title, item.summary = "改变意见处置", workflowSummary(name+change, "对话所列意见"+change)
+	return item
+}
+
+// workflowFindingInvalid reports the operator's conclusion that a finding does
+// not hold; the finding still awaits the user's disposition.
+func workflowFindingInvalid(verification *workflow.ReviewFindingVerification) bool {
+	return verification != nil && !verification.Valid
+}
+
+// workflowAdoptedByDefault is the disposition a finding gets when the user
+// submits without touching it.
+func workflowAdoptedByDefault(verification *workflow.ReviewFindingVerification) bool {
+	return !workflowFindingInvalid(verification)
 }
 
 func writeWorkflowReviewText(out io.Writer, text string) error {
-	if out == nil {
-		return &workflowReviewFeedbackRequired{feedback: text}
-	}
 	_, err := io.WriteString(out, text+"\n")
 	return err
 }
 
-// workflowToolResponse preserves the original program result and exposes the
-// current problem and correction as standard conversation text.
-type workflowToolResponse struct {
-	json.RawMessage
-	feedback string
-}
-
-func (r workflowToolResponse) String() string { return r.feedback }
-
-func workflowToolPresentation(value any) any {
-	view := value
-	if raw, ok := value.(json.RawMessage); ok {
-		if json.Unmarshal(raw, &view) != nil {
-			return value
-		}
-	}
-	feedback := []string{}
-	var collect func(any)
-	collect = func(value any) {
-		switch current := value.(type) {
-		case map[string]any:
-			if text, ok := current["feedback"].(string); ok && text != "" {
-				// The foreground boundary owns this response, including child work.
-				feedback = append(feedback, text)
-				return
-			}
-			if _, consumption := current["boundary"].(string); consumption {
-				collect(current["children"])
-				return
-			}
-			if text, ok := current["reviewFeedback"].(string); ok && text != "" {
-				feedback = append(feedback, text)
-			}
-			keys := []string{}
-			for key := range current {
-				if key != "reviewFeedback" && key != "feedback" {
-					keys = append(keys, key)
-				}
-			}
-			sort.Strings(keys)
-			for _, key := range keys {
-				collect(current[key])
-			}
-		case []any:
-			for _, item := range current {
-				collect(item)
-			}
-		case []map[string]any:
-			for _, item := range current {
-				collect(item)
-			}
-		}
-	}
-	collect(view)
-	if len(feedback) == 0 {
-		if current, ok := view.(map[string]any); ok {
-			if _, consumption := current["boundary"].(string); consumption {
-				feedback = append(feedback, workflowConsumptionText(current))
-			}
-		}
-		if len(feedback) == 0 {
-			return value
-		}
-	}
-	body, err := json.Marshal(value)
-	if err != nil {
-		return value
-	}
-	return workflowToolResponse{RawMessage: body, feedback: strings.Join(feedback, "\n\n")}
-}
-
-func writeTerminalReviewFeedback(streams IO, runs []facade.Run) error {
+func writeTerminalReviewFeedback(streams IO, runs []app.Run) error {
 	terminal, ok := streams.Stderr.(*os.File)
 	if !ok || !userTerminal(terminal) {
 		return nil
 	}
 	for _, run := range runs {
-		if err := requireWorkflowReviewFeedback(streams, run); err != nil {
+		feedback, reports := workflowReviewDecisionText(run)
+		if err := writeTerminalReview(streams, feedback, reports); err != nil {
 			return err
 		}
 	}

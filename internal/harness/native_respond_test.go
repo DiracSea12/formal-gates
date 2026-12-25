@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func readCLIFile(t *testing.T, path string) string {
@@ -18,8 +20,39 @@ func readCLIFile(t *testing.T, path string) string {
 	}
 	return string(b)
 }
-func writePendingsFile(t *testing.T, directory string, records ...string) {
+func writeNativeTestRequest(t *testing.T, directory, provider string) {
 	t.Helper()
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"provider": provider}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nativeTestProjection(t *testing.T, directory string, record map[string]any) nativeInteractionProjection {
+	t.Helper()
+	projection, err := readNativeInteractionProjection(directory, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return projection
+}
+
+func prepareNativeAnswerTest(t *testing.T, held nativeHeldQuestion, selection nativeSelection) (NativeAnswerCandidate, error) {
+	t.Helper()
+	return prepareNativeAnswer(held, nativeTestProjection(t, held.Directory, held.Record), selection)
+}
+
+func writePendingsFile(t *testing.T, directory, provider string, records ...string) {
+	t.Helper()
+	writeNativeTestRequest(t, directory, provider)
+	if _, err := os.Stat(filepath.Join(directory, "process.json")); os.IsNotExist(err) {
+		created, ok := proofcodec.ProcessCreationTime(os.Getpid())
+		if !ok {
+			t.Fatal("cannot observe fixture process")
+		}
+		if err := writeAtomicJSON(filepath.Join(directory, "process.json"), map[string]any{"pid": os.Getpid(), "started_at": created.Unix()}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	list := []any{}
 	for _, body := range records {
 		list = append(list, decodeTestJSON(t, body))
@@ -31,10 +64,18 @@ func writePendingsFile(t *testing.T, directory string, records ...string) {
 
 const cliPendingPermission = `{"connection":1,"method":"session/request_permission","options":[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"reject-once","name":"Reject","kind":"reject_once"}],"request_id":"41","status":"pending","summary":"permission for tool call call-9","updated_at":"2026-09-20T10:00:00Z"}`
 
+func runNativeRespondFlags(args []string, errout *bytes.Buffer, source string, confirm func(any) error) int {
+	flags, execute := NativeRespondFlags(errout, source, confirm, nil)
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return 2
+	}
+	return execute()
+}
+
 func respondCLI(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var errors bytes.Buffer
-	code := NativeRespond(args, &errors)
+	code := runNativeRespondFlags(args, &errors, "", nil)
 	return code, errors.String()
 }
 
@@ -44,7 +85,7 @@ func respondWithHost(t *testing.T, args ...string) (int, string) {
 
 func respondWithHostDisplay(t *testing.T, display func(string), args ...string) (int, string) {
 	t.Helper()
-	var candidate nativeAnswerCandidate
+	var candidate NativeAnswerCandidate
 	decision := ""
 	for i, arg := range args {
 		if arg == "--decision-file" && i+1 < len(args) {
@@ -58,30 +99,33 @@ func respondWithHostDisplay(t *testing.T, display func(string), args ...string) 
 	} else {
 		t.Fatal(err)
 	}
-	expected, err := confirmationMessage(candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
+	expected := confirmationMessage(candidate)
 	input, client, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { input.Close(); client.Close() })
+	t.Cleanup(func() {
+		input.Close()
+		client.Close()
+	})
 	host, output, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { host.Close(); output.Close() })
+	t.Cleanup(func() {
+		host.Close()
+		output.Close()
+	})
 	var errors, transportErrors bytes.Buffer
 	code := -1
 	done := make(chan int, 1)
 	go func() {
-		served := ServeTools(input, output, &transportErrors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		served := serveContextTools(input, output, &transportErrors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			var identity any
-			if name != "answer" || json.Unmarshal(arguments, &identity) != nil || !valuesEqual(identity, candidate.Pending["request_id"]) {
+			if name != "answer" || json.Unmarshal(arguments, &identity) != nil || !proofcodec.ValuesEqual(identity, candidate.Pending["request_id"]) {
 				return nil, fmt.Errorf("unexpected original answer call: %s %s", name, arguments)
 			}
-			code = NativeRespondWithConfirmation(args, &errors, "", confirm)
+			code = runNativeRespondFlags(args, &errors, "", confirm)
 			return code, nil
 		}, nil)
 		output.Close()
@@ -111,8 +155,12 @@ func respondWithHostDisplay(t *testing.T, display func(string), args ...string) 
 			display(textOf(params["message"]))
 		}
 		schema := objectOrEmpty(params["requestedSchema"])
-		if frame["method"] != "elicitation/create" || frame["id"] == nil || params["mode"] != "form" || params["message"] != expected || len(schema["properties"].(map[string]any)) != 0 || schema["required"] != nil {
+		if frame["method"] != "elicitation/create" || frame["id"] == nil || params["mode"] != "form" || params["message"] != expected {
 			t.Fatal("confirmation differs from the original native answer", frame)
+		}
+		properties := objectOrEmpty(schema["properties"])
+		if len(properties) != 0 || schema["required"] != nil {
+			t.Fatal("permission confirmation must follow the host's tool policy", frame)
 		}
 		if err := encoder.Encode(map[string]any{"id": frame["id"], "result": map[string]any{"action": "accept", "content": map[string]any{}}}); err != nil {
 			t.Fatal(err)
@@ -125,11 +173,11 @@ func respondWithHostDisplay(t *testing.T, display func(string), args ...string) 
 
 	return code, errors.String()
 }
-func prepareHeldTest(t *testing.T, directory string, position int, selection nativeSelection) (nativeAnswerCandidate, error) {
+func prepareHeldTest(t *testing.T, directory string, position int, selection nativeSelection) (NativeAnswerCandidate, error) {
 	t.Helper()
 	records, err := readNativePendings(directory)
 	if err != nil {
-		return nativeAnswerCandidate{}, err
+		return NativeAnswerCandidate{}, err
 	}
 	pending := []map[string]any{}
 	for _, raw := range records {
@@ -139,10 +187,23 @@ func prepareHeldTest(t *testing.T, directory string, position int, selection nat
 		}
 	}
 	if position < 1 || position > len(pending) {
-		return nativeAnswerCandidate{}, fmt.Errorf("select a current pending question")
+		return NativeAnswerCandidate{}, fmt.Errorf("select a current pending question")
 	}
-	return prepareNativeAnswer(nativeHeldQuestion{directory, pending[position-1]}, selection)
+	return prepareNativeAnswerTest(t, nativeHeldQuestion{directory, pending[position-1]}, selection)
 }
+func submitHeldQuestion(t *testing.T, directory string, selection nativeSelection, errout *bytes.Buffer) int {
+	t.Helper()
+	candidate, err := prepareHeldTest(t, directory, 1, selection)
+	if err == nil {
+		err = submitNativeAnswer(candidate, "original-host")
+	}
+	if err != nil {
+		errout.WriteString(err.Error())
+		return 1
+	}
+	return 0
+}
+
 func confirmHeldQuestion(t *testing.T, directory string, position int, selection nativeSelection, errout *bytes.Buffer) int {
 	t.Helper()
 	candidate, err := prepareHeldTest(t, directory, position, selection)
@@ -164,7 +225,7 @@ func TestNativeRespondPreparesAndConfirmsOriginalAnswer(t *testing.T) {
 	if err := os.MkdirAll(job, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writePendingsFile(t, job, cliPendingPermission)
+	writePendingsFile(t, job, "dsh", cliPendingPermission)
 	file := filepath.Join(run, "decision.json")
 	if code, errors := respondCLI(t, "--run", run, "--question", "1", "--choice", "1", "--save-decision", file); code != 0 {
 		t.Fatal(code, errors)
@@ -190,6 +251,33 @@ func TestNativeRespondPreparesAndConfirmsOriginalAnswer(t *testing.T) {
 	}
 }
 
+func TestNativeRespondRejectsDecisionReplacedDuringConfirmation(t *testing.T) {
+	f := newAnswerReceiptFixture(t, "dsh", 41)
+	path, original := f.prepare(1, 1, 1)
+	var stderr bytes.Buffer
+	code := runNativeRespondFlags([]string{"--decision-file", path}, &stderr, "original-host", func(value any) error {
+		if !proofcodec.ValuesEqual(value, original) {
+			t.Fatal("host received a different decision", value)
+		}
+		if code, message := respondCLI(t, "--run", f.run, "--choice", "2", "--save-decision", path); code != 0 {
+			t.Fatal(code, message)
+		}
+		return nil
+	})
+	if code == 0 || !strings.Contains(stderr.String(), "candidate changed") {
+		t.Fatal("confirmation survived replacement of its decision", code, stderr.String())
+	}
+	if _, err := os.Stat(nativeAnswerPath(f.job)); !os.IsNotExist(err) {
+		t.Fatal("queued a decision after the original file changed", err)
+	}
+	replacement, err := ReadNativeDecisionMaterial(path)
+	if err != nil || replacement.Pending["request_id"] != "41" || replacement.Selection.Choice != 2 {
+		t.Fatal("replacement did not retain the new choice", replacement, err)
+	}
+	f.submit(path, replacement.NativeAnswerCandidate)
+	requireAnswerReceipt(t, replacement.NativeAnswerCandidate, "queued")
+}
+
 func TestNativeRespondHostStreamPreservesJSONReadBoundary(t *testing.T) {
 	for _, size := range []int{511, 1535} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
@@ -204,6 +292,7 @@ func TestNativeRespondHostStreamPreservesJSONReadBoundary(t *testing.T) {
 				t.Fatal(len(frame), err)
 			}
 			job := t.TempDir()
+			writeNativeTestRequest(t, job, "dsh")
 			pending := objectOrEmpty(decodeTestJSON(t, cliPendingPermission))
 			pending["request_id"] = requestID
 			if err := writeAtomicJSON(nativePendingPath(job), []any{pending}); err != nil {
@@ -223,7 +312,7 @@ func TestNativeRespondHostStreamPreservesJSONReadBoundary(t *testing.T) {
 
 func TestNativeRespondCancelAndChangedQuestion(t *testing.T) {
 	job := t.TempDir()
-	writePendingsFile(t, job, cliPendingPermission)
+	writePendingsFile(t, job, "dsh", cliPendingPermission)
 	candidate, err := prepareHeldTest(t, job, 1, nativeSelection{Cancel: true})
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +343,7 @@ func TestNativeRespondCancelAndChangedQuestion(t *testing.T) {
 }
 func TestNativeAnswerRecordsConfirmationChannel(t *testing.T) {
 	job := t.TempDir()
-	writePendingsFile(t, job, cliPendingPermission)
+	writePendingsFile(t, job, "dsh", cliPendingPermission)
 	candidate, err := prepareHeldTest(t, job, 1, nativeSelection{Choice: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +368,7 @@ func TestNativeAnswerRecordsConfirmationChannel(t *testing.T) {
 }
 func TestNativeRespondSelectsOnlyDisplayedOptions(t *testing.T) {
 	job := t.TempDir()
-	writePendingsFile(t, job, cliPendingPermission)
+	writePendingsFile(t, job, "dsh", cliPendingPermission)
 	for _, selection := range []nativeSelection{{Choice: 3}, {Choice: 1, Cancel: true}, {}} {
 		if _, err := prepareHeldTest(t, job, 1, selection); err == nil {
 			t.Fatal(selection)
@@ -300,12 +389,16 @@ func TestNativeShowUsesSemanticQuestionNumbers(t *testing.T) {
 	if err := os.MkdirAll(job, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writePendingsFile(t, job, cliPendingPermission)
+	writePendingsFile(t, job, "dsh", cliPendingPermission)
 	var output, errors bytes.Buffer
-	if code := NativeShow([]string{"--run", run}, &output, &errors); code != 0 {
+	if code := NativeShow(run, &output, &errors); code != 0 {
 		t.Fatal(code, &errors)
 	}
-	if strings.Contains(output.String(), "request_id") || strings.Contains(output.String(), "allow-once") || strings.Contains(output.String(), "call-9") || !strings.Contains(output.String(), "Allow once") {
+	var questions []map[string]any
+	options := []any{map[string]any{"choice": 1, "label": "Allow once"}, map[string]any{"choice": 2, "label": "Reject"}}
+	if err := json.Unmarshal(output.Bytes(), &questions); err != nil || len(questions) != 1 ||
+		questions[0]["question"] != float64(1) || questions[0]["summary"] != "permission for tool call call-9" ||
+		!proofcodec.ValuesEqual(questions[0]["options"], options) || questions[0]["request_id"] != nil || strings.Contains(output.String(), "allow-once") {
 		t.Fatal(output.String())
 	}
 	if _, err := os.Stat(nativeAnswerPath(job)); !os.IsNotExist(err) {
@@ -315,37 +408,18 @@ func TestNativeShowUsesSemanticQuestionNumbers(t *testing.T) {
 
 func TestNativeFormEnumsUseOriginalFieldAndOptionValues(t *testing.T) {
 	record := map[string]any{"request_id": "original", "method": "mcpServer/elicitation/request", "mode": "form", "options": []any{map[string]any{"value": "accept"}}, "requestedSchema": map[string]any{"properties": map[string]any{"original-field": map[string]any{"type": "string", "title": "Choose a color", "enum": []any{"red", "blue"}}}}}
-	answer, err := assembleNativeAnswer(record, nativeSelection{Choice: 1, Values: []any{map[string]any{"choice": 2}}})
-	if err != nil || !valuesEqual(answer["answers"], map[string]any{"original-field": "blue"}) {
+	projection := registeredNativeImplementation(t, "codex").projectInteraction(record)
+	answer, err := assembleNativeAnswer(record, projection, nativeSelection{Choice: 1, Values: []any{map[string]any{"choice": 2}}})
+	if err != nil || !proofcodec.ValuesEqual(answer["answers"], map[string]any{"original-field": "blue"}) {
 		t.Fatal(answer, err)
 	}
-	if _, err := assembleNativeAnswer(record, nativeSelection{Choice: 1, Values: []any{"blue"}}); err == nil {
+	if _, err := assembleNativeAnswer(record, projection, nativeSelection{Choice: 1, Values: []any{"blue"}}); err == nil {
 		t.Fatal("raw known form value accepted")
 	}
-	view := nativeQuestionView(record, 1)
+	view := nativeQuestionView(record, projection, 1)
 	field := objectOrEmpty(listOf(view["fields"])[0])
-	if field["label"] != "Choose a color" || !valuesEqual(field["options"], []any{map[string]any{"choice": 1, "label": "red"}, map[string]any{"choice": 2, "label": "blue"}}) {
+	if field["label"] != "Choose a color" || !proofcodec.ValuesEqual(field["options"], []any{map[string]any{"choice": 1, "label": "red"}, map[string]any{"choice": 2, "label": "blue"}}) {
 		t.Fatal("form choices were not displayed", view)
-	}
-	run := t.TempDir()
-	job := filepath.Join(run, "jobs", "original")
-	if err := os.MkdirAll(job, 0700); err != nil {
-		t.Fatal(err)
-	}
-	record["status"], record["connection"] = "pending", 1
-	if err := writeAtomicJSON(nativePendingPath(job), []any{record}); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(run, "decision.json")
-	if code, errors := respondCLI(t, "--run", run, "--choice", "1", "--form-field", "1", "--form-choice", "2", "--save-decision", file); code != 0 {
-		t.Fatal(code, errors)
-	}
-	if code, errors := respondWithHost(t, "--decision-file", file); code != 0 {
-		t.Fatal(code, errors)
-	}
-	confirmed := objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
-	if !valuesEqual(confirmed["answers"], map[string]any{"original-field": "blue"}) {
-		t.Fatal("numeric form transport lost original value", confirmed)
 	}
 }
 
@@ -475,7 +549,7 @@ func TestInteractionUserInputPresentation(t *testing.T) {
 	if got := zcodeUserInputInteraction.summary(params); got != "Pick two: First?; Second?" {
 		t.Fatalf("summary = %q", got)
 	}
-	if !valuesEqual(zcodeUserInputInteraction.body(params), map[string]any{
+	if !proofcodec.ValuesEqual(zcodeUserInputInteraction.body(params), map[string]any{
 		"prompt": "Pick two", "questions": getOf(params, "questions")}) {
 		t.Fatalf("body = %s", mustCanonical(t, zcodeUserInputInteraction.body(params)))
 	}

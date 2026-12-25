@@ -1,9 +1,10 @@
-package validate
+package validate_test
 
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"os"
 	"os/exec"
@@ -59,6 +60,7 @@ func TestDSHPluginConfigureClientLifecycle(t *testing.T) {
 	cmd := exec.Command(node, filepath.Join("testdata", "dsh_plugin_client.test.mjs"), logFile)
 	cmd.Env = append(os.Environ(),
 		"FORMAL_GATES_FAKE_MCP=1",
+		"FORMAL_GATES_TEST_DSH_LAUNCHER="+binary,
 		"FAKE_MCP_LOG="+logFile,
 		"HOME="+home,
 		"USERPROFILE="+home,
@@ -67,8 +69,8 @@ func TestDSHPluginConfigureClientLifecycle(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	t.Logf("plugin client test output:\n%s", out)
 	log, _ := os.ReadFile(logFile)
+	t.Logf("control protocol:\n%s", log)
 	if err != nil {
-		t.Logf("control protocol:\n%s", log)
 		t.Fatalf("plugin client test failed: %v", err)
 	}
 	// The service knows it serves DSH, which selects DSH's installation when
@@ -92,6 +94,7 @@ func TestDSHPluginConfigureClientLifecycle(t *testing.T) {
 // fakeMCPService checks bidirectional JSON-RPC identities, liveness during
 // configuration and held control calls, and request-scoped cancellation.
 func fakeMCPService() {
+	displayPending := false
 	log := func(line string) {
 		path := os.Getenv("FAKE_MCP_LOG")
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -119,7 +122,28 @@ func fakeMCPService() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	pending := map[float64]bool{}
+	type routedControl struct{ original, parallel json.RawMessage }
+	controls := map[string]*routedControl{}
+	finish := func(id json.RawMessage, value string) {
+		send(map[string]any{"id": id, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": value}}}})
+	}
+	displays := map[string]json.RawMessage{}
+	display := func(id json.RawMessage, session, receipt string) {
+		key := "display:" + string(id)
+		displays[key] = id
+		send(map[string]any{"id": key, "method": harness.NativeConfirmationDisplay, "params": map[string]any{
+			"session": session, "receipt": receipt, "body": "完整正文。\n\n下一段。",
+		}})
+	}
+	nativeControl := func(mode string, id json.RawMessage) {
+		send(map[string]any{"id": "reverse:" + mode, "method": "formal-gates/nativeControl", "params": map[string]any{
+			"root": "/same-project", "run": 1, "candidate": 7, "summary": mode, "_meta": map[string]any{
+				"formal-gates/related-request-id": map[string]any{"request": id, "control": "reverse:" + mode},
+			},
+		}})
+	}
 	for scanner.Scan() {
+		log("RPC " + scanner.Text())
 		var frame struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
@@ -134,7 +158,16 @@ func fakeMCPService() {
 		case "":
 			var id string
 			_ = json.Unmarshal(frame.ID, &id)
-			if next, ok := pingReplies[id]; ok {
+			if original, ok := displays[id]; ok {
+				delete(displays, id)
+				if len(frame.Error) != 0 {
+					send(map[string]any{"id": original, "error": frame.Error})
+				} else if string(frame.Result) != `{"ok":true}` {
+					fail(original, "session did not accept its own display")
+				} else {
+					finish(original, "waiting for display")
+				}
+			} else if next, ok := pingReplies[id]; ok {
 				delete(pingReplies, id)
 				if string(frame.Result) != "{}" || len(frame.Error) != 0 {
 					log(fmt.Sprintf("PING_REJECTED %s %s", id, scanner.Bytes()))
@@ -148,9 +181,30 @@ func fakeMCPService() {
 				}
 				_ = json.Unmarshal(frame.Error, &response)
 				log(fmt.Sprintf("UNKNOWN_REPLY %d", response.Code))
+			} else if mode, found := strings.CutPrefix(id, "reverse:"); found {
+				control := controls[mode]
+				log("REVERSE " + mode + " " + string(scanner.Bytes()))
+				if mode != "completed" && mode != "cancelled" {
+					finish(control.original, "original complete")
+				}
+				if mode != "parallel-finished" {
+					finish(control.parallel, "parallel complete")
+				}
 			}
 		case "initialize":
 			log(fmt.Sprintf("INIT %s", frame.ID))
+			var init struct {
+				Capabilities struct {
+					Experimental map[string]struct {
+						Provider string
+						Version  int
+					}
+				}
+			}
+			_ = json.Unmarshal(frame.Params, &init)
+			if capability := init.Capabilities.Experimental[harness.NativeConfirmationDisplay]; capability.Provider == host.DeepSeek && capability.Version == 2 {
+				log("NATIVE_DISPLAY advertised")
+			}
 			ping("ping-initialize", func() {
 				send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(frame.ID), "result": map[string]any{
 					"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "fake", "version": "1"},
@@ -159,9 +213,16 @@ func fakeMCPService() {
 		case "tools/list":
 			log(fmt.Sprintf("LIST %s", frame.ID))
 			ping("ping-discovery", func() {
+				schema := func(properties map[string]any) any {
+					return map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+				}
+				root := map[string]any{"type": "string"}
 				send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(frame.ID), "result": map[string]any{"tools": []any{
-					map[string]any{"name": "configure", "description": "fake configure", "inputSchema": map[string]any{"type": "object"}},
-					map[string]any{"name": "confirm_control", "description": "fake confirm", "inputSchema": map[string]any{"type": "object"}},
+					map[string]any{"name": "configure", "description": "fake configure", "inputSchema": schema(map[string]any{"root": root, "force": map[string]any{"type": "boolean"}, "hold": map[string]any{"type": "boolean"}})},
+					map[string]any{"name": "confirm_control", "description": "fake confirm", "inputSchema": schema(map[string]any{"root": root, "candidate": map[string]any{"type": "integer"}})},
+					map[string]any{"name": "program_source", "description": "fake source", "inputSchema": schema(map[string]any{})},
+					map[string]any{"name": "confirm_native", "description": "fake native answer", "inputSchema": schema(map[string]any{"root": root, "material": map[string]any{"type": "string"}})},
+					map[string]any{"name": "worker", "description": "fake worker", "inputSchema": schema(map[string]any{"root": root, "operation": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}})},
 				}}})
 			})
 		case "tools/call":
@@ -173,7 +234,15 @@ func fakeMCPService() {
 					Force     bool   `json:"force"`
 					Hold      bool   `json:"hold"`
 					Root      string `json:"root"`
+					Parent    string `json:"parent"`
+					Material  string `json:"material"`
+					Receipt   string `json:"receipt"`
 					Candidate int    `json:"candidate"`
+					Operation string `json:"operation"`
+					Details   struct {
+						Mode    string
+						Subject string
+					} `json:"arguments"`
 				} `json:"arguments"`
 				Metadata struct {
 					Owner struct {
@@ -181,11 +250,92 @@ func fakeMCPService() {
 						Transcript string `json:"transcript"`
 						Provider   string `json:"provider"`
 					} `json:"formal-gates/owner"`
+					RelatedID float64 `json:"formal-gates/related-request-id"`
+					CallID    string  `json:"formal-gates/call-id"`
 				} `json:"_meta"`
 			}
 			_ = json.Unmarshal(frame.Params, &params)
 			log(fmt.Sprintf("CALL %v name=%s root=%s", id, params.Name, params.Arguments.Root))
+			if params.Name == "worker" && params.Arguments.Operation == "operations" {
+				if params.Arguments.Root != "/project" || params.Arguments.Parent != "session-1" ||
+					params.Metadata.Owner.Session != params.Arguments.Parent || params.Metadata.CallID != "" {
+					fail(frame.ID, "automatic display lost its original parent")
+					continue
+				}
+				display(frame.ID, params.Arguments.Parent, "automatic-receipt")
+				continue
+			}
+			if params.Name == "worker" && params.Arguments.Operation == "control-routing" {
+				mode := params.Arguments.Details.Mode
+				if params.Arguments.Root != "/same-project" || params.Metadata.CallID != "same-provider-call" || params.Metadata.RelatedID != id {
+					fail(frame.ID, "control request identity changed")
+					continue
+				}
+				switch params.Arguments.Details.Subject {
+				case "original":
+					controls[mode] = &routedControl{original: frame.ID}
+					if mode == "completed" {
+						finish(frame.ID, "original complete")
+					}
+					log("ORIGINAL " + mode)
+				case "parallel":
+					control := controls[mode]
+					control.parallel = frame.ID
+					if mode == "parallel-finished" {
+						finish(frame.ID, "parallel complete")
+					}
+					if mode != "cancelled" {
+						nativeControl(mode, control.original)
+					}
+					log("PARALLEL " + mode)
+				default:
+					fail(frame.ID, "unknown routing subject")
+				}
+				continue
+			}
+			if params.Name == "worker" {
+				send(map[string]any{"id": frame.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": string(frame.Params)}}}})
+				continue
+			}
+			if params.Name == "program_source" {
+				var original struct {
+					Arguments json.RawMessage `json:"arguments"`
+				}
+				_ = json.Unmarshal(frame.Params, &original)
+				if err := harness.StrictDecode(original.Arguments, &struct{}{}); err != nil {
+					fail(frame.ID, err.Error())
+					continue
+				}
+				send(map[string]any{"id": frame.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "original program source"}}}})
+				continue
+			}
+			if params.Name == "confirm_native" {
+				if params.Arguments.Material == "" || params.Metadata.Owner.Session != "session-1" {
+					fail(frame.ID, "original native material or caller is missing")
+					continue
+				}
+				var original struct {
+					Arguments json.RawMessage `json:"arguments"`
+				}
+				_ = json.Unmarshal(frame.Params, &original)
+				send(map[string]any{"id": frame.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": string(original.Arguments)}}}})
+				continue
+			}
 			if params.Name == "confirm_control" {
+				if params.Arguments.Root == "/project" {
+					switch params.Arguments.Candidate {
+					case 8:
+						display(frame.ID, "session-1", "disconnected-receipt")
+						continue
+					case 9:
+						displayPending = true
+						display(frame.ID, "session-1", "original-receipt")
+						continue
+					case 10:
+						display(frame.ID, "foreign", "foreign-receipt")
+						continue
+					}
+				}
 				if params.Arguments.Root != "/project" || params.Arguments.Candidate != 3 || params.Metadata.Owner.Session != "session-1" || params.Metadata.Owner.Transcript != "" || params.Metadata.Owner.Provider != "" {
 					fail(frame.ID, "original control identity changed")
 					continue
@@ -195,6 +345,23 @@ func fakeMCPService() {
 				ping("ping-held-control", func() {
 					send(map[string]any{"jsonrpc": "2.0", "id": "unknown-method", "method": "unsupported/method"})
 				})
+				continue
+			}
+			if params.Name == "record_confirmation_display" {
+				if params.Metadata.Owner.Session != "session-1" ||
+					params.Metadata.Owner.Provider != "deepseek-harness" || params.Metadata.CallID != "" {
+					fail(frame.ID, "display receipt identity changed")
+					continue
+				}
+				if params.Arguments.Receipt != "original-receipt" || !displayPending {
+					send(map[string]any{"id": frame.ID, "result": map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": "null"}}, "isError": false,
+						"_meta": map[string]any{"formal-gates/confirmation": map[string]string{"status": "inactive"}},
+					}})
+					continue
+				}
+				displayPending = false
+				display(frame.ID, "session-1", "next-receipt")
 				continue
 			}
 			if params.Name != "configure" || !params.Arguments.Force {
@@ -220,6 +387,10 @@ func fakeMCPService() {
 				RequestID float64 `json:"requestId"`
 			}
 			_ = json.Unmarshal(frame.Params, &params)
+			if control := controls["cancelled"]; control != nil && string(control.original) == fmt.Sprint(params.RequestID) {
+				nativeControl("cancelled", control.original)
+				continue
+			}
 			if pending[params.RequestID] {
 				delete(pending, params.RequestID)
 				log(fmt.Sprintf("CANCELLED %v", params.RequestID))

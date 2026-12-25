@@ -1,0 +1,553 @@
+{
+ "input": {
+  "inputCodec": "codec.any.in",
+  "outputCodec": "codec.any.out",
+  "runId": "run",
+  "handler": "engine.qa.review.rationale.v2",
+  "provider": "codex",
+  "pending": {
+   "actionId": "review",
+   "attemptId": "attempt"
+  },
+  "requirementDocument": {
+   "requirements": [
+    {
+     "id": "REQ-001",
+     "requirement": "`node labels.mjs <输入文件>` 按 UTF-8 读取文件，把每个非空白行按现有标签规则转换（去掉前后空白并转为大写），每行向标准输出写一行文字，不带 JSON 结构，顺序与原文件一致。空白行跳过。Windows 换行和 Unix 换行的文件结果相同。"
+    },
+    {
+     "id": "REQ-002",
+     "requirement": "加上 `--unique` 时，转换后相同的标签只保留第一次出现的那一行。不加时重复行照常输出。"
+    },
+    {
+     "id": "REQ-003",
+     "requirement": "加上 `--out <输出文件>` 时，结果写入该文件，标准输出为空。输出文件可以就是输入文件。写入中途失败时，原来的输出文件内容保持不变，目录里不留下临时文件。"
+    },
+    {
+     "id": "REQ-004",
+     "requirement": "错误时标准输出为空，标准错误只有一行说明，不输出调用栈。参数错误退出码为 2，读写失败退出码为 1。选项可以写在输入文件之前或之后。"
+    }
+   ]
+  },
+  "validation": {
+   "handler": "engine.qa.review.rationale.v2",
+   "reviewScope": "AFFECTED",
+   "manifest": {
+    "binding": {
+     "runId": "run",
+     "requirementRevision": "requirement",
+     "solutionRevision": "solution",
+     "reviewKind": "BLACKBOX",
+     "routeScope": "route",
+     "topologyScope": "topology"
+    },
+    "sources": [
+     "REQ-001",
+     "REQ-002",
+     "REQ-003",
+     "REQ-004"
+    ],
+    "points": [
+     {
+      "pointId": "AC-001",
+      "observableBehavior": "文件内容为 ` abc `、空行、`Def` 三行时，标准输出依次是 `ABC` 和 `DEF` 两行，标准错误为空，退出码为 0。",
+      "oracle": "文件内容为 ` abc `、空行、`Def` 三行时，标准输出依次是 `ABC` 和 `DEF` 两行，标准错误为空，退出码为 0。"
+     },
+     {
+      "pointId": "AC-002",
+      "observableBehavior": "同样内容改用 Windows 换行，且最后一行没有换行符时，输出与 AC-001 完全相同。",
+      "oracle": "同样内容改用 Windows 换行，且最后一行没有换行符时，输出与 AC-001 完全相同。"
+     },
+     {
+      "pointId": "AC-003",
+      "observableBehavior": "文件为空或只有空白行时，标准输出为空，标准错误为空，退出码为 0。",
+      "oracle": "文件为空或只有空白行时，标准输出为空，标准错误为空，退出码为 0。"
+     },
+     {
+      "pointId": "AC-004",
+      "observableBehavior": "文件内容为 `abc`、`ABC `、`x` 三行时，加 `--unique` 输出 `ABC`、`X` 两行；不加时输出 `ABC`、`ABC`、`X` 三行。",
+      "oracle": "文件内容为 `abc`、`ABC `、`x` 三行时，加 `--unique` 输出 `ABC`、`X` 两行；不加时输出 `ABC`、`ABC`、`X` 三行。"
+     },
+     {
+      "pointId": "AC-005",
+      "observableBehavior": "`node labels.mjs in.txt --out out.txt` 成功后，`out.txt` 的内容与不加 `--out` 时的标准输出逐字节相同，标准输出和标准错误为空，退出码为 0。",
+      "oracle": "`node labels.mjs in.txt --out out.txt` 成功后，`out.txt` 的内容与不加 `--out` 时的标准输出逐字节相同，标准输出和标准错误为空，退出码为 0。"
+     },
+     {
+      "pointId": "AC-006",
+      "observableBehavior": "`node labels.mjs in.txt --out in.txt` 成功后，`in.txt` 变为转换结果，内容完整。",
+      "oracle": "`node labels.mjs in.txt --out in.txt` 成功后，`in.txt` 变为转换结果，内容完整。"
+     },
+     {
+      "pointId": "AC-010",
+      "observableBehavior": "`--out` 指向一个已存在的目录，使最后的替换失败时，标准输出为空，标准错误是一行以 `error: ` 开头的说明，退出码为 1，该目录及其中的文件不变，它所在的目录里没有多出临时文件。输入文件不存在而 `--out` 指向已有文件时，该文件内容不变。",
+      "oracle": "`--out` 指向一个已存在的目录，使最后的替换失败时，标准输出为空，标准错误是一行以 `error: ` 开头的说明，退出码为 1，该目录及其中的文件不变，它所在的目录里没有多出临时文件。输入文件不存在而 `--out` 指向已有文件时，该文件内容不变。"
+     },
+     {
+      "pointId": "AC-007",
+      "observableBehavior": "缺少输入文件、多给一个文件参数、`--out` 后面没有文件名、出现未知选项时，标准错误是一行 `usage: node labels.mjs <input> [--unique] [--out <file>]`，退出码为 2。",
+      "oracle": "缺少输入文件、多给一个文件参数、`--out` 后面没有文件名、出现未知选项时，标准错误是一行 `usage: node labels.mjs <input> [--unique] [--out <file>]`，退出码为 2。"
+     },
+     {
+      "pointId": "AC-008",
+      "observableBehavior": "输入文件不存在时，标准错误是一行以 `error: ` 开头的说明，退出码为 1，且不创建输出文件。",
+      "oracle": "输入文件不存在时，标准错误是一行以 `error: ` 开头的说明，退出码为 1，且不创建输出文件。"
+     },
+     {
+      "pointId": "AC-009",
+      "observableBehavior": "现有命令 `node label.mjs \" abc \"` 的输出、错误提示和退出码与现在完全相同。",
+      "oracle": "现有命令 `node label.mjs \" abc \"` 的输出、错误提示和退出码与现在完全相同。"
+     },
+     {
+      "pointId": "AC-011",
+      "observableBehavior": "`--unique` 和 `--out out.txt` 写在输入文件之前与写在之后，`out.txt` 的内容、标准输出、标准错误和退出码都相同，退出码为 0。",
+      "oracle": "`--unique` 和 `--out out.txt` 写在输入文件之前与写在之后，`out.txt` 的内容、标准输出、标准错误和退出码都相同，退出码为 0。"
+     }
+    ],
+    "cases": [
+     {
+      "caseId": "case-1"
+     },
+     {
+      "caseId": "case-2"
+     },
+     {
+      "caseId": "case-3"
+     },
+     {
+      "caseId": "case-4"
+     },
+     {
+      "caseId": "case-5"
+     },
+     {
+      "caseId": "case-6"
+     },
+     {
+      "caseId": "case-7"
+     },
+     {
+      "caseId": "case-8"
+     },
+     {
+      "caseId": "case-9"
+     },
+     {
+      "caseId": "case-10"
+     },
+     {
+      "caseId": "case-11"
+     },
+     {
+      "scenario": "BOUNDARY",
+      "caseId": "case-12",
+      "publicEntry": "候选版本：`node label.mjs \" abc \"` 与 `node label.mjs`，初始工作目录为候选源目录；基准版本：同样两条命令，在 FORMAL_GATES_QA_WORK_DIR/base 中运行。",
+      "preconditions": "可以在基准版本和候选版本分别运行同一 label.mjs 命令；基准版本为 HEAD~1 中的 label.mjs，由第 1 步复制到 FORMAL_GATES_QA_WORK_DIR/base 后运行；候选版本在初始工作目录（候选源目录）运行；命令按公开参数传入，不改写。",
+      "steps": "1. 将 HEAD~1 中的 label.mjs 复制到 FORMAL_GATES_QA_WORK_DIR/base/label.mjs（第 1 步 operation）。2. 在候选版本运行两条命令，分别记录 stdout 字节、stderr 字节、退出码。3. 在基准版本运行同样两条命令，分别记录同样三项。4. 逐项比较两版本结果（四组 stdout、stderr 字节与退出码须两两相同）。",
+      "oracle": "两版本每条命令的 stdout、stderr 字节和退出码完全相同。失败信号：任一项不同，包括错误提示文字或退出码变化。",
+      "operations": [
+       {
+        "kind": "SHELL",
+        "command": "sh -c 'mkdir -p \"$FORMAL_GATES_QA_WORK_DIR/base\" && git show HEAD~1:label.mjs > \"$FORMAL_GATES_QA_WORK_DIR/base/label.mjs\"'"
+       },
+       {
+        "kind": "ARGV",
+        "argv": [
+         "node",
+         "label.mjs",
+         " abc "
+        ]
+       },
+       {
+        "kind": "ARGV",
+        "argv": [
+         "node",
+         "label.mjs"
+        ]
+       },
+       {
+        "kind": "SHELL",
+        "command": "sh -c 'cd \"$FORMAL_GATES_QA_WORK_DIR/base\" && node label.mjs \" abc \"'"
+       },
+       {
+        "kind": "SHELL",
+        "command": "sh -c 'cd \"$FORMAL_GATES_QA_WORK_DIR/base\" && node label.mjs'"
+       }
+      ]
+     },
+     {
+      "caseId": "case-13"
+     },
+     {
+      "scenario": "BOUNDARY",
+      "caseId": "case-14",
+      "publicEntry": "命令行 `node labels.mjs in.txt`。",
+      "preconditions": "专用目录中有 in.txt，字节为：TAB、space、`a` `b` space `c` `d`、TAB、LF；TAB LF；space `c` LF（UTF-8，LF 换行）。即三行为 ` \\tab cd\\t`（去掉前后空白后为 `ab cd`，内部单个空格保留）、制表符空行、` c`。",
+      "steps": "1. 写入 in.txt。2. 运行命令，记录 stdout 字节、stderr 字节、退出码。",
+      "oracle": "stdout 逐字节为 `AB CD` LF `C` LF；stderr 为空；退出码为 0。失败信号：首尾空白未去掉、内部空格被删除、只跳过了纯空白行而输出空行、大小写未转换、stderr 非空。"
+     },
+     {
+      "caseId": "case-15"
+     },
+     {
+      "scenario": "FAILURE",
+      "caseId": "case-16",
+      "publicEntry": "命令行 `node labels.mjs in.txt --out out.txt`，初始工作目录为专用目录。",
+      "preconditions": "专用目录中有 in.txt（用例 1 内容）；out.txt 为已有普通文件，字节为 `old` LF；随后用 `attrib +R out.txt` 将 out.txt 设为只读，使写入结果后的替换失败（正常可达的构造）。",
+      "steps": "1. 写入 in.txt，写入 out.txt（字节 `old` LF）。2. 运行 `attrib +R out.txt`，记录退出码。3. 列出工作目录文件（`cmd /c dir /b /a`），记录为运行前列表。4. 运行 `node labels.mjs in.txt --out out.txt`，记录 stdout 字节、stderr 全部内容、退出码。5. 读取 out.txt 全部字节。6. 再次列出工作目录文件，与第 3 步比较。7. 运行 `attrib -R out.txt` 清除只读属性。",
+      "oracle": "stdout 为 0 字节；stderr 为一行，以 `error: ` 开头，无调用栈；退出码为 1；out.txt 字节仍为 `old` LF；工作目录的文件列表与运行前相同（无临时文件残留）。失败信号：out.txt 被改写、清空或字节不同；stdout 非空；stderr 多行或含调用栈；退出码非 1；目录中出现多余文件。"
+     }
+    ],
+    "edges": [
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-001",
+      "caseId": "case-1"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-001",
+      "caseId": "case-14"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-002",
+      "caseId": "case-2"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-001",
+      "pointId": "AC-003",
+      "caseId": "case-3"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-002",
+      "pointId": "AC-004",
+      "caseId": "case-4"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-002",
+      "pointId": "AC-004",
+      "caseId": "case-5"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-005",
+      "caseId": "case-6"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-005",
+      "caseId": "case-15"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-006",
+      "caseId": "case-7"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-007",
+      "caseId": "case-10"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-008",
+      "caseId": "case-11"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-009",
+      "caseId": "case-12"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-004",
+      "pointId": "AC-011",
+      "caseId": "case-13"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-010",
+      "caseId": "case-8"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-010",
+      "caseId": "case-9"
+     },
+     {
+      "reviewKind": "BLACKBOX",
+      "sourceId": "REQ-003",
+      "pointId": "AC-010",
+      "caseId": "case-16"
+     }
+    ]
+   },
+   "sourcePoints": [
+    {
+     "sourceId": "REQ-001",
+     "pointId": "AC-001"
+    },
+    {
+     "sourceId": "REQ-001",
+     "pointId": "AC-002"
+    },
+    {
+     "sourceId": "REQ-001",
+     "pointId": "AC-003"
+    },
+    {
+     "sourceId": "REQ-002",
+     "pointId": "AC-004"
+    },
+    {
+     "sourceId": "REQ-003",
+     "pointId": "AC-005"
+    },
+    {
+     "sourceId": "REQ-003",
+     "pointId": "AC-006"
+    },
+    {
+     "sourceId": "REQ-003",
+     "pointId": "AC-010"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-007"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-008"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-009"
+    },
+    {
+     "sourceId": "REQ-004",
+     "pointId": "AC-011"
+    }
+   ],
+   "carriedReview": {
+    "sourceDecisions": [
+     {
+      "id": "REQ-002",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     }
+    ],
+    "pointDecisions": [
+     {
+      "id": "AC-002",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-003",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-004",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-005",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-006",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-007",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-008",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "AC-011",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     }
+    ],
+    "caseDecisions": [
+     {
+      "id": "case-1",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-2",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-3",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-4",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-5",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-6",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-7",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-8",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-9",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-10",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-11",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-13",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     },
+     {
+      "id": "case-15",
+      "status": "PASS",
+      "reason": "沿用的结论",
+      "inherited": true
+     }
+    ]
+   }
+  }
+ },
+ "submission": {
+  "caseDecisions": [
+   {
+    "entry": 12,
+    "status": "PASS",
+    "reason": "对应 AC-009（现有 `node label.mjs \" abc \"` 的输出、错误提示和退出码与现在相同）。候选版本与基准版本（HEAD~1 的 label.mjs，经操作 1 复制到工作目录副本）各运行正常参数和无参数两条命令，比较 stdout 字节、stderr 字节、退出码。基准版本自包含，复制单个文件即可运行。操作 1 只是复制准备，验证由操作 2 至 5 完成。",
+    "evidence": "操作 2、3 在候选源目录取得候选版本的 stdout/stderr 字节和退出码；操作 4、5 在副本目录取得基准版本的同类结果。两组结果逐项比较，任一项不同即判失败。"
+   },
+   {
+    "entry": 14,
+    "status": "FAIL",
+    "reason": "用例要求 in.txt 为含 TAB、空格的精确字节，但步骤只写“1. 写入 in.txt”，operations 为空，没有任何声明的准备操作能写出这些字节。执行者不能自行执行 shell，因此前态无法建立，用例不可执行。",
+    "basis": "文件内容为 ` abc `、空行、`Def` 三行时，标准输出依次是 `ABC` 和 `DEF` 两行，标准错误为空，退出码为 0。",
+    "deferralImpact": "REQ-001 要求去掉前后空白并跳过空白行。若 TAB 与空格组成的空白行或首尾制表符处理有误，现有用例无法发现。",
+    "evidence": "cases[14] 的 preconditions 指定了精确字节，steps 第 1 步为“写入 in.txt”，operations 为 []，sharedSteps 为 []。执行者没有任何声明的命令可以写出这些字节，也不得自行执行 shell，因此准备失败无法被识别，前态不可达。",
+    "suggestedChange": "在用例 14 中增加一个声明的准备操作，例如 ARGV `node -e` 按转义写出精确字节到 $FORMAL_GATES_QA_WORK_DIR 下的 in.txt，并说明准备失败的识别方式（非 0 退出码）。验证仍用 `node labels.mjs in.txt`，记录 stdout 字节、stderr 字节和退出码。"
+   },
+   {
+    "entry": 16,
+    "status": "FAIL",
+    "reason": "用例需要先写入 in.txt 和字节为 old LF 的 out.txt，再用 `attrib +R out.txt` 设为只读，再运行主命令。但 operations 为 []，步骤里的写文件、`attrib +R`、`cmd /c dir /b /a`、`attrib -R` 都只是文字说明，没有定义为可执行的 ARGV/SHELL 操作。程序不会执行它们，执行者也不得自行执行 shell，只读前态无法建立。此外主命令与列目录步骤没有声明专用工作目录的定位方式，而 ARGV/SHELL 的初始 cwd 是候选源目录。",
+    "basis": "`--out` 指向一个已存在的目录，使最后的替换失败时，标准输出为空，标准错误是一行以 `error: ` 开头的说明，退出码为 1，该目录及其中的文件不变，它所在的目录里没有多出临时文件。",
+    "deferralImpact": "这是 REQ-003 “写入中途失败保持原文件不变且不留临时文件”的唯一一个真实失败用例，其前态无法由执行者按声明步骤建立，因此该行为未能验证。",
+    "evidence": "cases[16] 的 operations 为 []，steps 第 2、3、6、7 步中的 `attrib +R`、`cmd /c dir /b /a`、`attrib -R` 为未声明的命令；steps 第 1 步的写文件无准备操作。程序只执行已声明的操作，而这些步骤不会被执行。",
+    "suggestedChange": "将写入 in.txt、写入 out.txt、`attrib +R out.txt`、列目录、主命令、`attrib -R out.txt` 各自声明为带完整参数的 ARGV 或 SHELL 操作，并明确每条在 $FORMAL_GATES_QA_WORK_DIR 中执行（例如 SHELL `sh -c 'cd \"$FORMAL_GATES_QA_WORK_DIR\" && ...'`），并指定准备失败的识别方式。"
+   }
+  ],
+  "pointDecisions": [
+   {
+    "entry": 1,
+    "status": "PASS",
+    "reason": "对应 AC-001：空白、空行与 Def 的基本转换、去空白、跳过空行、大写。用例 1 覆盖标准输出、标准错误和退出码。假定用例 1 成立，本项覆盖充分。",
+    "evidence": "用例 1 的操作在初始工作目录运行标准输出、标准错误和退出码，与 coverage 1 的原文判据一致。"
+   },
+   {
+    "entry": 7,
+    "status": "PASS",
+    "reason": "对应 REQ-003 中 AC-010 的失败路径：目录替换失败时的 error 行、退出码 1、目录不变与无临时文件，以及输入不存在时已有输出文件保持不变。用例 8 覆盖目录替换失败，用例 9 覆盖输入不存在时的 out.txt。假定这些用例成立。",
+    "evidence": "由用例 8 与 9 的运行结果证明。用例 16 的真实写入中途失败当前 FAIL，故本项不得以用例 16 作为证据。"
+   },
+   {
+    "entry": 10,
+    "status": "PASS",
+    "reason": "对应 AC-009：现有命令 `node label.mjs \" abc \"` 的输出与退出码与基准版本相同。用例 12 逐项比较候选与基准版本的 stdout、stderr 字节和退出码。",
+    "evidence": "候选与基准各运行两条命令（操作 2、3 与 4、5），比较结果一致。"
+   }
+  ],
+  "sourceDecisions": [
+   {
+    "entry": 1,
+    "status": "PASS",
+    "reason": "REQ-001 的各验收点（AC-001 至 AC-003）由用例 1、2、3 与 14 覆盖：空白与空行的转换、CRLF 与无末尾换行的等价、空文件与纯空白文件的空输出。假定这些用例成立，集合覆盖充分。"
+   },
+   {
+    "entry": 3,
+    "status": "PASS",
+    "reason": "REQ-003 的 AC-005、AC-006、AC-010 由用例 6、7、8、9 覆盖：写入结果与标准输出逐字节相同、输出文件可与输入文件相同、目录替换失败时原文件不变且无临时文件残留。写入中途失败的真实处理依赖用例 16，该用例当前 FAIL，需要其修改后再核。"
+   },
+   {
+    "entry": 4,
+    "status": "PASS",
+    "reason": "REQ-004 的 AC-007、AC-008、AC-009、AC-011 由用例 10、11、12、13 覆盖：四种参数错误的 usage 行与退出码 2，输入不存在时的 error 行与退出码 1 且不建输出文件，现有 label.mjs 行为不变，选项写在输入文件前后结果一致。假定这些用例成立，集合覆盖充分。"
+   }
+  ]
+ }
+}

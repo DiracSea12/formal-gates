@@ -64,3 +64,13 @@
 - “砍掉定义编译器，Go 编译器可免费替代”——局部不变量可交给类型系统，全局图性质不可；
 - “阶段 0 的 `future.go` 证明定义必须以数据为 authoring source”——它只证明最终必须存在可序列化、可摘要、可版本绑定的定义制品；
 - 3–5k / 4–6k / 5–8k 等行数估计——无 WBS 依据，仅为对话中的体量比较，不构成任何验收或决策依据；
+
+## 修订（2026-11-06，机主确认）
+
+机主决定：“如果已有替代的功能方案，那就都删”。经全仓消费者核实后，删除没有真实生产定义消费者的 `DurableStep`、`HumanAskStep`、`ParallelStep`（parallel/join）及其 authoring、compiler、encoder、decision、protocol 路径、测试示例和对应测试。只为这些变体存在的幂等键策略、join/并行失败策略、并行组图校验，以及 registry 的 `reconciler`、`askKind` 槽位一并删除；真实 worker 使用的 `FailureClass` 失败分类保留。执行变体仅保留 `AgentStep`、`HostActionStep`、`LocalStep`，封闭 registry 保留 handler、predicate、codec、schema、operation 五类槽位。`CompileDiagnostic` 与 `MISSING_ENGINE_ADAPTER` 诊断机制没有替代方案，继续保留。
+
+替代能力由现有归属者承担：批次/分片并行由引擎按已确认的开发计划与并发上限动态派发；用户确认由引擎运行时生成的 `PendingAsk` 经对话或专用确认窗口处理；外部副作用由 `HostActionStep` 加原生回执对账承担。不新增另一套步骤变体、registry 或调度路径。
+
+本节修订决策 2、3、7 及“编译制品与节点映射”中涉及已删除变体的表述：步骤权限仍由保留的变体派生；并行组 join/failure 不再属于 compiled definition 的图校验、节点步骤子序列或 DefinitionDigest 内容，动态并行继续受已确认计划与运行时调度约束；registry 不再要求 `ReconcileID`、`AskKindID`。决策 10 的“无 request/schema 的 human wait”“无 join/failure policy 的并行组”“无幂等/reconcile 的副作用”三类拒绝随对应变体删除而不再适用。其余五类拒绝保留：不可达 step/非法循环、无类型 I/O、自然语言-only pre/postcondition、缺合法 reason 的 AGENT/HOST、未绑定 definition version。
+
+“开工前六种代表性 step spike”约束已完成历史使命，不再要求执行或保留六种变体示例。独立验收继续覆盖保留变体的制品 freshness、稳定编码、身份绑定、registry 解析和 constructor/compiler 拦截；涉及 join/failure/reconcile 专有字段的变更与 mutation 检查随变体删除而不再适用。

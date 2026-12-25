@@ -1,80 +1,79 @@
 package harness
 
 import (
+	"context"
 	"fmt"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/vcs"
 	"io"
+
+	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/host"
 )
 
 // ExecutionServices explicitly carries the engine-owned execution boundary.
 // Native adapters receive the same services during ordinary turns and recovery.
 type ExecutionServices struct {
-	Admit          func(string, map[string]any) (func(), error)
-	AdmitWorkspace func(string, map[string]any) (vcs.RuntimeFiles, func(), error)
-	ClaimMessage   func(string, string, bool) (*protocol.TaskMessage, error)
-	ReceiptMessage func(string, protocol.TaskMessage) error
-	Messages       func(string, string, int) ([]protocol.TaskMessage, error)
-	EvidenceWindow func(string, string) (func(), error)
-	Payload        func(string, string, protocol.TaskMessage) ([]byte, error)
+	hostWorker *hostWorkerRead
+	// HostProcess is the native host this service works for. A successor keeps
+	// the host of the service that starts it. Zero means no host is connected.
+	HostProcess     int
+	ResolveWorker   func(context.Context, string, string, host.Call) (workflow.ExecutionOperation, error)
+	Observed        func(context.Context, string, ...string) error
+	TurnBoundary    func(context.Context, string, workflow.ExecutionObservation) (workflow.ExecutionTurnClaim, error)
+	Reference       func(string) (workflow.NativeHandle, error)
+	Context         func(string) (workflow.WorkerInput, error)
+	WorkspacePaths  func(map[string]any) ([]string, error)
+	RecordWrites    func(string, map[string]any, []string) error
+	RecordToolWrite func(string, map[string]any, map[string]any) error
+	AdmitWorkspace  func(string, map[string]any) (worker.WorkspaceAccess, error)
+	ClaimMessage    func(string, string, bool) (*workflow.TaskMessage, error)
+	ReceiptMessage  func(string, string, workflow.TaskMessageDelivery) error
+	Messages        func(string, string, int) ([]workflow.TaskMessage, error)
+	ReadMessage     func(string, string, string, string) error
+	EvidenceWindow  func(directory, requestDigest string, project bool) (worker.WorkspaceAccess, error)
+	Payload         func(string, string, workflow.TaskMessage) ([]byte, error)
 }
 
-func admitExecution(directory string, request map[string]any, services []ExecutionServices) (func(), error) {
-	if len(services) > 0 && services[0].Admit != nil {
-		return services[0].Admit(directory, request)
+func admitExecution(directory string, request map[string]any, services ExecutionServices) (func(), error) {
+	access, err := admitWorkspace(directory, request, services)
+	return access.Release, err
+}
+
+func admitWorkspace(directory string, request map[string]any, services ExecutionServices) (worker.WorkspaceAccess, error) {
+	if services.AdmitWorkspace != nil {
+		return services.AdmitWorkspace(directory, request)
 	}
 	if _, managed := request["engine"]; managed {
-		return nil, fmt.Errorf("UNSUPPORTED_EXECUTION: engine admission is unavailable")
+		return worker.WorkspaceAccess{}, fmt.Errorf("UNSUPPORTED_EXECUTION: engine admission is unavailable")
 	}
-	return nil, nil
+	return worker.WorkspaceAccess{}, nil
 }
 
 // RunCommand serves the engine’s native subprocess and tool boundaries.
-func RunCommand(args []string, in io.Reader, out, errout io.Writer, services ...ExecutionServices) int {
-	if len(args) > 0 && (args[0] == "codex-hook-client" || args[0] == "codex-hook-target") {
-		if len(args) != 2 {
-			fmt.Fprintln(errout, "Codex hook maintenance requires its original evidence directory")
-			return 2
-		}
-		if args[0] == "codex-hook-target" {
-			return CodexHookTarget(args[1], in, out, errout)
-		}
-		if err := CodexHookClient(args[1]); err != nil {
+func RunCommand(args []string, in io.Reader, out, errout io.Writer, services ExecutionServices) int {
+	if len(args) == 2 && args[0] == "native-interaction" {
+		if err := forwardNativeInteraction(args[1], in, out); err != nil {
 			fmt.Fprintln(errout, err)
 			return 1
 		}
 		return 0
 	}
-	if len(args) > 0 && args[0] == "codex-tool-permission" {
-		if len(args) != 2 {
-			fmt.Fprintln(errout, "harness codex-tool-permission requires the original job directory")
-			return 2
-		}
-		return CodexToolPermission(args[1], in, out, errout, services...)
-	}
-	if len(args) > 0 && args[0] == "cursor-tool-permission" {
-		if len(args) != 2 {
-			fmt.Fprintln(errout, "harness cursor-tool-permission requires the original job directory")
-			return 2
-		}
-		return CursorToolPermission(args[1], in, out, errout, services...)
+	if len(args) == 2 && args[0] == "native-write" {
+		return NativeWrite(args[1], in, out, errout, services)
 	}
 	if len(args) > 0 && args[0] == "native-tools" {
 		if len(args) != 2 {
 			fmt.Fprintln(errout, "harness native-tools requires the original job directory")
 			return 2
 		}
-		return NativeTools(args[1], in, out, errout, services...)
-	}
-	if len(args) > 0 && args[0] == "bridge" {
-		return Bridge(in, out)
+		return NativeTools(args[1], in, out, errout, services)
 	}
 	if len(args) > 0 && args[0] == "supervise" {
 		if len(args) < 2 {
 			fmt.Fprintln(errout, "harness supervise requires a job directory")
 			return 2
 		}
-		return Supervise(args[1], services...)
+		return Supervise(args[1], services)
 	}
 	if len(args) > 0 && args[0] == "native" {
 		// One native job, one process.
@@ -84,14 +83,43 @@ func RunCommand(args []string, in io.Reader, out, errout io.Writer, services ...
 			fmt.Fprintln(errout, "harness native requires a job directory")
 			return 2
 		}
-		return RunNative(args[1], errout, services...)
+		return RunNative(args[1], errout, services)
 	}
-	if len(args) > 0 && args[0] == "native-respond" {
-		return NativeRespond(args[1:], errout)
+	if len(args) > 0 {
+		if command, found := findPlatformCommand(args[0]); found {
+			if len(args)-1 != command.arguments {
+				fmt.Fprintln(errout, command.usage)
+				return 2
+			}
+			return command.run(args[1:], in, out, errout, services)
+		}
 	}
-	if len(args) > 0 && args[0] == "native-show" {
-		return NativeShow(args[1:], out, errout)
-	}
-	fmt.Fprintln(errout, "unknown native command")
+	fmt.Fprintln(errout, unknownNativeCommand)
 	return 2
+}
+
+const unknownNativeCommand = "unknown native command"
+
+// platformCommand is a subcommand only one platform's hooks or tools call.
+// Installed hooks hold its name and arguments.
+type platformCommand struct {
+	name      string
+	arguments int
+	usage     string // the answer to any other number of arguments
+	run       func(args []string, in io.Reader, out, errout io.Writer, services ExecutionServices) int
+}
+
+func findPlatformCommand(name string) (platformCommand, bool) {
+	for _, entry := range host.RegisteredAdapters() {
+		capability, ok := entry.(nativeCapability)
+		if !ok {
+			continue
+		}
+		for _, command := range capability.nativeBoundary().commands {
+			if command.name == name {
+				return command, true
+			}
+		}
+	}
+	return platformCommand{}, false
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/app"
+	"formal-gates/internal/installation"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,12 @@ import (
 // This test package owns a minimal installable package contract and implements
 // the same validation and version protocols as a release binary.
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "install" && os.Args[2] == "check-run" {
+		if err := app.CheckInstallationUpgrade(os.Args[3], os.Args[4]); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println("fixture-package-owner")
 		return
@@ -51,7 +59,14 @@ func main() {
 			fail(fmt.Errorf("declared directory is a file: %s", part))
 		}
 	}
-	fmt.Println("PASS")
+	receipt, err := installation.PackageReceipt(root)
+	if err != nil {
+		fail(err)
+	}
+	fmt.Println("PASS formal-gates package validation")
+	if err := json.NewEncoder(os.Stdout).Encode(receipt); err != nil {
+		fail(err)
+	}
 }
 
 func fail(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }

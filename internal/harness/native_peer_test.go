@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 // peerStep is one scripted action of the fake host peer. A step with an empty
@@ -52,8 +54,11 @@ type peerScript struct {
 	Environment map[string]string `json:"environment,omitempty"`
 	Workspace   string            `json:"workspace,omitempty"`
 	// MCPJob binds semantic calls to the callback in the actual ACP request.
-	MCPJob     string     `json:"mcpJob,omitempty"`
-	MCPCommand string     `json:"mcpCommand,omitempty"`
+	MCPJob     string `json:"mcpJob,omitempty"`
+	MCPCommand string `json:"mcpCommand,omitempty"`
+	// ZCodeTrust starts the session's tool server under ZCode's workspace
+	// trust, so semantic calls need a server that was admitted.
+	ZCodeTrust bool       `json:"zcodeTrust,omitempty"`
 	Steps      []peerStep `json:"steps"`
 	Echo       string     `json:"echo"`
 	// PeerPID names a file the peer writes its own process id into at
@@ -169,14 +174,23 @@ func runScriptedPeer(scriptPath string) int {
 			method := getOf(frame, "method")
 			if decodeErr == nil && (method == "session/new" || method == "session/load") {
 				servers := listOf(getOf(getOf(frame, "params"), "mcpServers"))
-				if len(servers) != 1 || getOf(servers[0], "name") == "formal-gates" ||
+				if len(servers) != 1 || getOf(servers[0], "name") != "gatetasks" ||
 					getOf(servers[0], "command") != script.MCPCommand ||
-					!valuesEqual(getOf(servers[0], "args"), []any{"harness", "native-tools", script.MCPJob}) {
+					!proofcodec.ValuesEqual(getOf(servers[0], "args"), []any{"harness", "native-tools", script.MCPJob}) {
 					fmt.Fprintln(os.Stderr, "ACP MCP server differs from issued job")
 					return 91
 				}
 				for i := range script.Steps {
 					script.Steps[i].SemanticJob = textOf(listOf(getOf(servers[0], "args"))[2])
+				}
+			}
+		}
+		if frame, err := decodeNativeJSON([]byte(line)); script.ZCodeTrust && err == nil && getOf(frame, "method") == "session/create" {
+			job := zcodeAdmittedJob(getOf(frame, "params"))
+			for i := range script.Steps {
+				script.Steps[i].SemanticJob = job
+				if job == "" {
+					script.Steps[i].Semantics = nil
 				}
 			}
 		}
@@ -187,7 +201,7 @@ func runScriptedPeer(scriptPath string) int {
 			}
 			if step.Params != nil {
 				frame, decodeErr := decodeNativeJSON([]byte(line))
-				if decodeErr != nil || !valuesEqual(getOf(frame, "params"), step.Params) {
+				if decodeErr != nil || !proofcodec.ValuesEqual(getOf(frame, "params"), step.Params) {
 					fmt.Fprintf(os.Stderr, "native params differ: %s != %s\n", line, textOf(step.Params))
 					return 91
 				}
@@ -208,6 +222,23 @@ func runScriptedPeer(scriptPath string) int {
 	return 0
 }
 
+// zcodeAdmittedJob returns the job of the session tool server ZCode starts. A
+// server named in the project's configuration needs a user's trust record for
+// that declaration, and none exists here; ZCode drops it without an error.
+func zcodeAdmittedJob(params any) string {
+	config, err := readJSONFile(filepath.Join(textOf(getOf(getOf(params, "workspace"), "workspacePath")), ".zcode", "config.json"))
+	if err != nil {
+		panic(err)
+	}
+	declared := objectOrEmpty(getOf(getOf(config, "mcp"), "servers"))
+	for _, server := range listOf(getOf(params, "mcpServers")) {
+		if declared[textOf(getOf(server, "name"))] == nil {
+			return textOf(listOf(getOf(server, "args"))[2])
+		}
+	}
+	return ""
+}
+
 func applyPeerStep(step peerStep, line string) {
 	if step.SleepSecs > 0 {
 		time.Sleep(time.Duration(step.SleepSecs * float64(time.Second)))
@@ -224,10 +255,15 @@ func applyPeerStep(step peerStep, line string) {
 		peerSubmitSemantics(step.SemanticJob, step.Semantics)
 	}
 	send := step.Send
-	if strings.Contains(send, "@ID@") && line != "" {
+	if line != "" && (strings.Contains(send, "@ID@") || strings.Contains(send, "@CONTENT_ITEMS@") || strings.Contains(send, "@SUCCESS@")) {
 		if message, err := decodeNativeJSON([]byte(line)); err == nil {
-			if idJSON, err := CanonicalJSON(getOf(message, "id")); err == nil {
+			if idJSON, err := proofcodec.CanonicalJSON(getOf(message, "id")); err == nil {
 				send = strings.ReplaceAll(send, `"@ID@"`, string(idJSON))
+			}
+			for _, field := range []struct{ token, key string }{{"@CONTENT_ITEMS@", "contentItems"}, {"@SUCCESS@", "success"}} {
+				if encoded, err := proofcodec.CanonicalJSON(getOf(getOf(message, "result"), field.key)); err == nil {
+					send = strings.ReplaceAll(send, `"`+field.token+`"`, string(encoded))
+				}
 			}
 		}
 	}
@@ -278,9 +314,6 @@ func blockedText(t *testing.T, err error) string {
 	t.Helper()
 	blocked, ok := err.(*blockedError)
 	if !ok {
-		if unavailable, isUnavailable := err.(*sessionUnavailableError); isUnavailable {
-			return unavailable.message
-		}
 		t.Fatalf("expected blockedError, got %T: %v", err, err)
 	}
 	return blocked.message

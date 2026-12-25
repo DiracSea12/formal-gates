@@ -2,13 +2,14 @@ package harness
 
 import (
 	"encoding/json"
-	"formal-gates/internal/host"
-	"formal-gates/internal/settings"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"formal-gates/internal/host"
+	"formal-gates/internal/settings"
 )
 
 func registeredNativeImplementation(t *testing.T, provider string) nativeImplementation {
@@ -33,7 +34,7 @@ func TestNativeAdapterEntriesImplementWholeBoundary(t *testing.T) {
 		}
 		seen[provider] = true
 		adapter := capability.nativeBoundary()
-		if adapter.capture == nil || adapter.captureConfigured == nil || adapter.validateBinding == nil || adapter.verifySource == nil || adapter.verifyStart == nil || adapter.reconcile == nil || adapter.execute == nil {
+		if adapter.provider != provider || adapter.program == nil || adapter.verifySource == nil || adapter.verifyStart == nil || adapter.observe == nil || adapter.execute == nil {
 			t.Fatalf("incomplete provider %s", provider)
 		}
 	}
@@ -51,34 +52,47 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 	}
 	directory := t.TempDir()
 	calls := []string{}
-	entry := nativePlatform{Descriptor: &host.Descriptor{ID: "native-peer", Installable: true, InstallName: "native-peer", Aliases: []string{"native-peer-alias"}, Configuration: []host.ConfigField{host.StringConfig("nativePeerExecutable", "x")}}}
-	binding := map[string]any{"identity": "binary-identity"}
+	entry := nativePlatform{Descriptor: &host.Descriptor{ID: "native-peer", Installable: true, InstallName: "native-peer", Aliases: []string{"native-peer-alias"}, Configuration: []host.ConfigField{host.StringConfig("native-peerExecutable", "x")}}}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	source := map[string]any{"session": "session-identity"}
-	process := map[string]any{"attempt": "attempt-identity"}
+	process := map[string]any{"exit_code": 0, "error": ""}
+	interactions := nativeInteractionSpecs{{
+		method:  "peer/input",
+		project: nativeElicitationProjection,
+		requestID: func(_ map[string]any, id any) (string, error) {
+			return textOf(id), nil
+		},
+		summary: func(params map[string]any) string { return textOf(params["message"]) },
+		options: func(map[string]any) any { return nativeDecisionOptions([]any{"accept", "cancel"}) },
+		body:    func(params map[string]any) map[string]any { return params },
+		reply:   nativeElicitationReply,
+	}}
 	entry.implementation = nativeImplementation{
-		resolvePaths: func(native, sources map[string]string) error {
-			if !reflect.DeepEqual(native, map[string]string{"nativePeerExecutable": "selected-input", "unselectedExecutable": "unselected-input"}) || sources["nativePeerExecutable"] != "source-input" {
-				t.Fatal("resolver input differs", native, sources)
-			}
-			calls = append(calls, "resolve")
-			native["nativePeerExecutable"] = "selected-output"
-			sources["nativePeerExecutable"] = "source-output"
-			return nil
+		interactionSpec: interactions.lookup,
+		nativePaths: nativePaths{
+			provider: "native-peer",
+			program: func(native map[string]string) (nativeFound, error) {
+				if !reflect.DeepEqual(native, map[string]string{"native-peerExecutable": "selected-input", "unselectedExecutable": "unselected-input"}) {
+					t.Fatal("resolver input differs", native)
+				}
+				calls = append(calls, "resolve")
+				return nativeFound{"native-peerExecutable": {executable, "source-output"}}, nil
+			},
+			bind: func(_ map[string]string, binding map[string]any) error {
+				calls = append(calls, "bind")
+				binding["identity"] = "binary-identity"
+				return nil
+			},
 		},
-		capture: func() (map[string]any, error) { calls = append(calls, "capture"); return binding, nil },
-		validateBinding: func(got any) error {
-			if !reflect.DeepEqual(got, binding) {
-				t.Fatalf("binding = %#v", got)
-			}
-			calls = append(calls, "validate")
-			return nil
-		},
-		verifySource: func(dir string, got any) error {
+		verifySource: func(dir string, got any, _ ExecutionServices) (*nativeSubmission, error) {
 			if dir != directory || !reflect.DeepEqual(got, source) {
 				t.Fatalf("source = %s %#v", dir, got)
 			}
 			calls = append(calls, "verify")
-			return nil
+			return nil, nil
 		},
 		verifyStart: func(request, acknowledgement any, identity string) error {
 			if getOf(request, "prompt") != "exact prompt" || acknowledgement != "native-ack" || identity != "session-identity" {
@@ -87,14 +101,14 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 			calls = append(calls, "start")
 			return nil
 		},
-		reconcile: func(dir string, got any, services ...ExecutionServices) (map[string]any, error) {
-			if dir != directory || !reflect.DeepEqual(got, process) {
-				t.Fatalf("process = %s %#v", dir, got)
+		observe: func(dir string, services ExecutionServices) (map[string]any, error) {
+			if dir != directory {
+				t.Fatalf("observed directory = %s", dir)
 			}
-			calls = append(calls, "reconcile")
+			calls = append(calls, "observe")
 			return source, nil
 		},
-		execute: func(got any, dir string, probe bool, services ...ExecutionServices) (map[string]any, error) {
+		execute: func(got any, dir string, probe bool, services ExecutionServices) (map[string]any, error) {
 			if dir != directory || !probe || getOf(got, "prompt") != "exact prompt" {
 				t.Fatalf("execute input = %#v %s %v", got, dir, probe)
 			}
@@ -105,17 +119,17 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 	if err := registerNativePlatform(entry.Descriptor, entry.implementation); err != nil {
 		t.Fatal(err)
 	}
-	frozen, err := settings.Freeze("native-peer-alias", settings.Effective{Values: settings.Values{Native: map[string]string{"nativePeerExecutable": "selected-input", "unselectedExecutable": "unselected-input"}}, Sources: map[string]string{"nativePeerExecutable": "source-input"}})
-	if err != nil || frozen.Values.Native["nativePeerExecutable"] != "selected-output" || frozen.Values.Native["unselectedExecutable"] != "unselected-input" || frozen.Sources["nativePeerExecutable"] != "source-output" {
+	frozen, err := settings.Freeze("native-peer-alias", settings.Effective{Values: settings.Values{Native: map[string]string{"native-peerExecutable": "selected-input", "unselectedExecutable": "unselected-input"}}, Sources: map[string]string{"native-peerExecutable": "default"}})
+	if err != nil || frozen.Values.Native["native-peerExecutable"] != executable || frozen.Values.Native["unselectedExecutable"] != "unselected-input" || frozen.Sources["native-peerExecutable"] != "source-output" {
 		t.Fatal("registered resolver differs", frozen, err)
 	}
 	adapter, err := nativeImplementationFor("native-peer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := adapter.capture()
-	if err != nil || !reflect.DeepEqual(got, binding) {
-		t.Fatalf("capture = %#v %v", got, err)
+	binding, err := adapter.binding(frozen.Values)
+	if err != nil || binding["identity"] != "binary-identity" || getOf(binding["launch"], "executable") != executable {
+		t.Fatalf("binding = %#v %v", binding, err)
 	}
 	raw := func(v any) json.RawMessage {
 		data, err := json.Marshal(v)
@@ -127,7 +141,7 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 	if err := adapter.validateBinding(binding); err != nil {
 		t.Fatal(err)
 	}
-	if err := adapter.verifySource(directory, source); err != nil {
+	if _, err := adapter.verifySource(directory, source, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
 	request := map[string]any{"provider": "native-peer", "binding": binding, "prompt": "exact prompt", "probe": true}
@@ -137,15 +151,35 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "native-request.json"), raw(request), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err = runNativeJob(directory)
+	got, err := runNativeJob(directory, ExecutionServices{})
 	if err != nil || !reflect.DeepEqual(got, source) {
 		t.Fatalf("execute = %#v %v", got, err)
 	}
-	got, err = adapter.reconcile(directory, process)
+	got, err = adapter.reconcile(directory, process, ExecutionServices{})
 	if err != nil || !reflect.DeepEqual(got, source) {
 		t.Fatalf("reconcile = %#v %v", got, err)
 	}
-	if !reflect.DeepEqual(calls, []string{"resolve", "capture", "validate", "verify", "start", "validate", "execute", "reconcile"}) {
+	if !reflect.DeepEqual(calls, []string{"resolve", "bind", "verify", "start", "execute", "observe"}) {
 		t.Fatalf("boundary calls = %v", calls)
+	}
+	f := newAnswerReceiptFixture(t, entry.InstallName)
+	f.client.hooks.interactions = interactions
+	params := objectOrEmpty(decodeTestJSON(t, `{"message":"Original input?","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}`))
+	if err := f.client.answerReverse(map[string]any{"id": "original-frame", "method": "peer/input", "params": params}); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
+		form := value.(*Form)
+		if form.Message != "Original input?" || getOf(getOf(form.RequestedSchema["properties"], "answer"), "type") != "string" {
+			t.Fatal("original peer form changed", form)
+		}
+		form.Action, form.Content = "accept", json.RawMessage(`{"answer":"exact peer answer"}`)
+		return nil
+	}, nil)
+	if err != nil || !changed || !f.client.deliverOneAnswer() {
+		t.Fatal("registered peer interaction did not reach its original sender", changed, err)
+	}
+	if got := mustCanonical(t, decodeTestJSON(t, f.sent.String())); got != `{"id":"original-frame","result":{"action":"accept","content":{"answer":"exact peer answer"}}}` {
+		t.Fatal("original peer reply changed", got)
 	}
 }

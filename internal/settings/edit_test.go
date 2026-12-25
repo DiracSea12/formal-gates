@@ -161,7 +161,7 @@ func TestEditFieldSerializesSelectedOverlay(t *testing.T) {
 
 func TestEditFieldUsesLoaderValidationBeforeWriting(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
-	for _, bad := range []struct{ name, value string }{{"capacity", "0"}, {"qaCapacity", "65"}, {"tokenCap", "-1"}, {"reasoningEffort", "unsupported"}, {"codexExecutable", ""}} {
+	for _, bad := range []struct{ name, value string }{{"capacity", "0"}, {"qaCapacity", "65"}, {"tokenCap", "-1"}, {"reasoningEffort", " \t"}, {"codexExecutable", ""}} {
 		if _, err := EditField(root, home, "project", settingPosition(t, root, home, bad.name), bad.value, false, nil); err == nil {
 			t.Fatalf("loader-invalid %s accepted", bad.name)
 		}
@@ -265,6 +265,11 @@ func TestOverlayEditsHoldBothLayersThroughWrite(t *testing.T) {
 				for _, path := range paths {
 					putConfig(t, path, `{"capacity":5,"configurations":{"shared":{"qaModes":[]}}}`)
 				}
+				selectedName := "shared"
+				if scope == "user" {
+					selectedName = "user-choice"
+					putConfig(t, paths[0], `{"capacity":5,"configurations":{"shared":{"qaModes":[]},"user-choice":{"qaModes":[]}}}`)
+				}
 				position := settingPosition(t, root, home, "capacity")
 				var expected map[string]string
 				if checked {
@@ -277,7 +282,7 @@ func TestOverlayEditsHoldBothLayersThroughWrite(t *testing.T) {
 				entered, proceed := make(chan struct{}), make(chan struct{})
 				first := make(chan error, 1)
 				go func() {
-					_, err := EditConfiguration(root, home, scope, "shared", expected, func(configuration *Configuration) error {
+					_, err := EditConfiguration(root, home, scope, selectedName, expected, func(configuration *Configuration) error {
 						close(entered)
 						<-proceed
 						configuration.QAModes = []string{"whitebox"}
@@ -348,7 +353,11 @@ func TestOverlayEditsHoldBothLayersThroughWrite(t *testing.T) {
 					if i == firstIndex {
 						wantModes = []string{"whitebox"}
 					}
-					if got.Capacity != wantCapacity || !reflect.DeepEqual(got.Configurations["shared"].QAModes, wantModes) {
+					name := "shared"
+					if i == firstIndex {
+						name = selectedName
+					}
+					if got.Capacity != wantCapacity || !reflect.DeepEqual(got.Configurations[name].QAModes, wantModes) {
 						t.Fatalf("cross-layer writes lost or overwrote values: %s", data)
 					}
 				}

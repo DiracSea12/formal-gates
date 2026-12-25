@@ -40,10 +40,11 @@ func TestFrozenGitTreeEntriesFollowSnapshotContentAndSquash(t *testing.T) {
 	if diff, err := repo.Run(root, "git", "diff", "--raw", "--no-abbrev", "--no-renames", "-z", FrozenSnapshot, candidate, "--"); err != nil || diff != ":100644 100644 "+baseObject+" "+candidateObject+" M\x00app.go\x00" {
 		t.Fatal("tree entries disagree with the existing diff object facts", diff, err)
 	}
-	for _, args := range [][]string{{"merge", "--ff-only", candidate}, {"reset", "--soft", FrozenSnapshot}, {"commit", "-m", "retain candidate contents"}} {
-		if _, err := repo.Run(root, "git", args...); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := repo.Run(root, "git", "merge", "--ff-only", candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SquashToBase(FrozenSnapshot, "retain candidate contents", candidate); err != nil {
+		t.Fatal(err)
 	}
 	squashed, err := repo.Run(root, "git", "rev-parse", "HEAD")
 	if err != nil || squashed == candidate || squashed == first {

@@ -20,7 +20,9 @@ func serveHandle(t *testing.T, h *ServiceHandle) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- h.Serve(ctx) }()
+	go func() {
+		done <- h.Serve(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -67,7 +69,7 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	owner, err := PrepareService(ctx, home)
+	owner, err := PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func TestPanelServiceSingletonOwnership(t *testing.T) {
 
 	// A second start in the same project delegates to the same port; it must
 	// never open a second HTTP listener.
-	delegate, err := PrepareService(ctx, home)
+	delegate, err := PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +147,7 @@ func TestPanelServiceSharesProjects(t *testing.T) {
 		return
 	}
 	home := panelHome(t)
-	owner, err := PrepareService(context.Background(), home)
+	owner, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +155,7 @@ func TestPanelServiceSharesProjects(t *testing.T) {
 		t.Fatal("first caller did not own service")
 	}
 	serveHandle(t, owner)
-	delegate, err := PrepareService(context.Background(), home)
+	delegate, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +186,7 @@ func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 	}
 	// With the lock free, a stale record belongs to a dead owner and is
 	// replaced, not trusted.
-	handle, err := PrepareService(context.Background(), home)
+	handle, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +194,7 @@ func TestPanelServiceStaleRecordRecovery(t *testing.T) {
 		t.Fatal("stale record blocked ownership")
 	}
 	serveHandle(t, handle)
-	delegate, err := PrepareService(context.Background(), home)
+	delegate, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,14 +208,16 @@ func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 		return
 	}
 	home := panelHome(t)
-	handle, err := PrepareService(context.Background(), home)
+	handle, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := handle.Instance.Addr
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- handle.Serve(ctx) }()
+	go func() {
+		done <- handle.Serve(ctx)
+	}()
 	cancel()
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("serve exit = %v", err)
@@ -227,7 +231,7 @@ func TestPanelServiceReleaseRemovesRecord(t *testing.T) {
 		t.Fatal("listener survived owner exit")
 	}
 	// The kernel lock is free again: a new owner starts immediately.
-	next, err := PrepareService(context.Background(), home)
+	next, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,14 +246,18 @@ func TestPanelServiceEmptyStartupGrace(t *testing.T) {
 		return
 	}
 	home := panelHome(t)
-	handle, err := PrepareService(context.Background(), home)
+	handle, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle.Server.now = func() time.Time { return time.Now() }
+	handle.Server.now = func() time.Time {
+		return time.Now()
+	}
 	handle.Server.SetEmptyTimeout(50 * time.Millisecond)
 	done := make(chan error, 1)
-	go func() { done <- handle.Serve(context.Background()) }()
+	go func() {
+		done <- handle.Serve(context.Background())
+	}()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -265,15 +273,21 @@ func TestPanelWindowOpenRequiresGuards(t *testing.T) {
 		return
 	}
 	home := panelHome(t)
-	handle, err := PrepareService(context.Background(), home)
+	handle, err := PrepareService(context.Background(), home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
 	serveHandle(t, handle)
 	for _, mutate := range []func(*http.Request){
-		func(r *http.Request) { r.Header.Del("X-Formal-Gates-Token") },
-		func(r *http.Request) { r.Header.Del("Origin") },
-		func(r *http.Request) { r.Host = "evil.example" },
+		func(r *http.Request) {
+			r.Header.Del("X-Formal-Gates-Token")
+		},
+		func(r *http.Request) {
+			r.Header.Del("Origin")
+		},
+		func(r *http.Request) {
+			r.Host = "evil.example"
+		},
 	} {
 		request, err := http.NewRequest("POST", "http://"+handle.Instance.Addr+"/api/windows/open", strings.NewReader(`{"intake":""}`))
 		if err != nil {
@@ -329,7 +343,7 @@ func TestWaitOrAcquireTakesOverDeadStarter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	go func() {
-		instance, unlock, err := WaitOrAcquire(ctx)
+		instance, unlock, err := waitOrAcquire(ctx)
 		waited <- outcome{instance, unlock, err}
 	}()
 	// While the starter's lock is held the waiter can only wait.
@@ -364,7 +378,7 @@ func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
 	home := panelHome(t)
 	root := t.TempDir()
 	ctx := context.Background()
-	owner, err := PrepareService(ctx, home)
+	owner, err := PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +397,7 @@ func TestPanelServiceBadConfigStillIdentifiable(t *testing.T) {
 	}
 
 	// A delegate still discovers and health-checks the live owner.
-	delegate, err := PrepareService(ctx, home)
+	delegate, err := PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatalf("bad config blocked delegate discovery: %v", err)
 	}

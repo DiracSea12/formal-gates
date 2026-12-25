@@ -6,12 +6,11 @@ import (
 	"io"
 )
 
-// DSH committed messages report cache-miss input and cache reads separately.
+// DSH committed messages report cache reads and cache writes apart from the
+// remaining input, and may omit either when it is zero.
 // Reasoning is included in output; repeated sequence numbers are replayed events.
 func parseDSHTranscript(reader io.Reader) (Usage, error) {
-	total := Usage{}
-	seen := map[int64]Usage{}
-	session := ""
+	ledger := usageLedger{}
 	var invalid error
 	err := scanTranscriptLines(reader, func(line []byte) bool {
 		var raw struct {
@@ -22,9 +21,10 @@ func parseDSHTranscript(reader io.Reader) (Usage, error) {
 				Data struct {
 					LLM   bool `json:"llmStreamCall"`
 					Usage *struct {
-						Input  *int64 `json:"inputTokens"`
-						Output *int64 `json:"outputTokens"`
-						Cache  *int64 `json:"cacheReadTokens"`
+						Input      *int64 `json:"inputTokens"`
+						Output     *int64 `json:"outputTokens"`
+						CacheRead  int64  `json:"cacheReadTokens"`
+						CacheWrite int64  `json:"cacheWriteTokens"`
 					} `json:"usage"`
 				} `json:"data"`
 			} `json:"event"`
@@ -40,26 +40,15 @@ func parseDSHTranscript(reader io.Reader) (Usage, error) {
 			return false
 		}
 		u := raw.Event.Data.Usage
-		if raw.Session == "" || raw.Event.Seq == nil || *raw.Event.Seq < 0 || u == nil || u.Input == nil || u.Output == nil || u.Cache == nil || *u.Input < 0 || *u.Output < 0 || *u.Cache < 0 {
+		if raw.Session == "" || raw.Event.Seq == nil || *raw.Event.Seq < 0 || u == nil || u.Input == nil || u.Output == nil || *u.Input < 0 || *u.Output < 0 || u.CacheRead < 0 {
 			invalid = fmt.Errorf("DSH committed model event identity or usage is unavailable")
 			return false
 		}
-		if session != "" && session != raw.Session {
-			invalid = fmt.Errorf("DSH transcript contains multiple sessions")
+		value := Usage{InputCacheMissTokens: *u.Input + u.CacheWrite, InputCacheHitTokens: u.CacheRead, OutputTokens: *u.Output}
+		if err := ledger.record(raw.Session, fmt.Sprint(*raw.Event.Seq), value); err != nil {
+			invalid = err
 			return false
 		}
-		session = raw.Session
-		value := Usage{InputCacheMissTokens: *u.Input, InputCacheHitTokens: *u.Cache, OutputTokens: *u.Output}
-		if old, ok := seen[*raw.Event.Seq]; ok {
-			if old != value {
-				invalid = fmt.Errorf("DSH event has conflicting repeated usage")
-			}
-			return false
-		}
-		seen[*raw.Event.Seq] = value
-		total.InputCacheMissTokens += value.InputCacheMissTokens
-		total.InputCacheHitTokens += value.InputCacheHitTokens
-		total.OutputTokens += value.OutputTokens
 		return true
 	})
 	if invalid != nil {
@@ -68,5 +57,5 @@ func parseDSHTranscript(reader io.Reader) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	return total, nil
+	return ledger.total, nil
 }

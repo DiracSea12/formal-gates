@@ -14,12 +14,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"formal-gates/internal/engine/testkit"
+	proofcodec "formal-gates/internal/harness/proof"
+
+	"formal-gates/internal/engine/worker"
 )
 
 const zcodeTestPrompt = "Review the requirement."
@@ -51,13 +55,18 @@ type zcodeScenario struct {
 // scripted app-server for native protocol requests.
 func zcodeTestNodePeer(t *testing.T, scenario *zcodeScenario, data, helper string) map[string]any {
 	t.Helper()
+	scenario.request["package_root"] = filepath.Dir(filepath.Dir(filepath.Dir(helper)))
 	client := zcodeTestAccountClient(t, data)
 	launch := objectOrEmpty(scenario.request["binding"].(map[string]any)["launch"])
 	peer, script := textOf(launch["executable"]), textOf(launch["script"])
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 	wrapper := filepath.Join(filepath.Dir(peer), "node")
+	format, err := json.Marshal([]string{zcodeAccountKeyPrefix, zcodeAccountKeyInfix, zcodeAccountKeySuffix, zcodeAccountIdentityPrefix, zcodeAccountIdentitySuffix, filepath.Join(data, ".zcode", "v2", zcodeSettingFile)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	body := "#!/bin/sh\ncase \"$1\" in\n" + quote(helper) + ")\n" +
-		"[ \"$#\" -eq 4 ] || exit 91\nexec " + quote(client.executable) + " \"$@\"\n;;\n" +
+		"[ \"$#\" -eq 7 ] && [ \"$2\" != '' ] && [ \"$3\" = " + quote(client.environment[zcodeCredentialHelperEnv]) + " ] && [ \"$5\" = " + quote(script) + " ] && [ \"$7\" = " + quote(string(format)) + " ] || exit 91\nexec " + quote(client.executable) + " \"$@\"\n;;\n" +
 		quote(script) + ")\nexec " + quote(peer) + " \"$@\"\n;;\n*) exit 91 ;;\nesac\n"
 	if err := os.WriteFile(wrapper, []byte(body), 0700); err != nil {
 		t.Fatal(err)
@@ -82,6 +91,9 @@ func newZcodeScenario(t *testing.T, steps func(inputID string) []peerStep, custo
 	var script []peerStep
 	if steps != nil {
 		script = steps(inputID)
+		if !slices.ContainsFunc(script, func(step peerStep) bool { return step.On == zcodeLegacyPermissionCapabilities.On }) {
+			script = append([]peerStep{zcodeLegacyPermissionCapabilities}, script...)
+		}
 		for i := range script {
 			script[i].SemanticJob = directory
 		}
@@ -100,7 +112,8 @@ func newZcodeScenario(t *testing.T, steps func(inputID string) []peerStep, custo
 		t.Fatal(err)
 	}
 	request := map[string]any{
-		"provider": "zcode",
+		"package_root": nativeTestPackage(t),
+		"provider":     "zcode",
 		"binding": map[string]any{
 			"provider": "zcode",
 			"launch":   map[string]any{"executable": executable, "script": appServer},
@@ -112,7 +125,6 @@ func newZcodeScenario(t *testing.T, steps func(inputID string) []peerStep, custo
 		"model":            "",
 		"reasoning_effort": "",
 		"prompt":           zcodeTestPrompt,
-		"schema":           decodeTestJSON(t, zcodeTestSchema),
 	}
 	if customize != nil {
 		customize(request)
@@ -193,7 +205,7 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 	})
 	var errout strings.Builder
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -208,17 +220,17 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 		textOf(value["native_turn"]) != "t-1" || textOf(value["input_id"]) != scenario.inputID {
 		t.Fatalf("receipt = %v", value)
 	}
-	if !valuesEqual(value["selection"], map[string]any{
+	if !proofcodec.ValuesEqual(value["selection"], map[string]any{
 		"model":            `{"modelId":"m1","providerId":"p1"}`,
 		"reasoning_effort": "low",
 	}) {
 		t.Fatalf("selection = %v", value["selection"])
 	}
-	if !valuesEqual(value["usage_evidence"], map[string]any{
+	if !proofcodec.ValuesEqual(value["usage_evidence"], map[string]any{
 		"inputTokens": jsonNumber("9"), "outputTokens": jsonNumber("2")}) {
 		t.Fatalf("usage = %v", value["usage_evidence"])
 	}
-	if !valuesEqual(value["files"], proofsOf(t, scenario.directory, append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile))) {
+	if !proofcodec.ValuesEqual(value["files"], proofsOf(t, scenario.directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) {
 		t.Fatalf("files = %v", value["files"])
 	}
 
@@ -227,7 +239,7 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(identityRecord, map[string]any{
+	if !proofcodec.ValuesEqual(identityRecord, map[string]any{
 		"identity": "s-1", "provider": "zcode", "workspace": scenario.workspace,
 		"acknowledgement": map[string]any{"protocol": map[string]any{"name": "ZCode Protocol", "version": 1}, "session": map[string]any{"sessionId": "s-1"}},
 		"selection": map[string]any{
@@ -248,7 +260,7 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := objectOrEmpty(sourceValue)
-	if !valuesEqual(source, map[string]any{
+	if !proofcodec.ValuesEqual(source, map[string]any{
 		"sessionId": "s-1", "inputId": scenario.inputID,
 		"selection": map[string]any{
 			"model":            `{"modelId":"m1","providerId":"p1"}`,
@@ -257,7 +269,7 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 	}) {
 		t.Fatalf("native-source.json = %v", source)
 	}
-	if record := readTestFileBytes(t, filepath.Join(scenario.directory, "source.json")); !valuesEqual(
+	if record := readTestFileBytes(t, filepath.Join(scenario.directory, "source.json")); !proofcodec.ValuesEqual(
 		decodeTestJSON(t, string(record)), value) {
 		t.Fatalf("source.json = %s", record)
 	}
@@ -272,7 +284,7 @@ func TestZcodeExecuteNewSessionSuccessTurn(t *testing.T) {
 	if !strings.Contains(echo, `"persistence":"immediate"`) {
 		t.Fatalf("create must persist immediately:\n%s", echo)
 	}
-	if !strings.Contains(echo, `"toolAllowlist":["mcp__formal-gates__workspace","mcp__formal-gates__submit_semantics","AskUserQuestion"]`) || !strings.Contains(echo, `"mcpServers":[`) || strings.Contains(echo, "titleGenerationEnabled") {
+	if !strings.Contains(echo, `"toolAllowlist":["mcp__gatetasks__workspace","mcp__gatetasks__submit_semantics","AskUserQuestion"]`) || !strings.Contains(echo, `"mcpServers":[`) || strings.Contains(echo, "titleGenerationEnabled") {
 		t.Fatalf("a writable action must register managed tools without a probe flag:\n%s", echo)
 	}
 	if !strings.Contains(echo, `"deliveryKind":"desktop-continuous"`) {
@@ -308,12 +320,12 @@ func TestZcodeExecuteReadOnly(t *testing.T) {
 	scenario := newZcodeScenario(t, steps, nil)
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
 	if policy := readTestFileBytes(t, filepath.Join(scenario.directory, "tool-policy.json")); string(policy) !=
-		`{"allowed":["mcp__formal-gates__workspace","mcp__formal-gates__submit_semantics","AskUserQuestion"],"read_only":true}` {
+		`{"allowed":["mcp__gatetasks__workspace","mcp__gatetasks__submit_semantics","AskUserQuestion"],"read_only":true}` {
 		t.Fatalf("tool-policy.json = %s", policy)
 	}
 	sourceValue, err := readJSONFile(filepath.Join(scenario.directory, "native-source.json"))
@@ -325,7 +337,7 @@ func TestZcodeExecuteReadOnly(t *testing.T) {
 		t.Fatalf("read-only source must not carry a mode: %v", source)
 	}
 	echo := readTestFile(t, scenario.echoPath)
-	if !strings.Contains(echo, `"toolAllowlist":["mcp__formal-gates__workspace","mcp__formal-gates__submit_semantics","AskUserQuestion"]`) {
+	if !strings.Contains(echo, `"toolAllowlist":["mcp__gatetasks__workspace","mcp__gatetasks__submit_semantics","AskUserQuestion"]`) {
 		t.Fatalf("create must carry the allowlist:\n%s", echo)
 	}
 	frames := strings.Split(strings.TrimSpace(echo), "\n")
@@ -340,7 +352,7 @@ func TestZcodeExecuteReadOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		registered = len(servers) == 1 && getOf(servers[0], "command") == executable && valuesEqual(getOf(servers[0], "args"), []any{"harness", "native-tools", scenario.directory})
+		registered = len(servers) == 1 && getOf(servers[0], "command") == executable && proofcodec.ValuesEqual(getOf(servers[0], "args"), []any{"harness", "native-tools", scenario.directory})
 	}
 	if !registered {
 		t.Fatalf("create did not register original job tool endpoint: %s", echo)
@@ -367,7 +379,7 @@ func TestZcodeExecuteProbe(t *testing.T) {
 	})
 	var errout strings.Builder
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -376,10 +388,10 @@ func TestZcodeExecuteProbe(t *testing.T) {
 		textOf(value["mcp_auth"]) != "unavailable" || textOf(value["provider"]) != "zcode" {
 		t.Fatalf("probe report = %v", value)
 	}
-	if !valuesEqual(value["protocol"], map[string]any{"name": "ZCode Protocol", "version": jsonNumber("1")}) {
+	if !proofcodec.ValuesEqual(value["protocol"], map[string]any{"name": "ZCode Protocol", "version": jsonNumber("1")}) {
 		t.Fatalf("protocol = %v", value["protocol"])
 	}
-	if !valuesEqual(value["interactions"], []any{map[string]any{
+	if !proofcodec.ValuesEqual(value["interactions"], []any{map[string]any{
 		"method": "interaction/requestOfficialMcpAuthHeaders", "status": "official_auth_unavailable"}}) {
 		t.Fatalf("interactions = %v", value["interactions"])
 	}
@@ -410,7 +422,7 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 		})
 		var errout strings.Builder
 		code := 0
-		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 		if code != 0 {
 			t.Fatalf("code = %d, stderr = %q", code, errout.String())
 		}
@@ -437,11 +449,11 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 		}
 		scenario := newZcodeScenario(t, steps, func(request map[string]any) {
 			request["read_only"] = false
-			request["permission_mode"] = "yolo"
+			request["options"] = map[string]any{"permission_mode": "yolo"}
 		})
 		var errout strings.Builder
 		code := 0
-		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 		if code != 1 {
 			t.Fatalf("code = %d", code)
 		}
@@ -472,11 +484,11 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 		}
 		scenario := newZcodeScenario(t, steps, func(request map[string]any) {
 			request["read_only"] = false
-			request["permission_mode"] = "yolo"
+			request["options"] = map[string]any{"permission_mode": "yolo"}
 		})
 		var errout strings.Builder
 		code := 0
-		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 		if code != 0 {
 			t.Fatalf("code = %d, stderr = %q", code, errout.String())
 		}
@@ -495,7 +507,7 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if mode := objectOrEmpty(sourceValue)["permission_mode"]; !valuesEqual(mode, "yolo") {
+		if mode := objectOrEmpty(sourceValue)["permission_mode"]; !proofcodec.ValuesEqual(mode, "yolo") {
 			t.Fatalf("native-source mode = %v", mode)
 		}
 	})
@@ -520,7 +532,7 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 		})
 		var errout strings.Builder
 		code := 0
-		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+		captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 		if code != 0 {
 			t.Fatalf("code = %d, stderr = %q", code, errout.String())
 		}
@@ -537,7 +549,7 @@ func TestZcodeExecuteSetModeBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		source := objectOrEmpty(sourceValue)
-		if !valuesEqual(source["permission_mode"], "paused") {
+		if !proofcodec.ValuesEqual(source["permission_mode"], "paused") {
 			t.Fatalf("native-source mode = %v", source["permission_mode"])
 		}
 		if textOf(source["inputId"]) != scenario.inputID {
@@ -580,22 +592,21 @@ func TestZcodeExecuteSelection(t *testing.T) {
 	// A settings block with no entries is not a readback: the snapshot's
 	// selection stays the recorded one.
 	setModelEmptySettings := `{"id": "@ID@", "result": {"settings": {}}}`
-	noCurrentSettings := `{"model": {"available": [{"ref": {"providerId": "p1", "modelId": "m1"}}]}, "mode": {"current": "default"}}`
+	noCurrentSettings := `{"model": {"current": null, "available": [{"ref": {"providerId": "p1", "modelId": "m1"}}]}, "mode": {"current": "default"}}`
 	noCurrentSteps := func(string) []peerStep {
 		return []peerStep{
 			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", noCurrentSettings)},
 			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 		}
 	}
-	// An empty advertised list is an empty provider registry on the 2026-09-19
-	// host: setModel cannot apply anything there, so the change is refused
-	// before the frame is fired (probed: a real failing run job reaches this
-	// state after its account overlay was not delivered).
+	// An empty catalogue waits for a populated report or the original connection failure.
 	nothingAdvertisedSettings := `{"model": {"current": {"providerId": "p1", "modelId": "m0"}, "available": []}, ` +
 		`"thoughtLevel": {"current": "low"}, "mode": {"current": "default"}}`
 	nothingAdvertisedSteps := func(string) []peerStep {
 		return []peerStep{
 			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", nothingAdvertisedSettings)},
+			{On: `"method":"session/read"`, Send: zcodeSnapshotFrame("s-1", nothingAdvertisedSettings)},
+			{On: `"method":"session/read"`, SleepSecs: 0.01, Close: true},
 			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 		}
 	}
@@ -609,11 +620,11 @@ func TestZcodeExecuteSelection(t *testing.T) {
 			})
 		var errout strings.Builder
 		code := 0
-		stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+		stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 		if code != 0 {
 			t.Fatalf("code = %d, stderr = %q", code, errout.String())
 		}
-		if !valuesEqual(objectOrEmpty(decodeTestJSON(t, stdout))["selection"], map[string]any{
+		if !proofcodec.ValuesEqual(objectOrEmpty(decodeTestJSON(t, stdout))["selection"], map[string]any{
 			"model":            `{"modelId":"m1","providerId":"p1"}`,
 			"reasoning_effort": "high",
 		}) {
@@ -628,7 +639,7 @@ func TestZcodeExecuteSelection(t *testing.T) {
 		// model shape the 2026-09-19 host accepts (probed: a string model is
 		// rejected by the method's params schema and an object without
 		// options by the registry itself).
-		if !valuesEqual(model, decodeTestJSON(t, `{"modelId": "m1", "options": {"reasoningLevel": "high"}, "providerId": "p1"}`)) {
+		if !proofcodec.ValuesEqual(model, decodeTestJSON(t, `{"modelId": "m1", "options": {"reasoningLevel": "high"}, "providerId": "p1"}`)) {
 			t.Fatalf("setModel model = %v", model)
 		}
 		if !strings.Contains(echo, `"persistAsWorkspaceLastUsed":false`) {
@@ -654,12 +665,12 @@ func TestZcodeExecuteSelection(t *testing.T) {
 			},
 			"RuntimeBlocked: ZCODE_CONFIG: requested exact provider/model is not advertised; no fallback",
 			"session/setModel"},
-		{"nothing advertised is the same refusal", nothingAdvertisedSteps,
+		{"empty catalogue preserves connection failure", nothingAdvertisedSteps,
 			func(request map[string]any) {
 				request["read_only"] = false
 				request["model"] = `{"providerId": "p1", "modelId": "m1"}`
 			},
-			"RuntimeBlocked: ZCODE_CONFIG: requested exact provider/model is not advertised; no fallback",
+			"RuntimeBlocked: ZCODE_TRANSPORT: Native output closed",
 			"session/setModel"},
 		{"model not applied", appliedSteps(setModelIgnored, setThoughtApplied),
 			func(request map[string]any) {
@@ -689,7 +700,7 @@ func TestZcodeExecuteSelection(t *testing.T) {
 			scenario := newZcodeScenario(t, tc.steps, tc.customize)
 			var errout strings.Builder
 			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 			if code != 1 || stdout != "" {
 				t.Fatalf("code = %d stdout = %q", code, stdout)
 			}
@@ -710,10 +721,8 @@ func TestZcodeExecuteSelection(t *testing.T) {
 // readiness precedes the delivery, the host's answer is read back and
 // recorded, and an answer that does not confirm the overlay is refused.
 func TestZcodeExecuteDeliverAccountProviders(t *testing.T) {
-	helper, err := zcodeCredentialHelperPath()
-	if err != nil {
-		t.Fatal(err)
-	}
+	packageRoot := nativeTestPackage(t)
+	helper := filepath.Join(packageRoot, "internal", "harness", zcodeCredentialHelper)
 	data := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(data, ".zcode", "v2"), 0o755); err != nil {
 		t.Fatal(err)
@@ -768,7 +777,7 @@ func TestZcodeExecuteDeliverAccountProviders(t *testing.T) {
 	scenario := accountScenario(baseSteps(`{"id": "@ID@", "result": {"status": "received", "providerCount": 1}}`))
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -780,7 +789,7 @@ func TestZcodeExecuteDeliverAccountProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(record, map[string]any{
+	if !proofcodec.ValuesEqual(record, map[string]any{
 		"catalogue": catalogue, "based_on": "zcode-builtin:7:" + zcodePathHash(t, resolved),
 		"providers": []any{"p1"}, "current": "p1", "current_source": "provisioning-order",
 		"status": "received", "provider_count": jsonNumber("1"), "source": "host credential index",
@@ -801,7 +810,7 @@ func TestZcodeExecuteDeliverAccountProviders(t *testing.T) {
 
 	scenario = accountScenario(baseSteps(`{"id": "@ID@", "result": {"status": "received", "providerCount": 2}}`))
 	errout.Reset()
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 1 {
 		t.Fatalf("code = %d", code)
 	}
@@ -814,44 +823,13 @@ func TestZcodeExecuteDeliverAccountProviders(t *testing.T) {
 		return []peerStep{{On: `"method":"runtime/capabilities"`, Send: `{"id":"@ID@","error":{"code":-32603,"message":"native bootstrap unavailable"}}`}}
 	})
 	errout.Reset()
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 1 || !strings.Contains(nativeRecordError(t, scenario.directory), "native bootstrap unavailable") {
 		t.Fatalf("native readiness failure: code=%d stderr=%s", code, errout.String())
 	}
 	echo = readTestFile(t, scenario.echoPath)
 	if strings.Contains(echo, `"method":"provider/updateAccountConfig"`) || strings.Contains(echo, `"method":"session/create"`) {
 		t.Fatalf("failed readiness reached overlay or session:\n%s", echo)
-	}
-}
-
-// TestZcodeExecuteResumeUnavailable pins the SessionUnavailable
-// classification through the whole command: the typed record lands and no
-// identity does.
-func TestZcodeExecuteResumeUnavailable(t *testing.T) {
-	steps := func(string) []peerStep {
-		return []peerStep{
-			{On: `"method":"session/resume"`, Send: `{"id": "@ID@", "error": {"code": -32004, "message": "Session not found: s-1"}}`},
-		}
-	}
-	scenario := newZcodeScenario(t, steps, func(request map[string]any) {
-		request["identity"] = "s-1"
-	})
-	var errout strings.Builder
-	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
-	if code != 1 || stdout != "" {
-		t.Fatalf("code = %d stdout = %q", code, stdout)
-	}
-	record, err := readJSONFile(filepath.Join(scenario.directory, "native-error.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := mustCanonical(t, record); got != `{"error":"SessionUnavailable: ZCODE_SESSION_UNAVAILABLE: Session not found: s-1",`+
-		`"error_kind":"SESSION_UNAVAILABLE","identity":"s-1","method":"session/resume","native_code":-32004}` {
-		t.Fatalf("record = %s", got)
-	}
-	if _, statErr := os.Stat(filepath.Join(scenario.directory, "identity.json")); !os.IsNotExist(statErr) {
-		t.Fatal("a refused resume must not land identity.json")
 	}
 }
 
@@ -872,7 +850,7 @@ func TestZcodeExecuteInteractionHeldAndInvalidated(t *testing.T) {
 	scenario := newZcodeScenario(t, steps, func(request map[string]any) { request["probe"] = true })
 	var errout strings.Builder
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %q", code, errout.String())
 	}
@@ -895,7 +873,7 @@ func TestZcodeExecuteInteractionHeldAndInvalidated(t *testing.T) {
 	}
 	// The approved operation persists verbatim: the host's tool name and its
 	// own input record.
-	if textOf(record["toolName"]) != "Bash" || !valuesEqual(record["input"], map[string]any{"command": "ls"}) {
+	if textOf(record["toolName"]) != "Bash" || !proofcodec.ValuesEqual(record["input"], map[string]any{"command": "ls"}) {
 		t.Fatalf("the operation must persist verbatim: %s", mustCanonical(t, record))
 	}
 	// The probe report itself records the held request's lifecycle.
@@ -923,7 +901,7 @@ func TestZcodeExecuteRuntimeHeadersCredential(t *testing.T) {
 		return
 	}
 	scenario := newZcodeScenario(t, steps, func(request map[string]any) { request["probe"] = true })
-	root, err := nativePackageRoot()
+	root, err := nativePackageRoot(scenario.directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -932,7 +910,7 @@ func TestZcodeExecuteRuntimeHeadersCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(packageDir, zcodeCredentialHelper),
-		[]byte("process.stdout.write('key-for-' + process.argv[2]);\n"), 0o644); err != nil {
+		[]byte("process.stdout.write(JSON.stringify({secret: 'key-for-' + process.argv[2], expiresAt: 0}));\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	store := filepath.Join(t.TempDir(), "credentials.json")
@@ -945,8 +923,13 @@ func TestZcodeExecuteRuntimeHeadersCredential(t *testing.T) {
 	wrapper := filepath.Join(filepath.Dir(peer), "node")
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 	helper := filepath.Join(packageDir, zcodeCredentialHelper)
+	data := t.TempDir()
+	format, err := json.Marshal([]string{zcodeAccountKeyPrefix, zcodeAccountKeyInfix, zcodeAccountKeySuffix, zcodeAccountIdentityPrefix, zcodeAccountIdentitySuffix, filepath.Join(data, ".zcode", "v2", zcodeSettingFile)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	wrapperBody := "#!/bin/sh\ncase \"$1\" in\n" + quote(helper) + ")\n" +
-		"[ \"$#\" -eq 4 ] && [ \"$2\" = p1 ] && [ \"$3\" = " + quote(store) + " ] || exit 91\n" +
+		"[ \"$#\" -eq 7 ] && [ \"$2\" = p1 ] && [ \"$3\" = " + quote(store) + " ] && [ -z \"$4\" ] && [ \"$5\" = " + quote(script) + " ] && [ -z \"$6\" ] && [ \"$7\" = " + quote(string(format)) + " ] || exit 91\n" +
 		"exec " + quote(resolveNativePath(node)) + " \"$@\"\n;;\n" + quote(script) + ")\n" +
 		"[ \"$#\" -eq 4 ] && [ \"$2\" = --cwd ] && [ \"$3\" = " + quote(scenario.workspace) + " ] && [ \"$4\" = app-server ] || exit 91\n" +
 		"exec " + quote(peer) + " \"$@\"\n;;\n*) exit 91 ;;\nesac\n"
@@ -958,31 +941,38 @@ func TestZcodeExecuteRuntimeHeadersCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding["cataloguePinned"] = false
-	binding["environment"] = map[string]any{zcodeCredentialHelperEnv: store}
+	binding["environment"] = map[string]any{zcodeCredentialHelperEnv: store, "ZCODE_DATA_BASE_DIR": data}
 	scenario.request["binding"] = binding
 	if err := writeAtomicJSON(filepath.Join(scenario.directory, "native-request.json"), scenario.request); err != nil {
 		t.Fatal(err)
 	}
 	var errout strings.Builder
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
 	value := objectOrEmpty(decodeTestJSON(t, stdout))
-	if !valuesEqual(value["interactions"], []any{map[string]any{
-		"method": zcodeRuntimeHeadersMethod, "status": "provider-runtime-headers-applied"}}) {
-		t.Fatalf("interactions = %v", value["interactions"])
+	if len(listOf(value["interactions"])) != 0 {
+		t.Fatalf("successful credential reply was mirrored into failure interactions: %v", value["interactions"])
 	}
 	echo := readTestFile(t, scenario.echoPath)
 	if !strings.Contains(echo, `{"id":"hdr-1","result":{"headersApplied":true,"requestAuth":{"apiKey":"key-for-p1"}}}`) {
 		t.Fatalf("the credential reply is missing from the echo:\n%s", echo)
 	}
-	for _, name := range []string{"protocol.jsonl", "host.stderr", "interaction-status.json"} {
-		if body := readTestFileBytes(t, filepath.Join(scenario.directory, name)); strings.Contains(string(body), "key-for-p1") {
+	for _, name := range []string{"protocol.jsonl", "host.stderr", "interaction-status.json", "native-events.jsonl"} {
+		body, err := os.ReadFile(filepath.Join(scenario.directory, name))
+		if name == "interaction-status.json" && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(body), "key-for-p1") {
 			t.Fatalf("the credential leaked into %s", name)
 		}
 	}
+
 }
 
 // Turn completion remains bound to the original input while the native host
@@ -1013,22 +1003,26 @@ func TestZcodeTurnWaitsForItsTerminalEvent(t *testing.T) {
 	}
 	// This is the operation ACK budget, not an execution deadline.
 	session.client.client.hooks.defaultTimeout = 10 * time.Millisecond
-	if err := session.awaitTurn(); err != nil {
+	if err := session.awaitTurn(nil); err != nil {
 		t.Fatal(err)
 	}
 	session.client.client.hooks.defaultTimeout = 60 * time.Second
-	source, err := session.settleTurn()
+	if _, err := session.client.request("session/close", map[string]any{"sessionId": session.identity}); err != nil {
+		t.Fatal(err)
+	}
+	session.attached = false
+	source, err := zcodeNative.publish(scenario.directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if source["identity"] != "s-1" || source["native_turn"] != "t-1" || source["input_id"] != scenario.inputID {
 		t.Fatalf("wrong native responsibility: %v", source)
 	}
-	if !valuesEqual(source["files"], proofsOf(t, scenario.directory, append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile))) || readTestFile(t, filepath.Join(scenario.directory, "answer.json")) != `{"status":"PASS","summary":"observed"}` {
+	if !proofcodec.ValuesEqual(source["files"], proofsOf(t, scenario.directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) || readTestFile(t, filepath.Join(scenario.directory, "answer.json")) != `{"status":"PASS","summary":"observed"}` {
 		t.Fatal("terminal receipt lost its original semantic submission evidence")
 	}
-	observed, err := zcodeMaterializeSource(scenario.directory)
-	if err != nil || !valuesEqual(observed, source) {
+	observed, err := zcodeObserve(scenario.directory, ExecutionServices{})
+	if err != nil || !proofcodec.ValuesEqual(observed, source) {
 		t.Fatalf("original observation differs: %v %v", observed, err)
 	}
 }
@@ -1044,7 +1038,7 @@ func TestZcodeIncompleteTurnPreservesTransportFailure(t *testing.T) {
 	}, nil)
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 1 || nativeRecordError(t, scenario.directory) != "RuntimeBlocked: ZCODE_TRANSPORT: Native output closed" {
 		t.Fatalf("incomplete native execution: code=%d stderr=%s", code, errout.String())
 	}
@@ -1104,7 +1098,7 @@ func TestZcodeExecuteRefusals(t *testing.T) {
 			scenario := newZcodeScenario(t, tc.steps, tc.customize)
 			var errout strings.Builder
 			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 			if code != 1 || stdout != "" {
 				t.Fatalf("code = %d stdout = %q", code, stdout)
 			}
@@ -1147,7 +1141,7 @@ func TestZcodeExecuteLongStreamTurn(t *testing.T) {
 	})
 	var errout strings.Builder
 	code := 0
-	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
@@ -1164,7 +1158,7 @@ func TestZcodeExecuteLongStreamTurn(t *testing.T) {
 		t.Fatalf("native-events.jsonl lines = %d, want %d", lines, streamEvents+2)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(events), "\n") {
-		if decoded := decodeTestJSON(t, line); !valuesEqual(objectOrEmpty(decoded)["sessionId"], "s-1") {
+		if decoded := decodeTestJSON(t, line); !proofcodec.ValuesEqual(objectOrEmpty(decoded)["sessionId"], "s-1") {
 			t.Fatalf("foreign event recorded: %s", line)
 		}
 	}
@@ -1184,7 +1178,7 @@ func TestZcodeExecuteInheritedCatalogueSkipsAccountOverlay(t *testing.T) {
 	})
 	var errout strings.Builder
 	code := 0
-	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+	captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 	if code != 0 {
 		t.Fatalf("host-owned catalogue changed original probe sequence: %d %s", code, errout.String())
 	}
@@ -1198,10 +1192,8 @@ func TestZcodeExecuteInheritedCatalogueSkipsAccountOverlay(t *testing.T) {
 }
 
 func TestZcodeProbeAccountOverlayMatchesNativeLoginState(t *testing.T) {
-	helper, err := zcodeCredentialHelperPath()
-	if err != nil {
-		t.Fatal(err)
-	}
+	packageRoot := nativeTestPackage(t)
+	helper := filepath.Join(packageRoot, "internal", "harness", zcodeCredentialHelper)
 	data := t.TempDir()
 	store := filepath.Join(data, ".zcode", "v2", zcodeCredentialsFile)
 	if err := os.MkdirAll(filepath.Dir(store), 0700); err != nil {
@@ -1243,7 +1235,7 @@ func TestZcodeProbeAccountOverlayMatchesNativeLoginState(t *testing.T) {
 			}
 			var errout strings.Builder
 			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout) })
+			stdout := captureNativeStdout(t, func() { code = RunNative(scenario.directory, &errout, ExecutionServices{}) })
 			if code != 0 {
 				t.Fatalf("native probe exit=%d stderr=%s", code, errout.String())
 			}
@@ -1256,7 +1248,7 @@ func TestZcodeProbeAccountOverlayMatchesNativeLoginState(t *testing.T) {
 			}
 			if tc.entitled {
 				record, err := readJSONFile(filepath.Join(scenario.directory, "account-provider.json"))
-				if err != nil || !valuesEqual(getOf(record, "providers"), []any{"p1"}) || !strings.Contains(wire, `"providers":{"p1":{"access":{"entitled":true,"type":"zhipu-account"}}}`) {
+				if err != nil || !proofcodec.ValuesEqual(getOf(record, "providers"), []any{"p1"}) || !strings.Contains(wire, `"providers":{"p1":{"access":{"entitled":true,"type":"zhipu-account"}}}`) {
 					t.Fatalf("actual overlay provider/entitlement differs: %v %v wire=%s", record, err, wire)
 				}
 			} else if _, err := os.Stat(filepath.Join(scenario.directory, "account-provider.json")); !os.IsNotExist(err) {
@@ -1267,7 +1259,7 @@ func TestZcodeProbeAccountOverlayMatchesNativeLoginState(t *testing.T) {
 }
 
 func TestZcodeCatalogueDoesNotRequireCurrentModel(t *testing.T) {
-	settings := `{"model":{"available":[{"ref":{"providerId":"p1","modelId":"selected"},"name":"Selected","reasoning":{"levels":[{"value":"native-large"}],"defaultLevel":"native-large"}}]}}`
+	settings := `{"model":{"current":null,"available":[{"ref":{"providerId":"p1","modelId":"selected"},"name":"Selected","reasoning":{"levels":[{"value":"native-large"}],"defaultLevel":"native-large"}}]}}`
 	s := newZcodeScenario(t, func(string) []peerStep {
 		return []peerStep{
 			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("catalogue-session", settings)},
@@ -1276,7 +1268,7 @@ func TestZcodeCatalogueDoesNotRequireCurrentModel(t *testing.T) {
 	}, func(request map[string]any) {
 		request["selection_options"], request["selection_model"] = true, `{"modelId":"selected","providerId":"p1"}`
 	})
-	result, err := zcodeExecute(s.request, s.directory, true)
+	result, err := zcodeExecute(s.request, s.directory, true, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,14 +18,13 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/decision"
+	"formal-gates/internal/app/runstate"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
-	"formal-gates/internal/engine/runtime"
-	definition "formal-gates/internal/engine/testkit/workflow"
+	testWorkflow "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/requirement"
 )
 
 var ErrInjected = errors.New("testkit: injected fault")
@@ -108,19 +107,19 @@ func (p *FaultPlan) PersistenceInjector() func(persistence.FaultPoint) error {
 // side effects before returning receipts, so a lost response can be retried
 // and checked for duplicate execution.
 type FakeHost struct {
-	Engine   *protocol.Engine
+	Engine   *runstate.Control
 	Provider string
 	Faults   *FaultPlan
 	VCS      *FakeVCS
 
-	collectObservation func() (protocol.Observation, error)
+	collectObservation func() (runstate.Observation, error)
 	seq                atomic.Uint64
 	mu                 sync.Mutex
 	spawnCalls         map[string]int
 	spawned            map[string]string
 }
 
-func NewFakeHost(engine *protocol.Engine, provider string, faults *FaultPlan, collectObservation func() (protocol.Observation, error)) *FakeHost {
+func NewFakeHost(engine *runstate.Control, provider string, faults *FaultPlan, collectObservation func() (runstate.Observation, error)) *FakeHost {
 	if faults == nil {
 		faults = NewFaultPlan()
 	}
@@ -131,7 +130,7 @@ func NewFakeHost(engine *protocol.Engine, provider string, faults *FaultPlan, co
 }
 
 type SpawnResult struct {
-	Acceptance protocol.Acceptance
+	Acceptance workflow.Acceptance
 	ActionID   string
 	Identity   string
 	Calls      int
@@ -139,61 +138,69 @@ type SpawnResult struct {
 
 func (h *FakeHost) Spawn(actionID, identity string, status string) (SpawnResult, error) {
 	eventID := fmt.Sprintf("fake-host-spawn-%d", h.seq.Add(1))
-	return h.SpawnEvent(protocol.EventID(eventID), actionID, identity, status)
+	return h.SpawnEvent(workflow.EventID(eventID), actionID, identity, status)
 }
 
 // SpawnEvent is Spawn with a caller-owned event ID. It lets the installed
 // harness replay the exact same receipt across process boundaries.
-func (h *FakeHost) SpawnEvent(eventID protocol.EventID, actionID, identity, status string) (SpawnResult, error) {
+func (h *FakeHost) SpawnEvent(eventID workflow.EventID, actionID, identity, status string) (SpawnResult, error) {
 	return h.spawnEvent(eventID, actionID, identity, status, false)
 }
 
 // SpawnEventWithoutSubmitResponseFault is used by the response-loss harness
 // scenario to reserve the shared response-loss point for the worker result
 // that follows this already committed spawn receipt.
-func (h *FakeHost) SpawnEventWithoutSubmitResponseFault(eventID protocol.EventID, actionID, identity, status string) (SpawnResult, error) {
+func (h *FakeHost) SpawnEventWithoutSubmitResponseFault(eventID workflow.EventID, actionID, identity, status string) (SpawnResult, error) {
 	return h.spawnEvent(eventID, actionID, identity, status, true)
 }
 
-func (h *FakeHost) spawnEvent(eventID protocol.EventID, actionID, identity, status string, skipSubmitResponseFault bool) (SpawnResult, error) {
+func (h *FakeHost) spawnEvent(eventID workflow.EventID, actionID, identity, status string, skipSubmitResponseFault bool) (SpawnResult, error) {
 	if h.Engine == nil {
 		return SpawnResult{}, fmt.Errorf("testkit: fake host engine is required")
 	}
+	observedInput, err := h.collectObservation()
+	if err != nil {
+		return SpawnResult{}, err
+	}
+	operation, err := ReserveExecution(h.Engine, actionID, observedInput)
+	if err != nil {
+		return SpawnResult{}, err
+	}
 	if status == "" {
-		status = protocol.SpawnStatusSpawned
+		status = "spawned"
 	}
 	if h.VCS != nil {
-		name := sha256.Sum256([]byte(actionID))
-		calls, err := h.VCS.ApplyOnce("fake-host.spawn:"+actionID, filepath.Join("fake-host", "spawn", hex.EncodeToString(name[:])+".txt"), []byte(identity+"\n"))
+		name := sha256.Sum256([]byte(operation.Ref.ExecutionID))
+		_, err := h.VCS.ApplyOnce("fake-host.spawn:"+operation.Ref.ExecutionID, filepath.Join("fake-host", "spawn", hex.EncodeToString(name[:])+".txt"), []byte(identity+"\n"))
 		if err != nil {
 			return SpawnResult{}, err
 		}
-		h.mu.Lock()
-		h.spawnCalls[actionID] = calls
-		h.mu.Unlock()
 	}
 	h.mu.Lock()
-	identityAlreadySpawned := h.spawned[actionID]
+	identityAlreadySpawned := h.spawned[operation.Ref.ExecutionID]
 	calls := h.spawnCalls[actionID]
 	if identityAlreadySpawned == "" {
-		h.spawned[actionID] = identity
+		h.spawned[operation.Ref.ExecutionID] = identity
 		if h.VCS == nil {
 			h.spawnCalls[actionID]++
 		}
 		calls = h.spawnCalls[actionID]
 	}
 	h.mu.Unlock()
+	if h.VCS != nil {
+		calls = h.SpawnCalls(actionID)
+	}
 	if identityAlreadySpawned != "" && identityAlreadySpawned != identity {
 		return SpawnResult{ActionID: actionID, Identity: identity, Calls: calls}, fmt.Errorf("testkit: action %q already spawned as %q", actionID, identityAlreadySpawned)
 	}
-	if fault := h.Faults.Inject(persistence.FaultSpawnAfterAttach); fault != nil {
+	if fault := h.Faults.Inject(FaultSpawnAfterAttach); fault != nil {
 		return SpawnResult{ActionID: actionID, Identity: identity, Calls: calls}, fault
 	}
-	ev, err := protocol.NewSpawnReceiptEvent(eventID, actionID, h.Provider, identity, status)
+	ev, err := executionEvent(h.Engine, eventID, actionID, identity, status, observedInput)
 	if err != nil {
 		return SpawnResult{}, err
 	}
-	observedInput, err := h.collectObservation()
+	observedInput, err = h.collectObservation()
 	if err != nil {
 		return SpawnResult{}, err
 	}
@@ -202,7 +209,7 @@ func (h *FakeHost) spawnEvent(eventID protocol.EventID, actionID, identity, stat
 		return SpawnResult{Acceptance: acceptance, ActionID: actionID, Identity: identity, Calls: calls}, err
 	}
 	if !skipSubmitResponseFault {
-		if fault := h.Faults.Inject(persistence.FaultSubmitResponseLost); fault != nil {
+		if fault := h.Faults.Inject(FaultSubmitResponseLost); fault != nil {
 			return SpawnResult{Acceptance: acceptance, ActionID: actionID, Identity: identity, Calls: calls}, fault
 		}
 	}
@@ -211,8 +218,20 @@ func (h *FakeHost) spawnEvent(eventID protocol.EventID, actionID, identity, stat
 
 func (h *FakeHost) SpawnCalls(actionID string) int {
 	if h.VCS != nil {
-		count, err := h.VCS.OperationCount("fake-host.spawn:" + actionID)
+		snapshot, err := h.Engine.Load()
 		if err == nil {
+			count := 0
+			for _, attempt := range snapshot.State.Attempts {
+				if attempt.ActionID != actionID {
+					continue
+				}
+				for _, execution := range attempt.Executions {
+					calls, err := h.VCS.OperationCount("fake-host.spawn:" + execution.ID)
+					if err == nil {
+						count += calls
+					}
+				}
+			}
 			return count
 		}
 	}
@@ -224,40 +243,43 @@ func (h *FakeHost) SpawnCalls(actionID string) int {
 // FakeWorker submits typed results and deliberately supports result-before-
 // receipt. The response-loss point fires after Engine.Submit has committed.
 type FakeWorker struct {
-	Engine             *protocol.Engine
+	Engine             *runstate.Control
 	Provider           string
 	Faults             *FaultPlan
-	collectObservation func() (protocol.Observation, error)
+	collectObservation func() (runstate.Observation, error)
 	seq                atomic.Uint64
 }
 
-func NewFakeWorker(engine *protocol.Engine, provider string, faults *FaultPlan, collectObservation func() (protocol.Observation, error)) *FakeWorker {
+func NewFakeWorker(engine *runstate.Control, provider string, faults *FaultPlan, collectObservation func() (runstate.Observation, error)) *FakeWorker {
 	if faults == nil {
 		faults = NewFaultPlan()
 	}
 	return &FakeWorker{Engine: engine, Provider: provider, Faults: faults, collectObservation: collectObservation}
 }
 
-func (w *FakeWorker) Result(actionID, outcome, payloadDigest string, class authoring.FailureClass) (protocol.Acceptance, error) {
-	wireID := protocol.EventID(fmt.Sprintf("fake-worker-result-%d", w.seq.Add(1)))
+func (w *FakeWorker) Result(actionID, outcome, payloadDigest string, class definition.FailureClass) (workflow.Acceptance, error) {
+	wireID := workflow.EventID(fmt.Sprintf("fake-worker-result-%d", w.seq.Add(1)))
 	return w.ResultEvent(wireID, actionID, outcome, payloadDigest, class)
 }
 
 // ResultEvent submits a typed worker result with a caller-owned event ID.
-func (w *FakeWorker) ResultEvent(eventID protocol.EventID, actionID, outcome, payloadDigest string, class authoring.FailureClass) (protocol.Acceptance, error) {
-	ev, err := protocol.NewWorkerResultEvent(eventID, actionID, w.Provider, outcome, payloadDigest, class)
+func (w *FakeWorker) ResultEvent(eventID workflow.EventID, actionID, outcome, payloadDigest string, class definition.FailureClass) (workflow.Acceptance, error) {
+	ev, err := workflow.NewWorkerResultEvent(eventID, actionID, w.Provider, outcome, payloadDigest, class)
 	if err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, err
 	}
 	observedInput, err := w.collectObservation()
 	if err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, err
+	}
+	if err := bindWorkerResult(w.Engine, &ev, &observedInput, true); err != nil {
+		return workflow.Acceptance{}, err
 	}
 	acceptance, err := w.Engine.Submit(ev, observedInput)
 	if err != nil {
 		return acceptance, err
 	}
-	if fault := w.Faults.Inject(persistence.FaultSubmitResponseLost); fault != nil {
+	if fault := w.Faults.Inject(FaultSubmitResponseLost); fault != nil {
 		return acceptance, fault
 	}
 	return acceptance, nil
@@ -265,43 +287,46 @@ func (w *FakeWorker) ResultEvent(eventID protocol.EventID, actionID, outcome, pa
 
 // ResultBeforeReceipt is named for the protocol boundary it exercises: the
 // worker result is submitted before the host sends the SpawnReceipt.
-func (w *FakeWorker) ResultBeforeReceipt(actionID, outcome, payloadDigest string, class authoring.FailureClass) (protocol.Acceptance, error) {
-	if fault := w.Faults.Inject(persistence.FaultResultBeforeReceipt); fault != nil {
-		return protocol.Acceptance{}, fault
+func (w *FakeWorker) ResultBeforeReceipt(actionID, outcome, payloadDigest string, class definition.FailureClass) (workflow.Acceptance, error) {
+	if fault := w.Faults.Inject(FaultResultBeforeReceipt); fault != nil {
+		return workflow.Acceptance{}, fault
 	}
 	return w.Result(actionID, outcome, payloadDigest, class)
 }
 
 // ReviewResult submits a typed worker result carrying review evidence: a
 // complete review awaits independent Operator admission before it counts.
-func (w *FakeWorker) ReviewResult(actionID string, action review.Action, payloadDigest string) (protocol.Acceptance, error) {
-	wireID := protocol.EventID(fmt.Sprintf("fake-worker-review-%d", w.seq.Add(1)))
+func (w *FakeWorker) ReviewResult(actionID string, action review.Action, payloadDigest string) (workflow.Acceptance, error) {
+	wireID := workflow.EventID(fmt.Sprintf("fake-worker-review-%d", w.seq.Add(1)))
 	return w.ReviewResultEvent(wireID, actionID, action, payloadDigest)
 }
 
 // ReviewResultEvent submits a review-evidence result with a caller-owned
 // event ID.
-func (w *FakeWorker) ReviewResultEvent(eventID protocol.EventID, actionID string, action review.Action, payloadDigest string) (protocol.Acceptance, error) {
+func (w *FakeWorker) ReviewResultEvent(eventID workflow.EventID, actionID string, action review.Action, payloadDigest string) (workflow.Acceptance, error) {
 	snapshot, err := w.Engine.Load()
 	if err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, err
 	}
-	ev, err := protocol.NewReviewWorkerResultEvent(eventID, actionID, w.Provider, payloadDigest, protocol.ReviewResultEvidence{
+	ev, err := workflow.NewReviewWorkerResultEvent(eventID, actionID, w.Provider, payloadDigest, workflow.ReviewResultEvidence{
 		Action: action, DispatchID: actionID, RequirementRevision: snapshot.State.RequirementRevision(),
-		Status: protocol.OutcomePass, Message: "fake review round",
+		Status: workflow.OutcomePass, Message: "fake review round",
 	})
 	if err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, err
 	}
 	observedInput, err := w.collectObservation()
 	if err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, err
+	}
+	if err := bindWorkerResult(w.Engine, &ev, &observedInput, true); err != nil {
+		return workflow.Acceptance{}, err
 	}
 	acceptance, err := w.Engine.Submit(ev, observedInput)
 	if err != nil {
 		return acceptance, err
 	}
-	if fault := w.Faults.Inject(persistence.FaultSubmitResponseLost); fault != nil {
+	if fault := w.Faults.Inject(FaultSubmitResponseLost); fault != nil {
 		return acceptance, fault
 	}
 	return acceptance, nil
@@ -309,9 +334,9 @@ func (w *FakeWorker) ReviewResultEvent(eventID protocol.EventID, actionID string
 
 // ReviewResultBeforeReceipt stages the review-evidence variant of the
 // result-before-receipt boundary.
-func (w *FakeWorker) ReviewResultBeforeReceipt(actionID string, action review.Action, payloadDigest string) (protocol.Acceptance, error) {
-	if fault := w.Faults.Inject(persistence.FaultResultBeforeReceipt); fault != nil {
-		return protocol.Acceptance{}, fault
+func (w *FakeWorker) ReviewResultBeforeReceipt(actionID string, action review.Action, payloadDigest string) (workflow.Acceptance, error) {
+	if fault := w.Faults.Inject(FaultResultBeforeReceipt); fault != nil {
+		return workflow.Acceptance{}, fault
 	}
 	return w.ReviewResult(actionID, action, payloadDigest)
 }
@@ -319,17 +344,17 @@ func (w *FakeWorker) ReviewResultBeforeReceipt(actionID string, action review.Ac
 // ResultEventFor submits the typed result a dispatch's review-series mark
 // calls for: ledger-marked dispatches need review evidence, everything else
 // settles with a plain PASS.
-func (w *FakeWorker) ResultEventFor(eventID protocol.EventID, actionID string, mark review.Action, payloadDigest string) (protocol.Acceptance, error) {
+func (w *FakeWorker) ResultEventFor(eventID workflow.EventID, actionID string, mark review.Action, payloadDigest string) (workflow.Acceptance, error) {
 	if mark == review.ProductReview || mark == review.StartReadiness {
 		return w.ReviewResultEvent(eventID, actionID, mark, payloadDigest)
 	}
-	return w.ResultEvent(eventID, actionID, protocol.OutcomePass, payloadDigest, "")
+	return w.ResultEvent(eventID, actionID, workflow.OutcomePass, payloadDigest, "")
 }
 
 // SubmitConcurrently runs two deterministic callers against one state
 // directory. The persistence lock/CAS protocol decides the winner; callers
 // receive both results without test timing or sleep-based races.
-func SubmitConcurrently(first, second func() (protocol.Acceptance, error)) [2]error {
+func SubmitConcurrently(first, second func() (workflow.Acceptance, error)) [2]error {
 	var start sync.WaitGroup
 	var done sync.WaitGroup
 	start.Add(1)
@@ -346,28 +371,36 @@ func SubmitConcurrently(first, second func() (protocol.Acceptance, error)) [2]er
 // reports. It intentionally reports ledger counts instead of private state
 // representation details.
 type StateSummary struct {
-	Revision          uint64 `json:"revision"`
-	Expected          int    `json:"expected"`
-	Attempts          int    `json:"attempts"`
-	PendingActions    int    `json:"pendingActions"`
-	PendingResults    int    `json:"pendingResults"`
-	Results           int    `json:"results"`
-	SpawnReceipts     int    `json:"spawnReceipts"`
-	PendingHostAction int    `json:"pendingHostActions"`
-	HostReceipts      int    `json:"hostActionReceipts"`
-	RecoveryRecords   int    `json:"recoveryRecords"`
+	Revision             uint64 `json:"revision"`
+	Expected             int    `json:"expected"`
+	Attempts             int    `json:"attempts"`
+	PendingActions       int    `json:"pendingActions"`
+	PendingResults       int    `json:"pendingResults"`
+	Results              int    `json:"results"`
+	RegisteredExecutions int    `json:"registeredExecutions"`
+	PendingHostAction    int    `json:"pendingHostActions"`
+	HostReceipts         int    `json:"hostActionReceipts"`
+	RecoveryRecords      int    `json:"recoveryRecords"`
 }
 
-func Summarize(engine *protocol.Engine) (StateSummary, error) {
+func Summarize(engine *runstate.Control) (StateSummary, error) {
 	snapshot, err := engine.Load()
 	if err != nil {
 		return StateSummary{}, err
 	}
 	state := snapshot.State
+	registered := 0
+	for _, attempt := range state.Attempts {
+		for _, execution := range attempt.Executions {
+			if execution.Reference.Provider != "" {
+				registered++
+			}
+		}
+	}
 	return StateSummary{
 		Revision: snapshot.Revision, Expected: len(state.Expected), Attempts: len(state.Attempts),
-		PendingActions: len(state.PendingActions), PendingResults: len(state.StagedResults),
-		Results: len(state.Results), SpawnReceipts: len(state.SpawnReceipts),
+		PendingActions: len(state.PendingActions()), PendingResults: len(state.StagedResults),
+		Results: len(state.Results), RegisteredExecutions: registered,
 		PendingHostAction: len(state.PendingHostActions), HostReceipts: len(state.HostActionReceipts),
 		RecoveryRecords: len(state.RecoveryRecords),
 	}, nil
@@ -508,23 +541,23 @@ func (v *FakeVCS) Commit(message string) (FakeCommit, error) {
 	return commit, nil
 }
 
-func (v *FakeVCS) Observe() (protocol.Observation, error) {
-	read := func() (decision.Observation, error) {
+func (v *FakeVCS) Observe() (runstate.Observation, error) {
+	read := func() (workflow.Facts, error) {
 		snapshot, err := v.Snapshot()
 		if err != nil {
-			return decision.Observation{}, err
+			return workflow.Facts{}, err
 		}
 		data, err := json.Marshal(snapshot)
 		if err != nil {
-			return decision.Observation{}, err
+			return workflow.Facts{}, err
 		}
 		sum := sha256.Sum256(data)
-		return decision.Observation{Facts: []decision.Fact{{Source: decision.SourceVCS, Key: v.Root, Value: "sha256:" + hex.EncodeToString(sum[:])}}}, nil
+		return workflow.Facts{Facts: []workflow.Fact{{Source: workflow.SourceVCS, Key: v.Root, Value: "sha256:" + hex.EncodeToString(sum[:])}}}, nil
 	}
 	facts, err := read()
 	// 引擎层夹具本身就是脚本化的用户：受保护控制由它显式代替真实用户
-	// 决定。没有这个回调，协议引擎按需求拒绝一切用户专属操作。
-	return protocol.Observation{Facts: facts, Read: read, UserControl: func(protocol.Event) error { return nil }}, err
+	// 决定。没有这项确认，协议引擎按需求拒绝一切用户专属操作。
+	return runstate.Observation{Facts: facts, Read: read, UserConfirmed: true}, err
 }
 
 func (v *FakeVCS) Write(path string, data []byte) error {
@@ -675,28 +708,28 @@ func (p *IsolatedProject) RunInstalled(binary string, args ...string) ([]byte, e
 type ProtocolFixture struct {
 	Root       string
 	Store      *persistence.Store
-	Engine     *protocol.Engine
+	Engine     *runstate.Control
 	Faults     *FaultPlan
 	Host       *FakeHost
 	Worker     *FakeWorker
 	VCS        *FakeVCS
-	Definition *compiler.CompiledDefinition
-	Registry   *compiler.Registry
+	Definition *definition.CompiledDefinition
+	Registry   *definition.Registry
 	Capacity   int
 }
 
 func NewProtocolFixture(root string) (*ProtocolFixture, error) {
-	compiled, err := compiler.Compile(definition.Workflow(), definition.Registry())
+	compiled, err := definition.Compile(testWorkflow.Workflow(), testWorkflow.Registry())
 	if err != nil {
 		return nil, err
 	}
-	return NewProtocolFixtureWithDefinition(root, compiled, definition.Registry(), 4)
+	return NewProtocolFixtureWithDefinition(root, compiled, testWorkflow.Registry(), 4)
 }
 
 // NewProtocolFixtureWithDefinition is the test-only constructor for scenarios
 // that need a small, explicit definition fixture (for example a bounded retry
-// policy). The normal harness remains bound to definition.Workflow().
-func NewProtocolFixtureWithDefinition(root string, compiled *compiler.CompiledDefinition, registry *compiler.Registry, capacity int) (*ProtocolFixture, error) {
+// policy). The normal harness uses the shared test workflow.
+func NewProtocolFixtureWithDefinition(root string, compiled *definition.CompiledDefinition, registry *definition.Registry, capacity int) (*ProtocolFixture, error) {
 	if compiled == nil || registry == nil {
 		return nil, fmt.Errorf("testkit: compiled definition and registry are required")
 	}
@@ -720,9 +753,9 @@ func NewProtocolFixtureWithDefinition(root string, compiled *compiler.CompiledDe
 	if err != nil {
 		return nil, err
 	}
-	engine, err := protocol.New(store, protocol.Config{
+	engine, err := runstate.New(store, workflow.Config{
 		Definition: compiled, Registry: registry, Capacity: capacity, InternalSteps: InternalSteps(),
-	})
+	}, runstate.Sources{})
 	if err != nil {
 		return nil, err
 	}
@@ -744,42 +777,55 @@ func (f *ProtocolFixture) Restart() (*ProtocolFixture, persistence.RecoveryRepor
 // fakeIntakeConfirmation 是测试适配器为 run 预置的受理确认：审查证据必
 // 须绑已确认的需求 revision，测试 run 因此从受理回执起步（与真实首驱
 // 一致）。
-func fakeIntakeConfirmation() *protocol.IntakeConfirmationReceipt {
-	return &protocol.IntakeConfirmationReceipt{
-		Source: "fake-adapter", Authority: protocol.IntakeAuthorityStableDriver, Transport: protocol.IntakeTransportStableLauncher,
+func fakeIntakeConfirmation() *workflow.IntakeConfirmationReceipt {
+	return &workflow.IntakeConfirmationReceipt{
+		Source: "fake-adapter", Authority: workflow.IntakeAuthorityStableDriver, Transport: workflow.IntakeTransportStableLauncher,
 		RequirementSource: "requirement.md", RequirementRevision: "rev-1",
-		Artifacts:        []protocol.IntakeArtifact{{Path: "requirement.md", Revision: "r1"}},
+		Artifacts:        []workflow.IntakeArtifact{{Path: "requirement.md", Revision: "r1"}},
 		SolutionRevision: "s1", SolutionDigest: "sha256:solution",
 	}
 }
 
-func (f *ProtocolFixture) Initialize(view *decision.State, provider string) error {
+func (f *ProtocolFixture) Initialize(view *workflow.PlanningState, provider string) error {
 	observedInput, err := f.VCS.Observe()
 	if err != nil {
 		return err
 	}
 	confirmation := fakeIntakeConfirmation()
-	if err := f.Engine.InitWithMetadata(view, provider, observedInput, "", confirmation, "", "", nil); err != nil {
+	if err := f.Engine.InitWithMetadata(view, provider, observedInput, "testkit", confirmation, "", "", nil); err != nil {
 		return err
 	}
 	observedInput, err = f.VCS.Observe()
 	if err != nil {
 		return err
 	}
-	_, err = f.Engine.RecordIntakeReceipt(protocol.IntakeReceipt{Confirmation: *confirmation, IntakeDigest: "sha256:testkit-intake"}, observedInput)
+	_, err = f.Engine.RecordIntakeReceipt(workflow.IntakeReceipt{Confirmation: *confirmation, IntakeDigest: "sha256:testkit-intake"}, observedInput)
+	if err != nil {
+		return err
+	}
+	snapshot, err := f.Engine.Load()
+	if err != nil {
+		return err
+	}
+	snapshot.State.Validation = &workflow.Validation{RequirementRevision: confirmation.RequirementRevision, Document: requirement.FrozenRequirementProjection{Path: confirmation.RequirementSource, Content: "Perform the confirmed synthetic fixture obligation"}}
+	digest, err := observedInput.Fingerprint()
+	if err != nil {
+		return err
+	}
+	_, err = f.Store.Save(persistence.Transaction{ExpectedRevision: snapshot.Revision, ExpectedFingerprint: digest, CollectFingerprint: observedInput.Fingerprint, Content: snapshot.State})
 	return err
 }
 
-func (f *ProtocolFixture) PrepareReady() (decision.IssuedSet, error) {
+func (f *ProtocolFixture) PrepareReady() (workflow.IssuedSet, error) {
 	if f.Definition == nil {
 		return nil, fmt.Errorf("testkit: fixture definition is required")
 	}
-	view, err := decision.NewState(f.Definition.Version, runtime.PhaseIntakeRegistered)
+	view, err := workflow.NewPlanningState(f.Definition.Version, workflow.PhaseIntakeRegistered)
 	if err != nil {
 		return nil, err
 	}
 	compiled := f.Definition
-	for _, step := range []authoring.StepID{"entry.parse", "entry.persist"} {
+	for _, step := range []definition.StepID{"entry.parse"} {
 		found := false
 		for _, candidate := range compiled.Steps {
 			if candidate.Header.ID == step {
@@ -804,25 +850,30 @@ func (f *ProtocolFixture) PrepareReady() (decision.IssuedSet, error) {
 	if err != nil {
 		return nil, err
 	}
-	issued, _, err := f.Engine.IssueFromPlan(plan, decision.Admission{Capacity: 4}, observedInput)
+	issued, _, err := f.Engine.IssueFromPlan(plan, workflow.Admission{Capacity: 4}, observedInput)
 	return issued, err
 }
 
 // Keep the imported runtime visible to package consumers that build fixtures
 // around the checked-in task key without duplicating its import path.
-func TaskKey(node, step string) runtime.TaskKey {
-	return runtime.TaskKey{Node: authoring.NodeID(node), Step: authoring.StepID(step)}
+func TaskKey(node, step string) workflow.TaskKey {
+	return workflow.TaskKey{Node: definition.NodeID(node), Step: definition.StepID(step)}
 }
 
 // InternalSteps binds the fixture's registered entry and transaction-local scheduling nodes.
-func InternalSteps() map[authoring.HandlerID]protocol.InternalStep {
-	registered := func(s *protocol.State, _ compiler.CompiledStep) (bool, error) { return s.RunProvider != "", nil }
-	bindings := map[authoring.HandlerID]protocol.InternalStep{
-		"engine.entry.parse":   {Runner: authoring.RunnerEngineLocal, Run: registered},
-		"engine.entry.persist": {Runner: authoring.RunnerDurableActivity, Run: registered},
+func InternalSteps() map[definition.HandlerID]workflow.InternalStep {
+	registered := func(s *workflow.State, _ definition.CompiledStep) (bool, error) { return s.RunProvider != "", nil }
+	bindings := map[definition.HandlerID]workflow.InternalStep{
+		"engine.entry.parse": {Runner: definition.RunnerEngineLocal, Run: registered},
 	}
-	for _, id := range []authoring.HandlerID{"engine.fan.slice", "engine.fan.join", "engine.report.cost"} {
-		bindings[id] = protocol.InternalStep{Runner: authoring.RunnerEngineLocal, Run: func(*protocol.State, compiler.CompiledStep) (bool, error) { return true, nil }}
+	for _, id := range []definition.HandlerID{"engine.fan.slice", "engine.fan.join", "engine.report.cost"} {
+		bindings[id] = workflow.InternalStep{Runner: definition.RunnerEngineLocal, Run: func(*workflow.State, definition.CompiledStep) (bool, error) { return true, nil }}
 	}
 	return bindings
 }
+
+const (
+	FaultSpawnAfterAttach    persistence.FaultPoint = "spawn_after_attach"
+	FaultResultBeforeReceipt persistence.FaultPoint = "result_before_receipt"
+	FaultSubmitResponseLost  persistence.FaultPoint = "submit_response_lost"
+)

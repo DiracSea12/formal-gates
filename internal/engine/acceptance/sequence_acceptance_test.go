@@ -1,5 +1,5 @@
 // sequence_acceptance_test.go 覆盖 step 乱序/遗漏/重复判据，
-// 用 testkit/workflow 的十步骤、六变体协议图编译产物驱动
+// 用 testkit/workflow 的七步骤、三变体协议图编译产物驱动
 // State.CompleteStep——合法完成序列 golden + 三类非法序列全拒 + 对 golden
 // 每个前缀的穷举走查（每个未满足依赖的步骤、每个已完成步骤、每个未知步骤
 // 在每个前缀上都必须被拒，且拒绝不得改变状态）。
@@ -9,24 +9,21 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/decision"
-	"formal-gates/internal/engine/runtime"
-	definition "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/definition"
+	testWorkflow "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/workflow"
 )
 
 // workflowGoldenOrder 是一个合法完成序列（拓扑序；sibling 先后任意，此处
-// 取编译 ordinal 的稳定参考序）：parse → persist → split → slice →
-// transport → join → ask → review → readiness → cost。
+// 取合法的拓扑顺序）：parse → slice → transport → join → review → readiness → cost。
 var workflowGoldenOrder = []string{
-	"entry.parse", "entry.persist", "fan.split", "fan.slice",
-	"fan.transport", "fan.join", "ask.decide", "review.worker", "review.readiness", "report.cost",
+	"entry.parse", "fan.slice", "fan.transport", "fan.join",
+	"review.worker", "review.readiness", "report.cost",
 }
 
-func newRunState(t *testing.T, cd *compiler.CompiledDefinition) *decision.State {
+func newRunState(t *testing.T, cd *definition.CompiledDefinition) *workflow.PlanningState {
 	t.Helper()
-	s, err := decision.NewState(cd.Version, runtime.PhaseDevelopmentParallel)
+	s, err := workflow.NewPlanningState(cd.Version, workflow.PhaseDevelopmentParallel)
 	if err != nil {
 		t.Fatalf("new state: %v", err)
 	}
@@ -35,11 +32,11 @@ func newRunState(t *testing.T, cd *compiler.CompiledDefinition) *decision.State 
 
 // replay 重放 golden 的前 k 步，返回独立状态（穷举走查的每个探针都在
 // 干净状态上执行，探针之间互不污染）。
-func replay(t *testing.T, cd *compiler.CompiledDefinition, k int) *decision.State {
+func replay(t *testing.T, cd *definition.CompiledDefinition, k int) *workflow.PlanningState {
 	t.Helper()
 	s := newRunState(t, cd)
 	for _, id := range workflowGoldenOrder[:k] {
-		if err := s.CompleteStep(authoring.StepID(id), cd); err != nil {
+		if err := s.CompleteStep(definition.StepID(id), cd); err != nil {
 			t.Fatalf("replay %q: %v", id, err)
 		}
 	}
@@ -50,21 +47,21 @@ func replay(t *testing.T, cd *compiler.CompiledDefinition, k int) *decision.Stat
 // 完成后 Decide 投影 COMPLETE、frontier 清空。
 func TestAcceptanceLegalCompletionSequenceGolden(t *testing.T) {
 	t.Parallel()
-	cd, _, _ := compileWorkflow(t, definition.Workflow(), workflowRegistry(t))
+	cd, _, _ := compileWorkflow(t, testWorkflow.Workflow(), workflowRegistry(t))
 	s := newRunState(t, cd)
 	for i, id := range workflowGoldenOrder {
-		if err := s.CompleteStep(authoring.StepID(id), cd); err != nil {
+		if err := s.CompleteStep(definition.StepID(id), cd); err != nil {
 			t.Fatalf("step %d %q: %v", i, id, err)
 		}
 		if len(s.Completed) != i+1 {
 			t.Fatalf("after %q: completed = %d, want %d", id, len(s.Completed), i+1)
 		}
 	}
-	plan, err := decision.Decide(s, decision.Observation{}, cd)
+	plan, err := workflow.Decide(s, workflow.Facts{}, cd)
 	if err != nil {
 		t.Fatalf("decide at terminal state: %v", err)
 	}
-	if plan.Next.Kind != decision.KindComplete {
+	if plan.Next.Kind != workflow.KindComplete {
 		t.Fatalf("next kind = %s, want COMPLETE after all steps done", plan.Next.Kind)
 	}
 	if len(plan.Frontier) != 0 {
@@ -75,11 +72,11 @@ func TestAcceptanceLegalCompletionSequenceGolden(t *testing.T) {
 // TestAcceptanceIllegalCompletionSequencesRejected：三类非法序列全拒。
 func TestAcceptanceIllegalCompletionSequencesRejected(t *testing.T) {
 	t.Parallel()
-	cd, _, _ := compileWorkflow(t, definition.Workflow(), workflowRegistry(t))
+	cd, _, _ := compileWorkflow(t, testWorkflow.Workflow(), workflowRegistry(t))
 
 	t.Run("out-of-order", func(t *testing.T) {
 		s := newRunState(t, cd)
-		err := s.CompleteStep("entry.persist", cd)
+		err := s.CompleteStep("fan.slice", cd)
 		wantErr(t, err, `dependency "entry.parse" not completed (out-of-order or skipped)`)
 		if len(s.Completed) != 0 {
 			t.Fatalf("rejected completion mutated state: %v", s.Completed)
@@ -87,11 +84,11 @@ func TestAcceptanceIllegalCompletionSequencesRejected(t *testing.T) {
 	})
 
 	t.Run("skipped dependency", func(t *testing.T) {
-		// 合法推进到只差 ask.decide 的位置，report.cost 仍必须被拒（遗漏依赖）。
-		s := replay(t, cd, 6) // parse..fan.join 完成，report.cost 尚差 ask.decide
-		err := s.CompleteStep("report.cost", cd)
-		wantErr(t, err, `dependency "ask.decide" not completed`)
-		if len(s.Completed) != 6 {
+		// 只完成入口和一条支路，缺另一条支路时 fan.join 必须被拒。
+		s := replay(t, cd, 2)
+		err := s.CompleteStep("fan.join", cd)
+		wantErr(t, err, `dependency "fan.transport" not completed`)
+		if len(s.Completed) != 2 {
 			t.Fatalf("rejected completion mutated state: %d completed", len(s.Completed))
 		}
 	})
@@ -111,14 +108,14 @@ func TestAcceptanceIllegalCompletionSequencesRejected(t *testing.T) {
 	//   - 其余（依赖满足且未完成）→ 必须可完成；
 	// 未知步骤在每个前缀上恒拒；所有拒绝都不改变状态。
 	t.Run("exhaustive walk over golden prefixes", func(t *testing.T) {
-		deps := map[authoring.StepID][]authoring.StepID{}
+		deps := map[definition.StepID][]definition.StepID{}
 		for _, cs := range cd.Steps {
 			deps[cs.Header.ID] = cs.Header.Dependencies
 		}
 		for k := 0; k < len(workflowGoldenOrder); k++ {
-			done := map[authoring.StepID]bool{}
+			done := map[definition.StepID]bool{}
 			for _, id := range workflowGoldenOrder[:k] {
-				done[authoring.StepID(id)] = true
+				done[definition.StepID(id)] = true
 			}
 			for _, cs := range cd.Steps {
 				sid := cs.Header.ID

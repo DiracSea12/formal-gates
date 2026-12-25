@@ -3,18 +3,17 @@ package acceptance_test
 import (
 	"bytes"
 	"encoding/json"
+	"formal-gates/internal/installation"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/validate"
+	"formal-gates/internal/engine/workflow"
 )
 
 type installedHarnessReport struct {
@@ -43,14 +42,7 @@ func executablePath(path string) string {
 
 func buildInstalledBinaryAt(t *testing.T, root, packagePath, bin string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("go", "build", "-o", bin, packagePath)
-	cmd.Dir = root
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build %s: %v\n%s", packagePath, err, output)
-	}
+	testkit.BuildBinary(t, root, packagePath, bin)
 }
 
 func decodeHarnessReport(t *testing.T, output []byte) installedHarnessReport {
@@ -66,7 +58,9 @@ func decodeHarnessReport(t *testing.T, output []byte) installedHarnessReport {
 // entry is runnable from independently built binaries and that its writes
 // remain in the project state namespace across a real process restart.
 func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
-	t.Parallel()
+	if testkit.RunLimitedNativePackageTest(t, installedSlots) {
+		return
+	}
 	root, err := filepath.Abs(repoRoot(t))
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +124,7 @@ func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
 		t.Fatalf("installed decision scenarios: %v\n%s", err, decisionOutput)
 	}
 	decisionReport := decodeHarnessReport(t, decisionOutput)
-	wantKinds := []decision.Kind{decision.KindReady, decision.KindAsk, decision.KindWait, decision.KindHostAction, decision.KindOperator, decision.KindComplete}
+	wantKinds := []workflow.Kind{workflow.KindReady, workflow.KindAsk, workflow.KindWait, workflow.KindHostAction, workflow.KindOperator, workflow.KindComplete}
 	if len(decisionReport.Next) != len(wantKinds) {
 		t.Fatalf("installed NextResult sequence = %+v", decisionReport.Next)
 	}
@@ -149,7 +143,7 @@ func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
 		t.Fatalf("installed terminal scenario: %v\n%s", err, terminalOutput)
 	}
 	terminal := decodeHarnessReport(t, terminalOutput)
-	if terminal.Terminal == nil || terminal.Terminal.Status != "ABORTED" || len(terminal.Next) == 0 || terminal.Next[len(terminal.Next)-1].Kind != decision.KindComplete {
+	if terminal.Terminal == nil || terminal.Terminal.Status != "ABORTED" || len(terminal.Next) == 0 || terminal.Next[len(terminal.Next)-1].Kind != workflow.KindComplete {
 		t.Fatalf("installed terminal report = %+v", terminal)
 	}
 	queryOutput, err := terminalProject.RunInstalled(harness, "--scenario", "query-terminal")
@@ -163,7 +157,7 @@ func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
 	if query := decodeHarnessReport(t, queryOutput); query.Terminal == nil || query.Terminal.Revision != terminal.Terminal.Revision {
 		t.Fatalf("installed terminal query = %+v", query)
 	}
-	if replay := decodeHarnessReport(t, replayOutput); len(replay.Next) != 1 || replay.Next[0].Kind != decision.KindComplete {
+	if replay := decodeHarnessReport(t, replayOutput); len(replay.Next) != 1 || replay.Next[0].Kind != workflow.KindComplete {
 		t.Fatalf("installed terminal replay = %+v", replay)
 	}
 
@@ -193,7 +187,7 @@ func TestAcceptanceInstalledProtocolHarness(t *testing.T) {
 // bin as the candidate executable.
 func isolatedInstallSource(t *testing.T, root, candidate string) string {
 	t.Helper()
-	receipt, err := validate.PackageReceipt(root)
+	receipt, err := installation.PackageReceipt(root)
 	if err != nil {
 		t.Fatal(err)
 	}

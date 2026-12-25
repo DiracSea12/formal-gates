@@ -8,9 +8,7 @@ import (
 	"runtime"
 	"testing"
 
-	"formal-gates/internal/engine/compiler"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
 )
 
 // 用例：包内 authoring 定义表编译-编码后与 checked-in definitions/workflow.json
@@ -19,21 +17,21 @@ import (
 func TestDefinitionArtifactIdentityMatchesCheckedInBytes(t *testing.T) {
 	checkedIn := readCheckedInArtifact(t)
 
-	cd, err := compiler.Compile(definition.Workflow(), definition.Registry())
+	cd, err := definition.Compile(definition.Workflow(), definition.WorkflowRegistry())
 	if err != nil {
 		t.Fatalf("compile definition.Workflow: %v", err)
 	}
 	if cd.MissingEngineAdapter {
 		t.Fatal("shipped definition must not carry MISSING_ENGINE_ADAPTER")
 	}
-	data, err := encoder.Encode(cd)
+	data, err := definition.Encode(cd)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
 	if !bytes.Equal(data, checkedIn) {
 		t.Fatal("compiled artifact differs from checked-in definitions/workflow.json")
 	}
-	if got, want := encoder.Digest(data), definition.WorkflowDefinitionDigest; got != want {
+	if got, want := definition.Digest(data), definition.WorkflowDefinitionDigest; got != want {
 		t.Fatalf("artifact digest = %s, identity constant = %s", got, want)
 	}
 	if got, want := string(cd.Version), string(definition.Version); got != want {
@@ -43,7 +41,7 @@ func TestDefinitionArtifactIdentityMatchesCheckedInBytes(t *testing.T) {
 		t.Fatalf("identity constant version = %s, authoring version = %s", got, want)
 	}
 	// checked-in 制品必须可解码（信封常量与物化一致性双向成立）。
-	if _, err := encoder.Decode(checkedIn); err != nil {
+	if _, err := definition.Decode(checkedIn); err != nil {
 		t.Fatalf("checked-in artifact must decode: %v", err)
 	}
 }
@@ -132,7 +130,7 @@ func TestGenDefinitionCommandDeterministicAcrossProcesses(t *testing.T) {
 	if !bytes.Equal(runs[0], readCheckedInArtifact(t)) {
 		t.Fatal("gen-definition artifact differs from checked-in definitions/workflow.json")
 	}
-	if got, want := encoder.Digest(runs[0]), definition.WorkflowDefinitionDigest; got != want {
+	if got, want := definition.Digest(runs[0]), definition.WorkflowDefinitionDigest; got != want {
 		t.Fatalf("gen-definition digest = %s, identity constant = %s", got, want)
 	}
 }

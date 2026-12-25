@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"formal-gates/internal/engine/authoring"
+	"formal-gates/internal/app/runstate"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
+	"formal-gates/internal/engine/workflow"
 )
 
 func fixtureWithAction(t *testing.T) (*ProtocolFixture, string) {
@@ -51,18 +51,18 @@ func TestFaultPlanIsNamedAndSingleTrigger(t *testing.T) {
 
 func TestFakeHostSpawnCrashDoesNotRepeatSideEffect(t *testing.T) {
 	fixture, actionID := fixtureWithAction(t)
-	fixture.Faults.Arm(persistence.FaultSpawnAfterAttach)
-	if result, err := fixture.Host.Spawn(actionID, "agent-1", protocol.SpawnStatusSpawned); !errors.Is(err, ErrInjected) || result.Calls != 1 {
+	fixture.Faults.Arm(FaultSpawnAfterAttach)
+	if result, err := fixture.Host.Spawn(actionID, "agent-1", "spawned"); !errors.Is(err, ErrInjected) || result.Calls != 1 {
 		t.Fatalf("crashed spawn result=%+v err=%v", result, err)
 	}
 	summary, err := Summarize(fixture.Engine)
 	if err != nil {
 		t.Fatalf("summary after crashed spawn: %v", err)
 	}
-	if summary.SpawnReceipts != 0 || summary.PendingActions != 1 {
+	if summary.RegisteredExecutions != 0 || summary.PendingActions != 1 {
 		t.Fatalf("crashed spawn summary = %+v", summary)
 	}
-	result, err := fixture.Host.Spawn(actionID, "agent-1", protocol.SpawnStatusSpawned)
+	result, err := fixture.Host.Spawn(actionID, "agent-1", "spawned")
 	if err != nil {
 		t.Fatalf("attach retry: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestFakeWorkerResultBeforeReceiptReplaysAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	mark := snapshot.State.PendingActions[actionID].ReviewSeries
+	mark := snapshot.State.PendingActions()[actionID].ReviewSeries
 	acceptance, err := fixture.Worker.ReviewResultBeforeReceipt(actionID, mark, "sha256:result")
 	if err != nil {
 		t.Fatalf("result before receipt: %v", err)
@@ -104,8 +104,11 @@ func TestFakeWorkerResultBeforeReceiptReplaysAfterRestart(t *testing.T) {
 	if report.Outcome != persistence.RecoveryClean {
 		t.Fatalf("restart recovery = %+v, want clean", report)
 	}
-	if _, err := restarted.Host.Spawn(actionID, "agent-1", protocol.SpawnStatusSpawned); err != nil {
+	if _, err := restarted.Host.Spawn(actionID, "agent-1", "spawned"); err != nil {
 		t.Fatalf("receipt after restart: %v", err)
+	}
+	if _, err := restarted.Host.Finish("completed-after-restart", actionID, workflow.ExecutionCompleted); err != nil {
+		t.Fatal(err)
 	}
 	snapshot, err = restarted.Engine.Load()
 	if err != nil {
@@ -125,16 +128,16 @@ func TestFakeWorkerResultBeforeReceiptReplaysAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load settled state: %v", err)
 	}
-	refill, ok := snapshot.State.PendingActions[actionIDOfStep(snapshot.State, "review.readiness")]
+	refill, ok := snapshot.State.PendingActions()[actionIDOfStep(snapshot.State, "review.readiness")]
 	if !ok || refill.Step != "review.readiness" {
-		t.Fatalf("settled pending actions = %+v, want the refilled review.readiness dispatch", snapshot.State.PendingActions)
+		t.Fatalf("settled pending actions = %+v, want the refilled review.readiness dispatch", snapshot.State.PendingActions())
 	}
 }
 
 // The synthetic worker and independent actor are separate protocol inputs.
 // This actor accepts only the declared fake complete/no-finding review after
 // checking its original receipted source and confirmed fixture requirement.
-func verifyFakeReviewFixture(t *testing.T, engine *protocol.Engine, expected protocol.WorkerResult) {
+func verifyFakeReviewFixture(t *testing.T, engine *runstate.Control, expected workflow.WorkerResult) {
 	t.Helper()
 	snapshot, err := engine.Load()
 	if err != nil {
@@ -142,19 +145,19 @@ func verifyFakeReviewFixture(t *testing.T, engine *protocol.Engine, expected pro
 	}
 	state := snapshot.State
 	source := state.Results[expected.ActionID]
-	receipt := state.SpawnReceipts[expected.ActionID]
-	if !reflect.DeepEqual(source, expected) || source.Review == nil || source.Review.DispatchID != source.ActionID || source.Review.RequirementRevision != state.RequirementRevision() || source.Provider != "fake-host" || receipt.Provider != source.Provider || receipt.Status != protocol.SpawnStatusSpawned || source.PayloadDigest == "" || source.Review.Status != "PASS" || source.Review.Message != "fake review round" || len(source.Review.Findings) != 0 || len(state.PendingReviewVerifications()) != 1 || state.ReviewSeries.ProductReview.Completed != 0 {
+	_, execution, err := state.Execution(source.Execution)
+	if err != nil || !reflect.DeepEqual(source, expected) || source.Review == nil || source.Review.DispatchID != source.ActionID || source.Review.RequirementRevision != state.RequirementRevision() || source.Provider != "fake-host" || execution.Reference.Provider != source.Provider || execution.Termination() == nil || source.PayloadDigest == "" || source.Review.Status != "PASS" || source.Review.Message != "fake review round" || len(source.Review.Findings) != 0 || len(state.PendingReviewVerifications()) != 1 || state.ReviewSeries.ProductReview.Completed() != 0 {
 		t.Fatalf("independent synthetic actor received another source or declared semantic scenario: %+v", source)
 	}
-	observation := protocol.Event{ID: protocol.EventID("independent-fixture:" + source.ActionID), Kind: protocol.KindOperatorObservation, Observation: &protocol.OperatorObservationPayload{Subject: source.ActionID, Review: &protocol.ReviewVerificationObservation{ResultDigest: source.Digest, Verification: review.OperatorVerification{Checks: review.RequiredVerificationChecks(), Evidence: "Independent synthetic actor compared the exact fake-host result, original spawn receipt, confirmed fixture requirement, complete declared review and no-finding normal scenario. This fixture has no filesystem defect or severity claim."}}}}
-	if accepted, err := engine.Submit(observation, protocol.Observation{}); err != nil || accepted.Status != "ACCEPTED" {
+	observation := workflow.Event{ID: workflow.EventID("independent-fixture:" + source.ActionID), Kind: workflow.KindOperatorObservation, Observation: &workflow.OperatorObservationPayload{Subject: source.ActionID, Review: &workflow.ReviewVerificationObservation{ResultDigest: source.Digest, Verification: review.OperatorVerification{Checks: review.RequiredVerificationChecks(), Evidence: "Independent synthetic actor compared the exact fake-host result, original spawn receipt, confirmed fixture requirement, complete declared review and no-finding normal scenario. This fixture has no filesystem defect or severity claim."}}}}
+	if accepted, err := engine.Submit(observation, runstate.Observation{}); err != nil || accepted.Status != "ACCEPTED" {
 		t.Fatalf("independent synthetic actor rejected: %+v %v", accepted, err)
 	}
 }
 
 // actionIDOfStep 返回 state 中落在给定步骤上的 actionID（无则空串）。
-func actionIDOfStep(state *protocol.State, step string) string {
-	for id, pending := range state.PendingActions {
+func actionIDOfStep(state *workflow.State, step string) string {
+	for id, pending := range state.PendingActions() {
 		if pending.Step == step {
 			return id
 		}
@@ -164,10 +167,10 @@ func actionIDOfStep(state *protocol.State, step string) string {
 
 func TestSubmitResponseLossIsIdempotent(t *testing.T) {
 	fixture, actionID := fixtureWithAction(t)
-	if _, err := fixture.Host.Spawn(actionID, "agent-1", protocol.SpawnStatusSpawned); err != nil {
+	if _, err := fixture.Host.Spawn(actionID, "agent-1", "spawned"); err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	fixture.Faults.Arm(persistence.FaultSubmitResponseLost)
+	fixture.Faults.Arm(FaultSubmitResponseLost)
 	acceptance, err := fixture.Worker.ReviewResult(actionID, review.ProductReview, "sha256:result")
 	if !errors.Is(err, ErrInjected) || acceptance.Status != "ACCEPTED" {
 		t.Fatalf("response-loss result=%+v err=%v", acceptance, err)
@@ -199,21 +202,15 @@ func TestSubmitResponseLossIsIdempotent(t *testing.T) {
 
 func TestConcurrentSubmitLeavesOneCanonicalState(t *testing.T) {
 	fixture, _ := fixtureWithAction(t)
-	requestA, err := protocol.NewRequestEvent("request-a", protocol.ControlAbort, protocol.AskOption{ID: "cancel", Label: "Cancel abort"})
-	if err != nil {
-		t.Fatalf("request A: %v", err)
-	}
-	requestB, err := protocol.NewRequestEvent("request-b", protocol.ControlAbort, protocol.AskOption{ID: "yes", Label: "yes"})
-	if err != nil {
-		t.Fatalf("request B: %v", err)
-	}
-	var acceptances [2]protocol.Acceptance
+	requestA := RequestEvent("request-a", workflow.ControlAbort, workflow.AskOption{ID: "cancel", Label: "Cancel abort"})
+	requestB := RequestEvent("request-b", workflow.ControlAbort, workflow.AskOption{ID: "yes", Label: "yes"})
+	var acceptances [2]workflow.Acceptance
 	var mu sync.Mutex
 	results := SubmitConcurrently(
-		func() (protocol.Acceptance, error) {
+		func() (workflow.Acceptance, error) {
 			observedInput, err := fixture.VCS.Observe()
 			if err != nil {
-				return protocol.Acceptance{}, err
+				return workflow.Acceptance{}, err
 			}
 			acceptance, err := fixture.Engine.Submit(requestA, observedInput)
 			mu.Lock()
@@ -221,10 +218,10 @@ func TestConcurrentSubmitLeavesOneCanonicalState(t *testing.T) {
 			mu.Unlock()
 			return acceptance, err
 		},
-		func() (protocol.Acceptance, error) {
+		func() (workflow.Acceptance, error) {
 			observedInput, err := fixture.VCS.Observe()
 			if err != nil {
-				return protocol.Acceptance{}, err
+				return workflow.Acceptance{}, err
 			}
 			acceptance, err := fixture.Engine.Submit(requestB, observedInput)
 			mu.Lock()
@@ -263,47 +260,39 @@ func TestConcurrentSubmitLeavesOneCanonicalState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after concurrent submit: %v", err)
 	}
-	if snapshot.Revision != 5 || len(snapshot.State.PendingAsks) != 2 || len(snapshot.State.Events) != 2 {
+	if snapshot.Revision != 6 || len(snapshot.State.PendingAsks) != 2 || len(snapshot.State.Events) != 2 {
 		t.Fatalf("concurrent state = revision %d asks %d events %d", snapshot.Revision, len(snapshot.State.PendingAsks), len(snapshot.State.Events))
 	}
 }
 
-func TestLateAttemptResultIsRecordedObsolete(t *testing.T) {
+func TestLateExecutionResultIsRecordedObsolete(t *testing.T) {
 	fixture, actionID := fixtureWithAction(t)
-	if _, err := fixture.Host.SpawnEvent("interrupted-spawn", actionID, "interrupted-agent", protocol.SpawnStatusSpawned); err != nil {
-		t.Fatal(err)
-	}
-	started, err := protocol.NewLifecycleEventEvent("interrupted-start", "fake-host", "interrupted-agent", protocol.LifecycleStart)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := submit(fixture, started); err != nil {
-		t.Fatal(err)
-	}
-	stopped, err := protocol.NewLifecycleEventEvent("interrupted-stop", "fake-host", "interrupted-agent", protocol.LifecycleStop)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := submit(fixture, stopped); err != nil {
+	if _, err := fixture.Host.SpawnEvent("interrupted-spawn", actionID, "interrupted-agent", "spawned"); err != nil {
 		t.Fatal(err)
 	}
 	observedInput, err := fixture.VCS.Observe()
 	if err != nil {
-		t.Fatalf("fingerprint: %v", err)
+		t.Fatal(err)
 	}
-	plan, _, err := fixture.Engine.RecoverAttempt(actionID, protocol.Interruption{
-		Class: authoring.FailureTransientEngine, CauseKnown: true,
-	}, observedInput)
+	original, err := ReserveExecution(fixture.Engine, actionID, observedInput)
 	if err != nil {
-		t.Fatalf("recover attempt: %v", err)
+		t.Fatal(err)
 	}
-	if plan.Action != protocol.RecoveryNewAttempt {
-		t.Fatalf("recovery plan = %+v", plan)
+	if _, err := fixture.Host.Finish("interrupted-stop", actionID, workflow.ExecutionInterrupted); err != nil {
+		t.Fatal(err)
 	}
-	late, err := protocol.NewWorkerResultEvent("late-result", actionID, "fake-host", protocol.OutcomePass, "sha256:late", "")
+	replacement, err := ReserveExecution(fixture.Engine, actionID, observedInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Ref.AttemptID != original.Ref.AttemptID || replacement.Ref.ExecutionID == original.Ref.ExecutionID {
+		t.Fatalf("replacement = %+v, original = %+v", replacement.Ref, original.Ref)
+	}
+	late, err := workflow.NewWorkerResultEvent("late-result", actionID, "fake-host", workflow.OutcomePass, "sha256:late", "")
 	if err != nil {
 		t.Fatalf("late result: %v", err)
 	}
+	late.Result.Execution = original.Ref
 	observedInput, err = fixture.VCS.Observe()
 	if err != nil {
 		t.Fatalf("fingerprint for late result: %v", err)
@@ -312,7 +301,7 @@ func TestLateAttemptResultIsRecordedObsolete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit late result: %v", err)
 	}
-	if acceptance.Status != "OBSOLETE_RESULT" {
+	if acceptance.Status != "OBSOLETE_EXECUTION" {
 		t.Fatalf("late result acceptance = %+v", acceptance)
 	}
 	summary, err := Summarize(fixture.Engine)
@@ -326,6 +315,14 @@ func TestLateAttemptResultIsRecordedObsolete(t *testing.T) {
 
 func TestExternalFingerprintRecheckBeforeAndAfterWrite(t *testing.T) {
 	fixture, actionID := fixtureWithAction(t)
+	initial, err := fixture.VCS.Observe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := executionEvent(fixture.Engine, "changed-before-observation", actionID, "agent-1", "spawned", initial)
+	if err != nil {
+		t.Fatal(err)
+	}
 	old, err := fixture.VCS.Observe()
 	if err != nil {
 		t.Fatalf("observe original fingerprint: %v", err)
@@ -336,10 +333,6 @@ func TestExternalFingerprintRecheckBeforeAndAfterWrite(t *testing.T) {
 	before, err := fixture.Engine.Load()
 	if err != nil {
 		t.Fatalf("load before fingerprint rejection: %v", err)
-	}
-	event, err := protocol.NewSpawnReceiptEvent("changed-before-spawn-receipt", actionID, fixture.Host.Provider, "agent-1", protocol.SpawnStatusSpawned)
-	if err != nil {
-		t.Fatalf("spawn receipt: %v", err)
 	}
 	if _, err := fixture.Engine.Submit(event, old); err == nil {
 		t.Fatal("changed-before fingerprint was accepted")
@@ -469,17 +462,17 @@ func TestSubmitConcurrentlyHelperDoesNotRaceItsResults(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 	results := SubmitConcurrently(
-		func() (protocol.Acceptance, error) {
+		func() (workflow.Acceptance, error) {
 			mu.Lock()
 			order = append(order, "a")
 			mu.Unlock()
-			return protocol.Acceptance{Status: "ACCEPTED"}, nil
+			return workflow.Acceptance{Status: "ACCEPTED"}, nil
 		},
-		func() (protocol.Acceptance, error) {
+		func() (workflow.Acceptance, error) {
 			mu.Lock()
 			order = append(order, "b")
 			mu.Unlock()
-			return protocol.Acceptance{Status: "ACCEPTED"}, nil
+			return workflow.Acceptance{Status: "ACCEPTED"}, nil
 		},
 	)
 	if results[0] != nil || results[1] != nil || len(order) != 2 {

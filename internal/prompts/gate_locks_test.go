@@ -19,6 +19,7 @@ func TestGateLockPathsUseNativeCaseIdentity(t *testing.T) {
 	}
 	base := t.TempDir()
 	pkg, project, home := filepath.Join(base, "bPackage"), filepath.Join(base, "AProject"), filepath.Join(base, "cHome")
+	t.Setenv("USERPROFILE", home)
 	for _, existing := range []bool{false, true} {
 		engine, err := GateLockPaths(pkg, project, home)
 		if err != nil {
@@ -46,6 +47,8 @@ func TestGateLockPathsUseNativeCaseIdentity(t *testing.T) {
 
 func TestGateLockPathsResolveParentAliasesAndDeduplicate(t *testing.T) {
 	project, home, pkg := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	parent := filepath.Join(home, ".config", "formal-gates")
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		t.Fatal(err)

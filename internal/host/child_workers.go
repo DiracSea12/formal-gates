@@ -1,56 +1,57 @@
 package host
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
-// ChildWorkers describes how a host runs the native child agents formal-gates
-// dispatches to it. Common code reads these facts instead of naming platforms;
-// a host without a program-callable child API has none.
+// ChildWorkers describes the original native child and evidence capabilities.
+// It carries no workflow identity or recovery policy.
 type ChildWorkers struct {
-	// ConfigRootKey names the frozen native setting that holds the host's
-	// configuration root, where its own conversation records live.
-	ConfigRootKey string
-	// FindInvocation resolves the child the host started itself for a
-	// reservation, from the host's own records. Nil means formal-gates names
-	// the child session, keeps its transcript in the execution directory and
-	// publishes the reference the host starts from.
-	FindInvocation func(nativeHome string, reserved Invocation, taskName string) (Invocation, error)
-	// ContinuedInput is the prompt as the host delivers it to a continued
-	// child; nil means the prompt arrives unchanged.
-	ContinuedInput func(prompt string) string
-	// UsageInHostRecord means usage is read from the host's conversation
-	// record, which keeps every turn of a continued child, so an execution
-	// counts only the turns after the one it continues. Otherwise each
-	// execution has its own event file in its directory.
-	UsageInHostRecord bool
-	// ReportsWorkspace and ReportsEffort name the facts a child turn records.
+	DecodeInvocation                func(json.RawMessage) (Invocation, error)
+	Observe                         func(Invocation) (InvocationThread, InvocationTurn, error)
+	StopTargetActive                func(Invocation) (bool, error)
+	StopRetryTarget                 func(Invocation, string) bool
+	RequiresRootToolAuthority       bool
+	CapturedSession                 bool
+	UsageInHostRecord               bool
 	ReportsWorkspace, ReportsEffort bool
-	// ModelMatches compares an issued model with the observed one; nil means
-	// they must be equal.
-	ModelMatches func(requested, observed string) bool
-	// Caller verifies, from the host's records, the conversation turn calling
-	// a dispatch. Nil means the caller cannot be verified, so a child is only
-	// continued from the conversation that started it.
-	Caller func(nativeHome, parent string, metadata json.RawMessage) (Invocation, error)
-	// DispatchCall verifies, from the host's records, that a reported
-	// dispatch error came from a tool call of the calling turn, and returns
-	// the native operation and input that dispatch projected. Nil means the
-	// host does not report dispatch errors.
-	DispatchCall func(nativeHome string, child Invocation, metadata json.RawMessage, dispatch ChildDispatch) (operation string, input map[string]any, err error)
+	ModelMatches                    func(requested, observed string) bool
 }
 
-// ChildDispatch is the native dispatch formal-gates asks the calling
-// conversation to make for one child.
-type ChildDispatch struct {
-	TaskName, Prompt, Model, Effort string
+// ControllerChild reports whether executor's work runs as native children of
+// the controlling session. Any other work runs in a session of its own, also
+// on the controller's platform when the program cannot call its children.
+func ControllerChild(controller, executor string) bool {
+	descriptor, err := Lookup(executor)
+	return err == nil && descriptor.Children != nil && executor == controller
 }
 
-// ProgramSession reports whether formal-gates names and records the child
-// session itself rather than finding the one the host started.
-func (c *ChildWorkers) ProgramSession() bool {
-	return c.FindInvocation == nil
+// ReadChildInvocation projects the original handle through its host's codec.
+func ReadChildInvocation(provider string, payload json.RawMessage) (Invocation, error) {
+	descriptor, err := Lookup(provider)
+	if err != nil {
+		return Invocation{}, err
+	}
+	return descriptor.ReadChildInvocation(payload)
 }
 
-// SameModel reports whether the observed model is the issued one.
+func (descriptor Descriptor) ReadChildInvocation(payload json.RawMessage) (Invocation, error) {
+	if descriptor.Children == nil {
+		return Invocation{}, fmt.Errorf("native child invocation is unavailable for %s", descriptor.ID)
+	}
+	if decode := descriptor.Children.DecodeInvocation; decode != nil {
+		return decode(payload)
+	}
+	return readCanonicalInvocation(payload)
+}
+
+func readCanonicalInvocation(payload json.RawMessage) (Invocation, error) {
+	var invocation Invocation
+	err := json.Unmarshal(payload, &invocation)
+	return invocation, err
+}
+
 func (c *ChildWorkers) SameModel(requested, observed string) bool {
 	if c.ModelMatches != nil {
 		return c.ModelMatches(requested, observed)
@@ -58,10 +59,15 @@ func (c *ChildWorkers) SameModel(requested, observed string) bool {
 	return requested == "" || requested == observed
 }
 
-// DeliveredInputs lists the forms in which the host may deliver prompt.
-func (c *ChildWorkers) DeliveredInputs(prompt string) []string {
-	if c.ContinuedInput == nil {
-		return []string{prompt}
+func (ref Invocation) dshStopRetryTarget(locator string) bool {
+	return ref.Provider == DeepSeek && ref.Session == locator && ref.RunID != ""
+}
+
+// CheckOptions validates the fields accepted by the native child interfaces.
+// Their model and effort parameters do not carry runner configuration options.
+func (c *ChildWorkers) CheckOptions(options map[string]string) error {
+	if len(options) != 0 {
+		return fmt.Errorf("HOST_OPTIONS_UNAVAILABLE: native child interface cannot receive configured model options")
 	}
-	return []string{prompt, c.ContinuedInput(prompt)}
+	return nil
 }

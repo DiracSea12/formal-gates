@@ -32,13 +32,10 @@ func saveReviewOnlyConfiguration(t *testing.T, root string) {
 	}
 }
 
-// cliStartRepo 让 root 成为有一个提交的 git 仓库，使 workflow start 能解析
-// 原生 base 快照。
+// cliStartRepo records the project's native baseline.
 func cliStartRepo(t *testing.T, root string) {
 	t.Helper()
-	for _, args := range [][]string{{"init", "-q"}, {"config", "user.email", "test@example.test"}, {"config", "user.name", "Test User"}, {"add", "--all"}, {"commit", "-q", "-m", "base"}} {
-		cliGit(t, root, args...)
-	}
+	commitWorkflowInputs(t, root)
 }
 
 func TestWorkflowStartRejectsPerRunNodeParameters(t *testing.T) {
@@ -46,7 +43,7 @@ func TestWorkflowStartRejectsPerRunNodeParameters(t *testing.T) {
 		root := t.TempDir()
 		var out, stderr bytes.Buffer
 		args := append([]string{"workflow", "start", "--root", root}, flags...)
-		if code := Run("formal-gates", args, IO{Stdout: &out, Stderr: &stderr}); code == 0 {
+		if code := Run("formal-gates", args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); code == 0 {
 			t.Fatal("start accepted a per-run node override", flags)
 		}
 		if _, err := os.Stat(filepath.Join(root, ".gates")); !os.IsNotExist(err) {
@@ -57,7 +54,7 @@ func TestWorkflowStartRejectsPerRunNodeParameters(t *testing.T) {
 
 func TestStartRejectsUnsupportedNodeArgumentsBeforeExecution(t *testing.T) {
 	called := false
-	_, err := callConfirmationTool("confirm_start", json.RawMessage(`{"intake":1,"disabledNodes":[1]}`), IO{}, func(any) error { called = true; return nil }, "", "")
+	_, err := callConfirmationTool("select_intake", json.RawMessage(`{"intake":1,"disabledNodes":[1]}`), IO{Application: testDependencies(), Services: testExecutionServices()}, func(any) error { called = true; return nil }, "", "")
 	if err == nil || called {
 		t.Fatal("removed disabledNodes reached host confirmation", err)
 	}

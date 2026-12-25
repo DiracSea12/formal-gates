@@ -1,234 +1,403 @@
 package cli
 
 import (
-	"encoding/json"
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 
-	"formal-gates/internal/engine/decision"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/review"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 )
 
-// Workflow views present current semantic duties; engine projections remain
-// complete for program consumers and saved confirmation candidates.
-func workflowRunView(run facade.Run) map[string]any {
-	next := map[string]any{"kind": run.Next.Kind}
-	if run.Next.Kind == decision.KindReady || run.Next.Kind == decision.KindHostAction || run.Next.Kind == decision.KindOperator {
-		next["action"] = "drive"
+// workflowConversation is what one reply tells the conversation, with the text
+// its host shows beside it.
+type workflowConversation struct {
+	parts      []string
+	work       []workflowWorkItem
+	deliveries []workflowFeedbackDelivery
+	answers    []string
+}
+
+func (reply *workflowConversation) say(text string) {
+	if text != "" && !slices.Contains(reply.parts, text) && !reply.shows(text) {
+		reply.parts = append(reply.parts, text)
 	}
-	if run.Next.Wait != nil {
-		next["reason"] = run.Next.Wait.Reason
-		if run.Next.Wait.Detail != "" {
-			next["detail"] = run.Next.Wait.Detail
+}
+
+// answer says what the user decided.
+func (reply *workflowConversation) answer(text string) {
+	if text != "" {
+		reply.answers = append(reply.answers, text)
+	}
+	reply.say(text)
+}
+
+// quote says text the caller forwards to the user word for word.
+func (reply *workflowConversation) quote(text string) {
+	if !reply.shows(text) {
+		reply.say(workflowQuotedText(text))
+	}
+}
+
+func (reply *workflowConversation) shows(text string) bool {
+	return slices.ContainsFunc(reply.work, func(item workflowWorkItem) bool { return item.Text == text })
+}
+
+// join adds what another run tells the same conversation.
+func (reply *workflowConversation) join(other workflowConversation) {
+	reply.work = append(reply.work, other.work...)
+	for _, part := range other.parts {
+		reply.say(part)
+	}
+	reply.deliveries = append(reply.deliveries, other.deliveries...)
+	reply.answers = append(reply.answers, other.answers...)
+}
+
+// text puts the open work after everything else the caller reads. Items that
+// do not fit whole are only counted: the work is read from the run again when
+// drive is called after these.
+func (reply workflowConversation) text() string {
+	parts := slices.Clone(reply.parts)
+	if len(reply.work) != 0 {
+		var items []string
+		for _, item := range reply.work {
+			items = append(items, item.text())
+		}
+		shown := harness.FitResult(len(strings.Join(parts, "\n\n")), items)
+		parts = append(parts, items[:shown]...)
+		if rest := len(items) - shown; rest != 0 {
+			parts = append(parts, fmt.Sprintf("还有 %d 项工作没有列在这里。处理完以上各项后再调用 drive，会给出其余各项。", rest))
 		}
 	}
-	view := map[string]any{"runId": run.RunID, "status": run.Status, "revision": run.Revision, "next": next}
-	if feedback := workflowReviewConversationText(run); feedback != "" {
-		view["reviewFeedback"] = feedback
-	}
-	if checks := facade.FullTestChecks(run); len(checks) > 0 {
-		choices := []map[string]any{}
-		for index, intent := range checks {
-			choices = append(choices, map[string]any{"target": index + 1, "invocation": intent.Adapter.Params, "approvalRequired": slices.Contains(run.FullTestApprovalRequired, intent.ActionID)})
+	return strings.Join(parts, "\n\n")
+}
+
+// conversation explains a consumed run. attached holds the runs that answer
+// for themselves beside it, and resumeRunID the run a displayed question
+// continues.
+func (value workflowConsumption) conversation(attached map[string]workflowConsumption, resumeRunID string) workflowConversation {
+	attachWorkflowExecutionFeedback(&value)
+	var reply workflowConversation
+	var collect func(workflowConsumption, bool)
+	collect = func(current workflowConsumption, visible bool) {
+		reply.work = append(reply.work, current.Work...)
+		if visible {
+			reply.say(current.FeedbackProblem)
 		}
-		view["fullTestChecks"] = choices
-	}
-	view["nodeStates"] = run.NodeStates
-	view["flow"] = run.FlowProgress
-	if run.SummaryPath != "" {
-		view["summaryPath"] = run.SummaryPath
-	}
-	view["availableActions"] = run.AvailableActions
-	if len(run.FlowNodes) != 0 {
-		nodes := []map[string]any{}
-		for index, node := range run.FlowNodes {
-			nodes = append(nodes, map[string]any{"node": index + 1, "description": node.Description, "enabled": node.Enabled})
-		}
-		view["configuration"] = run.Configuration
-		view["flowNodes"] = nodes
-	}
-	if len(run.ExecutionNodes) != 0 {
-		nodes := []map[string]any{}
-		for index, node := range run.ExecutionNodes {
-			nodes = append(nodes, map[string]any{"node": index + 1, "id": node.ID, "description": node.Description, "execution": node.Execution})
-		}
-		view["executionNodes"] = nodes
-	}
-	if len(run.BusinessNodes) != 0 {
-		nodes := []map[string]any{}
-		for i, n := range run.BusinessNodes {
-			nodes = append(nodes, map[string]any{"node": i + 1, "kind": n.Kind, "mode": n.Mode, "gate": n.Gate, "batch": n.Batch, "label": n.Label, "missing": n.Missing, "unavailable": n.Unavailable})
-		}
-		view["businessNodes"] = nodes
-	}
-	if run.NodeContinuation != nil {
-		v := run.NodeContinuation
-		view["continuation"] = map[string]any{"from": v.Preview.FromPhase, "to": v.Preview.To, "status": v.Status, "reason": v.Receipt.Continuation.Reason}
-	}
-	workers := []map[string]any{}
-	ids := []string{}
-	for id := range run.WorkerMaterials {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for index, id := range ids {
-		pending := run.PendingActions[id]
-		workers = append(workers, map[string]any{"worker": index + 1, "step": pending.Step, "task": pending.Task})
-	}
-	view["workers"] = workers
-	if len(run.TaskMessages) != 0 {
-		ordered := make([]protocol.TaskMessage, 0, len(run.TaskMessages))
-		for _, message := range run.TaskMessages {
-			ordered = append(ordered, message)
-		}
-		sort.Slice(ordered, func(i, j int) bool { return ordered[i].Revision < ordered[j].Revision })
-		messages := []map[string]any{}
-		for index, message := range ordered {
-			item := map[string]any{"message": index + 1, "status": message.Status}
-			for worker, action := range ids {
-				if action == message.ActionID {
-					item["worker"] = worker + 1
-				}
+		if current.Feedback != "" {
+			item := workflowFeedbackDelivery{Feedback: current.Feedback, FeedbackSources: current.FeedbackSources}
+			// A run is resumed only for the first displayed question.
+			if marker := workflowConfirmationMarker(current.Boundary, current.FeedbackSources); marker != "" {
+				item.ConfirmationMarker, item.ResumeRunID, resumeRunID = marker, resumeRunID, ""
 			}
-			messages = append(messages, item)
-		}
-		view["messages"] = messages
-	}
-	if run.Settings != nil {
-		view["settings"] = run.Settings
-	}
-	questions := []map[string]any{}
-	for index, ask := range run.PendingAsks {
-		options := []map[string]any{}
-		for _, option := range ask.Options {
-			choice := string(option.ID)
-			if ask.Control == protocol.ControlReviewFindingDecision {
-				choice, _, _ = strings.Cut(choice, ":")
-			}
-			options = append(options, map[string]any{"choice": choice, "label": option.Label})
-		}
-		question := map[string]any{"ask": index + 1, "control": ask.Control, "options": options}
-		if ask.Continuation != nil {
-			p := ask.Continuation
-			question["continuation"] = map[string]any{"from": p.FromPhase, "to": p.To, "missing": p.To.Missing, "work": p.Work, "effects": p.Effects}
-		}
-		if len(ask.RouteGates) != 0 {
-			question["gates"] = numberedChoices(ask.RouteGates)
-		}
-		if ask.Validation != nil {
-			v := ask.Validation
-			question["validation"] = map[string]any{"kind": v.Kind, "mode": v.Mode, "category": v.Category, "affectedCases": v.AffectedCases, "obligations": numberedChoices(v.Obligations), "remedies": v.Remedies, "summary": v.Summary}
-		}
-		if ask.RoundGrant != nil {
-			question["review"] = map[string]any{"action": ask.RoundGrant.Action, "completed": ask.RoundGrant.Completed, "automaticLimit": ask.RoundGrant.AutomaticLimit}
-		}
-		if ask.Control == protocol.ControlReviewFindingDecision {
-			question["reviews"] = workflowReviewChoices(run.Review)
-		}
-		if ask.Control == protocol.ControlConfirmTopology {
-			question["proposal"] = run.Review.ReadinessProposal
-		}
-		if ask.Control == protocol.ControlRecovery {
-			for _, record := range run.RecoveryRecords {
-				if record.Action == protocol.RecoveryAsk && record.RequestID == ask.RequestID {
-					question["recovery"] = map[string]any{"actionId": record.ActionID, "attemptId": record.AttemptID, "task": record.Task, "interruptionReason": record.InterruptionReason, "detail": record.Detail}
-					break
-				}
+			reply.deliveries = append(reply.deliveries, item)
+			switch {
+			case !visible || current.programShows && item.ConfirmationMarker != "":
+			case current.FeedbackProblem != "":
+				reply.quote(current.Feedback)
+			default:
+				reply.say(current.Feedback)
 			}
 		}
-		questions = append(questions, question)
-	}
-	view["questions"] = questions
-	corrections := []map[string]any{}
-	for actionIndex, action := range run.Review.Actions {
-		for candidateIndex, candidate := range action.Candidates {
-			if candidate.Excluded {
+		for _, answer := range current.replies() {
+			reply.answer(answer.choiceText())
+			reply.answer(cmp.Or(answer.SubmissionError, answer.deliveryText()))
+		}
+		if current.Boundary == workflowUserReplyBoundary && current.Feedback != "" && !current.UserReply.hasPendingControl() {
+			reply.say(workflowReopenText(workflowDriveAgain))
+		}
+		foreground := current.Feedback != "" && (current.Boundary == workflowHostFeedback || current.Boundary == workflowUserReplyBoundary)
+		if current.Boundary == workflowAsk {
+			reply.ask(current, visible)
+		}
+		if visible && !foreground {
+			for _, stop := range current.stops() {
+				reply.say(stop)
+			}
+		} else if reason := current.Blocked[current.Run.RunID]; visible && reason != "" {
+			// A question leaves out what else waits, but not why its run cannot go on.
+			reply.say(workflowStopText(current.Run, current.Run.RunID, reason))
+		}
+		// A parent can inherit a child's HOST_FEEDBACK boundary while its
+		// own feedback only reports an execution observation.
+		if foreground {
+			visible = visible && current.Boundary == workflowHostFeedback && current.onlyExecutionFeedback()
+		}
+		number := 0
+		for _, id := range slices.Sorted(maps.Keys(current.Children)) {
+			child := current.Children[id]
+			member := workflowCurrentChild(current.Run, child.Run)
+			if member {
+				number++
+			}
+			// An independently attached child has its own current receiver.
+			if _, independent := attached[child.Run.RunID]; independent {
 				continue
 			}
-			for findingIndex, finding := range candidate.Findings {
-				if (finding.EffectiveDecision == "CONFIRM" || finding.EffectiveDecision == "RESEVERITIZE") && !finding.Revised {
-					corrections = append(corrections, map[string]any{"review": actionIndex + 1, "candidate": candidateIndex + 1, "finding": findingIndex + 1, "action": action.Action, "message": finding.Message, "severity": finding.Severity})
-				}
+			said := len(reply.parts)
+			collect(child, visible)
+			// The name stands above what the child says.
+			if visible && member && child.Boundary == workflowAsk && len(reply.parts) > said {
+				reply.parts = slices.Insert(reply.parts, said, fmt.Sprintf("子流程 %d", number))
 			}
 		}
 	}
-	if len(corrections) > 0 {
-		view["reviewCorrections"] = corrections
+	collect(value, true)
+	if value.Boundary != "" && value.Feedback == "" && (value.Boundary != workflowHostFeedback || len(reply.parts)+len(reply.work) == 0) {
+		reply.parts = append([]string{value.boundaryText()}, reply.parts...)
 	}
-	if len(run.ReviewVerifications) != 0 {
-		verifications := []map[string]any{}
-		for index, result := range run.ReviewVerifications {
-			r := result.Review
-			verification := map[string]any{"result": index + 1, "action": r.Action, "requirementRevision": r.RequirementRevision, "message": r.Message, "findings": r.Findings, "checks": review.RequiredVerificationChecks()}
-			context := run.ReviewVerificationContexts[result.ActionID]
-			verification["granularityReview"] = r.GranularityReview
-			if context.Input != nil {
-				input := context.Input
-				verification["requirement"] = input.RequirementDocument.Content
-				verification["materials"] = input.Materials
-				verification["requirementPoints"] = input.RequirementPoints
-				verification["scope"] = input.Scope
-				verification["approvedPlan"] = input.ApprovedPlan
-			}
-			if context.Intake != nil {
-				verification["materials"] = context.Intake.Materials
-				verification["requirement"] = context.Intake.Content
-				if context.Intake.RequirementDocument != nil {
-					verification["requirementPoints"] = context.Intake.RequirementDocument.Requirements
-				}
-			}
-			verifications = append(verifications, verification)
-		}
-		view["reviewVerifications"] = verifications
-		if run.Next.Kind == decision.KindOperator {
-			next["action"] = "next --review-result"
-		}
+	if value.Acceptance != nil && value.Acceptance.Confirmation == string(host.ConfirmationAdoptedFindings) {
+		adopted := "已沿用用户对这些审查意见的采纳，无须再次确认；本次需求修订已直接采用。"
+		reply.parts = append([]string{adopted}, reply.parts...)
+		reply.answers = append(reply.answers, adopted)
 	}
-	if run.PendingRequirementAsk != nil {
-		work := []map[string]any{}
-		for index, item := range run.RequirementWork {
-			work = append(work, map[string]any{"work": index + 1, "task": item.Task, "requirementRevision": item.RequirementRevision})
-		}
-		view["requirementWork"] = work
-	}
-	return view
+	return reply
 }
 
-func workflowControlRunViews(runs []facade.Run) map[string]map[string]any {
-	views := make(map[string]map[string]any, len(runs))
-	number := 0
-	nodeNumber := 0
-	reviewNumber := 0
-	for _, run := range runs {
-		view := workflowRunView(run)
-		for _, question := range view["questions"].([]map[string]any) {
-			number++
-			question["ask"] = number
+// workflowRunsConversation explains the runs one conversation receives together.
+func workflowRunsConversation(runs map[string]workflowConsumption) workflowConversation {
+	var reply workflowConversation
+	for _, id := range slices.Sorted(maps.Keys(runs)) {
+		if value := runs[id]; !value.Silent {
+			reply.join(value.conversation(runs, id))
 		}
-		if nodes, ok := view["businessNodes"].([]map[string]any); ok {
-			for _, node := range nodes {
-				nodeNumber++
-				node["node"] = nodeNumber
-			}
-		}
-		if verifications, ok := view["reviewVerifications"].([]map[string]any); ok {
-			for _, verification := range verifications {
-				reviewNumber++
-				verification["result"] = reviewNumber
-			}
-		}
-		views[run.RunID] = view
 	}
-	return views
+	return reply
 }
 
-func printCurrentWorkflowRun(streams IO, f *facade.Facade, executionErr error) (int, error) {
+// ask explains the pending decisions of a run. Review findings explain
+// themselves in the review feedback, and a revision still being written leaves
+// nothing to decide.
+func (reply *workflowConversation) ask(current workflowConsumption, visible bool) {
+	run := current.Run
+	for _, question := range workflowQuestions(run) {
+		finding := question.Control == workflow.ControlReviewFindingDecision
+		if question.Text == "" && !finding {
+			continue
+		}
+		// A decision item already explains the question it hands over, and only
+		// its own item opens a closed window again.
+		explain := visible && !slices.ContainsFunc(reply.work, func(item workflowWorkItem) bool {
+			return item.Request == question.RequestID ||
+				current.programShows && item.Request == "" && strings.HasPrefix(item.Item, run.ReopenItem("").Item)
+		})
+		switch {
+		case !explain:
+		case current.programShows:
+			reply.say(workflowUndisplayedText("再次调用 drive"))
+		case finding:
+			reply.say("请在专用确认窗口中处置审查意见。")
+		default:
+			reply.say(question.Text)
+		}
+		if finding {
+			continue
+		}
+		if question.RequestID != "" && run.RunID != "" {
+			reply.deliveries = append(reply.deliveries, workflowFeedbackDelivery{
+				Feedback:        question.Text,
+				FeedbackSources: []map[string]string{{"kind": "pending-ask", "runId": run.RunID, "requestId": question.RequestID}},
+			})
+		}
+	}
+}
+
+func (value workflowConsumption) replies() []workflowUserReply {
+	if value.UserReply == nil {
+		return value.UserReplies
+	}
+	return append([]workflowUserReply{*value.UserReply}, value.UserReplies...)
+}
+
+func (value workflowConsumption) onlyExecutionFeedback() bool {
+	observed := false
+	for _, source := range value.FeedbackSources {
+		switch source["kind"] {
+		case "execution-observation":
+			observed = true
+		case "native-reply":
+			continue
+		default:
+			return false
+		}
+	}
+	return observed
+}
+
+func (value workflowConsumption) boundaryText() string {
+	text := "已返回当前流程状态。"
+	switch value.Boundary {
+	case workflowAsk:
+		text = "流程正在等待决定。"
+		if questions := workflowQuestions(value.Run); len(questions) == 1 && questions[0].Control == workflow.ControlRequestRequirementChange && questions[0].Text == "" {
+			text = "流程正在等待需求修订；已接纳的结果保留。"
+		}
+	case workflowHostConfirmationBoundary:
+		text = "正在等待宿主确认本次操作权限。"
+	case workflowHostActionBoundary:
+		text = "流程正在自行推进，没有要你做的事。本次调用结束后，再次调用 drive 等待结果。"
+	case workflowUserReplyBoundary:
+		text = "已找回原生回复，但决定尚未接纳；原待办保留。"
+	case workflowBlocked, string(workflow.KindWait):
+		text = "流程正在等待当前依赖或待办；已接纳的结果保留。"
+	case workflowInterrupted:
+		text = "本次等待已中断，可继续观察原执行。"
+	case workflowHostFeedback:
+		text = "请先阅读当前问题和具体改法，再作决定。"
+	case workflowMCPEntryBoundary:
+		text = "已接纳本次输入；当前 shell 在宿主沙箱内，不执行宿主操作，请经 MCP 入口继续。\n" + value.MCPEntry
+	case "COMPLETE", "ABORTED", "SLICE_READY":
+		text = workflowRunStatusText(value.Run) + workflowOutcomeText(value.Run)
+		if len(value.WorkerAnswers) != 0 {
+			text += "\n用户已经回答过执行者的提问，不必再确认：\n- " + strings.Join(value.WorkerAnswers, "\n- ")
+		}
+	}
+	if value.Run.RunID != "" {
+		text = "流程：" + value.Run.RunID + "\n" + text
+	}
+	return text
+}
+
+// stops explains what keeps the run from continuing. Its questions,
+// unreachable executions and children explain themselves.
+func (value workflowConsumption) stops() []string {
+	stops := []string{}
+	for _, source := range slices.Sorted(maps.Keys(value.Blocked)) {
+		owner, _, _ := strings.Cut(source, ":")
+		if _, child := value.Children[owner]; child || slices.ContainsFunc(value.Run.ExecutionOutages, func(outage app.ExecutionOutage) bool {
+			return outage.Execution.ExecutionID == source
+		}) {
+			continue
+		}
+		stops = append(stops, workflowStopText(value.Run, source, value.Blocked[source]))
+	}
+	if wait := value.Run.Next.Wait; wait != nil && wait.Detail != "" {
+		stops = append(stops, workflowStopText(value.Run, value.Run.RunID, wait.Detail))
+	}
+	if value.Boundary == workflowBlocked && len(value.Work) == 0 && len(stops) == 0 {
+		for _, fact := range value.Run.Stops() {
+			if kept := value.Run.ValidationRequests[fact.Key].Validation; kept != nil {
+				item := workflowValidationProblem(value.Run, *kept)
+				item.action = "用户已选择保留这个问题，流程停在这里。" + workflowKeptChoices
+				stops = append(stops, item.text())
+			} else {
+				stops = append(stops, workflowStopText(value.Run, fact.Key, fact.Value))
+			}
+		}
+	}
+	return stops
+}
+
+// workflowStopText explains one failure that keeps work waiting. Its source is
+// the issued action, the execution or the run that failed.
+func workflowStopText(run app.Run, source, reason string) string {
+	work := "流程"
+	for task, attempt := range run.Attempts {
+		if execution, current := attempt.CurrentExecution(); attempt.ActionID == source || current && execution.ID == source {
+			work = "「" + run.DutyNames[task] + "」"
+		}
+	}
+	message, native := harness.OriginalError(reason)
+	origin := "程序检查原文："
+	if native {
+		origin = "宿主原文："
+	}
+	return work + "停在下面的问题，处理后继续；原文给出入口时按该入口操作。\n" + origin + message
+}
+
+// workflowQuestion is one pending decision and what the user reads about it.
+type workflowQuestion struct {
+	Control   workflow.ControlKind
+	RequestID string
+	Text      string
+}
+
+func workflowQuestions(run app.Run) []workflowQuestion {
+	questions := make([]workflowQuestion, len(run.PendingAsks))
+	for index, ask := range run.PendingAsks {
+		questions[index] = workflowQuestion{Control: ask.Control, RequestID: ask.RequestID}
+		if ask.Control == workflow.ControlReviewFindingDecision || ask.Control == workflow.ControlRequestRequirementChange && ask.Package == nil {
+			continue
+		}
+		pending := app.ControlCandidate{Run: run, Event: workflow.Event{Decide: &workflow.DecidePayload{Request: workflow.RequestID(ask.RequestID)}}}
+		questions[index].Text = workflowControlPresentation(pending, false).text()
+	}
+	return questions
+}
+
+func (value workflowConsumption) controlRuns() []app.Run {
+	runs := []app.Run{value.Run}
+	for _, id := range slices.Sorted(maps.Keys(value.Children)) {
+		runs = append(runs, value.Children[id].controlRuns()...)
+	}
+	return runs
+}
+
+// childRuns names the runs a reply answers beside its own.
+func (value workflowConsumption) childRuns() []string {
+	return append([]string{}, slices.Sorted(maps.Keys(value.Children))...)
+}
+
+// adds reports whether a script's reply replaces what the conversation reads
+// about its run. A silent reply about a run that needs its parent leaves the
+// earlier text in place.
+func (value workflowConsumption) adds() bool {
+	return !value.Silent || value.Boundary == workflowHostActionBoundary || value.Boundary == string(workflow.KindWait)
+}
+
+func printCurrentWorkflowConsumption(streams IO, f *app.Application, value workflowConsumption, machine bool, executionErr error) (int, error) {
+	value.NativeContinuation = workflowNativeContinuationFor(streams, f.Root(), value.Operations, value)
+	if inline := streams.inlineConfirmation; inline != nil {
+		inline.display = value.confirmationDisplay()
+		if inline.callback != nil {
+			inline.failure = value.failedInteraction(inline.callback.run.id)
+		}
+	}
+	if machine {
+		if code, err := printJSON(streams.Stdout, value); err != nil {
+			return code, err
+		}
+		return workflowExecutionCode(streams, executionErr), nil
+	}
+	runs := value.controlRuns()
+	if err := writeTerminalReviewFeedback(streams, runs); err != nil {
+		return 1, errors.Join(executionErr, err)
+	}
+	reply := value.conversation(nil, value.Run.RunID)
+	if value.Run.FlowProgress.PlanConfirmed && !workflowFinished(value.Run.Status) {
+		reply.say(workflowPlanProgressText(runs))
+	}
+	if streams.nativeTool == "" && !workflowFinished(value.Run.Status) {
+		reply.say("订阅异常与状态变化：" + workflowEventsCommand(f.Root(), value.Run.RunID))
+	}
+	if streams.hostFacts != nil {
+		operations, err := workflowHostOperations(value.Operations)
+		if err != nil {
+			return 1, errors.Join(executionErr, err)
+		}
+		*streams.hostFacts = workflowHostFacts{Runs: map[string][]string{value.Run.RunID: value.childRuns()}, Operations: operations, NativeContinuation: value.NativeContinuation, FeedbackDeliveries: reply.deliveries, Answers: reply.answers}
+	}
+	fmt.Fprintln(streams.Stdout, reply.text())
+	// The host that showed a confirmation reads the reply to its receipt; the
+	// conversation reads what the user chose from its next call.
+	receiptReply := streams.inlineConfirmation != nil && streams.inlineConfirmation.callback != nil
+	if executionErr == nil && !receiptReply {
+		if err := recordToldWorkflowReplies(f.Root(), value); err != nil {
+			return 1, err
+		}
+	}
+	return workflowExecutionCode(streams, executionErr), nil
+}
+
+func printCurrentWorkflowRun(streams IO, f *app.Application, executionErr error) (int, error) {
 	if executionErr != nil {
 		return 1, executionErr
 	}
@@ -236,308 +405,34 @@ func printCurrentWorkflowRun(streams IO, f *facade.Facade, executionErr error) (
 	if err != nil {
 		return 1, err
 	}
-	views := workflowControlRunViews(runs)
-	view := views[runs[0].RunID]
-	children := []map[string]any{}
-	for index, run := range runs[1:] {
-		children = append(children, map[string]any{"child": index + 1, "run": views[run.RunID]})
-	}
-	view["children"] = children
-	progress, err := f.ProgressSince(runs[0].Revision, harness.NativeJobAlive)
-	if err != nil {
-		return 1, err
-	}
-	view["progress"] = workflowProgressView(progress, runs[0])
 	if err := writeTerminalReviewFeedback(streams, runs); err != nil {
 		return 1, err
 	}
-	return printJSON(streams.Stdout, view)
+	runs[0] = f.ReadOutcome(runs[0])
+	fmt.Fprintln(streams.Stdout, workflowStateText(runs))
+	return 0, nil
 }
 
-func numberedChoices(values []string) []map[string]any {
-	choices := []map[string]any{}
-	for index, value := range values {
-		choices = append(choices, map[string]any{"number": index + 1, "label": value})
+func workflowExecutionCode(streams IO, err error) int {
+	if err == nil {
+		return 0
 	}
-	return choices
+	fmt.Fprintln(streams.Stderr, err)
+	if errors.Is(err, context.Canceled) {
+		return 130
+	}
+	return 1
 }
 
-func workflowReviewChoices(review facade.ReviewFace) []map[string]any {
-	choices := []map[string]any{}
-	for actionIndex, action := range review.Actions {
-		for candidateIndex, candidate := range action.Candidates {
-			if candidate.Excluded {
-				continue
-			}
-			findings := []map[string]any{}
-			for findingIndex, finding := range candidate.Findings {
-				if finding.EffectiveDecision != "" {
-					continue
-				}
-				f := finding.Evidence
-				findings = append(findings, map[string]any{"finding": findingIndex + 1, "severity": finding.Severity, "message": finding.Message, "severityRationale": f.SeverityRationale, "category": f.Category, "requirement": f.Requirement, "normalPath": f.NormalPath, "actualError": f.ActualError, "deferralImpact": f.DeferralImpact, "locations": f.Locations, "verification": f.Verification})
-			}
-			if len(findings) != 0 {
-				choices = append(choices, map[string]any{"review": actionIndex + 1, "action": action.Action, "candidate": candidateIndex + 1, "requirementRevision": candidate.RequirementRevision, "findings": findings})
-			}
-		}
+func workflowEventsCommand(root, runID string) string {
+	quoted := "'" + strings.ReplaceAll(root, "'", "'\"'\"'") + "'"
+	if runtime.GOOS == "windows" {
+		quoted = "'" + strings.ReplaceAll(root, "'", "''") + "'"
 	}
-	return choices
+	return "formal-gates workflow events --root " + quoted + " --run-id " + runID + " --follow"
 }
 
-func workflowReviewConversationText(run facade.Run) string {
-	text, _ := workflowReviewDecisionText(run)
-	return text
-}
-
-func workflowConfirmationView(candidate facade.ControlCandidate) map[string]any {
-	current := workflowRunView(candidate.Run)
-	run := map[string]any{}
-	for _, key := range []string{"runId", "revision", "status"} {
-		run[key] = current[key]
-	}
-	questions := []map[string]any{}
-	request := ""
-	if candidate.Event.Decide != nil {
-		request = string(candidate.Event.Decide.Request)
-	} else if candidate.Event.Request != nil {
-		request = string(candidate.Event.Request.Request)
-	}
-	if request != "" {
-		for index, ask := range candidate.Run.PendingAsks {
-			if ask.RequestID == request {
-				question := current["questions"].([]map[string]any)[index]
-				question["ask"] = candidate.Input.Ask
-				questions = append(questions, question)
-				break
-			}
-		}
-	}
-	run["questions"] = questions
-	view := map[string]any{"root": candidate.Root, "input": candidate.Input, "run": run}
-	if feedback, ok := current["reviewFeedback"].(string); ok {
-		view["reviewFeedback"] = feedback
-	}
-	if candidate.Event.Request != nil && len(candidate.Event.Request.RouteGates) != 0 {
-		view["gates"] = numberedChoices(candidate.Event.Request.RouteGates)
-	}
-	if candidate.Event.Decide != nil && candidate.Event.Decide.Review != nil && candidate.Event.Decide.Review.Route != nil {
-		route := candidate.Event.Decide.Review.Route
-		view["selectedGates"] = route.Selected
-	}
-	if candidate.ReviewDelta != nil {
-		view["reviewDelta"] = candidate.ReviewDelta
-	}
-	if pkg := workflowRequirementPackage(candidate); pkg != nil {
-		view["requirementPackage"] = pkg
-	}
-	if candidate.DevelopmentPlan != nil {
-		view["proposal"] = candidate.DevelopmentPlan.Proposal
-		view["planDigest"] = candidate.DevelopmentPlan.Confirmation.Digest
-	}
-	if candidate.Intake != nil {
-		view["materials"], view["revision"] = candidate.Intake.Materials, candidate.Intake.Revision
-	}
-	if candidate.Reset != nil {
-		view["reset"] = candidate.Reset
-	}
-	if candidate.Continuation != nil {
-		preview := candidate.Continuation
-		view["continuation"] = map[string]any{"from": preview.From, "to": preview.To, "work": preview.Work, "effects": preview.Effects, "reviewActions": preview.ReviewActions, "enteredMainline": preview.EnteredMainline, "parentClaims": preview.ParentClaims}
-	}
-	return view
-}
-
-func workflowConsumptionView(value workflowConsumption, runs map[string]map[string]any) map[string]any {
-	run := runs[value.Run.RunID]
-	view := map[string]any{"run": run, "boundary": value.Boundary, "progress": value.Progress}
-	if value.UserReply != nil {
-		view["userReply"] = value.UserReply
-	}
-	if value.Feedback != "" {
-		view["feedback"] = value.Feedback
-	}
-	if len(value.FeedbackSources) != 0 {
-		view["feedbackSources"] = value.FeedbackSources
-	}
-	if len(value.HostConfirmations) != 0 {
-		view["hostConfirmations"] = value.HostConfirmations
-	}
-	if len(value.HostWorkers) != 0 {
-		keys := make([]string, 0, len(value.HostWorkers))
-		for key := range value.HostWorkers {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		workers := make([]workflowHostWorker, 0, len(keys))
-		for _, key := range keys {
-			workers = append(workers, value.HostWorkers[key])
-		}
-		view["hostWorkers"] = workers
-		for _, worker := range workers {
-			if worker.Native == nil {
-				view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child creation or continuation API is available; original material and execution identities remain recoverable"
-				break
-			}
-		}
-	}
-	if value.Acceptance != nil {
-		view["acceptance"] = map[string]any{"status": value.Acceptance.Status, "revision": value.Acceptance.Revision}
-	}
-	if len(value.HostActions) != 0 {
-		view["hostActions"] = value.HostActions
-		for _, action := range value.HostActions {
-			if action.Native == nil {
-				view["capability"] = "HOST_SUBAGENT_UNAVAILABLE: no program-callable native child interruption API is available; original execution and terminal receipt identities remain recoverable"
-				break
-			}
-		}
-	}
-	keys := []string{}
-	for key := range value.Blocked {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	blocked := []string{}
-	for _, key := range keys {
-		blocked = append(blocked, value.Blocked[key])
-	}
-	view["blocked"] = blocked
-	children := []map[string]any{}
-	keys = keys[:0]
-	for key := range value.Children {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for index, key := range keys {
-		child := workflowConsumptionView(value.Children[key], runs)
-		child["child"] = index + 1
-		children = append(children, child)
-	}
-	view["children"] = children
-	return view
-}
-
-func workflowConsumptionText(view map[string]any) string {
-	var out strings.Builder
-	var run struct {
-		RunID     string `json:"runId"`
-		Questions []struct {
-			Control protocol.ControlKind `json:"control"`
-			Options []struct {
-				Choice string `json:"choice"`
-				Label  string `json:"label"`
-			} `json:"options"`
-			Review *protocol.ReviewGrantRequest `json:"review"`
-		} `json:"questions"`
-	}
-	if body, err := json.Marshal(view["run"]); err == nil {
-		_ = json.Unmarshal(body, &run)
-	}
-	if run.RunID != "" {
-		fmt.Fprintf(&out, "流程：%s\n", run.RunID)
-	}
-	boundary, _ := view["boundary"].(string)
-	text := "已返回当前流程状态。"
-	switch boundary {
-	case "ASK":
-		text = "有待决定事项，请根据已展示的材料选择。"
-	case "HOST_CONFIRMATION":
-		text = "正在等待宿主确认本次操作权限。"
-	case "HOST_WORKER":
-		text = "已到达受管执行入口，将按原路线继续。"
-	case "HOST_ACTION":
-		text = "已到达当前宿主操作入口。"
-	case "USER_REPLY":
-		text = "已返回本次用户回复，请核对其接纳状态。"
-		var reply workflowUserReply
-		if body, err := json.Marshal(view["userReply"]); err == nil && json.Unmarshal(body, &reply) == nil && reply.RunID != "" {
-			if reply.Accepted {
-				text = "已接纳本次用户决定，请根据本次补充继续处理。"
-			} else {
-				text = "已找回本次原生回复，但决定尚未接纳；原待办保留。"
-			}
-		}
-	case "BLOCKED", "WAIT":
-		text = "流程正在等待当前依赖或待办；已接纳的结果保留。"
-	case "COMPLETE", "COMPLETED":
-		text = "流程已完成。"
-	}
-	fmt.Fprintln(&out, text)
-	causes, _ := view["blocked"].([]string)
-	if values, ok := view["blocked"].([]any); ok {
-		for _, value := range values {
-			if cause, ok := value.(string); ok {
-				causes = append(causes, cause)
-			}
-		}
-	}
-	for _, cause := range causes {
-		if cause != "" {
-			fmt.Fprintf(&out, "当前原因：%s\n", cause)
-		}
-	}
-	if capability, _ := view["capability"].(string); capability != "" {
-		fmt.Fprintf(&out, "能力说明：%s\n", capability)
-	}
-	for _, question := range run.Questions {
-		fmt.Fprintln(&out, "待决定："+workflowControlTitle(question.Control))
-		for _, option := range question.Options {
-			fmt.Fprintln(&out, "- "+option.Label)
-		}
-	}
-	return strings.TrimSpace(out.String())
-}
-
-func printCurrentWorkflowConsumption(streams IO, f *facade.Facade, value workflowConsumption, machine bool, executionErr error) (int, error) {
-	runs, err := f.ControlRuns()
-	if err != nil {
-		return 1, errors.Join(executionErr, err)
-	}
-	refresh := func(current *workflowConsumption, run facade.Run) {
-		current.Run = run
-		current.Progress.Decisions = len(run.PendingAsks)
-		if current.Boundary == string(decision.KindAsk) && len(run.PendingAsks) == 0 && run.Next.Kind != decision.KindAsk {
-			current.Boundary = string(run.Next.Kind)
-		}
-	}
-	refresh(&value, runs[0])
-	children := make(map[string]workflowConsumption, len(runs)-1)
-	for _, run := range runs[1:] {
-		child := value.Children[run.RunID]
-		refresh(&child, run)
-		children[run.RunID] = child
-		if len(run.PendingAsks) != 0 || run.Next.Kind == decision.KindAsk {
-			value.Boundary = string(decision.KindAsk)
-		}
-	}
-	value.Children = children
-	if reply := acceptedWorkflowUserReply(streams); reply != nil && value.UserReply == nil {
-		value.UserReply = reply
-	}
-	if executionErr == nil && workflowConsumptionUserReply(value) {
-		value.Boundary = "USER_REPLY"
-	}
-	attachWorkflowReplySources(&value)
-	if machine {
-		return printWorkflowConsumption(streams, value, executionErr)
-	}
-	if executionErr == nil && !workflowConsumptionUserReply(value) && value.Feedback == "" && (workflowCodeModeConfirmation(streams) || streams.nativeSource == nil && workflowCodeModeFeedbackCaller(streams)) {
-		var missing *workflowReviewFeedbackRequired
-		if err := requireWorkflowReviewFeedback(streams, value.Run); errors.As(err, &missing) {
-			value.Feedback, value.Boundary = missing.feedback, "REVIEW_FEEDBACK"
-		} else if err != nil {
-			return 1, err
-		}
-	}
-	views := workflowControlRunViews(runs)
-	if err := writeTerminalReviewFeedback(streams, runs); err != nil {
-		return 1, errors.Join(executionErr, err)
-	}
-	return printWorkflowConsumption(streams, workflowConsumptionView(value, views), executionErr)
-}
-
-func workflowProgressView(progress facade.Progress, run facade.Run) map[string]any {
+func workflowProgressView(progress app.Progress, run app.Run) map[string]any {
 	current := []map[string]any{}
 	for _, operation := range progress.Current {
 		item := map[string]any{"stage": operation.Stage, "status": operation.Status, "durationMillis": operation.DurationMillis, "evidence": operation.Evidence}

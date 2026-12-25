@@ -21,7 +21,11 @@ func (b *panelWaitBuffer) Write(p []byte) (int, error) {
 	defer b.Unlock()
 	return b.text.Write(p)
 }
-func (b *panelWaitBuffer) String() string { b.Lock(); defer b.Unlock(); return b.text.String() }
+func (b *panelWaitBuffer) String() string {
+	b.Lock()
+	defer b.Unlock()
+	return b.text.String()
+}
 func waitPanelOutput(t *testing.T, out *panelWaitBuffer, token string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -56,11 +60,11 @@ func TestServeConfigureWaitDoesNotBlockNativeConfirmation(t *testing.T) {
 							return map[string]any{"status": "cancelled"}, nil
 						}
 					}
-					if name == "confirm_start" {
+					if name == "select_intake" {
 						if !cancelPanel {
 							close(selected)
 						}
-						if err := confirm(map[string]any{"operation": "start"}); err != nil {
+						if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "start"}}); err != nil {
 							return nil, err
 						}
 						return map[string]any{"approved": true}, nil
@@ -75,7 +79,7 @@ func TestServeConfigureWaitDoesNotBlockNativeConfirmation(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("configure did not begin")
 			}
-			fmt.Fprintln(feed, `{"id":3,"method":"tools/call","params":{"name":"confirm_start","arguments":{}}}`)
+			fmt.Fprintln(feed, `{"id":3,"method":"tools/call","params":{"name":"select_intake","arguments":{}}}`)
 			waitPanelOutput(t, &out, `"method":"elicitation/create"`)
 			if cancelPanel {
 				fmt.Fprintln(feed, `{"method":"notifications/cancelled","params":{"requestId":2}}`)

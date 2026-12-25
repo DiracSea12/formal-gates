@@ -102,6 +102,16 @@ func IsProjectLocationFile(directory, path string) bool {
 // ProjectRoots performs mutation-side discovery and retires only owned
 // locations whose original project namespace is absent.
 func ProjectRoots(directory string) ([]string, error) {
+	return projectRoots(directory, true)
+}
+
+// ReadProjectRoots discovers locations without retiring absent projects, so
+// callers outside the shared gate-source window cannot mutate the index.
+func ReadProjectRoots(directory string) ([]string, error) {
+	return projectRoots(directory, false)
+}
+
+func projectRoots(directory string, retire bool) ([]string, error) {
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -129,8 +139,10 @@ func ProjectRoots(directory string) ([]string, error) {
 			return nil, fmt.Errorf("project location %s does not name its original root", path)
 		}
 		if _, err := os.Stat(filepath.Join(location.Root, ".gates", "engine")); errors.Is(err, os.ErrNotExist) {
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
+			if retire {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
 			}
 			continue
 		} else if err != nil {

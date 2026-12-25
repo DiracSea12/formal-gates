@@ -12,244 +12,147 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
+	"formal-gates/internal/engine/definition"
 )
 
-// ---- 夹具定义（六变体全覆盖 + 并行组 + 混合 authority） ----
-//
-// 图（A → B 表示 B 依赖 A）：
-//
-//	s.parse(n0) ─→ s.persist(n0)
-//	            └→ s.ask(n1) / s.dispatch(n1) / s.review(n1)
-//	            └→ s.fan(n2) ─→ s.left(n2) ─→ s.join(n2) ─→ s.cost(n3)
-//	                          └→ s.right(n1? no: n2) ↗
-//
-// s.left/s.right 均在 n2；s.cost 在 n3 且依赖 s.join 与 s.ask。
+// 夹具覆盖 Local、HostAction、Agent 以及依赖顺序。
+const fxDefVersion = definition.DefinitionVersion("1")
 
-const fxDefVersion = authoring.DefinitionVersion("1")
-
-// fxOrdinals 是夹具图的确定性 Kahn 拓扑序（(nodeID, stepID) 字典序选点）。
+// fxOrdinals 是按 (nodeID, stepID) 选点的确定性 Kahn 拓扑序。
 var fxOrdinals = map[string]int{
-	"s.parse": 0, "s.persist": 1,
-	"s.ask": 2, "s.dispatch": 3, "s.review": 4,
-	"s.fan": 5, "s.left": 6, "s.right": 7, "s.join": 8,
-	"s.cost": 9,
+	"s.parse": 0, "s.dispatch": 1, "s.review": 2, "s.cost": 3,
 }
 
-// fxOrderedIDs 是编译产物按 (nodeID, ordinal, id) 排序后的步骤序列。
-var fxOrderedIDs = []string{
-	"s.parse", "s.persist", "s.ask", "s.dispatch", "s.review",
-	"s.fan", "s.left", "s.right", "s.join", "s.cost",
-}
+var fxOrderedIDs = []string{"s.parse", "s.dispatch", "s.review", "s.cost"}
 
-func fxHeader(id, node string, deps ...string) authoring.Header {
-	ds := make([]authoring.StepID, 0, len(deps))
+func fxHeader(id, node string, deps ...string) definition.Header {
+	ds := make([]definition.StepID, 0, len(deps))
 	for _, d := range deps {
-		ds = append(ds, authoring.StepID(d))
+		ds = append(ds, definition.StepID(d))
 	}
-	return authoring.Header{
-		ID: authoring.StepID(id), NodeID: authoring.NodeID(node),
+	return definition.Header{
+		ID: definition.StepID(id), NodeID: definition.NodeID(node),
 		Dependencies: ds, DefinitionVersion: fxDefVersion,
 	}
 }
 
 // fxIO 构造夹具的 typed input/output codec 引用。
-func fxIO() authoring.IO {
-	return authoring.IO{InputCodec: "c.in", OutputCodec: "c.out"}
+func fxIO() definition.IO {
+	return definition.IO{InputCodec: "c.in", OutputCodec: "c.out"}
 }
 
 // mk*Step 系列是夹具用的 constructor 薄包装：失败即 Fatal（夹具步骤都应是
 // 合法定义）。
-func mkLocalStep(t *testing.T, h authoring.Header, io authoring.IO, spec authoring.LocalSpec) authoring.LocalStep {
+func mkLocalStep(t *testing.T, h definition.Header, io definition.IO, spec definition.LocalSpec) definition.LocalStep {
 	t.Helper()
-	s, err := authoring.NewLocalStep(h, io, spec)
+	s, err := definition.NewLocalStep(h, io, spec)
 	if err != nil {
 		t.Fatalf("fixture NewLocalStep: %v", err)
 	}
 	return s
 }
 
-func mkDurableStep(t *testing.T, h authoring.Header, io authoring.IO, spec authoring.DurableSpec) authoring.DurableStep {
+func mkHostActionStep(t *testing.T, h definition.Header, io definition.IO, spec definition.HostActionSpec) definition.HostActionStep {
 	t.Helper()
-	s, err := authoring.NewDurableStep(h, io, spec)
-	if err != nil {
-		t.Fatalf("fixture NewDurableStep: %v", err)
-	}
-	return s
-}
-
-func mkHostActionStep(t *testing.T, h authoring.Header, io authoring.IO, spec authoring.HostActionSpec) authoring.HostActionStep {
-	t.Helper()
-	s, err := authoring.NewHostActionStep(h, io, spec)
+	s, err := definition.NewHostActionStep(h, io, spec)
 	if err != nil {
 		t.Fatalf("fixture NewHostActionStep: %v", err)
 	}
 	return s
 }
 
-func mkAgentStep(t *testing.T, h authoring.Header, io authoring.IO, spec authoring.AgentSpec) authoring.AgentStep {
+func mkAgentStep(t *testing.T, h definition.Header, io definition.IO, spec definition.AgentSpec) definition.AgentStep {
 	t.Helper()
-	s, err := authoring.NewAgentStep(h, io, spec)
+	s, err := definition.NewAgentStep(h, io, spec)
 	if err != nil {
 		t.Fatalf("fixture NewAgentStep: %v", err)
 	}
 	return s
 }
 
-func mkHumanAskStep(t *testing.T, h authoring.Header, spec authoring.HumanAskSpec) authoring.HumanAskStep {
-	t.Helper()
-	s, err := authoring.NewHumanAskStep(h, spec)
-	if err != nil {
-		t.Fatalf("fixture NewHumanAskStep: %v", err)
-	}
-	return s
-}
-
-func mkParallelStep(t *testing.T, h authoring.Header, spec authoring.ParallelSpec) authoring.ParallelStep {
-	t.Helper()
-	s, err := authoring.NewParallelStep(h, spec)
-	if err != nil {
-		t.Fatalf("fixture NewParallelStep: %v", err)
-	}
-	return s
-}
-
-func fxParse(t *testing.T) authoring.LocalStep {
+func fxParse(t *testing.T) definition.LocalStep {
 	t.Helper()
 	return mkLocalStep(t, fxHeader("s.parse", "n0"), fxIO(),
-		authoring.LocalSpec{Handler: "h.s.parse"})
+		definition.LocalSpec{Handler: "h.s.parse"})
 }
 
-func fxPersist(t *testing.T) authoring.DurableStep {
-	t.Helper()
-	return mkDurableStep(t, fxHeader("s.persist", "n0", "s.parse"), fxIO(),
-		authoring.DurableSpec{
-			Handler: "h.s.persist", Idempotency: authoring.IdempotencyDeterministicInput,
-			Reconcile: "r.persist", Timeout: 30 * time.Second,
-			Retry: authoring.RetryPolicy{MaxAttempts: 3, Backoff: time.Second},
-		})
-}
-
-func fxDispatch(t *testing.T) authoring.HostActionStep {
+func fxDispatch(t *testing.T) definition.HostActionStep {
 	t.Helper()
 	return mkHostActionStep(t, fxHeader("s.dispatch", "n1", "s.parse"), fxIO(),
-		authoring.HostActionSpec{
-			Handler: "h.s.dispatch", Boundary: authoring.BoundaryExternalCapability,
+		definition.HostActionSpec{
+			Handler: "h.s.dispatch", Boundary: definition.BoundaryExternalCapability,
 			Operation: "op.x", Schema: "schema.x", Timeout: 5 * time.Second,
 		})
 }
 
-func fxReview(t *testing.T) authoring.AgentStep {
+func fxReview(t *testing.T) definition.AgentStep {
 	t.Helper()
 	io := fxIO()
-	io.Postconditions = []authoring.PredicateRef{{ID: "pred.done"}}
+	io.Postconditions = []definition.PredicateRef{{ID: "pred.done"}}
 	return mkAgentStep(t, fxHeader("s.review", "n1", "s.parse"), io,
-		authoring.AgentSpec{
-			Handler: "h.s.review", Reason: authoring.ReasonSemanticJudgment, Timeout: time.Minute,
+		definition.AgentSpec{
+			Handler: "h.s.review", Reason: definition.ReasonSemanticJudgment, Timeout: time.Minute,
 		})
 }
 
-func fxAsk(t *testing.T) authoring.HumanAskStep {
+func fxCost(t *testing.T) definition.LocalStep {
 	t.Helper()
-	return mkHumanAskStep(t, fxHeader("s.ask", "n1", "s.parse"),
-		authoring.HumanAskSpec{
-			AskKind: "confirm", RequestSchema: "s.req", ResponseSchema: "s.resp",
-			FreshnessTTL: 10 * time.Minute,
+	return mkLocalStep(t, fxHeader("s.cost", "n3", "s.dispatch", "s.review"),
+		fxIO(), definition.LocalSpec{
+			Handler: "h.s.cost", Retry: &definition.RetryPolicy{MaxAttempts: 2},
 		})
 }
 
-func fxFan(t *testing.T) authoring.ParallelStep {
+func fxAllSteps(t *testing.T) []definition.Step {
 	t.Helper()
-	return mkParallelStep(t, fxHeader("s.fan", "n2", "s.parse"),
-		authoring.ParallelSpec{
-			Children: []authoring.StepID{"s.left", "s.right"},
-			Join:     authoring.JoinPolicy{JoinStep: "s.join", Mode: authoring.JoinAll},
-			Failure:  authoring.FailurePolicy{Mode: authoring.FailFast, Escalate: authoring.FailureInvariantViolation},
-		})
-}
-
-func fxLeft(t *testing.T) authoring.LocalStep {
-	t.Helper()
-	return mkLocalStep(t, fxHeader("s.left", "n2", "s.fan"), fxIO(),
-		authoring.LocalSpec{Handler: "h.s.left"})
-}
-
-func fxRight(t *testing.T) authoring.LocalStep {
-	t.Helper()
-	return mkLocalStep(t, fxHeader("s.right", "n2", "s.fan"), fxIO(),
-		authoring.LocalSpec{Handler: "h.s.right"})
-}
-
-func fxJoin(t *testing.T) authoring.LocalStep {
-	t.Helper()
-	return mkLocalStep(t, fxHeader("s.join", "n2", "s.left", "s.right"),
-		fxIO(), authoring.LocalSpec{Handler: "h.s.join"})
-}
-
-func fxCost(t *testing.T) authoring.LocalStep {
-	t.Helper()
-	return mkLocalStep(t, fxHeader("s.cost", "n3", "s.join", "s.ask"),
-		fxIO(), authoring.LocalSpec{
-			Handler: "h.s.cost", Retry: &authoring.RetryPolicy{MaxAttempts: 2},
-		})
-}
-
-func fxAllSteps(t *testing.T) []authoring.Step {
-	t.Helper()
-	return []authoring.Step{
-		fxParse(t), fxPersist(t), fxDispatch(t), fxReview(t), fxAsk(t),
-		fxFan(t), fxLeft(t), fxRight(t), fxJoin(t), fxCost(t),
+	return []definition.Step{
+		fxParse(t), fxDispatch(t), fxReview(t), fxCost(t),
 	}
 }
 
-func fxDefinition(t *testing.T, steps ...authoring.Step) *compiler.Definition {
+func fxDefinition(t *testing.T, steps ...definition.Step) *definition.Definition {
 	t.Helper()
 	if len(steps) == 0 {
 		steps = fxAllSteps(t)
 	}
-	return &compiler.Definition{Version: fxDefVersion, EntryNode: "n0", Steps: steps}
+	return &definition.Definition{Version: fxDefVersion, EntryNode: "n0", Steps: steps}
 }
 
 // fxRegistry 注册夹具定义引用的全部封闭 ID。
-func fxRegistry(t *testing.T) *compiler.Registry {
+func fxRegistry(t *testing.T) *definition.Registry {
 	t.Helper()
 	return fxRegistryBase(t, false)
 }
 
 // fxRegistryExtra 在夹具注册之上追加额外（未被夹具定义引用）的注册，
 // 供 digest 敏感性/止损用例替换字段值。
-func fxRegistryExtra(t *testing.T) *compiler.Registry {
+func fxRegistryExtra(t *testing.T) *definition.Registry {
 	t.Helper()
 	return fxRegistryBase(t, true)
 }
 
-func fxRegistryBase(t *testing.T, extras bool, skip ...string) *compiler.Registry {
+func fxRegistryBase(t *testing.T, extras bool, skip ...string) *definition.Registry {
 	t.Helper()
-	reg := compiler.NewRegistry()
+	reg := definition.NewRegistry()
 	handlers := []struct {
-		id     authoring.HandlerID
-		runner authoring.RunnerKind
+		id     definition.HandlerID
+		runner definition.RunnerKind
 	}{
-		{"h.s.parse", authoring.RunnerEngineLocal},
-		{"h.s.persist", authoring.RunnerDurableActivity},
-		{"h.s.dispatch", authoring.RunnerHostAdapter},
-		{"h.s.review", authoring.RunnerAgentWorker},
-		{"h.s.left", authoring.RunnerEngineLocal},
-		{"h.s.right", authoring.RunnerEngineLocal},
-		{"h.s.join", authoring.RunnerEngineLocal},
-		{"h.s.cost", authoring.RunnerEngineLocal},
+		{"h.s.parse", definition.RunnerEngineLocal},
+		{"h.s.dispatch", definition.RunnerHostAdapter},
+		{"h.s.review", definition.RunnerAgentWorker},
+		{"h.s.cost", definition.RunnerEngineLocal},
 	}
 	if extras {
 		handlers = append(handlers,
 			struct {
-				id     authoring.HandlerID
-				runner authoring.RunnerKind
-			}{"h.alt", authoring.RunnerEngineLocal},
+				id     definition.HandlerID
+				runner definition.RunnerKind
+			}{"h.alt", definition.RunnerEngineLocal},
 			struct {
-				id     authoring.HandlerID
-				runner authoring.RunnerKind
-			}{"h.newbiz", authoring.RunnerEngineLocal})
+				id     definition.HandlerID
+				runner definition.RunnerKind
+			}{"h.newbiz", definition.RunnerEngineLocal})
 	}
 	for _, h := range handlers {
 		if slices.Contains(skip, string(h.id)) {
@@ -263,9 +166,9 @@ func fxRegistryBase(t *testing.T, extras bool, skip ...string) *compiler.Registr
 	return reg
 }
 
-func registryMisc(t *testing.T, reg *compiler.Registry, extras bool, skip ...string) {
+func registryMisc(t *testing.T, reg *definition.Registry, extras bool, skip ...string) {
 	t.Helper()
-	codecs := []authoring.CodecID{"c.in", "c.out"}
+	codecs := []definition.CodecID{"c.in", "c.out"}
 	if extras {
 		codecs = append(codecs, "c.alt")
 	}
@@ -277,7 +180,7 @@ func registryMisc(t *testing.T, reg *compiler.Registry, extras bool, skip ...str
 			t.Fatal(err)
 		}
 	}
-	preds := []authoring.PredicateID{"pred.done"}
+	preds := []definition.PredicateID{"pred.done"}
 	if extras {
 		preds = append(preds, "pred.alt")
 	}
@@ -289,21 +192,9 @@ func registryMisc(t *testing.T, reg *compiler.Registry, extras bool, skip ...str
 			t.Fatal(err)
 		}
 	}
-	recs := []authoring.ReconcileID{"r.persist"}
+	schemas := []definition.SchemaID{"schema.x"}
 	if extras {
-		recs = append(recs, "r.alt")
-	}
-	for _, id := range recs {
-		if slices.Contains(skip, string(id)) {
-			continue
-		}
-		if err := reg.RegisterReconciler(id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	schemas := []authoring.SchemaID{"s.req", "s.resp", "schema.x"}
-	if extras {
-		schemas = append(schemas, "s.alt", "schema.alt")
+		schemas = append(schemas, "schema.alt")
 	}
 	for _, id := range schemas {
 		if slices.Contains(skip, string(id)) {
@@ -313,7 +204,7 @@ func registryMisc(t *testing.T, reg *compiler.Registry, extras bool, skip ...str
 			t.Fatal(err)
 		}
 	}
-	ops := []authoring.OperationID{"op.x"}
+	ops := []definition.OperationID{"op.x"}
 	if extras {
 		ops = append(ops, "op.alt")
 	}
@@ -325,29 +216,18 @@ func registryMisc(t *testing.T, reg *compiler.Registry, extras bool, skip ...str
 			t.Fatal(err)
 		}
 	}
-	asks := []authoring.AskKindID{"confirm"}
-	if extras {
-		asks = append(asks, "ask.alt")
-	}
-	for _, id := range asks {
-		if slices.Contains(skip, string(id)) {
-			continue
-		}
-		if err := reg.RegisterAskKind(id); err != nil {
-			t.Fatal(err)
-		}
-	}
+
 }
 
 // fxRegistryWithout 返回缺少 skip 中列出 ID 的夹具 registry（模拟未注册）。
-func fxRegistryWithout(t *testing.T, skip ...string) *compiler.Registry {
+func fxRegistryWithout(t *testing.T, skip ...string) *definition.Registry {
 	t.Helper()
 	return fxRegistryBase(t, false, skip...)
 }
 
-func fxCompile(t *testing.T, def *compiler.Definition, reg *compiler.Registry) *compiler.CompiledDefinition {
+func fxCompile(t *testing.T, def *definition.Definition, reg *definition.Registry) *definition.CompiledDefinition {
 	t.Helper()
-	cd, err := compiler.Compile(def, reg)
+	cd, err := definition.Compile(def, reg)
 	if err != nil {
 		t.Fatalf("fixture compile: %v", err)
 	}
@@ -355,27 +235,21 @@ func fxCompile(t *testing.T, def *compiler.Definition, reg *compiler.Registry) *
 }
 
 // stepID 返回任一夹具变体的步骤 ID。
-func stepID(s authoring.Step) string {
+func stepID(s definition.Step) string {
 	switch v := s.(type) {
-	case authoring.LocalStep:
+	case definition.LocalStep:
 		return string(v.Header.ID)
-	case authoring.DurableStep:
+	case definition.HostActionStep:
 		return string(v.Header.ID)
-	case authoring.HostActionStep:
-		return string(v.Header.ID)
-	case authoring.AgentStep:
-		return string(v.Header.ID)
-	case authoring.HumanAskStep:
-		return string(v.Header.ID)
-	case authoring.ParallelStep:
+	case definition.AgentStep:
 		return string(v.Header.ID)
 	}
 	return "?"
 }
 
 // withStep 用 repl 替换 steps 中同 ID 的步骤（顺序无关紧要：assembly 顺序不进入产物）。
-func withStep(steps []authoring.Step, id string, repl authoring.Step) []authoring.Step {
-	out := make([]authoring.Step, 0, len(steps))
+func withStep(steps []definition.Step, id string, repl definition.Step) []definition.Step {
+	out := make([]definition.Step, 0, len(steps))
 	for _, s := range steps {
 		if stepID(s) != id {
 			out = append(out, s)
@@ -384,8 +258,8 @@ func withStep(steps []authoring.Step, id string, repl authoring.Step) []authorin
 	return append(out, repl)
 }
 
-func withoutStep(steps []authoring.Step, id string) []authoring.Step {
-	out := make([]authoring.Step, 0, len(steps))
+func withoutStep(steps []definition.Step, id string) []definition.Step {
+	out := make([]definition.Step, 0, len(steps))
 	for _, s := range steps {
 		if stepID(s) != id {
 			out = append(out, s)
@@ -395,14 +269,14 @@ func withoutStep(steps []authoring.Step, id string) []authoring.Step {
 }
 
 // wantCompileErr 断言 err 是 *compiler.Error、Class 符合且消息包含全部 substr。
-func wantCompileErr(t *testing.T, err error, class authoring.FailureClass, substr ...string) {
+func wantCompileErr(t *testing.T, err error, class definition.FailureClass, substr ...string) {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("expected compiler error, got nil")
 	}
-	var ce *compiler.Error
+	var ce *definition.Error
 	if !errors.As(err, &ce) {
-		t.Fatalf("error %v (%T) is not *compiler.Error", err, err)
+		t.Fatalf("error %v (%T) is not *definition.Error", err, err)
 	}
 	if ce.Class != class {
 		t.Fatalf("error class = %s, want %s (msg %q)", ce.Class, class, ce.Msg)
@@ -445,7 +319,7 @@ func readCheckedInArtifact(t *testing.T) []byte {
 }
 
 // findStep 在编译产物中按 ID 定位步骤。
-func findStep(t *testing.T, cd *compiler.CompiledDefinition, id string) *compiler.CompiledStep {
+func findStep(t *testing.T, cd *definition.CompiledDefinition, id string) *definition.CompiledStep {
 	t.Helper()
 	for i := range cd.Steps {
 		if string(cd.Steps[i].Header.ID) == id {

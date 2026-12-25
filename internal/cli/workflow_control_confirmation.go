@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
 )
 
 // The controlling program carries only the exact original registered tool call.
@@ -31,142 +32,148 @@ func (pending *workflowHostConfirmation) Error() string {
 }
 
 func workflowCodeModeConfirmation(streams IO) bool {
-	return streams.nativeSource != nil && streams.nativeSource.Transport == codexCodeModeTransport
+	return streams.nativeSource != nil && host.CallSourceDeclaresControl(streams.nativeSource.Transport)
 }
 
 func callWorkflowHostConfirmation(streams IO, ctx context.Context, tool string, arguments map[string]any) error {
 	if workflowCodeModeConfirmation(streams) {
 		return &workflowHostConfirmation{Tool: tool, Arguments: arguments}
 	}
+	if streams.holdInteraction != nil {
+		streams.holdInteraction()
+	}
 	_, err := streams.nativeControl(ctx, arguments)
 	return err
 }
 
-// Requirement material decisions retain their original preview and current Ask.
-// The requesting connection carries the actual native choice or terminal input.
-func confirmWorkflowPendingAsk(streams IO, f *facade.Facade, root string, run facade.Run) (changed bool, err error) {
-	if len(run.PendingAsks) == 0 {
-		return false, nil
-	}
-	ask := run.PendingAsks[0]
-	if ask.Control == protocol.ControlReviewFindingDecision {
-		return confirmWorkflowReviewFindings(streams, f, run)
-	}
-	conversation, err := workflowAskAwaitsConversation(f, run, ask)
-	if err != nil {
-		return false, err
-	}
-	if conversation {
-		if pending := run.PendingRequirementAsk; pending != nil && pending.RequestID == ask.RequestID && pending.Package != nil {
-			_, _, err := workflowPendingRequirementFeedback(streams, f, root, run)
+func confirmWorkflowPendingAsk(streams IO, f *app.Application, offer app.PreparedControlDecision) (changed bool, err error) {
+	preview := offer.Preview
+	run := preview.Run
+	streams.replyRoot = f.Root()
+	if streams.nativeForm == nil && !interactiveTerminal(streams) {
+		if offer.Control == workflow.ControlRequestRequirementChange {
+			_, _, err := workflowPendingRequirementFeedback(streams, f, f.Root())
 			return false, err
 		}
+		if streams.feedbackInChat() {
+			return false, requireWorkflowControlFeedback(streams, preview, false)
+		}
 		return false, nil
+	}
+	if streams.userReply == nil {
+		streams.userReply = &workflowUserReply{}
 	}
 	streams, finish, err := workflowTerminalInteraction(streams)
 	if err != nil {
 		return false, err
 	}
 	defer func() { finish(err) }()
-	userRequested, err := f.PendingUserControlRequest(ask.RequestID)
-	if err != nil {
-		return false, err
-	}
-	if !userRequested {
-		return false, nil
-	}
-	if streams.nativeForm == nil && !interactiveTerminal(streams) {
-		return false, nil
-	}
-	input := facade.ControlInput{Ask: 1}
-	selected := false
-	if pending := run.PendingRequirementAsk; streams.nativeForm != nil && pending != nil && pending.RequestID == ask.RequestID {
-		if workflowReviewRequirementPackage(run, pending.Package) {
-			input, selected, err = readWorkflowRequirementEvidence(streams, f, root, run, ask)
+	ask := run.PendingAsks[preview.Input.Ask-1]
+	var input app.ControlInput
+	var form *harness.Form
+	if offer.Control == workflow.ControlRequestRequirementChange {
+		selected := false
+		if workflowReviewRequirementPackage(run, run.PendingRequirementAsk.Package) {
+			input, selected, err = readWorkflowRequirementEvidence(streams, f, f.Root(), run, ask)
 		} else {
-			_, _, err = workflowPendingRequirementFeedback(streams, f, root, run)
+			_, _, err = workflowPendingRequirementFeedback(streams, f, f.Root())
 		}
 		if err != nil {
 			return false, err
 		}
+		if !selected {
+			input, err = readWorkflowControlChoice(streams, run, ask)
+		}
+	} else {
+		accept, keep, binary := workflowAskConfirmation(ask)
+		if !binary || offer.Control == workflow.ControlValidation && preview.Input.Choice == "" {
+			acceptance, _, _, err := confirmPreparedWorkflowDecisions(streams, f, f.Root(), run, nil, []app.PreparedControlDecision{offer})
+			return acceptance.EventID != "", err
+		}
+		if err := requireWorkflowControlFeedback(streams, preview, false); err != nil {
+			return false, err
+		}
+		input, form, err = readWorkflowControlAnswer(streams, preview, accept, keep)
 	}
-	if !selected {
-		input, err = readWorkflowControlChoice(streams, run, ask)
-		if err != nil {
+	interactionErr := err
+	if err != nil && input.Choice == "" {
+		if form != nil {
+			err = errors.Join(err, captureWorkflowFormResponse(streams, preview, form, err))
+		}
+		return false, err
+	}
+	response := streams
+	if form != nil {
+		response.userReply = &workflowUserReply{Choice: form.Action, Reason: input.Reason, Action: form.Action}
+	}
+	input.Ask = preview.Input.Ask
+	input.UserInput, err = workflowNativeUserInput(response)
+	if err != nil {
+		return false, err
+	}
+	if form != nil && input.UserInput != nil {
+		input.UserInput.ContentDigest = definition.Digest(workflowFormReplyContent(form))
+	}
+	candidate, err := f.PrepareControlDecisions(run, []app.ControlInput{input})
+	if err != nil {
+		if form != nil {
+			err = errors.Join(err, captureWorkflowFormResponse(streams, preview, form, err))
+		}
+		return false, err
+	}
+	if form != nil {
+		if err := captureWorkflowFormResponse(streams, candidate, form, err); err != nil {
 			return false, err
 		}
 	}
-	input.UserInput, err = workflowNativeUserInput(streams)
-	if err != nil {
-		return false, err
-	}
-	candidate, err := f.PrepareControl(input)
-	if err != nil {
-		return false, err
-	}
-	// The candidate is prepared from the current run, so it also detects any
-	// change while the user was answering.
-	if candidate.Run.Revision != run.Revision || !reflect.DeepEqual(candidate.Run.Configuration, run.Configuration) || candidate.Event.Decide == nil || string(candidate.Event.Decide.Request) != ask.RequestID {
-		return false, fmt.Errorf("待办已变化，本次决定未提交；请重新查看当前待办")
+	if interactionErr != nil {
+		return false, interactionErr
 	}
 	protected, err := f.UserControlRequired(candidate)
 	if err != nil {
-		return false, err
+		return false, recordRejectedWorkflowReply(streams, candidate, err)
 	}
 	confirm := func(any) error { return workflowInteractionContextError(streams) }
+	caller, _ := workflowCaller(streams)
 	if protected {
-		_, _, err = f.SubmitUserControl(candidate, confirm)
+		_, _, err = f.SubmitUserControl(caller, candidate, confirm)
 	} else {
 		candidate.Confirmation = string(streams.confirmationChannel)
-		_, _, err = f.SubmitControl(candidate, confirm)
+		_, _, err = f.SubmitControl(caller, candidate, confirm)
 	}
-	if err == nil && streams.userReply != nil && streams.userReply.Choice != "" {
+	if err != nil {
+		return false, recordRejectedWorkflowReply(streams, candidate, err)
+	}
+	if streams.userReply.Choice != "" {
 		recordWorkflowUserReply(streams, candidate, streams.userReply.Choice, streams.userReply.Reason)
+		if streams.nativeForm == nil {
+			err = captureWorkflowUserReply(streams, candidate, *streams.userReply)
+		}
 	}
 	return err == nil, err
 }
 
-// An Ask has no chosen effect yet. Conversation submission classifies the exact
-// candidate; a bound requirement package can already carry its full effects.
-func workflowAskAwaitsConversation(f *facade.Facade, run facade.Run, ask facade.PendingAskFace) (bool, error) {
-	switch ask.Control {
-	case protocol.ControlReviewFindingDecision:
-		return false, nil
-	case protocol.ControlRequestRequirementChange:
-		pending := run.PendingRequirementAsk
-		if pending == nil || pending.RequestID != ask.RequestID || pending.Package == nil {
-			return true, nil
-		}
-		return f.RequirementConversationEligible(ask.RequestID)
-	default:
-		return true, nil
-	}
-}
-
-func workflowPendingRequirementFeedback(streams IO, f *facade.Facade, root string, run facade.Run) (facade.ControlCandidate, bool, error) {
+func workflowPendingRequirementFeedback(streams IO, f *app.Application, root string) (app.ControlCandidate, bool, error) {
 	preview, err := f.PendingRequirementPreview()
 	missing := false
 	if err != nil {
-		var unavailable *facade.RequirementEvidenceUnavailable
+		var unavailable *app.RequirementEvidenceUnavailable
 		if !errors.As(err, &unavailable) {
 			return preview, false, err
 		}
-		preview = facade.ControlCandidate{Root: root, Run: unavailable.Run, Intake: &unavailable.Confirmed}
+		preview = app.ControlCandidate{Root: root, Run: unavailable.Run, Intake: &unavailable.Confirmed}
 		missing = true
-	}
-	if preview.Run.Revision != run.Revision {
-		return preview, missing, fmt.Errorf("展示前流程已变化，请重新读取当前已确认材料")
 	}
 	return preview, missing, requireWorkflowControlFeedback(streams, preview, missing)
 }
 
-func readWorkflowRequirementEvidence(streams IO, f *facade.Facade, root string, run facade.Run, ask facade.PendingAskFace) (facade.ControlInput, bool, error) {
-	preview, missing, err := workflowPendingRequirementFeedback(streams, f, root, run)
+func readWorkflowRequirementEvidence(streams IO, f *app.Application, root string, run app.Run, ask app.PendingAskFace) (app.ControlInput, bool, error) {
+	preview, missing, err := workflowPendingRequirementFeedback(streams, f, root)
 	if err != nil {
-		return facade.ControlInput{}, false, err
+		return app.ControlInput{}, false, err
 	}
 	if !missing {
-		return facade.ControlInput{}, false, nil
+		return app.ControlInput{}, false, nil
 	}
 	choices := []string{"restore"}
 	for _, option := range ask.Options {
@@ -178,17 +185,21 @@ func readWorkflowRequirementEvidence(streams IO, f *facade.Facade, root string, 
 	if len(choices) > 1 {
 		labels = append(labels, "保留原来已确认的需求")
 	}
-	form := harness.Form{ChoiceText: &harness.FormChoiceText{Choice: "action", Text: "reason"}, Message: "恢复修订材料", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
-		"action": map[string]any{"type": "string", "title": "本次操作", "enum": choices, "enumNames": labels},
-		"file":   map[string]any{"type": "string", "title": "原来保存的候选文件", "description": "选择恢复时必填，请填写原文件路径；提供文件不代表批准修订。"},
-		"reason": map[string]any{"type": "string", "title": "保留原需求的理由", "description": "选择保留原需求时必填；只恢复证据时可留空。"},
-	}, "required": []string{"action"}}}
-	candidate := facade.ControlCandidate{Root: root, Run: run, Event: protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID)}}}
-	if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
-		return facade.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交；待办仍保留，可修改后重试：%w", errors.Join(err, captureWorkflowFormResponse(streams, candidate, &form)))
+	message, err := workflowControlPresentation(preview, true).card()
+	if err != nil {
+		return app.ControlInput{}, false, err
 	}
-	if err := captureWorkflowFormResponse(streams, candidate, &form); err != nil {
-		return facade.ControlInput{}, false, err
+	form := harness.Form{Questions: []harness.FormChoiceText{{Choice: "action", Text: "reason"}}, Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"action": map[string]any{"type": "string", "title": "本次操作", "enum": choices, "enumNames": labels},
+		"file":   map[string]any{"type": "string", "title": "原候选文件路径（选择恢复时必填）"},
+		"reason": harness.ConfirmationNoteField(),
+	}, "required": []string{"action"}}}
+	candidate := app.ControlCandidate{Root: root, Run: run, Event: workflow.Event{Decide: &workflow.DecidePayload{Request: workflow.RequestID(ask.RequestID)}}}
+	if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
+		return app.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交；待办仍保留，可修改后重试：%w", errors.Join(err, captureWorkflowFormResponse(streams, candidate, &form, err)))
+	}
+	if err := captureWorkflowFormResponse(streams, candidate, &form, err); err != nil {
+		return app.ControlInput{}, false, err
 	}
 	var answer struct {
 		Action string `json:"action"`
@@ -196,49 +207,44 @@ func readWorkflowRequirementEvidence(streams IO, f *facade.Facade, root string, 
 		Reason string `json:"reason"`
 	}
 	if err := harness.StrictDecode(form.Content, &answer); err != nil {
-		return facade.ControlInput{}, false, err
+		return app.ControlInput{}, false, err
 	}
 	if !slices.Contains(choices, answer.Action) {
-		return facade.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交：请选择本次表单实际提供的操作")
+		return app.ControlInput{}, false, fmt.Errorf("材料恢复操作未提交：请选择本次表单实际提供的操作")
 	}
 	if answer.Action == "abort" {
-		if strings.TrimSpace(answer.Reason) == "" {
-			return facade.ControlInput{}, false, form.Reject("保留原需求的决定未提交：请填写理由后重试")
-		}
 		if streams.userReply != nil {
 			streams.userReply.Choice, streams.userReply.Reason = answer.Action, answer.Reason
 		}
-		return facade.ControlInput{Ask: 1, Choice: answer.Action, Reason: answer.Reason}, true, nil
+		return app.ControlInput{Ask: 1, Choice: answer.Action, Reason: answer.Reason}, true, nil
 	}
 	if strings.TrimSpace(answer.File) == "" {
-		return facade.ControlInput{}, false, fmt.Errorf("材料证据尚未恢复：请提供原来保存的候选文件路径后重试")
+		return app.ControlInput{}, false, fmt.Errorf("材料证据尚未恢复：请提供原来保存的候选文件路径后重试")
 	}
-	var original facade.ControlCandidate
+	var original app.ControlCandidate
 	if err := readJSONFileInto(answer.File, &original); err != nil {
-		return facade.ControlInput{}, false, err
+		return app.ControlInput{}, false, err
 	}
 	if _, recorded, err := f.RecordedControl(original); err != nil {
-		return facade.ControlInput{}, false, err
+		return app.ControlInput{}, false, err
 	} else if !recorded {
-		return facade.ControlInput{}, false, fmt.Errorf("该候选文件不属于原来已接纳的请求，材料证据未恢复；请检查文件路径")
+		return app.ControlInput{}, false, fmt.Errorf("该候选文件不属于原来已接纳的请求，材料证据未恢复；请检查文件路径")
 	}
-	if _, _, err := f.SubmitControl(original, nil); err != nil {
-		return facade.ControlInput{}, false, err
+	caller, _ := workflowCaller(streams)
+	if _, _, err := f.SubmitControl(caller, original, nil); err != nil {
+		return app.ControlInput{}, false, err
 	}
 	preview, err = f.PendingRequirementPreview()
 	if err != nil {
-		return facade.ControlInput{}, false, err
+		return app.ControlInput{}, false, err
 	}
 	// The restored evidence is presented before the user decides on it.
-	if preview.Run.Revision != run.Revision {
-		return facade.ControlInput{}, false, fmt.Errorf("待决定材料已变化；请先阅读当前原材料，再重新选择")
-	}
-	return facade.ControlInput{}, false, requireWorkflowControlFeedback(streams, preview, false)
+	return app.ControlInput{}, false, requireWorkflowControlFeedback(streams, preview, false)
 }
 
-func workflowHostRunPosition(root string, master facade.Run) (string, int, error) {
+func (streams IO) workflowHostRunPosition(root string, master app.Run) (string, int, error) {
 	for master.MasterRunID != "" {
-		owner, _, err := openEngineIfPresent(root, master.MasterRunID)
+		owner, _, err := streams.openEngineIfPresent(root, master.MasterRunID)
 		if err != nil {
 			return "", 0, err
 		}
@@ -247,7 +253,7 @@ func workflowHostRunPosition(root string, master facade.Run) (string, int, error
 			return "", 0, err
 		}
 	}
-	runs, err := workflowRunChoices(root)
+	runs, err := streams.workflowRunChoices(root, "")
 	if err != nil {
 		return "", 0, err
 	}
@@ -259,35 +265,77 @@ func workflowHostRunPosition(root string, master facade.Run) (string, int, error
 	return "", 0, fmt.Errorf("原流程已不在当前可选择范围，请重新查看流程列表")
 }
 
-func workflowFullTestMessage(invocation facade.CheckInvocationFace) string {
-	message := fmt.Sprintf("本次完整测试需要单独授权。\n\n- 命令：%s\n- 执行工具：%s\n- 完整参数：%q\n- 工作目录：%s", invocation.Command, invocation.Tool, invocation.Arguments, invocation.WorkingDirectory)
-	keys := []string{}
-	for key := range invocation.Environment {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		message += fmt.Sprintf("\n- %s=%q", key, invocation.Environment[key])
-	}
-	return message
-}
-
-func relayWorkflowNativeInteractions(streams IO, root string, run facade.Run) (changed bool, err error) {
-	streams, finish, err := workflowTerminalInteraction(streams)
-	if err != nil {
-		return false, err
-	}
-	defer func() { finish(err) }()
+func relayWorkflowNativeInteractions(streams IO, root string, run app.Run) (changed bool, err error) {
 	var operation func(harness.NativeAnswerCandidate) (harness.NativeAnswerReceipt, error)
 	if streams.nativeControl != nil || workflowCodeModeConfirmation(streams) {
 		operation = func(candidate harness.NativeAnswerCandidate) (harness.NativeAnswerReceipt, error) {
 			return executeWorkflowNativeAnswer(streams, root, run, candidate)
 		}
 	}
-	return harness.RelayNativeInteractions(filepath.Join(root, facade.EngineNamespace, run.RunID), string(streams.confirmationChannel), workflowInteractionConfirmation(streams, streams.nativePermission), workflowNativeForm(streams), operation)
+	source := string(streams.confirmationChannel)
+	var form func(any) error
+	channel, caller := streams.decisionChannel()
+	if channel == app.DecisionTerminal {
+		form = workflowNativeForm(streams)
+		if source == "" && operation == nil {
+			source = harness.TerminalConfirmationSource
+			form = workflowInteractionConfirmation(streams, form)
+		}
+	} else {
+		form = func(value any) error {
+			question := value.(*harness.Form)
+			item := workflowNativeQuestion(run, question)
+			if channel == app.DecisionConversation {
+				return workflowFormUnavailable(streams, "执行者的提问仍待回答。请用户在支持表单的主会话中继续推进流程并亲自作答。", item)
+			}
+			if err := requireWorkflowConfirmation(streams, workflowInlineRun{root, run.RunID}, workflowConfirmationValues(run), []workflowConfirmationItem{item}); err != nil {
+				return err
+			}
+			question.OnAnswerQueued = func() error {
+				recordWorkflowInlineAdmission(streams, run.RunID)
+				return saveWorkflowWorkerReply(streams, root, run, question)
+			}
+			return question.OpenShort("题面与选项说明见对话，请在此作答。", workflowNativeForm(streams))
+		}
+	}
+	changed, err = harness.RelayNativeInteractions(filepath.Join(root, app.EngineNamespace, run.RunID), source, workflowInteractionConfirmation(streams, workflowNativePermission(streams)), form, operation, caller)
+	if errors.Is(err, harness.ErrNativeFormDismissed) {
+		err = nil
+	}
+	return changed, err
 }
 
-func executeWorkflowNativeAnswer(streams IO, root string, run facade.Run, candidate harness.NativeAnswerCandidate) (harness.NativeAnswerReceipt, error) {
+func workflowNativeQuestion(run app.Run, form *harness.Form) workflowConfirmationItem {
+	directory, origin := filepath.Base(proofcodec.NativeInputExecutionDirectory(form.RequestMaterial)), "执行者"
+	for task, attempt := range run.Attempts {
+		if execution, ok := attempt.CurrentExecution(); ok && filepath.Base(execution.Directory) == directory {
+			origin = "「" + run.DutyNames[task] + "」"
+			break
+		}
+	}
+	if run.SliceID != "" {
+		origin = "分片「" + run.SliceID + "」的" + origin
+	}
+	lines := []string{"提问来源：" + origin, workflowFormHeading(form)}
+	for _, key := range workflowFormOrder(form) {
+		field := form.RequestedSchema["properties"].(map[string]any)[key].(map[string]any)
+		_, text, _ := workflowFormField(key, field)
+		lines = append(lines, text)
+	}
+	body, _ := json.Marshal(form)
+	return workflowConfirmationItem{
+		source: map[string]string{
+			"kind":        "native-form",
+			"runId":       run.RunID,
+			"material":    form.RequestMaterial,
+			"reopenCount": strconv.Itoa(form.ReopenCount),
+			"formDigest":  definition.Digest(body),
+		},
+		problem: strings.Join(lines, "\n"),
+	}
+}
+
+func executeWorkflowNativeAnswer(streams IO, root string, run app.Run, candidate harness.NativeAnswerCandidate) (harness.NativeAnswerReceipt, error) {
 	receipt, recorded, err := harness.RecordedNativeAnswer(candidate)
 	if err != nil || recorded {
 		return receipt, err
@@ -303,28 +351,16 @@ func executeWorkflowNativeAnswer(streams IO, root string, run facade.Run, candid
 		if !harness.NativeJobAlive(candidate.Directory) {
 			return receipt, fmt.Errorf("original native invocation is no longer active")
 		}
-		_, position, err := workflowHostRunPosition(root, run)
+		_, position, err := streams.workflowHostRunPosition(root, run)
 		if err != nil {
 			return receipt, err
 		}
-		directory, err := harness.NativeAnswerPayloadDirectory(candidate)
+		material, err := saveNativePermissionDecision(candidate)
 		if err != nil {
 			return receipt, err
 		}
-		directory = filepath.Join(directory, "decisions")
-		payload, err := facade.SaveOriginalCandidate(directory, candidate)
-		if err != nil {
-			return receipt, err
-		}
-		paths, err := facade.OriginalPayloadPaths(directory)
-		if err != nil {
-			return receipt, err
-		}
-		message, err := harness.NativeAnswerConfirmationMessage(candidate)
-		if err != nil {
-			return receipt, err
-		}
-		callErr := callWorkflowHostConfirmation(streams, ctx, "confirm_native", map[string]any{"root": root, "run": position, "material": paths[payload-1], "summary": message})
+		message := harness.NativeAnswerConfirmationMessage(candidate)
+		callErr := callWorkflowHostConfirmation(streams, ctx, "confirm_native", map[string]any{"root": root, "run": position, "material": material, "summary": message})
 		receipt, recorded, err = harness.RecordedNativeAnswer(candidate)
 		if err != nil || recorded {
 			return receipt, err
@@ -354,128 +390,130 @@ func executeWorkflowNativeAnswer(streams IO, root string, run facade.Run, candid
 	}
 }
 
-func reviewedWorkflowTopology(run facade.Run) (facade.ControlInput, bool) {
-	input := facade.ControlInput{Ask: 1}
-	plan := run.Review.ReadinessProposal
-	if plan == nil || strings.TrimSpace(plan.Reason) == "" || len(plan.Batches) == 0 {
-		return input, false
-	}
-	owners := []string{}
-	pointOwners := map[string][]string{}
-	for _, batch := range plan.Batches {
-		owner := batch.Owner
-		if owner == "" {
-			owner = "master-merge"
-		}
-		if owner != "master-merge" && !slices.Contains(owners, owner) {
-			owners = append(owners, owner)
-		}
-		for _, point := range batch.RequirementPoints {
-			if !slices.Contains(pointOwners[point], owner) {
-				pointOwners[point] = append(pointOwners[point], owner)
-			}
+func readWorkflowControlChoice(streams IO, run app.Run, ask app.PendingAskFace) (app.ControlInput, error) {
+	candidate := app.ControlCandidate{Root: streams.replyRoot, Run: run, Event: workflow.Event{Decide: &workflow.DecidePayload{Request: workflow.RequestID(ask.RequestID)}}}
+	if run.PendingRequirementAsk == nil || run.PendingRequirementAsk.RequestID != ask.RequestID {
+		if err := requireWorkflowControlFeedback(streams, candidate, false); err != nil {
+			return app.ControlInput{}, err
 		}
 	}
-	input.Reason = plan.Reason
-	if len(owners) == 0 {
-		input.Choice = "no-split"
-		return input, true
+	input := app.ControlInput{Ask: 1}
+	if accept, keep, binary := workflowAskConfirmation(ask); binary {
+		return readWorkflowControlConfirmation(streams, run, ask, accept, keep)
 	}
-	if len(owners) < 2 || run.Validation == nil {
-		return input, false
+	form, order, err := workflowDecisionForm([]workflowPendingDecision{{preview: candidate, presentation: workflowControlPresentation(candidate, false), options: ask.Options}})
+	if err != nil {
+		return input, err
 	}
-	for _, requirement := range run.Validation.Document.Requirements {
-		for _, ac := range requirement.AcceptanceConditions {
-			assigned := pointOwners[ac.ID]
-			if len(assigned) != 1 {
-				return input, false
-			}
-			input.Owners = append(input.Owners, slices.Index(owners, assigned[0])+1)
-		}
-	}
-	// Parallel is the protocol's textual explanation; batch dependencies remain
-	// in the exact original DevelopmentPlan prepared by the facade.
-	input.Choice, input.Parallel = "split", plan.Reason
-	return input, true
-}
-
-func readWorkflowControlChoice(streams IO, run facade.Run, ask facade.PendingAskFace) (facade.ControlInput, error) {
-	input := facade.ControlInput{Ask: 1}
-	order := []string{"choice", "reason"}
-	choices := []string{}
-	labels := []string{}
-	for _, option := range ask.Options {
-		choices = append(choices, string(option.ID))
-		labels = append(labels, option.Label)
-	}
-	if len(choices) == 0 {
-		return input, fmt.Errorf("当前待办 %s 没有可选择的原选项", ask.Control)
-	}
-	optionalComment := ask.Control == protocol.ControlRequestRequirementChange && run.PendingRequirementAsk != nil && run.PendingRequirementAsk.RequestID == ask.RequestID && workflowReviewRequirementPackage(run, run.PendingRequirementAsk.Package)
-	var reasons []string
-	for _, option := range ask.Options {
-		if workflowControlReasonRequired(ask, string(option.ID), optionalComment) {
-			reasons = append(reasons, "「"+option.Label+"」")
-		}
-	}
-	reasonDescription := "可留空。"
-	if len(reasons) == len(choices) {
-		reasonDescription = "本次操作必须说明理由。"
-	} else if len(reasons) != 0 {
-		reasonDescription = "选择" + strings.Join(reasons, "、") + "时必填；其他选择可留空。"
-	}
-	properties := map[string]any{
-		"choice": map[string]any{"type": "string", "title": "本次操作", "enum": choices, "enumNames": labels},
-		"reason": map[string]any{"type": "string", "title": "补充说明", "description": reasonDescription},
-	}
-	preview := run
-	preview.PendingAsks = []facade.PendingAskFace{ask}
-	message := workflowControlTitle(ask.Control)
-	if streams.nativeForm == nil {
-		message = workflowControlDecisionText(facade.ControlCandidate{Run: preview}) + "\n\n" + workflowControlQuestion(ask)
-	}
-	form := harness.Form{ChoiceText: &harness.FormChoiceText{Choice: "choice", Text: "reason"}, Message: message, RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": []string{"choice"}}}
-	candidate := facade.ControlCandidate{Run: run, Event: protocol.Event{Decide: &protocol.DecidePayload{Request: protocol.RequestID(ask.RequestID)}}}
 	if streams.nativeForm != nil {
 		if err := readWorkflowNativeControlForm(workflowInteractionConfirmation(streams, streams.nativeForm), &form, order); err != nil {
-			return input, errors.Join(err, captureWorkflowFormResponse(streams, candidate, &form))
+			return input, errors.Join(err, captureWorkflowFormResponse(streams, candidate, &form, err))
 		}
 	} else {
 		if err := readTerminalWorkflowForm(streams, &form, order); err != nil {
 			return input, err
 		}
 	}
-	if err := captureWorkflowFormResponse(streams, candidate, &form); err != nil {
+	if err := captureWorkflowFormResponse(streams, candidate, &form, err); err != nil {
 		return input, err
 	}
-	// Both readers already validated the fields and the offered choice.
-	var answer map[string]json.RawMessage
+	// Both readers validate the fields and offered choice.
+	var answer struct {
+		Choice string `json:"choice"`
+		Reason string `json:"reason"`
+	}
 	if err := json.Unmarshal(form.Content, &answer); err != nil {
 		return input, err
 	}
-	read := func(key string, target any) error {
-		if len(answer[key]) == 0 {
-			return nil
-		}
-		return json.Unmarshal(answer[key], target)
-	}
-	if err := read("choice", &input.Choice); err != nil {
-		return input, err
-	}
-	if err := read("reason", &input.Reason); err != nil {
-		return input, err
-	}
-	if workflowControlReasonRequired(ask, input.Choice, optionalComment) && strings.TrimSpace(input.Reason) == "" {
-		return input, form.Reject("本次决定未提交：请在同一表单的补充说明中填写此操作需要的理由")
-	}
-	if optionalComment && input.Choice == "proceed" && strings.TrimSpace(input.Reason) == "" {
-		input.Reason = facade.AcceptedReviewWithoutComment
-	}
+	input.Choice, input.Reason = answer.Choice, answer.Reason
 	return input, nil
 }
 
-func workflowControlReasonRequired(ask facade.PendingAskFace, choice string, optionalComment bool) bool {
-	return ask.Control == protocol.ControlRequestRequirementChange && (choice != "proceed" || !optionalComment)
+// workflowAskConfirmation splits an Ask that offers one decision into the
+// option its acceptance submits and the keep-current option its decline
+// submits, if any. Asks offering other choices keep their option field.
+func workflowAskConfirmation(ask app.PendingAskFace) (accept, keep *workflow.AskOption, binary bool) {
+	keepID := workflow.AskOptionID("decline")
+	if ask.Control == workflow.ControlRequestRequirementChange {
+		keepID = "abort"
+	}
+	for i := range ask.Options {
+		switch {
+		case ask.Options[i].ID == keepID:
+			keep = &ask.Options[i]
+		case accept == nil:
+			accept = &ask.Options[i]
+		default:
+			return nil, nil, false
+		}
+	}
+	return accept, keep, accept != nil
+}
+
+// readWorkflowControlConfirmation reads one decision from the original native
+// form. Declining submits the keep-current option with
+// the note as its reason; closing the window, or declining an Ask without
+// one, submits nothing and the Ask stays pending.
+func readWorkflowControlConfirmation(streams IO, run app.Run, ask app.PendingAskFace, accept, keep *workflow.AskOption) (app.ControlInput, error) {
+	candidate := app.ControlCandidate{Run: run, Event: workflow.Event{Decide: &workflow.DecidePayload{Request: workflow.RequestID(ask.RequestID), Choice: accept.ID}}}
+	input, form, err := readWorkflowControlAnswer(streams, candidate, accept, keep)
+	if form != nil {
+		err = errors.Join(err, captureWorkflowFormResponse(streams, candidate, form, err))
+	}
+	return input, err
+}
+
+func readWorkflowControlAnswer(streams IO, candidate app.ControlCandidate, accept, keep *workflow.AskOption) (app.ControlInput, *harness.Form, error) {
+	form, err := workflowControlForm(candidate)
+	if err != nil {
+		return app.ControlInput{}, nil, err
+	}
+	interactionErr := workflowNativeForm(streams)(form)
+	answerErr := interactionErr
+	interrupted := form.Action == "accept" && len(form.Content) != 0 && len(form.UnacceptedContent) == 0 &&
+		(errors.Is(interactionErr, context.Canceled) || errors.Is(interactionErr, context.DeadlineExceeded))
+	if interrupted {
+		answerErr = nil
+	}
+	action, note, err := workflowConfirmationAnswer(form, answerErr)
+	if err != nil {
+		return app.ControlInput{}, form, fmt.Errorf("本次业务决定未提交；已填写的信息尚未落账，可修改后重试：%w", err)
+	}
+	var option *workflow.AskOption
+	switch action {
+	case "accept":
+		option = accept
+	case "decline":
+		option = keep
+	}
+	if option == nil {
+		return app.ControlInput{}, form, errors.New(workflowCancelledText)
+	}
+	if !interrupted {
+		interactionErr = nil
+	}
+	return app.ControlInput{Ask: 1, Choice: string(option.ID), Reason: note}, form, interactionErr
+}
+
+// workflowConfirmationAnswer reads the logical decision of a confirmation form
+// ("accept", "decline" or "cancel") with its note as entered; the note of a
+// declined or cancelled form is kept when the host returns it. Any other
+// failure never reached the user's decision.
+func workflowConfirmationAnswer(form *harness.Form, err error) (action, reason string, _ error) {
+	var note struct {
+		Reason string `json:"reason"`
+	}
+	if form.Action == "decline" || form.Action == "cancel" {
+		_ = json.Unmarshal(form.UnacceptedContent, &note)
+		return form.Action, note.Reason, nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if err := harness.StrictDecode(form.Content, &note); err != nil {
+		return "", "", err
+	}
+	return form.Action, note.Reason, nil
 }
 
 // All fields for one semantic decision share the original native form.
@@ -538,68 +576,157 @@ func readTerminalWorkflowForm(streams IO, form *harness.Form, order []string) (e
 	if err != nil {
 		return fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: 当前交互入口暂不可用，本次决定未提交；原待办保留，恢复当前宿主的交互能力后可重试：%w", err)
 	}
-	defer func() { finish(err) }()
+	defer func() {
+		finish(err)
+	}()
+
 	return readWorkflowTerminalFields(streams, reader, form, order)
 }
 
+func workflowFormOrder(form *harness.Form) []string {
+	return slices.Sorted(maps.Keys(form.RequestedSchema["properties"].(map[string]any)))
+}
+
+func workflowFormHeading(form *harness.Form) string {
+	heading := form.Message
+	if title, _ := form.RequestedSchema["title"].(string); title != "" && title != heading {
+		heading = title + "\n" + heading
+	}
+	if description, _ := form.RequestedSchema["description"].(string); description != "" {
+		heading += "\n" + description
+	}
+	return heading
+}
+
+func workflowFormField(key string, field map[string]any) (title, text string, choices []string) {
+	title, _ = field["title"].(string)
+	if title == "" {
+		title = key
+	}
+	text = title
+	if description, _ := field["description"].(string); description != "" {
+		text += " — " + description
+	}
+	lines := []string{text}
+	options := harness.FormOptions(field)
+	if _, offered := field["default"].(bool); offered {
+		options = []any{map[string]any{"value": true, "label": "勾选"}, map[string]any{"value": false, "label": "不勾选"}}
+	}
+	for position, option := range options {
+		choice := option.(map[string]any)
+		choices = append(choices, fmt.Sprint(choice["value"]))
+		label := fmt.Sprintf("%d. %v", position+1, choice["label"])
+		if choice["value"] == field["default"] {
+			label += "（默认）"
+		}
+		if description, _ := choice["description"].(string); description != "" {
+			label += " — " + description
+		}
+		lines = append(lines, label)
+	}
+	return title, strings.Join(lines, "\n"), choices
+}
+
+// workflowNoteField is the optional note of a decision. The user also states
+// there what to change in the development plan or the requirement when the
+// question offers that.
+func workflowNoteField(decidesPlan, offersRevision bool) map[string]any {
+	field := harness.ConfirmationNoteField()
+	var changes string
+	if offersRevision {
+		changes += "选修订需求时，在这里写要改什么。"
+	}
+	if decidesPlan {
+		changes += "对计划有异议也写在这里，如：保留两步，先做共用规则。"
+	}
+	if changes != "" {
+		field["description"] = "可留空。" + changes + "其余内容只供参考，不改变所选结果。"
+	}
+	return field
+}
+
+func offersRequirementRevision(options []workflow.AskOption) bool {
+	return slices.ContainsFunc(options, func(option workflow.AskOption) bool { return option.ID.RevisesRequirement() })
+}
+
+func readWorkflowTerminalNote(streams IO, reader *workflowTerminal, field map[string]any) (string, error) {
+	_, prompt, _ := workflowFormField("reason", field)
+	return readWorkflowTerminalLine(streams, reader, prompt+": ")
+}
+
 func readWorkflowTerminalFields(streams IO, reader *workflowTerminal, form *harness.Form, order []string) error {
+	if form.IsConfirmation() {
+		if _, err := fmt.Fprintln(streams.Stderr, form.Message, "\n1 接受 / 2 拒绝 / 0 取消"); err != nil {
+			return err
+		}
+		line, err := readWorkflowTerminalLine(streams, reader, "请选择： ")
+		if err != nil {
+			return err
+		}
+		form.Action = map[string]string{"1": "accept", "2": "decline"}[strings.TrimSpace(line)]
+		if form.Action == "" {
+			form.Action = "cancel"
+			return errUserControlCancelled
+		}
+		properties := form.RequestedSchema["properties"].(map[string]any)
+		note, err := readWorkflowTerminalNote(streams, reader, properties["reason"].(map[string]any))
+		if err != nil {
+			return err
+		}
+		content, err := json.Marshal(map[string]string{"reason": strings.TrimSuffix(strings.TrimSuffix(note, "\n"), "\r")})
+		if form.Action == "decline" {
+			form.UnacceptedContent = content
+		} else {
+			form.Content = content
+		}
+		return err
+	}
 	var err error
 	answer := map[string]any{}
-	if _, err := fmt.Fprintln(streams.Stderr, form.Message); err != nil {
+	if _, err := fmt.Fprintln(streams.Stderr, workflowFormHeading(form)); err != nil {
 		return err
 	}
 	for _, key := range order {
 		field := form.RequestedSchema["properties"].(map[string]any)[key].(map[string]any)
-		title, _ := field["title"].(string)
-		if title == "" {
-			title = key
-		}
-		if _, err := fmt.Fprint(streams.Stderr, title); err != nil {
-			return err
-		}
-		if description, _ := field["description"].(string); description != "" {
-			if _, err := fmt.Fprint(streams.Stderr, " — ", description); err != nil {
-				return err
-			}
-		}
-		if choices, ok := field["enum"].([]string); ok {
-			labels, _ := field["enumNames"].([]string)
-			for position, choice := range choices {
-				label := choice
-				if position < len(labels) {
-					label = labels[position]
-				}
-				if _, err := fmt.Fprintf(streams.Stderr, "\n%d. %s", position+1, label); err != nil {
-					return err
-				}
-			}
-			if _, err := fmt.Fprint(streams.Stderr, "\n输入选项序号（留空取消）"); err != nil {
-				return err
-			}
-		}
-		if _, err := fmt.Fprint(streams.Stderr, ": "); err != nil {
-			return err
-		}
+		title, prompt, choices := workflowFormField(key, field)
 		fields, _ := form.RequestedSchema["required"].([]string)
-		required := slices.Contains(fields, key)
-		choices, enumerated := field["enum"].([]string)
+		decodedFields, _ := form.RequestedSchema["required"].([]any)
+		required := slices.Contains(fields, key) || slices.Contains(decodedFields, any(key))
+		normal := ""
+		if value, offered := field["default"]; offered && len(choices) != 0 {
+			normal = fmt.Sprint(value)
+		}
+		if len(choices) != 0 {
+			if _, err := fmt.Fprintln(streams.Stderr, prompt); err != nil {
+				return err
+			}
+			prompt = "输入选项序号（留空跳过）"
+			if normal != "" {
+				prompt = "输入选项序号（留空保持默认，/cancel 取消）"
+			} else if required {
+				prompt = "输入选项序号（留空取消）"
+			}
+		}
+		prompt += ": "
 		var line string
 		retry := false
 		for {
 			var readErr error
-			line, readErr = readWorkflowTerminalLine(streams, reader)
-			if readErr != nil && readErr != io.EOF {
+			line, readErr = readWorkflowTerminalLine(streams, reader, prompt)
+			if readErr != nil {
 				return readErr
 			}
 			line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-			if readErr == io.EOF || retry && strings.TrimSpace(line) == "/cancel" {
+			trimmed := strings.TrimSpace(line)
+			if (retry || normal != "") && trimmed == "/cancel" || required && len(choices) != 0 && normal == "" && trimmed == "" {
+				form.Action = "cancel"
 				return errUserControlCancelled
 			}
-			if enumerated {
-				line = strings.TrimSpace(line)
+			if len(choices) != 0 {
+				line = trimmed
 				if line == "" {
 					if required {
-						return errUserControlCancelled
+						line = normal
 					}
 					break
 				}
@@ -611,9 +738,7 @@ func readWorkflowTerminalFields(streams IO, reader *workflowTerminal, form *harn
 				}
 			}
 			if required && strings.TrimSpace(line) == "" {
-				if _, err := fmt.Fprintf(streams.Stderr, "本次决定尚未提交。“%s”不能为空，请补填，或输入 /cancel 取消并保留原待办： ", title); err != nil {
-					return err
-				}
+				prompt = fmt.Sprintf("本次决定尚未提交。“%s”不能为空，请补填，或输入 /cancel 取消并保留原待办： ", title)
 				retry = true
 				continue
 			}
@@ -659,16 +784,27 @@ func workflowNativeForm(streams IO) func(any) error {
 	if streams.nativeForm != nil {
 		return workflowInteractionConfirmation(streams, streams.nativeForm)
 	}
-	return func(value any) error {
+	return func(value any) (err error) {
 		form, ok := value.(*harness.Form)
 		if !ok {
 			return fmt.Errorf("当前输入缺少原表单，决定未提交")
 		}
-		order := []string{}
-		for name := range form.RequestedSchema["properties"].(map[string]any) {
-			order = append(order, name)
+		current, finish, err := workflowTerminalInteraction(streams)
+		if err != nil {
+			return err
 		}
-		sort.Strings(order)
-		return readTerminalWorkflowForm(streams, form, order)
+		defer func() { finish(err) }()
+		err = readTerminalWorkflowForm(current, form, workflowFormOrder(form))
+		if !form.IsConfirmation() && form.Action == "cancel" && errors.Is(err, errUserControlCancelled) {
+			return workflowInteractionContextError(streams)
+		}
+		return err
 	}
+}
+
+func workflowNativePermission(streams IO) func(any) error {
+	if streams.confirmationChannel == host.ConfirmationHostPermission {
+		return nil
+	}
+	return streams.nativeForm
 }

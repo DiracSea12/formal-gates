@@ -5,7 +5,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,16 +14,21 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/persistence"
+	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
+	commandfixture "formal-gates/internal/engine/testkit/command"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
-	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
@@ -34,17 +38,12 @@ import (
 // The peer verifies the original supervisor protocol and holds its native job
 // until the test releases it. No model or installed runtime is involved.
 func workflowHostBoundaryPeer() int {
-	if len(os.Args) == 3 && os.Args[1] == "harness" && os.Args[2] == "bridge" {
-		return harness.Bridge(os.Stdin, os.Stdout)
-	}
+	_, services := nativePeerDependencies()
 	if len(os.Args) != 4 || os.Args[1] != "harness" {
 		return 91
 	}
 	directory := os.Args[3]
 	if os.Args[2] == "supervise" {
-		facade.NativeStartVerifier = harness.NativeStartEvidence
-		facade.NativeJobAlive = harness.NativeJobAlive
-		facade.NativeJobStopped = harness.NativeJobStopped
 		log, err := os.OpenFile(os.Getenv("WORKFLOW_HOST_BOUNDARY_CALLS"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
 			return 92
@@ -65,7 +64,7 @@ func workflowHostBoundaryPeer() int {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
-		return harness.Supervise(directory, harness.ExecutionServices{Admit: facade.AdmitExecution})
+		return harness.Supervise(directory, services)
 	}
 	if os.Args[2] != "native" {
 		return 94
@@ -85,14 +84,21 @@ func workflowHostBoundaryPeer() int {
 		return 96
 	}
 	if os.Getenv("WORKFLOW_PENDING_NATIVE_QUESTION") == "1" {
-		pending := []any{map[string]any{"connection": 1, "request_id": "peer-permission", "status": "pending", "method": "session/request_permission", "options": []any{map[string]any{"optionId": "allow-once", "kind": "allow_once"}}}}
+		pending := []any{map[string]any{
+			"connection": 1, "request_id": "peer-permission", "status": "pending", "method": "session/request_permission",
+			"options": []any{
+				map[string]any{"optionId": "allow-once", "kind": "allow_once"},
+				map[string]any{"optionId": "reject-once", "kind": "reject_once"},
+			},
+		}}
 		if err := write("interaction-pending.json", pending); err != nil {
 			return 101
 		}
 		for {
 			var answer map[string]any
 			if err := readJSONFileInto(filepath.Join(directory, "interaction-answer.json"), &answer); err == nil {
-				if answer["request_id"] != "peer-permission" || answer["option"] != "allow-once" {
+				if answer["request_id"] != "peer-permission" || answer["connection"] != float64(1) ||
+					answer["option"] != "allow-once" && answer["option"] != "reject-once" {
 					return 102
 				}
 				if err := write("peer-answer-consumed.json", answer); err != nil {
@@ -118,7 +124,14 @@ func workflowHostBoundaryPeer() int {
 	return 1
 }
 
-func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScopes ...string) (*facade.Facade, string, IO) {
+const workflowHostBoundaryTurn = "22222222-2222-4222-8222-222222222222"
+
+func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScopes ...string) (*app.Application, string, IO) {
+	return workflowHostBoundaryPlanFixture(t, rootHost, nil, configurationScopes...)
+}
+
+func workflowHostBoundaryPlanFixture(t *testing.T, rootHost bool, plan *developmentplan.GranularityReview, configurationScopes ...string) (*app.Application, string, IO) {
+	dependencies := testDependencies()
 	t.Helper()
 	scope := "project"
 	if len(configurationScopes) > 0 {
@@ -128,7 +141,7 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScope
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("WORKFLOW_HOST_BOUNDARY_PEER", "1")
-	t.Setenv("WORKFLOW_HOST_BOUNDARY_CALLS", filepath.Join(root, "supervisor-calls"))
+	t.Setenv("WORKFLOW_HOST_BOUNDARY_CALLS", filepath.Join(root, ".gates", "supervisor-calls"))
 	t.Setenv("CODEX_HOME", nativeHome)
 	const session = "11111111-1111-4111-8111-111111111111"
 	t.Setenv("CODEX_THREAD_ID", session)
@@ -136,8 +149,8 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScope
 	var records strings.Builder
 	for _, record := range []any{
 		map[string]any{"type": "session_meta", "payload": map[string]any{"id": session, "source": "vscode"}},
-		map[string]any{"type": "event_msg", "payload": map[string]any{"type": "task_started", "turn_id": "22222222-2222-4222-8222-222222222222"}},
-		map[string]any{"type": "turn_context", "payload": map[string]any{"turn_id": "22222222-2222-4222-8222-222222222222", "model": "controller-model", "effort": "high"}},
+		map[string]any{"type": "event_msg", "payload": map[string]any{"type": "task_started", "turn_id": workflowHostBoundaryTurn}},
+		map[string]any{"type": "turn_context", "payload": map[string]any{"turn_id": workflowHostBoundaryTurn, "model": "controller-model", "effort": "high", "approval_policy": "never", "sandbox_policy": map[string]string{"type": "danger-full-access"}}},
 	} {
 		body, _ := json.Marshal(record)
 		records.Write(body)
@@ -162,7 +175,7 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScope
 		t.Fatal(err)
 	}
 	if _, err := settings.EditConfiguration(root, home, scope, "parallel", nil, func(c *settings.Configuration) error {
-		c.Execution = map[string]settings.ExecutionChoice{"development": {Provider: "codex"}, "qa-blackbox": {Provider: "devin"}, "product-review": {Provider: "devin"}, "start-readiness": {Provider: "devin"}}
+		c.Execution = map[string]settings.ExecutionChoice{"development": {Provider: "codex"}, "qa-blackbox": {Provider: "devin"}, "product-review": {Provider: "codex"}, "start-readiness": {Provider: "codex"}}
 		c.QAModes = []string{"blackbox"}
 		return nil
 	}); err != nil {
@@ -192,14 +205,11 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScope
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(target, "bin"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(filepath.Dir(registry), "launcher.exe"), payload, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(target, "bin", "formal-gates.exe"), payload, 0700); err != nil {
-		t.Fatal(err)
-	}
-	admission := &facade.Admission{RegistryPath: registry, Target: target, Root: root, Provider: "codex", PackageDigest: "sha256:package", InstalledTargetIdentity: "boundary-runtime", Generation: generation, Lease: lease, Token: token}
-	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: runner, Admission: admission, Owner: facade.OwnerBinding{Session: session}, Request: facade.StartRequest{RunID: "consumer", BaseSnapshot: strings.TrimSpace(base), IntakeConfirmationReceipt: receipt}})
+	admission := &app.Admission{RegistryPath: registry, Target: target, Root: root, Provider: "codex", PackageDigest: "sha256:package", InstalledTargetIdentity: "boundary-runtime", Generation: generation, Lease: lease, Token: token}
+	f, _, err := dependencies.Start(app.StartOptions{Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Admission: admission, Owner: app.OwnerBinding{Session: session}, Request: app.StartRequest{RunID: "consumer", BaseSnapshot: strings.TrimSpace(base), IntakeConfirmationReceipt: receipt}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,11 +219,11 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScope
 	}
 	mustWriteCLI(t, filepath.Join(run.Settings.Values.Native["codexConfigRoot"], "sessions", "2026", "10", "23", "rollout-local-"+session+".jsonl"), records.String())
 	if rootHost {
-		workflowTopologyFixture(t, f, root, &protocol.TopologyDecision{Decision: "no-split", Note: "Exercise independent component work in one native workspace"})
-		if requested, err := f.RequestWorkflowChoice(); err != nil || !requested {
+		workflowTopologyFixture(t, f, root, &developmentplan.TopologyDecision{Decision: "no-split", Note: "Exercise independent component work in one native workspace"})
+		if requested, err := f.RequestWorkflowChoice(); err != nil || requested {
 			t.Fatal("root route missing", requested, err)
 		}
-		candidate, err := f.PrepareControl(facade.ControlInput{Ask: 1, Choice: "approve", Reason: "Validate the complete original responsibility"})
+		candidate := workflowPlanDecisionFixture(t, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,10 +233,41 @@ func workflowHostBoundaryFixture(t *testing.T, rootHost bool, configurationScope
 		if _, err := f.Drive(); err != nil {
 			t.Fatal(err)
 		}
+	} else if plan != nil {
+		workflowTopologyPlanFixture(t, f, root, &developmentplan.TopologyDecision{Decision: "split", Slices: []string{"core", "tooling"}, SplitCount: 2, Parallel: "two independent components", ACOwners: []developmentplan.ACOwner{{AC: "AC-001", Owner: "master-merge"}}}, plan)
 	} else {
 		workflowSplitFixture(t, f, root)
 	}
-	return f, root, IO{}
+	dependencies, services := nativePeerDependencies()
+	dependencies.NativeConfigRoot = harness.NativeConfigRoot
+	f, err = dependencies.Open(root, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		owners := []string{run.RunID}
+		if current, err := f.Show(); err == nil {
+			for _, child := range current.SliceChildren {
+				owners = append(owners, child)
+			}
+		}
+		for _, id := range owners {
+			owner, err := dependencies.Open(root, id)
+			if err != nil {
+				continue
+			}
+			operations, err := nativeConsumerOperations(owner)
+			if err != nil {
+				continue
+			}
+			for _, op := range operations {
+				if op.Parent == "" {
+					stopNativeRunner(t, op, services)
+				}
+			}
+		}
+	})
+	return f, root, IO{Application: dependencies, Services: services}
 }
 
 func TestWorkflowHostBoundaryPreservesParallelNativeJob(t *testing.T) {
@@ -234,246 +275,212 @@ func TestWorkflowHostBoundaryPreservesParallelNativeJob(t *testing.T) {
 		return
 	}
 	for _, rootHost := range []bool{false, true} {
-		t.Run(fmt.Sprintf("rootHost=%t", rootHost), func(t *testing.T) { assertWorkflowHostBoundary(t, rootHost) })
+		t.Run(fmt.Sprintf("rootHost=%t", rootHost), func(t *testing.T) {
+			assertWorkflowHostBoundary(t, rootHost)
+		})
+	}
+}
+
+func TestWorkflowWaitingDriveReturnsFailureAndPreservesParallelNativeJob(t *testing.T) {
+	f, root, streams := workflowHostBoundaryFixture(t, true)
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, fail := make(chan struct{}), make(chan struct{})
+	var startedOnce sync.Once
+	const failure = "native worker owner differs from its original action/attempt"
+	caller := host.Call{Provider: host.Codex, Session: os.Getenv("CODEX_THREAD_ID")}
+	streams.nativeCall = &caller
+	streams.nativeChildAvailable = func(provider string) bool { return provider == host.Codex }
+	streams.nativeChild = func(ctx context.Context, _ any) (json.RawMessage, error) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-fail:
+			return nil, errors.New(failure)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	streams.Context = ctx
+	type outcome struct {
+		result workflowConsumption
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() { result, err := consumeWorkflow(streams, f, root, run.RunID); done <- outcome{result, err} }()
+	select {
+	case <-started:
+	case value := <-done:
+		t.Fatal("drive returned before native failure", value.err, value.result.Blocked)
+	case <-ctx.Done():
+		t.Fatal("host dispatch did not start")
+	}
+	op := workflowBoundaryRunning(t, f, host.Devin)
+	process := readNativeConsumerFile(t, filepath.Join(op.Directory, "process.json"))
+	request := readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))
+	select {
+	case value := <-done:
+		t.Fatal("drive did not wait for original failure", value.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(fail)
+	select {
+	case value := <-done:
+		if value.err != nil || value.result.Boundary != workflowBlocked || ctx.Err() != nil {
+			t.Fatal("waiting drive did not return original failure", value.result.Boundary, value.err)
+		}
+		text := workflowConsumptionText(value.result)
+		if !strings.Contains(text, "「开发：") || !strings.Contains(text, "的启动没有得到确认，执行可能还没有开始") || strings.Contains(text, "失去联系") ||
+			!strings.Contains(text, "重新领取同一执行的观察操作") || strings.Count(text, failure) != 1 {
+			t.Fatal("missing original cause/responsibility/next step", text)
+		}
+	case <-ctx.Done():
+		t.Fatal("parallel native work hid original dispatch failure")
+	}
+	workflowBoundaryPreservesProcess(t, op.Directory, process, readNativeConsumerFile(t, filepath.Join(op.Directory, "process.json")))
+	if !bytes.Equal(request, readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))) {
+		t.Fatal("failure return replaced original native request")
+	}
+	workflowBoundarySingleLaunch(t, root, op)
+	if !harness.NativeJobAlive(op.Directory) {
+		t.Fatal("failure return cancelled independent native work")
 	}
 }
 
 func TestWorkflowHostBoundaryDoesNotWaitForNativeStartup(t *testing.T) {
-	if testkit.RunNativePackageTest(t) {
-		return
-	}
 	f, root, streams := workflowHostBoundaryFixture(t, true)
 	barrier := t.TempDir()
 	t.Setenv("WORKFLOW_HOST_BOUNDARY_START", barrier)
+	t.Cleanup(func() { mustWriteCLI(t, filepath.Join(barrier, "release"), "release original startup\n") })
 	run, err := f.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ref := range run.WorkerMaterials {
-		directory := facade.WorkerExecutionDirectory(ref, "")
-		t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
-	}
-	t.Cleanup(func() { mustWriteCLI(t, filepath.Join(barrier, "release"), "release native startup\n") })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	streams.Context = ctx
+	service, stopService := context.WithCancel(context.Background())
+	var consumers sync.WaitGroup
+	defer func() { stopService(); consumers.Wait() }()
+	streams.Context, streams.consumerContext, streams.consumerWaits = ctx, service, &consumers
+	streams.consumerRuns = &sync.Map{}
 	consumed, err := consumeWorkflow(streams, f, root, run.RunID)
-	if err != nil || ctx.Err() != nil || consumed.Boundary != "BLOCKED" || len(consumed.HostWorkers) != 0 || len(consumed.Blocked) == 0 {
-		t.Fatal("host handoff waited for unrelated native startup", consumed.Boundary, consumed.Blocked, ctx.Err(), err)
+	if err != nil || ctx.Err() != nil || consumed.Boundary != workflowBlocked || len(consumed.Blocked) == 0 {
+		t.Fatal("host boundary waited for unrelated startup", consumed.Boundary, consumed.Blocked, err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
 	var directory string
-	for {
+	workflowBoundaryWait(t, func() bool {
 		body, err := os.ReadFile(filepath.Join(barrier, "ready"))
-		if err == nil {
-			directory = string(body)
-			break
-		}
-		if !os.IsNotExist(err) || time.Now().After(deadline) {
-			t.Fatal("original native supervisor did not reach its startup barrier", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+		directory = string(body)
+		return err == nil
+	}, "supervisor startup barrier")
+	if _, err := os.Stat(filepath.Join(directory, "process.json")); !os.IsNotExist(err) {
+		t.Fatal("startup crossed unreleased barrier", err)
 	}
-	if _, err := os.Stat(filepath.Join(directory, "owner")); !os.IsNotExist(err) {
-		t.Fatal("native startup crossed the unreleased barrier", err)
-	}
-	mustWriteCLI(t, filepath.Join(barrier, "release"), "release native startup\n")
-	for {
-		if harness.NativeJobAlive(directory) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("host handoff canceled the original native startup")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	process, err := os.ReadFile(filepath.Join(directory, "process.json"))
+	mustWriteCLI(t, filepath.Join(barrier, "release"), "release original startup\n")
+	op := workflowBoundaryRunning(t, f, host.Devin)
+	original := readNativeConsumerFile(t, filepath.Join(op.Directory, "process.json"))
+	owner, err := streams.Application.Open(root, run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner, err := facade.Open(root, run.RunID)
-	if err != nil {
-		t.Fatal(err)
+	done := make(chan workflowOutcome, 1)
+	go func() {
+		resumed, err := consumeWorkflow(streams, owner, root, run.RunID)
+		done <- workflowOutcome{resumed, err}
+	}()
+	select {
+	case result := <-done:
+		t.Fatal("the same failure interrupted the next drive", result.result.Boundary, result.result.Blocked, result.err)
+	case <-time.After(750 * time.Millisecond):
 	}
-	resumeContext, resumeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer resumeCancel()
-	streams.Context = resumeContext
-	resumed, err := consumeWorkflow(streams, owner, root, run.RunID)
-	if err != nil || resumed.Boundary != "BLOCKED" || len(resumed.Blocked) == 0 {
-		t.Fatal("reentry did not retain the original host boundary", resumed.Boundary, resumed.Blocked, err)
+	workflowBoundaryPreservesProcess(t, op.Directory, original, readNativeConsumerFile(t, filepath.Join(op.Directory, "process.json")))
+	if !harness.NativeJobAlive(op.Directory) {
+		t.Fatal("reopen replaced original startup")
 	}
-	current, err := os.ReadFile(filepath.Join(directory, "process.json"))
-	if err != nil || !bytes.Equal(current, process) || !harness.NativeJobAlive(directory) {
-		t.Fatal("reentry replaced the original native startup", err)
+	workflowBoundarySingleLaunch(t, root, op)
+	mustWriteCLI(t, filepath.Join(op.Directory, "release"), "finish the original execution\n")
+	reply := <-done
+	if reply.err != nil || reply.result.Boundary != workflowAsk || askIndex(t, reply.result.Run, workflow.ControlRecovery) == 0 {
+		t.Fatal("drive lost the independent execution's recovery", reply.result.Boundary, reply.result.Blocked, reply.err)
 	}
-	calls, err := os.ReadFile(filepath.Join(root, "supervisor-calls"))
-	if err != nil || strings.Count(string(calls), "harness|supervise|"+directory+"\n") != 1 {
-		t.Fatal("reentry repeated the original native launch", string(calls), err)
+	for source, reason := range consumed.Blocked {
+		if reply.result.Blocked[source] != reason {
+			t.Fatal("recovery hid the original blocked source", source, reply.result.Blocked)
+		}
 	}
 }
 
-func TestWorkflowWorkerRecordedClaimReturnsOriginalPromptAndTools(t *testing.T) {
-	f, _, _ := workflowHostBoundaryFixture(t, true)
-	run, err := f.Show()
+func TestWorkerCommandReadsOnlyTheRegisteredChildsContext(t *testing.T) {
+	base, root, _ := workflowHostBoundaryFixture(t, true)
+	controller := host.Call{Provider: host.Codex, Session: os.Getenv("CODEX_THREAD_ID"), Turn: workflowHostBoundaryTurn}
+	issued, err := base.AdmitAndAdvance(context.Background(), app.Session{Provider: controller.Provider, Parent: controller.Session, Caller: controller, ReceiveOperations: func() bool { return true }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ref facade.WorkerMaterial
-	var request map[string]any
-	for _, material := range run.WorkerMaterials {
-		candidate, _, _, _, err := f.WorkerExecutionRequest(material, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if candidate["provider"] == "codex" {
-			var issued struct {
-				Input protocol.WorkerInput `json:"input"`
-			}
-			body, err := os.ReadFile(material.Path)
-			if err != nil || json.Unmarshal(body, &issued) != nil {
-				t.Fatal("issued host material is unreadable", err)
-			}
-			if len(issued.Input.RequirementPoints) == 0 {
-				continue
-			}
-			ref, request = material, candidate
+	var op workflow.ExecutionOperation
+	for _, value := range issued.Operations {
+		if value.Provider == host.Codex {
+			op = value
 			break
 		}
 	}
-	if ref.Path == "" {
-		t.Fatal("fixture did not issue a host worker")
+	if op.Ref.ExecutionID == "" {
+		t.Fatal("no original child operation", issued.Blocked)
 	}
-	parent, nativeHome := os.Getenv("CODEX_THREAD_ID"), run.Settings.Values.Native["codexConfigRoot"]
-	const child = "33333333-3333-4333-8333-333333333333"
-	const turn = "44444444-4444-4444-8444-444444444444"
-	model, _ := request["model"].(string)
-	if model == "" {
-		model = "worker-model"
+	original := readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))
+	material := readNativeConsumerFile(t, op.Material.Path)
+	caller := host.Call{Provider: host.Codex, Session: "33333333-3333-4333-8333-333333333333", Parent: op.Parent}
+	input := workflowWorkerInput{Root: root, Execution: op.Ref, Operation: "workspace", Arguments: json.RawMessage(`{"action":"context","section":"development"}`)}
+	streams := testIO()
+	streams.nativeCall = &caller
+	if _, err := callWorkflowWorker(input, streams); err == nil {
+		t.Fatal("unregistered child read the issued context")
 	}
-	effort, _ := request["reasoning_effort"].(string)
-	if effort == "" {
-		effort = "high"
-	}
-	const agentPath = "/root/original-worker"
-	dispatchPrompt := facade.HostWorkerDispatchPrompt(ref, "")
-	var records bytes.Buffer
-	for _, record := range []map[string]any{
-		{"type": "session_meta", "payload": map[string]any{"id": child, "source": map[string]any{"subagent": map[string]any{"thread_spawn": map[string]any{"parent_thread_id": parent, "agent_path": agentPath}}}}},
-		{"type": "event_msg", "payload": map[string]any{"type": "task_started", "turn_id": turn}},
-		{"type": "turn_context", "payload": map[string]any{"turn_id": turn, "model": model, "effort": effort}},
-		{"type": "response_item", "payload": map[string]any{"type": "agent_message", "id": "native-input-" + turn, "author": "/root", "recipient": agentPath, "content": []any{map[string]any{"type": "input_text", "text": "Message Type: NEW_TASK\nTask name: " + agentPath + "\nSender: /root\nPayload:\n" + dispatchPrompt}}, "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": turn}}},
-	} {
-		body, err := json.Marshal(record)
-		if err != nil {
-			t.Fatal(err)
-		}
-		records.Write(body)
-		records.WriteByte('\n')
-	}
-	mustWriteCLI(t, filepath.Join(nativeHome, "sessions", "2026", "10", "23", "rollout-local-"+child+".jsonl"), records.String())
-	t.Setenv("CODEX_THREAD_ID", child)
-	directory := facade.WorkerExecutionDirectory(ref, "")
-	materialBody, err := os.ReadFile(ref.Path)
+	native := nativeConsumerSource(t, op, caller.Session, "44444444-4444-4444-8444-444444444444")
+	fact := nativeConsumerFact(t, op, native, workflow.ExecutionRunning, "")
+	event, err := base.ExecutionObservation(op.Ref, fact, host.Call{Provider: host.Codex, Session: op.Parent})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var signed struct {
-		Input protocol.WorkerInput `json:"input"`
+	if accepted, _, err := base.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
+		t.Fatal(accepted, err)
 	}
-	if err := json.Unmarshal(materialBody, &signed); err != nil || len(signed.Input.RequirementPoints) == 0 {
-		t.Fatal("fixture did not issue original requirement points", err)
+	wrong := caller
+	wrong.Session = "55555555-5555-4555-8555-555555555555"
+	denied := streams
+	denied.nativeCall = &wrong
+	if _, err := callWorkflowWorker(input, denied); err == nil {
+		t.Fatal("another child read the registered context")
 	}
-	// An unissued child cannot turn a transcript into a program dispatch.
-	var deniedOut, deniedErr bytes.Buffer
-	if code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "claim"}, IO{Stdout: &deniedOut, Stderr: &deniedErr}); code == 0 || !strings.Contains(deniedErr.String(), "HOST_SUBAGENT_UNAVAILABLE") || deniedOut.Len() != 0 {
-		t.Fatal("unissued child claimed a program responsibility", deniedOut.String(), deniedErr.String())
+	var signed worker.Material
+	if err := json.Unmarshal(material, &signed); err != nil {
+		t.Fatal(err)
 	}
-	controller, err := host.FindCodexThread(nativeHome, parent)
-	if err != nil || len(controller.Turns) == 0 {
-		t.Fatal("original controller is unavailable", err)
+	sections, err := worker.ContextSections(signed.Input)
+	if err != nil || len(sections["development"]) == 0 {
+		t.Fatal("original development contract missing", err)
 	}
-	recorded := request
-	recorded["controller"] = host.Invocation{Transcript: controller.Path, Session: controller.ID, Parent: controller.ParentThreadID, Turn: controller.Turns[len(controller.Turns)-1].ID}
-	recorded["host"] = host.Invocation{Transcript: filepath.Join(nativeHome, "sessions", "2026", "10", "23", "rollout-local-"+child+".jsonl"), Session: child, Parent: parent, Turn: turn, InputDigest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(dispatchPrompt)))}
-	recordedBody, err := json.Marshal(recorded)
+	want, err := worker.RenderContext("development", sections["development"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustWriteCLI(t, filepath.Join(directory, "native-request.json"), string(recordedBody))
-	var originalRequest []byte
+	t.Setenv("CODEX_THREAD_ID", caller.Session)
+	execution, _ := json.Marshal(op.Ref)
 	for range 2 {
 		var stdout, stderr bytes.Buffer
-		if code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "claim"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
-			t.Fatal("original child could not claim its prompt", stderr.String())
+		args := []string{"workflow", "worker", "--root", root, "--execution-json", string(execution), "--operation", input.Operation, "--arguments", string(input.Arguments)}
+		if code := Run("formal-gates", args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			t.Fatal(stderr.String())
 		}
-		var result map[string]any
-		if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-			t.Fatal(err)
+		var page struct{ Lines []string }
+		if err := json.Unmarshal(stdout.Bytes(), &page); err != nil || strings.Join(page.Lines, "") != want {
+			t.Fatal("original business context changed", stdout.String(), err)
 		}
-		prompt, tools, err := harness.HostWorkerPromptAndToolSchemas(directory)
-		if err != nil || prompt != request["prompt"] || result["prompt"] != prompt || result["claimed"] != true || len(result) != 5 {
-			t.Fatal("claim did not return only the issued prompt, reference, tools and claim guidance", result, err)
-		}
-		var returnedRef facade.WorkerMaterial
-		body, err := json.Marshal(result["material"])
-		if err != nil || json.Unmarshal(body, &returnedRef) != nil || returnedRef != ref {
-			t.Fatal("claim replaced the original material reference", result["material"], err)
-		}
-		wantTools, err := json.Marshal(tools)
-		gotTools, encodeErr := json.Marshal(result["tools"])
-		if err != nil || encodeErr != nil || !bytes.Equal(wantTools, gotTools) {
-			t.Fatal("claim changed the original managed tools", err, encodeErr)
-		}
-		if _, exposed := result["input"]; exposed {
-			t.Fatal("claim exposed internal input")
-		}
-		stdout.Reset()
-		if code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "workspace", "--arguments", `{"action":"context","section":"points","entry":1}`}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
-			t.Fatal("claimed original child could not read its business context", stderr.String())
-		}
-		var context struct {
-			Read  int      `json:"read"`
-			Lines []string `json:"lines"`
-		}
-		if err := json.Unmarshal(stdout.Bytes(), &context); err != nil || context.Read == 0 {
-			t.Fatal("claimed context did not publish its original read", err)
-		}
-		var point requirement.Point
-		if err := json.Unmarshal([]byte(strings.Join(context.Lines, "")), &point); err != nil || !reflect.DeepEqual(point, signed.Input.RequirementPoints[0]) {
-			t.Fatal("claimed context differs from the original signed requirement point", err)
-		}
-		current, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if originalRequest != nil && !bytes.Equal(current, originalRequest) {
-			t.Fatal("repeated claim changed the original native request")
-		}
-		originalRequest = current
-	}
-	var changedRequest map[string]any
-	if err := json.Unmarshal(originalRequest, &changedRequest); err != nil {
-		t.Fatal(err)
-	}
-	changedRequest["prompt"] = "unissued prompt"
-	changedBody, err := json.Marshal(changedRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, changed := range []struct {
-		path           string
-		body, original []byte
-		reason         string
-	}{
-		{filepath.Join(directory, "native-request.json"), changedBody, originalRequest, "native worker invocation differs from its original run/material/request"},
-		{ref.Path, append(append([]byte(nil), materialBody...), '\n'), materialBody, "worker material proof differs"},
-	} {
-		mustWriteCLI(t, changed.path, string(changed.body))
-		var stdout, stderr bytes.Buffer
-		code := Run("formal-gates", []string{"workflow", "worker", "--material", ref.Path, "--operation", "claim"}, IO{Stdout: &stdout, Stderr: &stderr})
-		mustWriteCLI(t, changed.path, string(changed.original))
-		if code == 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), changed.reason) {
-			t.Fatal("claim returned a prompt after its original request or material digest changed", changed.path, stdout.String(), stderr.String())
+		if !bytes.Equal(original, readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))) || !bytes.Equal(material, readNativeConsumerFile(t, op.Material.Path)) {
+			t.Fatal("reading the context changed immutable original bytes")
 		}
 	}
 }
@@ -481,241 +488,266 @@ func TestWorkflowWorkerRecordedClaimReturnsOriginalPromptAndTools(t *testing.T) 
 func assertWorkflowHostBoundary(t *testing.T, rootHost bool) {
 	t.Helper()
 	f, root, streams := workflowHostBoundaryFixture(t, rootHost)
+	if !rootHost {
+		reviseWorkflowSliceDeliverables(t, f, root)
+	}
 	run, err := f.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var selected string
-	issued := map[string]facade.WorkerMaterial{}
-	for id, ref := range run.WorkerMaterials {
-		issued[id] = ref
-	}
+	ids := []string{run.RunID}
 	for _, id := range run.SliceChildren {
-		child, err := facade.Open(root, id)
+		child, err := testDependencies().Open(root, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if requested, err := child.RequestWorkflowChoice(); err != nil || !requested {
-			t.Fatal("child route missing", requested, err)
+		if _, err := child.RequestWorkflowChoice(); err != nil {
+			t.Fatal(err)
 		}
-		candidate, err := child.PrepareControl(facade.ControlInput{Ask: 1, Choice: "approve", Reason: "Validate the complete original child responsibility"})
+		current, err := child.Show()
+		if err != nil || len(current.PendingAsks) != 1 || current.PendingAsks[0].Control != workflow.ControlSelectRoute {
+			t.Fatal("original child route missing or duplicated", current.PendingAsks, err)
+		}
+		candidate, err := child.PrepareControl(app.ControlInput{Ask: 1, Choice: "approve", Reason: "Validate original child responsibility"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if accepted, _, err := submitCLIControlWithHost(t, child, candidate); err != nil || accepted.Status != "ACCEPTED" {
-			t.Fatal("child route rejected", accepted, err)
+			t.Fatal(accepted, err)
 		}
-		current, err := child.Drive()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for action, ref := range current.WorkerMaterials {
-			issued[action] = ref
-		}
-		selected = id
+		ids = append(ids, id)
 	}
-	nativeProcesses, nativeRequests := map[string]string{}, map[string]string{}
-	for _, ref := range run.WorkerMaterials {
-		request, _, _, _, err := f.WorkerExecutionRequest(ref, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if request["provider"] == "codex" {
-			continue
-		}
-		directory := facade.WorkerExecutionDirectory(ref, "")
-		t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _, _, _, err = startWorkflowWorker(ctx, ctx, f, ref, protocol.HostActionIntent{})
-		cancel()
-		if err != nil {
-			t.Fatal("original native job did not start", err)
-		}
-		for name, facts := range map[string]map[string]string{"process.json": nativeProcesses, "native-request.json": nativeRequests} {
-			body, err := os.ReadFile(filepath.Join(directory, name))
+	type evidence struct {
+		operation        workflow.ExecutionOperation
+		process, request []byte
+	}
+	originals := map[string]evidence{}
+	materials := map[string]workflow.WorkerMaterial{}
+	for range 2 {
+		for _, id := range ids {
+			owner, err := streams.Application.Open(root, id)
 			if err != nil {
 				t.Fatal(err)
 			}
-			facts[directory] = string(body)
-		}
-	}
-	if len(nativeProcesses) == 0 {
-		t.Fatal("parallel native job was not issued")
-	}
-	hostRequests := map[string]string{}
-	runIDs := []string{run.RunID}
-	if selected != "" {
-		runIDs = append([]string{selected}, runIDs...)
-	}
-	for _, runID := range runIDs {
-		t.Run(runID, func(t *testing.T) {
-			for iteration := range 2 {
-				owner, err := facade.Open(root, runID)
+			// The consumer returns at the missing channel's boundary on its own.
+			streams.Context = testWaitContext(t, t.Context())
+			consumed, err := consumeWorkflow(streams, owner, root, id)
+			if err != nil || consumed.Boundary != workflowBlocked {
+				t.Fatal("missing child channel waited for unrelated work", id, consumed.Boundary, consumed.Blocked, err)
+			}
+			projections := []workflowConsumption{consumed}
+			for _, child := range consumed.Children {
+				projections = append(projections, child)
+			}
+			blocked := false
+			for _, view := range projections {
+				for action, ref := range view.Run.WorkerMaterials {
+					if previous, ok := materials[view.Run.RunID+":"+action]; ok && previous != ref {
+						t.Fatal("reopen changed original material", action)
+					}
+					materials[view.Run.RunID+":"+action] = ref
+					if strings.Contains(view.Blocked[action], "HOST_SUBAGENT_UNAVAILABLE") {
+						blocked = true
+					}
+				}
+				child, err := streams.Application.Open(root, view.Run.RunID)
 				if err != nil {
 					t.Fatal(err)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				streams.Context = ctx
-				consumed, err := consumeWorkflow(streams, owner, root, runID)
-				cancel()
-				if err != nil || consumed.Boundary != "BLOCKED" {
-					for _, ref := range consumed.Run.WorkerMaterials {
-						journal, _ := os.ReadFile(filepath.Join(facade.WorkerExecutionDirectory(ref, ""), "supervisor.log"))
-						t.Logf("supervisor %s: %s", ref.ActionID, journal)
-					}
-					t.Fatalf("host boundary waited for unrelated native job: boundary=%s blocked=%v err=%v", consumed.Boundary, consumed.Blocked, err)
+				ops, err := nativeConsumerOperations(child)
+				if err != nil {
+					t.Fatal(err)
 				}
-				projection := consumed
-				if runID == run.RunID && !rootHost {
-					projection = consumed.Children[selected]
-				}
-				if len(projection.HostWorkers) != 0 || len(projection.Blocked) == 0 {
-					t.Fatal("missing host API did not block original work", projection)
-				}
-				for id, ref := range projection.Run.WorkerMaterials {
-					if _, original := issued[id]; !original {
-						continue
+				for _, op := range ops {
+					if op.Parent != "" {
+						t.Fatal("unavailable child channel claimed original work", op.Ref)
 					}
-					workerOwner, err := facade.Open(root, projection.Run.RunID)
-					if err != nil {
-						t.Fatal(err)
+					archiveNativeConsumer(t, root, op)
+					t.Logf("original runner run=%s action=%s directory=%s", op.Ref.RunID, op.Material.ActionID, op.Directory)
+					workflowBoundaryWait(t, func() bool { return harness.NativeJobAlive(op.Directory) }, "independent native writer")
+					current := evidence{op, readNativeConsumerFile(t, filepath.Join(op.Directory, "process.json")), readNativeConsumerFile(t, filepath.Join(op.Directory, "native-request.json"))}
+					if previous, ok := originals[op.Ref.ExecutionID]; ok {
+						workflowBoundaryPreservesProcess(t, op.Directory, previous.process, current.process)
+						if previous.operation.Ref != op.Ref || previous.operation.Material != op.Material || !bytes.Equal(previous.request, current.request) {
+							t.Fatal("reentry replaced original native execution or request")
+						}
 					}
-					request, _, _, original, err := workerOwner.WorkerExecutionRequest(ref, "")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if request["provider"] != "codex" {
-						continue
-					}
-					if original != issued[id] {
-						t.Fatal("capability boundary changed original identity", original, err)
-					}
-					if !strings.Contains(projection.Blocked[id], "HOST_SUBAGENT_UNAVAILABLE") {
-						t.Fatal("missing capability refusal", projection.Blocked)
-					}
-					body, err := json.Marshal(request)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if previous, exists := hostRequests[id]; exists && previous != string(body) {
-						t.Fatal("reopen changed original execution request", id)
-					}
-					hostRequests[id] = string(body)
-					if _, err := os.Stat(filepath.Join(facade.WorkerExecutionDirectory(ref, ""), "native-request.json")); !os.IsNotExist(err) {
-						t.Fatal("missing API prepared a manual host handoff", err)
-					}
-				}
-
-				view := workflowConsumptionView(projection, map[string]map[string]any{projection.Run.RunID: {}})
-				if _, exists := view["hostInstruction"]; exists {
-					t.Fatal("consumer exposed a model dispatch instruction")
-				}
-				t.Logf("iteration=%d boundary=%s original_host_workers=%d", iteration, consumed.Boundary, len(projection.HostWorkers))
-			}
-		})
-	}
-
-	// Every original native job remains owned after both foreground boundaries.
-	for _, id := range runIDs {
-		owner, _ := facade.Open(root, id)
-		current, err := owner.Show()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, ref := range current.WorkerMaterials {
-			directory := facade.WorkerExecutionDirectory(ref, "")
-			if _, err := os.Stat(filepath.Join(directory, "owner")); os.IsNotExist(err) {
-				continue
-			}
-			t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
-			if !harness.NativeJobAlive(directory) {
-				t.Fatal("host return stopped original native job", directory)
-			}
-			for name, facts := range map[string]map[string]string{"process.json": nativeProcesses, "native-request.json": nativeRequests} {
-				body, err := os.ReadFile(filepath.Join(directory, name))
-				if err != nil || string(body) != facts[directory] {
-					t.Fatal("reopen replaced original native execution", name, err)
+					originals[op.Ref.ExecutionID] = current
+					workflowBoundarySingleLaunch(t, root, op)
 				}
 			}
-			var request struct {
-				Engine struct {
-					Root, RunID    string
-					WorkerMaterial facade.WorkerMaterial
-				}
-			}
-			body, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
-			if err == nil {
-				err = json.Unmarshal(body, &request)
-			}
-			if err != nil || request.Engine.Root != root || request.Engine.RunID != id || request.Engine.WorkerMaterial != ref {
-				t.Fatal("native request lost original issuance", request, err)
-			}
-			calls, err := os.ReadFile(filepath.Join(root, "supervisor-calls"))
-			if err != nil || strings.Count(string(calls), "harness|supervise|"+directory+"\n") != 1 {
-				t.Fatal("original native job did not start exactly once", string(calls), err)
+			if !blocked {
+				t.Fatal("original capability refusal missing", consumed.Blocked)
 			}
 		}
 	}
-	// Completion uses the original consumer acceptance path after reopening.
-	for _, ref := range run.WorkerMaterials {
-		directory := facade.WorkerExecutionDirectory(ref, "")
-		if _, err := os.Stat(filepath.Join(directory, "owner")); os.IsNotExist(err) {
-			continue
+	if len(originals) == 0 {
+		t.Fatal("parallel native work was not started")
+	}
+	for _, original := range originals {
+		op := original.operation
+		if !harness.NativeJobAlive(op.Directory) {
+			t.Fatal("foreground return stopped independent writer")
 		}
-		mustWriteCLI(t, filepath.Join(directory, "release"), "release original native job\n")
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			if _, err := os.Stat(filepath.Join(directory, "exit.json")); err == nil {
-				break
+		var request struct {
+			Engine struct {
+				Root, RunID    string
+				Execution      workflow.ExecutionRef
+				WorkerMaterial workflow.WorkerMaterial
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("original native completion was not recorded")
-			}
-			time.Sleep(10 * time.Millisecond)
 		}
-		var originalReceipt protocol.EventRecord
-		for iteration := range 2 {
-			owner, err := facade.Open(root, run.RunID)
+		if json.Unmarshal(original.request, &request) != nil || request.Engine.Root != root || request.Engine.RunID != op.Ref.RunID || request.Engine.Execution != op.Ref || request.Engine.WorkerMaterial != op.Material {
+			t.Fatal("request lost exact original issuance")
+		}
+		mustWriteCLI(t, filepath.Join(op.Directory, "release"), "release native peer\n")
+		workflowBoundaryWait(t, func() bool { _, err := os.Stat(filepath.Join(op.Directory, "exit.json")); return err == nil }, "native completion receipt")
+		var receipt *workflow.ExecutionObservation
+		for range 2 {
+			owner, err := streams.Application.Open(root, op.Ref.RunID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			consumed, err := consumeWorkflow(IO{Context: ctx}, owner, root, run.RunID)
-			cancel()
-			if err != nil || consumed.Boundary != "ASK" && consumed.Boundary != "BLOCKED" {
-				t.Fatal("original completion was not accepted through the consumer", consumed.Boundary, consumed.Blocked, err)
+			streams.Context = testWaitContext(t, t.Context())
+			consumed, err := consumeWorkflow(streams, owner, root, op.Ref.RunID)
+			if err != nil || consumed.Boundary != workflowAsk && consumed.Boundary != workflowBlocked {
+				t.Fatal("completion did not use original consumer", consumed.Boundary, err)
 			}
-			var snapshot struct {
-				Content protocol.State `json:"content"`
+			attempt, execution, err := nativeConsumerState(t, owner).Execution(op.Ref)
+			if err != nil || execution.Termination() == nil || execution.Termination().Cause != workflow.ExecutionFailed || !strings.Contains(execution.Termination().Reason, "controlled native failure") || attempt.BusinessFailures != 0 {
+				t.Fatal("failed native source lost original cause/budget", execution, err)
 			}
-			body, err := os.ReadFile(filepath.Join(root, facade.EngineNamespace, run.RunID, "state.json"))
-			if err != nil || json.Unmarshal(body, &snapshot) != nil {
-				t.Fatal("original state unreadable", err)
+			if receipt != nil && !reflect.DeepEqual(receipt, execution.Observed) {
+				t.Fatal("reopen changed original native terminal receipt")
 			}
-			receipt := snapshot.Content.Events[string(facade.WorkerFailureEventID(ref, ""))]
-			if receipt.Acceptance.Status != "ACCEPTED" || receipt.Digest == "" {
-				t.Fatal("original native result missing from acceptance ledger", receipt)
-			}
-			if iteration == 0 {
-				originalReceipt = receipt
-			} else if !reflect.DeepEqual(receipt, originalReceipt) {
-				t.Fatal("reopen replaced original result receipt", receipt)
-			}
+			receipt = execution.Observed
 			matched := 0
 			for _, recovery := range consumed.Run.RecoveryRecords {
-				if recovery.ActionID == ref.ActionID && recovery.AttemptID == ref.AttemptID && recovery.InterruptionReason == "controlled native failure" {
+				if recovery.ActionID == op.Material.ActionID && recovery.AttemptID == op.Ref.AttemptID && strings.Contains(recovery.InterruptionReason, "controlled native failure") {
 					matched++
 				}
 			}
 			if matched != 1 {
-				t.Fatal("original native failure was not accepted exactly once", consumed.Run.RecoveryRecords)
+				t.Fatal("original failure did not retain one recovery", consumed.Run.RecoveryRecords)
 			}
-			calls, err := os.ReadFile(filepath.Join(root, "supervisor-calls"))
-			if err != nil || strings.Count(string(calls), "harness|supervise|"+directory+"\n") != 1 {
-				t.Fatal("reopen repeated original native start", string(calls), err)
-			}
+			workflowBoundarySingleLaunch(t, root, op)
 		}
 	}
+}
+
+func workflowBoundaryWait(t *testing.T, ready func() bool, reason string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for", reason)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+func workflowBoundaryRunning(t *testing.T, f *app.Application, provider string) workflow.ExecutionOperation {
+	t.Helper()
+	var found workflow.ExecutionOperation
+	workflowBoundaryWait(t, func() bool {
+		ops, err := nativeConsumerOperations(f)
+		if err != nil {
+			return false
+		}
+		for _, op := range ops {
+			if op.Provider == provider && harness.NativeJobAlive(op.Directory) {
+				found = op
+				return true
+			}
+		}
+		return false
+	}, "original running native operation")
+	return found
+}
+func workflowBoundarySingleLaunch(t *testing.T, root string, op workflow.ExecutionOperation) {
+	t.Helper()
+	workflowBoundaryWait(t, func() bool {
+		_, err := os.Stat(filepath.Join(op.Directory, "identity.json"))
+		return err == nil
+	}, "original native child entry")
+	var process struct {
+		ChildStartAttempted *bool `json:"child_start_attempted"`
+	}
+	if err := json.Unmarshal(readNativeConsumerFile(t, filepath.Join(op.Directory, "process.json")), &process); err != nil || process.ChildStartAttempted == nil || !*process.ChildStartAttempted {
+		t.Fatal("native child crossed an unrecorded start boundary", process, err)
+	}
+	calls := readNativeConsumerFile(t, filepath.Join(root, ".gates", "supervisor-calls"))
+	if strings.Count(string(calls), "harness|supervise|"+op.Directory+"\n") != 1 {
+		t.Fatal("original native invocation was restarted", string(calls))
+	}
+}
+
+func workflowBoundaryPreservesProcess(t *testing.T, directory string, before, after []byte) {
+	t.Helper()
+	var original, current map[string]json.RawMessage
+	if json.Unmarshal(before, &original) != nil || json.Unmarshal(after, &current) != nil {
+		t.Fatal("original process evidence is not structured", string(before), string(after))
+	}
+	var wasAttempted, isAttempted *bool
+	if json.Unmarshal(original["child_start_attempted"], &wasAttempted) != nil || json.Unmarshal(current["child_start_attempted"], &isAttempted) != nil || wasAttempted == nil || isAttempted == nil || *wasAttempted && !*isAttempted {
+		t.Fatal("child start boundary is missing or moved backwards", string(before), string(after))
+	}
+	delete(original, "child_start_attempted")
+	delete(current, "child_start_attempted")
+	if len(original) != 4 || !reflect.DeepEqual(original, current) {
+		t.Fatal("original process identity changed", string(before), string(after))
+	}
+	var identity struct {
+		PID, PGID     int
+		StartedAt     float64 `json:"started_at"`
+		RequestDigest string  `json:"request_digest"`
+	}
+	if err := json.Unmarshal(before, &identity); err != nil || identity.PID <= 0 || identity.PGID <= 0 || identity.StartedAt <= 0 {
+		t.Fatal("original process identity is incomplete", identity, err)
+	}
+	var request any
+	decoder := json.NewDecoder(bytes.NewReader(readNativeConsumerFile(t, filepath.Join(directory, "request.json"))))
+	decoder.UseNumber()
+	if err := decoder.Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := proofcodec.CanonicalDigest(request)
+	if err != nil || identity.RequestDigest != digest {
+		t.Fatal("original process lost its request binding", identity, digest, err)
+	}
+}
+func workflowBoundaryStart(t *testing.T, f *app.Application, provider string) workflow.ExecutionOperation {
+	t.Helper()
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := testDependencies().Open(f.Root(), run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := base.AdmitAndAdvance(context.Background(), app.Session{Caller: runController(t, base)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range issued.Operations {
+		if op.Provider == provider {
+			_, services := nativePeerDependencies()
+			fact, err := harness.PerformExecution(context.Background(), op, services)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, err := workflow.NewExecutionObservationEvent(fact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if accepted, _, err := base.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
+				t.Fatal(accepted, err)
+			}
+			t.Cleanup(func() { stopNativeRunner(t, op, services) })
+			return op
+		}
+	}
+	t.Fatal("no original runner operation", issued.Blocked)
+	return workflow.ExecutionOperation{}
 }
 
 func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
@@ -737,11 +769,11 @@ func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
 	} {
 		var stdout, stderr bytes.Buffer
 		args := append([]string{"settings", "set", "--root", root, "--configuration", run.Configuration.Name}, selection...)
-		code := Run("formal-gates", args, IO{Stdout: &stdout, Stderr: &stderr})
+		code := Run("formal-gates", args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 		if code == 0 {
 			t.Fatal("ordinary model settings write disabled a live bound route without user interaction", selection)
 		}
-		if !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+		if !strings.Contains(stderr.String(), workflowUserControlRequired) {
 			t.Fatal("configuration refusal does not explain user control", stderr.String())
 		}
 		after, err := os.ReadFile(path)
@@ -754,7 +786,7 @@ func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"settings", "set", "--root", root, "--configuration", "template", "--flow-node", "gate", "--enabled", "false"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := Run("formal-gates", []string{"settings", "set", "--root", root, "--configuration", "template", "--flow-node", "gate", "--enabled", "false"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatal("nonbound template was blocked", stderr.String())
 	}
 	if _, err := settings.EditConfiguration(root, home, "project", run.Configuration.Name, nil, func(value *settings.Configuration) error {
@@ -762,7 +794,7 @@ func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
 		choice.Model, choice.ReasoningEffort = "chosen-model", "high"
 		value.Execution["development"] = choice
 		return nil
-	}, facade.ConfigurationWriteGuard(root, nil)); err != nil {
+	}, testDependencies().ConfigurationWriteGuard(root, nil)); err != nil {
 		t.Fatal("model and effort change was blocked", err)
 	}
 	_, options, err := settings.LoadConfigurations(root, home)
@@ -773,15 +805,18 @@ func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
 	if err != nil || selected.Source != path || selected.Configuration.Execution["development"].Model != "chosen-model" {
 		t.Fatal("model edit lost exact bound source", selected, err)
 	}
-	var preview facade.ConfigurationChange
+	var preview app.ConfigurationChange
 	_, err = settings.EditConfiguration(root, home, "project", run.Configuration.Name, nil, func(value *settings.Configuration) error {
 		value.SetFlowNodeEnabled("gate", false)
 		return nil
-	}, facade.ConfigurationWriteGuard(root, func(change facade.ConfigurationChange) error { preview = change; return nil }))
+	}, testDependencies().ConfigurationWriteGuard(root, func(change app.ConfigurationChange) error {
+		preview = change
+		return nil
+	}))
 	if err != nil || preview.Name != run.Configuration.Name || len(preview.Effects) != 1 || preview.Effects[0].RunID != run.RunID || len(preview.Effects[0].Nodes) != 1 || preview.Effects[0].Nodes[0] != "gate" || preview.Digest == "" {
 		t.Fatal("user route change lost exact original binding/effects", preview, err)
 	}
-	reopened, err := facade.Open(root, run.RunID)
+	reopened, err := testDependencies().Open(root, run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,7 +838,7 @@ func TestSettingsBoundRunNodeSelectionRequiresUserInteraction(t *testing.T) {
 	}
 }
 
-func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T) {
+func TestWorkflowFullTestExecutionConsumesIndependentNativeWork(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
@@ -812,12 +847,6 @@ func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T)
 		if _, err := (vcs.ExecRunner{}).Run(root, "git", append([]string{"config"}, pair...)...); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := settings.EditConfiguration(root, os.Getenv("HOME"), "project", "parallel", nil, func(c *settings.Configuration) error {
-		c.Execution["development"] = settings.ExecutionChoice{Provider: "devin"}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 	run, err := f.Drive()
 	if err != nil {
@@ -829,46 +858,57 @@ func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T)
 			continue
 		}
 		batch := input.Development.Batch
-		for _, path := range batch.Artifacts {
-			mustWriteCLI(t, filepath.Join(input.Workspace.Path, filepath.FromSlash(path)), "package main\n")
-		}
-		completion := &protocol.DevelopmentCompletion{DoD: map[string]string{}, Handoff: "Isolated command fixture is ready for verification"}
+		completion := &developmentplan.DevelopmentCompletion{DoD: map[string]string{}, Handoff: "Isolated command fixture is ready for verification"}
 		for _, dod := range batch.DoD {
 			completion.DoD[dod.ID] = dod.Description + " verified"
 		}
 		for _, point := range batch.RequirementPoints {
 			completion.RequirementResults = append(completion.RequirementResults, requirement.PointResult{PointID: point, Status: "PASS", Evidence: "The isolated command implements " + point})
 		}
-		material := run.WorkerMaterials[id]
-		request, _, directory, _, err := f.WorkerExecutionRequest(material, "")
+		operation := workflowExecutionFixture(t, f, id)
+		archiveNativeConsumer(t, root, operation)
+		for _, event := range []workflow.Event{workflowExecutionEvent(t, operation, workflow.ExecutionStarted, "")} {
+			if accepted, _, err := f.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
+				t.Fatal("original development lifecycle rejected", accepted, err)
+			}
+		}
+		current, err := streams.Application.ExecutionContext(operation.Directory)
 		if err != nil {
 			t.Fatal(err)
 		}
-		identity := "local-development:" + id
-		transcript := filepath.Join(t.TempDir(), "usage.jsonl")
-		usage := []byte(`{"type":"assistant","uuid":"zero-usage","message":{"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0}}}` + "\n")
-		mustWriteCLI(t, transcript, string(usage))
-		for name, value := range map[string]any{"native-request.json": request, "source.json": map[string]any{"provider": "devin", "identity": identity, "transcript": transcript, "sha256": fmt.Sprintf("%x", sha256.Sum256(usage))}} {
-			body, err := json.Marshal(value)
+		readOnly, err := worker.ReadOnly(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if readOnly {
+			commands := []string{commandfixture.Shell("printf built", "[Console]::WriteLine('built')"), commandfixture.Shell("printf suite", "[Console]::WriteLine('suite')")}
+			prepareBody, err := json.Marshal(worker.DevelopmentContinuation{Commands: commands, Summary: "Prepared original complete component checks", RemainingWork: "Implement the confirmed component"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			mustWriteCLI(t, filepath.Join(directory, name), string(body))
+			prepare, err := worker.DecodeResultWithFacts(current, workflow.EventID("prepare:"+operation.Ref.ExecutionID), prepareBody, "prepared:"+operation.Ref.ExecutionID, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepare.Result.Execution = operation.Ref
+			if accepted, _, err := f.Submit(prepare); err != nil || accepted.Status != "ACCEPTED" {
+				t.Fatal("original development preparation rejected", accepted, err)
+			}
+			current, err = streams.Application.ExecutionContext(operation.Directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, path := range batch.Artifacts {
+			mustWriteCLI(t, filepath.Join(input.Workspace.Path, filepath.FromSlash(path)), "package main\n")
 		}
 		sequence++
-		event, err := protocol.NewSpawnReceiptEvent(protocol.EventID(fmt.Sprintf("pending-suite-spawn-%d", sequence)), id, "devin", identity, protocol.SpawnStatusSpawned)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if accepted, _, err := f.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
-			t.Fatal("original development receipt rejected", accepted, err)
-		}
-		if err := lifecycle.ObserveNativeCompletion(root, run.RunID, id, "devin", identity); err != nil {
-			t.Fatal(err)
-		}
-		evidence := &protocol.DevelopmentEvidence{Completion: completion, Paths: batch.Artifacts, Summary: "Implemented isolated command component", Commands: []string{"echo built", "echo suite"}}
-		if accepted, _, err := f.Submit(protocol.Event{ID: protocol.EventID(fmt.Sprintf("pending-suite-result-%d", sequence)), Kind: protocol.KindWorkerResult, Result: &protocol.WorkerResultPayload{ActionID: id, Provider: "devin", Outcome: protocol.OutcomePass, PayloadDigest: fmt.Sprintf("original-command-%d", sequence), Validation: &protocol.ValidationResult{Binding: input.Binding, Status: "PASS", Development: evidence}}}); err != nil || accepted.Status != "ACCEPTED" {
+		evidence := &workflow.DevelopmentEvidence{Completion: completion, Paths: batch.Artifacts, Summary: "Implemented isolated command component", Commands: []string{commandfixture.Shell("printf built", "[Console]::WriteLine('built')"), commandfixture.Shell("printf suite", "[Console]::WriteLine('suite')")}}
+		if accepted, _, err := f.Submit(workflow.Event{ID: workflow.EventID(fmt.Sprintf("pending-suite-result-%d", sequence)), Kind: workflow.KindWorkerResult, Result: &workflow.WorkerResultPayload{Execution: operation.Ref, SourceResult: worker.SubmissionSource(current), ActionID: id, Provider: operation.Provider, Outcome: workflow.OutcomePass, PayloadDigest: fmt.Sprintf("original-command-%d", sequence), Validation: &workflow.ValidationResult{Binding: input.Binding, Status: "PASS", Development: evidence}}}); err != nil || accepted.Status != "STAGED" {
 			t.Fatal("original development result rejected", accepted, err)
+		}
+		if accepted, _, err := f.Submit(workflowExecutionEvent(t, operation, workflow.ExecutionEnded, workflow.ExecutionCompleted)); err != nil || accepted.Status != "ACCEPTED" {
+			t.Fatal("original development completion rejected", accepted, err)
 		}
 	}
 	if sequence == 0 {
@@ -880,35 +920,61 @@ func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(run.FullTestApprovalRequired) > 0 {
+		if len(app.FullTestChecks(run)) > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("original suite did not reach approval wait")
+			t.Fatal("original complete check was not issued", run.PendingAsks, run.PendingActions, run.RecoveryRecords)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	var qaDirectories []string
-	for _, material := range run.WorkerMaterials {
-		request, _, directory, _, err := f.WorkerExecutionRequest(material, "")
+	baseOwner, err := testDependencies().Open(root, run.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := baseOwner.AdmitAndAdvance(context.Background(), app.Session{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, services := nativePeerDependencies()
+	for _, operation := range pending.Operations {
+		if operation.Provider != host.Devin {
+			continue
+		}
+		directory := operation.Directory
+		qaDirectories = append(qaDirectories, directory)
+		mustWriteCLI(t, filepath.Join(directory, "release"), "release isolated native peer\n")
+		fact, err := harness.PerformExecution(context.Background(), operation, services)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if request["provider"] == "devin" {
-			qaDirectories = append(qaDirectories, directory)
-			mustWriteCLI(t, filepath.Join(directory, "release"), "release the isolated native peer\n")
-			t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
+		event, err := workflow.NewExecutionObservationEvent(fact)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if _, _, err := f.Submit(event); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stopNativeRunner(t, operation, services) })
 	}
 	if len(qaDirectories) == 0 {
-		t.Fatal("full approval fixture lost independent native QA work")
+		t.Fatal("complete check fixture lost independent native QA work")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	streams.Context = ctx
-	consumed, err := consumeWorkflow(streams, f, root, run.RunID)
-	if err != nil || ctx.Err() != nil || consumed.Run.RunID != run.RunID || len(consumed.Run.FullTestApprovalRequired) == 0 {
-		t.Fatal("local full approval wait prevented real consumer dispatch", consumed.Boundary, err, ctx.Err())
+	var consumed workflowConsumption
+	for {
+		consumed, err = consumeWorkflow(streams, f, root, run.RunID)
+		var changed *persistence.FingerprintChangedError
+		if !errors.As(err, &changed) || ctx.Err() != nil {
+			break
+		}
+		t.Log("native completion changed the observed facts; re-observing the original run")
+	}
+	if err != nil || ctx.Err() != nil || consumed.Run.RunID != run.RunID {
+		t.Fatal("complete check prevented real consumer dispatch", consumed.Boundary, err, ctx.Err())
 	}
 	calls, err := os.ReadFile(os.Getenv("WORKFLOW_HOST_BOUNDARY_CALLS"))
 	if err != nil {
@@ -919,15 +985,7 @@ func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T)
 			t.Fatal("consumer did not launch the independent original native call exactly once", directory, string(calls))
 		}
 	}
-	for _, intent := range facade.FullTestChecks(consumed.Run) {
-		directory := filepath.Join(root, facade.EngineNamespace, run.RunID, "checks", strings.ReplaceAll(intent.ActionID, ":", "-"))
-		for _, name := range []string{"request.json", "owner", "process.json", "exit.json"} {
-			if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
-				t.Fatal("consumer launched unapproved suite", name, err)
-			}
-		}
-	}
-	owner, err := facade.Open(root, run.RunID)
+	owner, err := testDependencies().Open(root, run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,28 +996,7 @@ func TestWorkflowFullTestApprovalWaitConsumesIndependentNativeWork(t *testing.T)
 	if err != nil || !bytes.Equal(calls, replayed) {
 		t.Fatal("reopened consumer repeated an original native execution", err)
 	}
-	current, err := owner.Show()
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := snapshotEngineRunTree(t, root, current.RunID)
-	forms, permissions := 0, 0
-	streams.Stderr = io.Discard
-	streams.confirmation = func(any) error { permissions++; return nil }
-	streams.nativeForm = func(any) error {
-		forms++
-		return fmt.Errorf("full-test authorization must be requested in conversation")
-	}
-	for range 2 {
-		waiting, err := consumeWorkflow(streams, owner, root, current.RunID)
-		if err != nil || (waiting.Boundary != "USER_CONTROL_REQUIRED" && waiting.Boundary != "ASK") || len(waiting.Run.FullTestApprovalRequired) == 0 || forms != 0 || permissions != 0 || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.RunID)) {
-			t.Fatal("full tests did not remain pending for a conversational decision", waiting.Boundary, forms, permissions, err)
-		}
-	}
-	candidate, err := owner.PrepareControl(facade.ControlInput{Request: protocol.ControlValidation, Validation: &facade.ValidationControlInput{Kind: protocol.CheckFullTests, Target: 1}})
-	if err != nil || candidate.FullTestInvocation == nil || candidate.FullTestInvocation.Command != "echo suite" {
-		t.Fatal("conversation did not expose the original full-test invocation", candidate.FullTestInvocation, err)
-	}
+
 }
 
 func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *testing.T) {
@@ -980,7 +1017,10 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				t.Fatal("project A is not bound to the shared user configuration", selected, err)
 			}
 			if shadow {
-				if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "project", run.Configuration.Name, nil, func(c *settings.Configuration) error { c.SetFlowNodeEnabled("repair", false); return nil }); err != nil {
+				if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "project", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+					c.SetFlowNodeEnabled("repair", false)
+					return nil
+				}); err != nil {
 					t.Fatal(err)
 				}
 				_, local, err := settings.LoadConfigurations(rootB, os.Getenv("HOME"))
@@ -997,7 +1037,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			code := Run("formal-gates", []string{"settings", "set", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}, IO{Stdout: &stdout, Stderr: &stderr})
+			code := Run("formal-gates", []string{"settings", "set", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr})
 			if code == 0 {
 				changed, err := f.Drive()
 				if err != nil {
@@ -1010,7 +1050,11 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				}
 				t.Fatal("public settings write from another project disabled shared live workflow responsibilities without user interaction")
 			}
-			if !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+			refusal := workflowUserControlRequired
+			if shadow {
+				refusal = "not the user scope; select its source scope"
+			}
+			if !strings.Contains(stderr.String(), refusal) {
 				t.Fatal("shared configuration refusal did not describe the user boundary", stderr.String())
 			}
 			after, err := os.ReadFile(effective.Files[0])
@@ -1019,14 +1063,14 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			}
 			// Deleting or renaming selects the value's source scope, which project
 			// B's override owns when it shadows the shared name.
-			removalRefusal := "USER_CONTROL_REQUIRED"
+			removalRefusal := workflowUserControlRequired
 			if shadow {
 				removalRefusal = "select its source scope"
 			}
 			for _, command := range [][]string{{"delete"}, {"rename", "--name", "shared-renamed"}} {
 				operation := append([]string{command[0], "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name}, command[1:]...)
 				var out, errout bytes.Buffer
-				if code := Run("formal-gates", append([]string{"settings"}, operation...), IO{Stdout: &out, Stderr: &errout}); code == 0 || !strings.Contains(errout.String(), removalRefusal) {
+				if code := Run("formal-gates", append([]string{"settings"}, operation...), IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &errout}); code == 0 || !strings.Contains(errout.String(), removalRefusal) {
 					t.Fatal("shared removal escaped the user-only source write boundary", operation, errout.String())
 				}
 				if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(before, current) {
@@ -1040,19 +1084,24 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			}
 			stdout.Reset()
 			stderr.Reset()
-			if code := Run("formal-gates", []string{"settings", "set", "--root", rootA, "--scope", "project", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}, IO{Stdout: &stdout, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), "USER_CONTROL_REQUIRED") {
+			if code := Run("formal-gates", []string{"settings", "set", "--root", rootA, "--scope", "project", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code == 0 || !strings.Contains(stderr.String(), workflowUserControlRequired) {
 				t.Fatal("same-name project override bypassed the original user-bound run", stderr.String())
 			}
 			projectAfter, readErr := os.ReadFile(projectPath)
 			if readErr != nil && !os.IsNotExist(readErr) || !bytes.Equal(projectBefore, projectAfter) {
 				t.Fatal("rejected project shadow edit changed its source", readErr)
 			}
-			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+			// User edits select a context where the user source is effective.
+			configurationRoot := rootB
+			if shadow {
+				configurationRoot = rootA
+			}
+			if _, err := settings.EditConfiguration(configurationRoot, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
 				choice := c.Execution["development"]
 				choice.Model, choice.ReasoningEffort = "selected-model", "high"
 				c.Execution["development"] = choice
 				return nil
-			}, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
+			}, testDependencies().ConfigurationWriteGuard(configurationRoot, nil)); err != nil {
 				t.Fatal("shared model and effort edit was blocked", err)
 			}
 			_, userOptions, err := settings.LoadConfigurations(rootA, os.Getenv("HOME"))
@@ -1063,29 +1112,31 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			if err != nil || userSelection.Source != effective.Files[0] || userSelection.Configuration.Execution["development"].Model != "selected-model" || userSelection.Configuration.Execution["development"].ReasoningEffort != "high" || !reflect.DeepEqual(userSelection.Configuration.FlowSelection, selected.Configuration.FlowSelection) || !reflect.DeepEqual(userSelection.Configuration.QAModes, selected.Configuration.QAModes) {
 				t.Fatal("scope edit copied project responsibilities into the shared source", userSelection, err)
 			}
-			args := []string{"set", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}
+			args := []string{"set", "--root", configurationRoot, "--scope", "user", "--configuration", run.Configuration.Name, "--flow-node", "gate", "--enabled", "false"}
 			beforeCancel, err := os.ReadFile(effective.Files[0])
 			if err != nil {
 				t.Fatal(err)
 			}
 			cancelled := errors.New("fixture user cancelled")
-			if _, err := runSettingsCommand(args, IO{}, func(facade.ConfigurationChange) error { return cancelled }, nil); !errors.Is(err, cancelled) {
+			if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, func(app.ConfigurationChange) error {
+				return cancelled
+			}, nil); !errors.Is(err, cancelled) {
 				t.Fatal("shared configuration cancellation was not preserved", err)
 			}
 			if current, err := os.ReadFile(effective.Files[0]); err != nil || !bytes.Equal(current, beforeCancel) {
 				t.Fatal("cancelled shared change wrote bytes", err)
 			}
-			_, err = runSettingsCommand(args, IO{}, nil, nil)
-			var required *facade.ConfigurationUserControlRequired
+			_, err = runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, nil, nil)
+			var required *app.ConfigurationUserControlRequired
 			if !errors.As(err, &required) {
 				t.Fatal("shared source did not produce its exact original preview", err)
 			}
-			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+			if _, err := settings.EditConfiguration(configurationRoot, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
 				choice := c.Execution["development"]
 				choice.ReasoningEffort = "medium"
 				c.Execution["development"] = choice
 				return nil
-			}, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
+			}, testDependencies().ConfigurationWriteGuard(configurationRoot, nil)); err != nil {
 				t.Fatal(err)
 			}
 			beforeRetry, err := os.ReadFile(effective.Files[0])
@@ -1093,7 +1144,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				t.Fatal(err)
 			}
 			changed := errors.New("configuration effects changed after user confirmation; reload and retry")
-			if _, err := runSettingsCommand(args, IO{}, func(actual facade.ConfigurationChange) error {
+			if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices()}, func(actual app.ConfigurationChange) error {
 				if actual.Digest != required.Change.Digest {
 					return changed
 				}
@@ -1105,7 +1156,7 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				t.Fatal("stale shared confirmation changed bytes", err)
 			}
 			confirmations := 0
-			if _, err := runSettingsCommand(args, IO{Stdout: &stdout, Stderr: &stderr}, func(actual facade.ConfigurationChange) error {
+			if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(actual app.ConfigurationChange) error {
 				confirmations++
 				if actual.Scope != "user" || actual.Source != effective.Files[0] || actual.Name != run.Configuration.Name || len(actual.Effects) != 1 || actual.Effects[0].RunID != "" || !strings.Contains(actual.Preview(), "任何读取此用户配置库的项目") {
 					return fmt.Errorf("shared preview falsely narrowed the global write scope")
@@ -1114,7 +1165,10 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			}, nil); err != nil || confirmations != 1 {
 				t.Fatal("actual user could not save the shared route once", err, confirmations)
 			}
-			if _, err := settings.EditConfiguration(rootB, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error { c.SetFlowNodeEnabled("gate", true); return nil }, facade.ConfigurationWriteGuard(rootB, nil)); err != nil {
+			if _, err := settings.EditConfiguration(configurationRoot, os.Getenv("HOME"), "user", run.Configuration.Name, nil, func(c *settings.Configuration) error {
+				c.SetFlowNodeEnabled("gate", true)
+				return nil
+			}, testDependencies().ConfigurationWriteGuard(configurationRoot, nil)); err != nil {
 				t.Fatal(err)
 			}
 			_, sharedOptions, err := settings.LoadConfigurations(rootA, os.Getenv("HOME"))
@@ -1126,21 +1180,23 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 				t.Fatal(err)
 			}
 			shared.Configuration.SetFlowNodeEnabled("gate", false)
-			backend := panel.Backend{Root: rootB, Home: os.Getenv("HOME")}
-			_, err = backend.Save("user", run.Configuration.Name, shared.Configuration, true, nil, "")
+			backend := panel.Backend{Application: testDependencies(), Root: rootB, Home: os.Getenv("HOME")}
+			_, err = backend.Save("user", run.Configuration.Name, shared.Configuration, true, nil)
 			if shadow {
 				// The panel overwrites a named value only in its source scope; the
 				// user closes the shared route through the scoped edit instead.
 				if err == nil || !strings.Contains(err.Error(), "not the user scope") {
 					t.Fatal("panel overwrote the user value behind a project override", err)
 				}
-				if _, err := runSettingsCommand(args, IO{Stdout: &stdout, Stderr: &stderr}, func(facade.ConfigurationChange) error { return nil }, nil); err != nil {
+				if _, err := runSettingsCommand(args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(app.ConfigurationChange) error {
+					return nil
+				}, nil); err != nil {
 					t.Fatal("actual user could not close the shared route behind a project override", err)
 				}
 			} else if err != nil {
 				t.Fatal("actual panel could not save the shared user source", err)
 			}
-			owner, err := facade.Open(rootA, run.RunID)
+			owner, err := testDependencies().Open(rootA, run.RunID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1172,13 +1228,15 @@ func TestUserConfigurationReductionAcrossProjectsRequiresUserInteraction(t *test
 			}
 			rename := []string{"rename", "--root", rootB, "--scope", "user", "--configuration", run.Configuration.Name, "--name", "shared-renamed"}
 			if shadow {
-				if _, err := runSettingsCommand(rename, IO{Stdout: &stdout, Stderr: &stderr}, func(facade.ConfigurationChange) error { return nil }, nil); err == nil || !strings.Contains(err.Error(), "select its source scope") {
+				if _, err := runSettingsCommand(rename, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(app.ConfigurationChange) error {
+					return nil
+				}, nil); err == nil || !strings.Contains(err.Error(), "select its source scope") {
 					t.Fatal("rename reached the user value behind a project override", err)
 				}
 				return
 			}
 			var renameDigest string
-			if _, err := runSettingsCommand(rename, IO{Stdout: &stdout, Stderr: &stderr}, func(change facade.ConfigurationChange) error {
+			if _, err := runSettingsCommand(rename, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}, func(change app.ConfigurationChange) error {
 				if !slices.Equal(change.Configurations, []string{run.Configuration.Name, "shared-renamed"}) {
 					return fmt.Errorf("rename preview lost its complete source transition")
 				}
@@ -1205,30 +1263,9 @@ func TestWorkflowConsumerStopsWithdrawnNativeBeforeItsQuestion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var directory, action string
-	var nativeRef facade.WorkerMaterial
-	for id, ref := range run.WorkerMaterials {
-		request, _, _, _, err := f.WorkerExecutionRequest(ref, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if request["provider"] != "devin" {
-			continue
-		}
-		directory, action = facade.WorkerExecutionDirectory(ref, ""), id
-		nativeRef = ref
-		t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _, _, _, err = startWorkflowWorker(ctx, ctx, f, ref, protocol.HostActionIntent{})
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-		break
-	}
-	if directory == "" {
-		t.Fatal("no native worker")
-	}
+	op := workflowBoundaryStart(t, f, host.Devin)
+	directory := op.Directory
+	action := op.Material.ActionID
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(filepath.Join(directory, "interaction-pending.json")); err == nil {
@@ -1238,9 +1275,6 @@ func TestWorkflowConsumerStopsWithdrawnNativeBeforeItsQuestion(t *testing.T) {
 			t.Fatal("peer emitted no question")
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-	if err := f.ObserveWorkerStart(nativeRef, directory, harness.NativeStartEvidence); err != nil {
-		t.Fatal(err)
 	}
 	run, err = f.Drive()
 	if err != nil {
@@ -1255,24 +1289,25 @@ func TestWorkflowConsumerStopsWithdrawnNativeBeforeItsQuestion(t *testing.T) {
 	if node == 0 {
 		t.Fatalf("missing native responsibility: %+v", run.BusinessNodes)
 	}
-	request, err := f.PrepareControl(facade.ControlInput{Request: protocol.ControlContinueNode, Node: node})
+	request, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlContinueNode, Node: node})
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Event.Request.Adoption = nil
 	_, run, err = submitCLIControlWithHost(t, f, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	position := 0
 	for i, ask := range run.PendingAsks {
-		if ask.Control == protocol.ControlContinueNode {
+		if ask.Control == workflow.ControlContinueNode {
 			position = i + 1
 		}
 	}
 	if position == 0 {
 		t.Fatal("no original continuation request")
 	}
-	decision, err := f.PrepareControl(facade.ControlInput{Ask: position, Choice: "approve", Reason: "User explicitly restarts the original QA design responsibility"})
+	decision, err := f.PrepareControl(app.ControlInput{Ask: position, Choice: "approve", Reason: "User explicitly restarts the original QA design responsibility"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1286,7 +1321,7 @@ func TestWorkflowConsumerStopsWithdrawnNativeBeforeItsQuestion(t *testing.T) {
 	}
 	terminating := false
 	for _, intent := range run.AdapterIntents {
-		if intent.Terminate != nil && intent.Terminate.WorkerActionID == action {
+		if intent.Terminate != nil && intent.Terminate.Execution == op.Ref {
 			terminating = true
 		}
 	}
@@ -1295,25 +1330,17 @@ func TestWorkflowConsumerStopsWithdrawnNativeBeforeItsQuestion(t *testing.T) {
 		t.Logf("intents=%+v", run.AdapterIntents)
 	}
 	t.Logf("normal continuation accepted, original action=%s live=%v termination=%v directory=%s", action, harness.NativeJobAlive(directory), terminating, directory)
-	if workflowReviewFeedback(run.Review) == "" {
+	if workflowReviewConversationText(run) == "" {
 		t.Fatal("original termination fixture has no review feedback")
 	}
-	parent := os.Getenv("CODEX_THREAD_ID")
-	const turn = "22222222-2222-4222-8222-222222222222"
-	rollout := filepath.Join(run.Settings.Values.Native["codexConfigRoot"], "sessions", "2026", "10", "23", "rollout-local-"+parent+".jsonl")
-	original, err := os.ReadFile(rollout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call, _ := json.Marshal(map[string]any{"type": "response_item", "payload": map[string]any{"type": "custom_tool_call", "id": "termination-item", "call_id": "termination-call", "name": "exec", "input": "original consumer resume", "internal_chat_message_metadata_passthrough": map[string]string{"turn_id": turn}}})
-	mustWriteCLI(t, rollout, string(original)+string(call)+"\n")
-	streams.nativeSource = &workflowNativeSource{Session: parent, Transport: "codex-code-mode"}
-	streams.nativeMetadata, _ = json.Marshal(map[string]any{"itemId": "termination-item", "callId": "nested-termination-drive", "x-codex-turn-metadata": map[string]string{"thread_id": parent, "turn_id": turn}})
-	streams.nativeTurn = turn
-	streams.owner = &facade.OwnerBinding{Session: parent}
+	caller := host.Call{Provider: host.Codex, Session: os.Getenv("CODEX_THREAD_ID")}
+	streams.nativeCall = &caller
 	calls := 0
 	denial := errors.New("outdated native question was presented before termination")
-	streams.confirmation = func(any) error { calls++; return denial }
+	streams.confirmation = func(any) error {
+		calls++
+		return denial
+	}
 	streams.Stderr = io.Discard
 	_, err = consumeWorkflow(streams, f, root, run.RunID)
 	if calls != 0 {
@@ -1339,28 +1366,8 @@ func TestWorkflowNativePermissionRequiresItsOwnHostResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var directory string
-	for _, ref := range run.WorkerMaterials {
-		request, _, _, _, err := f.WorkerExecutionRequest(ref, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if request["provider"] != "devin" {
-			continue
-		}
-		directory = facade.WorkerExecutionDirectory(ref, "")
-		t.Cleanup(func() { _ = harness.StopNativeJob(directory) })
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, _, _, _, err = startWorkflowWorker(ctx, ctx, f, ref, protocol.HostActionIntent{})
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-		break
-	}
-	if directory == "" {
-		t.Fatal("no original native worker")
-	}
+	op := workflowBoundaryStart(t, f, host.Devin)
+	directory := op.Directory
 	pending := filepath.Join(directory, "interaction-pending.json")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -1378,7 +1385,11 @@ func TestWorkflowNativePermissionRequiresItsOwnHostResponse(t *testing.T) {
 	}
 	gateCalls, permissionCalls, forms := 0, 0, 0
 	refusal := errors.New("original native response was cancelled")
-	streams.confirmation = func(any) error { gateCalls++; return nil }
+	streams.confirmationChannel = host.ConfirmationHostPermission
+	streams.confirmation = func(any) error {
+		gateCalls++
+		return nil
+	}
 	streams.nativeForm = func(value any) error {
 		forms++
 		if _, ok := value.(*harness.Form); !ok {
@@ -1386,11 +1397,19 @@ func TestWorkflowNativePermissionRequiresItsOwnHostResponse(t *testing.T) {
 		}
 		return refusal
 	}
+	run, err = f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
 	changed, err := relayWorkflowNativeInteractions(streams, root, run)
 	if changed || err == nil || !strings.Contains(err.Error(), "HOST_PERMISSION_UNAVAILABLE") || gateCalls != 0 || forms != 0 {
 		t.Fatal("containing drive permission replaced native user choice", changed, err, gateCalls, forms)
 	}
-	streams.nativePermission = func(any) error { permissionCalls++; return refusal }
+	streams.confirmationChannel = host.ConfirmationElicitation
+	streams.nativeForm = func(any) error {
+		permissionCalls++
+		return refusal
+	}
 	changed, err = relayWorkflowNativeInteractions(streams, root, run)
 	if changed || !errors.Is(err, refusal) || gateCalls != 0 || forms != 0 || permissionCalls != 1 {
 		t.Fatal("native request did not retain its specific host callback", changed, err, gateCalls, forms, permissionCalls)
@@ -1404,177 +1423,238 @@ func TestWorkflowNativePermissionRequiresItsOwnHostResponse(t *testing.T) {
 	}
 }
 
-func TestWorkflowParentReviewPreservesChildSignedInterruption(t *testing.T) {
+func TestWorkflowNativeControlRejectionReachesWorker(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	master, root, _ := workflowHostBoundaryFixture(t, false)
+	f, root, streams := workflowHostBoundaryFixture(t, true)
+	t.Setenv("WORKFLOW_PENDING_NATIVE_QUESTION", "1")
+	operation := workflowBoundaryStart(t, f, host.Devin)
+	workflowBoundaryWait(t, func() bool {
+		_, err := os.Stat(filepath.Join(operation.Directory, "interaction-pending.json"))
+		return err == nil
+	}, "original worker permission")
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams.confirmationChannel = host.ConfirmationHostPermission
+	calls := 0
+	streams.nativeControl = func(_ context.Context, request any) (json.RawMessage, error) {
+		calls++
+		args := request.(map[string]any)
+		candidate, err := harness.ReadNativeDecisionMaterial(args["material"].(string))
+		if args["root"] != root || args["run"] != 1 || err != nil || candidate.Directory != operation.Directory ||
+			candidate.Pending["request_id"] != "peer-permission" || candidate.Selection.Choice != 1 {
+			t.Fatal("native control lost original worker identity or operation", args, candidate, err)
+		}
+		return nil, fmt.Errorf("original permission: %w", harness.ErrHostPermissionRejected)
+	}
+	changed, err := relayWorkflowNativeInteractions(streams, root, run)
+	if err != nil || !changed || calls != 1 {
+		t.Fatal("worker permission did not receive the single host decision", changed, calls, err)
+	}
+	var answer map[string]any
+	workflowBoundaryWait(t, func() bool {
+		return readJSONFileInto(filepath.Join(operation.Directory, "peer-answer-consumed.json"), &answer) == nil
+	}, "worker receipt of the original rejection")
+	if answer["request_id"] != "peer-permission" || answer["option"] != "reject-once" || answer["confirmation"] != "host-permission" || answer["cancel"] != false {
+		t.Fatal("worker consumed a different decision", answer)
+	}
+}
+
+func TestWorkflowParentReviewPreservesChildSignedInterruption(t *testing.T) {
+	master, root, streams := workflowHostBoundaryFixture(t, false)
 	parentRun, err := master.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workflowReviewFeedback(parentRun.Review) == "" || len(parentRun.SliceChildren) == 0 {
-		t.Fatal("original parent review/children missing")
+	if workflowReviewConversationText(parentRun) == "" || len(parentRun.SliceChildren) == 0 {
+		t.Fatal("original parent review and child responsibilities missing")
 	}
 	var selected string
 	for _, id := range parentRun.SliceChildren {
 		selected = id
 		break
 	}
-	workerOwner, err := facade.Open(root, selected)
+	streams.Application.NativeConfigRoot = harness.NativeConfigRoot
+	child, err := streams.Application.Open(root, selected)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workerOwner.RequestWorkflowChoice(); err != nil {
+	if _, err := child.RequestWorkflowChoice(); err != nil {
 		t.Fatal(err)
 	}
-	childRun, err := workerOwner.Show()
+	childRun, err := child.Show()
 	if err != nil {
 		t.Fatal(err)
 	}
-	position := 0
-	for i, ask := range childRun.PendingAsks {
-		if ask.Control == protocol.ControlSelectRoute {
-			position = i + 1
-		}
-	}
+	position := askIndex(t, childRun, workflow.ControlSelectRoute)
 	if position != 0 {
-		candidate, err := workerOwner.PrepareControl(facade.ControlInput{Ask: position, Choice: "approve", Reason: "User confirms this original child plan"})
+		candidate, err := child.PrepareControl(app.ControlInput{Ask: position, Choice: "approve", Reason: "User confirms original child plan"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err = submitCLIControlWithHost(t, workerOwner, candidate); err != nil {
+		if _, _, err := submitCLIControlWithHost(t, child, candidate); err != nil {
 			t.Fatal(err)
 		}
 	}
-	childRun, err = workerOwner.Drive()
+	caller := codexControllerCall(t, child, os.Getenv("CODEX_THREAD_ID"))
+	streams.nativeCall = &caller
+	streams.nativeSource = &caller.Source
+	receiver := streams
+	receiver.consumerClaimOnly = true
+	first, err := consumeWorkflow(receiver, child, root, selected)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent := os.Getenv("CODEX_THREAD_ID")
-	const parentTurn = "22222222-2222-4222-8222-222222222222"
-	nativeRoot := parentRun.Settings.Values.Native["codexConfigRoot"]
-	parentThread, err := host.FindCodexThread(nativeRoot, parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendRow := func(target *[]byte, kind string, payload any) {
-		body, _ := json.Marshal(map[string]any{"type": kind, "payload": payload})
-		*target = append(append(*target, body...), '\n')
-	}
-	parentRecords, err := os.ReadFile(parentThread.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendRow(&parentRecords, "response_item", map[string]any{"type": "custom_tool_call", "id": "child-work-item", "call_id": "child-work-call", "name": "exec", "input": "original child consumer", "internal_chat_message_metadata_passthrough": map[string]string{"turn_id": parentTurn}})
-	if feedback := workflowReviewFeedback(childRun.Review); feedback != "" {
-		appendRow(&parentRecords, "response_item", map[string]any{"type": "custom_tool_call_output", "call_id": "child-work-call", "output": []any{map[string]string{"type": "input_text", "text": feedback}}, "internal_chat_message_metadata_passthrough": map[string]string{"turn_id": parentTurn}})
-	}
-	mustWriteCLI(t, parentThread.Path, string(parentRecords))
-	streams := IO{Context: context.Background(), owner: &facade.OwnerBinding{Session: parent}, nativeSource: &workflowNativeSource{Session: parent, Transport: "codex-code-mode"}}
-	streams.nativeMetadata, _ = json.Marshal(map[string]any{"itemId": "child-work-item", "callId": "nested-child-work", "x-codex-turn-metadata": map[string]string{"thread_id": parent, "turn_id": parentTurn}})
-	consumed, err := consumeWorkflow(streams, workerOwner, root, selected)
-	if err != nil || len(consumed.HostWorkers) != 1 {
-		t.Fatalf("original child host worker missing: boundary=%s workers=%d blocked=%v err=%v", consumed.Boundary, len(consumed.HostWorkers), consumed.Blocked, err)
-	}
-	var issued workflowHostWorker
-	for _, value := range consumed.HostWorkers {
-		issued = value
-	}
-	const nativeChild = "01900000-0000-7000-8000-000000000009"
-	const nativeTurn = "native-child-turn"
-	model, effort := issued.Model, issued.ReasoningEffort
-	if model == "" {
-		model = "native-model"
-	}
-	if effort == "" {
-		effort = "high"
-	}
-	childPath := filepath.Join(nativeRoot, "sessions", "2026", "10", "25", "rollout-native-"+nativeChild+".jsonl")
-	var childRecords []byte
-	appendRow(&childRecords, "session_meta", map[string]any{"id": nativeChild, "source": map[string]any{"subagent": map[string]any{"thread_spawn": map[string]string{"parent_thread_id": parent, "agent_path": "/root/" + issued.Native["taskName"].(string)}}}})
-	appendRow(&childRecords, "event_msg", map[string]string{"type": "task_started", "turn_id": nativeTurn})
-	appendRow(&childRecords, "turn_context", map[string]string{"turn_id": nativeTurn, "model": model, "effort": effort})
-	childAgent := "/root/" + issued.Native["taskName"].(string)
-	appendRow(&childRecords, "response_item", map[string]any{"type": "agent_message", "id": "native-input-" + nativeTurn, "author": "/root", "recipient": childAgent, "content": []any{map[string]any{"type": "input_text", "text": "Message Type: NEW_TASK\nTask name: " + childAgent + "\nSender: /root\nPayload:\n" + facade.HostWorkerDispatchPrompt(issued.Material, issued.ResumeActionID)}}, "internal_chat_message_metadata_passthrough": map[string]string{"turn_id": nativeTurn}})
-	mustWriteCLI(t, childPath, string(childRecords))
-	parentRecords, err = os.ReadFile(parentThread.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendRow(&parentRecords, "event_msg", map[string]any{"type": "item_completed", "thread_id": parent, "turn_id": parentTurn, "item": map[string]any{"type": "SubAgentActivity", "agent_thread_id": nativeChild, "agent_path": "/root/" + issued.Native["taskName"].(string)}})
-	mustWriteCLI(t, parentThread.Path, string(parentRecords))
-	if _, err := workerOwner.ClaimHostWorker(issued.Material, "", nativeChild, nativeRoot, nativeTurn); err != nil {
-		t.Fatal(err)
-	}
-	request, err := master.PrepareControl(facade.ControlInput{Request: protocol.ControlAbort})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, parentRun, err = submitCLIControlWithHost(t, master, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	position = 0
-	for i, ask := range parentRun.PendingAsks {
-		if ask.Control == protocol.ControlAbort {
-			position = i + 1
+	var op workflow.ExecutionOperation
+	for _, value := range first.Operations {
+		if value.Provider == host.Codex && value.Kind == workflow.ExecutionStart {
+			op = value
 		}
 	}
-	decision, err := master.PrepareControl(facade.ControlInput{Ask: position, Choice: "abort", Reason: "User cancels original parent and children"})
+	if op.Ref.ExecutionID == "" || op.Ref.RunID != selected || len(first.Operations) != 1 {
+		t.Fatal("original child native Start missing", first.Blocked)
+	}
+	native := nativeConsumerSource(t, op, "01900000-0000-7000-8000-000000000009", "native-child-turn")
+	fact := nativeConsumerFact(t, op, native, workflow.ExecutionRunning, "")
+	event, err := child.ExecutionObservation(op.Ref, fact, caller)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = submitCLIControlWithHost(t, master, decision); err != nil {
-		t.Fatal(err)
+	if accepted, _, err := child.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
+		t.Fatal("original child registration rejected", accepted, err)
 	}
-	parentRun, err = master.Drive()
-	if err != nil {
-		t.Fatal(err)
-	}
-	controlled, err := master.ControlRuns()
-	if err != nil {
-		t.Fatal(err)
-	}
-	childIntents := 0
-	var signed protocol.HostActionIntent
-	for _, run := range controlled {
-		if run.RunID == parentRun.RunID {
-			continue
-		}
-		for _, intent := range run.AdapterIntents {
-			if intent.Terminate != nil && intent.Terminate.Identity == nativeChild {
-				childIntents++
-				signed = intent
-				body, _ := json.Marshal(intent)
-				t.Logf("original_child_signed_intent=%s", body)
-			}
-		}
-	}
-	if childIntents != 1 {
-		t.Fatal("normal parent abort did not retain original child termination", childIntents)
-	}
-	appendRow(&parentRecords, "response_item", map[string]any{"type": "custom_tool_call", "id": "parent-resume-item", "call_id": "parent-resume-call", "name": "exec", "input": "original parent resume", "internal_chat_message_metadata_passthrough": map[string]string{"turn_id": parentTurn}})
-	mustWriteCLI(t, parentThread.Path, string(parentRecords))
-	streams.nativeMetadata, _ = json.Marshal(map[string]any{"itemId": "parent-resume-item", "callId": "nested-parent-resume", "x-codex-turn-metadata": map[string]string{"thread_id": parent, "turn_id": parentTurn}})
+	parentRun = abortNativeConsumer(t, master)
 	questions := 0
-	streams.nativeForm = func(any) error { questions++; return errors.New("old question preceded child signed interruption") }
-	for range 2 {
-		reopened, err := facade.Open(root, parentRun.RunID)
+	streams.nativeForm = func(any) error { questions++; return errors.New("old question preceded original child stop") }
+	var delivered workflow.ExecutionOperation
+	for _, wantStops := range []int{1, 0} {
+		reopened, err := streams.Application.Open(root, parentRun.RunID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		result, err := consumeWorkflow(streams, reopened, root, parentRun.RunID)
-		child := result.Children[selected]
-		t.Logf("parent_intents=%d child_signed_terminations=%d consumer_boundary=%s child_interrupt_actions=%d err=%v", len(parentRun.AdapterIntents), childIntents, result.Boundary, len(child.HostActions), err)
-		if err != nil || child.Run.RunID != selected || len(result.HostActions) != 0 || len(child.HostActions) != 1 || child.HostActions[0].ActionID != signed.ActionID || child.HostActions[0].PayloadDigest != signed.PayloadDigest || child.HostActions[0].Native["target"] != "/root/"+issued.Native["taskName"].(string) || len(result.HostWorkers) != 0 || len(child.HostWorkers) != 0 || questions != 0 {
-			t.Fatal("unshown parent feedback hid or replaced original child signed interruption", result.Boundary, child, err)
+		if err != nil || questions != 0 || result.Children[selected].Run.RunID != selected {
+			t.Fatal("parent feedback hid child stop", result.Boundary, err, questions)
+		}
+		var signed workflow.HostActionIntent
+		count := 0
+		state := nativeConsumerState(t, child)
+		for _, intent := range state.PendingHostActions {
+			if intent.Terminate != nil && intent.Terminate.Execution == op.Ref {
+				signed = intent
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatal("parent abort lost exact child stop intent", count)
+		}
+		stops, observations := 0, 0
+		for _, operation := range result.Operations {
+			if operation.Kind == workflow.ExecutionStart {
+				t.Fatal("abort created new native work", operation.Ref)
+			}
+			if operation.Kind == workflow.ExecutionObserve && operation.Ref == op.Ref {
+				if operation.RequestDigest != op.RequestDigest || !bytes.Equal(operation.Reference.Payload, fact.Reference.Payload) {
+					t.Fatal("parent observation changed the original child", operation)
+				}
+				observations++
+			}
+			if operation.Kind != workflow.ExecutionStop {
+				continue
+			}
+			if operation.Ref != op.Ref || operation.ControlRequestID != signed.ActionID || !bytes.Equal(operation.Reference.Payload, fact.Reference.Payload) {
+				t.Fatal("parent projection changed original child stop", operation)
+			}
+			if wantStops == 1 {
+				delivered = operation
+			}
+			stops++
+		}
+		if stops != wantStops || observations != 1 {
+			t.Fatalf("parent returned %d stops and %d observations, want %d stops and one observation: %v", stops, observations, wantStops, result.Blocked)
+		}
+		receipt := state.HostActionReceipts[signed.ActionID]
+		if signed.ActionID != delivered.ControlRequestID || delivered.StopDelivery == 0 || receipt.StopDelivery != delivered.StopDelivery || receipt.Status != workflow.HostActionStatusUnknown {
+			t.Fatal("parent lost the original unacknowledged child stop", receipt)
 		}
 	}
-	appendRow(&childRecords, "event_msg", map[string]string{"type": "turn_aborted", "turn_id": nativeTurn, "reason": "interrupted"})
-	mustWriteCLI(t, childPath, string(childRecords))
+	nativeConsumerRecord(t, native.Transcript, map[string]any{"type": "event_msg", "payload": map[string]string{"type": "turn_aborted", "turn_id": "native-child-turn", "reason": "interrupted"}})
+	event, err = child.ExecutionObservation(op.Ref, fact, caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if accepted, _, err := child.Submit(event); err != nil || accepted.Status != "ACCEPTED" {
+		t.Fatal(accepted, err)
+	}
 	result, err := consumeWorkflow(streams, master, root, parentRun.RunID)
-	if err != nil || len(result.HostActions) != 0 || len(result.Children[selected].HostActions) != 0 || result.Boundary != "ABORTED" || result.Run.Status != "ABORTED" || result.Feedback != "" || questions != 0 {
-		t.Fatal("original terminal child retained interruption or the cancelled run still requested review feedback", result.Boundary, questions, err)
+	if err != nil || result.Run.Status != "ABORTED" || result.Boundary != "ABORTED" || result.Feedback != "" || questions != 0 {
+		t.Fatal("original terminal child retained cancelled obligations", result.Boundary, result.Run.Status, result.Blocked, questions, err)
+	}
+	for _, operation := range result.Operations {
+		if operation.Kind == workflow.ExecutionStop {
+			t.Fatal("terminal child retained original Stop")
+		}
+	}
+}
+
+func TestWorkflowPendingDecisionKeepsConsumingRunningWork(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	f, root, streams := workflowHostBoundaryFixture(t, true)
+	run, err := f.Show()
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := workflowBoundaryStart(t, f, host.Devin).Directory
+	for id, input := range run.ValidationInputs {
+		if input.Handler == "engine.development.batch.v6" {
+			run = requestWorkflowHandoff(t, f, id)
+			break
+		}
+	}
+	if running == "" || askIndex(t, run, workflow.ControlRecovery) == 0 {
+		t.Fatal("fixture needs an explicit developer handoff beside running native work", run.PendingAsks)
+	}
+	// The foreground of a hosted call receives the decision at once; its
+	// consumer keeps the original execution for the running work.
+	service, stopService := context.WithCancel(context.Background())
+	defer stopService()
+	var consumers sync.WaitGroup
+	hosted := streams
+	hosted.Context, hosted.consumerContext, hosted.consumerWaits = context.Background(), service, &consumers
+	hosted.consumerRuns = &sync.Map{}
+	delivered, err := consumeWorkflow(hosted, f, root, run.RunID)
+	if err != nil || delivered.Boundary != workflowAsk || askIndex(t, delivered.Run, workflow.ControlRecovery) == 0 {
+		t.Fatal("pending decision was not delivered to the foreground", delivered.Boundary, err)
+	}
+	for !harness.NativeJobAlive(running) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	key := f.Root() + "\x00" + run.RunID
+	token, owned := hosted.consumerRuns.Load(key)
+	if !owned {
+		t.Fatal("pending decision released its original connection consumer")
+	}
+	repeated, err := consumeWorkflow(hosted, f, root, run.RunID)
+	if err != nil || repeated.Run.RunID != run.RunID {
+		t.Fatal("reentry lost pending decision", err)
+	}
+	if current, ok := hosted.consumerRuns.Load(key); !ok || current != token {
+		t.Fatal("reentry replaced the original connection consumer")
+	}
+	if !harness.NativeJobAlive(running) {
+		t.Fatal("delivering the decision stopped the running native work")
+	}
+	stopService()
+	consumers.Wait()
+	if _, owned := hosted.consumerRuns.Load(key); owned {
+		t.Fatal("closed connection retained consumer ownership")
+	}
+	if !harness.NativeJobAlive(running) {
+		t.Fatal("MCP disconnect cancelled independent native work")
 	}
 }

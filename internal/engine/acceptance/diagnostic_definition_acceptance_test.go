@@ -1,4 +1,4 @@
-// 验证六种步骤类型的协议测试图：完整注册表可编码且无诊断，缺少注册时
+// 验证三种步骤类型的协议测试图：完整注册表可编码且无诊断，缺少注册时
 // diagnostic 定义携带 marker，encoder 与 Decide 均拒绝该定义。
 package acceptance_test
 
@@ -6,20 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/decision"
-	"formal-gates/internal/engine/encoder"
-	"formal-gates/internal/engine/runtime"
-	definition "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/definition"
+	testWorkflow "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/workflow"
 )
 
 func TestAcceptanceDiagnosticDefinitionExecutability(t *testing.T) {
 	t.Parallel()
 	// executable 路径：完整 registry 编译，源级全步骤断言零诊断、无 marker。
 	t.Run("fully registered test graph encodes without diagnostics", func(t *testing.T) {
-		compileWorkflow(t, definition.Workflow(), workflowRegistry(t))
-		dr, err := compiler.CompileDiagnostic(definition.Workflow(), workflowRegistry(t))
+		compileWorkflow(t, testWorkflow.Workflow(), workflowRegistry(t))
+		dr, err := definition.CompileDiagnostic(testWorkflow.Workflow(), workflowRegistry(t))
 		if err != nil {
 			t.Fatalf("diagnostic compile: %v", err)
 		}
@@ -33,60 +30,57 @@ func TestAcceptanceDiagnosticDefinitionExecutability(t *testing.T) {
 	t.Run("diagnostic definition rejected by encoder and decision", func(t *testing.T) {
 		reg := workflowRegistry(t, "op.fan.transport")
 
-		if _, err := compiler.Compile(definition.Workflow(), reg); err == nil {
+		if _, err := definition.Compile(testWorkflow.Workflow(), reg); err == nil {
 			t.Fatal("normal compile must reject the incomplete definition")
 		}
 
-		dr, err := compiler.CompileDiagnostic(definition.Workflow(), reg)
+		dr, err := definition.CompileDiagnostic(testWorkflow.Workflow(), reg)
 		if err != nil {
 			t.Fatalf("diagnostic compile must load incomplete definitions: %v", err)
 		}
 		if !dr.Definition.MissingEngineAdapter || len(dr.Diagnostics) != 1 {
 			t.Fatalf("fixture must carry the marker and one diagnostic, got %+v", dr.Diagnostics)
 		}
-		want := compiler.Diagnostic{Step: "fan.transport", Ref: "op.fan.transport", Want: compiler.KindOperation}
+		want := definition.Diagnostic{Step: "fan.transport", Ref: "op.fan.transport", Want: definition.KindOperation}
 		if dr.Diagnostics[0] != want {
 			t.Fatalf("diagnostic = %+v, want %+v", dr.Diagnostics[0], want)
 		}
 
 		// fixture 进不了 executable 路径：canonical encoder 与决策核心都硬拒绝。
-		_, err = encoder.Encode(dr.Definition)
+		_, err = definition.Encode(dr.Definition)
 		wantErr(t, err, "MISSING_ENGINE_ADAPTER marker")
-		s, err := decision.NewState(dr.Definition.Version, runtime.PhaseDevelopmentParallel)
+		s, err := workflow.NewPlanningState(dr.Definition.Version, workflow.PhaseDevelopmentParallel)
 		if err != nil {
 			t.Fatalf("new state: %v", err)
 		}
-		if _, err = decision.Decide(s, decision.Observation{}, dr.Definition); err == nil ||
+		if _, err = workflow.Decide(s, workflow.Facts{}, dr.Definition); err == nil ||
 			!strings.Contains(err.Error(), "MISSING_ENGINE_ADAPTER") {
 			t.Fatalf("decide on marker definition err = %v, want MISSING_ENGINE_ADAPTER rejection", err)
 		}
 	})
 
 	t.Run("nil definition rejected", func(t *testing.T) {
-		_, err := encoder.Encode(nil)
+		_, err := definition.Encode(nil)
 		wantErr(t, err, "nil definition")
 	})
 }
 
-// 协议测试图十步的 kind/authority/runner 物化值必须与各步骤类型一致。
+// 协议测试图七步的 kind/authority/runner 物化值必须与各步骤类型一致。
 func TestAcceptanceProtocolGraphStepKinds(t *testing.T) {
 	t.Parallel()
-	cd, _, _ := compileWorkflow(t, definition.Workflow(), workflowRegistry(t))
+	cd, _, _ := compileWorkflow(t, testWorkflow.Workflow(), workflowRegistry(t))
 	want := map[string]struct {
-		kind compiler.StepKind
-		auth authoring.DecisionAuthority
-		run  authoring.RunnerKind
+		kind definition.StepKind
+		auth definition.DecisionAuthority
+		run  definition.RunnerKind
 	}{
-		"entry.parse":      {compiler.KindLocal, authoring.AuthorityEngine, authoring.RunnerEngineLocal},
-		"entry.persist":    {compiler.KindDurable, authoring.AuthorityEngine, authoring.RunnerDurableActivity},
-		"review.worker":    {compiler.KindAgent, authoring.AuthorityAgent, authoring.RunnerAgentWorker},
-		"review.readiness": {compiler.KindAgent, authoring.AuthorityAgent, authoring.RunnerAgentWorker},
-		"ask.decide":       {compiler.KindHumanAsk, authoring.AuthorityHuman, authoring.RunnerHostAdapter},
-		"fan.split":        {compiler.KindParallel, authoring.AuthorityEngine, authoring.RunnerEngineLocal},
-		"fan.slice":        {compiler.KindLocal, authoring.AuthorityEngine, authoring.RunnerEngineLocal},
-		"fan.transport":    {compiler.KindHostAction, authoring.AuthorityEngine, authoring.RunnerHostAdapter},
-		"fan.join":         {compiler.KindLocal, authoring.AuthorityEngine, authoring.RunnerEngineLocal},
-		"report.cost":      {compiler.KindLocal, authoring.AuthorityEngine, authoring.RunnerEngineLocal},
+		"entry.parse":      {definition.KindLocal, definition.AuthorityEngine, definition.RunnerEngineLocal},
+		"review.worker":    {definition.KindAgent, definition.AuthorityAgent, definition.RunnerAgentWorker},
+		"review.readiness": {definition.KindAgent, definition.AuthorityAgent, definition.RunnerAgentWorker},
+		"fan.slice":        {definition.KindLocal, definition.AuthorityEngine, definition.RunnerEngineLocal},
+		"fan.transport":    {definition.KindHostAction, definition.AuthorityEngine, definition.RunnerHostAdapter},
+		"fan.join":         {definition.KindLocal, definition.AuthorityEngine, definition.RunnerEngineLocal},
+		"report.cost":      {definition.KindLocal, definition.AuthorityEngine, definition.RunnerEngineLocal},
 	}
 	if len(cd.Steps) != len(want) {
 		t.Fatalf("step count = %d, want %d", len(cd.Steps), len(want))

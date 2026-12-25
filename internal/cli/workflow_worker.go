@@ -1,269 +1,325 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
+	"maps"
+	"slices"
+	"sync"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 )
 
 type workflowWorkerInput struct {
-	Root      string          `json:"root"`
-	Run       int             `json:"run,omitempty"`
-	Child     int             `json:"child,omitempty"`
-	Worker    int             `json:"worker,omitempty"`
-	Operation string          `json:"operation"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Material  string          `json:"material,omitempty"`
+	workflowNativeHook
+	Parent      string                        `json:"parent,omitempty"`
+	Root        string                        `json:"root"`
+	RunID       string                        `json:"runId"`
+	Operation   string                        `json:"operation"`
+	ObserveOnly bool                          `json:"observeOnly,omitempty"`
+	Wake        *workflowWorkerWake           `json:"wake,omitempty"`
+	Execution   workflow.ExecutionRef         `json:"execution"`
+	Observation workflow.ExecutionObservation `json:"observation,omitempty"`
+	Arguments   json.RawMessage               `json:"arguments,omitempty"`
+	// connectionRoot is the project the call arrived through. A child's own
+	// calls start their search there, whatever root the child states.
+	connectionRoot string
+}
+
+type workflowWorkerWake struct {
+	Executions  []workflow.ExecutionRef `json:"executions"`
+	Unavailable []workflow.ExecutionRef `json:"unavailable,omitempty"`
+	Result      json.RawMessage         `json:"result"`
+}
+
+func (input workflowWorkerInput) runID() string {
+	if input.Execution.RunID != "" {
+		return input.Execution.RunID
+	}
+	return input.RunID
 }
 
 func runWorkflowWorker(args []string, streams IO) (int, error) {
 	fs := newFlagSet("workflow worker", streams)
 	input := workflowWorkerInput{}
-	fs.StringVar(&input.Root, "root", "", "project directory; original --material derives its scope")
-	fs.StringVar(&input.Material, "material", "", "original published material path; stable across parallel work")
-	fs.IntVar(&input.Run, "run", 0, "original run position")
-	fs.IntVar(&input.Child, "child", 0, "original child position")
-	fs.IntVar(&input.Worker, "worker", 0, "original worker position for claim or observation")
-	fs.StringVar(&input.Operation, "operation", "", "claim, workspace, submit or observe")
-	path := fs.String("input", "", "original operation arguments JSON; - reads stdin")
-	inline := fs.String("arguments", "", "original operation arguments as one JSON argument")
+	fs.StringVar(&input.Root, "root", "", "project directory; a child's own calls resolve its registered native caller")
+	fs.StringVar(&input.Parent, "parent", "", "original caller identity for receiving pending operations")
+	fs.StringVar(&input.RunID, "run-id", "", "original run identity")
+	fs.StringVar(&input.Operation, "operation", "", "operations, input, workspace, submit, record or observe")
+	fs.BoolVar(&input.ObserveOnly, "observe-only", false, "register the original observation without receiving execution work or interactions")
+	execution := fs.String("execution-json", "", "exact execution reference")
+	observation := fs.String("observation-json", "", "original native observation")
+	arguments := fs.String("arguments", "", "original tool arguments")
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	if *path != "" && *inline != "" {
-		return 1, fmt.Errorf("select --input or --arguments")
-	}
-	if *inline != "" {
-		input.Arguments = json.RawMessage(*inline)
-	}
-	if *path != "" {
-		var arguments json.RawMessage
-		if err := readWorkflowInput(*path, streams.Stdin, &arguments); err != nil {
+	if *execution != "" {
+		if err := json.Unmarshal([]byte(*execution), &input.Execution); err != nil {
 			return 1, err
 		}
-		input.Arguments = arguments
 	}
+	if *observation != "" {
+		if err := json.Unmarshal([]byte(*observation), &input.Observation); err != nil {
+			return 1, err
+		}
+	}
+	input.Arguments = json.RawMessage(*arguments)
 	value, err := callWorkflowWorker(input, streams)
+	if reply, prepared := value.(harness.MCPToolResult); prepared {
+		value = reply.Program
+	}
 	return printValue(streams.Stdout, value, err)
 }
 
 func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
-	var runID string
-	var f *facade.Facade
-	var stable facade.WorkerMaterial
-	var err error
-	if input.Material != "" {
-		if input.Root != "" || input.Run != 0 || input.Child != 0 || input.Worker != 0 {
-			return nil, fmt.Errorf("original material derives its scope; omit root/run/child/worker positions")
-		}
-		f, stable, err = facade.OpenWorkerMaterial(input.Material)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		if input.Root == "" {
-			input.Root = "."
-		}
-		var selected bool
-		f, selected, err = selectWorkflowRun(input.Root, &runID, input.Run, streams.Stdout)
-		if err != nil {
-			return nil, err
-		}
-		if !selected || f == nil {
-			return nil, fmt.Errorf("select an original workflow run")
-		}
+	root := cmp.Or(input.Root, ".")
+	if input.Operation == "hook" {
+		return callWorkflowNativeHook(root, input.workflowNativeHook, streams)
 	}
-	if input.Child != 0 {
-		runs, err := f.ControlRuns()
-		if err != nil {
-			return nil, err
-		}
-		if input.Child < 1 || input.Child >= len(runs) {
-			return nil, fmt.Errorf("select an original child position")
-		}
-		f, err = facade.Open(input.Root, runs[input.Child].RunID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	run, err := f.Show()
+	caller, err := workflowCaller(streams)
 	if err != nil {
 		return nil, err
 	}
-	session, nativeHome, err := workflowWorkerCaller(streams, run)
-	if err != nil {
-		return nil, err
+	if input.Operation == "operations" {
+		input.Root = root
+		return receiveWorkflowOperations(input, streams, caller)
 	}
-	var ref facade.WorkerMaterial
-	if stable.Path != "" {
-		ref = stable
-	} else if input.Operation == "claim" || input.Operation == "observe" {
-		ids := make([]string, 0, len(run.WorkerMaterials))
-		for id := range run.WorkerMaterials {
-			ids = append(ids, id)
+	if input.Operation == "record" || input.Operation == "observe" {
+		runID := input.runID()
+		if runID == "" {
+			return nil, fmt.Errorf("worker requires its original run identity")
 		}
-		sort.Strings(ids)
-		if input.Worker < 1 || input.Worker > len(ids) {
-			return nil, fmt.Errorf("select an original issued worker position")
-		}
-		ref = run.WorkerMaterials[ids[input.Worker-1]]
-	} else {
-		ref, err = f.HostWorkerMaterial(session)
+		f, err := streams.Application.Open(root, runID)
 		if err != nil {
 			return nil, err
 		}
+		if input.Operation == "record" {
+			if input.RunID != "" && input.RunID != input.Execution.RunID {
+				return nil, fmt.Errorf("native evidence run differs from its original execution")
+			}
+			var record harness.NativeEvidenceRecord
+			if err := harness.StrictDecode(input.Arguments, &record); err != nil {
+				return nil, err
+			}
+			operation, err := f.ExecutionOperation(input.Execution)
+			if err != nil {
+				return nil, err
+			}
+			value, err := harness.RecordNativeEvidence(operation, caller, record, streams.Services)
+			if err != nil {
+				return nil, err
+			}
+			return value, nil
+		}
+		if input.Observation.Kind == "" {
+			input.Observation.Kind = input.Observation.Operation.FailureObservationKind()
+		}
+		event, err := f.ExecutionObservation(input.Execution, input.Observation, caller)
+		var events []workflow.Event
+		if err == nil {
+			events = append(events, event)
+		} else if !errors.Is(err, host.ErrInvocationPending) {
+			return nil, err
+		}
+		streams.consumerObserveOnly, streams.consumerClaimOnly = input.ObserveOnly, true
+		value, err := consumeWorkflow(streams, f, root, runID, events...)
+		var facts workflowHostFacts
+		if value.Acceptance != nil {
+			facts.Acceptance = value.Acceptance.Status
+		}
+		if err == nil && event.Execution != nil && value.Acceptance != nil &&
+			value.Acceptance.Kind == string(workflow.KindExecutionObservation) && value.Acceptance.Status == "ACCEPTED" {
+			binding, bindingErr := f.ExecutionBinding(input.Execution, event.Execution.Kind)
+			if bindingErr != nil {
+				return harness.MCPToolResult{Program: facts}, bindingErr
+			}
+			facts.Binding = &binding
+		}
+		reply := workflowConversation{}
+		if !input.ObserveOnly {
+			if value.adds() {
+				facts.Runs = map[string][]string{runID: value.childRuns()}
+			}
+			var requestErr error
+			facts.Operations, requestErr = workflowHostOperations(value.Operations)
+			err = errors.Join(err, requestErr)
+			facts.NativeContinuation = workflowNativeContinuationFor(streams, f.Root(), value.Operations, value)
+		}
+		if input.ObserveOnly && len(value.Run.ExecutionOutages) != 0 || !input.ObserveOnly && !value.Silent {
+			reply = value.conversation(nil, runID)
+			facts.FeedbackDeliveries, facts.Answers = reply.deliveries, reply.answers
+		}
+		return harness.MCPToolResult{Text: reply.text(), Program: facts}, err
 	}
-	if input.Operation == "claim" {
-		var resume string
-		for _, intent := range run.AdapterIntents {
-			if intent.Resume != nil && intent.Resume.WorkerActionID == ref.ActionID {
-				resume = intent.ActionID
+	if !harness.IsHostWorkerOperation(input.Operation) {
+		return nil, fmt.Errorf("unknown worker operation %s", input.Operation)
+	}
+	f, operation, err := streams.Application.ResolveCallingWorker(streams.Context, input.connectionRoot, caller, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := host.VerifyTool(streams.Context, caller, operation.Reference.Payload, streams.nativeTool, streams.nativeArguments); err != nil {
+		return nil, err
+	}
+	read, err := harness.OpenHostWorker(operation, caller)
+	if err != nil {
+		return nil, err
+	}
+	if input.Operation == "input" {
+		verify := func() (workflow.ExecutionOperation, error) {
+			current, err := f.WorkerExecution(operation.Ref, caller)
+			if err != nil {
+				return current, err
+			}
+			return current, host.VerifyTool(streams.Context, caller, current.Reference.Payload, streams.nativeTool, streams.nativeArguments)
+		}
+		return read.InvokeInput(streams.Context, input.Arguments, verify, streams.Services)
+	}
+	if len(input.Arguments) == 0 {
+		return nil, fmt.Errorf("worker operation requires original arguments")
+	}
+	return read.InvokeTool(streams.Context, input.Operation, input.Arguments, streams.Services)
+}
+
+// receiveWorkflowOperations claims the pending native work of the calling parent
+// for every run it owns.
+func receiveWorkflowOperations(input workflowWorkerInput, streams IO, caller host.Call) (any, error) {
+	streams.consumerClaimOnly = true
+	if caller.Session == "" || input.Parent != "" && input.Parent != caller.Session {
+		return nil, fmt.Errorf("operations require the original calling parent")
+	}
+	owners, err := streams.Application.ParentRuns(input.Root, caller.Session, input.runID())
+	if err != nil {
+		return nil, err
+	}
+	if streams.consumerRuns == nil {
+		streams.consumerRuns = &sync.Map{}
+	}
+	views := map[string]app.Run{}
+	runs := map[string]workflowConsumption{}
+	var operations []workflow.ExecutionOperation
+	var failures []error
+	record := func(id string, value workflowConsumption, err error) {
+		if err != nil {
+			if value.Run.RunID == "" {
+				value.Run = views[id]
+				value.Run.RunID = id
+			}
+			if value.Blocked == nil {
+				value.Blocked = map[string]string{}
+			}
+			value.Blocked[id] = err.Error()
+			value.Boundary, value.Silent = workflowBlocked, false
+			failures = append(failures, err)
+		}
+		runs[id] = value
+		operations = append(operations, value.Operations...)
+	}
+	for _, owner := range owners {
+		if owner.Err != nil {
+			record(owner.RunID, workflowConsumption{}, owner.Err)
+			continue
+		}
+		current, err := owner.Owner.Show()
+		if err != nil {
+			record(owner.RunID, workflowConsumption{}, err)
+			continue
+		}
+		views[owner.RunID] = current
+	}
+	// A host records a new conversation only after its first input, so a pending
+	// record is an empty discovery. Receiving a run's work requires the record.
+	if caller.Source.Session != "" {
+		if _, err := harness.CallSourceTranscript(caller); err != nil && (len(views) != 0 || !errors.Is(err, host.ErrInvocationPending)) {
+			return nil, err
+		}
+	}
+	if input.Wake != nil {
+		var result struct {
+			TimedOut *bool `json:"timed_out"`
+		}
+		if !workflowCodeModeConfirmation(streams) || caller.Agent != "" ||
+			json.Unmarshal(input.Wake.Result, &result) != nil || result.TimedOut == nil {
+			return nil, fmt.Errorf("observations require the original parent's native wake")
+		}
+		runs := make([]workflowConsumption, 0, len(views))
+		for _, view := range views {
+			runs = append(runs, workflowConsumptionFrom(app.AdvanceResult{Run: view}))
+		}
+		if continuation := workflowNativeContinuationFor(streams, input.Root, nil, runs...); continuation != nil && continuation.Wait != nil {
+			for _, ref := range continuation.Wait.Executions {
+				if slices.Contains(input.Wake.Executions, ref) && !slices.Contains(input.Wake.Unavailable, ref) {
+					streams.consumerWake = append(streams.consumerWake, ref)
+				}
 			}
 		}
-		directory, err := f.ClaimHostWorker(ref, resume, session, nativeHome, streams.nativeTurn)
-		if err != nil {
-			return nil, err
+	}
+	type completedRun struct {
+		id    string
+		value workflowConsumption
+		err   error
+	}
+	completed := make(chan completedRun, len(owners))
+	receivers := 0
+	for _, owner := range owners {
+		current, ok := views[owner.RunID]
+		if !ok {
+			continue
 		}
-		prompt, schemas, err := harness.HostWorkerPromptAndToolSchemas(directory, hostWorkerExecutionServices())
-		if err != nil {
-			return nil, err
+		if input.runID() == "" {
+			parent := views[current.MasterRunID]
+			covered := false
+			for _, child := range parent.SliceChildren {
+				if child != current.RunID {
+					continue
+				}
+				childConsumer, _ := streams.consumerRuns.Load(owner.Owner.Root() + "\x00" + current.RunID)
+				parentConsumer, _ := streams.consumerRuns.Load(owner.Owner.Root() + "\x00" + parent.RunID)
+				covered = childConsumer == nil || childConsumer == parentConsumer
+				break
+			}
+			if covered {
+				continue
+			}
 		}
-		messages, err := harness.HostWorkerMessageIndex(directory, session, hostWorkerExecutionServices())
-		if err != nil {
-			return nil, err
+		receivers++
+		go func(owner *app.Application, id string) {
+			value, err := consumeWorkflow(streams, owner, owner.Root(), id)
+			completed <- completedRun{id, value, err}
+		}(owner.Owner, current.RunID)
+	}
+	for range receivers {
+		done := <-completed
+		record(done.id, done.value, done.err)
+	}
+	// Every accepted batch and each original receiver's diagnosis travel together.
+	// An MCP error alone would discard the operations already claimed for this call.
+	facts := workflowHostFacts{Runs: map[string][]string{}}
+	facts.NativeContinuation = workflowNativeContinuationFor(streams, input.Root, operations, slices.Collect(maps.Values(runs))...)
+	if facts.Operations, err = workflowHostOperations(operations); err != nil {
+		return nil, err
+	}
+	for id, value := range runs {
+		if value.adds() {
+			facts.Runs[id] = value.childRuns()
 		}
-		value := map[string]any{"claimed": true, "material": ref, "prompt": prompt, "tools": schemas, "instruction": "Read the returned prompt completely. Before editing files or running commands, read all supplementary messages, including later corrections. When a message explicitly supersedes earlier source material, do not apply that material; read the current referenced payload instead. Workspace action=context lists available business sections; select section/entry and optional from/to lines to read their original contents. Workspace action=message lists supplementary user text for this original action; select entry/from/to to read it, then acknowledge the returned read number with action=message. Check supplementary indexes returned by managed calls for new messages; an index is not delivery. Use this exact material path for every call. Call worker operation=workspace with original workspace arguments or operation=submit with direct submit_semantics. CLI: workflow worker --material <original path> --operation workspace|submit --arguments '<JSON>'. Business workspace reads, edits and commands must use the returned managed workspace tools; direct native access is not permitted."}
-		if len(messages) != 0 {
-			value["supplementary"] = map[string]any{"messages": messages}
+	}
+	reply := workflowRunsConversation(runs)
+	facts.FeedbackDeliveries, facts.Answers = reply.deliveries, reply.answers
+	value := harness.MCPToolResult{Text: reply.text(), Program: facts}
+	if len(operations) != 0 {
+		return value, nil
+	}
+	if input.runID() == "" {
+		if streams.Context != nil {
+			return value, streams.Context.Err()
 		}
 		return value, nil
 	}
-	directory, turn, err := f.HostWorkerExecution(ref, session, input.Operation == "observe")
-	if err != nil {
-		return nil, err
-	}
-	if input.Operation == "observe" {
-		if turn.State != "completed" && turn.State != "failed" {
-			return map[string]any{"state": turn.State, "model": turn.Model, "reasoningEffort": turn.Effort}, nil
-		}
-		if err := acceptWorkflowHostWorker(f, ref, directory); err != nil {
-			return nil, err
-		}
-		current, err := f.Show()
-		if err != nil {
-			return nil, err
-		}
-		response := map[string]any{"state": turn.State, "accepted": true}
-		if feedback := workflowReviewFeedback(current.Review); feedback != "" {
-			response["reviewFeedback"] = feedback
-		}
-		return response, nil
-	}
-	if input.Operation != "workspace" && input.Operation != "submit" {
-		return nil, fmt.Errorf("unknown worker operation %s", input.Operation)
-	}
-	if len(input.Arguments) == 0 {
-		return nil, fmt.Errorf("worker operation requires its original arguments")
-	}
-	return harness.InvokeHostWorkerTool(directory, input.Operation, session, input.Arguments, hostWorkerExecutionServices())
-}
-
-func hostWorkerExecutionServices() harness.ExecutionServices {
-	return harness.ExecutionServices{Admit: facade.AdmitExecution, AdmitWorkspace: facade.AdmitWorkspaceExecution, Messages: facade.NativeTaskMessages, ReceiptMessage: facade.RecordNativeMessage, EvidenceWindow: facade.WorkerEvidenceWindow, Payload: facade.NativeMessagePayload}
-}
-
-func workflowWorkerCaller(streams IO, run facade.Run) (string, string, error) {
-	if streams.nativeSource != nil {
-		session := streams.nativeSource.Agent
-		if session == "" {
-			session = streams.nativeSource.Session
-		}
-		return session, streams.nativeSource.home, nil
-	}
-	session := os.Getenv("CODEX_THREAD_ID")
-	provider := host.Codex
-	if streams.owner != nil && streams.owner.Session != "" {
-		session = streams.owner.Session
-		if streams.owner.Provider != "" {
-			descriptor, err := host.Lookup(streams.owner.Provider)
-			if err != nil {
-				return "", "", err
-			}
-			provider = descriptor.ID
-		}
-	}
-	if session == "" {
-		return "", "", fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: native calling conversation is unavailable")
-	}
-	if provider == host.DeepSeek {
-		return session, "", nil
-	}
-	if provider != host.Codex {
-		return "", "", fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: %s native calling source is unavailable", provider)
-	}
-	nativeHome := ""
-	if run.Settings != nil {
-		nativeHome = run.Settings.Values.Native["codexConfigRoot"]
-	}
-	if nativeHome == "" {
-		nativeHome = os.Getenv("CODEX_HOME")
-	}
-	if nativeHome == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", "", err
-		}
-		nativeHome = filepath.Join(home, ".codex")
-	}
-	return session, nativeHome, nil
-}
-
-func acceptWorkflowHostWorker(f *facade.Facade, ref facade.WorkerMaterial, directory string) error {
-	if err := f.ObserveWorkerStart(ref, directory, f.HostWorkerStartEvidence); err != nil {
-		return err
-	}
-	var binding struct {
-		Engine struct {
-			Resume string `json:"resumeActionId"`
-		} `json:"engine"`
-	}
-	body, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(body, &binding); err != nil {
-		return err
-	}
-	_, turn, err := f.HostWorkerExecution(ref, "", true)
-	if err != nil {
-		return err
-	}
-	if turn.State == "failed" {
-		var request map[string]any
-		if err := json.Unmarshal(body, &request); err != nil {
-			return err
-		}
-		return acceptWorkflowFailure(f, ref, protocol.HostActionIntent{ActionID: binding.Engine.Resume}, directory, request)
-	}
-	source, err := harness.HostWorkerResultSource(directory)
-	if err != nil {
-		if errors.Is(err, harness.ErrSemanticSubmissionMissing) {
-			var request map[string]any
-			if err := json.Unmarshal(body, &request); err != nil {
-				return err
-			}
-			return acceptWorkflowFailure(f, ref, protocol.HostActionIntent{ActionID: binding.Engine.Resume}, directory, request)
-		}
-		return err
-	}
-	_, _, err = f.SubmitWorkerResult(facade.WorkerResultEventID(ref, binding.Engine.Resume), ref, directory, source, harness.NativeWorkerResultEvidence)
-	return err
+	return value, errors.Join(failures...)
 }

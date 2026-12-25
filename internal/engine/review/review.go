@@ -122,19 +122,15 @@ func (s *Set) seriesFor(action Action) (*Series, error) {
 
 func newSeries(action Action, limit int, revision uint64) Series {
 	return Series{
-		Action:               action,
-		ActivationSource:     activationWorkflowStart,
-		AutomaticLimit:       limit,
-		LimitHistory:         []LimitInterval{{Value: limit, Revision: revision}},
-		DispatchRounds:       map[string]RoundExecution{},
-		CurrentLimit:         limit,
-		RemainingAutomatic:   limit,
-		RemainingCapacity:    limit,
-		NextRoundRequirement: nextRequirementAutomatic,
-		Authorizations:       []RoundAuthorization{},
-		RawCandidates:        []RawCandidate{},
-		Adjudications:        []Adjudication{},
-		Corrections:          []CorrectionReceipt{},
+		Action:           action,
+		ActivationSource: activationWorkflowStart,
+		AutomaticLimit:   limit,
+		LimitHistory:     []LimitInterval{{Value: limit, Revision: revision}},
+		DispatchRounds:   map[string]RoundExecution{},
+		Authorizations:   []RoundAuthorization{},
+		RawCandidates:    []RawCandidate{},
+		Adjudications:    []Adjudication{},
+		Corrections:      []CorrectionReceipt{},
 		Effective: EffectiveStatus{
 			Status:             statusPending,
 			Source:             activationWorkflowStart,
@@ -145,24 +141,19 @@ func newSeries(action Action, limit int, revision uint64) Series {
 	}
 }
 
-// Series 是单动作的审查账本。Completed 与容量字段是从 RawCandidates、
-// Corrections 与 Authorizations 投影出的缓存，每次接纳 candidate 或
-// correction 后由 refresh 重算；防篡改校验会强制它们与账本一致。
+// Series 是单动作的审查账本，容量与完成轮数由不可变候选和授权投影。
 type Series struct {
 	LimitHistory []LimitInterval `json:"limitHistory"`
 	// DispatchRounds keeps the logical admission when a replacement receives
 	// a newer dispatch revision. Candidates still own completed-round counts.
-	DispatchRounds       map[string]RoundExecution `json:"dispatchRounds"`
-	Action               Action                    `json:"action"`
-	ActivationSource     string                    `json:"activationSource"`
-	AutomaticLimit       int                       `json:"automaticLimit"`
-	Completed            int                       `json:"completed"`
-	CurrentLimit         int                       `json:"currentLimit"`
-	RemainingAutomatic   int                       `json:"remainingAutomatic"`
-	RemainingCapacity    int                       `json:"remainingCapacity"`
-	NextRoundRequirement string                    `json:"nextRoundRequirement"`
-	ExtraAuthorized      int                       `json:"extraAuthorized"`
-	ExtraConsumed        int                       `json:"extraConsumed"`
+	DispatchRounds   map[string]RoundExecution `json:"dispatchRounds"`
+	Action           Action                    `json:"action"`
+	ActivationSource string                    `json:"activationSource"`
+	AutomaticLimit   int                       `json:"automaticLimit"`
+	// RoundEpoch is the state revision of the latest user-initiated
+	// requirement redo of this series. Only rounds admitted from it on count
+	// against the automatic limit, which bounds review→fix→re-review loops.
+	RoundEpoch uint64 `json:"roundEpoch,omitempty"`
 	// UpstreamVoid 持久标记"本 series 的 PASS 建立其上的上游结论已不成立"
 	// （product-review 的纠正把 PASS 变阻塞时置位，仅 start-readiness 会被
 	// 置位）：置位期间任何重投影都把 effective 保持在 PENDING，直到新一轮
@@ -227,9 +218,10 @@ type RawCandidate struct {
 	OperatorVerification OperatorVerification `json:"operatorVerification"`
 }
 
-// Finding 是候选内的一条原始发现。ID 与 Digest 只由十个内容字段派生，与
+// Finding 是候选内的一条原始发现。ID 与 Digest 只由内容字段派生，与
 // 后续用户处置或严重度纠正无关，因此同一发现跨轮次可稳定引用。
 type Finding struct {
+	Title             string              `json:"title,omitempty"`
 	ID                string              `json:"id"`
 	Digest            string              `json:"digest"`
 	Severity          string              `json:"severity"`
@@ -239,6 +231,7 @@ type Finding struct {
 	NormalPath        string              `json:"normalPath,omitempty"`
 	ActualError       string              `json:"actualError,omitempty"`
 	DeferralImpact    string              `json:"deferralImpact,omitempty"`
+	SuggestedChange   string              `json:"suggestedChange,omitempty"`
 	Verification      FindingVerification `json:"verification,omitempty"`
 	Message           string              `json:"message"`
 	Locations         []string            `json:"locations,omitempty"`
@@ -252,7 +245,7 @@ type SettledFinding struct {
 	Finding             Finding `json:"finding"`
 	Decision            string  `json:"decision"`
 	EffectiveSeverity   string  `json:"effectiveSeverity"`
-	Reason              string  `json:"reason"`
+	advisoryOnly        bool
 }
 
 // FindingVerification 是发现内容的一部分：五个核实维度各自的自然语言记录。
@@ -330,9 +323,10 @@ type EffectiveStatus struct {
 }
 
 // CorrectionInput 是纠正的精确绑定/CAS 契约：必须命中 (resultDigest,
-// findingID) 的当前最新决定，且 ExpectedEffectiveRevision 必须等于当前投影
-// 代数，否则整笔拒绝、零状态变化。json 标签让协议层的决定事件直接携带
-// 本结构作为 typed payload，不另造一份平行 wire 形态。
+// findingID) 的当前最新决定，否则整笔拒绝、零状态变化；同一系列里其他意见
+// 的处置不影响本条。ExpectedEffectiveRevision 是作出决定时所见的投影代数，
+// 只留作出处。json 标签让协议层的决定事件直接携带本结构作为 typed payload，
+// 不另造一份平行 wire 形态。
 type CorrectionInput struct {
 	Action                    Action `json:"action"`
 	DispatchID                string `json:"dispatchId"`

@@ -1,20 +1,21 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
-	"formal-gates/internal/validate"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/host"
+	"formal-gates/internal/installation"
 )
 
 // The SDK owns registered tool execution and UserQuestionService; its UI answerer
@@ -27,104 +28,101 @@ func TestWorkflowDSHChoiceTextUsesOriginalCandidate(t *testing.T) {
 	if sdk == "" {
 		t.Skip("installed DSH SDK root not supplied")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node not installed")
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []string{"CONFIRM", "DISMISS", "DEFER", "missing-reason", "text-only", "cancel"} {
+	for _, mode := range []string{"CONFIRM", "DISMISS", "no-comment", "text-only", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 			t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
-			root, f, _, verification := terminalReviewSourceFixture(t, false, true, func(t *testing.T, root string) *facade.Facade {
+			evidence := t.TempDir()
+			var complete func(string) string
+			root, f, _, verification := terminalReviewSource(t, false, true, func(t *testing.T, root string) *app.Application {
 				target := installConfirmationHost(t, root, "dsh", true)
-				admission, err := validate.ResolveEngineAdmission(root, target)
+				admission, err := installation.ResolveEngineAdmission(root, target)
 				if err != nil {
 					t.Fatal(err)
 				}
 				receipt := writerIntakeReceipt(t, root)
 				cliStartRepo(t, root)
 				base := strings.TrimSpace(cliGit(t, root, "rev-parse", "HEAD"))
-				started, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: vcs.ExecRunner{}, Request: facade.StartRequest{RunID: "native-form", BaseSnapshot: base, Provider: admission.Provider, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+				var owner app.OwnerBinding
+				stateFile := filepath.Join(root, app.EngineNamespace, "native-form", "state.json")
+				owner, complete = startDSHReviewSDK(t, "original-dsh-form", 25*time.Second, filepath.Join("testdata", "dsh_choice_text.test.mjs"), sdk, root, mode, stateFile, evidence)
+				started, _, err := testDependencies().Start(app.StartOptions{Root: testkit.WithVCSRunner(root, vcs.ExecRunner{}), ArtifactRoot: root, Owner: owner, Request: app.StartRequest{RunID: "native-form", BaseSnapshot: base, Provider: admission.Provider, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				return started
-			})
-			_, before, err := f.SubmitControl(verification, nil)
+			}, []review.Finding{{
+				Severity: "P2", Message: "Original terminal review suggestion", NormalPath: "documented command invocation",
+				ActualError: "missing documentation detail", DeferralImpact: "The consequence remains in the original report",
+				Locations: []string{"requirements.md"}, SuggestedChange: "Add the missing command usage detail to the requirements document.",
+			}})
+			_, before, err := f.SubmitControl(host.Call{}, verification, nil)
 			if err != nil || len(before.PendingAsks) != 1 {
 				t.Fatal(before.PendingAsks, err)
 			}
-			binary := os.Args[0]
-			relative, err := filepath.Rel(os.Getenv("HOME"), binary)
-			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-				t.Fatal("fixture executable escaped isolated home", binary, err)
-			}
-			body, err := os.ReadFile(executable)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(binary, body, 0700); err != nil {
-				t.Fatal(err)
-			}
-			evidence := t.TempDir()
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-			defer cancel()
-			command := exec.CommandContext(ctx, node, filepath.Join("testdata", "dsh_choice_text.test.mjs"), sdk, root, mode, filepath.Join(root, facade.EngineNamespace, before.RunID, "state.json"), evidence)
-			command.Env = append(os.Environ(), "FORMAL_GATES_DSH_CONTROL_SERVICE=1")
-			output, err := command.CombinedOutput()
-			if err != nil {
-				t.Fatalf("merged original native form chain: %v\n%s", err, output)
-			}
+			output := complete(before.PendingAsks[0].RequestID)
 			after, err := f.Show()
-			decision, decisionErr := f.RecordedUserDecision(before.PendingAsks[0].RequestID)
+			decision, decisionErr := recordedUserDecision(f, before.PendingAsks[0].RequestID)
 			expected := mode
-			if mode == "missing-reason" || mode == "text-only" || mode == "cancel" {
-				expected = "DEFER"
+			if mode == "cancel" {
+				expected = "DISMISS"
 			}
-			if err != nil || decisionErr != nil || after.Revision != before.Revision+1 || decision == nil || decision.UserInput.Choice != expected || after.Review.Actions[0].Candidates[0].Findings[0].EffectiveDecision != expected {
+			if mode == "no-comment" || mode == "text-only" {
+				expected = "CONFIRM"
+			}
+			const expectedAction = "review-findings"
+			if err != nil || decisionErr != nil || decision == nil || decision.Revision != before.Revision+1 || decision.UserInput.Choice != expectedAction || after.Review.Actions[0].Candidates[0].Findings[0].EffectiveDecision != expected {
 				t.Fatal("original candidate acceptance changed", after.Revision, before.Revision, decision, err, decisionErr)
+			}
+			state := after.Termination
+			if state == nil {
+				state = nativeConsumerState(t, f)
+			}
+			acceptances := 0
+			for _, event := range state.Events {
+				if event.Acceptance.RequestID == before.PendingAsks[0].RequestID {
+					acceptances++
+					if event.Acceptance.EventID != decision.EventID || event.Acceptance.Revision != before.Revision+1 {
+						t.Fatal("original form acceptance lost its exact event or revision", event)
+					}
+				}
+			}
+			if acceptances != 1 {
+				t.Fatal("original form was not accepted exactly once", acceptances)
+			}
+			if expected == "DISMISS" {
+				assertNativeReviewConfiguredRoute(t, after)
+				if after.Status != "COMPLETE" || after.Termination == nil || !after.Termination.ResourcesCleaned() {
+					t.Fatal("accepted dismissal did not complete and clean up the configured review-only run", after.Status, after.Next)
+				}
+				var result struct {
+					Reply string `json:"reply"`
+				}
+				body, err := os.ReadFile(filepath.Join(evidence, "sdk-result.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(body, &result); err != nil || !strings.Contains(result.Reply, "流程已完成。") {
+					t.Fatal("accepted dismissal did not report the completed workflow", result.Reply, err)
+				}
+			} else if !settledAt(after, before.Revision+1) {
+				t.Fatal("accepted review confirmation advanced beyond its material boundary", after.Revision)
 			}
 			for _, ask := range after.PendingAsks {
 				if ask.RequestID == before.PendingAsks[0].RequestID {
 					t.Fatal("accepted original Ask remained pending", ask)
 				}
 			}
-			paths, err := facade.OriginalPayloadPaths(workflowPayloadDirectory(root, before.RunID, "native-replies"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			expectedReplies := 1
-			if expected != mode {
-				expectedReplies = 2
-			}
-			if len(paths) != expectedReplies {
-				t.Fatal("native original replies lost or duplicated", paths)
-			}
-			var accepted *workflowUserReply
-			for _, path := range paths {
-				var original workflowUserReply
-				if err := readJSONFileInto(path, &original); err != nil {
-					t.Fatal(err)
-				}
-				if original.RequestID != before.PendingAsks[0].RequestID {
-					t.Fatal("native reply belongs to another request", original)
-				}
-				if original.Choice == expected {
-					accepted = &original
-				}
-			}
+			accepted := originalDSHReviewAnswer(t, root, before, decision, mode == "cancel")
 			const raw = "  SDK 原话\n保留🙂  "
-			if accepted == nil || accepted.Reason != raw || decision.UserInput.Text != raw {
+			expectedText := raw
+			if mode == "no-comment" {
+				expectedText = ""
+			}
+			if accepted.Reason != expectedText || decision.UserInput.Text != expectedText {
 				t.Fatal("raw original text changed", accepted, decision)
 			}
 			if outputRoot := os.Getenv("FORMAL_GATES_FORM_INTEGRATION_EVIDENCE"); outputRoot != "" {
@@ -146,7 +144,44 @@ func TestWorkflowDSHChoiceTextUsesOriginalCandidate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			t.Log(string(output))
+			t.Log(output)
 		})
 	}
+}
+
+func originalDSHReviewAnswer(t *testing.T, root string, before app.Run, decision *workflow.RecordedDecision, reopened bool) workflowUserReply {
+	t.Helper()
+	paths, err := app.OriginalPayloadPaths(workflowNativeReplyDirectory(root, before.RunID, workflowRepliesPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := 1
+	if reopened {
+		expected = 2
+	}
+	if len(paths) != expected {
+		t.Fatal("native original replies lost or duplicated", paths)
+	}
+	read := func(path string) workflowUserReply {
+		var original workflowUserReply
+		if err := readJSONFileInto(path, &original); err != nil {
+			t.Fatal(err)
+		}
+		if original.RunID != before.RunID || original.Revision != before.Revision || original.RequestID != before.PendingAsks[0].RequestID || original.Choice != "review-findings" {
+			t.Fatal("native reply belongs to another candidate", original)
+		}
+		return original
+	}
+	if reopened {
+		closed := read(paths[0])
+		if closed.Action != "cancel" || closed.Accepted || closed.Reason != "" || closed.GroupDigest == "" {
+			t.Fatal("original cancellation changed", closed)
+		}
+	}
+	answer := read(paths[len(paths)-1])
+	input := decision.UserInput
+	if answer.Action != "accept" || input.Action != answer.Action || input.Choice != answer.Choice || input.Text != answer.Reason || input.ContentDigest != definition.Digest([]byte(answer.Content)) {
+		t.Fatal("original answer does not match the accepted input", answer, input)
+	}
+	return answer
 }

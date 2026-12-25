@@ -24,7 +24,7 @@ func TestTechnicalFindingClassificationAtCandidateAndCorrection(t *testing.T) {
 				if !valid {
 					return
 				}
-				if got.StartReadiness.Completed != 1 || len(got.StartReadiness.RawCandidates) != 1 {
+				if got.StartReadiness.Completed() != 1 || len(got.StartReadiness.RawCandidates) != 1 {
 					t.Fatal("valid finding did not occupy exactly one semantic round")
 				}
 				wantStatus := "PASS"
@@ -49,7 +49,7 @@ func TestTechnicalFindingClassificationAtCandidateAndCorrection(t *testing.T) {
 					if !reflect.DeepEqual(current, original) {
 						t.Fatal("correction changed original series")
 					}
-					if corrected.StartReadiness.Completed != 1 || len(corrected.StartReadiness.RawCandidates) != 1 {
+					if corrected.StartReadiness.Completed() != 1 || len(corrected.StartReadiness.RawCandidates) != 1 {
 						t.Fatal("correction consumed a semantic round")
 					}
 					if corrected.StartReadiness.Effective.Status != wantStatus {

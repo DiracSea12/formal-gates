@@ -4,19 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/runtime"
-	definition "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/definition"
+	testWorkflow "formal-gates/internal/engine/testkit/workflow"
+	"formal-gates/internal/engine/workflow"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/decision"
 	"formal-gates/internal/engine/persistence"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/review"
 )
 
@@ -27,8 +24,8 @@ func TestHarnessReviewResultsAcceptedAndPreservedAfterRestart(t *testing.T) {
 		wantErr error
 	}{
 		{name: "smoke", options: HarnessOptions{Scenario: "smoke"}},
-		{name: "semantic-recovery", options: HarnessOptions{Scenario: "failure-routing", FailureClass: string(authoring.FailureAgentRecoverable), Declared: "true"}},
-		{name: "response-loss", options: HarnessOptions{Scenario: "fault", Fault: string(persistence.FaultSubmitResponseLost)}, wantErr: ErrInjected},
+		{name: "semantic-recovery", options: HarnessOptions{Scenario: "failure-routing", FailureClass: string(definition.FailureAgentRecoverable), Declared: "true"}},
+		{name: "response-loss", options: HarnessOptions{Scenario: "fault", Fault: string(FaultSubmitResponseLost)}, wantErr: ErrInjected},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -59,7 +56,7 @@ func TestHarnessReviewResultsAcceptedAndPreservedAfterRestart(t *testing.T) {
 			}
 			state := report.Snapshot.State
 			result := state.Results[actionID]
-			if result.ActionID != actionID || result.Outcome != protocol.OutcomePass || result.Review == nil || result.Review.Action != review.ProductReview || result.Review.DispatchID != actionID || result.Review.RequirementRevision != state.RequirementRevision() {
+			if result.ActionID != actionID || result.Outcome != workflow.OutcomePass || result.Review == nil || result.Review.Action != review.ProductReview || result.Review.DispatchID != actionID || result.Review.RequirementRevision != state.RequirementRevision() {
 				t.Fatalf("persisted result = %+v", result)
 			}
 			fixture, err := NewProtocolFixture(root)
@@ -73,7 +70,7 @@ func TestHarnessReviewResultsAcceptedAndPreservedAfterRestart(t *testing.T) {
 			}
 			state = verified.State
 			series := state.ReviewSeries.ProductReview
-			if series.Completed != 1 || series.Effective.Status != "PASS" || len(series.RawCandidates) != 1 || series.RawCandidates[0].DispatchID != actionID {
+			if series.Completed() != 1 || series.Effective.Status != "PASS" || len(series.RawCandidates) != 1 || series.RawCandidates[0].DispatchID != actionID {
 				t.Fatalf("persisted review series = %+v", series)
 			}
 			restarted, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "recover"})
@@ -145,15 +142,13 @@ func TestHarnessEnvelopeWriteReportsBarrierBytesAndValidWrite(t *testing.T) {
 	}
 }
 
-func TestHarnessUnknownReceiptUsesLifecycleMatches(t *testing.T) {
-	for _, matches := range []string{"0", "2"} {
-		report, err := RunHarness(HarnessOptions{ProjectRoot: t.TempDir(), Scenario: "unknown-receipt", LifecycleMatches: matches})
-		if err != nil {
-			t.Fatalf("unknown receipt matches=%s: %v", matches, err)
-		}
-		if len(report.RecoveryPlan) != 1 || report.RecoveryPlan[0].Action != protocol.RecoveryOperator || report.RecoveryPlan[0].LifecycleMatches != atoiTest(t, matches) {
-			t.Fatalf("unknown receipt matches=%s report=%+v", matches, report)
-		}
+func TestHarnessUnknownExecutionRetainsItsOriginalWriter(t *testing.T) {
+	report, err := RunHarness(HarnessOptions{ProjectRoot: t.TempDir(), Scenario: "unknown-receipt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Next) != 1 || report.Next[0].Kind != workflow.KindHostAction || len(report.Snapshot.State.ActiveAttempts()) != 1 {
+		t.Fatalf("unobservable execution lost its original writer: %+v", report)
 	}
 }
 
@@ -164,7 +159,7 @@ func TestHarnessDefinitionFixtureDeclaredness(t *testing.T) {
 		t.Fatal(err)
 	}
 	report, err := RunHarness(HarnessOptions{ProjectRoot: t.TempDir(), Scenario: "definition-declaredness", DefinitionFixture: fixture})
-	if err != nil || report.Metadata["declared"] != true || len(report.RecoveryPlan) != 1 || report.RecoveryPlan[0].Action != protocol.RecoveryAgent {
+	if err != nil || report.Metadata["declared"] != true || len(report.RecoveryPlan) != 1 || report.RecoveryPlan[0].Action != workflow.RecoveryAgent {
 		t.Fatalf("declared fixture = %+v err=%v", report, err)
 	}
 	data, _ = json.Marshal(map[string]any{"declared": false})
@@ -176,63 +171,34 @@ func TestHarnessDefinitionFixtureDeclaredness(t *testing.T) {
 	}
 }
 
-func atoiTest(t *testing.T, value string) int {
-	t.Helper()
-	if value == "2" {
-		return 2
-	}
-	return 0
-}
-
-func TestHarnessCapacityOneRefillsSecondEligibleTask(t *testing.T) {
+func TestHarnessCapacityOneLeavesSecondEligibleTaskQueued(t *testing.T) {
 	root := t.TempDir()
 	initial, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "capacity-refill", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(initial.Actions) != 1 || len(initial.Acceptances) != 0 || len(initial.Next) != 1 || initial.Next[0].Kind != decision.KindReady {
+	if len(initial.Actions) != 1 || len(initial.Acceptances) != 0 || len(initial.Next) != 1 || initial.Next[0].Kind != workflow.KindReady {
 		t.Fatalf("capacity initial report = %+v", initial)
 	}
-	if initial.Snapshot == nil || len(initial.Snapshot.State.Expected) != 2 || len(initial.Snapshot.State.PendingActions) != 1 {
-		t.Fatalf("capacity initial snapshot = %+v", initial.Snapshot)
-	}
-	var first protocol.PendingAction
-	for _, pending := range initial.Snapshot.State.PendingActions {
-		first = pending
-	}
-	spawn, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-spawn", EventID: "capacity-spawn-1", ActionID: first.ActionID, Provider: "fake-host", Correlation: first.AttemptID, Status: protocol.SpawnStatusSpawned})
-	if err != nil || len(spawn.Acceptances) != 1 || spawn.Acceptances[0].Kind != "SPAWN_RECEIPT" {
-		t.Fatalf("capacity spawn = %+v err=%v", spawn, err)
-	}
-	result, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-worker", EventID: "capacity-worker-result-1", ActionID: first.ActionID, Provider: "fake-host", Outcome: protocol.OutcomePass, PayloadDigest: "sha256:capacity-worker-result-1"})
-	if err != nil || len(result.Acceptances) != 1 || len(result.Acceptances[0].Refill) != 1 || len(result.Next) != 1 || result.Next[0].Kind != decision.KindReady {
-		t.Fatalf("capacity first result = %+v err=%v", result, err)
-	}
-	if result.Snapshot == nil || len(result.Snapshot.State.Expected) != 1 || len(result.Snapshot.State.PendingActions) != 1 || result.Snapshot.State.Expected[0].Step != "TASK_2" {
-		t.Fatalf("capacity refilled snapshot = %+v", result.Snapshot)
-	}
-	var second protocol.PendingAction
-	for _, pending := range result.Snapshot.State.PendingActions {
-		second = pending
-	}
-	spawn, err = RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-spawn", EventID: "capacity-spawn-2", ActionID: second.ActionID, Provider: "fake-host", Correlation: second.AttemptID, Status: protocol.SpawnStatusSpawned})
+	original, err := os.ReadFile(initial.StatePath)
 	if err != nil {
-		t.Fatalf("capacity second spawn: %v", err)
+		t.Fatal(err)
 	}
-	final, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-worker", EventID: "capacity-worker-result-2", ActionID: second.ActionID, Provider: "fake-host", Outcome: protocol.OutcomePass, PayloadDigest: "sha256:capacity-worker-result-2"})
-	if err != nil || len(final.Acceptances) != 1 || len(final.Next) != 1 || final.Next[0].Kind != decision.KindComplete {
-		t.Fatalf("capacity final result = %+v err=%v", final, err)
+	reopened, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "load"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if final.Snapshot == nil || len(final.Snapshot.State.Expected) != 0 || len(final.Snapshot.State.PendingActions) != 0 {
-		t.Fatalf("capacity final snapshot = %+v", final.Snapshot)
+	state := reopened.Snapshot.State
+	first, second := TaskKey("capacity", "TASK_1"), TaskKey("capacity", "TASK_2")
+	pending := state.PendingActions()
+	if !reflect.DeepEqual(state.Expected, []workflow.TaskKey{first, second}) || len(pending) != 1 ||
+		pending[initial.Actions[0].ActionID].Task != first || state.TaskStatusOf(first) != workflow.TaskIssued ||
+		state.TaskStatusOf(second) != workflow.TaskQueued || len(state.ActiveAttempts()) != 1 {
+		t.Fatalf("capacity one failed to leave the second eligible task waiting: expected=%v pending=%+v tasks=%+v", state.Expected, pending, state.Tasks)
 	}
-	replay, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-worker", EventID: "capacity-worker-result-1", ActionID: first.ActionID, Provider: "fake-host", Outcome: protocol.OutcomePass, PayloadDigest: "sha256:capacity-worker-result-1"})
-	if err != nil || len(replay.Acceptances) != 1 || replay.Acceptances[0].Status != "DUPLICATE" || len(replay.Next) != 0 {
-		t.Fatalf("capacity historical result replay = %+v err=%v", replay, err)
-	}
-	payloadReplay, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "submit-worker", EventID: "capacity-worker-result-payload-replay", ActionID: first.ActionID, Provider: "fake-host", Outcome: protocol.OutcomePass, PayloadDigest: "sha256:capacity-worker-result-1"})
-	if err != nil || len(payloadReplay.Acceptances) != 1 || payloadReplay.Acceptances[0].Status != "DUPLICATE" || len(payloadReplay.Next) != 0 {
-		t.Fatalf("capacity payload-level result replay = %+v err=%v", payloadReplay, err)
+	after, err := os.ReadFile(initial.StatePath)
+	if err != nil || !bytes.Equal(original, after) {
+		t.Fatal("reopen changed the capacity admission state", err)
 	}
 }
 
@@ -241,7 +207,7 @@ func TestHarnessResultBeforeReceiptSettlesAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Acceptances) != 2 || report.Acceptances[0].Status != "STAGED" || report.Recovery.Outcome != persistence.RecoveryClean {
+	if len(report.Acceptances) != 3 || report.Acceptances[0].Status != "STAGED" || report.Recovery.Outcome != persistence.RecoveryClean {
 		t.Fatalf("result-before-receipt report = %+v", report)
 	}
 	if report.Summary.PendingResults != 0 || report.Summary.Results != 1 || report.SideEffects["fakeHost.spawn"] != 1 {
@@ -263,7 +229,7 @@ func TestHarnessTerminalReplayUsesDurableSummaryWithoutWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(replay.Acceptances) != 1 || !reflect.DeepEqual(replay.Acceptances[0], terminal.Terminal.LastEventReceipt) || replay.Next[0].Kind != decision.KindComplete {
+	if len(replay.Acceptances) != 1 || !reflect.DeepEqual(replay.Acceptances[0], terminal.Terminal.LastEventReceipt) || replay.Next[0].Kind != workflow.KindComplete {
 		t.Fatalf("terminal replay = %+v", replay)
 	}
 	if _, err := os.Stat(terminal.StatePath); !os.IsNotExist(err) {
@@ -278,8 +244,8 @@ func TestHarnessTerminalReplayUsesDurableSummaryWithoutWrites(t *testing.T) {
 	if _, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "terminal-replay", PayloadDigest: "sha256:mismatch"}); err == nil {
 		t.Fatal("terminal event digest mismatch was accepted")
 	} else {
-		var rejected *protocol.RejectedError
-		if !errors.As(err, &rejected) || rejected.Code != protocol.CodeDuplicateEventMismatch {
+		var rejected *workflow.RejectedError
+		if !errors.As(err, &rejected) || rejected.Code != workflow.CodeDuplicateEventMismatch {
 			t.Fatalf("mismatch error = %v", err)
 		}
 	}
@@ -327,7 +293,7 @@ func TestHarnessTerminalSummaryRequiresVersionEnvelope(t *testing.T) {
 
 func TestHarnessReplaceAfterRecoveryPreservesFakeVCSCount(t *testing.T) {
 	root := t.TempDir()
-	crashed, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "fault", Fault: string(persistence.FaultReplaceAfter)})
+	crashed, err := RunHarness(HarnessOptions{ProjectRoot: root, Scenario: "fault", Fault: string(persistence.FaultExecuteAfter)})
 	if !errors.Is(err, persistence.ErrInjectedCrash) {
 		t.Fatalf("replace-after error = %v", err)
 	}
@@ -385,58 +351,50 @@ func TestHarnessInvalidEventsPreserveRevisionAndBytesOracle(t *testing.T) {
 		t.Fatalf("invalid event revisions = %v, want an unchanged revision pair", report.Revisions)
 	}
 	for _, issue := range report.Errors {
-		if issue.Code == protocol.CodeStaleFreshness {
+		if issue.Code == workflow.CodeStaleFreshness {
 			t.Fatalf("invalid event report included stale freshness error: %+v", issue)
 		}
 	}
 }
 
-func TestHarnessFailureRoutingTransientExhaustionOffersDecision(t *testing.T) {
+func TestHarnessFailureRoutingTransientFailureConsumesNoAttempt(t *testing.T) {
 	root := t.TempDir()
 	report, err := RunHarness(HarnessOptions{
 		ProjectRoot:  root,
 		Scenario:     "failure-routing",
-		FailureClass: string(authoring.FailureTransientEngine),
+		FailureClass: string(definition.FailureTransientEngine),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Metadata["retryPolicyMaxAttempts"] != 3 || report.Metadata["retryAttemptsExhausted"] != 3 {
-		t.Fatalf("transient retry counters = %+v, want 3/3", report.Metadata)
+	if report.Metadata["retryPolicyMaxAttempts"] != 3 {
+		t.Fatalf("transient retry policy = %+v, want 3", report.Metadata)
 	}
-	if got := report.Metadata["retryAttemptSequence"]; !reflect.DeepEqual(got, []int{1, 2, 3}) || report.Metadata["finalFailureKind"] != string(authoring.FailureTransientEngine) || report.Metadata["recoveryAction"] != string(protocol.RecoveryWait) {
+	// Host and connection failures consume no business attempt (formal-flow.md).
+	if got := report.Metadata["retryAttemptSequence"]; !reflect.DeepEqual(got, []int{0, 0, 0, 0}) {
 		t.Fatalf("transient retry trace = %+v", report.Metadata)
 	}
-	if len(report.RecoveryPlan) != 1 || report.RecoveryPlan[0].Action != protocol.RecoveryWait {
-		t.Fatalf("transient recovery plan = %+v, want one WAIT plan", report.RecoveryPlan)
+	if len(report.RecoveryPlan) != 1 || report.RecoveryPlan[0].Action != workflow.RecoveryRetryEffect {
+		t.Fatalf("transient recovery plan = %+v, want one RETRY_EFFECT plan", report.RecoveryPlan)
 	}
-	if len(report.Next) != 1 || report.Next[0].Kind != decision.KindAsk {
-		t.Fatalf("transient Next records = %+v, want one ASK record", report.Next)
+	if len(report.Next) != 1 || report.Next[0].Kind == workflow.KindAsk {
+		t.Fatalf("transient Next records = %+v, want the original work without an Ask", report.Next)
 	}
-	if report.SideEffects["spawn"] != 2 || report.SideEffects["initialSpawn"] != 1 || report.Metadata["newSpawns"] != 2 {
+	if report.SideEffects["spawn"] != 4 || report.SideEffects["initialSpawn"] != 1 || report.Metadata["newSpawns"] != 4 {
 		t.Fatalf("transient spawn accounting = sideEffects=%+v metadata=%+v", report.SideEffects, report.Metadata)
 	}
-	registry := definition.Registry()
-	step, err := authoring.NewAgentStep(authoring.Header{ID: "retry.worker", NodeID: "retry", DefinitionVersion: definition.Version}, authoring.IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out", Postconditions: []authoring.PredicateRef{{ID: "pred.review.post"}}}, authoring.AgentSpec{Handler: "engine.review.worker.v3", Reason: authoring.ReasonIndependentReview, ReviewSeries: authoring.ReviewSeriesUnaffiliated, Timeout: time.Minute, Retry: &authoring.RetryPolicy{MaxAttempts: 3}})
+	registry := testWorkflow.Registry()
+	step, err := definition.NewAgentStep(definition.Header{ID: "retry.worker", NodeID: "retry", DefinitionVersion: testWorkflow.Version}, definition.IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out", Postconditions: []definition.PredicateRef{{ID: "pred.review.post"}}}, definition.AgentSpec{Handler: "engine.review.worker.v3", Reason: definition.ReasonIndependentReview, ReviewSeries: definition.ReviewSeriesUnaffiliated, Timeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
-	compiled, err := compiler.Compile(&compiler.Definition{Version: definition.Version, EntryNode: "retry", Steps: []authoring.Step{step}}, registry)
+	compiled, err := definition.Compile(&definition.Definition{Version: testWorkflow.Version, EntryNode: "retry", Steps: []definition.Step{step}}, registry)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixture, err := NewProtocolFixtureWithDefinition(root, compiled, registry, 1)
 	if err != nil {
 		t.Fatal(err)
-	}
-	plan, _, err := fixture.Engine.Plan(protocol.Observation{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, _ := json.Marshal(plan.Next.Ask)
-	got, _ := json.Marshal(report.Next[0].Payload)
-	if plan.Next.Ask == nil || !bytes.Equal(want, got) {
-		t.Fatalf("reported Ask=%s actual=%s", got, want)
 	}
 	snapshot, err := fixture.Engine.Load()
 	if err != nil {
@@ -445,12 +403,12 @@ func TestHarnessFailureRoutingTransientExhaustionOffersDecision(t *testing.T) {
 	if !reflect.DeepEqual(snapshot.State, report.Snapshot.State) {
 		t.Fatal("report did not retain the actual persisted state")
 	}
-	ended := snapshot.State.EndedAttempts[runtime.TaskKey{Node: "retry", Step: "retry.worker"}]
-	if ended.Attempts != 3 || ended.MaxAttempts != 3 || !ended.RetryExhausted || len(snapshot.State.RejectedResults) != 3 {
-		t.Fatal("retry report disagrees with the original attempt/results")
+	attempt := snapshot.State.ActiveAttempts()[workflow.TaskKey{Node: "retry", Step: "retry.worker"}]
+	if attempt.BusinessFailures != 0 || attempt.BudgetExhausted() || len(snapshot.State.RejectedResults) != 4 {
+		t.Fatal("transient failures consumed the original attempt", attempt, snapshot.State.RejectedResults)
 	}
 	for _, rejected := range snapshot.State.RejectedResults {
-		if rejected.Payload.FailureClass != authoring.FailureTransientEngine || rejected.Payload.Outcome != protocol.OutcomeRuntimeError {
+		if rejected.Payload.FailureClass != definition.FailureTransientEngine || rejected.Payload.Outcome != workflow.OutcomeRuntimeError {
 			t.Fatal("retry report lost original failure content")
 		}
 	}
@@ -478,8 +436,8 @@ func TestHarnessRegisteredScenarioCensus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v\nreport=%+v", mode, err, report)
 			}
-			if len(report.RecoveryPlan) != 1 {
-				t.Fatalf("%s recovery plans = %+v", mode, report.RecoveryPlan)
+			if len(report.Snapshot.State.ActiveAttempts()) != 1 || report.Metadata["execution"] == nil {
+				t.Fatalf("%s lost its original business obligation: %+v", mode, report)
 			}
 		})
 	}
@@ -505,8 +463,7 @@ func TestHarnessNamedFaultCensus(t *testing.T) {
 		persistence.FaultIntentBefore, persistence.FaultIntentAfter,
 		persistence.FaultTempSyncBefore, persistence.FaultTempSyncAfter,
 		persistence.FaultExecuteBefore, persistence.FaultExecuteAfter,
-		persistence.FaultObserveBefore, persistence.FaultReconcileBefore,
-		persistence.FaultReplaceBefore, persistence.FaultReplaceAfter,
+		persistence.FaultObserveBefore,
 		persistence.FaultCommitResponseLost,
 	}
 	for _, point := range persistencePoints {
@@ -527,8 +484,8 @@ func TestHarnessNamedFaultCensus(t *testing.T) {
 		})
 	}
 	for _, point := range []persistence.FaultPoint{
-		persistence.FaultSpawnAfterAttach, persistence.FaultResultBeforeReceipt,
-		persistence.FaultSubmitResponseLost,
+		FaultSpawnAfterAttach, FaultResultBeforeReceipt,
+		FaultSubmitResponseLost,
 	} {
 		t.Run(string(point), func(t *testing.T) {
 			if _, err := RunHarness(HarnessOptions{ProjectRoot: t.TempDir(), Scenario: "fault", Fault: string(point)}); !errors.Is(err, ErrInjected) {

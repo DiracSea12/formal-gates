@@ -41,6 +41,7 @@ func nativeInstalledExecutable(product, executable string) string {
 }
 
 func nativeInstalledProductExecutable(product, executable, display, location, icon string) string {
+	display = strings.TrimSuffix(display, " (User)")
 	suffix := strings.TrimPrefix(display, product+" ")
 	if display != product && (suffix == display || len(suffix) == 0 || suffix[0] < '0' || suffix[0] > '9') {
 		return ""

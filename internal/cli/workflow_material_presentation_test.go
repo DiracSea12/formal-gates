@@ -9,10 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/runtime"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/harness"
+	"formal-gates/internal/host"
 )
 
 func TestRequirementConversationPresentsProblemAndCorrection(t *testing.T) {
@@ -21,58 +22,122 @@ func TestRequirementConversationPresentsProblemAndCorrection(t *testing.T) {
 	}
 	nativeReviewHome(t)
 	_, _, candidate := reviewRequirementCandidate(t)
-	body := workflowControlFeedbackText(candidate, false)
-	if !strings.Contains(body, "改法：Documented command explanation") || !strings.Contains(body, candidate.Run.Review.Actions[0].Candidates[0].Findings[0].Evidence.Message) {
-		t.Fatal("current problem or correction missing", body)
+	streams := reviewCodeModeCaller(t, candidate.Run)
+	streams.inlineConfirmation = &workflowInlineConfirmation{}
+	pending := requireWorkflowControlFeedback(streams, candidate, false)
+	view := workflowDisplayFrom(pending)
+	if view == nil {
+		t.Fatal("requirement did not wait for its native display", pending)
+	}
+	caller, err := workflowCaller(streams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := workflowInlineReceipts{}
+	published := receipts.publish(view, "confirm_control", json.RawMessage(`{"run":1,"candidate":1}`), streams.nativeMetadata, caller, harness.MCPToolResult{}, true)
+	display := published.Metadata[workflowConfirmationMetadata].(map[string]string)
+	body := display["body"]
+	finding := candidate.Run.Review.Actions[0].Candidates[0].Findings[0].Evidence
+	if finding.ActualError == "" || !strings.Contains(body, "问题："+finding.ActualError) || strings.Contains(body, "建议改法：") || !strings.Contains(body, "实际修改：Documented command explanation") {
+		t.Fatal("original practical problem or proposed correction missing", body)
 	}
 	for _, material := range candidate.Intake.Materials {
 		if strings.Contains(body, material.Content) || strings.Contains(body, material.Revision) {
 			t.Fatal("complete material or source hash leaked into required conversation")
 		}
 	}
-	for _, internal := range []string{"完整差异", "独立核验说明", "原定级理由", "Accept the original documentation concern", "原需求版本", "sha256:", candidate.Run.RunID} {
+	for _, internal := range []string{finding.Message, "完整差异", "独立核验说明", "原定级理由", "Accept the original documentation concern", "原需求版本", "sha256:", candidate.Run.RunID} {
 		if strings.Contains(body, internal) {
 			t.Fatal("internal verification or accumulated comments leaked", internal)
 		}
 	}
-	streams := reviewPresentedRequirementCaller(t, candidate, "本次问题与改法如下。\n\n"+strings.ReplaceAll(body, "\n", "\r\n\r\n"))
-	if err := requireWorkflowControlFeedback(streams, candidate, false); err != nil {
-		t.Fatal("blank-line formatting rejected the current presentation", err)
+	receipt, err := receipts.claim(display["receipt"], caller.Session, false, testDependencies())
+	if err != nil || receipt == nil {
+		t.Fatal("could not claim the native display of the original requirement", err)
 	}
-	if err := requireWorkflowReviewFeedback(streams, candidate.Run); err != nil {
-		t.Fatal("same current review was requested again", err)
+	streams.inlineConfirmation.receipt = receipt
+	if err := requireWorkflowControlFeedback(streams, candidate, false); err != nil || streams.inlineConfirmation.awaitingReceipt() {
+		t.Fatal("original requirement asked to display its body again after the receipt", err)
+	}
+	if replay, err := receipts.claim(display["receipt"], caller.Session, false, testDependencies()); err != nil || replay != nil {
+		t.Fatal("repeated native callback reopened the original decision", err)
 	}
 }
 
 func TestRequirementPresentationNamesAffectedWorkAndChild(t *testing.T) {
-	task := runtime.TaskKey{Node: "development", Step: "development.worker", Scope: "batch-one"}
-	work := protocol.RequirementWork{ActionID: "development-action", Task: task}
-	pkg := &protocol.RequirementDecisionPackage{
-		WorkDecisions: []protocol.RequirementWorkDecision{{Work: work, Disposition: protocol.RequirementWorkRedo}},
-		Children:      []protocol.ChildRequirementDecision{{SliceID: "checkout", CandidateDisposition: protocol.RequirementWorkRedo}},
+	task := workflow.TaskKey{Node: "development", Step: "development.worker", Scope: "batch-one"}
+	work := workflow.RequirementWork{ActionID: "development-action", Task: task, IssuedRevision: 1}
+	later := workflow.RequirementWork{ActionID: "later-action", Task: workflow.TaskKey{Node: "development", Step: "development.worker", Scope: "batch-two"}}
+	pkg := &workflow.RequirementDecisionPackage{
+		WorkDecisions: []workflow.RequirementWorkDecision{{Work: work, Disposition: workflow.RequirementWorkRedo}, {Work: later, Disposition: workflow.RequirementWorkRedo}},
+		Children: []workflow.ChildRequirementDecision{
+			{SliceID: "checkout", CandidateDisposition: workflow.RequirementWorkRedo},
+			{SliceID: "catalog", ReceiptDisposition: workflow.RequirementWorkRedo, EnteredMainline: true},
+			{SliceID: "search", ReceiptDisposition: workflow.RequirementWorkCarry, EnteredMainline: true},
+		},
 	}
-	candidate := facade.ControlCandidate{
-		Event: protocol.Event{Request: &protocol.RequestPayload{Control: protocol.ControlRequestRequirementChange, Package: pkg}},
-		Run: facade.Run{
-			DispatchBindings: map[string]protocol.WorkBinding{work.ActionID: {BatchID: "batch-one"}},
-			BusinessNodes:    []protocol.BusinessNode{{Kind: "development", Batch: "batch-one", Label: "结账功能实现"}},
+	candidate := app.ControlCandidate{
+		Event: workflow.Event{Request: &workflow.RequestPayload{Control: workflow.ControlRequestRequirementChange, Package: pkg}},
+		Run: app.Run{
+			DutyNames: map[workflow.TaskKey]string{task: "开发：结账功能", later.Task: "开发：优惠券"},
 		},
 	}
 	text := workflowControlFeedbackText(candidate, false)
-	for _, expected := range []string{"结账功能实现", "checkout", "验证候选"} {
+	for _, expected := range []string{"采用后重做「开发：结账功能」。", "采用后重做分片「checkout」的「验证候选」。"} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("affected operation missing %q: %s", expected, text)
 		}
 	}
+	const merged = "已合进主线，重新交付后会再次合入，主线整体重新验证；主线上已完成的返修保留。"
+	if !strings.Contains(text, "分片「catalog」"+merged) || strings.Count(text, merged) != 1 {
+		t.Fatalf("only a repeated slice on the main line merges again: %s", text)
+	}
 }
 
-func TestRequirementConversationRoutesCurrentCandidateWithoutReadingTranscript(t *testing.T) {
+func TestContinuationNamesItsNodeAndEveryAffectedWork(t *testing.T) {
+	review := workflow.TaskKey{Node: "validation", Step: "qa.review", Scope: "1:blackbox:1:"}
+	names := map[workflow.TaskKey]string{review: "黑盒用例审查"}
+	redo := []workflow.RequirementWorkDecision{{Work: workflow.RequirementWork{ActionID: "review-action", Task: review, IssuedRevision: 1}, Disposition: workflow.RequirementWorkRedo}}
+	for _, test := range []struct {
+		name    string
+		preview workflow.NodeContinuationPreview
+		want    string
+	}{
+		{"nothing redone", workflow.NodeContinuationPreview{},
+			"从「黑盒用例设计」继续流程。\n本次操作：从所选节点继续。本次只登记，随后由你决定是否执行。\n影响：其他工作保留。"},
+		{"later work redone", workflow.NodeContinuationPreview{Work: redo, Effects: []string{"original-effect"}},
+			"从「黑盒用例设计」继续流程。\n本次操作：从所选节点继续。本次只登记，随后由你决定是否执行。\n影响：重做「黑盒用例审查」。取消 1 项尚未完成的宿主操作。其他工作保留。"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.preview.To = workflow.BusinessNode{ID: "qa-design:blackbox", Kind: "qa-design", Label: "黑盒用例设计"}
+			candidate := app.ControlCandidate{Run: app.Run{DutyNames: names}, Continuation: &test.preview, Event: workflow.Event{Request: &workflow.RequestPayload{
+				Control: workflow.ControlContinueNode, Options: []workflow.AskOption{{ID: "approve", Label: "从所选节点继续"}, {ID: "decline", Label: "保留当前流程"}},
+			}}}
+			item := workflowControlPresentation(candidate, false)
+			if text := item.text(); text != test.want {
+				t.Fatalf("got %s\nwant %s", text, test.want)
+			}
+			message, err := item.card()
+			if err != nil || message != "确认继续节点\n\n从「黑盒用例设计」继续流程。本次只登记，随后由你决定是否执行。" {
+				t.Fatal("the form did not name the selected node", message, err)
+			}
+		})
+	}
+}
+
+func TestRequirementDisplayReceiptBindsOriginalMaterial(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	nativeReviewHome(t)
 	root, f, original := reviewRequirementCandidate(t)
 	body := workflowControlFeedbackText(original, false)
+	streams := reviewConversationCaller(t, original.Run)
+	streams.inlineConfirmation = &workflowInlineConfirmation{}
+	view := workflowDisplayFrom(requireWorkflowControlFeedback(streams, original, false))
+	if view == nil || view.body != body {
+		t.Fatal("original requirement cannot prepare its full confirmation")
+	}
 	path := filepath.Join(root, "requirements.md")
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -87,58 +152,36 @@ func TestRequirementConversationRoutesCurrentCandidateWithoutReadingTranscript(t
 		t.Fatal("fixture did not create same wording with a different original version")
 	}
 	before := snapshotEngineRunTree(t, root, current.Run.RunID)
-	for _, scenario := range []string{"current", "old version", "foreign run", "foreign tool", "cropped response", "tool output only", "message before output", "after caller", "source after message", "wrong caller"} {
-		t.Run(scenario, func(t *testing.T) {
-			source := workflowControlFeedbackSource(current, false)
-			if scenario == "old version" {
-				source = workflowControlFeedbackSource(original, false)
-			}
-			if scenario == "foreign run" {
-				source["runId"] = "another-run"
-			}
-			streams := reviewPresentedSourceCaller(t, current.Run, append(workflowReviewFeedbackSources(current.Run), source), body)
-			transcript := filepath.Join(current.Run.Settings.Values.Native["codexConfigRoot"], "sessions", "2026", "10", "25", "rollout-feedback-"+feedbackParent+".jsonl")
-			data, err := os.ReadFile(transcript)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-			switch scenario {
-			case "foreign tool":
-				lines[3] = strings.Replace(lines[3], `"name":"exec"`, `"name":"unrelated_tool"`, 1)
-			case "cropped response":
-				lines[4] = strings.Replace(lines[4], `structuredContent`, `view`, 1)
-			case "tool output only":
-				lines = append(lines[:5], lines[6:]...)
-			case "message before output", "source after message":
-				lines[4], lines[5] = lines[5], lines[4]
-			case "after caller":
-				lines[5], lines[6] = lines[6], lines[5]
-			case "wrong caller":
-				streams.nativeMetadata = json.RawMessage(`{"itemId":"other-item","callId":"other","x-codex-turn-metadata":{"thread_id":"` + feedbackParent + `","turn_id":"review-turn"}}`)
-			}
-			mustWriteCLI(t, transcript, strings.Join(lines, "\n")+"\n")
-			err = requireWorkflowControlFeedback(streams, current, false)
-			if scenario != "old version" && scenario != "foreign run" {
-				if err != nil {
-					t.Fatal("current routing depended on display transcript or caller metadata", err)
-				}
-			} else {
-				var required *workflowControlFeedbackRequired
-				if !errors.As(err, &required) {
-					t.Fatal("a different current candidate was selected by an old route", err)
-				}
-			}
-			if !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.Run.RunID)) {
-				t.Fatal("presentation wrote workflow state")
-			}
-		})
+	streams.inlineConfirmation.receipt = &workflowInlineReceipt{run: view.run, marker: view.marker}
+	if err := requireWorkflowControlFeedback(streams, current, false); err == nil || workflowDisplayFrom(err) != nil {
+		t.Fatal("the original receipt accepted a different requirement version with identical wording", err)
 	}
-	if _, _, err := f.SubmitUserControl(original, func(any) error { return nil }); err == nil {
+	streams.inlineConfirmation.receipt = nil
+	updated := workflowDisplayFrom(requireWorkflowControlFeedback(streams, current, false))
+	if updated == nil || updated.body != body || updated.marker == view.marker {
+		t.Fatal("the revised material cannot prepare its own confirmation")
+	}
+	if _, _, err := f.SubmitUserControl(host.Call{}, original, func(any) error { return nil }); err == nil {
 		t.Fatal("old material candidate was accepted after the actual source changed")
 	}
 	if _, recorded, err := f.RecordedControl(original); err != nil || recorded || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, current.Run.RunID)) {
 		t.Fatal("rejected stale candidate changed the original state", recorded, err)
+	}
+}
+
+func TestDisplayedRevisionFollowsItsEffect(t *testing.T) {
+	source := func(result, disposition string) map[string]string {
+		work := workflow.RequirementWorkDecision{Work: workflow.RequirementWork{ActionID: "develop", ResultDigest: result}, Disposition: disposition}
+		pkg := workflow.RequirementDecisionPackage{CandidateRevision: "revised", WorkDecisions: []workflow.RequirementWorkDecision{work}}
+		pending := app.PendingAskFace{RequestID: "revision", Control: workflow.ControlRequestRequirementChange, Package: &pkg}
+		return workflowControlFeedbackSource(app.ControlCandidate{Run: app.Run{RunID: "run", PendingRequirementAsk: &pending}}, false)
+	}
+	displayed := source("", workflow.RequirementWorkCarry)
+	if !reflect.DeepEqual(displayed, source("finished", workflow.RequirementWorkCarry)) {
+		t.Fatal("finished work would show the same revision again")
+	}
+	if reflect.DeepEqual(displayed, source("", workflow.RequirementWorkRedo)) {
+		t.Fatal("a wider redo scope kept the earlier explanation")
 	}
 }
 
@@ -147,8 +190,8 @@ func TestRequirementConversationReusesOriginalPackageDuringRecovery(t *testing.T
 		return
 	}
 	nativeReviewHome(t)
-	root, f, request := reviewRequirementCandidate(t)
-	if _, _, err := f.SubmitUserControl(request, func(any) error { return nil }); err != nil {
+	root, f, request := pendingReviewRequirementCandidate(t)
+	if _, _, err := f.SubmitUserControl(host.Call{}, request, func(any) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	preview, err := f.PendingRequirementPreview()
@@ -157,7 +200,13 @@ func TestRequirementConversationReusesOriginalPackageDuringRecovery(t *testing.T
 	}
 	text := workflowControlFeedbackText(preview, false)
 	source := workflowControlFeedbackSource(preview, false)
-	reopened, err := facade.Open(root, preview.Run.RunID)
+	streams := reviewConversationCaller(t, preview.Run)
+	streams.inlineConfirmation = &workflowInlineConfirmation{}
+	view := workflowDisplayFrom(requireWorkflowControlFeedback(streams, preview, false))
+	if view == nil || view.body != text {
+		t.Fatal("original pending package did not prepare its full confirmation")
+	}
+	reopened, err := testDependencies().Open(root, preview.Run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,22 +217,18 @@ func TestRequirementConversationReusesOriginalPackageDuringRecovery(t *testing.T
 	if !reflect.DeepEqual(source, workflowControlFeedbackSource(restored, false)) || text != workflowControlFeedbackText(restored, false) {
 		t.Fatal("recovery changed the original decision source")
 	}
-	for range 2 {
-		streams := reviewPresentedSourceCaller(t, restored.Run, append(workflowReviewFeedbackSources(restored.Run), source), text)
-		if err := requireWorkflowControlFeedback(streams, restored, false); err != nil {
-			t.Fatal("original displayed package was requested again", err)
-		}
-	}
-	decision, err := reopened.PrepareControl(facade.ControlInput{Ask: 1, Choice: "abort", Reason: "Keep confirmed requirements"})
+	decision, err := reopened.PrepareControl(app.ControlInput{Ask: 1, Choice: "proceed", Reason: "Adopt the revision"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	streams := reviewPresentedSourceCaller(t, decision.Run, append(workflowReviewFeedbackSources(decision.Run), source), text)
-	var required *workflowControlFeedbackRequired
-	if err := requireWorkflowControlFeedback(streams, decision, false); !errors.As(err, &required) {
+	streams.inlineConfirmation.receipt = &workflowInlineReceipt{run: view.run, marker: view.marker}
+	if err := requireWorkflowControlFeedback(streams, decision, false); err == nil || workflowDisplayFrom(err) != nil {
 		t.Fatal("a package preview authorized a different selected operation", err)
 	}
-	if decision.Run.PendingAsks[0].Control != protocol.ControlRequestRequirementChange {
+	if err := requireWorkflowControlFeedback(streams, restored, false); err != nil || streams.inlineConfirmation.awaitingReceipt() {
+		t.Fatal("recovered package did not consume its original receipt", err)
+	}
+	if decision.Run.PendingAsks[0].Control != workflow.ControlRequestRequirementChange {
 		t.Fatal("fixture lost original pending requirement Ask")
 	}
 }
@@ -195,62 +240,33 @@ func TestWorkflowPresentationRoutingDoesNotReadYieldedTranscript(t *testing.T) {
 	nativeReviewHome(t)
 	_, _, candidate := reviewRequirementCandidate(t)
 	body := workflowControlFeedbackText(candidate, false)
-	for _, scenario := range []string{"linked wait", "repeated wait", "unlinked wait", "wrong cell", "message before wait output", "cropped output", "json string output"} {
-		t.Run(scenario, func(t *testing.T) {
-			streams := reviewPresentedRequirementCaller(t, candidate, body)
-			path := filepath.Join(candidate.Run.Settings.Values.Native["codexConfigRoot"], "sessions", "2026", "10", "25", "rollout-feedback-"+feedbackParent+".jsonl")
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-			var completed map[string]any
-			if err := json.Unmarshal([]byte(lines[4]), &completed); err != nil {
-				t.Fatal(err)
-			}
-			payload := completed["payload"].(map[string]any)
-			payload["type"], payload["call_id"] = "function_call_output", "feedback-wait-call"
-			if scenario == "cropped output" {
-				outputs := payload["output"].([]any)
-				block := outputs[0].(map[string]any)
-				block["text"] = "Warning: truncated output\n" + block["text"].(string)
-			}
-			if scenario == "json string output" {
-				payload["output"] = string(mustJSON(t, payload["output"]))
-			}
-			if scenario == "unlinked wait" {
-				lines[3] = strings.Replace(lines[3], `"name":"exec"`, `"name":"unrelated_tool"`, 1)
-			}
-			cell := "54"
-			if scenario == "wrong cell" {
-				cell = "another-cell"
-			}
-			row := func(payload any) string {
-				return string(mustJSON(t, map[string]any{"type": "response_item", "payload": payload}))
-			}
-			meta := map[string]string{"turn_id": "review-turn"}
-			yielded := row(map[string]any{"type": "custom_tool_call_output", "call_id": "feedback-source-call", "output": "Script running with cell ID 54\nWall time 1.0 seconds\nOutput:\n", "internal_chat_message_metadata_passthrough": meta})
-			wait := row(map[string]any{"type": "function_call", "call_id": "feedback-wait-call", "name": "wait", "arguments": string(mustJSON(t, map[string]string{"cell_id": cell})), "internal_chat_message_metadata_passthrough": meta})
-			output := string(mustJSON(t, completed))
-			facts := append([]string(nil), lines[:4]...)
-			facts = append(facts, yielded, wait)
-			if scenario == "repeated wait" {
-				facts = append(facts, row(map[string]any{"type": "function_call_output", "call_id": "feedback-wait-call", "output": "Script running with cell ID 54\n", "internal_chat_message_metadata_passthrough": meta}))
-				payload["call_id"] = "feedback-wait-complete"
-				output = string(mustJSON(t, completed))
-				facts = append(facts, row(map[string]any{"type": "function_call", "call_id": "feedback-wait-complete", "name": "functions.wait", "arguments": string(mustJSON(t, map[string]string{"cell_id": cell})), "internal_chat_message_metadata_passthrough": meta}))
-			}
-			if scenario == "message before wait output" {
-				facts = append(facts, lines[5], output)
-			} else {
-				facts = append(facts, output, lines[5])
-			}
-			facts = append(facts, lines[6])
-			mustWriteCLI(t, path, strings.Join(facts, "\n")+"\n")
-			err = requireWorkflowControlFeedback(streams, candidate, false)
-			if err != nil {
-				t.Fatal("presentation routing depended on the yielded transcript", err)
-			}
-		})
+	streams := reviewPresentedRequirementCaller(t, candidate, body)
+	path := filepath.Join(candidate.Run.Settings.Values.Native["codexConfigRoot"], "sessions", "2026", "10", "25", "rollout-feedback-"+feedbackParent+".jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var completed map[string]any
+	if err := json.Unmarshal([]byte(lines[4]), &completed); err != nil {
+		t.Fatal(err)
+	}
+	payload := completed["payload"].(map[string]any)
+	payload["type"], payload["call_id"] = "function_call_output", "feedback-wait-call"
+	row := func(payload map[string]any) string {
+		payload["internal_chat_message_metadata_passthrough"] = map[string]string{"turn_id": "review-turn"}
+		return string(mustJSON(t, map[string]any{"type": "response_item", "payload": payload}))
+	}
+	facts := append(lines[:4:4],
+		row(map[string]any{"type": "custom_tool_call_output", "call_id": "feedback-source-call", "output": "Script running with cell ID 54\nWall time 1.0 seconds\nOutput:\n"}),
+		row(map[string]any{"type": "function_call", "call_id": "feedback-wait-call", "name": "wait", "arguments": `{"cell_id":"54"}`}),
+		string(mustJSON(t, completed)),
+	)
+	facts = append(facts, lines[5:]...)
+	mustWriteCLI(t, path, strings.Join(facts, "\n")+"\n")
+	var required *workflowControlFeedbackRequired
+	err = requireWorkflowControlFeedback(streams, candidate, false)
+	if !errors.As(err, &required) || required.feedback != body || !strings.Contains(required.problem, "未取得本次正文的原生显示回执") {
+		t.Fatal("a completed transcript must leave the original decision waiting for a native display receipt", err)
 	}
 }

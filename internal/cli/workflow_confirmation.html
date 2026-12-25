@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>流程确认</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; }
+  pre { margin: 0; padding: 12px; font: 14px/1.5 system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<pre></pre>
+<script>
+  const body = document.querySelector("pre");
+  const sent = new Set();
+  let shown;
+  let visible = false;
+  let initialized = false;
+  function send(method, params, id) {
+    parent.postMessage({jsonrpc: "2.0", method, params, ...(id === undefined ? {} : {id})}, "*");
+  }
+  function resize() {
+    send("ui/notifications/size-changed", {
+      width: document.documentElement.clientWidth, height: body.getBoundingClientRect().height,
+    });
+  }
+  function observeDisplay() {
+    const current = shown;
+    if (!current || sent.has(current.receipt) || !visible || document.visibilityState !== "visible") return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (shown !== current || sent.has(current.receipt) || !visible ||
+          document.visibilityState !== "visible" || body.textContent !== current.body) return;
+      sent.add(current.receipt);
+      send("tools/call", {name: "record_confirmation_display", arguments: {receipt: current.receipt}}, current.receipt);
+    }));
+  }
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    observeDisplay();
+  });
+  observer.observe(body);
+  new ResizeObserver(() => { if (initialized) resize(); }).observe(body);
+  document.addEventListener("visibilitychange", observeDisplay);
+  addEventListener("message", ({source, data}) => {
+    if (source !== parent || data?.jsonrpc !== "2.0") return;
+    if (data.id === "initialize" && data.result) {
+      initialized = true;
+      send("ui/notifications/initialized", {});
+      return;
+    }
+    if (data.method === "ui/resource-teardown") {
+      shown = undefined;
+      observer.disconnect();
+      parent.postMessage({jsonrpc: "2.0", id: data.id, result: {}}, "*");
+      return;
+    }
+    const currentReply = data.id === shown?.receipt && sent.has(data.id);
+    const result = data.method === "ui/notifications/tool-result" ? data.params : currentReply ? data.result : null;
+    if (currentReply && (data.error || result?.isError)) {
+      const message = data.error?.message || result?.content?.filter(item => item.type === "text").map(item => item.text).join("\n");
+      body.textContent = `${shown.body}\n\n${message || "原确认未完成。"}`;
+      resize();
+      return;
+    }
+    const candidate = result?._meta?.["formal-gates/confirmation"];
+    if (!candidate?.body || !candidate.receipt || sent.has(candidate.receipt)) return;
+    shown = candidate;
+    body.textContent = candidate.body;
+    resize();
+    observeDisplay();
+  });
+  send("ui/initialize", {
+    appInfo: {name: "formal-gates", version: "1"},
+    appCapabilities: {},
+    protocolVersion: "2026-01-26",
+  }, "initialize");
+</script>
+</html>

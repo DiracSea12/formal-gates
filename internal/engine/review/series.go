@@ -3,13 +3,45 @@ package review
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
-	"formal-gates/internal/engine/encoder"
+	"formal-gates/internal/engine/definition"
 )
 
 // ---- 容量与轮数投影 ----
+
+func (s Series) Completed() int {
+	return completedRounds(s)
+}
+func (s Series) CurrentLimit() int {
+	return s.AutomaticLimit + len(s.Authorizations)
+}
+func (s Series) RemainingAutomatic() int {
+	return max(0, s.AutomaticLimit-s.LimitedRounds())
+}
+func (s Series) RemainingCapacity() int {
+	return s.RemainingAutomatic() + unoccupiedAuthorizations(s)
+}
+func (s Series) ExtraAuthorized() int {
+	return len(s.Authorizations)
+}
+func (s Series) NextRoundRequirement() string {
+	return nextRoundRequirement(s)
+}
+
+// LimitedRounds counts the completed rounds that consume the automatic limit:
+// those admitted since the latest user-initiated requirement redo.
+func (s Series) LimitedRounds() int {
+	count := 0
+	for _, candidate := range s.RawCandidates {
+		if candidate.Completeness == completenessComplete && !ResultExcluded(s, candidate.ResultDigest) && s.DispatchRounds[candidate.DispatchID].Revision >= s.RoundEpoch {
+			count++
+		}
+	}
+	return count
+}
 
 // completedRounds 从不可变候选集合投影已完成语义轮数：仅 COMPLETE 且未被
 // 整轮失效回执排除的候选计一轮。finding 后续的确认、驳回、改严重度或
@@ -67,14 +99,12 @@ func availableAuthorization(s Series) (int, bool) {
 	return 0, false
 }
 
-// bindableAuthorization 返回第一个可承载背书绑定的授权下标；没有时第二
-// 返回值为 false。可承载的槽是干净槽：既无有效结果占用，也不承载任何
-// 在途派发（"在途"＝未落定，判定谓词由协议层传入——见协议层 liveDispatch）。
-// 超额轮签发与换新继承共用此选槽规则：每个在途派发独占其授权槽。
-func bindableAuthorization(s Series, live func(dispatchID string) bool) (int, bool) {
+// bindableAuthorization selects the first slot free of results and in-flight
+// dispatches. The issuance transaction supplies the current dispatch facts.
+func bindableAuthorization(s Series, inFlight map[string]bool) (int, bool) {
 	occupied := OccupiedAuthorizationIDs(s)
 	for index, authorization := range s.Authorizations {
-		if !occupied[authorization.ID] && !slices.ContainsFunc(authorization.DispatchIDs, live) {
+		if !occupied[authorization.ID] && !slices.ContainsFunc(authorization.DispatchIDs, func(id string) bool { return inFlight[id] }) {
 			return index, true
 		}
 	}
@@ -108,7 +138,7 @@ func ResultExcluded(s Series, resultDigest string) bool {
 // 授权；存在空槽授权→可直接使用；否则须用户决定（typed Ask，不由本包
 // 触发）。
 func nextRoundRequirement(s Series) string {
-	if s.Completed < s.AutomaticLimit {
+	if s.LimitedRounds() < s.AutomaticLimit {
 		return nextRequirementAutomatic
 	}
 	if _, ok := availableAuthorization(s); ok {
@@ -117,18 +147,8 @@ func nextRoundRequirement(s Series) string {
 	return nextRequirementUser
 }
 
-// refresh derives capacity from the review ledgers. RemainingCapacity counts
-// automatic slots plus unoccupied authorizations; protocol planning combines
-// it with the outstanding obligation and live dispatches to decide readiness.
-// FirstPass latches the first effective PASS and never rolls back.
+// refresh latches the first effective PASS and never rolls back.
 func refresh(s *Series) {
-	s.Completed = completedRounds(*s)
-	s.CurrentLimit = s.AutomaticLimit + len(s.Authorizations)
-	s.RemainingAutomatic = max(0, s.AutomaticLimit-s.Completed)
-	s.RemainingCapacity = max(0, s.AutomaticLimit-s.Completed) + unoccupiedAuthorizations(*s)
-	s.ExtraAuthorized = len(s.Authorizations)
-	s.ExtraConsumed = occupiedExtraAuthorizations(*s)
-	s.NextRoundRequirement = nextRoundRequirement(*s)
 	if !s.FirstPass && s.Effective.Status == statusPass {
 		s.FirstPass = true
 	}
@@ -205,8 +225,13 @@ func Effective(s Series, revision int) EffectiveStatus {
 // EffectiveRevision 取最新的 adjudication 或 correction；severity 仅被
 // RESEVERITIZE 改写，否则保持原始值。
 func EffectiveFindingDecision(s Series, resultDigest string, finding Finding) (decision, severity, source string) {
+	decision, severity, source, _ = findingDecision(s, resultDigest, finding)
+	return
+}
+
+func findingDecision(s Series, resultDigest string, finding Finding) (decision, severity, source string, latestRevision int) {
 	severity = finding.Severity
-	latestRevision := -1
+	latestRevision = -1
 	for _, adjudication := range s.Adjudications {
 		if adjudication.ResultDigest == resultDigest && adjudication.FindingID == finding.ID && adjudication.EffectiveRevision > latestRevision {
 			decision, source, latestRevision = adjudication.Decision, adjudication.ID, adjudication.EffectiveRevision
@@ -223,18 +248,18 @@ func EffectiveFindingDecision(s Series, resultDigest string, finding Finding) (d
 			}
 		}
 	}
-	return decision, severity, source
+	return
 }
 
-// SettledFindings carries only user-disposed, non-excluded evidence. Repeated
-// stable IDs retain the latest actual decision in their original display order.
+// SettledFindings supplies the decisions that can guide downstream review work.
+// Repeated stable IDs retain the latest decision in their original display order.
 func SettledFindings(set Set) []SettledFinding {
 	values := []SettledFinding{}
 	for _, action := range []Action{ProductReview, StartReadiness} {
 		series, _ := set.Series(action)
 		values = append(values, findingDispositions(series, "", false)...)
 	}
-	return values
+	return slices.DeleteFunc(values, func(finding SettledFinding) bool { return finding.advisoryOnly })
 }
 
 // findingDispositions selects each stable finding's latest actual user decision
@@ -247,28 +272,18 @@ func findingDispositions(series Series, requirementRevision string, includeUndis
 		if ResultExcluded(series, candidate.ResultDigest) || requirementRevision != "" && candidate.RequirementRevision != requirementRevision {
 			continue
 		}
+		advisoryOnly := !series.ReportRequiresDisposition(candidate)
 		for _, finding := range candidate.Findings {
-			decision, severity, source := EffectiveFindingDecision(series, candidate.ResultDigest, finding)
+			decision, severity, source, revision := findingDecision(series, candidate.ResultDigest, finding)
 			if source == "" && !includeUndisposed {
 				continue
-			}
-			reason, revision := "", 0
-			for _, item := range series.Adjudications {
-				if item.ID == source {
-					reason, revision = item.Reason, item.EffectiveRevision
-				}
-			}
-			for _, item := range series.Corrections {
-				if item.ID == source {
-					reason, revision = item.Reason, item.EffectiveRevision
-				}
 			}
 			prior, exists := selected[finding.ID]
 			if exists && prior.revision >= revision {
 				continue
 			}
 			finding.Locations = slices.Clone(finding.Locations)
-			value := SettledFinding{Action: series.Action, RequirementRevision: candidate.RequirementRevision, Finding: finding, Decision: decision, EffectiveSeverity: severity, Reason: reason}
+			value := SettledFinding{Action: series.Action, RequirementRevision: candidate.RequirementRevision, Finding: finding, Decision: decision, EffectiveSeverity: severity, advisoryOnly: advisoryOnly}
 			if exists {
 				values[prior.position] = value
 			} else {
@@ -285,19 +300,41 @@ func findingDispositions(series Series, requirementRevision string, includeUndis
 // LatestDecisionID 返回 (resultDigest, findingID) 当前最新决定的 ID；无任何
 // 决定时为空。纠正的 supersedes 必须精确命中它。
 func LatestDecisionID(s Series, resultDigest, findingID string) string {
-	latestID := ""
-	latestRevision := -1
-	for _, adjudication := range s.Adjudications {
-		if adjudication.ResultDigest == resultDigest && adjudication.FindingID == findingID && adjudication.EffectiveRevision > latestRevision {
-			latestID, latestRevision = adjudication.ID, adjudication.EffectiveRevision
+	_, _, source := EffectiveFindingDecision(s, resultDigest, Finding{ID: findingID})
+	return source
+}
+
+// ReportRequiresDisposition reports whether an original report contains a
+// P0, P1, or P2 at its effective severity. The entire report shares that decision.
+func (s Series) ReportRequiresDisposition(candidate RawCandidate) bool {
+	return slices.ContainsFunc(candidate.Findings, func(finding Finding) bool {
+		_, severity, _ := EffectiveFindingDecision(s, candidate.ResultDigest, finding)
+		return severity == "P0" || severity == "P1" || severity == "P2"
+	})
+}
+
+// CurrentDispositionFindings yields findings that require disposition or an
+// adopted remedy, in their original candidate and finding order.
+func (s Series) CurrentDispositionFindings() iter.Seq2[FindingSource, Finding] {
+	return func(yield func(FindingSource, Finding) bool) {
+		for report, candidate := range s.RawCandidates {
+			if candidate.RequirementRevision != s.Effective.RequirementRevision || ResultExcluded(s, candidate.ResultDigest) || !s.ReportRequiresDisposition(candidate) {
+				continue
+			}
+			for position, finding := range candidate.Findings {
+				if !yield(FindingSource{RawCandidate: candidate, CandidatePosition: report + 1, FindingPosition: position + 1}, finding) {
+					return
+				}
+			}
 		}
 	}
-	for _, correction := range s.Corrections {
-		if correction.ResultDigest == resultDigest && correction.FindingID == findingID && correction.EffectiveRevision > latestRevision {
-			latestID, latestRevision = correction.ID, correction.EffectiveRevision
-		}
-	}
-	return latestID
+}
+
+// FindingSource preserves the original one-based positions in a review series.
+type FindingSource struct {
+	RawCandidate
+	CandidatePosition int
+	FindingPosition   int
 }
 
 // HasConfirmedBlocking 报告 series 是否存在"已确认阻塞"的 finding：有效
@@ -306,16 +343,10 @@ func LatestDecisionID(s Series, resultDigest, findingID string) string {
 // 前移后，旧 revision 下确认的阻塞不再拦新轮（§7.1.2 的新鲜复审义务由
 // 换 revision 解除）；未被裁决的 P0/P1 只阻塞 effective，不构成确认。
 func HasConfirmedBlocking(s Series) bool {
-	revision := s.Effective.RequirementRevision
-	for _, candidate := range s.RawCandidates {
-		if candidate.RequirementRevision != revision || ResultExcluded(s, candidate.ResultDigest) {
-			continue
-		}
-		for _, finding := range candidate.Findings {
-			decision, severity, _ := EffectiveFindingDecision(s, candidate.ResultDigest, finding)
-			if (decision == decisionConfirm || decision == decisionReseveritize) && blockingSeverity(severity) {
-				return true
-			}
+	for candidate, finding := range s.CurrentDispositionFindings() {
+		decision, severity, _ := EffectiveFindingDecision(s, candidate.ResultDigest, finding)
+		if acceptedBlocking(decision, severity) {
+			return true
 		}
 	}
 	return false
@@ -326,15 +357,38 @@ func HasConfirmedBlocking(s Series) bool {
 // revision；合法 carry 保留其原 revision。同一稳定 finding 使用真正最新
 // 用户决定，发现项驱动的需求修订以它核对来源标签与裁决的一致性。
 func FindingDecision(set Set, findingDigest string) (action Action, decision, severity string, ok bool) {
+	finding, found := currentFindingDisposition(set, findingDigest)
+	return finding.Action, finding.Decision, finding.EffectiveSeverity, found
+}
+
+// AdvisoryOnlyFinding identifies a current finding whose original report only
+// contains P3 suggestions. Its recorded user decisions remain review evidence.
+func AdvisoryOnlyFinding(set Set, findingDigest string) bool {
+	finding, found := currentFindingDisposition(set, findingDigest)
+	return found && finding.advisoryOnly
+}
+
+func currentFindingDisposition(set Set, findingDigest string) (SettledFinding, bool) {
 	for _, action := range []Action{ProductReview, StartReadiness} {
 		series, _ := set.Series(action)
 		for _, finding := range findingDispositions(series, series.Effective.RequirementRevision, true) {
 			if finding.Finding.Digest == findingDigest {
-				return action, finding.Decision, finding.EffectiveSeverity, true
+				return finding, true
 			}
 		}
 	}
-	return "", "", "", false
+	return SettledFinding{}, false
+}
+
+// BlockingAction returns the review series that must be revisited when the
+// accepted revision addresses the given blocking finding.
+func BlockingAction(set Set, findingDigest string) (Action, bool) {
+	action, decision, severity, found := FindingDecision(set, findingDigest)
+	return action, found && acceptedBlocking(decision, severity)
+}
+
+func acceptedBlocking(decision, severity string) bool {
+	return (decision == decisionConfirm || decision == decisionReseveritize) && blockingSeverity(severity)
 }
 
 // candidateByDigest 按 result digest 查找候选。
@@ -484,7 +538,7 @@ func normalizeOperatorVerification(input OperatorVerification) (OperatorVerifica
 // SHA-256 形态。
 func digestValue(value any) string {
 	data, _ := json.Marshal(value)
-	return encoder.Digest(data)
+	return definition.Digest(data)
 }
 
 // shortDigest 取摘要十六进制部分的前 16 位作为短身份。
@@ -496,7 +550,7 @@ func shortDigest(digest string) string {
 	return sum[:16]
 }
 
-// findingDigest 绑定 finding 的十个内容字段（空 Locations 归一为 nil 保持
+// findingDigest 绑定 finding 的内容字段（空 Locations 归一为 nil 保持
 // 编码确定性）；ID 与 Digest 均由它派生，与后续处置无关。
 func findingDigest(finding Finding) string {
 	locations := finding.Locations
@@ -507,7 +561,9 @@ func findingDigest(finding Finding) string {
 		Severity, SeverityRationale, Category, Requirement, NormalPath, ActualError, DeferralImpact, Message string
 		Verification                                                                                         FindingVerification
 		Locations                                                                                            []string
-	}{finding.Severity, finding.SeverityRationale, finding.Category, finding.Requirement, finding.NormalPath, finding.ActualError, finding.DeferralImpact, finding.Message, finding.Verification, locations})
+		Title                                                                                                string `json:"Title,omitempty"`
+		SuggestedChange                                                                                      string `json:"SuggestedChange,omitempty"`
+	}{finding.Severity, finding.SeverityRationale, finding.Category, finding.Requirement, finding.NormalPath, finding.ActualError, finding.DeferralImpact, finding.Message, finding.Verification, locations, finding.Title, finding.SuggestedChange})
 }
 
 // candidateDigest 绑定 runID、动作、派发、需求 revision、raw 状态、消息与

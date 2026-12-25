@@ -1,27 +1,25 @@
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { apply } from '../dsh_plugin.mjs'
+import { createDshSession, loadDshPlugin, mountDshSDKTools, mountDshSessions } from './dsh_plugin_fixture.mjs'
+
+const {apply} = await loadDshPlugin()
 
 const [base] = process.argv.slice(2)
 const load = name => import(pathToFileURL(`${base}/@deepseek-ai/${name}/lib/index.js`).href)
 const { Context } = await load('cordis')
 const { SystemPrompt } = await load('dsh-system-prompt')
-const { ToolRuntime } = await load('dsh-tools')
-const { apply: applyNativeExecutor } = await load('dsh-tool-executor-native')
-const { SessionStore } = await load('dsh-session')
 const { SessionQueryEngine } = await load('dsh-session-query')
 const { createToolResultMessage } = await load('dsh-llm')
 
 const ctx = new Context()
-new SystemPrompt(ctx, {})
-const sessions = new SessionStore(ctx)
-const session = sessions.create('original-reply-session', { meta: { cwd: '/original-project' } })
+new SystemPrompt(ctx, SystemPrompt.Config({}))
+await mountDshSessions(ctx, load)
+const session = await createDshSession(ctx, 'original-reply-session', {cwd:'/original-project'})
 session.append('turn/start', { turn: 0 })
 new SessionQueryEngine(ctx)
-const tools = new ToolRuntime(ctx)
-applyNativeExecutor(ctx)
+const {tools} = await mountDshSDKTools(ctx, load)
 const agent = { ctx, session }
-apply(ctx, { provider: 'deepseek-harness' })
+const plugin = ctx.plugin({apply: scope => apply(scope, {provider: 'deepseek-harness'})})
 for (let i = 0; !tools.get('drive', agent) && i < 200; i++) await new Promise(resolve => setTimeout(resolve, 10))
 assert(tools.get('drive', agent))
 
@@ -41,10 +39,14 @@ async function invoke(mode, callId, record) {
 
 const original = await invoke('original', 'first-call', true)
 assert.equal(original.isError, false)
-assert.equal(original.value.structuredContent.userReply.accepted, false)
 const visible = tools.get('drive', agent).presentResult({ mode: 'original' }, original)
 assert.deepEqual(visible.content, original.value.content)
-assert.equal(visible.content.some(block => block.text?.includes('structuredContent')), false)
-const modelReply = original.content.find(block => block.text?.includes('structuredContent'))
-assert.deepEqual(JSON.parse(modelReply.text).structuredContent.userReply, original.value.structuredContent.userReply)
+assert.deepEqual(original.content, [{type: 'text', text: '原待办保留。\n  原话\n保留空白  '}])
 console.log('PASS DSH SDK original tool result and friendly UI')
+
+const child = await invoke('child', 'child-call', true)
+assert.equal(child.isError, false)
+assert.deepEqual(child.content, [{type: 'text', text: '子流程 1\n\n原待办保留。\n  原话\n保留空白  '}])
+assert.deepEqual(tools.get('drive', agent).presentResult({mode: 'child'}, child).content, child.value.content)
+console.log('PASS DSH SDK child replies keep their readable text')
+await plugin.dispose()

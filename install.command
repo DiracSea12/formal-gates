@@ -2,16 +2,17 @@
 set -euo pipefail
 
 repo="DiracSea12/formal-gates"
-tag="${FORMAL_GATES_VERSION:-v0.1.0}"
+tag="${FORMAL_GATES_VERSION:-}"
 host="claude"
 scope="global"
 project=""
 force=false
+upgrade_runs=false
 skip_hooks=false
 
 usage() {
   cat <<'EOF'
-Usage: install.command [--version vX.Y.Z] [--host HOST] [--scope global|project] [--project PATH] [--force] [--skip-hooks]
+Usage: install.command [--version vX.Y.Z] [--host HOST] [--scope global|project] [--project PATH] [--force] [--upgrade-runs] [--skip-hooks]
 
 HOST is validated by the downloaded native CLI; run `formal-gates install --help` for the current registry-derived names.
 
@@ -27,11 +28,17 @@ while [ $# -gt 0 ]; do
     --scope) scope="$2"; shift 2 ;;
     --project) project="$2"; shift 2 ;;
     --force) force=true; shift ;;
+    --upgrade-runs) upgrade_runs=true; shift ;;
     --skip-hooks) skip_hooks=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
+
+if [ -z "$tag" ]; then
+  echo "Specify a release with --version or FORMAL_GATES_VERSION before downloading" >&2
+  exit 1
+fi
 
 os="$(uname -s)"
 arch="$(uname -m)"
@@ -57,11 +64,16 @@ checksums="SHA256SUMS-${suffix}.txt"
 
 tmp="$(mktemp -d)"
 staged_launcher=false
+pending_upgrade=false
 cleanup() {
   if [ "$staged_launcher" = true ]; then
     rm -f "$binary_target"
   fi
-  rm -rf "$tmp"
+  if [ "$pending_upgrade" = true ]; then
+    rm -f "$tmp/install.out"
+  else
+    rm -rf "$tmp"
+  fi
 }
 trap cleanup EXIT
 
@@ -87,8 +99,10 @@ fi
 )
 
 mkdir -p "$source_root/bin"
-cp "$tmp/${binary}" "$source_root/bin/formal-gates"
-chmod +x "$source_root/bin/formal-gates"
+candidate="$source_root/bin/formal-gates"
+cp "$tmp/${binary}" "$candidate"
+chmod +x "$candidate"
+rm -f "$tmp/source.zip" "$tmp/$binary" "$tmp/$canary" "$tmp/$checksums"
 
 home="${HOME:-$(python3 - <<'PY'
 import pathlib
@@ -96,7 +110,14 @@ print(pathlib.Path.home())
 PY
 )}"
 install_root="$home/.formal-gates/releases/${tag#v}-${suffix}"
-binary_target="$home/.local/bin/formal-gates"
+target_args=(--host "$host" --scope "$scope")
+if [ -n "$project" ]; then
+  target_args+=(--project "$project")
+fi
+if ! binary_target="$("$candidate" install --print-launcher "${target_args[@]}")" || [ -z "$binary_target" ]; then
+  echo "release $tag did not resolve the stable launcher for this installer" >&2
+  exit 1
+fi
 # Native install owns launcher replacement in its journal. The script stages
 # a verified binary only at an empty stable path for the first installation.
 mkdir -p "$(dirname "$binary_target")"
@@ -105,48 +126,38 @@ if [ -e "$binary_target" ]; then
     echo "stable launcher exists but is not executable: $binary_target" >&2
     exit 1
   fi
-  if [ "$force" != true ] && ! cmp -s "$source_root/bin/formal-gates" "$binary_target"; then
+  if [ "$force" != true ] && ! cmp -s "$candidate" "$binary_target"; then
     echo "stable launcher differs from the verified release; re-run with --force to upgrade" >&2
     exit 1
   fi
 else
-  cp "$source_root/bin/formal-gates" "$binary_target"
+  cp "$candidate" "$binary_target"
   chmod +x "$binary_target"
   staged_launcher=true
 fi
-cmd=("$binary_target" install --source "$source_root" --release-root "$install_root" --binary-target "$binary_target" --host "$host" --scope "$scope")
-if [ -n "$project" ]; then
-  cmd+=(--project "$project")
-fi
+cmd=("$binary_target" install --source "$source_root" --release-root "$install_root" --binary-target "$binary_target" "${target_args[@]}")
 if [ "$force" = true ]; then
   cmd+=(--force)
 fi
 if [ "$skip_hooks" = true ]; then
   cmd+=(--skip-hooks)
 fi
-owner_output=""
+if [ "$upgrade_runs" = true ]; then
+  cmd+=(--upgrade-runs)
+fi
 if [ "$force" = true ] && [ "$staged_launcher" = false ]; then
   # The verified release binary owns its embedded host payload. Its native
   # transaction snapshots the existing launcher before any replacement.
-  cmd[0]="$source_root/bin/formal-gates"
+  cmd[0]="$candidate"
 fi
-if ! owner_output=$("${cmd[@]}" 2>&1); then
-  printf '%s\n' "$owner_output" >&2
-  exit 1
+if [ "$upgrade_runs" = true ]; then
+  "${cmd[@]}" | tee "$tmp/install.out"
+  # The CLI returns this top-level field only for an unconsumed upgrade candidate.
+  if grep -Eq '^  "installationCandidate": [1-9][0-9]*,?$' "$tmp/install.out"; then
+    pending_upgrade=true
+    exit 0
+  fi
+else
+  "${cmd[@]}"
 fi
 staged_launcher=false
-
-# Bootstrap the already-installed artifact through the same stable launcher.
-# This creates the admission receipt before any workflow command can write
-# state, while keeping the source archive out of the writer path.
-bootstrap_cmd=("$binary_target" install --bootstrap --source "$install_root" --release-root "$install_root" --binary-target "$binary_target" --host "$host" --scope "$scope")
-if [ -n "$project" ]; then
-  bootstrap_cmd+=(--project "$project")
-fi
-if [ "$skip_hooks" = true ]; then
-  bootstrap_cmd+=(--skip-hooks)
-fi
-"${bootstrap_cmd[@]}"
-
-echo "Installed package to $install_root"
-echo "Native binary: $binary_target"

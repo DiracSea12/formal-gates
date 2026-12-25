@@ -1,20 +1,113 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/installation"
+	"formal-gates/internal/settings"
 )
 
-func workflowCodeModeFeedbackCaller(streams IO) bool {
-	var metadata struct{ ItemID, CallID string }
-	return json.Unmarshal(streams.nativeMetadata, &metadata) == nil && metadata.ItemID != "" && metadata.CallID != ""
+// Project discovery and activation can fail reading the registry before
+// installation admission supplies its own error identity.
+type workflowInstallationError struct{ error }
+
+func (e workflowInstallationError) Unwrap() error { return e.error }
+
+func hostDataDenied(err error) bool {
+	if !errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	var registry workflowInstallationError
+	if errors.Is(err, installation.ErrUnregisteredInstall) || errors.As(err, &registry) {
+		return true
+	}
+	var denied *os.PathError
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil || !errors.As(err, &denied) {
+		return false
+	}
+	relative, pathErr := filepath.Rel(filepath.Dir(settings.UserPath(home)), denied.Path)
+	return pathErr == nil && filepath.IsLocal(relative)
+}
+
+// A sandboxed shell can lose access to the user's configuration or registry
+// before the workflow can even read the controlling session's grant.
+func shellAccessError(args []string, streams IO, err error) error {
+	if len(args) == 0 || !hostDataDenied(err) {
+		return err
+	}
+	caller, _ := workflowCaller(streams)
+	descriptor, _ := host.Lookup(caller.Provider)
+	if !caller.Shell || !descriptor.LendsSandbox {
+		return err
+	}
+	var entry string
+	switch args[0] {
+	case "config":
+		if !hasFlagArgument(args, "serve") {
+			entry = "configure for the same project"
+		}
+	case "settings":
+		if hasFlagArgument(args, "home") {
+			return err
+		}
+		switch {
+		case len(args) == 1 || strings.HasPrefix(args[1], "-") || args[1] == "show":
+			entry = `settings with operation="show" and the same configuration and gates choices`
+		case args[1] == "execution-options":
+			entry = `settings with operation="execution-options" and the same configuration and executionNode selection`
+		}
+	case "workflow":
+		if len(args) < 2 {
+			return err
+		}
+		switch args[1] {
+		case "start", "select":
+			entry = "select_intake for the original intake"
+			if hasFlagArgument(args, "precheck") {
+				entry = "precheck_intake"
+			}
+		case "next", "show", "status":
+			entry = "workflow_next for the same project and displayed run number, with any semantic choices as ordered fields"
+		case "drive":
+			entry = "drive for the original project and run selection"
+		case "submit":
+			if !hasFlagArgument(args, "worker-material") {
+				entry = "workflow_next to check what is still pending before using confirm_control or confirm_conversation for the original candidate"
+			}
+		}
+	}
+	if entry == "" {
+		return err
+	}
+	return fmt.Errorf("HOST_SANDBOX_CONFINED: %w. In the original parent session use the MCP tool %s", err, entry)
+}
+
+func workflowCaller(streams IO) (host.Call, error) {
+	if streams.nativeCall != nil {
+		return *streams.nativeCall, nil
+	}
+	source := streams.nativeSource
+	if len(streams.nativeMetadata) == 0 && source == nil {
+		if provider, ok := host.FromEnvironment(); ok {
+			if descriptor, err := host.Lookup(provider); err == nil {
+				if session := descriptor.CurrentSession(); session != "" {
+					return host.Call{Provider: provider, Session: session, Shell: true}, nil
+				}
+			}
+		}
+	}
+	return host.ReadCall(streams.nativeMetadata, source)
 }
 
 func workflowFeedbackSourceKey(source map[string]string) string {
@@ -22,73 +115,23 @@ func workflowFeedbackSourceKey(source map[string]string) string {
 	return string(body)
 }
 
-// workflowPresentation is the caller's statement that it explained one
-// feedback source in chat. It routes the next interaction only.
+// workflowPresentation is what a repeated call says about the text the earlier
+// call returned.
 type workflowPresentation struct {
-	Source  map[string]string `json:"source"`
-	Problem string            `json:"problem"`
-	Fix     string            `json:"fix"`
+	// Shown is the mark of the text the user has seen.
+	Shown string `json:"shown"`
+	// Fixes states the changes that text was missing, in its order.
+	Fixes []string `json:"fixes"`
 }
 
-// workflowPresentationContinues reports whether the caller presented every source.
-func workflowPresentationContinues(streams IO, sources []map[string]string) bool {
-	if len(sources) == 0 {
-		return false
-	}
-	presented := map[string]bool{}
-	for _, item := range streams.presentation {
-		presented[workflowFeedbackSourceKey(item.Source)] = true
-	}
-	for _, source := range sources {
-		if !presented[workflowFeedbackSourceKey(source)] {
-			return false
-		}
-	}
-	return true
+type workflowNativeSource = host.CallSource
+
+func workflowRequestSource(ctx context.Context, name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *app.OwnerBinding, error) {
+	caller, _ := harness.NativeCall(ctx)
+	return workflowRequestSourceForCaller(name, raw, metadata, caller)
 }
 
-// codexCodeModeTransport selects the Codex Code Mode driver for the controlling drive call.
-const codexCodeModeTransport = "codex-code-mode"
-
-// The source envelope carries native scope; the original MCP metadata and
-// transcript remain the tool-call evidence.
-type workflowNativeSource struct {
-	Session              string                            `json:"session"`
-	Agent                string                            `json:"agent,omitempty"`
-	Transport            string                            `json:"transport,omitempty"`
-	ObserveInterruptions []workflowInterruptionObservation `json:"observeInterruptions,omitempty"`
-	home                 string
-}
-
-// programHost names the host whose program driver makes this call and
-// dispatches native children itself: the Codex Code Mode transport, or a
-// Claude conversation rather than one of its subagents.
-func (s *workflowNativeSource) programHost() string {
-	switch {
-	case s == nil || s.Agent != "":
-		return ""
-	case s.Transport == codexCodeModeTransport:
-		return host.Codex
-	case s.Transport == "":
-		return host.Claude
-	}
-	return ""
-}
-
-// interruptionObserved reports whether the program driver's stop of a running
-// child is already recorded: Codex reports the interruptions it observes, and
-// Claude records its TaskStop call.
-func (s *workflowNativeSource) interruptionObserved(ref host.Invocation, intent protocol.HostActionIntent) (bool, error) {
-	if s.programHost() == host.Codex {
-		return slices.Contains(s.ObserveInterruptions, workflowInterruptionObservation{ActionID: intent.ActionID, PayloadDigest: intent.PayloadDigest, Reference: ref}), nil
-	}
-	return host.ClaudeStopObserved(ref, intent.ActionID, intent.PayloadDigest)
-}
-
-// workflowCallSource takes the native source envelope out of a tool call's
-// arguments: the Codex Code Mode transport of the controlling drive call, or
-// a Claude conversation or managed subagent proved by its transcript.
-func workflowCallSource(name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *facade.OwnerBinding, error) {
+func workflowRequestSourceForCaller(name string, raw, metadata json.RawMessage, caller host.Call) (json.RawMessage, *workflowNativeSource, *app.OwnerBinding, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, nil, nil, err
@@ -96,109 +139,89 @@ func workflowCallSource(name string, raw, metadata json.RawMessage) (json.RawMes
 	if fields["source"] == nil {
 		return raw, nil, nil, nil
 	}
-	var source workflowNativeSource
-	if err := json.Unmarshal(fields["source"], &source); err != nil {
-		return nil, nil, nil, err
+	if caller == (host.Call{}) {
+		source, err := host.DecodeCallSource(fields["source"])
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		caller, err = host.ReadCall(metadata, source)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	delete(fields, "source")
 	body, err := json.Marshal(fields)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if source.Transport != "" {
-		if source.Transport != codexCodeModeTransport || name != "drive" || source.Session != "" || source.Agent != "" {
-			return nil, nil, nil, fmt.Errorf("select the Codex Code Mode transport only for the controlling drive call; native identity comes from host metadata")
-		}
-		source.Session, err = host.ConversationSession(metadata)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		turn, err := host.ConversationTurn(metadata)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if source.Session == "" || turn == "" {
-			return nil, nil, nil, fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: actual Codex calling conversation and turn are required")
-		}
-		return body, &source, &facade.OwnerBinding{Session: source.Session, Provider: host.Codex}, nil
+	source := caller.Source
+	if source.Session == "" {
+		return body, &source, nil, nil
 	}
-	if len(source.ObserveInterruptions) != 0 {
-		return nil, nil, nil, fmt.Errorf("interruption observation requires the controlling Codex Code Mode drive call")
+	if source.Agent != "" && name != host.WorkerTool {
+		return nil, nil, nil, fmt.Errorf("native child requires its original worker tool")
 	}
-	source.home = os.Getenv("CLAUDE_CONFIG_DIR")
-	if source.home == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		source.home = filepath.Join(home, ".claude")
+	// Parent discovery proves its source against the runs it finds.
+	if name == host.WorkerTool && string(fields["operation"]) == `"operations"` {
+		return body, &source, &app.OwnerBinding{Session: source.Session}, nil
 	}
-	parent, _, err := host.ClaudeTranscript(source.home, source.Session, "")
+	transcript, err := harness.CallSourceTranscript(caller)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	owner := &facade.OwnerBinding{Session: source.Session, Transcript: parent, Provider: host.Claude}
-	if source.Agent != "" {
-		if name != "worker" {
-			return nil, nil, nil, fmt.Errorf("managed native child requires its original worker tool")
-		}
-		var input workflowWorkerInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			return nil, nil, nil, err
-		}
-		if input.Material == "" {
-			return nil, nil, nil, fmt.Errorf("native child requires its original material")
-		}
-		f, material, err := facade.OpenWorkerMaterial(input.Material)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		run, err := f.Show()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		resume := ""
-		for _, intent := range run.AdapterIntents {
-			if intent.Resume != nil && intent.Resume.WorkerActionID == material.ActionID {
-				resume = intent.ActionID
-			}
-		}
-		request, _, _, _, err := f.WorkerExecutionRequest(material, resume)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		var ref host.Invocation
-		reference, err := json.Marshal(request["host"])
-		if err == nil {
-			err = json.Unmarshal(reference, &ref)
-		}
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if ref.Provider != host.Claude || ref.Parent != source.Session {
-			return nil, nil, nil, fmt.Errorf("Claude caller differs from its original reservation")
-		}
-		if ref.Turn == "" {
-			ref, err = host.FindClaudeInvocation(source.home, ref)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-		}
-		if ref.Session != source.Agent {
-			return nil, nil, nil, fmt.Errorf("Claude caller differs from its original child")
-		}
-		var meta struct {
-			CallID string `json:"claudecode/toolUseId"`
-		}
-		if err := json.Unmarshal(metadata, &meta); err != nil {
-			return nil, nil, nil, err
-		}
-		if meta.CallID == "" {
-			return nil, nil, nil, fmt.Errorf("Claude original MCP tool-use identity is unavailable")
-		}
-		if err := host.VerifyClaudeTool(ref, meta.CallID, name, body); err != nil {
-			return nil, nil, nil, err
-		}
+	owner := &app.OwnerBinding{Session: source.Session}
+	if transcript != "" {
+		owner.Transcript, owner.Provider = transcript, caller.Provider
 	}
 	return body, &source, owner, nil
+}
+func (streams IO) connectionProvider() string {
+	if call := streams.nativeCall; call != nil && call.Session != "" && call.Agent == "" && !call.ManagedChild {
+		return call.Provider
+	}
+	return ""
+}
+
+func (streams IO) workflowStartController() (string, host.Call) {
+	if streams.startSourceRoot == "" {
+		return streams.connectionProvider(), host.Call{}
+	}
+	caller, err := workflowCaller(streams)
+	if err != nil || caller.Session == "" || caller.Parent != "" || caller.Agent != "" {
+		return "", host.Call{}
+	}
+	platform, err := host.Lookup(caller.Provider)
+	if err == nil && platform.VerifyController != nil && platform.CallSource != nil &&
+		(caller.CodeModeCorrelation || caller.Source.Transport != "" && caller.Source.Transport == platform.CallSource.Transport) {
+		return caller.Provider, caller
+	}
+	return streams.connectionProvider(), host.Call{}
+}
+
+func (streams IO) workflowStartSettings(root, configuration string, controller host.Call) (*settings.Effective, error) {
+	if controller.Provider == "" {
+		return nil, nil
+	}
+	if streams.owner != nil && streams.owner.Session != controller.Session {
+		return nil, fmt.Errorf("HOST_CONTEXT_UNAVAILABLE: the controlling conversation differs from the startup owner")
+	}
+	configured, err := app.StartConfiguration(root, configuration)
+	if err != nil {
+		return nil, err
+	}
+	source := configured
+	if streams.startSourceRoot != "" && !vcs.SamePath(root, streams.startSourceRoot) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		source, err = settings.Load(streams.startSourceRoot, home)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := harness.BindControllerConfig(controller, source.Values, &configured); err != nil {
+		return nil, err
+	}
+	return &configured, nil
 }

@@ -1,13 +1,11 @@
 package cli
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 
-	"formal-gates/internal/engine/coverage"
+	"formal-gates/internal/engine/qa"
 )
 
 // coverageEnvelope is the small, stable JSON envelope shared by all three
@@ -34,19 +32,19 @@ type coverageDigestsResult struct {
 }
 
 type coverageReconciliationResult struct {
-	Valid   bool                      `json:"valid"`
-	Binding coverage.ExecutionBinding `json:"binding"`
+	Valid   bool                `json:"valid"`
+	Binding qa.ExecutionBinding `json:"binding"`
 }
 
 type projectWhitelistInput struct {
-	Contract coverage.CoverageContract `json:"contract"`
-	Reviews  []coverage.ReviewResult   `json:"reviews"`
+	Contract qa.CoverageContract `json:"contract"`
+	Reviews  []qa.ReviewResult   `json:"reviews"`
 }
 
 type reconcileExecutionInput struct {
-	Contract  coverage.CoverageContract  `json:"contract"`
-	Whitelist coverage.ApprovedWhitelist `json:"whitelist"`
-	Execution coverage.ExecutionReport   `json:"execution"`
+	Contract  qa.CoverageContract  `json:"contract"`
+	Whitelist qa.ApprovedWhitelist `json:"whitelist"`
+	Execution qa.ExecutionReport   `json:"execution"`
 }
 
 // runCoverage reads coverage inputs from stdin and delegates to pure coverage
@@ -81,11 +79,8 @@ func runCoverage(program string, args []string, streams IO) (int, error) {
 }
 
 func runCoverageValidate(streams IO) (int, error) {
-	var contract coverage.CoverageContract
+	var contract qa.CoverageContract
 	if err := decodeCoverageJSON(streams.Stdin, &contract); err != nil {
-		return emitCoverageError(streams.Stdout, err)
-	}
-	if err := coverage.Validate(contract); err != nil {
 		return emitCoverageError(streams.Stdout, err)
 	}
 	digests, err := contract.Digests()
@@ -104,7 +99,7 @@ func runCoverageProjectWhitelist(streams IO) (int, error) {
 	if err := decodeCoverageJSON(streams.Stdin, &input); err != nil {
 		return emitCoverageError(streams.Stdout, err)
 	}
-	whitelist, err := coverage.ProjectWhitelist(input.Contract, input.Reviews)
+	whitelist, err := input.Contract.ValidateReviews(input.Reviews)
 	if err != nil {
 		return emitCoverageError(streams.Stdout, err)
 	}
@@ -116,7 +111,7 @@ func runCoverageReconcileExecution(streams IO) (int, error) {
 	if err := decodeCoverageJSON(streams.Stdin, &input); err != nil {
 		return emitCoverageError(streams.Stdout, err)
 	}
-	if err := coverage.ValidateExecution(input.Contract, input.Whitelist, input.Execution); err != nil {
+	if err := input.Contract.ValidateExecution(input.Whitelist, input.Execution); err != nil {
 		return emitCoverageError(streams.Stdout, err)
 	}
 	return emitCoverageSuccess(streams.Stdout, coverageReconciliationResult{Valid: true, Binding: input.Execution.Binding})
@@ -133,7 +128,7 @@ func emitCoverageSuccess(stdout io.Writer, result any) (int, error) {
 // stdout and avoids the generic Run wrapper printing a second text error.
 func emitCoverageError(stdout io.Writer, err error) (int, error) {
 	response := coverageErrorEnvelope{Code: "INVALID_JSON", Message: err.Error()}
-	var validationErr *coverage.ValidationError
+	var validationErr *qa.ValidationError
 	if errors.As(err, &validationErr) {
 		response.Code = validationErr.Code
 		response.Path = validationErr.Path
@@ -146,20 +141,5 @@ func emitCoverageError(stdout io.Writer, err error) (int, error) {
 }
 
 func decodeCoverageJSON(input io.Reader, target any) error {
-	payload, err := io.ReadAll(input)
-	if err != nil {
-		return fmt.Errorf("read JSON input: %w", err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("multiple JSON values are not allowed")
-		}
-		return err
-	}
-	return nil
+	return decodeJSON(input, target, false)
 }

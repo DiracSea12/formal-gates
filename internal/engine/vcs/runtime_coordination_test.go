@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-
-	"formal-gates/internal/lifecycle"
 )
 
 func TestCoordinationInventoryOwnsOnlyDeclaredArtifactsAndKeepsTrackedChanges(t *testing.T) {
@@ -18,9 +16,13 @@ func TestCoordinationInventoryOwnsOnlyDeclaredArtifactsAndKeepsTrackedChanges(t 
 			} else {
 				p, _ = nativeFixture(t, name)
 			}
-			lock := ".codex/skills/formal-gates/.gates/gate-edit.lock"
-			directory := lifecycle.ProjectLocations(filepath.Join(p.root, ".config", "formal-gates", "gates"))
-			p.WithRuntimeFiles(RuntimeFiles{Files: []string{canonicalPath(filepath.Join(p.root, lock))}, ProjectLocations: []string{canonicalPath(directory)}})
+			lock := ".config/formal-gates/package-locks/owned.lock"
+			locator := ".config/formal-gates/projects/owned.json"
+			directory := CanonicalPath(filepath.Dir(filepath.Join(p.root, locator)))
+			registered := RuntimeFiles{Files: []string{CanonicalPath(filepath.Join(p.root, lock))}, ProjectLocations: []string{directory}}
+			p.WithRuntimeFiles(registered.WithPathExclusions(nil, nil, func(dir, path string) bool {
+				return path == filepath.Join(dir, "owned.json")
+			}))
 			writeRuntimeStatusFile(t, p.root, lock, "")
 			if err := os.MkdirAll(directory, 0700); err != nil {
 				t.Fatal(err)
@@ -28,10 +30,8 @@ func TestCoordinationInventoryOwnsOnlyDeclaredArtifactsAndKeepsTrackedChanges(t 
 			if changes, err := p.ChangedPaths(); err != nil || len(changes) != 0 {
 				t.Fatalf("empty owned metadata namespace leaked: %v, %v", changes, err)
 			}
-			if err := lifecycle.RegisterProjectLocation(directory, p.root); err != nil {
-				t.Fatal(err)
-			}
-			notes := []string{".codex/skills/formal-gates/.gates/user-notes.md", ".config/formal-gates/projects/notes.json", ".config/formal-gates/projects/nested/notes.md"}
+			writeRuntimeStatusFile(t, p.root, locator, "locator")
+			notes := []string{".codex/skills/user-notes.md", ".config/formal-gates/projects/notes.json", ".config/formal-gates/projects/nested/notes.md"}
 			for _, path := range notes {
 				writeRuntimeStatusFile(t, p.root, path, "user note\n")
 			}
@@ -39,22 +39,8 @@ func TestCoordinationInventoryOwnsOnlyDeclaredArtifactsAndKeepsTrackedChanges(t 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if slices.Contains(changes, lock) {
-				t.Fatalf("owned lock leaked: %v", changes)
-			}
-			entries, err := os.ReadDir(directory)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, entry := range entries {
-				path := filepath.Join(directory, entry.Name())
-				relative, err := filepath.Rel(p.root, path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if lifecycle.IsProjectLocationFile(directory, path) && slices.Contains(changes, filepath.ToSlash(relative)) {
-					t.Fatalf("owned locator leaked: %v", changes)
-				}
+			if slices.Contains(changes, lock) || slices.Contains(changes, locator) {
+				t.Fatalf("owned coordination files leaked: %v", changes)
 			}
 			for _, path := range notes {
 				if !slices.Contains(changes, path) {
@@ -64,7 +50,7 @@ func TestCoordinationInventoryOwnsOnlyDeclaredArtifactsAndKeepsTrackedChanges(t 
 			if err := p.Track(append(notes, lock)); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("declared user and tracked coordination files"); err != nil {
+			if err := p.Commit("declared user and tracked coordination files", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			if name == "p4" {

@@ -4,16 +4,19 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"formal-gates/internal/installation"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/harness"
+	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/requirement"
-	"formal-gates/internal/validate"
+	"formal-gates/internal/settings"
 )
 
 func runRequirement(args []string, streams IO) (int, error) {
@@ -24,6 +27,7 @@ func runRequirement(args []string, streams IO) (int, error) {
 	fs := flag.NewFlagSet("requirement "+command, flag.ContinueOnError)
 	fs.SetOutput(streams.Stderr)
 	root := fs.String("root", ".", "project root")
+	vcsName := fs.String("vcs", "", "git, svn or p4; omitted uses the working copy rooted at the project")
 	runPosition := fs.Int("run", 0, "select current formal run by published position")
 	runID := fs.String("run-id", "", "program integration: exact run id")
 	path := fs.String("file", "", "new requirement document filename")
@@ -51,8 +55,8 @@ func runRequirement(args []string, streams IO) (int, error) {
 		return 1, fmt.Errorf("choose a new file or an existing document position")
 	}
 	var requirementSource string
-	if *path == "" {
-		f, selected, err := selectWorkflowRun(fullRoot, runID, *runPosition, streams.Stdout)
+	if *path == "" && *documentPosition == 0 {
+		f, selected, err := streams.selectWorkflowRun(fullRoot, runID, *runPosition, streams.Stdout)
 		if err != nil {
 			return 1, err
 		}
@@ -69,29 +73,22 @@ func runRequirement(args []string, streams IO) (int, error) {
 			}
 		}
 	}
-	if *documentPosition != 0 || *path == "" && requirementSource == "" {
-		if *documentPosition == 0 {
-			if command != "show" {
-				return 1, fmt.Errorf("select a published --document position, or use --file for a new document")
-			}
-			materials, err := publishIntakeMaterials(fullRoot)
-			if err != nil {
-				return 1, err
-			}
-			documents, err := requirementDocuments(fullRoot, materials)
-			if err != nil {
-				return 1, err
-			}
-			return printJSON(streams.Stdout, documents)
-		}
+	if *path == "" && requirementSource == "" {
 		published, err := loadPublishedIntakeMaterials(fullRoot)
 		if err != nil {
 			return 1, err
 		}
-		requirementSource, err = selectPublishedMaterial(fullRoot, published, *documentPosition)
+		selected, documents, err := selectRequirementDocument(fullRoot, *vcsName, published, *documentPosition)
 		if err != nil {
 			return 1, err
 		}
+		if selected == "" {
+			if command == "show" {
+				return printText(streams.Stdout, requirementDocumentsText(documents))
+			}
+			return 1, fmt.Errorf("select the requirement document with --document, or use --file for a new one\n%s", requirementDocumentsText(documents))
+		}
+		requirementSource = selected
 	}
 	target := requirementSource
 	if *path != "" {
@@ -105,14 +102,13 @@ func runRequirement(args []string, streams IO) (int, error) {
 		return 1, fmt.Errorf("requirement document must be within the project")
 	}
 	if command == "show" {
-		preview, err := facade.PrepareIntake(fullRoot, relative, "", nil, true)
-		if err != nil {
-			return 1, err
-		}
-		return printJSON(streams.Stdout, preview)
+		return printRequirement(streams.Stdout, fullRoot, relative)
 	}
 	if command != "edit" && command != "append" && command != "remove" {
 		return 1, fmt.Errorf("requirement command must be show, append, edit or remove")
+	}
+	if err := app.FrozenMaterialWrite(fullRoot, target); err != nil {
+		return 1, err
 	}
 	data, err := os.ReadFile(target)
 	if *path != "" && !os.IsNotExist(err) {
@@ -161,11 +157,33 @@ func runRequirement(args []string, streams IO) (int, error) {
 	if err := os.WriteFile(target, rendered, 0644); err != nil {
 		return 1, err
 	}
-	preview, err := facade.PrepareIntake(fullRoot, relative, "", nil, true)
+	return printRequirement(streams.Stdout, fullRoot, relative)
+}
+
+// printRequirement shows how the program reads a requirement document.
+func printRequirement(out io.Writer, root, path string) (int, error) {
+	preview, err := app.PrepareIntake(root, path, "", nil, true)
 	if err != nil {
 		return 1, err
 	}
-	return printJSON(streams.Stdout, preview)
+	return printText(out, strings.TrimSpace("需求："+path+"\n\n"+requirementPointsText(preview.RequirementDocument)))
+}
+
+// requirementPointsText numbers the requirements as requirement edit selects
+// them. An ordinary document has none.
+func requirementPointsText(document *requirement.FrozenRequirementProjection) string {
+	if document == nil {
+		return ""
+	}
+	var points []string
+	for index, item := range document.Requirements {
+		var conditions []string
+		for _, condition := range item.AcceptanceConditions {
+			conditions = append(conditions, condition.ID)
+		}
+		points = append(points, fmt.Sprintf("%d. %s %s（%s）", index+1, item.ID, item.Title, strings.Join(conditions, "、")))
+	}
+	return workflowNumberedText("需求和验收条件", points)
 }
 
 type requirementDocumentChoice struct {
@@ -173,61 +191,38 @@ type requirementDocumentChoice struct {
 	Path     string `json:"path"`
 }
 
-func repositoryMetadata(entry os.DirEntry) bool {
-	return entry.Name() == ".git" || entry.IsDir() && entry.Name() == ".svn"
+// selectRequirementDocument resolves a position in the published list. Without a
+// position or a list it uses the project's only requirement document, and
+// returns the documents to choose from when there is not exactly one.
+func selectRequirementDocument(root, providerName string, published []requirementDocumentChoice, position int) (string, []requirementDocumentChoice, error) {
+	if position == 0 || published == nil {
+		materials, documents, err := intakeMaterials(root, providerName)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(documents) == 0 {
+			return "", nil, nil
+		}
+		if err := publishIntakeMaterials(root, materials); err != nil {
+			return "", nil, err
+		}
+		if len(documents) > 1 {
+			return "", documents, nil
+		}
+		if position == 0 {
+			return documents[0].Path, nil, nil
+		}
+		published = materials
+	}
+	path, err := selectPublishedMaterial(root, published, position)
+	return path, nil, err
 }
 
-func requirementDocuments(root string, materials []requirementDocumentChoice) ([]requirementDocumentChoice, error) {
-	documents := []requirementDocumentChoice{}
-	for _, material := range materials {
-		if !strings.EqualFold(filepath.Ext(material.Path), ".md") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(root, material.Path))
-		if err != nil {
-			return documents, err
-		}
-		if _, err := requirement.ParseRequirementProjection(material.Path, data); err == nil {
-			documents = append(documents, material)
-		}
+func requirementDocumentsText(documents []requirementDocumentChoice) string {
+	if len(documents) == 0 {
+		return "项目里没有需求文档。先用 requirement append 写好；要选用其他文件，用 --precheck --materials 列出全部材料。"
 	}
-	return documents, nil
-}
-
-// Intake materials are the project's ordinary files, excluding repository and runtime metadata.
-func intakeMaterials(root string) ([]requirementDocumentChoice, error) {
-	files, err := validate.ProjectRuntimeFiles(root)
-	if err != nil {
-		return nil, err
-	}
-	materials := []requirementDocumentChoice{}
-	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if repositoryMetadata(entry) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			if vcs.RuntimePath(relative) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if files.ContainsFile(path) || !entry.Type().IsRegular() {
-			return nil
-		}
-		materials = append(materials, requirementDocumentChoice{Position: len(materials) + 1, Path: filepath.ToSlash(relative)})
-		return nil
-	})
-	return materials, err
+	return intakeMaterialsText(documents)
 }
 
 // publishedIntakeMaterialsFile holds the one project material list the program last published;
@@ -236,35 +231,55 @@ func publishedIntakeMaterialsFile(root string) string {
 	return filepath.Join(root, ".gates", "tmp", "intake-materials", "published.json")
 }
 
-func publishIntakeMaterials(root string) ([]requirementDocumentChoice, error) {
-	materials, err := intakeMaterials(root)
-	if err != nil {
-		return nil, err
-	}
+func publishIntakeMaterials(root string, materials []requirementDocumentChoice) error {
 	body, err := json.MarshalIndent(materials, "", "  ")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	path := publishedIntakeMaterialsFile(root)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
+		return err
 	}
-	if err := facade.WriteOriginalPayload(path, append(body, byte(10)), false); err != nil {
-		return nil, err
-	}
-	return materials, nil
+	return app.WriteOriginalPayload(path, append(body, byte(10)), false)
 }
 
-func printIntakeMaterials(root string, out io.Writer) (int, error) {
-	materials, err := publishIntakeMaterials(root)
-	return printValue(out, materials, err)
+func printIntakeMaterials(root, providerName string, out io.Writer) (int, error) {
+	materials, _, err := intakeMaterials(root, providerName)
+	if err != nil {
+		return 1, err
+	}
+	if err := publishIntakeMaterials(root, materials); err != nil {
+		return 1, err
+	}
+	return printText(out, intakeMaterialsText(materials))
+}
+
+// intakeMaterialsText lists published materials. A long list ends where a tool
+// result is full.
+func intakeMaterialsText(materials []requirementDocumentChoice) string {
+	if len(materials) == 0 {
+		return "项目里没有可以选择的材料。先写好需求文件。"
+	}
+	var lines []string
+	for _, material := range materials {
+		lines = append(lines, fmt.Sprintf("%d. %s", material.Position, material.Path))
+	}
+	const title = "项目材料，用序号选择（document）"
+	shown := harness.FitResult(len(title), lines)
+	text := workflowNumberedText(title, lines[:shown])
+	if shown < len(lines) {
+		text += fmt.Sprintf("\n另有 %d 个文件没有列出。", len(lines)-shown)
+	}
+	return text
 }
 
 // selectPublishedMaterial resolves a position against the published list, never a fresh enumeration.
 func selectPublishedMaterial(root string, published []requirementDocumentChoice, position int) (string, error) {
-	index := slices.IndexFunc(published, func(choice requirementDocumentChoice) bool { return choice.Position == position })
+	index := slices.IndexFunc(published, func(choice requirementDocumentChoice) bool {
+		return choice.Position == position
+	})
 	if index < 0 {
-		return "", fmt.Errorf("select an original displayed material position")
+		return "", fmt.Errorf("position %d is not in the published material list; list project materials with --precheck --materials", position)
 	}
 	path := published[index].Path
 	if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(path))); err != nil || !info.Mode().IsRegular() {
@@ -273,10 +288,11 @@ func selectPublishedMaterial(root string, published []requirementDocumentChoice,
 	return path, nil
 }
 
+// loadPublishedIntakeMaterials returns nil when no list has been published.
 func loadPublishedIntakeMaterials(root string) ([]requirementDocumentChoice, error) {
 	body, err := os.ReadFile(publishedIntakeMaterialsFile(root))
 	if os.IsNotExist(err) {
-		return nil, fmt.Errorf("no published material list; list project materials first with --precheck --materials")
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -288,55 +304,143 @@ func loadPublishedIntakeMaterials(root string) ([]requirementDocumentChoice, err
 	return published, nil
 }
 
-func selectIntakeDocuments(root string, requirementPath *string, document int, solutionPath *string, solution int, artifacts *stringListFlag, artifactPositions []int, out io.Writer) (bool, error) {
+func selectIntakeDocuments(root, providerName string, requirementPath *string, document int, solutionPath *string, solution int, artifacts *stringListFlag, artifactPositions []int, out io.Writer) (bool, error) {
 	if document != 0 && *requirementPath != "" {
 		return false, fmt.Errorf("select a document position or exact requirement file")
 	}
 	if solution != 0 && *solutionPath != "" || len(artifactPositions) != 0 && len(*artifacts) != 0 {
 		return false, fmt.Errorf("select confirmation material positions or exact material files")
 	}
-	var published []requirementDocumentChoice
-	positioned := func(position int) (string, error) {
-		if published == nil {
-			var err error
-			if published, err = loadPublishedIntakeMaterials(root); err != nil {
-				return "", err
-			}
-		}
-		return selectPublishedMaterial(root, published, position)
+	// Every position counts in the list the caller saw, before selecting the
+	// only requirement document publishes a new one.
+	published, err := loadPublishedIntakeMaterials(root)
+	if err != nil {
+		return false, err
 	}
 	if *requirementPath == "" {
-		if document == 0 {
-			materials, err := publishIntakeMaterials(root)
-			if err != nil {
-				return false, err
-			}
-			if len(materials) != 1 {
-				_, err := printJSON(out, materials)
-				return false, err
-			}
-			*requirementPath = materials[0].Path
-		} else {
-			path, err := positioned(document)
-			if err != nil {
-				return false, err
-			}
-			*requirementPath = path
+		selected, documents, err := selectRequirementDocument(root, providerName, published, document)
+		if err != nil {
+			return false, err
 		}
+		if selected == "" {
+			_, err := printText(out, requirementDocumentsText(documents))
+			return false, err
+		}
+		*requirementPath = selected
 	}
 	if solution != 0 {
-		path, err := positioned(solution)
+		path, err := selectPublishedMaterial(root, published, solution)
 		if err != nil {
 			return false, err
 		}
 		*solutionPath = path
 	}
 	for _, position := range artifactPositions {
-		path, err := positioned(position)
+		path, err := selectPublishedMaterial(root, published, position)
 		if err != nil {
 			return false, err
 		}
 		*artifacts = append(*artifacts, path)
 	}
 	return true, nil
+}
+
+// commitIntakeMaterials commits the explicitly selected materials that differ
+// from the snapshot. Other pending changes stay outside the commit.
+func commitIntakeMaterials(provider *vcs.Provider, candidate app.IntakeConfirmationReceipt) error {
+	var paths []string
+	for _, artifact := range candidate.Artifacts {
+		if !artifact.Referenced {
+			paths = append(paths, artifact.Path)
+		}
+	}
+	selected := provider.WithRecords()
+	if err := selected.Track(paths); err != nil {
+		return err
+	}
+	return selected.CommitPaths("记录需求文档 "+candidate.RequirementSource, "HEAD", paths)
+}
+
+// intakeMaterials numbers the project files outside runtime metadata, including
+// uncommitted drafts; precheck commits the materials it selects. Requirement
+// documents, also returned alone, come first, then other Markdown files.
+func intakeMaterials(root, providerName string) (materials, documents []requirementDocumentChoice, err error) {
+	files, err := installation.ProjectRuntimeFiles(root)
+	if err != nil {
+		return nil, nil, workflowInstallationError{err}
+	}
+	if providerName == "" {
+		if providerName, err = vcs.Detect(root, nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	files = lifecycle.VCSRuntimeFiles(files)
+	var paths []string
+	if providerName != "" {
+		provider := vcs.NewNative(root, providerName, nil).WithRuntimeFiles(files)
+		if err := provider.VerifyRoot(); err != nil {
+			return nil, nil, err
+		}
+		paths, err = provider.VisiblePaths(true)
+	} else {
+		err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			if entry.Name() == ".git" || entry.Name() == ".svn" || settings.RuntimePath(relative) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !entry.IsDir() && entry.Type().IsRegular() {
+				paths = append(paths, filepath.ToSlash(relative))
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var requirements, notes, others []string
+	for _, path := range paths {
+		path = filepath.ToSlash(path)
+		file := filepath.Join(root, path)
+		entry, err := os.Lstat(file)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if !entry.Mode().IsRegular() {
+			continue
+		}
+		if files.ContainsFile(file) || settings.RuntimePath(path) || slices.Contains(strings.Split(path, "/"), ".svn") {
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(path), ".md") {
+			others = append(others, path)
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, nil, err
+		}
+		// A document counts as soon as it has a requirement; the precheck
+		// reports what it still lacks.
+		if document, _ := requirement.ParseRequirementProjection(path, data); len(document.Requirements) != 0 {
+			requirements = append(requirements, path)
+		} else {
+			notes = append(notes, path)
+		}
+	}
+	for _, path := range slices.Concat(requirements, notes, others) {
+		materials = append(materials, requirementDocumentChoice{Position: len(materials) + 1, Path: path})
+	}
+	return materials, materials[:len(requirements)], nil
 }

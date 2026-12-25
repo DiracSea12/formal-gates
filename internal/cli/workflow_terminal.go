@@ -17,25 +17,26 @@ import (
 // One drive owns its terminal source. Child interactions serialize whole forms
 // and retain queued input while their individual contexts can be cancelled.
 type workflowTerminal struct {
-	input     io.Reader
-	gate      chan struct{}
-	ctx       context.Context
-	stop      context.CancelFunc
-	source    cancelreader.CancelReader
-	state     *term.State
-	events    chan uv.Event
-	done      chan struct{}
-	readError error
-	pending   []uv.Event
-	current   context.Context
-	output    io.Writer
+	input         io.Reader
+	gate          chan struct{}
+	ctx           context.Context
+	stop          context.CancelFunc
+	source        cancelreader.CancelReader
+	state         *term.State
+	events        chan uv.Event
+	done          chan struct{}
+	readError     error
+	pending       []uv.Event
+	current       context.Context
+	output        *os.File
+	restoreOutput func() error
 }
 
 func newWorkflowTerminal(ctx context.Context, stop context.CancelFunc, input io.Reader) *workflowTerminal {
 	return &workflowTerminal{input: input, gate: make(chan struct{}, 1), ctx: ctx, stop: stop}
 }
 
-func (t *workflowTerminal) initialize(output io.Writer) error {
+func (t *workflowTerminal) initialize(output *os.File) error {
 	if t.source != nil {
 		return nil
 	}
@@ -46,26 +47,28 @@ func (t *workflowTerminal) initialize(output io.Writer) error {
 	}
 	source, err := uv.NewCancelReader(f)
 	if err != nil {
-		_ = term.Restore(int(f.Fd()), state)
-		return err
+		return errors.Join(err, term.Restore(int(f.Fd()), state))
 	}
+	restore, err := prepareWorkflowTerminalOutput(output)
+	if err != nil {
+		return errors.Join(err, source.Close(), term.Restore(int(f.Fd()), state))
+	}
+	t.restoreOutput = restore
 	t.source, t.state, t.output = source, state, output
 	t.events, t.done = make(chan uv.Event), make(chan struct{})
 	go func() {
 		defer close(t.done)
 		t.readError = uv.NewTerminalReader(source, os.Getenv("TERM")).StreamEvents(t.ctx, t.events)
 	}()
-	go func() {
-		select {
-		case <-t.ctx.Done():
-			source.Cancel()
-		case <-t.done:
-		}
-	}()
 	return nil
 }
 
 func (t *workflowTerminal) Close() error {
+	// The drive can return on cancellation while a child still owns its form.
+	// Stop further input and let that editor finish before restoring the console.
+	t.stop()
+	t.gate <- struct{}{}
+	defer func() { <-t.gate }()
 	if t.source == nil {
 		return nil
 	}
@@ -74,14 +77,19 @@ func (t *workflowTerminal) Close() error {
 		select {
 		case <-t.events:
 		case <-t.done:
-			return errors.Join(t.source.Close(), term.Restore(int(t.input.(*os.File).Fd()), t.state))
+			err := errors.Join(t.source.Close(), term.Restore(int(t.input.(*os.File).Fd()), t.state))
+			t.source = nil
+			if t.restoreOutput != nil {
+				err = errors.Join(err, t.restoreOutput())
+			}
+			return err
 		}
 	}
 }
 
 func (t *workflowTerminal) IsOpen() bool              { return t.source != nil }
 func (t *workflowTerminal) Open(func(int, int)) error { return nil }
-func (t *workflowTerminal) Size() (int, int, error)   { return term.GetSize(int(os.Stdout.Fd())) }
+func (t *workflowTerminal) Size() (int, int, error)   { return term.GetSize(int(t.output.Fd())) }
 
 // The editor does not own the shared source and must not close it per field.
 type workflowTerminalKeyboard struct{ *workflowTerminal }
@@ -181,7 +189,10 @@ func workflowTerminalReader(streams IO) (*workflowTerminal, func(error), error) 
 		<-session.gate
 		return nil, nil, err
 	}
-	if err := session.initialize(streams.Stderr); err != nil {
+	if err := session.initialize(streams.Stderr.(*os.File)); err != nil {
+		if local {
+			session.stop()
+		}
 		<-session.gate
 		return nil, nil, err
 	}
@@ -189,11 +200,10 @@ func workflowTerminalReader(streams IO) (*workflowTerminal, func(error), error) 
 		if errors.Is(err, errUserControlCancelled) {
 			session.stop()
 		}
+		<-session.gate
 		if local {
-			session.stop()
 			_ = session.Close()
 		}
-		<-session.gate
 	}, nil
 }
 
@@ -208,7 +218,7 @@ func workflowTerminalInteraction(streams IO) (IO, func(error), error) {
 	return streams, finish, err
 }
 
-func readWorkflowTerminalLine(streams IO, reader *workflowTerminal) (string, error) {
+func readWorkflowTerminalLine(streams IO, reader *workflowTerminal, prompt string) (string, error) {
 	if err := workflowInteractionContextError(streams); err != nil {
 		return "", err
 	}
@@ -216,7 +226,10 @@ func readWorkflowTerminalLine(streams IO, reader *workflowTerminal) (string, err
 	if reader.current == nil {
 		reader.current = reader.ctx
 	}
-	editor := readline.Editor{Tty: workflowTerminalKeyboard{reader}, Writer: reader.output, PromptWriter: func(io.Writer) (int, error) { return 0, nil }}
+	// Readline measures this prompt to find the first column it can erase.
+	editor := readline.Editor{Tty: workflowTerminalKeyboard{reader}, Writer: streams.Stderr, PromptWriter: func(w io.Writer) (int, error) {
+		return io.WriteString(w, prompt)
+	}}
 	line, err := editor.ReadLine(reader.current)
 	if cancelled := workflowInteractionContextError(streams); cancelled != nil {
 		return "", cancelled

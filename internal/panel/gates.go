@@ -4,19 +4,19 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"formal-gates/internal/installation"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/atomicfile"
-	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 // GateView is one merged gate as the panel shows it. Content and Revision are
@@ -43,13 +43,10 @@ type GateFileView struct {
 }
 
 // GateList is the layered gate catalog: every gate, the ordinary candidates a
-// configuration can select, the ID pattern and reserved IDs a new gate must
-// respect, and each layer's directory.
+// configuration can select, and each layer's directory.
 type GateList struct {
 	Gates      []GateView        `json:"gates"`
 	Candidates []string          `json:"candidates"`
-	Pattern    string            `json:"pattern"`
-	Reserved   []string          `json:"reserved"`
 	Dirs       map[string]string `json:"dirs"`
 }
 
@@ -71,40 +68,33 @@ func gateRevision(data []byte) string {
 
 // gateDirectories resolves each layer over the registered installed package.
 func (b Backend) gateDirectories() (map[string]string, error) {
-	admission, err := validate.ResolveEngineAdmission(b.Root, b.PackageRoot)
+	admission, err := installation.ResolveEngineAdmission(b.Root, b.PackageRoot)
 	if err != nil {
 		return nil, err
 	}
+	return b.gateLayerDirs(admission.Target), nil
+}
+
+func (b Backend) gateLayerDirs(packageRoot string) map[string]string {
 	user, project := settings.GateDirs(b.Root, b.Home)
-	return map[string]string{prompts.PackageLayer: filepath.Join(admission.Target, "gates"), prompts.UserLayer: user, prompts.ProjectLayer: project}, nil
+	return map[string]string{prompts.PackageLayer: filepath.Join(packageRoot, "gates"), prompts.UserLayer: user, prompts.ProjectLayer: project}
 }
 
-// gateCatalog loads the layered catalog and each layer's gate directory.
-func (b Backend) gateCatalog() (prompts.PromptCatalog, map[string]string, error) {
-	dirs, err := b.gateDirectories()
+func (b Backend) lockGates() (map[string]string, func(), error) {
+	admission, unlockInstall, err := installation.LockInstalledPackage(b.Root, b.PackageRoot)
 	if err != nil {
-		return prompts.PromptCatalog{}, nil, err
+		return nil, nil, err
 	}
-	catalog, err := prompts.LoadGateCatalog(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home, nil)
-	return catalog, dirs, err
-}
-
-func (b Backend) lockGates() (func(), error) {
-	unlockInstall, err := validate.LockInstalledPackage()
-	if err != nil {
-		return nil, err
-	}
-	dirs, err := b.gateDirectories()
+	dirs := b.gateLayerDirs(admission.Target)
+	unlockGates, err := prompts.LockGateFiles(admission.Target, b.Root, b.Home)
 	if err != nil {
 		unlockInstall()
-		return nil, err
+		return nil, nil, err
 	}
-	unlockGates, err := prompts.LockGateFiles(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home)
-	if err != nil {
+	return dirs, func() {
+		unlockGates()
 		unlockInstall()
-		return nil, err
-	}
-	return func() { unlockGates(); unlockInstall() }, nil
+	}, nil
 }
 
 // Gates lists the layered catalog with each effective file's bytes.
@@ -113,9 +103,15 @@ func (b Backend) Gates() (GateList, error) {
 	if err != nil {
 		return GateList{}, err
 	}
+	packageRoot := filepath.Dir(dirs[prompts.PackageLayer])
+	release, err := prompts.ReadLockGateFiles(packageRoot, b.Root, b.Home)
+	if err != nil {
+		return GateList{}, err
+	}
+	defer release()
 	files := map[string]map[string]GateFileView{}
 	contents := map[string]string{}
-	catalog, err := prompts.LoadGateCatalog(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home, func(layer, path string, data []byte) {
+	catalog, err := prompts.LoadGateCatalog(packageRoot, b.Root, b.Home, func(layer, path string, data []byte) {
 		id := strings.TrimSuffix(filepath.Base(path), ".md")
 		if files[id] == nil {
 			files[id] = map[string]GateFileView{}
@@ -126,7 +122,7 @@ func (b Backend) Gates() (GateList, error) {
 	if err != nil {
 		return GateList{}, err
 	}
-	list := GateList{Gates: []GateView{}, Pattern: prompts.IDPattern.String(), Reserved: settings.ReservedGateIDs(), Dirs: dirs}
+	list := GateList{Gates: []GateView{}, Dirs: dirs}
 	references, err := settings.GateReferences(b.Root, b.Home)
 	if err != nil {
 		return GateList{}, err
@@ -134,19 +130,17 @@ func (b Backend) Gates() (GateList, error) {
 	for _, gate := range catalog.Gates {
 		list.Gates = append(list.Gates, GateView{
 			ID: gate.ID, Title: gateTitle(gate), Description: gate.Description, Content: contents[gate.ID], Layer: gate.Layer, Layers: gate.Layers,
-			Path: gate.Path, Revision: files[gate.ID][gate.Layer].Revision, Merge: gate.ID == prompts.MergeGateID,
+			Path: gate.Path, Revision: files[gate.ID][gate.Layer].Revision, Merge: gate.ID == settings.MergeGateID,
 			References: references[gate.ID],
 			Files:      files[gate.ID],
 		})
 	}
-	list.Candidates = slices.DeleteFunc(catalog.RouteCandidates(), func(id string) bool {
-		return id == prompts.BlackboxQAID || id == prompts.WhiteboxQAID
-	})
+	list.Candidates = catalog.RouteCandidates()
 	return list, nil
 }
 
 // gateTitle is the first level-one Markdown heading, or the ID.
-func gateTitle(gate prompts.Gate) string {
+func gateTitle(gate prompts.PromptDefinition) string {
 	for _, line := range strings.Split(gate.Content, "\n") {
 		if title, ok := strings.CutPrefix(strings.TrimSpace(line), "# "); ok && strings.TrimSpace(title) != "" {
 			return strings.TrimSpace(title)
@@ -167,22 +161,16 @@ func (b Backend) CreateGate(id string, layers []string, content string) (string,
 	if len(layers) == 0 {
 		return "", fmt.Errorf("至少选择用户层或项目层之一")
 	}
-	if strings.TrimSpace(content) == "" {
-		return "", fmt.Errorf("门内容不能为空")
-	}
-	if !utf8.ValidString(content) {
-		return "", fmt.Errorf("门内容必须是有效的 UTF-8")
-	}
-	if _, err := prompts.PromptDescription(content); err != nil {
+	if err := validateGateContent(content); err != nil {
 		return "", err
 	}
 
-	release, err := b.lockGates()
+	dirs, release, err := b.lockGates()
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	catalog, dirs, err := b.gateCatalog()
+	catalog, err := prompts.LoadGateCatalog(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home, nil)
 	if err != nil {
 		return "", err
 	}
@@ -195,11 +183,18 @@ func (b Backend) CreateGate(id string, layers []string, content string) (string,
 			return "", fmt.Errorf("门 %s 已存在于%s", id, gateLayerName(layer))
 		}
 	}
+	var created []string
 	for _, layer := range layers {
-		if err := writeGateFile(filepath.Join(dirs[layer], id+".md"), content, true); err != nil {
+		path := filepath.Join(dirs[layer], id+".md")
+		if err := writeGateFile(path, content, true); err != nil {
+			for _, path := range created {
+				err = errors.Join(err, os.Remove(path))
+			}
 			return "", err
 		}
+		created = append(created, path)
 	}
+
 	layer := prompts.UserLayer
 	if slices.Contains(layers, prompts.ProjectLayer) {
 		layer = prompts.ProjectLayer
@@ -208,35 +203,29 @@ func (b Backend) CreateGate(id string, layers []string, content string) (string,
 	if err != nil {
 		return "", err
 	}
-	return path, b.reloadGates()
+	return path, nil
 }
 
 // SaveGate rewrites the resolved file only while source path, effective layer
 // and content still match what the caller opened.
 func (b Backend) SaveGate(id, layer, path, content, revision string) error {
-	if strings.TrimSpace(content) == "" {
-		return fmt.Errorf("门内容不能为空")
-	}
-	if !utf8.ValidString(content) {
-		return fmt.Errorf("门内容必须是有效的 UTF-8")
-	}
-	if _, err := prompts.PromptDescription(content); err != nil {
+	if err := validateGateContent(content); err != nil {
 		return err
 	}
 
-	release, err := b.lockGates()
+	dirs, release, err := b.lockGates()
 	if err != nil {
 		return err
 	}
 	defer release()
-	gate, err := b.currentGate(id, layer, path, revision)
+	gate, err := b.currentGate(id, layer, path, revision, dirs)
 	if err != nil {
 		return err
 	}
 	if err := writeGateFile(gate.Path, content, false); err != nil {
 		return err
 	}
-	return b.reloadGates()
+	return nil
 }
 
 // DeleteGate binds the opened source and complete layer list before deciding
@@ -247,7 +236,7 @@ func (b Backend) DeleteGate(id, layer, path, revision string, layers []string, e
 	if len(layers) == 0 {
 		return GateDeletion{}, fmt.Errorf("删除门必须携带查看时的完整覆盖层列表")
 	}
-	if id == prompts.MergeGateID {
+	if id == settings.MergeGateID {
 		return GateDeletion{}, fmt.Errorf("合并门由分片总任务自动附加，不能删除")
 	}
 	unlockConfigurations, err := settings.LockConfigurations(b.Root, b.Home)
@@ -255,12 +244,12 @@ func (b Backend) DeleteGate(id, layer, path, revision string, layers []string, e
 		return GateDeletion{}, err
 	}
 	defer unlockConfigurations()
-	release, err := b.lockGates()
+	dirs, release, err := b.lockGates()
 	if err != nil {
 		return GateDeletion{}, err
 	}
 	defer release()
-	gate, err := b.currentGate(id, layer, path, revision)
+	gate, err := b.currentGate(id, layer, path, revision, dirs)
 	if err != nil {
 		return GateDeletion{}, err
 	}
@@ -288,40 +277,33 @@ func (b Backend) DeleteGate(id, layer, path, revision string, layers []string, e
 	if err := os.Remove(gate.Path); err != nil {
 		return GateDeletion{}, err
 	}
-	return deletion, b.reloadGates()
+	return deletion, nil
 }
 
-func (b Backend) currentGate(id, layer, path, revision string) (prompts.Gate, error) {
+func (b Backend) currentGate(id, layer, path, revision string, dirs map[string]string) (prompts.PromptDefinition, error) {
 	if strings.TrimSpace(path) == "" {
-		return prompts.Gate{}, fmt.Errorf("门 %s 必须携带打开时的文件路径", id)
+		return prompts.PromptDefinition{}, fmt.Errorf("门 %s 必须携带打开时的文件路径", id)
 	}
-	catalog, _, err := b.gateCatalog()
+	var currentRevision string
+	catalog, err := prompts.LoadGateCatalog(filepath.Dir(dirs[prompts.PackageLayer]), b.Root, b.Home, func(sourceLayer, sourcePath string, data []byte) {
+		if sourceLayer == layer && filepath.Base(sourcePath) == id+".md" {
+			currentRevision = gateRevision(data)
+		}
+	})
 	if err != nil {
-		return prompts.Gate{}, err
+		return prompts.PromptDefinition{}, err
 	}
 	gate, ok := catalog.Gate(id)
 	if !ok {
-		return prompts.Gate{}, fmt.Errorf("门 %s %w", id, errGateChanged)
+		return prompts.PromptDefinition{}, fmt.Errorf("门 %s %w", id, errGateChanged)
 	}
 	if gate.Layer != layer || !vcs.SamePath(gate.Path, path) {
-		return prompts.Gate{}, fmt.Errorf("门 %s 的生效来源%w", id, errGateChanged)
+		return prompts.PromptDefinition{}, fmt.Errorf("门 %s 的生效来源%w", id, errGateChanged)
 	}
-	data, err := atomicfile.ReadFile(gate.Path)
-	if err != nil {
-		return prompts.Gate{}, err
-	}
-	if gateRevision(data) != revision {
-		return prompts.Gate{}, fmt.Errorf("门文件 %s %w", gate.Path, errGateChanged)
+	if currentRevision != revision {
+		return prompts.PromptDefinition{}, fmt.Errorf("门文件 %s %w", gate.Path, errGateChanged)
 	}
 	return gate, nil
-}
-
-// reloadGates confirms the written layers still load as one catalog.
-func (b Backend) reloadGates() error {
-	if _, _, err := b.gateCatalog(); err != nil {
-		return fmt.Errorf("门文件已写入，但门目录重新加载失败：%w", err)
-	}
-	return nil
 }
 
 // writeGateFile publishes content through a sibling temporary file; create
@@ -351,13 +333,13 @@ func writeGateFile(path, content string, create bool) error {
 	return nil
 }
 
-func (b Backend) checkGateDeletion(gate prompts.Gate, removed map[string][]string) error {
+func (b Backend) checkGateDeletion(gate prompts.PromptDefinition, removed map[string][]string) error {
 	userGates, _ := settings.GateDirs(b.Root, b.Home)
 	roots, err := lifecycle.ProjectRoots(lifecycle.ProjectLocations(userGates))
 	if err != nil {
 		return err
 	}
-	registered, err := validate.RegisteredProjectRoots(b.Home)
+	registered, err := installation.RegisteredProjectRoots(b.Home)
 	if err != nil {
 		return err
 	}
@@ -369,24 +351,13 @@ func (b Backend) checkGateDeletion(gate prompts.Gate, removed map[string][]strin
 			continue
 		}
 		seen[root] = true
-		entries, err := os.ReadDir(filepath.Join(root, facade.EngineNamespace))
-		if os.IsNotExist(err) {
-			continue
-		}
+		// Only unfinished runs are protected.
+		unfinished, _, err := app.RunIDs(root, false)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			// Directories without state have no run to protect.
-			if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace, entry.Name(), "state.json")); os.IsNotExist(err) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			if err := facade.CheckRetainedGateDeletion(root, entry.Name(), gate.ID, gate.Path, b.Home, removed); err != nil {
+		for _, runID := range unfinished {
+			if err := app.CheckRetainedGateDeletion(root, runID, gate.ID, gate.Path, b.Home, removed); err != nil {
 				return err
 			}
 		}
@@ -402,4 +373,15 @@ func gateLayerName(layer string) string {
 		return "项目层"
 	}
 	return "内置层"
+}
+
+func validateGateContent(content string) error {
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("门内容不能为空")
+	}
+	if !utf8.ValidString(content) {
+		return fmt.Errorf("门内容必须是有效的 UTF-8")
+	}
+	_, err := prompts.PromptDescription(content)
+	return err
 }

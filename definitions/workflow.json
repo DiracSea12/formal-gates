@@ -1,8 +1,8 @@
 {
   "$schema": "https://formal-gates.dev/schema/workflow-definition-v2.json",
   "id": "formal-gates.workflow",
-  "version": "28",
-  "stateSchemaVersion": "3",
+  "version": "34",
+  "stateSchemaVersion": "9",
   "writer": "engine",
   "transactionOwner": "engine",
   "entrypoints": [
@@ -22,7 +22,7 @@
       "nodeId": "children",
       "ordinal": 4,
       "kind": "LOCAL",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -41,7 +41,7 @@
       "nodeId": "children",
       "ordinal": 5,
       "kind": "HOST_ACTION",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "children.prepare"
       ],
@@ -64,7 +64,7 @@
       "nodeId": "children",
       "ordinal": 6,
       "kind": "LOCAL",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "children.workspace"
       ],
@@ -83,7 +83,7 @@
       "nodeId": "development",
       "ordinal": 3,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "review.readiness"
       ],
@@ -101,10 +101,7 @@
       "payload": {
         "handler": "engine.development.plan.v1",
         "nonProgrammableReason": "CREATIVE_IMPLEMENTATION",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -112,7 +109,7 @@
       "nodeId": "entry",
       "ordinal": 0,
       "kind": "LOCAL",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "authority": "ENGINE",
       "runner": "ENGINE_LOCAL",
       "io": {
@@ -128,7 +125,7 @@
       "nodeId": "review",
       "ordinal": 1,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "entry.registered"
       ],
@@ -155,7 +152,7 @@
       "nodeId": "review",
       "ordinal": 2,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "review.worker"
       ],
@@ -182,7 +179,7 @@
       "nodeId": "validation",
       "ordinal": 7,
       "kind": "HOST_ACTION",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -205,7 +202,7 @@
       "nodeId": "validation",
       "ordinal": 8,
       "kind": "HOST_ACTION",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -228,7 +225,7 @@
       "nodeId": "validation",
       "ordinal": 9,
       "kind": "HOST_ACTION",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -251,7 +248,7 @@
       "nodeId": "validation",
       "ordinal": 10,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -269,10 +266,7 @@
       "payload": {
         "handler": "engine.repair.v7",
         "nonProgrammableReason": "CREATIVE_IMPLEMENTATION",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -280,7 +274,7 @@
       "nodeId": "validation",
       "ordinal": 11,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -298,10 +292,7 @@
       "payload": {
         "handler": "engine.development.batch.v6",
         "nonProgrammableReason": "CREATIVE_IMPLEMENTATION",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -309,7 +300,7 @@
       "nodeId": "validation",
       "ordinal": 12,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -327,10 +318,7 @@
       "payload": {
         "handler": "engine.merge.resolve.v3",
         "nonProgrammableReason": "CREATIVE_IMPLEMENTATION",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -338,7 +326,7 @@
       "nodeId": "validation",
       "ordinal": 13,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -356,10 +344,7 @@
       "payload": {
         "handler": "engine.qa.design.v6",
         "nonProgrammableReason": "SEMANTIC_JUDGMENT",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -367,7 +352,7 @@
       "nodeId": "validation",
       "ordinal": 14,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -385,10 +370,7 @@
       "payload": {
         "handler": "engine.qa.execution.v4",
         "nonProgrammableReason": "SEMANTIC_JUDGMENT",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -396,7 +378,7 @@
       "nodeId": "validation",
       "ordinal": 15,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -415,10 +397,7 @@
         "handler": "engine.qa.review.rationale.v2",
         "nonProgrammableReason": "INDEPENDENT_REVIEW",
         "reviewSeries": "unaffiliated",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -426,7 +405,7 @@
       "nodeId": "validation",
       "ordinal": 16,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -444,10 +423,7 @@
       "payload": {
         "handler": "engine.repair.verify.v2",
         "nonProgrammableReason": "SEMANTIC_JUDGMENT",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -455,7 +431,7 @@
       "nodeId": "validation",
       "ordinal": 17,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -474,10 +450,7 @@
         "handler": "engine.gate.v3",
         "nonProgrammableReason": "INDEPENDENT_REVIEW",
         "reviewSeries": "unaffiliated",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -485,7 +458,7 @@
       "nodeId": "validation",
       "ordinal": 18,
       "kind": "AGENT",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],
@@ -501,12 +474,9 @@
         ]
       },
       "payload": {
-        "handler": "engine.validation.observation.v2",
+        "handler": "engine.validation.observation.v3",
         "nonProgrammableReason": "SEMANTIC_JUDGMENT",
-        "timeoutNs": 0,
-        "retry": {
-          "maxAttempts": 2
-        }
+        "timeoutNs": 0
       }
     },
     {
@@ -514,7 +484,7 @@
       "nodeId": "validation",
       "ordinal": 19,
       "kind": "HOST_ACTION",
-      "definitionVersion": "28",
+      "definitionVersion": "34",
       "dependencies": [
         "development.plan"
       ],

@@ -29,6 +29,20 @@ func nativeIdentityAt(t *testing.T, p *Provider) string {
 	}
 	return id
 }
+
+// The user reads a version as the version control system prints it.
+func TestRevisionReadsLikeItsVersionControlSystem(t *testing.T) {
+	for identity, want := range map[string]string{
+		headIdentity: headIdentity,
+		encodeNative(nativeIdentity{Provider: "svn", Repository: "repository", Scope: "trunk", Revision: 12}): "r12",
+		encodeNative(nativeIdentity{Provider: "p4", Repository: "server", Scope: "view", Revision: 34}):       "change 34",
+	} {
+		if got := Revision(identity); got != want {
+			t.Errorf("Revision(%q) = %q, want %q", identity, got, want)
+		}
+	}
+}
+
 func nativeDigestAt(t *testing.T, p *Provider, id string) string {
 	t.Helper()
 	d, err := p.TreeDigest(id)
@@ -45,6 +59,46 @@ func nativeWorkspaceAt(t *testing.T, p *Provider, base, id string) (*Provider, W
 		t.Fatal(err)
 	}
 	return p.At(path, h), h
+}
+
+func TestP4PendingRequiresArtifactCopyProvenance(t *testing.T) {
+	p, runner := p4Fixture(t)
+	base := nativeIdentityAt(t, p)
+	candidate, _ := nativeWorkspaceAt(t, p, base, "candidate")
+	if _, err := runner.RunRaw(candidate.root, "p4", nil, candidate.p4Args("edit", "body.txt")...); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate.root, "body.txt"), []byte("verified candidate\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := candidate.Commit("verified candidate", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	expected := nativeIdentityAt(t, candidate)
+	if pending, err := p.Pending(base, expected); err != nil || !pending.Clean || !pending.Prefix || pending.Equal {
+		t.Fatalf("unstarted artifact was not admitted as an incomplete prefix: %+v %v", pending, err)
+	}
+	if _, err := p.p4Raw(nil, "edit", "body.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.root, "body.txt"), []byte("user working change\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := p.Pending(base, expected); err != nil || pending.Clean || pending.Prefix || pending.Equal {
+		t.Fatalf("ordinary user edit was accepted as an artifact copy: %+v %v", pending, err)
+	}
+	if _, err := p.p4Raw(nil, "revert", "body.txt"); err != nil {
+		t.Fatal(err)
+	}
+	runner.lost = "copy"
+	if err := p.ApplyArtifact(expected, []string{"body.txt"}); err == nil || !runner.didLose {
+		t.Fatalf("completed copy response was not lost: %v", err)
+	}
+	for range 2 {
+		if pending, err := p.Pending(base, expected); err != nil || pending.Clean || !pending.Prefix || !pending.Equal {
+			t.Fatalf("completed native copy lost its exact origin proof: %+v %v", pending, err)
+		}
+	}
 }
 func TestNativeWorkspaceRecoversCompletedSideEffects(t *testing.T) {
 	t.Parallel()
@@ -99,7 +153,7 @@ func TestNativeWorkspaceRecoversCompletedSideEffects(t *testing.T) {
 			if name == "p4" {
 				runner.lost = "submit"
 			}
-			if err := q.Commit("bound freeze " + strings.Repeat("exact submitted operation ", 8)); err == nil || !runner.didLose {
+			if err := q.Commit("bound freeze "+strings.Repeat("exact submitted operation ", 8), "HEAD"); err == nil || !runner.didLose {
 				t.Fatalf("completed commit was not interrupted: %v", err)
 			}
 			observed, found, err := q.ObservedCommit(created, "bound freeze "+strings.Repeat("exact submitted operation ", 8))
@@ -166,7 +220,7 @@ func TestNativeIndependentWorkspacesIntegrateFixedInputs(t *testing.T) {
 						t.Error(err)
 						return
 					}
-					if err := child.Commit("child " + lane); err != nil {
+					if err := child.Commit("child "+lane, "HEAD"); err != nil {
 						t.Error(err)
 						return
 					}
@@ -195,7 +249,7 @@ func TestNativeIndependentWorkspacesIntegrateFixedInputs(t *testing.T) {
 					t.Fatal("independent child produced a conflict")
 				}
 				message := fmt.Sprintf("merge child %d", i)
-				if err := master.Commit(message); err != nil {
+				if err := master.Commit(message, "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 				if err := master.VerifyIntegration(prefix, id, nativeIdentityAt(t, master), message); err != nil {
@@ -231,7 +285,7 @@ func TestNativeConflictResolutionPreservesObservedInputs(t *testing.T) {
 					if err := q.Track([]string{"body.txt"}); err != nil {
 						t.Fatal(err)
 					}
-					if err := q.Commit(fmt.Sprintf("choice %d", i)); err != nil {
+					if err := q.Commit(fmt.Sprintf("choice %d", i), "HEAD"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -258,7 +312,7 @@ func TestNativeConflictResolutionPreservesObservedInputs(t *testing.T) {
 					t.Fatalf("native resolution remains unresolved: %+v %v", resolved, err)
 				}
 				if name == "p4" {
-					records, err := first.p4JSON("fstat", "-Or", "//"+first.p4Client()+"/body.txt")
+					records, err := first.p4JSON("fstat", "-Or", "//"+mustP4Client(t, first)+"/body.txt")
 					if err != nil || len(records) != 1 || records[0]["resolveAction0"] != "edit from" || records[0]["type"] != "text+x" {
 						t.Fatalf("semantic merge lacks native edit lineage/type: %+v %v", records, err)
 					}
@@ -271,7 +325,7 @@ func TestNativeConflictResolutionPreservesObservedInputs(t *testing.T) {
 						runner.lost = "submit"
 					}
 				}
-				if err := first.Commit(message); lost {
+				if err := first.Commit(message, "HEAD"); lost {
 					if err == nil || !runner.didLose {
 						t.Fatalf("completed semantic commit response not lost: %v", err)
 					}
@@ -364,7 +418,7 @@ func TestP4OrderedViewAndStreamIdentity(t *testing.T) {
 				if _, err := p.p4Raw(nil, "add", "own.txt"); err != nil {
 					t.Fatal(err)
 				}
-				if err := p.Commit("stream fixture"); err != nil {
+				if err := p.Commit("stream fixture", "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -430,7 +484,7 @@ func TestP4WorkspaceSnapshotPreservesMovesAndDeletions(t *testing.T) {
 	isolatedBase := nativeIdentityAt(t, isolated)
 	nativeCommand(t, p.runner, p.root, "p4", "edit", "body.txt")
 	nativeCommand(t, p.runner, p.root, "p4", "move", "body.txt", "renamed.txt")
-	if err := p.Commit("move project file"); err != nil {
+	if err := p.Commit("move project file", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	moved := nativeIdentityAt(t, p)
@@ -445,7 +499,7 @@ func TestP4WorkspaceSnapshotPreservesMovesAndDeletions(t *testing.T) {
 	if err := p.Track([]string{"renamed.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("remove all project files"); err != nil {
+	if err := p.Commit("remove all project files", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	empty := nativeIdentityAt(t, p)
@@ -473,7 +527,7 @@ func TestP4WorkspaceSnapshotPreservesMovesAndDeletions(t *testing.T) {
 	if err := isolated.Track([]string{"body.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := isolated.Commit("independent modification"); err != nil {
+	if err := isolated.Commit("independent modification", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	if nativeIdentityAt(t, p) != empty {
@@ -509,7 +563,7 @@ func TestP4DeletionObservationRetainsSubmittedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner.lost = "submit"
-	if err := p.Commit("exact complete deletion"); err == nil || !runner.didLose {
+	if err := p.Commit("exact complete deletion", "HEAD"); err == nil || !runner.didLose {
 		t.Fatalf("completed deletion response was not lost: %v", err)
 	}
 	observed, found, err := p.ObservedCommit(base, "exact complete deletion")
@@ -536,7 +590,7 @@ func TestP4DeletionObservationRetainsSubmittedIdentity(t *testing.T) {
 	if err != nil || !integration.Started {
 		t.Fatalf("submitted deletion integration was not observed: %+v %v", integration, err)
 	}
-	if err := master.Commit("integrate complete deletion"); err != nil {
+	if err := master.Commit("integrate complete deletion", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	final := nativeIdentityAt(t, master)
@@ -569,7 +623,7 @@ func TestP4WorkspaceMaterialSurvivesAbsentPathHistory(t *testing.T) {
 	if err := p.Track([]string{"temporary.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("add temporary project file"); err != nil {
+	if err := p.Commit("add temporary project file", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
@@ -578,7 +632,7 @@ func TestP4WorkspaceMaterialSurvivesAbsentPathHistory(t *testing.T) {
 	if err := p.Track([]string{"temporary.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("remove temporary project file"); err != nil {
+	if err := p.Commit("remove temporary project file", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Synchronize(base); err != nil {
@@ -632,7 +686,7 @@ func TestSVNMissingTreeConflictPreservesChosenMaterialAndLineage(t *testing.T) {
 				if err := target.Track([]string{"body.txt"}); err != nil {
 					t.Fatal(err)
 				}
-				if err := target.Commit("delete target node"); err != nil {
+				if err := target.Commit("delete target node", "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 				prefix := nativeIdentityAt(t, target)
@@ -642,7 +696,7 @@ func TestSVNMissingTreeConflictPreservesChosenMaterialAndLineage(t *testing.T) {
 				if err := source.Track([]string{"body.txt"}); err != nil {
 					t.Fatal(err)
 				}
-				if err := source.Commit("edit incoming node"); err != nil {
+				if err := source.Commit("edit incoming node", "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 				incoming := nativeIdentityAt(t, source)
@@ -683,7 +737,7 @@ func TestSVNMissingTreeConflictPreservesChosenMaterialAndLineage(t *testing.T) {
 					runner.lost = "commit"
 					runner.didLose = false
 				}
-				err = target.Commit(message)
+				err = target.Commit(message, "HEAD")
 				if lost {
 					if err == nil || !runner.didLose {
 						t.Fatalf("completed commit response loss absent: %v", err)
@@ -750,7 +804,7 @@ func TestSVNLiteralTargetsPreserveEncodedNativePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	nativeCommand(t, runner, p.root, "svn", "propset", "svn:executable", "true", "--", svnLiteral(name))
-	if err := p.Commit("literal path delivery"); err != nil {
+	if err := p.Commit("literal path delivery", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	source := nativeIdentityAt(t, p)
@@ -795,7 +849,7 @@ func TestSVNLiteralTargetsPreserveEncodedNativePaths(t *testing.T) {
 	if err = candidate.Track([]string{name}); err != nil {
 		t.Fatal(err)
 	}
-	if err = candidate.Commit("bound literal candidate"); err != nil {
+	if err = candidate.Commit("bound literal candidate", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	current := nativeIdentityAt(t, candidate)
@@ -806,7 +860,7 @@ func TestSVNLiteralTargetsPreserveEncodedNativePaths(t *testing.T) {
 	if err != nil || !pending.Equal || !pending.Prefix {
 		t.Fatalf("native literal apply differs: %+v %v", pending, err)
 	}
-	if err = scoped.Commit("bound literal promotion"); err != nil {
+	if err = scoped.Commit("bound literal promotion", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	if nativeDigestAt(t, scoped, nativeIdentityAt(t, scoped)) != nativeDigestAt(t, candidate, current) {
@@ -839,7 +893,7 @@ func TestSVNNodeKindReplacementPreservesDeclaredMaterial(t *testing.T) {
 				if err := p.Track([]string{"empty/child"}); err != nil {
 					t.Fatal(err)
 				}
-				if err := p.Commit("fixture directory contents"); err != nil {
+				if err := p.Commit("fixture directory contents", "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -907,7 +961,7 @@ func TestSVNNodeKindReplacementPreservesDeclaredMaterial(t *testing.T) {
 			if err = q.Track(paths); err != nil {
 				t.Fatal("repeated replacement track", err)
 			}
-			if err = q.Commit("bound replacement"); err != nil {
+			if err = q.Commit("bound replacement", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			candidate := nativeIdentityAt(t, q)
@@ -955,7 +1009,7 @@ func TestSVNNodeKindReplacementPreservesDeclaredMaterial(t *testing.T) {
 			if err != nil || !pending.Equal || !pending.Prefix {
 				t.Fatalf("replacement native values differ: %+v %v", pending, err)
 			}
-			if err = p.Commit("bound replacement promotion"); err != nil {
+			if err = p.Commit("bound replacement promotion", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			if nativeDigestAt(t, p, nativeIdentityAt(t, p)) != nativeDigestAt(t, q, candidate) {

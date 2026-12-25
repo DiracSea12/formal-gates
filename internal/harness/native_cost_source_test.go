@@ -5,40 +5,35 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"formal-gates/internal/host"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"formal-gates/internal/cost"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/worker"
-	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
-func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript string, configured ...map[string]any) (facade.WorkerMaterial, string) {
+func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript string, configured ...map[string]any) (workflow.WorkerMaterial, string) {
 	t.Helper()
-	stateDir := filepath.Join(root, facade.EngineNamespace, "run")
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", RunID: "run", Provider: provider, Pending: protocol.PendingAction{ActionID: "action", AttemptID: "attempt"}, Validation: &protocol.ValidationInput{}}
-	schema, err := worker.ResultSchema(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	value := worker.Material{ReadOnly: true, Prompt: "Exact issued context " + turn, Input: input, ResultSchema: schema}
+	stateDir := filepath.Join(root, ".gates", "engine", "run")
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", RunID: "run", Provider: provider, Pending: workflow.PendingAction{ActionID: "action", AttemptID: "attempt"}, Validation: &workflow.ValidationInput{}}
+	value := worker.Material{ReadOnly: true, Prompt: "Exact issued context " + turn, Input: input}
 	body, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(body)
-	ref := facade.WorkerMaterial{ActionID: "action", AttemptID: "attempt", ReadOnly: true, Digest: "sha256:" + hex.EncodeToString(sum[:]), Path: filepath.Join(stateDir, "materials", hex.EncodeToString(sum[:])+".json")}
+	ref := workflow.WorkerMaterial{ActionID: "action", AttemptID: "attempt", ReadOnly: true, Digest: "sha256:" + hex.EncodeToString(sum[:]), Path: filepath.Join(stateDir, "materials", hex.EncodeToString(sum[:])+".json")}
 	if err := os.MkdirAll(filepath.Dir(ref.Path), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(ref.Path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	directory := facade.WorkerExecutionDirectory(ref, "")
+	directory := filepath.Join(stateDir, "native", turn)
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -52,13 +47,21 @@ func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript str
 			t.Fatal(err)
 		}
 	}
-	request := map[string]any{"provider": provider, "workspace": root, "read_only": true, "schema": schema, "engine": map[string]any{"root": root, "runId": "run", "workerMaterial": ref, "resumeActionId": ""}}
+	request := map[string]any{"provider": provider, "workspace": root, "read_only": true, "binding": map[string]any{"provider": provider, "files": map[string]any{}}, "engine": map[string]any{"root": root, "runId": "run", "workerMaterial": ref, "execution": workflow.ExecutionRef{RunID: "run", AttemptID: "attempt", ExecutionID: turn}}}
 	if len(configured) > 0 {
 		for key, value := range configured[0] {
 			request[key] = value
 		}
 	}
+	bound := objectOrEmpty(request["binding"])
+	bound["provider"] = provider
+	request["binding"] = bound
 	write(filepath.Join(directory, "native-request.json"), request)
+	acknowledgement := map[string]any{"type": "system", "subtype": "init", "session_id": "session"}
+	if provider == "zcode" {
+		acknowledgement = map[string]any{"session": map[string]any{"sessionId": "session"}, "protocol": map[string]any{"name": zcodeProtocolName, "version": zcodeProtocolVersion}}
+	}
+	write(filepath.Join(directory, "identity.json"), map[string]any{"identity": "session", "workspace": root, "acknowledgement": acknowledgement})
 	if err := os.WriteFile(filepath.Join(directory, "owner"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -69,160 +72,20 @@ func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript str
 		t.Fatal(err)
 	}
 	write(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "session", "turnId": turn})
-	peerSubmitSemantics(directory, map[string]any{"findings": []any{}})
-	if err := writeSubmittedAnswer(directory); err != nil {
+	if result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}}); getOf(result, "isError") != false {
+		t.Fatalf("issued cost fixture submission failed: %v", result)
+	}
+	if _, err := writeSubmittedAnswer(directory, "", ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
 	source, err := evidenceSource(directory, provider, "session", map[string]any{"native_turn": turn, "transcript": transcript})
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(filepath.Join(directory, "source.json"), source)
+	if provider != "workbuddy" {
+		write(filepath.Join(directory, "source.json"), source)
+	}
 	return ref, directory
-}
-
-func TestManagedCostSourcesUseOriginalVerifiedNativeStreams(t *testing.T) {
-	root := t.TempDir()
-	first := `{"sessionId":"session","turnId":"one","type":"turn.completed","payload":{"usage":{"source":"provider","modelRequestCount":1,"inputTokens":100,"cacheReadTokens":40,"outputTokens":10}}}`
-	second := `{"sessionId":"session","turnId":"two","type":"turn.failed","payload":{"usage":{"source":"provider","modelRequestCount":1,"inputTokens":80,"cacheReadTokens":20,"outputTokens":5}}}`
-	meteredNativeJob(t, root, "zcode", "one", first, "")
-	_, two := meteredNativeJob(t, root, "zcode", "two", second, "")
-	if err := lifecycle.BindDispatchWithProvider(root, "run", "action", "session", "zcode"); err != nil {
-		t.Fatal(err)
-	}
-	if err := lifecycle.ObserveNativeCompletion(root, "run", "action", "zcode", "session"); err != nil {
-		t.Fatal(err)
-	}
-	ref := protocol.CostSourceRef{RunID: "run", ActionID: "action", Provider: "zcode", Correlation: "session"}
-	bridge := facade.CostSourceBridge(root, "run", NativeResultEvidence)
-	for range 2 {
-		resolved := bridge(ref)
-		want := cost.Usage{InputCacheHitTokens: 60, InputCacheMissTokens: 120, OutputTokens: 15}
-		if resolved.State != protocol.CostSourceReady || resolved.Usage != want {
-			t.Fatalf("verified original native streams: %#v want %#v", resolved, want)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(two, "native-events.jsonl"), []byte(second+" changed\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	changed := bridge(ref)
-	if changed.State != protocol.CostSourceUnavailable || changed.Reason == "" {
-		t.Fatalf("changed raw proof became a measured source: %#v", changed)
-	}
-}
-
-func TestManagedCostSourceRejectsForeignBindingsAndMissingVerifier(t *testing.T) {
-	for _, scenario := range []string{"missing-verifier", "foreign-attempt", "foreign-run", "foreign-provider", "foreign-identity", "material-changed", "unfinished"} {
-		t.Run(scenario, func(t *testing.T) {
-			root := t.TempDir()
-			events := `{"sessionId":"session","turnId":"one","type":"turn.completed","payload":{"usage":{"source":"provider","modelRequestCount":1,"inputTokens":100,"cacheReadTokens":40,"outputTokens":10}}}`
-			material, directory := meteredNativeJob(t, root, "zcode", "one", events, "")
-			if err := lifecycle.BindDispatchWithProvider(root, "run", "action", "session", "zcode"); err != nil {
-				t.Fatal(err)
-			}
-			if err := lifecycle.ObserveNativeCompletion(root, "run", "action", "zcode", "session"); err != nil {
-				t.Fatal(err)
-			}
-			switch scenario {
-			case "foreign-attempt", "foreign-run", "foreign-provider":
-				body, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				var value map[string]any
-				if err := json.Unmarshal(body, &value); err != nil {
-					t.Fatal(err)
-				}
-				engine := value["engine"].(map[string]any)
-				if scenario == "foreign-run" {
-					engine["runId"] = "another"
-				}
-				if scenario == "foreign-provider" {
-					value["provider"] = "claude"
-				}
-				if scenario == "foreign-attempt" {
-					engine["workerMaterial"].(map[string]any)["attemptId"] = "another"
-				}
-				body, err = json.Marshal(value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(directory, "native-request.json"), body, 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "foreign-identity":
-				body, err := os.ReadFile(filepath.Join(directory, "source.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				var value map[string]any
-				if err := json.Unmarshal(body, &value); err != nil {
-					t.Fatal(err)
-				}
-				value["identity"] = "another"
-				body, err = json.Marshal(value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(directory, "source.json"), body, 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "material-changed":
-				if err := os.WriteFile(material.Path, []byte(`{}`), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "unfinished":
-				if err := os.Remove(filepath.Join(directory, "source.json")); err != nil {
-					t.Fatal(err)
-				}
-			}
-			verifier := NativeResultEvidence
-			if scenario == "missing-verifier" {
-				verifier = nil
-			}
-			result := facade.CostSourceBridge(root, "run", verifier)(protocol.CostSourceRef{RunID: "run", ActionID: "action", Provider: "zcode", Correlation: "session"})
-			if result.State != protocol.CostSourceUnavailable || result.Reason == "" {
-				t.Fatalf("%s source falsely qualified: %#v", scenario, result)
-			}
-		})
-	}
-}
-
-func TestManagedCostSourcesRetainKnownUsageAcrossUnavailableInvocations(t *testing.T) {
-	for _, unavailableTurn := range []string{"one", "two"} {
-		for _, missing := range []string{"source", "usage"} {
-			t.Run(unavailableTurn+"-"+missing, func(t *testing.T) {
-				root := t.TempDir()
-				known := `{"sessionId":"session","turnId":"known","type":"turn.completed","payload":{"usage":{"source":"provider","modelRequestCount":2,"inputTokens":35830,"cacheReadTokens":15104,"outputTokens":10780}}}`
-				_, unavailable := meteredNativeJob(t, root, "zcode", unavailableTurn, `{"sessionId":"session","turnId":"failed","type":"turn.failed","payload":{}}`, "")
-				if missing == "source" {
-					if err := os.Remove(filepath.Join(unavailable, "source.json")); err != nil {
-						t.Fatal(err)
-					}
-				}
-				knownTurn := "one"
-				if unavailableTurn == knownTurn {
-					knownTurn = "two"
-				}
-				meteredNativeJob(t, root, "zcode", knownTurn, known, "")
-				meteredNativeJob(t, root, "zcode", "replayed", known, "")
-				if err := lifecycle.BindDispatchWithProvider(root, "run", "action", "session", "zcode"); err != nil {
-					t.Fatal(err)
-				}
-				if err := lifecycle.ObserveNativeCompletion(root, "run", "action", "zcode", "session"); err != nil {
-					t.Fatal(err)
-				}
-				bridge := facade.CostSourceBridge(root, "run", NativeResultEvidence)
-				for range 2 {
-					result := bridge(protocol.CostSourceRef{RunID: "run", ActionID: "action", Provider: "zcode"})
-					want := cost.Usage{InputCacheHitTokens: 15104, InputCacheMissTokens: 20726, OutputTokens: 10780}
-					if result.State != protocol.CostSourceUnavailable || result.Reason == "" || result.Usage != want {
-						t.Fatalf("unavailable invocation erased or doubled the known original usage: %#v; want %#v", result, want)
-					}
-				}
-			})
-		}
-	}
 }
 
 func workbuddyMeteredNativeJob(t *testing.T, root, invocation, id string, usage, rawUsage map[string]any) string {
@@ -271,7 +134,7 @@ func workbuddyMeteredNativeJob(t *testing.T, root, invocation, id string, usage,
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "session", "workspace": root, "nativeWorkspace": root, "selection": streamSelection(nil, initialization), "process": map[string]any{"exit_code": 0, "error": ""}}); err != nil {
 		t.Fatal(err)
 	}
-	source, err := streamObserve(workbuddyStream, directory)
+	source, err := streamObserve(workbuddyStream, directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,25 +144,34 @@ func workbuddyMeteredNativeJob(t *testing.T, root, invocation, id string, usage,
 	return directory
 }
 
+func runnerUsageSource(t *testing.T, provider, directory string) (string, error) {
+	t.Helper()
+	request, err := os.ReadFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NativeUsageSource(provider, directory, workflow.NativeHandle{}, request)
+}
+
 func TestManagedWorkBuddyCostSourcesUseInvocationSDKUsageAndSharedRecovery(t *testing.T) {
 	root := t.TempDir()
 	normalized := map[string]any{"inputTokens": 100, "outputTokens": 7, "inputTokensDetails": []any{map[string]any{"cached_tokens": 40}}}
 	first := workbuddyMeteredNativeJob(t, root, "one", "native-first", normalized, nil)
 	second := workbuddyMeteredNativeJob(t, root, "two", "native-next", map[string]any{"inputTokens": 4, "outputTokens": 5, "inputTokensDetails": []any{}}, map[string]any{"input_tokens": 4, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 3})
 	workbuddyMeteredNativeJob(t, root, "replay", "native-first", normalized, nil)
-	if err := lifecycle.BindDispatchWithProvider(root, "run", "action", "session", "workbuddy"); err != nil {
-		t.Fatal(err)
-	}
-	if err := lifecycle.ObserveNativeCompletion(root, "run", "action", "workbuddy", "session"); err != nil {
-		t.Fatal(err)
-	}
-	bridge := facade.CostSourceBridge(root, "run", NativeResultEvidence)
-	ref := protocol.CostSourceRef{RunID: "run", ActionID: "action", Provider: "workbuddy", Correlation: "session"}
 	for range 2 {
-		got := bridge(ref)
-		want := cost.Usage{InputCacheMissTokens: 64, InputCacheHitTokens: 41, OutputTokens: 12}
-		if got.State != protocol.CostSourceReady || got.Usage != want {
-			t.Fatalf("invocation SDK source=%#v want=%+v", got, want)
+		var paths []string
+		for _, directory := range []string{first, second} {
+			path, err := runnerUsageSource(t, "workbuddy", directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, path)
+		}
+		got, err := parseUsageFiles("workbuddy", paths...)
+		want := host.Usage{InputCacheMissTokens: 67, InputCacheHitTokens: 41, OutputTokens: 12}
+		if err != nil || got != want {
+			t.Fatalf("invocation SDK source=%+v want=%+v: %v", got, want, err)
 		}
 	}
 	projection, err := os.ReadFile(filepath.Join(first, "native-usage.json"))
@@ -316,11 +188,11 @@ func TestManagedWorkBuddyCostSourcesUseInvocationSDKUsageAndSharedRecovery(t *te
 	if err := os.Remove(filepath.Join(second, "source.json")); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := workbuddyReconcile(second, map[string]any{"exit_code": 0, "error": ""})
+	recovered, err := workbuddyNative.reconcile(second, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := canonicalBody(recovered)
+	encoded, err := proofcodec.CanonicalBody(recovered)
 	if err != nil || !bytes.Equal(encoded, receipt) {
 		t.Fatalf("recovery changed source bytes: %s != %s (%v)", encoded, receipt, err)
 	}
@@ -328,10 +200,19 @@ func TestManagedWorkBuddyCostSourcesUseInvocationSDKUsageAndSharedRecovery(t *te
 	if err := os.RemoveAll(filepath.Join(root, "native-config")); err != nil {
 		t.Fatal(err)
 	}
-	got := bridge(ref)
-	if got.State != protocol.CostSourceReady || got.Usage != (cost.Usage{InputCacheMissTokens: 64, InputCacheHitTokens: 41, OutputTokens: 12}) {
-		t.Fatalf("original usage evidence lost source qualification: %#v", got)
+	var paths []string
+	for _, directory := range []string{first, second} {
+		path, err := runnerUsageSource(t, "workbuddy", directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
 	}
+	got, err := parseUsageFiles("workbuddy", paths...)
+	if err != nil || got != (host.Usage{InputCacheMissTokens: 67, InputCacheHitTokens: 41, OutputTokens: 12}) {
+		t.Fatalf("original usage evidence lost source qualification: %+v %v", got, err)
+	}
+
 }
 
 func TestWorkBuddyMissingSDKUsageRetainsSourceReason(t *testing.T) {
@@ -343,7 +224,7 @@ func TestWorkBuddyMissingSDKUsageRetainsSourceReason(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "native-config")); err != nil {
 		t.Fatal(err)
 	}
-	source, err := streamObserve(workbuddyStream, directory)
+	source, err := streamObserve(workbuddyStream, directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,14 +235,119 @@ func TestWorkBuddyMissingSDKUsageRetainsSourceReason(t *testing.T) {
 	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
 		t.Fatal(err)
 	}
-	if err := lifecycle.BindDispatchWithProvider(root, "run", "action", "session", "workbuddy"); err != nil {
+	if path, err := runnerUsageSource(t, "workbuddy", directory); err == nil || path != "" || err.Error() != reason {
+		t.Fatalf("missing SDK source fabricated metering: %s %v", path, err)
+	}
+	observed, err := streamObserve(workbuddyStream, directory, ExecutionServices{})
+	if err != nil || !proofcodec.ValuesEqual(source, observed) {
+		t.Fatalf("missing SDK source changed its original evidence: %#v %v", observed, err)
+	}
+	if _, err := workbuddyVerifySource(directory, source, ExecutionServices{}); err != nil {
+		t.Fatal("missing SDK source could not verify its original evidence", err)
+	}
+}
+
+func TestNativeUsageSourcePreservesFailedExecutionWithoutSemanticResult(t *testing.T) {
+	input := nativeSchemaRoleInputs()["engine.gate.v3"]
+	directory := nativeSchemaToolFixture(t, "", "zcode", input)
+	requestPath := filepath.Join(directory, "native-request.json")
+	request, err := readJSONFile(requestPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lifecycle.ObserveNativeCompletion(root, "run", "action", "workbuddy", "session"); err != nil {
+	objectOrEmpty(request)["binding"] = map[string]any{"provider": "zcode", "files": map[string]any{}}
+	if err := writeAtomicJSON(requestPath, request); err != nil {
 		t.Fatal(err)
 	}
-	resolved := facade.CostSourceBridge(root, "run", NativeResultEvidence)(protocol.CostSourceRef{RunID: "run", ActionID: "action", Provider: "workbuddy", Correlation: "session"})
-	if resolved.State != protocol.CostSourceUnavailable || !strings.Contains(resolved.Reason, textOf(reason)) {
-		t.Fatalf("missing SDK reason did not reach original cost owner: %#v", resolved)
+	ack := map[string]any{"session": map[string]any{"sessionId": zcodeSchemaSession},
+		"protocol": map[string]any{"name": zcodeProtocolName, "version": zcodeProtocolVersion}}
+	if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{
+		"identity": zcodeSchemaSession, "workspace": getOf(request, "workspace"), "acknowledgement": ack,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := readJSONFile(filepath.Join(directory, "native-source.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := mustJSON(t, map[string]any{"method": "session/event", "params": map[string]any{
+		"sessionId": zcodeSchemaSession, "turnId": zcodeSchemaTurnID(directory), "seq": 2, "type": "turn.failed",
+		"payload": map[string]any{"inputId": getOf(binding, "inputId"), "error": map[string]any{"code": "upstream_error"},
+			"usage": map[string]any{"source": "provider", "modelRequestCount": 1, "inputTokens": 80, "cacheReadTokens": 20, "outputTokens": 5}},
+	}})
+	journal := filepath.Join(directory, "native-events.jsonl")
+	events := readTestFileBytes(t, journal)
+	if err := os.WriteFile(journal, append(append(events, frame...), '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := runnerUsageSource(t, "zcode", directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage, err := parseUsageFiles("zcode", path)
+	if err != nil || usage != (host.Usage{InputCacheHitTokens: 20, InputCacheMissTokens: 60, OutputTokens: 5}) {
+		t.Fatalf("failed writer usage lost: %+v %v", usage, err)
+	}
+	if _, err := runnerUsageSource(t, "claude", directory); err == nil {
+		t.Fatal("another provider acquired the original usage source")
+	}
+	for _, name := range []string{"source.json", worker.ToolCallsFile} {
+		if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Fatalf("failed usage observation created completion evidence %s: %v", name, err)
+		}
+	}
+}
+
+func TestDSHUsageSourcePreservesOriginalSessionWithoutSuccessfulResult(t *testing.T) {
+	const message = `{"sessionId":"issued-session","event":{"seq":1,"type":"assistant/message","data":{"turn":1,"usage":{"inputTokens":12,"cacheReadTokens":4,"outputTokens":3}}}}` + "\n"
+	const failed = `{"sessionId":"issued-session","event":{"seq":2,"type":"turn/end","data":{"turn":1,"reason":{"kind":"error"}}}}` + "\n"
+	for _, tc := range []struct {
+		name, events string
+		refused      bool
+	}{
+		{"failed turn", message + failed, false},
+		{"interrupted turn", message, false},
+		{"other session", strings.ReplaceAll(message, "issued-session", "other-session"), true},
+		{"missing events", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace, directory := resolveNativePath(t.TempDir()), t.TempDir()
+			request := map[string]any{"provider": "dsh", "workspace": workspace,
+				"binding": map[string]any{"provider": "dsh", "files": map[string]any{}}}
+			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{
+				"identity": "issued-session", "workspace": workspace, "acknowledgement": map[string]any{"sessionId": "issued-session"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(`{"jsonrpc":"2.0","id":1,"result":{"sessionId":"issued-session"}}`+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			original := filepath.Join(directory, "session-events.jsonl")
+			if tc.events != "" {
+				if err := os.WriteFile(original, []byte(tc.events), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := runnerUsageSource(t, "dsh", directory)
+			if tc.refused {
+				if err == nil || path != "" {
+					t.Fatalf("unbound metering source was accepted: %q, %v", path, err)
+				}
+				return
+			}
+			if err != nil || path != original {
+				t.Fatalf("original metering source = %q, %v", path, err)
+			}
+			usage, err := parseUsageFiles("dsh", path)
+			if err != nil || usage != (host.Usage{InputCacheHitTokens: 4, InputCacheMissTokens: 12, OutputTokens: 3}) {
+				t.Fatalf("original usage = %+v, %v", usage, err)
+			}
+			if _, err := os.Stat(filepath.Join(directory, "source.json")); !os.IsNotExist(err) {
+				t.Fatalf("usage observation published a successful source: %v", err)
+			}
+		})
 	}
 }

@@ -1,10 +1,12 @@
-package validate
+package validate_test
 
 import (
-	engineVCS "formal-gates/internal/engine/vcs"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	engineVCS "formal-gates/internal/engine/vcs"
+	"formal-gates/internal/lifecycle"
 )
 
 func TestVerifyReadyExemptsEngineRuntimeFiles(t *testing.T) {
@@ -17,11 +19,12 @@ func TestVerifyReadyExemptsEngineRuntimeFiles(t *testing.T) {
 	runGit(t, root, "add", "--all")
 	runGit(t, root, "commit", "-m", "base delivery")
 	writeTestFile(t, filepath.Join(root, ".gates", "engine", "mixed-run", "state.json"), "{}\n")
-	if err := engineVCS.New(root, nil).VerifyReady(); err != nil {
+	native := engineVCS.New(root, nil).WithRuntimeFiles(lifecycle.VCSRuntimeFiles(engineVCS.RuntimeFiles{}))
+	if err := native.VerifyReady(); err != nil {
 		t.Fatalf("engine runtime directory blocked the readiness check: %v", err)
 	}
 	writeTestFile(t, filepath.Join(root, "delivery-new.txt"), "uncommitted delivery\n")
-	if err := engineVCS.New(root, nil).VerifyReady(); err == nil || !strings.Contains(err.Error(), "unsubmitted git changes") {
+	if err := native.VerifyReady(); err == nil || !strings.Contains(err.Error(), "unsubmitted git changes") {
 		t.Fatalf("untracked delivery file was accepted beside engine runtime files: %v", err)
 	}
 }

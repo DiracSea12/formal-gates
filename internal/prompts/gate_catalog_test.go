@@ -75,6 +75,27 @@ func TestGateCatalogLayerPrecedenceAndExactSource(t *testing.T) {
 	}
 }
 
+func TestGateCatalogReadsOnlyGateSources(t *testing.T) {
+	root, project, home := t.TempDir(), t.TempDir(), t.TempDir()
+	writeGate(t, filepath.Join(root, "gates"), "quality", "Package quality rules")
+	_, local := settings.GateDirs(project, home)
+	writeGate(t, local, "quality", "Project quality rules")
+	catalog, err := LoadGateCatalog(root, project, home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, ok := catalog.Gate("quality")
+	if !ok || gate.Layer != ProjectLayer || gate.Content != "Project quality rules" {
+		t.Fatalf("effective gate = %+v", gate)
+	}
+	if routes, err := PackageRouteCandidates(root); err != nil || !reflect.DeepEqual(routes, []string{"quality"}) {
+		t.Fatalf("package routes = %v, error = %v", routes, err)
+	}
+	if _, err := LoadPromptCatalog(root); err == nil || !strings.Contains(err.Error(), "reviewer base") {
+		t.Fatalf("full package prompt validation did not check the missing reviewer contract: %v", err)
+	}
+}
+
 func TestGateCatalogReportsInvalidLayerSource(t *testing.T) {
 	for _, layer := range []string{UserLayer, ProjectLayer} {
 		for _, invalid := range []struct{ id, body string }{

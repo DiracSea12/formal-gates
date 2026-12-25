@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/processowner"
 )
 
 // TestManagedBrowserWindowsAreIndependent launches two real managed browser
@@ -31,13 +31,13 @@ func TestManagedBrowserWindowsAreIndependent(t *testing.T) {
 	if err != nil {
 		t.Skipf("no managed browser on this host: %v", err)
 	}
-	launch := func(name string) *harness.OwnedProcess {
+	launch := func(name string) *processowner.OwnedProcess {
 		profile := filepath.Join(t.TempDir(), name)
 		cmd, err := browser.LaunchBrowser("about:blank", profile)
 		if err != nil {
 			t.Fatalf("launch command %s: %v", name, err)
 		}
-		proc, err := harness.StartOwnedProcess(cmd)
+		proc, err := processowner.StartOwnedProcess(cmd)
 		if err != nil {
 			t.Fatalf("start browser %s: %v", name, err)
 		}
@@ -98,7 +98,7 @@ func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
 		t.Skipf("no managed browser on this host: %v", err)
 	}
 	root, home := t.TempDir(), panelHome(t)
-	server, err := NewServer(home)
+	server, err := NewServer(home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,9 @@ func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
 	// cannot expire a window before the real browser sends its next heartbeat.
 	httpServer := &http.Server{Handler: server.handler}
 	done := make(chan error, 1)
-	go func() { done <- httpServer.Serve(server.listener) }()
+	go func() {
+		done <- httpServer.Serve(server.listener)
+	}()
 	t.Cleanup(func() {
 		server.closeAll()
 		httpServer.Close()
@@ -144,7 +146,7 @@ func TestManagedBrowserHeartbeatKeepsWindowOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := BrowserProfileDir(canonical, opened.Window)
+	profile, err := browserProfileDir(canonical, opened.Window)
 	if err != nil {
 		t.Fatal(err)
 	}

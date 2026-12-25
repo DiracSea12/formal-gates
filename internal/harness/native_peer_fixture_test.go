@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/protocol"
+	developmentplan "formal-gates/internal/engine/plan"
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func canaryStopPrivateBackend(t *testing.T, pidFile string) {
@@ -69,13 +70,13 @@ type canaryLocalExecutor struct {
 	canary *engineCanary
 }
 
-func canaryLocalPlan(split bool) *protocol.GranularityReview {
-	batch := func(id, artifact, deliverable string) protocol.DevelopmentBatch {
-		return protocol.DevelopmentBatch{ID: id, Artifacts: []string{artifact}, Subtasks: []protocol.DevelopmentSubtask{{ID: id + "-implementation", Description: deliverable}}, Deliverable: deliverable, PublicEntry: "frob word", Interfaces: "function called by seeded main", StateBoundary: "no persistent state", Risk: "wrong text result", DoD: []protocol.DevelopmentCriterion{{ID: "output", Description: deliverable}}, Checks: []protocol.DevelopmentCheck{{ID: "build", Purpose: protocol.CheckFullBuild, Command: "go build ./..."}, {ID: "all-tests", Purpose: protocol.CheckFullTests, Command: "go test -timeout=0 -count=1 ./..."}}, Rollback: "restore artifact from base", Recovery: "repeat declared implementation", Handoff: "function ready for command integration", ContextCost: "one function contract"}
+func canaryLocalPlan(split bool) *developmentplan.GranularityReview {
+	batch := func(id, artifact, deliverable string) developmentplan.DevelopmentBatch {
+		return developmentplan.DevelopmentBatch{ID: id, Artifacts: []string{artifact}, Subtasks: []developmentplan.DevelopmentSubtask{{ID: id + "-implementation", Description: deliverable}}, Deliverable: deliverable, PublicEntry: "frob word", Interfaces: "function called by seeded main", StateBoundary: "no persistent state", Risk: "wrong text result", DoD: []developmentplan.DevelopmentCriterion{{ID: "output", Description: deliverable}}, Checks: []developmentplan.DevelopmentCheck{{ID: "build", Purpose: developmentplan.CheckFullBuild, Command: "go build ./..."}, {ID: "all-tests", Purpose: developmentplan.CheckFullTests, Command: "go test -timeout=0 -count=1 ./..."}}, Rollback: "restore artifact from base", Recovery: "repeat declared implementation", Handoff: "function ready for command integration", ContextCost: "one function contract"}
 	}
-	plan := &protocol.GranularityReview{Reason: "independent declared artifacts", VerificationTier: "FINAL"}
+	plan := &developmentplan.GranularityReview{Reason: "independent declared artifacts", VerificationTier: "FINAL"}
 	if split {
-		plan.Batches = []protocol.DevelopmentBatch{batch("uppercase", "uppercase.go", "UpperWord returns Unicode uppercase including empty input"), batch("word-size", "size.go", "WordSize returns UTF-8 byte length including empty input")}
+		plan.Batches = []developmentplan.DevelopmentBatch{batch("uppercase", "uppercase.go", "UpperWord returns Unicode uppercase including empty input"), batch("word-size", "size.go", "WordSize returns UTF-8 byte length including empty input")}
 		for i := range plan.Batches {
 			plan.Batches[i].Owner = plan.Batches[i].ID
 		}
@@ -83,7 +84,7 @@ func canaryLocalPlan(split bool) *protocol.GranularityReview {
 		integrated.Owner = "master-merge"
 		plan.Batches = append(plan.Batches, integrated)
 	} else {
-		plan.Batches = []protocol.DevelopmentBatch{batch("usage", "analytics.go", "usage prints the byte count and main invokes it")}
+		plan.Batches = []developmentplan.DevelopmentBatch{batch("usage", "analytics.go", "usage prints the byte count and main invokes it")}
 	}
 	return plan
 }
@@ -178,7 +179,7 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 	answerJSON := mustCanonical(e.t, answer)
 	switch c.nativeName() {
 	case "claude":
-		peer := claudePeer{Semantics: answer, Workspace: workspace, Calls: filepath.Join(dir, "peer-calls.jsonl"), Environment: map[string]string{"HOME": c.home, "CLAUDE_CONFIG_DIR": paths["config"]}, Events: []any{
+		peer := claudePeer{Semantics: answer, Workspace: workspace, Effort: "high", Calls: filepath.Join(dir, "peer-calls.jsonl"), Environment: map[string]string{"HOME": c.home, "CLAUDE_CONFIG_DIR": paths["config"]}, Events: []any{
 			map[string]any{"type": "system", "subtype": "init", "session_id": identity, "cwd": workspace, "model": "claude-fixture-model", "effort": "high", "uuid": "init-" + identity},
 			map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": identity, "uuid": "result-" + identity, "num_turns": 1, "structured_output": answer, "usage": map[string]any{"input_tokens": len(textOf(request["prompt"])), "output_tokens": len(answerJSON)}},
 		}}
@@ -207,8 +208,8 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 		events := peerEvent(identity, "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": len(textOf(request["prompt"])), "outputTokens": len(answerJSON)}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": answerJSON}}}}) + "\n" + peerEvent(identity, "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}) + "\n"
 		peer := peerScript{DSHDefault: map[string]any{"provider": "fixture-provider", "model": "test-model"}, Args: []string{"--profile", "acp", "--patch", filepath.Join(dir, "profile.json")}, Environment: peerEnvironment, Workspace: workspace, Echo: filepath.Join(dir, "peer-input.jsonl"), Steps: []peerStep{
 			{On: `"method":"initialize"`, Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}`},
-			{On: `"method":"session/new"`, Params: map[string]any{"cwd": workspace, "mcpServers": []any{}}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","configOptions":[{"id":"model","currentValue":"test-model"},{"id":"reasoning_effort","currentValue":"high"}]}}`},
-			{On: `"method":"session/prompt"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": textOf(request["prompt"])}}}, Files: []peerFile{{Path: filepath.Join(dir, "native-source.json"), Body: `{"sessionId":"` + identity + `","inputId":"input-` + identity + `","turn":1}`}, {Path: filepath.Join(dir, "native-events.jsonl"), Body: events}}, Send: `{"id":"@ID@","result":{"stopReason":"end_turn"}}`},
+			{On: `"method":"session/new"`, Params: map[string]any{"cwd": workspace, "mcpServers": []any{}}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","configOptions":[{"id":"model","currentValue":"test-model","options":[{"value":"test-model"}]},{"id":"reasoning_effort","currentValue":"high","options":[{"value":"high"}]}]}}`},
+			{On: `"method":"session/prompt"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": textOf(request["prompt"])}}}, Files: []peerFile{{Path: filepath.Join(dir, "native-source.json"), Body: `{"sessionId":"` + identity + `","inputId":"input-` + identity + `","turn":1}`}, {Path: filepath.Join(dir, "session-events.jsonl"), Body: events}}, Send: `{"id":"@ID@","result":{"stopReason":"end_turn"}}`},
 			{On: `"method":"session/close"`, Params: map[string]any{"sessionId": identity}, Send: `{"id":"@ID@","result":{}}`},
 		}}
 		if err := writeAtomicJSON(script, peer); err != nil {
@@ -229,10 +230,10 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 			{On: `"method":"runtime/capabilities"`, Params: map[string]any{}, Send: `{"id":"@ID@","result":{}}`},
 			{On: `"method":"session/create"`, Params: create, Send: zcodeSnapshotFrame(identity, zcodeSettings)},
 			{On: `"method":"session/subscribe"`, Params: map[string]any{"sessionId": identity, "deliveryKind": "desktop-continuous", "includeSnapshot": false}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `"}}`},
-			{On: `"method":"session/send"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "inputId": input, "content": textOf(request["prompt"])}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","accepted":true}}` + "\n" + zcodeEventLine(identity, 1, "turn.started", turn, zcodeTurnPayload(input, "")) + "\n" + zcodeEventLine(identity, 2, "turn.completed", turn, zcodeTurnPayload(input, `,"resultType":"success","response":`+mustCanonical(e.t, answerJSON)+`,"usage":{"inputTokens":`+strconv.Itoa(len(textOf(request["prompt"])))+`,"outputTokens":`+strconv.Itoa(len(answerJSON))+`}`))},
+			{On: `"method":"session/send"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "inputId": input, "content": textOf(request["prompt"]), "toolDenylist": zcodeTestDeniedTools}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","accepted":true}}` + "\n" + zcodeEventLine(identity, 1, "turn.started", turn, zcodeTurnPayload(input, "")) + "\n" + zcodeEventLine(identity, 2, "turn.completed", turn, zcodeTurnPayload(input, `,"resultType":"success","response":`+mustCanonical(e.t, answerJSON)+`,"usage":{"inputTokens":`+strconv.Itoa(len(textOf(request["prompt"])))+`,"outputTokens":`+strconv.Itoa(len(answerJSON))+`}`))},
 			{On: `"method":"session/close"`, Params: map[string]any{"sessionId": identity}, Send: `{"id":"@ID@","result":{}}`},
 		}
-		if mode, _ := request["permission_mode"].(string); mode != "" {
+		if mode, _ := getOf(getOf(request, "options"), "permission_mode").(string); mode != "" {
 			steps = append(steps, peerStep{On: `"method":"session/setMode"`, Params: map[string]any{"sessionId": identity, "mode": mode}, Send: `{"id":"@ID@","result":{"settings":{"mode":{"current":` + strconv.Quote(mode) + `}}}}`})
 		}
 		delivered, err := zcodeAccountProviderConfiguration(paths["catalogue"], nil, zcodeTestAccountClient(e.t, c.home))
@@ -283,7 +284,7 @@ func TestCanaryACPAndAppServerCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt := readReceipt(t, dir)
-			if !valuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+			if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 				t.Fatalf("cancel receipt: %v", receipt)
 			}
 			if _, err := settleNativeReceipt(dir, receipt); err == nil {
@@ -298,7 +299,7 @@ func TestCanaryACPAndAppServerCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertNativeProcessTerminated(t, pid)
-			if got, err := readJSONFile(filepath.Join(dir, "native-request.json")); err != nil || !valuesEqual(got, request) {
+			if got, err := readJSONFile(filepath.Join(dir, "native-request.json")); err != nil || !proofcodec.ValuesEqual(got, request) {
 				t.Fatalf("cancel rewrote request: %v %v", got, err)
 			}
 		})
@@ -398,7 +399,7 @@ func TestCanaryNativePeersValidateLaunchInputs(t *testing.T) {
 						if err != nil || getOf(source, "provider") != nativeHost {
 							t.Fatalf("valid launch source: %v %v", source, err)
 						}
-						if err := impl.verifySource(dir, source); err != nil {
+						if _, err := impl.verifySource(dir, source, ExecutionServices{}); err != nil {
 							t.Fatal(err)
 						}
 					} else {

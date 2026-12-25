@@ -6,17 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/workflow"
 )
 
-type CaseRevisions struct {
-	Cases       []CaseChange       `json:"cases"`
-	SharedSteps []SharedStepChange `json:"sharedSteps,omitempty"`
-	Checkpoint  bool               `json:"checkpoint,omitempty"`
-}
+// CaseChange and SharedStepChange keep the omitted fields of a selected entry.
 type CaseChange struct {
-	Remove        bool               `json:"remove,omitempty"`
 	Files         *[]Location        `json:"files,omitempty"`
 	Operations    *[]OperationChange `json:"operations,omitempty"`
 	Scenario      *string            `json:"scenario,omitempty"`
@@ -28,7 +23,6 @@ type CaseChange struct {
 	Test          *TestSelection     `json:"test,omitempty"`
 }
 type SharedStepChange struct {
-	Remove      bool               `json:"remove,omitempty"`
 	Artifacts   *[]StringChange    `json:"artifacts,omitempty"`
 	Independent *bool              `json:"independent,omitempty"`
 	Procedure   *string            `json:"procedure,omitempty"`
@@ -37,44 +31,11 @@ type SharedStepChange struct {
 }
 
 type OperationChange struct {
-	Reuse   *int                    `json:"reuse,omitempty"`
-	Kind    *coverage.OperationKind `json:"kind,omitempty"`
-	Argv    *[]ArgumentChange       `json:"argv,omitempty"`
-	Command *string                 `json:"command,omitempty"`
-	Stdin   *StringChange           `json:"stdin,omitempty"`
-}
-
-// ArgumentChange authors a new argument or selects one original argument value.
-type ArgumentChange struct {
-	Reuse *int `json:"reuse,omitempty"`
-	value string
-}
-
-func (change *ArgumentChange) UnmarshalJSON(raw []byte) error {
-	*change = ArgumentChange{}
-	if len(raw) > 0 && raw[0] == '"' {
-		return json.Unmarshal(raw, &change.value)
-	}
-	type body ArgumentChange
-	if err := decodeObject(raw, (*body)(change)); err != nil {
-		return err
-	}
-	if change.Reuse == nil || *change.Reuse < 1 {
-		return fmt.Errorf("argument reuse selects an original element position")
-	}
-	return nil
-}
-
-func (change ArgumentChange) MarshalJSON() ([]byte, error) {
-	if change.Reuse != nil {
-		type body ArgumentChange
-		return json.Marshal(body(change))
-	}
-	return json.Marshal(change.value)
-}
-
-func (change ArgumentChange) text(original []string) (string, error) {
-	return (StringChange{Reuse: change.Reuse, value: change.value}).text(original, nil)
+	Reuse   *int              `json:"reuse,omitempty"`
+	Kind    *qa.OperationKind `json:"kind,omitempty"`
+	Argv    *[]StringChange   `json:"argv,omitempty"`
+	Command *string           `json:"command,omitempty"`
+	Stdin   *StringChange     `json:"stdin,omitempty"`
 }
 
 // StringChange selects original field positions or read bytes, or authors new text.
@@ -95,30 +56,7 @@ func (change *StringChange) UnmarshalJSON(raw []byte) error {
 		return json.Unmarshal(raw, &change.value)
 	}
 	type body StringChange
-	if err := decodeObject(raw, (*body)(change)); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	if fields["fromColumn"] != nil || fields["toColumn"] != nil {
-		if change.FromColumn == nil || change.ToColumn == nil {
-			return fmt.Errorf("string source columns require both fromColumn and toColumn")
-		}
-	}
-	if change.Parts != nil {
-		if change.Reuse != nil || change.Read != nil || change.From != nil || change.To != nil || change.FromColumn != nil || change.ToColumn != nil {
-			return fmt.Errorf("string parts select only an ordered sequence")
-		}
-	} else if change.Reuse != nil {
-		if *change.Reuse < 1 || change.Read != nil || change.From != nil || change.To != nil || change.FromColumn != nil || change.ToColumn != nil {
-			return fmt.Errorf("string reuse selects only an original field position")
-		}
-	} else if change.Read == nil || change.From == nil || change.To == nil || *change.Read < 1 || *change.From < 1 || *change.To < *change.From {
-		return fmt.Errorf("string source requires read and an inclusive from/to line range")
-	}
-	return nil
+	return decodeObject(raw, (*body)(change))
 }
 func (change StringChange) MarshalJSON() ([]byte, error) {
 	if change.Reuse != nil || change.Read != nil || change.Parts != nil {
@@ -128,39 +66,39 @@ func (change StringChange) MarshalJSON() ([]byte, error) {
 	return json.Marshal(change.value)
 }
 
-func (change StringChange) text(original []string, facts []LocationFact) (string, error) {
-	if change.Parts != nil {
+func (change StringChange) text(original []string, facts []LocationFact, stdin bool) (string, error) {
+	type choice struct{ parts, reuse, read bool }
+	switch (choice{change.Parts != nil, change.Reuse != nil, change.Read != nil}) {
+	case choice{parts: true}:
 		var text strings.Builder
-		for _, part := range *change.Parts {
-			if part.Parts != nil {
-				return "", fmt.Errorf("string parts select fields, read ranges or new text")
-			}
-			value, err := part.text(original, facts)
+		for index, part := range *change.Parts {
+			value, err := part.text(original, facts, stdin)
 			if err != nil {
-				return "", err
+				return "", fmt.Errorf("%s：%w", entryPath("parts", index, 0), err)
 			}
 			text.WriteString(value)
 		}
 		return text.String(), nil
-	}
-	if change.Reuse != nil {
-		if *change.Reuse < 1 || *change.Reuse > len(original) {
-			return "", fmt.Errorf("string selection is outside original field")
+	case choice{reuse: true}:
+		text, err := selectEntry(*change.Reuse, original)
+		if err != nil {
+			return "", fmt.Errorf("reuse %w", err)
 		}
-		return original[*change.Reuse-1], nil
+		return text, nil
+	case choice{read: true}:
+		return sourceReadText(facts, *change.Read, *change.From, *change.To, change.FromColumn, change.ToColumn, stdin)
+	case choice{}:
+		return change.value, nil
 	}
-	if change.Read != nil {
-		return sourceReadText(facts, *change.Read, *change.From, *change.To, change.FromColumn, change.ToColumn)
-	}
-	return change.value, nil
+	return "", fmt.Errorf("parts、reuse 和 read 只能选一种")
 }
 
-func reviseStrings(original []string, changes []StringChange, facts []LocationFact) ([]string, error) {
+func reviseStrings(field string, original []string, changes []StringChange, facts []LocationFact) ([]string, error) {
 	result := make([]string, 0, len(changes))
-	for _, change := range changes {
-		value, err := change.text(original, facts)
+	for index, change := range changes {
+		value, err := change.text(original, facts, false)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s：%w", entryPath(field, index, 0), err)
 		}
 		result = append(result, value)
 	}
@@ -169,209 +107,227 @@ func reviseStrings(original []string, changes []StringChange, facts []LocationFa
 
 // An explicit sequence supplies its final order; omitted original positions
 // are removed. Reused operations retain omitted fields applicable to their kind.
-func reviseOperations(original []coverage.Operation, changes []OperationChange, facts []LocationFact) ([]coverage.Operation, error) {
-	result := make([]coverage.Operation, 0, len(changes))
-	for _, change := range changes {
-		item := coverage.Operation{}
+func reviseOperations(field string, original []qa.Operation, changes []OperationChange, facts []LocationFact) ([]qa.Operation, error) {
+	result := make([]qa.Operation, 0, len(changes))
+	for index, change := range changes {
+		reuse := 0
 		if change.Reuse != nil {
-			if *change.Reuse < 1 || *change.Reuse > len(original) {
-				return nil, fmt.Errorf("operation selection is outside original QA item")
-			}
-			item = original[*change.Reuse-1]
+			reuse = *change.Reuse
 		}
-		if change.Kind != nil {
-			if item.Kind != *change.Kind {
-				switch *change.Kind {
-				case coverage.OperationArgv:
-					item.Command = ""
-				case coverage.OperationShell:
-					item.Argv = nil
-				}
-			}
-			item.Kind = *change.Kind
+		item, err := change.apply(original, facts)
+		if err == nil {
+			_, err = item.Invocation()
 		}
-		if change.Argv != nil {
-			arguments := make([]string, 0, len(*change.Argv))
-			for _, argument := range *change.Argv {
-				value, err := argument.text(item.Argv)
-				if err != nil {
-					return nil, err
-				}
-				arguments = append(arguments, value)
-			}
-			item.Argv = arguments
-		}
-		item.Argv = slices.Clone(item.Argv)
-		if change.Command != nil {
-			item.Command = *change.Command
-		}
-		if change.Stdin != nil {
-			var err error
-			item.Stdin, err = change.Stdin.text(nil, facts)
-			if err != nil {
-				return nil, err
-			}
+		if err != nil {
+			return nil, fmt.Errorf("%s：%w", entryPath(field, index, reuse), err)
 		}
 		result = append(result, item)
 	}
-	return result, coverage.ValidateOperations(result)
+	return result, nil
 }
 
-func revisionSharedSteps(input *protocol.ValidationInput) []coverage.SharedStep {
-	steps := []coverage.SharedStep{}
-	for _, step := range input.Manifest.SharedSteps {
-		if slices.ContainsFunc(input.Manifest.Cases, func(item coverage.AcceptanceCase) bool {
-			return slices.Contains(input.AffectedCases, item.CaseID) && slices.Contains(item.SharedSteps, step.ID)
-		}) {
-			steps = append(steps, step)
+func (change OperationChange) apply(original []qa.Operation, facts []LocationFact) (item qa.Operation, err error) {
+	if change.Reuse != nil {
+		if item, err = selectEntry(*change.Reuse, original); err != nil {
+			return item, fmt.Errorf("reuse %w", err)
 		}
 	}
-	return steps
+	if change.Kind != nil {
+		if item.Kind != *change.Kind {
+			switch *change.Kind {
+			case qa.OperationArgv:
+				item.Command = ""
+			case qa.OperationShell:
+				item.Argv = nil
+			}
+		}
+		item.Kind = *change.Kind
+	}
+	if change.Argv != nil {
+		item.Argv, err = reviseStrings("argv", item.Argv, *change.Argv, facts)
+		if err != nil {
+			return item, err
+		}
+	} else {
+		item.Argv = slices.Clone(item.Argv)
+	}
+	if change.Command != nil {
+		item.Command = *change.Command
+	}
+	if change.Stdin != nil {
+		item.Stdin, err = change.Stdin.text(nil, facts, true)
+		if err != nil {
+			return item, fmt.Errorf("stdin：%w", err)
+		}
+	}
+	return item, nil
 }
 
-func reviseCases(input *protocol.ValidationInput, changes *CaseRevisions, facts []LocationFact) (*Manifest, error) {
-	shared := revisionSharedSteps(input)
-	if len(changes.Cases) != len(input.AffectedCases) || changes.SharedSteps != nil && len(changes.SharedSteps) != len(shared) {
-		return nil, fmt.Errorf("case revisions must cover exactly the issued affected cases and shared steps")
-	}
-	manifest := &Manifest{Cases: []Case{}, Coverage: map[string][]string{}}
-	for _, original := range input.Manifest.Cases {
-		index := slices.Index(input.AffectedCases, original.CaseID)
-		item := Case{CaseID: original.CaseID, Scenario: original.Scenario, Operations: slices.Clone(original.Operations), SharedSteps: slices.Clone(original.SharedSteps), PublicEntry: original.PublicEntry, Preconditions: original.Preconditions, Steps: original.Steps, Oracle: original.Oracle}
-		if index >= 0 {
-			change := changes.Cases[index]
-			if change.Remove {
-				if err := validateRemoval(change); err != nil {
-					return nil, err
-				}
-				manifest.RemoveCases = append(manifest.RemoveCases, original.CaseID)
-				continue
-			}
-			ids := []string{}
-			for _, step := range input.Manifest.SharedSteps {
-				ids = append(ids, step.ID)
-			}
-			if err := applyCaseChange(&item, change, ids, facts); err != nil {
-				return nil, err
-			}
+// editableTargets are the cases and shared steps a revision may change. Coverage
+// and progress use the full approval.
+func editableTargets(issued workflow.WorkerInput) (cases []string, shared []int) {
+	input := issued.Validation
+	shared = []int{}
+	editable := qa.EditableSharedSteps(input.Manifest, input.AffectedCases, input.RevisionInstruction.Review())
+	for i, step := range input.Manifest.SharedSteps {
+		if editable[step.ID] {
+			shared = append(shared, i+1)
 		}
-
-		manifest.Cases = append(manifest.Cases, item)
 	}
-	for _, original := range input.Manifest.SharedSteps {
-		index := slices.IndexFunc(shared, func(step coverage.SharedStep) bool { return step.ID == original.ID })
-		item := SharedStep{Artifacts: slices.Clone(original.Artifacts), Independent: original.Independent, ID: original.ID, Procedure: original.Procedure, Operations: slices.Clone(original.Operations)}
-		if index >= 0 && changes.SharedSteps != nil {
-			if changes.SharedSteps[index].Remove {
-				if err := validateRemoval(changes.SharedSteps[index]); err != nil {
-					return nil, err
-				}
-				manifest.RemoveSharedSteps = append(manifest.RemoveSharedSteps, original.ID)
-				continue
-			}
-			if err := applySharedStepChange(&item, changes.SharedSteps[index], facts); err != nil {
-				return nil, err
-			}
-		}
-
-		manifest.SharedSteps = append(manifest.SharedSteps, item)
-	}
-	return manifest, nil
+	return input.AffectedCases, shared
 }
 
-func validateRemoval(change any) error {
-	body, err := json.Marshal(change)
-	if err != nil {
-		return err
+// revisionDefects compares a revision with its issued scope. Entries outside the
+// scope keep their approved content, and each affected case is given once unless
+// the answers to a review say what changes.
+func revisionDefects(issued workflow.WorkerInput, value *Design) []string {
+	affected, shared := editableTargets(issued)
+	cases := casePositions(issued.Validation.Manifest, affected)
+	var defects []string
+	answered := map[int]int{}
+	for index, item := range value.Cases {
+		answered[item.Case]++
+		if !slices.Contains(cases, item.Case) {
+			defects = append(defects, fmt.Sprintf("%s：本次只能修改用例 %s。", entryPath("cases", index, item.Case), numberList(cases)))
+		}
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return err
+	for _, position := range value.RemoveCases {
+		answered[position]++
+		if !slices.Contains(cases, position) {
+			defects = append(defects, fmt.Sprintf("removeCases：%d 不在本次可修改的用例 %s 中。", position, numberList(cases)))
+		}
 	}
-	if len(fields) != 1 {
-		return fmt.Errorf("a removed QA item cannot also modify semantic content")
+	var missing, repeated []int
+	for _, position := range cases {
+		switch answered[position] {
+		case 0:
+			missing = append(missing, position)
+		case 1:
+		default:
+			repeated = append(repeated, position)
+		}
 	}
-	return nil
+	if len(missing) > 0 && len(value.Answers) == 0 {
+		defects = append(defects, fmt.Sprintf("cases：缺少受影响的用例 %s，每条都要答一次。", numberList(missing)))
+	}
+	if len(repeated) > 0 {
+		defects = append(defects, fmt.Sprintf("cases：用例 %s 给出了不止一次。", numberList(repeated)))
+	}
+	for index, item := range value.SharedSteps {
+		if !slices.Contains(shared, item.Step) {
+			defects = append(defects, fmt.Sprintf("%s：本次只能修改共享步骤 %s。", entryPath("sharedSteps", index, item.Step), numberList(shared)))
+		}
+	}
+	for _, position := range value.RemoveSharedSteps {
+		if !slices.Contains(shared, position) {
+			defects = append(defects, fmt.Sprintf("removeSharedSteps：%d 不在本次可修改的共享步骤 %s 中。", position, numberList(shared)))
+		}
+	}
+	return defects
 }
 
 // Presence in the semantic input controls inheritance for both design entries
 // and affected-case revisions; no retained text is supplied by the model.
 func (item *DesignedCase) UnmarshalJSON(raw []byte) error {
-	type body DesignedCase
-	value := struct {
-		*body
-		Operations *[]OperationChange `json:"operations,omitempty"`
-	}{body: (*body)(item)}
+	var value struct {
+		CaseChange
+		Case int `json:"case"`
+	}
 	if err := decodeObject(raw, &value); err != nil {
 		return err
 	}
-	var change CaseChange
-	if err := json.Unmarshal(raw, &change); err != nil {
-		return err
-	}
-	item.changes = &change
+	*item = DesignedCase{Case: value.Case, changes: &value.CaseChange}
 	return nil
 }
+
 func (item *DesignedSharedStep) UnmarshalJSON(raw []byte) error {
-	type body DesignedSharedStep
-	value := struct {
-		*body
-		Operations *[]OperationChange `json:"operations,omitempty"`
-		Artifacts  *[]StringChange    `json:"artifacts,omitempty"`
-	}{body: (*body)(item)}
+	var value struct {
+		SharedStepChange
+		Step int `json:"step"`
+	}
 	if err := decodeObject(raw, &value); err != nil {
 		return err
 	}
-	var change SharedStepChange
-	if err := json.Unmarshal(raw, &change); err != nil {
-		return err
-	}
-	item.changes = &change
+	*item = DesignedSharedStep{Step: value.Step, changes: &value.SharedStepChange}
 	return nil
 }
-func applyCaseChange(item *Case, change CaseChange, stepIDs []string, facts []LocationFact) error {
-	selected := change.SharedSteps
-	change.SharedSteps = nil
-	operations := change.Operations
-	change.Operations = nil
-	raw, err := json.Marshal(change)
-	if err != nil {
-		return err
+
+func applyField[T any](field *T, change *T) {
+	if change != nil {
+		*field = *change
 	}
-	if err := json.Unmarshal(raw, item); err != nil {
-		return err
-	}
-	if selected != nil {
-		item.SharedSteps, err = selectIDs(*selected, stepIDs)
-		if err != nil {
-			return err
-		}
-	}
-	if operations != nil {
-		item.Operations, err = reviseOperations(item.Operations, *operations, facts)
-	}
-	return err
 }
-func applySharedStepChange(item *SharedStep, change SharedStepChange, facts []LocationFact) error {
-	operations := change.Operations
-	change.Operations = nil
-	artifacts := change.Artifacts
-	change.Artifacts = nil
-	raw, err := json.Marshal(change)
+
+func (change CaseChange) selectInvocation(item *qa.AcceptanceCase, facts []LocationFact) error {
+	if change.Operations != nil && len(item.Operations) > 0 {
+		if change.Test != nil {
+			return fmt.Errorf("精确 test 与 operations 只能选择一种")
+		}
+		if _, exact := qa.CaseInvocation(nil, item.TestRef); exact {
+			item.TestRef = ""
+		}
+	}
+	selection := change.Test
+	if selection == nil {
+		return nil
+	}
+	fact, err := selectEntry(selection.Read, facts)
+	if err != nil || fact.Kind != "read" || len(fact.Paths) != 1 {
+		return fmt.Errorf("test.read %d 不是读取测试文件得到的编号", selection.Read)
+	}
+	symbols, err := qa.GoTestSymbols(fact.Paths[0], fact.Content)
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(raw, item); err != nil {
-		return err
+	symbol, err := selectEntry(selection.Symbol, symbols)
+	if err != nil {
+		return fmt.Errorf("test.symbol %w", err)
 	}
-	if operations != nil {
-		item.Operations, err = reviseOperations(item.Operations, *operations, facts)
+	if !slices.Contains(item.Files, fact.Paths[0]) {
+		item.Files = append([]string{fact.Paths[0]}, item.Files...)
+	}
+	item.Operations = nil
+	item.TestRef = fact.Paths[0] + "::" + symbol
+	return nil
+}
+
+func applyCaseChange(item *qa.AcceptanceCase, change CaseChange, stepIDs []string, facts []LocationFact) error {
+	var err error
+	if change.Operations != nil {
+		item.Operations, err = reviseOperations("operations", item.Operations, *change.Operations, facts)
 		if err != nil {
 			return err
 		}
 	}
-	if artifacts != nil {
-		item.Artifacts, err = reviseStrings(item.Artifacts, *artifacts, facts)
+	applyField(&item.Scenario, change.Scenario)
+	applyField(&item.PublicEntry, change.PublicEntry)
+	applyField(&item.Preconditions, change.Preconditions)
+	applyField(&item.Steps, change.Steps)
+	applyField(&item.Oracle, change.Oracle)
+	if change.SharedSteps != nil {
+		item.SharedSteps, err = selectIDs("sharedSteps", *change.SharedSteps, stepIDs)
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	return applyTestFiles(&item.Files, change.Files, facts)
+}
+
+func applySharedStepChange(item *qa.SharedStep, change SharedStepChange, facts []LocationFact) error {
+	var err error
+	if change.Operations != nil {
+		item.Operations, err = reviseOperations("operations", item.Operations, *change.Operations, facts)
+		if err != nil {
+			return err
+		}
+	}
+	applyField(&item.Procedure, change.Procedure)
+	applyField(&item.Independent, change.Independent)
+	if change.Artifacts != nil {
+		item.Artifacts, err = reviseStrings("artifacts", item.Artifacts, *change.Artifacts, facts)
+		if err != nil {
+			return err
+		}
+	}
+	return applyTestFiles(&item.Files, change.Files, facts)
 }

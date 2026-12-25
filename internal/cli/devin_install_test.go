@@ -20,7 +20,7 @@ func TestDevinInstallHelpIncludesExistingHosts(t *testing.T) {
 	}
 	for _, command := range []string{"install", "uninstall"} {
 		var stdout, stderr bytes.Buffer
-		if code := Run("formal-gates", []string{command, "--help"}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+		if code := Run("formal-gates", []string{command, "--help"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 			t.Fatalf("%s help failed: %d %s", command, code, stderr.String())
 		}
 		text := stdout.String() + stderr.String()
@@ -67,7 +67,7 @@ func TestRunInstallDevinNativeProjectAndGlobal(t *testing.T) {
 				if i == 1 {
 					installArgs = append(installArgs, "--force")
 				}
-				if code := runInstalledFixture(t, installArgs, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+				if code := runInstalledFixture(t, installArgs, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 					t.Fatalf("install --host devin --scope %s: code=%d stdout=%s stderr=%s", scope, code, stdout.String(), stderr.String())
 				}
 				assertFileContains(t, filepath.Join(target, "SKILL.md"), "Devin skill")
@@ -84,7 +84,7 @@ func TestRunInstallDevinNativeProjectAndGlobal(t *testing.T) {
 				}
 			}
 			var stdout, stderr bytes.Buffer
-			if code := runInstalledFixture(t, []string{"uninstall", "--host", "devin", "--scope", scope, "--project", project}, IO{Stdout: &stdout, Stderr: &stderr}); code != 0 {
+			if code := runInstalledFixture(t, []string{"uninstall", "--host", "devin", "--scope", scope, "--project", project}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 				t.Fatalf("uninstall devin: code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 			}
 			if body, err := os.ReadFile(rules); err != nil || string(body) != "personal rules\n" {

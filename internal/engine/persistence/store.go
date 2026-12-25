@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/definition"
 )
 
 // 状态目录内的协议文件名。temp 文件名形如 ".state.json.<random>.tmp"，
@@ -27,6 +29,8 @@ const (
 // Config 是 Store 的身份配置。本包只做信封校验，安装身份摘要的实际计算
 // 与安装绑定由安装事务交付，这里由调用方注入期望值并参与逐字段精确校验。
 type Config struct {
+	RetainedEntries []string
+	RemovedEntries  []string
 	// Envelope is a run's complete identity. Without it, the identity is the
 	// current engine's envelope for PackageDigest, the owning runtime's
 	// installation digest, and the optional definition file and installed
@@ -139,13 +143,19 @@ func NewStore(dir string, cfg Config) (*Store, error) {
 	return &Store{dir: abs, cfg: cfg}, nil
 }
 
-func (s *Store) statePath() string { return filepath.Join(s.dir, stateFileName) }
-func (s *Store) intentPath() string {
-	return filepath.Join(s.dir, intentFileName)
-}
+func (s *Store) statePath() string          { return statePath(s.dir) }
+func (s *Store) intentPath() string         { return intentPath(s.dir) }
 func (s *Store) cleanupIntentPath() string  { return filepath.Join(s.dir, "cleanup.intent.json") }
 func (s *Store) cleanupReceiptPath() string { return filepath.Join(s.dir, "cleanup.receipt.json") }
 func (s *Store) lockPath() string           { return filepath.Join(s.dir, lockFileName) }
+
+// RecoveryFiles are the original files whose publication can wake recovery.
+func RecoveryFiles(dir string) []string {
+	return []string{statePath(dir), intentPath(dir)}
+}
+
+func statePath(dir string) string  { return filepath.Join(dir, stateFileName) }
+func intentPath(dir string) string { return filepath.Join(dir, intentFileName) }
 
 func writeCleanupEvidence(path string, value any) error {
 	data, err := json.Marshal(value)
@@ -192,13 +202,13 @@ func (s *Store) CleanupTerminal() error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == "payloads" {
+		if slices.Contains(s.cfg.RemovedEntries, name) {
 			if err := os.RemoveAll(filepath.Join(s.dir, name)); err != nil {
 				return err
 			}
 			continue
 		}
-		if name != stateFileName && name != intentFileName && name != "slice-receipt.json" &&
+		if name != stateFileName && name != intentFileName &&
 			!(strings.HasPrefix(name, tempPrefix) && strings.HasSuffix(name, tempSuffix)) {
 			continue
 		}
@@ -213,9 +223,6 @@ func (s *Store) CleanupTerminal() error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		// promotion.lock 是晋升执行窗互斥锁（facade 经 coordination 持有的等
-		// 待式文件锁）：锁文件永不删除（删除会让等待者与新开锁者各持不同
-		// inode），由内核在持有者退出时释放，与 write.lock 同属合法留存。
 		if s.retainedTerminalEntry(name) || name == filepath.Base(s.cleanupIntentPath()) {
 			continue
 		}
@@ -264,13 +271,13 @@ func (s *Store) terminalCleanupComplete() (bool, error) {
 // retainedTerminalEntry is the finite immutable evidence and lock inventory.
 // Cleanup and its recovered completion check use the same inventory.
 func (s *Store) retainedTerminalEntry(name string) bool {
-	return name == "request.json" || name == "workflow.json" || name == "materials" || name == "checks" || name == "native" || name == "executor.lock" || name == "slice-guarantee.json" || name == "terminal-summary.json" || name == "terminal-summary.intent.json" || name == filepath.Base(s.cleanupReceiptPath()) || name == lockFileName || name == "promotion.lock"
+	return slices.Contains(s.cfg.RetainedEntries, name) || name == filepath.Base(s.cleanupReceiptPath()) || name == lockFileName
 }
 
 // Load 读取并校验当前 state。文件不存在时返回包装的 fs.ErrNotExist；
 // 信封缺失或不精确匹配返回 UnsupportedRunVersionError，摘要不符返回
-// IntegrityMismatchError。Load 不加锁：最终文件的替换是原子 rename，
-// 读到的永远是某一次完整提交。
+// IntegrityMismatchError。Load 不进入写事务：读到的永远是某一次完整提交，
+// 不存在由 ObserveState 确认。
 func (s *Store) Load() (*Snapshot, error) {
 	doc, err := s.readDocument()
 	if err != nil {
@@ -282,11 +289,41 @@ func (s *Store) Load() (*Snapshot, error) {
 	return &Snapshot{Revision: doc.Revision, ContentDigest: doc.ContentDigest, Content: doc.Content}, nil
 }
 
-// readDocument 读取最终状态文件并完成信封与完整性摘要校验；文件不
-// 存在返回 (nil, nil)（全新目录，revision 视为 0）。校验是文件字节与
-// 本 Store 身份的纯函数，逐字节相同的内容复用上次的校验结果。
+// ReadState reads the committed state file of dir outside its write
+// transaction.
+func ReadState(dir string) ([]byte, error) {
+	var data []byte
+	err := ObserveState(dir, func(path string) error {
+		var err error
+		data, err = atomicfile.ReadFile(path)
+		return err
+	})
+	return data, err
+}
+
+// ReadFile reads path outside any write transaction. A directory's state file
+// is read through ReadState.
+func ReadFile(path string) ([]byte, error) {
+	if filepath.Base(path) == stateFileName {
+		return ReadState(filepath.Dir(path))
+	}
+	return atomicfile.ReadFile(path)
+}
+
+// readDocument 在写事务外读取最终状态文件并完成校验。
 func (s *Store) readDocument() (*document, error) {
-	data, err := atomicfile.ReadFile(s.statePath())
+	return s.decodeDocument(ReadState(s.dir))
+}
+
+// readLockedDocument 由写锁持有者读取最终状态文件：锁内没有进行中的替换。
+func (s *Store) readLockedDocument() (*document, error) {
+	return s.decodeDocument(atomicfile.ReadFile(s.statePath()))
+}
+
+// decodeDocument 完成状态文件的信封与完整性摘要校验；文件不存在返回
+// (nil, nil)（全新目录，revision 视为 0）。校验是文件字节与本 Store 身份的
+// 纯函数，逐字节相同的内容复用上次的校验结果。
+func (s *Store) decodeDocument(data []byte, err error) (*document, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -310,7 +347,7 @@ func (s *Store) verifyDocument(data []byte) (*document, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("persistence: decode %s: %w", s.statePath(), err)
 	}
-	if err := validateEnvelope(doc.envelope(), s.cfg); err != nil {
+	if err := validateEnvelope(doc.Envelope, s.cfg); err != nil {
 		return nil, err
 	}
 	compact, err := compactContent(doc.Content)
@@ -423,14 +460,6 @@ func (s *Store) Save(tx Transaction) (SaveResult, error) {
 
 	// ---- 2. execute：暂存文件原子替换最终状态文件并 fsync 目录。进程
 	// 内失败时自清理本轮 intent/temp；真正崩溃则留给 Recover 对账。
-	if err := s.inject(FaultReplaceBefore); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
-		s.removeTemp(tempName)
-		return SaveResult{}, err
-	}
 	if err := s.inject(FaultExecuteBefore); err != nil {
 		if errors.Is(err, ErrInjectedCrash) {
 			return SaveResult{}, err
@@ -442,13 +471,6 @@ func (s *Store) Save(tx Transaction) (SaveResult, error) {
 	if err := s.executeCommit(tempName); err != nil {
 		s.removeIntent()
 		s.removeTemp(tempName)
-		return SaveResult{}, err
-	}
-	if err := s.inject(FaultReplaceAfter); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
 		return SaveResult{}, err
 	}
 	if err := s.inject(FaultExecuteAfter); err != nil {
@@ -468,14 +490,7 @@ func (s *Store) Save(tx Transaction) (SaveResult, error) {
 		s.removeIntent()
 		return SaveResult{}, err
 	}
-	if err := s.inject(FaultReconcileBefore); err != nil {
-		if errors.Is(err, ErrInjectedCrash) {
-			return SaveResult{}, err
-		}
-		s.removeIntent()
-		return SaveResult{}, err
-	}
-	reread, err := s.readDocument()
+	reread, err := s.readLockedDocument()
 	if err != nil {
 		s.removeIntent()
 		return SaveResult{}, fmt.Errorf("persistence: save: observe after commit: %w", err)
@@ -519,16 +534,10 @@ func (s *Store) Save(tx Transaction) (SaveResult, error) {
 func newDocument(cfg Config, revision uint64, contentDigest string, content []byte) *document {
 	env := expectedEnvelope(cfg)
 	return &document{
-		Writer:                    env.Writer,
-		StateSchemaVersion:        env.StateSchemaVersion,
-		WorkflowDefinitionVersion: env.WorkflowDefinitionVersion,
-		DefinitionSource:          env.DefinitionSource,
-		DefinitionDigest:          env.DefinitionDigest,
-		PackageDigest:             env.PackageDigest,
-		InstalledTargetIdentity:   env.InstalledTargetIdentity,
-		Revision:                  revision,
-		ContentDigest:             contentDigest,
-		Content:                   append(json.RawMessage(nil), content...),
+		Envelope:      env,
+		Revision:      revision,
+		ContentDigest: contentDigest,
+		Content:       append(json.RawMessage(nil), content...),
 	}
 }
 
@@ -539,7 +548,7 @@ func (s *Store) writeTempDocument(doc *document) (string, error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return "", err
 	}
-	data, err := canonicalJSON(doc)
+	data, err := definition.CanonicalJSON(doc)
 	if err != nil {
 		return "", err
 	}
@@ -588,7 +597,7 @@ func (s *Store) writeTempDocument(doc *document) (string, error) {
 // 锚点：写它的时候 rename 尚未发生，部分写入的坏 intent 只会被对账
 // 判为残留并清除，不会破坏现状，因此不需要自身的两级原子写。
 func (s *Store) writeIntent(intent intentRecord) error {
-	data, err := canonicalJSON(intent)
+	data, err := definition.CanonicalJSON(intent)
 	if err != nil {
 		return err
 	}
@@ -627,17 +636,4 @@ func (s *Store) removeIntent() error {
 // removeTemp 清除暂存文件，失败只忽略（Recover 的残留清扫兜底）。
 func (s *Store) removeTemp(name string) {
 	_ = os.Remove(filepath.Join(s.dir, name))
-}
-
-// canonicalJSON 是本包统一的 canonical 编码，与 engine 各包同形态：
-// JSON、2 空格缩进、不转义 HTML、恰一个尾随换行。
-func canonicalJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
-		return nil, fmt.Errorf("persistence: canonical encode: %w", err)
-	}
-	return buf.Bytes(), nil
 }

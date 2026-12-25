@@ -3,6 +3,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
@@ -27,7 +29,7 @@ func TestSelectionRuntimeCommand(t *testing.T) {
 		os.Exit(91)
 	}
 	directory := args[3]
-	code := RunNative(directory, os.Stderr)
+	code := RunNative(directory, os.Stderr, ExecutionServices{})
 	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
 	if err != nil {
 		os.Exit(91)
@@ -97,7 +99,7 @@ func assertSelectionMethods(t *testing.T, path string, expected []string) {
 				t.Fatalf("unexpected selection frame: %s", line)
 			}
 			method = nativeSelectionString(getOf(getOf(frame, "request"), "subtype"))
-			if !valuesEqual(getOf(frame, "request"), map[string]any{"subtype": method}) {
+			if !proofcodec.ValuesEqual(getOf(frame, "request"), map[string]any{"subtype": method}) {
 				t.Fatalf("selection control carried additional input: %s", line)
 			}
 		}
@@ -111,16 +113,17 @@ func assertSelectionMethods(t *testing.T, path string, expected []string) {
 func TestClaudeSelectionOptionsUseRegisteredBindingWithoutUserTurn(t *testing.T) {
 	runtimeTarget, _ := selectionRuntime(t)
 	root, home := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
-	executable, echo := startPeer(t, peerScript{Args: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--safe-mode"}, Workspace: root, Environment: map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": filepath.Join(home, ".claude")}, Steps: []peerStep{
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "unrelated-account"))
+	executable, echo := startPeer(t, peerScript{Args: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--safe-mode"}, Workspace: root, Environment: map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": ""}, Steps: []peerStep{
 		{On: `"subtype":"initialize"`, Send: selectionControlReply("models-1", `{"models":[{"value":"native-alias","resolvedModel":"exact-model","displayName":"Native label","supportsEffort":true,"supportedEffortLevels":["native-small","native-large"]}],"account":{"token":"must-not-return"}}`)},
-		{On: `"subtype":"get_settings"`, Send: selectionControlReply("models-2", `{"effective":{"model":"native-alias","effortLevel":"native-small"}}`)},
+		{On: `"subtype":"get_settings"`, Send: selectionControlReply("get_settings", `{"effective":{"model":"native-alias","effortLevel":"native-small"}}`)},
 	}})
 	adapter, err := host.LookupAdapter("claude")
 	if err != nil {
 		t.Fatal(err)
 	}
 	native := map[string]string{"claudeExecutable": executable, "claudeHome": home}
-	catalogue, err := adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, native, "exact-model")
+	catalogue, err := adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), root, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, native, "exact-model")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +137,7 @@ func TestClaudeSelectionOptionsUseRegisteredBindingWithoutUserTurn(t *testing.T)
 	}
 	assertSelectionMethods(t, echo, []string{"initialize", "get_settings"})
 	native["claudeExecutable"] = filepath.Join(home, "absent-cli")
-	if _, err := adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, native, "exact-model"); err == nil || !strings.Contains(err.Error(), "CLAUDE_UNAVAILABLE") {
+	if _, err := adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), root, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, native, "exact-model"); err == nil || !strings.Contains(err.Error(), "CLAUDE_UNAVAILABLE") {
 		t.Fatalf("missing installation: %v", err)
 	}
 }
@@ -147,6 +150,7 @@ func TestWorkBuddySelectionOptionsKeepNativeModelEfforts(t *testing.T) {
 	}})
 	wrapper := filepath.Join(t.TempDir(), "workbuddy")
 	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1" = --help ]; then echo '--session-id stream-json --mcp-config --tools --permission-mode'; exit 0; fi
 if [ "$1" = config ] && [ "$2" = get ] && [ "$3" = autoCompactWindow ] && [ "$#" -eq 3 ]; then printf '345678\n345678\n'; exit 0; fi
 exec '`+strings.ReplaceAll(executable, "'", `'"'"'`)+`' "$@"
 `), 0700); err != nil {
@@ -178,7 +182,7 @@ func TestSelectionOptionsReportsNativeStartupStderr(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, map[string]string{"claudeExecutable": executable, "claudeHome": home}, "")
+		_, err = adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), root, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, map[string]string{"claudeExecutable": executable, "claudeHome": home}, "")
 		if err == nil || !strings.Contains(err.Error(), "Native output closed") || !strings.Contains(err.Error(), message[:min(len(message), 8*1024)]) || len(err.Error()) > 9*1024 {
 			t.Fatalf("original native startup error was lost or unbounded: %v", err)
 		}
@@ -186,14 +190,9 @@ func TestSelectionOptionsReportsNativeStartupStderr(t *testing.T) {
 }
 
 func TestWorkBuddyReasoningSelectorUsesNativeCLIChoices(t *testing.T) {
-	root := t.TempDir()
-	executable := filepath.Join(root, "native-cli")
-	if err := os.WriteFile(executable, []byte("#!/bin/sh\n[ \"$#\" -eq 1 ] && [ \"$1\" = --help ] || exit 91\nprintf '%s\\n' '  --effort <level> Reasoning effort level (native-small, native-large)'\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	choices, err := workbuddyCLIEfforts(map[string]any{"executable": executable}, root, map[string]string{})
-	if err != nil || !reflect.DeepEqual(choices, []string{"native-small", "native-large"}) {
-		t.Fatalf("native choices: %v %v", choices, err)
+	choices := workbuddyCLIEfforts("  --model <model> Model\n  --effort <level> Reasoning effort level (native-small, native-large)\n")
+	if !reflect.DeepEqual(choices, []string{"native-small", "native-large"}) {
+		t.Fatalf("native choices: %v", choices)
 	}
 }
 
@@ -209,7 +208,7 @@ func TestCodexSelectionOptionsReadNativePagesAndConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := codexExecute(map[string]any{"binding": binding, "workspace": root, "selection_options": true, "selection_model": "selected"}, t.TempDir(), true)
+	result, err := codexExecute(map[string]any{"binding": binding, "workspace": root, "selection_options": true, "selection_model": "selected"}, t.TempDir(), true, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +240,7 @@ func TestDSHSelectionOptionsQueryOnlyTargetFreshSession(t *testing.T) {
 				{On: `"method":"session/close"`, Params: map[string]any{"sessionId": "fresh-session"}, Send: `{"id":"@ID@","result":{}}`},
 			}
 			s := newDSHScenario(t, steps, func(request map[string]any) { request["selection_options"], request["selection_model"] = true, target })
-			result, err := dshExecute(s.request, s.directory, true)
+			result, err := dshExecute(s.request, s.directory, true, ExecutionServices{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,7 +277,7 @@ func TestDSHSelectionOptionsUseAdmittedRuntimePlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	native := map[string]string{"dshExecutable": executable, "dshConfigRoot": nativeHome}
-	catalogue, err := adapter.(host.SelectionAdapter).SelectionOptions(root, runtimeTarget, native, "native-model")
+	catalogue, err := adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), root, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, native, "native-model")
 	current := host.ModelSelection{Model: "native-model", Effort: "native-high"}
 	want := host.SelectionCatalogue{Models: []host.ModelOption{{Value: "native-model", Label: "Native model", Efforts: []string{"native-high"}, DefaultEffort: "native-high"}}, Current: current, Default: current, Source: "ACP configOptions"}
 	if err != nil || !reflect.DeepEqual(catalogue, want) || len(native) != 2 {
@@ -299,12 +298,12 @@ func TestDSHSelectionOptionsUseAdmittedRuntimePlugin(t *testing.T) {
 	profile := []any{
 		map[string]any{"insert": []any{map[string]any{
 			"id": "harness-native", "name": filepath.Join(runtimeTarget, "internal", "harness", "native_dsh.mjs"), "inject": []any{"tools", "agentDefaultModel", "sandboxPolicy"},
-			"config": map[string]any{"directory": resolveNativePath(textOf(args[2])), "read_only": true, "executable": filepath.Join(runtimeTarget, "bin", "native.test"), "tools": nil, "managed_tools": false},
+			"config": map[string]any{"directory": resolveNativePath(textOf(args[2])), "read_only": true, "executable": filepath.Join(runtimeTarget, "bin", "native.test"), "tools": nil, "managed_tools": false, "native_commands": false},
 		}}},
 		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"}, "model": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"}}},
 		map[string]any{"id": "session-title-llm", "disabled": true},
 	}
-	if !valuesEqual(getOf(command, "profile"), profile) {
+	if !proofcodec.ValuesEqual(getOf(command, "profile"), profile) {
 		t.Fatalf("DSH native plugin did not belong to the admitted runtime: %v", command)
 	}
 	assertSelectionMethods(t, echo, []string{"initialize", "session/new", "session/close"})
@@ -320,7 +319,7 @@ func TestZCodeSelectionOptionsKeepOpaqueReferenceAndAdvertisedEffort(t *testing.
 	}, func(request map[string]any) {
 		request["selection_options"], request["selection_model"] = true, `{"modelId":"selected","providerId":"opaque:account"}`
 	})
-	result, err := zcodeExecute(s.request, s.directory, true)
+	result, err := zcodeExecute(s.request, s.directory, true, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +411,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 			}
 			want := host.SelectionCatalogue{Models: []host.ModelOption{{Value: `{"modelId":"native-model","providerId":"p1"}`, Label: "Native model", Efforts: []string{"native-low", "native-high"}, DefaultEffort: "native-high"}}, Current: host.ModelSelection{Model: `{"modelId":"native-model","providerId":"p1"}`, Effort: "native-high"}, Default: host.ModelSelection{Model: `{"modelId":"native-model","providerId":"p1"}`, Effort: "native-high"}, Source: "ZCode session settings"}
 			for call := 0; call < 3; call++ {
-				catalogue, err := adapter.(host.SelectionAdapter).SelectionOptions(s.workspace, runtimeTarget, native, want.Current.Model)
+				catalogue, err := adapter.(host.SelectionAdapter).SelectionOptionsContext(context.Background(), s.workspace, filepath.Join(runtimeTarget, "bin", "formal-gates"), runtimeTarget, native, want.Current.Model)
 				if err != nil || !reflect.DeepEqual(catalogue, want) {
 					t.Fatalf("native catalogue at launch %d: %+v %v", call, catalogue, err)
 				}
@@ -420,7 +419,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 					if len(native) != 3 {
 						t.Fatal("selection query changed the caller's native configuration", native)
 					}
-					if err := zcodeResolvePaths(native, map[string]string{}); err != nil {
+					if err := zcodePaths.resolve(native, map[string]string{}); err != nil {
 						t.Fatal(err)
 					}
 					t.Setenv(zcodeBuiltinCatalogueEnv, "unrelated-catalogue.json")
@@ -432,7 +431,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 			if err != nil || getOf(command, "executable") != filepath.Join(runtimeTarget, "bin", "native.test") || getOf(command, "sourceAbsent") != true || getOf(getOf(command, "request"), "probe") != true || getOf(getOf(command, "request"), "selection_options") != true {
 				t.Fatalf("selection did not use the admitted runtime probe: %v %v", command, err)
 			}
-			frozen, err := zcodeConfiguredBinding(settings.Values{Native: native})
+			frozen, err := zcodePaths.binding(settings.Values{Native: native})
 			if err != nil {
 				t.Fatal(err)
 			}

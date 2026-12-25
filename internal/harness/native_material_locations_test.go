@@ -3,15 +3,16 @@ package harness
 import (
 	"bytes"
 	"fmt"
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/engine/worker"
-	"formal-gates/internal/requirement"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/requirement"
 )
 
 func TestOriginalReadBytesSurviveNativeContinuation(t *testing.T) {
@@ -20,7 +21,7 @@ func TestOriginalReadBytesSurviveNativeContinuation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "source.txt"), original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func TestOriginalReadBytesSurviveNativeContinuation(t *testing.T) {
 	read := callWorkspace(t, tools, fmt.Sprintf(`{"action":"read","listing":%d,"entry":1}`, list["listing"]))
 	number := read["read"].(int)
 	before := tools.facts[number-1].Content
-	recovered, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	recovered, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,25 +81,25 @@ func TestNativeComparisonPublishesDeletedSourceLocation(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "candidate")
 	head := git("rev-parse", "HEAD")
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	issueNativeToolMaterial(t, directory, workspace, workflow.WorkerInput{Handler: "engine.gate.v3", VCS: "git", Validation: &workflow.ValidationInput{
+		Gate: &workflow.GateInput{BaseSnapshot: base, Candidate: qa.ValidationCandidate{Identity: head}},
+	}})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tools.material.Input.Handler = "engine.gate.v3"
-	tools.material.Input.VCS = "git"
-	tools.material.Input.Validation.Gate = &protocol.GateInput{BaseSnapshot: base, Candidate: coverage.ValidationCandidate{Identity: head}}
 	comparison := callWorkspace(t, tools, `{"action":"comparison"}`)
 	t.Logf("normal frozen comparison: %+v", comparison)
 	for _, row := range comparison["changes"].([]any) {
 		if getOf(row, "path") != "removed.go" {
 			continue
 		}
-		number := getOf(row, "beforeRead").(int)
+		number := getOf(getOf(row, "before"), "read").(int)
 		facts := []worker.LocationFact{}
 		for _, fact := range tools.facts {
 			facts = append(facts, worker.LocationFact{Kind: fact.Kind, Paths: fact.Paths, Content: fact.Content})
 		}
-		paths, err := worker.LocationPaths([]worker.Location{{Read: number, Line: 2}}, facts, requirement.FrozenRequirementProjection{})
+		paths, err := worker.LocationPaths("locations", []worker.Location{{Read: number, Line: 2}}, facts, requirement.FrozenRequirementProjection{})
 		if err != nil || len(paths) != 1 || paths[0] != "removed.go:2" {
 			t.Fatalf("original deleted location: %v %v", paths, err)
 		}

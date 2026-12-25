@@ -9,7 +9,9 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,7 +19,10 @@ import (
 	"strings"
 	"testing"
 
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/settings"
+
+	"formal-gates/internal/engine/worker"
 )
 
 func writeDSHLookupTarget(t *testing.T, directory string) string {
@@ -79,19 +84,14 @@ func TestDSHSelectionParsing(t *testing.T) {
 	}
 }
 
-// TestMakeDSHPatch pins the patch shape (合同 Go 单测：make_patch 形状)： the
-// harness-native plugin with tools plus sandboxPolicy only when read_only, the
-// ACP overlay, and the probe's session-title-llm disable; nothing else - no
-// agent-loop/sandbox-policy/permission/approval overrides (the tool surface is
-// the unchanged mjs plugin's business). Atomic canonical bytes.
+// TestMakeDSHPatch pins the native workspace and question registrations, the
+// ACP overlay and probe-only title setting without replacing host permissions.
 func TestMakeDSHPatch(t *testing.T) {
-	root, err := nativePackageRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+	directory := nativeSemanticToolFixture(t)
+	root := nativeTestPackageRequest(t, directory)
 
-	path, err := makeDSHPatch(directory, true, false)
+	endpoint := "127.0.0.1:12345"
+	path, err := makeDSHPatch(directory, true, false, endpoint, nil, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,15 @@ func TestMakeDSHPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected, err := json.Marshal([]any{map[string]any{"insert": []any{map[string]any{"config": map[string]any{"directory": directory, "read_only": true, "executable": executable, "tools": []any{nativeWorkspaceToolSchema(true), map[string]any{"name": nativeSemanticTool, "description": "Submit this invocation's semantic result once. The program binds the role, identities and receipt; final messages only finish or explain.", "inputSchema": map[string]any{"type": "object"}}}, "managed_tools": true}, "id": "harness-native", "inject": []any{"tools", "agentDefaultModel", "sandboxPolicy"}, "name": plugin}}}, map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"}, "model": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"}}}})
+	declaration, err := runnerToolDeclaration(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := declaration.projectedSchemas(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := json.Marshal([]any{map[string]any{"insert": []any{map[string]any{"config": map[string]any{"directory": directory, "read_only": true, "executable": executable, "tools": tools, "managed_tools": true, "native_commands": false, "question_endpoint": endpoint}, "id": "harness-native", "inject": []any{"tools", "agentDefaultModel", "sandboxPolicy"}, "name": plugin}, map[string]any{"id": "tool-ask-user", "name": "@deepseek-ai/dsh-tool-ask-user"}}}, map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"}, "model": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +121,7 @@ func TestMakeDSHPatch(t *testing.T) {
 	}
 
 	// read_only false drops sandboxPolicy; the probe adds the disable overlay.
-	_, err = makeDSHPatch(directory, false, true)
+	_, err = makeDSHPatch(directory, false, true, "", nil, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,12 +171,11 @@ func TestObserveNative(t *testing.T) {
 		peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}),
 	}
 
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
+	directory := nativeSemanticToolFixture(t)
 	value := map[string]any{"status": "PASS"}
-	peerSubmitSemantics(directory, value)
-	writeEvidence(t, directory,
-		`{"sessionId": "s-1", "turn": 1, "transcriptPath": "/t/root.jsonl"}`, events)
-	receipt, err := observeNative(directory, "s-1")
+	peerSubmitSemantics(directory, value, openDSHTurn(t, directory, "s-1"))
+	endDSHTurn(t, directory, events...)
+	receipt, err := observeNative(directory, "s-1", ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,14 +200,14 @@ func TestObserveNative(t *testing.T) {
 	if turn := textOf(receipt["native_turn"]); turn != "1" {
 		t.Fatalf("native_turn = %v", turn)
 	}
-	if !valuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), nativeToolCallsFile, nativeToolContextFile))) {
+	if !proofcodec.ValuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), "session-events.jsonl", worker.ToolCallsFile, nativeToolContextFile))) {
 		t.Fatalf("files = %v", receipt["files"])
 	}
 }
 
 // peerEvent renders one native-events.jsonl line.
 func peerEvent(sessionID, eventType string, data map[string]any) string {
-	encoded, err := CanonicalJSON(map[string]any{
+	encoded, err := proofcodec.CanonicalJSON(map[string]any{
 		"sessionId": sessionID,
 		"event":     map[string]any{"type": eventType, "data": data},
 	})
@@ -210,13 +217,65 @@ func peerEvent(sessionID, eventType string, data map[string]any) string {
 	return string(encoded)
 }
 
-func writeEvidence(t *testing.T, directory, source string, events []string) {
+// openDSHTurn records the session, unless the test already did, its first prompt
+// and the host's claim of it, and returns the metadata the host attaches to that turn's tool calls.
+func openDSHTurn(t *testing.T, directory, session string) map[string]any {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(directory, "native-source.json"), []byte(source), 0o644); err != nil {
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(strings.Join(events, "\n")+"\n"), 0o644); err != nil {
+	objectOrEmpty(request)["provider"] = "dsh"
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
+	}
+	ack := map[string]any{"sessionId": session}
+	params := acpPromptParams(session, nativeSelectionString(getOf(request, "prompt")))
+	claim := map[string]any{"sessionId": session, "inputId": "original-input", "turn": 1}
+	source := map[string]any{"content": params["prompt"], "transcriptPath": ""}
+	maps.Copy(source, claim)
+	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), source); err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(directory, "identity.json")
+	if _, err := os.Stat(identity); os.IsNotExist(err) {
+		if err := writeAtomicJSON(identity, map[string]any{"identity": session, "workspace": getOf(request, "workspace"), "acknowledgement": ack}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendTestLines(t, filepath.Join(directory, "native-events.jsonl"),
+		string(mustJSON(t, map[string]any{"id": "new", "result": ack})),
+		string(mustJSON(t, map[string]any{"request": map[string]any{"id": "prompt", "method": "session/prompt", "params": params}})))
+	appendTestLines(t, filepath.Join(directory, nativeSessionEventsFile),
+		peerEvent(session, dshClaimEvent, map[string]any{"inputId": claim["inputId"], "turn": claim["turn"], "content": params["prompt"]}))
+	return map[string]any{nativeToolTurnMetadata: claim}
+}
+
+// endDSHTurn records the turn's remaining session events and the prompt's reply.
+func endDSHTurn(t *testing.T, directory string, events ...string) {
+	t.Helper()
+	appendTestLines(t, filepath.Join(directory, nativeSessionEventsFile), events...)
+	appendTestLines(t, filepath.Join(directory, "native-events.jsonl"), `{"id":"prompt","result":{"stopReason":"end_turn"}}`)
+}
+
+func completeDSHTurn(t *testing.T, directory, session string) {
+	t.Helper()
+	endDSHTurn(t, directory,
+		peerEvent(session, "assistant/message", map[string]any{"turn": 1, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": "Done; no JSON result."}}}, "usage": map[string]any{"inputTokens": 23, "outputTokens": 7}}),
+		peerEvent(session, "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}))
+}
+
+func appendTestLines(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(file, line); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -230,31 +289,40 @@ func TestObserveNativeRefusals(t *testing.T) {
 	message := event("s-1", "assistant/message", `{"turn": 1, "message": {"content": [{"type": "text", "text": "x"}]}}`)
 
 	cases := []struct {
-		name    string
-		source  string
-		events  []string
-		observe string
-		want    string
+		name   string
+		claim  map[string]any
+		events []string
+		want   string
 	}{
-		{"session mismatch", `{"sessionId": "s-2", "turn": 1}`, nil, "s-1",
+		{"session mismatch", map[string]any{"sessionId": "s-2"}, nil,
 			"DSH_BINDING: native source does not match the session"},
-		{"turn not an int", `{"sessionId": "s-1", "turn": "1"}`, nil, "s-1",
+		{"turn not an int", map[string]any{"turn": "1"}, nil,
 			"DSH_BINDING: native source does not match the session"},
-		{"message after end", `{"sessionId": "s-1", "turn": 1}`, []string{end, message}, "s-1",
+		{"message after end", nil, []string{end, message},
 			"DSH_RESULT: message after turn ended"},
-		{"turn not completed", `{"sessionId": "s-1", "turn": 1}`,
-			[]string{event("s-1", "turn/end", `{"turn": 1, "reason": {"kind": "errored"}}`)}, "s-1",
+		{"turn not completed", nil,
+			[]string{event("s-1", "turn/end", `{"turn": 1, "reason": {"kind": "errored"}}`)},
 			`DSH_RESULT: turn was not completed: {"kind":"errored"}`},
-		{"duplicate end", `{"sessionId": "s-1", "turn": 1}`, []string{end, end}, "s-1",
+		{"duplicate end", nil, []string{end, end},
 			`DSH_RESULT: turn was not completed: {"kind":"completed"}`},
-		{"no end", `{"sessionId": "s-1", "turn": 1}`, []string{message}, "s-1",
+		{"no end", nil, []string{message},
 			"DSH_RESULT: committed turn/end evidence is missing"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			directory := t.TempDir()
-			writeEvidence(t, directory, tc.source, tc.events)
-			_, err := observeNative(directory, tc.observe)
+			directory := nativeSemanticToolFixture(t)
+			openDSHTurn(t, directory, "s-1")
+			endDSHTurn(t, directory, tc.events...)
+			path := filepath.Join(directory, "native-source.json")
+			source, err := readJSONFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			maps.Copy(objectOrEmpty(source), tc.claim)
+			if err := writeAtomicJSON(path, source); err != nil {
+				t.Fatal(err)
+			}
+			_, err = observeNative(directory, "s-1", ExecutionServices{})
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -265,15 +333,13 @@ func TestObserveNativeRefusals(t *testing.T) {
 // TestObserveNativeRejectsChangedSavedSemantics checks the saved semantic payload
 // against the original successful submission.
 func TestObserveNativeRejectsChangedSavedSemantics(t *testing.T) {
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
-	peerSubmitSemantics(directory, map[string]any{"status": "PASS"})
-	writeEvidence(t, directory,
-		`{"sessionId": "s-1", "turn": 1, "transcriptPath": ""}`,
-		[]string{peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})})
+	directory := nativeSemanticToolFixture(t)
+	peerSubmitSemantics(directory, map[string]any{"status": "PASS"}, openDSHTurn(t, directory, "s-1"))
+	completeDSHTurn(t, directory, "s-1")
 	if err := os.WriteFile(filepath.Join(directory, "answer.json"), []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := observeNative(directory, "s-1")
+	_, err := observeNative(directory, "s-1", ExecutionServices{})
 	if err == nil || err.Error() != "NATIVE_RESULT: saved semantics differ from original tool submission" {
 		t.Fatalf("err = %v", err)
 	}
@@ -294,44 +360,39 @@ func TestDSHReconcile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{
-			"identity": "s-1", "workspace": identityWorkspace,
+			"identity": "s-1", "workspace": identityWorkspace, "acknowledgement": map[string]any{"sessionId": "s-1"},
 			"selection": map[string]any{"model": configuredModel, "reasoning_effort": "high"}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{
 			"provider": "dsh", "workspace": workspace, "read_only": true,
-			"model": "test-model", "reasoning_effort": "high", "schema": map[string]any{"type": "object"}}); err != nil {
+			"model": "test-model", "reasoning_effort": "high"}); err != nil {
 			t.Fatal(err)
 		}
-		peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "ok"})
-		writeEvidence(t, directory,
-			`{"sessionId": "s-1", "turn": 1, "transcriptPath": "retained-native-log"}`,
-			[]string{
-				peerEvent("s-1", "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": 12}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": "Semantics submitted."}}}}),
-				peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}}),
-			})
+		peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "ok"}, openDSHTurn(t, directory, "s-1"))
+		completeDSHTurn(t, directory, "s-1")
 		return directory
 	}
 	directory := fixture(t, "", "test-model")
-	names := []string{"native-source.json", "native-events.jsonl", nativeToolCallsFile, nativeToolContextFile}
+	names := []string{"native-source.json", "native-events.jsonl", worker.ToolCallsFile, nativeToolContextFile}
 	originalProofs := proofsOf(t, directory, names)
-	source, err := dshReconcile(directory, map[string]any{"exit_code": 0, "error": ""})
-	if err != nil || source["identity"] != "s-1" || !valuesEqual(source["selection"], map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+	source, err := dshNative.reconcile(directory, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
+	if err != nil || source["identity"] != "s-1" || !proofcodec.ValuesEqual(source["selection"], map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 		t.Fatalf("successful original process: %v %v", source, err)
 	}
 	if source["transcript"] != filepath.Join(directory, "native-events.jsonl") {
 		t.Fatalf("recovered metering source = %v", source["transcript"])
 	}
-	if !valuesEqual(originalProofs, proofsOf(t, directory, names)) || string(readTestFileBytes(t, filepath.Join(directory, "answer.json"))) != `{"status":"PASS","summary":"ok"}` {
+	if !proofcodec.ValuesEqual(originalProofs, proofsOf(t, directory, names)) || string(readTestFileBytes(t, filepath.Join(directory, "answer.json"))) != `{"status":"PASS","summary":"ok"}` {
 		t.Fatal("recovery changed original native or semantic evidence")
 	}
 	stored, err := readJSONFile(filepath.Join(directory, "source.json"))
-	if err != nil || !valuesEqual(stored, source) {
+	if err != nil || !proofcodec.ValuesEqual(stored, source) {
 		t.Fatal("recovered receipt differs from original source", err)
 	}
 	for _, process := range []map[string]any{{"exit_code": 1, "error": ""}, {"exit_code": 0, "error": "interrupted"}} {
 		other := fixture(t, "", "test-model")
-		_, err := dshReconcile(other, process)
+		_, err := dshNative.reconcile(other, process, ExecutionServices{})
 		if err == nil || err.Error() != "DSH_RECONCILE: original native process did not complete successfully" {
 			t.Fatalf("failed original process: %v", err)
 		}
@@ -344,7 +405,7 @@ func TestDSHReconcile(t *testing.T) {
 		{"", "other-model", "DSH_RECONCILE: original model selection differs"},
 	} {
 		other := fixture(t, item.workspace, item.model)
-		_, err := dshReconcile(other, map[string]any{"exit_code": 0, "error": ""})
+		_, err := dshNative.reconcile(other, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
 		if err == nil || err.Error() != item.want {
 			t.Fatalf("changed original binding: %v", err)
 		}
@@ -357,21 +418,19 @@ func TestDSHReconcile(t *testing.T) {
 // jsonString is shared with artifact_test.go (same package): json.Marshal of
 // one string, for embedding paths into hand-built JSON fixtures.
 
-// TestDSHCaptureBinding pins capture's PATH semantics (合同 Go 单测): the
-// resolved executable with its file proof, and the refusal when dsh is absent.
-func TestDSHCaptureBinding(t *testing.T) {
+// Configured bindings retain the selected executable proof and reject missing files.
+func TestDSHConfiguredExecutableBinding(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("DSH_HOME", filepath.Join(root, ".dsh"))
-	original := dshDesktopInstall
-	dshDesktopInstall = func() (string, string) { return "", "" }
-	t.Cleanup(func() { dshDesktopInstall = original })
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	bindir := filepath.Join(root, "bin")
 	if err := os.Mkdir(bindir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fake := writeDSHLookupTarget(t, bindir)
 	t.Setenv("PATH", bindir)
-	binding, err := dshCaptureBinding()
+	config := settings.Values{Native: map[string]string{"dshExecutable": fake, "dshHome": root, "dshConfigRoot": filepath.Join(root, ".dsh")}}
+	binding, err := dshPaths.binding(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,14 +447,15 @@ func TestDSHCaptureBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !valuesEqual(proof, bound) {
+	if !proofcodec.ValuesEqual(proof, bound) {
 		t.Fatalf("proof = %v", proof)
 	}
 
 	empty := t.TempDir()
 	t.Setenv("PATH", empty)
-	_, err = dshCaptureBinding()
-	if err == nil || err.Error() != "DSH_UNAVAILABLE: dsh is not on PATH" {
+	config.Native["dshExecutable"] = filepath.Join(empty, "dsh-missing")
+	_, err = dshPaths.binding(config)
+	if err == nil || !strings.HasPrefix(err.Error(), "EVIDENCE_MISSING:") {
 		t.Fatalf("absent dsh: %v", err)
 	}
 }
@@ -446,22 +506,22 @@ func TestDSHValidateBinding(t *testing.T) {
 // EVIDENCE_MISSING for the complete original native and tool proof set,
 // EVIDENCE_CHANGED per file, and acceptance.
 func TestDSHVerifySource(t *testing.T) {
-	directory := nativeSemanticToolFixture(t, map[string]any{"type": "object"})
-	peerSubmitSemantics(directory, map[string]any{"status": "PASS"})
-	writeEvidence(t, directory, `{"sessionId":"s-1","turn":1}`, []string{peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})})
-	receipt, err := observeNative(directory, "s-1")
+	directory := nativeSemanticToolFixture(t)
+	peerSubmitSemantics(directory, map[string]any{"status": "PASS"}, openDSHTurn(t, directory, "s-1"))
+	completeDSHTurn(t, directory, "s-1")
+	receipt, err := observeNative(directory, "s-1", ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	proofs := objectOrEmpty(receipt["files"])
 
 	source := map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}
-	err = verifyNativeSource(directory, source, "dsh")
+	_, err = verifyNativeSource(directory, source, "dsh", ExecutionServices{})
 	if err == nil || err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
 		t.Fatalf("foreign provider: %v", err)
 	}
 	source = map[string]any{"provider": "dsh", "identity": "", "files": proofs}
-	if err = verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
+	if _, err = verifyNativeSource(directory, source, "dsh", ExecutionServices{}); err == nil || err.Error() != "NATIVE_BINDING: missing or different provider/identity" {
 		t.Fatalf("empty identity: %v", err)
 	}
 
@@ -470,7 +530,7 @@ func TestDSHVerifySource(t *testing.T) {
 		short[name] = proofs[name]
 	}
 	source = map[string]any{"provider": "dsh", "identity": "s-1", "files": short}
-	if err = verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "EVIDENCE_MISSING: native source proofs absent" {
+	if _, err = verifyNativeSource(directory, source, "dsh", ExecutionServices{}); err == nil || err.Error() != "EVIDENCE_MISSING: native source proofs absent" {
 		t.Fatalf("missing proof: %v", err)
 	}
 
@@ -478,14 +538,14 @@ func TestDSHVerifySource(t *testing.T) {
 	for name, proof := range proofs {
 		changed[name] = proof
 	}
-	changed[nativeToolCallsFile] = map[string]any{"sha256": strings.Repeat("0", 64), "size": 1}
+	changed[worker.ToolCallsFile] = map[string]any{"sha256": strings.Repeat("0", 64), "size": 1}
 	source = map[string]any{"provider": "dsh", "identity": "s-1", "files": changed}
-	if err = verifyNativeSource(directory, source, "dsh"); err == nil || err.Error() != "EVIDENCE_CHANGED: "+nativeToolCallsFile {
+	if _, err = verifyNativeSource(directory, source, "dsh", ExecutionServices{}); err == nil || err.Error() != "EVIDENCE_CHANGED: "+worker.ToolCallsFile {
 		t.Fatalf("changed proof: %v", err)
 	}
 
 	source = map[string]any{"provider": "dsh", "identity": "s-1", "files": proofs}
-	if err = verifyNativeSource(directory, source, "dsh"); err != nil {
+	if _, err = verifyNativeSource(directory, source, "dsh", ExecutionServices{}); err != nil {
 		t.Fatalf("valid source: %v", err)
 	}
 }
@@ -518,7 +578,7 @@ func TestRunNativeEntryFailureShapes(t *testing.T) {
 			}
 			var errout bytes.Buffer
 			code := 0
-			stdout := captureNativeStdout(t, func() { code = RunNative(directory, &errout) })
+			stdout := captureNativeStdout(t, func() { code = RunNative(directory, &errout, ExecutionServices{}) })
 			if code != 1 {
 				t.Fatalf("code = %d, want 1", code)
 			}
@@ -544,7 +604,7 @@ func TestRunNativeEntryFailureShapes(t *testing.T) {
 		}
 		var errout bytes.Buffer
 		code := 0
-		stdout := captureNativeStdout(t, func() { code = RunNative(directory, &errout) })
+		stdout := captureNativeStdout(t, func() { code = RunNative(directory, &errout, ExecutionServices{}) })
 		if code != 1 || stdout != "" {
 			t.Fatalf("code = %d stdout = %q", code, stdout)
 		}
@@ -560,7 +620,7 @@ func TestRunNativeEntryFailureShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 		var errout bytes.Buffer
-		captureNativeStdout(t, func() { RunNative(directory, &errout) })
+		captureNativeStdout(t, func() { RunNative(directory, &errout, ExecutionServices{}) })
 		if _, err := os.Stat(filepath.Join(directory, "native-process.json")); !os.IsNotExist(err) {
 			t.Fatal("no process record may exist")
 		}
@@ -595,153 +655,6 @@ func captureNativeStdout(t *testing.T, fn func()) string {
 	return <-done
 }
 
-// TestRunNativeSessionUnavailableRecord pins the five-key SessionUnavailable
-// error record: error, error_kind, identity, method and the host's original
-// native_code (null included), in canonical bytes.
-func TestRunNativeSessionUnavailableRecord(t *testing.T) {
-	unavailable := &sessionUnavailableError{
-		blockedError: blockedError{message: "DSH_SESSION_UNAVAILABLE: Session not found: s-1"},
-		identity:     "s-1",
-		method:       "session/resume",
-		code:         nil,
-	}
-	directory := t.TempDir()
-	var errout bytes.Buffer
-	writeNativeError(directory, unavailable, &errout)
-	record, err := readJSONFile(filepath.Join(directory, "native-error.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"error":"SessionUnavailable: DSH_SESSION_UNAVAILABLE: Session not found: s-1",` +
-		`"error_kind":"SESSION_UNAVAILABLE","identity":"s-1","method":"session/resume","native_code":null}`
-	if got := mustCanonical(t, record); got != want {
-		t.Fatalf("record = %s", got)
-	}
-	if errout.String() != "SessionUnavailable: DSH_SESSION_UNAVAILABLE: Session not found: s-1\n" {
-		t.Fatalf("stderr = %q", errout.String())
-	}
-}
-
-// TestDSHObservesDelivered pins the attribution rule's truth table: a
-// session/update confirms a delivered hold only when its tool-card update
-// (sessionUpdate tool_call or tool_call_update, toolCallId at the update's
-// top level, content an array - the host's real shapes) names the held
-// request's toolCallId; metadata updates (available commands, message chunks)
-// of the same session never do; a plain response is the in-flight prompt
-// answering and always does.
-func TestDSHObservesDelivered(t *testing.T) {
-	hold := &nativePendingHold{params: map[string]any{
-		"sessionId": "s-1", "toolCall": map[string]any{"toolCallId": "call-9"}}}
-	cases := []struct {
-		name    string
-		message string
-		want    bool
-	}{
-		{"tool card names the held call", `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call", "toolCallId": "call-9", "title": "Write marker", "kind": "other", "status": "in_progress", "rawInput": {"path": "marker.txt"}}}}`, true},
-		{"tool card names another call", `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call-10", "status": "completed", "content": []}}}`, false},
-		{"available commands update", `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "available_commands_update", "availableCommands": []}}}`, false},
-		{"message chunk of the same session", `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {"sessionUpdate": "agent_message_chunk", "content": "text chunk"}}}`, false},
-		{"tool card of another session", `{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-2", "update": {"sessionUpdate": "tool_call", "toolCallId": "call-9"}}}`, false},
-		{"other notification", `{"jsonrpc": "2.0", "method": "session/status", "params": {"sessionId": "s-1"}}`, false},
-		{"plain response answers the prompt", `{"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}`, true},
-	}
-	for _, test := range cases {
-		if got := acpObservesDelivered(hold, decodeTestJSON(t, test.message).(map[string]any)); got != test.want {
-			t.Errorf("%s: got %v", test.name, got)
-		}
-	}
-}
-
-// The desktop shell runs the CLI inside its bound archive in Node mode.
-func TestDSHResolvePathsBindsDesktopInstall(t *testing.T) {
-	install := resolveNativePath(t.TempDir())
-	exe := filepath.Join(install, "DSH Desktop.exe")
-	resources := filepath.Join(install, "resources")
-	archive := filepath.Join(resources, "app.asar")
-	binJS := filepath.Join(archive, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
-	for _, file := range []string{exe, archive} {
-		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte("bundled"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	original := dshDesktopInstall
-	dshDesktopInstall = func() (string, string) { return exe, resources }
-	t.Cleanup(func() { dshDesktopInstall = original })
-	home := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("DSH_HOME", "")
-
-	native, sources := map[string]string{}, map[string]string{}
-	if err := dshResolvePaths(native, sources); err != nil {
-		t.Fatal(err)
-	}
-	if native["dshExecutable"] != exe || native["dshArchive"] != archive {
-		t.Fatalf("resolved = %q + %q, want %q + %q", native["dshExecutable"], native["dshArchive"], exe, archive)
-	}
-	if sources["dshExecutable"] != "bundle" || sources["dshArchive"] != "bundle" {
-		t.Fatalf("sources = %v, want bundle", sources)
-	}
-	binding, err := dshConfiguredBinding(settings.Values{Native: native})
-	if err != nil {
-		t.Fatal(err)
-	}
-	launch := objectOrEmpty(getOf(binding, "launch"))
-	if textOf(getOf(launch, "executable")) != exe || textOf(getOf(launch, "archive")) != archive {
-		t.Fatalf("binding launch = %v, want the shell + native archive", launch)
-	}
-	if textOf(getOf(getOf(binding, "environment"), "ELECTRON_RUN_AS_NODE")) != "1" {
-		t.Fatalf("binding environment = %v, want ELECTRON_RUN_AS_NODE=1", binding["environment"])
-	}
-	proof, err := fileProofOf(archive)
-	if err != nil || !valuesEqual(getOf(binding["files"], archive), proof) {
-		t.Fatalf("native archive content not bound: %v %v", binding["files"], err)
-	}
-	argv := dshArgv(launch, "patch.json")
-	want := []string{exe, binJS, "--profile", "acp", "--patch", "patch.json"}
-	if !slices.Equal(argv, want) {
-		t.Fatalf("session argv = %v, want %v", argv, want)
-	}
-	if err := os.WriteFile(archive, []byte("different native package"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := registeredNativeImplementation(t, "dsh").validateBinding(binding); err == nil || !strings.Contains(err.Error(), "HOST_CHANGED") {
-		t.Fatalf("changed native package accepted: %v", err)
-	}
-}
-
-// A desktop shell without its native archive cannot serve ACP.
-func TestDSHResolvePathsDesktopInstallMissesArchive(t *testing.T) {
-	install := resolveNativePath(t.TempDir())
-	exe := filepath.Join(install, "DSH Desktop.exe")
-	resources := filepath.Join(install, "resources")
-	if err := os.MkdirAll(resources, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, []byte("shell"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	original := dshDesktopInstall
-	dshDesktopInstall = func() (string, string) { return exe, resources }
-	t.Cleanup(func() { dshDesktopInstall = original })
-	home := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("DSH_HOME", "")
-	err := dshResolvePaths(map[string]string{}, map[string]string{})
-	if err == nil || !strings.Contains(err.Error(), "DSH_UNAVAILABLE") {
-		t.Fatalf("resolve = %v, want DSH_UNAVAILABLE", err)
-	}
-}
-
-// A script-less CLI launch is the executable plus the acp flags only: the
-// desktop-shell argv inserts the bundled app only when the bound launch
-// carries the harness entry.
 func TestDSHArgvWithoutScript(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "dsh")
 	patch := filepath.Join(t.TempDir(), "profile.json")

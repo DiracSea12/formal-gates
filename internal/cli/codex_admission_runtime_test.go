@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"formal-gates/internal/installation"
 	"io"
 	"os"
 	"os/exec"
@@ -12,26 +13,28 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 func init() {
+	dependencies := testDependencies()
 	if os.Getenv("FORMAL_GATES_CODEX_ADMISSION_SERVICE") != "1" || len(os.Args) < 2 || strings.HasPrefix(os.Args[1], "-test") {
 		return
 	}
 	base := os.Getenv("FORMAL_GATES_CODEX_ADMISSION_OUTPUT")
-	facade.NativeSourceVerifier = harness.NativeResultEvidence
-	facade.NativeStartVerifier = harness.NativeStartEvidence
-	facade.NativeJobAlive = harness.NativeJobAlive
-	facade.NativeJobStopped = harness.NativeJobStopped
+
+	dependencies.NativeExecutionBinding = func(provider string, values settings.Values) (map[string]any, error) {
+		return harness.NativeBinding(provider, values)
+	}
+	dependencies.NativeStartVerifier = harness.VerifyNativeStart
+	dependencies.NativeJobAlive = harness.NativeJobAlive
 	incoming, err := os.OpenFile(filepath.Join(base, "mcp-input.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		panic(err)
@@ -42,13 +45,13 @@ func init() {
 	}
 	input, output := io.TeeReader(os.Stdin, incoming), io.MultiWriter(os.Stdout, outgoing)
 	if os.Args[1] == "harness" {
-		os.Exit(harness.RunCommand(os.Args[2:], input, output, os.Stderr, harness.ExecutionServices{Admit: facade.AdmitExecution, ClaimMessage: facade.PendingNativeMessage, ReceiptMessage: facade.RecordNativeMessage}))
+		os.Exit(harness.RunCommand(os.Args[2:], input, output, os.Stderr, harness.ExecutionServices{AdmitWorkspace: testDependencies().AdmitWorkspaceExecution, ClaimMessage: testDependencies().PendingNativeMessage, ReceiptMessage: testDependencies().RecordNativeMessage}))
 	}
-	os.Exit(Run("formal-gates", os.Args[1:], IO{Stdin: input, Stdout: output, Stderr: os.Stderr}))
+	os.Exit(Run("formal-gates", os.Args[1:], IO{Application: dependencies, Services: testExecutionServices(), Stdin: input, Stdout: output, Stderr: os.Stderr}))
 }
 
 // The stock host owns child identities, MCP metadata and native turn records.
-// This optional fixture supplies only an isolated run and fixed local responses.
+// This optional fixture supplies an isolated run and fixed local responses.
 func TestCodexNativeAdmission(t *testing.T) {
 	base, peer := os.Getenv("FORMAL_GATES_CODEX_ADMISSION_OUTPUT"), os.Getenv("FORMAL_GATES_CODEX_ADMISSION_PEER")
 	prepare := os.Getenv("FORMAL_GATES_CODEX_ADMISSION_PREPARE")
@@ -126,7 +129,7 @@ func TestCodexNativeAdmission(t *testing.T) {
 	}
 	mustWriteCLI(t, filepath.Join(target, "bin", "formal-gates.exe"), string(binaryBody))
 	mustWriteCLI(t, filepath.Join(target, "formal-gates.manifest.json"), `{"name":"formal-gates","package_parts":["formal-gates.manifest.json","bin/","prompts/","gates/"]}`)
-	installed, err := validate.PackageReceipt(target)
+	installed, err := installation.PackageReceipt(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +167,9 @@ func TestCodexNativeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
+	go func() {
+		done <- command.Wait()
+	}()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	var metadata struct {
@@ -190,7 +195,7 @@ func TestCodexNativeAdmission(t *testing.T) {
 		case <-ticker.C:
 		}
 	}
-	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: runner, Owner: facade.OwnerBinding{Session: metadata.Thread}, Request: facade.StartRequest{RunID: "native-codex", Provider: "codex", BaseSnapshot: baseSnapshot, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: registry, Target: target, Root: root, Provider: "codex", PackageDigest: "sha256:fixture", InstalledTargetIdentity: "native-codex-worker", Generation: generation, Lease: lease, Token: token}})
+	f, _, err := testDependencies().Start(app.StartOptions{Root: testkit.WithVCSRunner(root, runner), ArtifactRoot: root, Owner: app.OwnerBinding{Session: metadata.Thread}, Request: app.StartRequest{RunID: "native-codex", Provider: "codex", BaseSnapshot: baseSnapshot, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{RegistryPath: registry, Target: target, Root: root, Provider: "codex", PackageDigest: "sha256:fixture", InstalledTargetIdentity: "native-codex-worker", Generation: generation, Lease: lease, Token: token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,54 +228,51 @@ func TestCodexNativeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	if prepare != "" {
-		var original struct{ Content protocol.State }
-		body, err := os.ReadFile(filepath.Join(root, facade.EngineNamespace, "native-codex", "state.json"))
+		var original struct{ Content workflow.State }
+		body, err := os.ReadFile(filepath.Join(root, app.EngineNamespace, "native-codex", "state.json"))
 		if err != nil || json.Unmarshal(body, &original) != nil {
 			t.Fatal("original state is unavailable", err)
 		}
-		var records []struct {
-			Host   host.Invocation
-			Engine struct {
-				Material facade.WorkerMaterial `json:"workerMaterial"`
-				Resume   string                `json:"resumeActionId"`
+		continued := false
+		for _, attempt := range original.Content.Attempts {
+			result := original.Content.Results[attempt.ActionID]
+			if result.Validation == nil || result.Validation.Development == nil || result.SourceResult == "" {
+				continue
 			}
-		}
-		if err := filepath.WalkDir(filepath.Join(root, facade.EngineNamespace, "native-codex", "native"), func(path string, entry os.DirEntry, err error) error {
+			if len(attempt.Executions) != 1 {
+				t.Fatal("live continuation replaced its original execution", attempt.Executions)
+			}
+			operation, err := f.ExecutionOperation(result.Execution)
+			if err != nil || operation.Reference.Provider != host.Codex || operation.Ref.AttemptID != attempt.ID || operation.Material.AttemptID != attempt.ID {
+				t.Fatal("continuation lost its original action, attempt or native handle", err)
+			}
+			sources, err := filepath.Glob(filepath.Join(operation.Directory, "source-*.json"))
 			if err != nil {
-				return err
+				t.Fatal(err)
 			}
-			if entry.IsDir() || entry.Name() != "native-request.json" {
-				return nil
-			}
-			var record struct {
-				Host   host.Invocation
-				Engine struct {
-					Material facade.WorkerMaterial `json:"workerMaterial"`
-					Resume   string                `json:"resumeActionId"`
+			accepted := map[string]bool{}
+			for _, path := range sources {
+				body, err := os.ReadFile(path)
+				var source map[string]any
+				if err != nil || json.Unmarshal(body, &source) != nil {
+					t.Fatal("original submission source is unreadable", err)
 				}
+				proof, err := harness.NativeWorkerResultEvidence(operation.Provider, operation.Directory, source, testExecutionServices())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := original.Content.WorkerSubmission(operation.Ref, proof.Digest, proof.SourceResult); !ok {
+					t.Fatal("original continuation submission was not accepted", proof.Digest)
+				}
+				accepted[proof.Digest] = true
 			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				return err
+			if len(accepted) != 2 {
+				t.Fatal("continuation did not retain both original submissions", accepted)
 			}
-			if err := json.Unmarshal(body, &record); err != nil {
-				return err
-			}
-			if record.Host.Session != "" {
-				records = append(records, record)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+			continued = true
 		}
-		if len(records) != 2 || records[0].Host.Session != records[1].Host.Session || records[0].Host.Turn == records[1].Host.Turn || records[0].Engine.Material.ActionID != records[1].Engine.Material.ActionID || records[0].Engine.Material.AttemptID != records[1].Engine.Material.AttemptID {
-			t.Fatalf("continuation lost original child/action/attempt or native turn: %+v", records)
-		}
-		for _, record := range records {
-			accepted := original.Content.Events[string(facade.WorkerResultEventID(record.Engine.Material, record.Engine.Resume))].Acceptance
-			if accepted.Status != "ACCEPTED" {
-				t.Fatal("original native continuation result was not accepted", accepted)
-			}
+		if !continued {
+			t.Fatal("original live continuation was not accepted")
 		}
 	} else if len(run.ReviewVerifications) != 1 || run.ReviewVerifications[0].Outcome != "PASS" || run.ReviewVerifications[0].Review == nil || len(run.ReviewVerifications[0].Review.Findings) != 0 {
 		t.Fatalf("actual native claim/submit did not reach the common result boundary: %s", view)

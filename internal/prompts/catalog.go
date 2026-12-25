@@ -11,7 +11,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/settings"
 
 	"gopkg.in/yaml.v3"
@@ -19,31 +18,22 @@ import (
 
 var IDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-var RequiredActionIDs = []string{"development-plan", "development-worker", "gate", "merge-resolution", "product-review", "qa-design-blackbox", "qa-design-whitebox", "qa-execution-blackbox", "qa-execution-whitebox", "qa-review-blackbox", "qa-review-whitebox", "repair-verification", "repair-worker", "start-readiness", "validation-observation"}
-
-// 内置 QA 模式与合并验证的保留 ID。它们不是门文件，而是 CLI 识别的内置条目：
-// blackbox（黑盒，真实 QA：在 QA 隔离工作区按当前需求设计、快照后对主工作区已构建
-// 产品实际使用验证）与 whitebox（白盒，开发后读实现设计的结构测试）是正常路线的可选
-// QA 模式；merge-qa 与 merge-gate 是分片 >= 2 的保留总任务实例自动附加的合并后验证，
-// 不进入正常路线选择列表。
-const (
-	BlackboxQAID = "blackbox"
-	WhiteboxQAID = "whitebox"
-	MergeQAID    = "merge-qa"
-	MergeGateID  = "merge-gate"
-)
+var RequiredActionIDs = []string{"development-plan", "development-worker", "gate", "merge-resolution", "product-review", "qa-design-blackbox", "qa-design-whitebox", "qa-execution-blackbox", "qa-execution-whitebox", "qa-review-blackbox", "qa-review-whitebox", "repair-verification", "repair-worker", "requirement-edit", "start-readiness", "validation-observation"}
 
 type PromptDefinition struct {
 	ID          string
 	Content     string
 	Description string
-	Layer       string   `json:",omitempty"`
-	Path        string   `json:",omitempty"`
-	Layers      []string `json:",omitempty"`
+	Layer       string        `json:",omitempty"`
+	Path        string        `json:",omitempty"`
+	Layers      []string      `json:",omitempty"`
+	Shared      []SharedBlock `json:",omitempty"`
 }
 
-// Gate keeps the normal prompt definition together with its effective source.
-type Gate = PromptDefinition
+type SharedBlock struct {
+	Name    string
+	Content string
+}
 
 const (
 	PackageLayer = "package"
@@ -58,48 +48,67 @@ type PromptCatalog struct {
 }
 
 func LoadPromptCatalog(root string) (PromptCatalog, error) {
-	return loadPromptCatalog(root, nil)
-}
-
-func loadPromptCatalog(root string, observe func(string, string, []byte)) (PromptCatalog, error) {
-	root = lifecycle.CleanRoot(root)
-	base, err := readPromptFile(filepath.Join(root, "prompts", "reviewer-base.md"))
-	if err != nil {
-		return PromptCatalog{}, fmt.Errorf("reviewer base: %w", err)
+	var catalog PromptCatalog
+	if err := catalog.LoadWorkerPrompts(root); err != nil {
+		return PromptCatalog{}, err
 	}
-	gates, err := discoverGates(PackageLayer, filepath.Join(root, "gates"), observe)
+	gates, err := discoverGates(PackageLayer, filepath.Join(promptRoot(root), "gates"), nil)
 	if err != nil {
 		return PromptCatalog{}, err
 	}
-	actions, err := discoverPromptDirectory(filepath.Join(root, "prompts", "actions"), nil)
+	catalog.Gates = gates
+	return catalog, nil
+}
+
+func promptRoot(root string) string {
+	if strings.TrimSpace(root) == "" {
+		return "."
+	}
+	return root
+}
+
+// ReadReviewerContract loads the text shared by the package's reviewers.
+func ReadReviewerContract(root string) (string, error) {
+	base, err := readPromptFile(filepath.Join(promptRoot(root), "prompts", "reviewer-base.md"))
 	if err != nil {
-		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
+		return "", fmt.Errorf("reviewer base: %w", err)
+	}
+	return base, nil
+}
+
+// LoadWorkerPrompts loads the package's reviewer contract and action prompts.
+func (catalog *PromptCatalog) LoadWorkerPrompts(root string) error {
+	base, err := ReadReviewerContract(root)
+	if err != nil {
+		return err
+	}
+	promptDir := filepath.Join(promptRoot(root), "prompts")
+	actions, err := discoverPromptDirectory(filepath.Join(promptDir, "actions"), nil)
+	if err != nil {
+		return fmt.Errorf("action prompts: %w", err)
 	}
 	if err := validatePromptIDs("actions", actions, RequiredActionIDs); err != nil {
-		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
+		return fmt.Errorf("action prompts: %w", err)
 	}
-	if err := expandSharedBlocks(filepath.Join(root, "prompts", "shared"), actions); err != nil {
-		return PromptCatalog{}, fmt.Errorf("action prompts: %w", err)
+	if err := expandSharedBlocks(filepath.Join(promptDir, "shared"), actions); err != nil {
+		return fmt.Errorf("action prompts: %w", err)
 	}
-
-	return PromptCatalog{
-		Base:    base,
-		Gates:   gates,
-		Actions: actions,
-	}, nil
+	catalog.Base, catalog.Actions = base, actions
+	return nil
 }
 
 // LoadGateCatalog resolves each gate from project, user, then installed package.
 // observe receives each validated source's exact bytes during the same read.
 func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string, string, []byte)) (PromptCatalog, error) {
-	catalog, err := loadPromptCatalog(packageRoot, observe)
+	packageGates, err := filepath.Abs(filepath.Join(promptRoot(packageRoot), "gates"))
 	if err != nil {
 		return PromptCatalog{}, err
 	}
-	packageGates, err := filepath.Abs(filepath.Join(lifecycle.CleanRoot(packageRoot), "gates"))
+	gates, err := discoverGates(PackageLayer, packageGates, observe)
 	if err != nil {
 		return PromptCatalog{}, err
 	}
+	catalog := PromptCatalog{Gates: gates}
 	for index := range catalog.Gates {
 		gate := &catalog.Gates[index]
 		gate.Layer, gate.Layers = PackageLayer, []string{PackageLayer}
@@ -142,11 +151,11 @@ func LoadGateCatalog(packageRoot, projectRoot, home string, observe func(string,
 }
 
 func PackageRouteCandidates(root string) ([]string, error) {
-	catalog, err := LoadPromptCatalog(root)
+	gates, err := discoverGates(PackageLayer, filepath.Join(promptRoot(root), "gates"), nil)
 	if err != nil {
 		return nil, err
 	}
-	return catalog.RouteCandidates(), nil
+	return (PromptCatalog{Gates: gates}).RouteCandidates(), nil
 }
 
 func validatePromptIDs(kind string, definitions []PromptDefinition, expected []string) error {
@@ -174,7 +183,14 @@ func (catalog PromptCatalog) Gate(id string) (PromptDefinition, bool) {
 	return PromptDefinition{}, false
 }
 
+// Action returns the expanded duty with development enabled and no pending calls.
 func (catalog PromptCatalog) Action(id string) (PromptDefinition, bool) {
+	action, ok := catalog.ActionSource(id)
+	return action.expanded(), ok
+}
+
+// ActionSource retains the original blocks needed by a continuing worker.
+func (catalog PromptCatalog) ActionSource(id string) (PromptDefinition, bool) {
 	for _, action := range catalog.Actions {
 		if action.ID == id {
 			return action, true
@@ -183,13 +199,45 @@ func (catalog PromptCatalog) Action(id string) (PromptDefinition, bool) {
 	return PromptDefinition{}, false
 }
 
-// RouteCandidates 返回正常路线的候选项：黑盒 QA、白盒 QA 与除合并门外的全部已
-// 发现门。合并门是条件自动门，只在分片 >= 2 的保留总任务实例中自动附加，不进入
-// 正常选择列表；合并 QA 同理。
+func (action PromptDefinition) expanded() PromptDefinition {
+	action.Content = action.Duty(false, false)
+	action.Shared = nil
+	return action
+}
+
+// Duty selects instructions from the original named blocks in declaration order.
+func (action PromptDefinition) Duty(developmentDisabled, commandOnly bool) string {
+	if len(action.Shared) == 0 {
+		return action.Content
+	}
+	parts := []string{action.Content}
+	var omit string
+	switch {
+	case action.ID == "start-readiness" && developmentDisabled:
+		omit = "development-plan-contract"
+	case strings.HasPrefix(action.ID, "qa-design-") && commandOnly:
+		// The design body and its coverage rules do not apply to a failed invocation.
+		parts = nil
+		omit = "qa-design"
+	case strings.HasPrefix(action.ID, "qa-execution-"):
+		omit = "qa-commands"
+		if commandOnly {
+			omit = "qa-execution"
+		}
+	}
+	for _, block := range action.Shared {
+		if block.Name != omit {
+			parts = append(parts, block.Content)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// RouteCandidates returns ordinary gates, excluding the automatic merge gate.
 func (catalog PromptCatalog) RouteCandidates() []string {
-	ids := []string{BlackboxQAID, WhiteboxQAID}
+	ids := []string{}
 	for _, gate := range catalog.Gates {
-		if gate.ID == MergeGateID {
+		if gate.ID == settings.MergeGateID {
 			continue
 		}
 		ids = append(ids, gate.ID)
@@ -236,10 +284,8 @@ func discoverPromptDirectory(dir string, observe func(string, []byte)) ([]Prompt
 	return definitions, nil
 }
 
-// Each worker receives only its own action prompt, so rules shared by several
-// roles live once under prompts/shared and are named in the action's
-// frontmatter `shared` list. They are appended in list order at load time, and
-// the issued material freezes the expanded text like any other prompt content.
+// A single attempt can change duties. Retain each applicable role's source
+// blocks so a continuation can use them without reading the package again.
 func expandSharedBlocks(dir string, actions []PromptDefinition) error {
 	for index, action := range actions {
 		metadata, body, err := promptFrontmatter(action.Content)
@@ -249,7 +295,7 @@ func expandSharedBlocks(dir string, actions []PromptDefinition) error {
 		if metadata == nil {
 			continue
 		}
-		blocks := []string{body}
+		action.Content = body
 		if node, found := metadata["shared"]; found {
 			var names []string
 			if err := node.Decode(&names); err != nil {
@@ -269,10 +315,13 @@ func expandSharedBlocks(dir string, actions []PromptDefinition) error {
 				if err != nil {
 					return fmt.Errorf("%s.md: shared block %s: %w", action.ID, name, err)
 				}
-				blocks = append(blocks, block)
+				action.Shared = append(action.Shared, SharedBlock{Name: name, Content: block})
 			}
 		}
-		actions[index].Content = strings.Join(blocks, "\n\n")
+		if action.ID != "start-readiness" && !strings.HasPrefix(action.ID, "qa-design-") && !strings.HasPrefix(action.ID, "qa-execution-") {
+			action = action.expanded()
+		}
+		actions[index] = action
 	}
 	return nil
 }
@@ -355,7 +404,7 @@ func discoverGates(layer, dir string, observe func(string, string, []byte)) ([]P
 		return nil, fmt.Errorf("%s gates %s: %w", layer, dir, err)
 	}
 	for _, gate := range gates {
-		if gate.ID != MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
+		if gate.ID != settings.MergeGateID && !settings.IsOrdinaryGateID(gate.ID) {
 			return nil, fmt.Errorf("%s gates %s: gate id %q is reserved", layer, dir, gate.ID)
 		}
 	}

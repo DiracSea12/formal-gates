@@ -44,15 +44,15 @@ func TestRegistryExposesFiniteInstallableHostCapabilities(t *testing.T) {
 	}
 }
 
-func TestZCodeDescriptorCapturesGlobalOnlyWriteBlockHook(t *testing.T) {
+func TestZCodeDescriptorDeclaresHooksInBothScopes(t *testing.T) {
 	descriptor, err := Lookup(ZCode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if descriptor.Paths.GlobalHookConfig != ".zcode/cli/config.json" || descriptor.Paths.ProjectHookConfig != "" {
+	if descriptor.Paths.GlobalHookConfig != ".zcode/cli/config.json" || descriptor.Paths.ProjectHookConfig != ".zcode/config.json" {
 		t.Fatalf("unexpected ZCode hook paths: %+v", descriptor.Paths)
 	}
-	if descriptor.Hook.Kind != HookZCode || descriptor.Hook.Protocol != ProtocolZCode || descriptor.Hook.GateEvent != "PreToolUse" || descriptor.Hook.GateMatcher != ".*" {
+	if descriptor.Hook.Kind != HookZCode || descriptor.Hook.Protocol != ProtocolZCode || descriptor.Hook.GateEvent != "PreToolUse" || descriptor.Hook.GateMatcher != ".*" || descriptor.Hook.TurnEndEvent != "Stop" || !descriptor.Hook.LimitsTurnEnds {
 		t.Fatalf("unexpected ZCode hook descriptor: %+v", descriptor.Hook)
 	}
 
@@ -140,7 +140,8 @@ func TestConversationSessionReadsNativeToolMetadata(t *testing.T) {
 		{metadata: `{"threadId":"codex-camel-session"}`, session: "codex-camel-session"},
 		{metadata: `{"x-codex-turn-metadata":"invalid-json"}`, wantError: true},
 	} {
-		session, err := ConversationSession([]byte(test.metadata))
+		call, err := ReadCall([]byte(test.metadata), nil)
+		session := call.Session
 		if session != test.session || (err != nil) != test.wantError {
 			t.Fatalf("metadata %s: session=%q err=%v, want session=%q error=%v", test.metadata, session, err, test.session, test.wantError)
 		}

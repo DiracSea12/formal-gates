@@ -3,18 +3,22 @@
 package harness
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"formal-gates/internal/processowner"
 	"golang.org/x/sys/windows"
 )
 
@@ -45,7 +49,7 @@ func TestOwnedProcessSettlesFileHoldingDescendants(t *testing.T) {
 			command := exec.Command(executable, "-test.run=^TestOwnedProcessSettlesFileHoldingDescendants$")
 			command.Env = append(os.Environ(), "OWNED_FILE_ROLE=parent", "OWNED_FILE_DIRECTORY="+directory)
 			command.Stdout, command.Stderr = output, output
-			owner, err := StartOwnedProcess(command)
+			owner, err := processowner.StartOwnedProcess(command)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,6 +146,181 @@ func TestOwnedProcessSettlesFileHoldingDescendants(t *testing.T) {
 			_ = owner.Join()
 			_ = owner.Stop()
 		})
+	}
+}
+
+var (
+	kernel32           = windows.NewLazySystemDLL("kernel32.dll")
+	debugActiveProcess = kernel32.NewProc("DebugActiveProcess")
+	waitForDebugEvent  = kernel32.NewProc("WaitForDebugEvent")
+	continueDebugEvent = kernel32.NewProc("ContinueDebugEvent")
+)
+
+// slowExit attaches to pid as its debugger, so that the exit of the process
+// lasts delay after its termination was accepted. The returned function waits
+// for that exit.
+func slowExit(t *testing.T, pid int, delay time.Duration) (exited func()) {
+	t.Helper()
+	const exitProcess, debugContinue = 5, 0x00010002
+	attached, finished := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		// A debugger is one thread.
+		runtime.LockOSThread()
+		if ok, _, err := debugActiveProcess.Call(uintptr(pid)); ok == 0 {
+			attached <- err
+			return
+		}
+		attached <- nil
+		for {
+			// DEBUG_EVENT starts with its code, process and thread IDs.
+			var event [64]uint32
+			if ok, _, _ := waitForDebugEvent.Call(uintptr(unsafe.Pointer(&event)), windows.INFINITE); ok == 0 {
+				return
+			}
+			if event[0] == exitProcess {
+				time.Sleep(delay)
+			}
+			_, _, _ = continueDebugEvent.Call(uintptr(event[1]), uintptr(event[2]), debugContinue)
+			if event[0] == exitProcess {
+				return
+			}
+		}
+	}()
+	if err := <-attached; err != nil {
+		t.Fatal(err)
+	}
+	return func() { <-finished }
+}
+
+// A busy machine can take any time to finish a termination it accepted. The
+// command that succeeded stays successful, with its whole output.
+func TestOwnedProcessWaitsForASlowDescendantExit(t *testing.T) {
+	t.Parallel()
+	directory := os.Getenv("SLOW_EXIT_DIRECTORY")
+	switch os.Getenv("SLOW_EXIT_ROLE") {
+	case "leader":
+		command := exec.Command(os.Args[0], "-test.run=^TestOwnedProcessWaitsForASlowDescendantExit$")
+		command.Env = append(os.Environ(), "SLOW_EXIT_ROLE=descendant")
+		command.Stdout, command.Stderr = os.Stdout, os.Stderr
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitForFile(t, filepath.Join(directory, "exit"))
+		fmt.Print("answered")
+		os.Exit(0)
+	case "descendant":
+		if err := os.WriteFile(filepath.Join(directory, "ready"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	directory = t.TempDir()
+	var output bytes.Buffer
+	command := exec.Command(os.Args[0], "-test.run=^TestOwnedProcessWaitsForASlowDescendantExit$")
+	command.Env = append(os.Environ(), "SLOW_EXIT_ROLE=leader", "SLOW_EXIT_DIRECTORY="+directory)
+	command.Stdout = &output
+	owner, err := processowner.StartOwnedProcess(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Stop() })
+	exited := slowExit(t, writtenPID(t, filepath.Join(directory, "ready")), 7*time.Second)
+	if err := os.WriteFile(filepath.Join(directory, "exit"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Join(); err != nil || output.String() != "answered" {
+		t.Fatalf("the command that succeeded was reported as failed: %q %v", output.String(), err)
+	}
+	exited()
+}
+
+// A browser keeps its own processes in a job that ends with it. The system then
+// lists them no more while it still closes their files, and the owner waits for
+// their end all the same.
+func TestOwnedProcessWaitsForDescendantsOfAnInnerJob(t *testing.T) {
+	t.Parallel()
+	directory := os.Getenv("INNER_JOB_DIRECTORY")
+	switch os.Getenv("INNER_JOB_ROLE") {
+	case "leader":
+		command := exec.Command(os.Args[0], "-test.run=^TestOwnedProcessWaitsForDescendantsOfAnInnerJob$")
+		command.Env = append(os.Environ(), "INNER_JOB_ROLE=descendant")
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+		job, err := windows.CreateJobObject(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}}
+		if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+			t.Fatal(err)
+		}
+		process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(command.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.AssignProcessToJobObject(job, process); err != nil {
+			t.Fatal(err)
+		}
+		waitForFile(t, filepath.Join(directory, "exit"))
+		os.Exit(0)
+	case "descendant":
+		// The system needs some time to close this many files.
+		for index := range 2000 {
+			name, err := windows.UTF16PtrFromString(filepath.Join(directory, strconv.Itoa(index)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := windows.CreateFile(name, windows.GENERIC_WRITE|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.CREATE_NEW, windows.FILE_FLAG_DELETE_ON_CLOSE, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(directory, "ready"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	directory = t.TempDir()
+	command := exec.Command(os.Args[0], "-test.run=^TestOwnedProcessWaitsForDescendantsOfAnInnerJob$")
+	command.Env = append(os.Environ(), "INNER_JOB_ROLE=leader", "INNER_JOB_DIRECTORY="+directory)
+	owner, err := processowner.StartOwnedProcess(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Stop() })
+	descendant, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(writtenPID(t, filepath.Join(directory, "ready"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(descendant)
+	if err := os.WriteFile(filepath.Join(directory, "exit"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Join(); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := windows.WaitForSingleObject(descendant, 0); err != nil || status != windows.WAIT_OBJECT_0 {
+		t.Fatalf("the owner returned before its descendant ended: status=%d %v", status, err)
+	}
+}
+
+// writtenPID waits for the process ID that a helper writes to path.
+func writtenPID(t *testing.T, path string) int {
+	t.Helper()
+	waitForFile(t, path)
+	for {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pid, err := strconv.Atoi(string(body)); err == nil {
+			return pid
+		}
 	}
 }
 

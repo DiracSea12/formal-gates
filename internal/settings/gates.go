@@ -2,7 +2,6 @@ package settings
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -10,10 +9,17 @@ import (
 	"formal-gates/internal/atomicfile"
 )
 
+const (
+	BlackboxQAID = "blackbox"
+	WhiteboxQAID = "whitebox"
+	MergeQAID    = "merge-qa"
+	MergeGateID  = "merge-gate"
+)
+
 // ReservedGateIDs are not ordinary selectable or creatable gates. QA modes
 // remain route choices; merge-gate is a file gate attached by split topology.
 func ReservedGateIDs() []string {
-	return []string{"qa", "blackbox", "whitebox", "merge", "merge-qa", "merge-gate"}
+	return []string{"qa", BlackboxQAID, WhiteboxQAID, "merge", MergeQAID, MergeGateID}
 }
 
 func IsOrdinaryGateID(id string) bool {
@@ -66,32 +72,14 @@ func GateReferences(root, home string) (map[string][]GateReference, error) {
 	return references, nil
 }
 
-// RemoveGateSelections drops id from every stored explicit gate list while
-// holding both overlay locks. Only the gates field of affected entries changes;
-// all-gates configurations and unrelated settings remain untouched. The returned
-// revisions identify this mutation's commit while the locks are still held.
-// check reads affected runs before any write, under these same locks; its map
-// contains only the physical configuration sources/names about to lose id.
-func RemoveGateSelections(root, home, id string, expected map[string]string, check func(removed map[string][]string) error) ([]GateReference, map[string]string, error) {
-	release, err := LockConfigurations(root, home)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer release()
-	return RemoveGateSelectionsLocked(root, home, id, expected, check)
-}
-
-// RemoveGateSelectionsLocked applies the same transaction when the caller
-// already holds the configuration locks across related gate-file changes.
+// RemoveGateSelectionsLocked removes a gate under the configuration locks.
 func RemoveGateSelectionsLocked(root, home, id string, expected map[string]string, check func(removed map[string][]string) error) ([]GateReference, map[string]string, error) {
 	revisions, err := Revisions(root, home)
 	if err != nil {
 		return nil, nil, err
 	}
-	for scope, revision := range expected {
-		if revisions[scope] != revision {
-			return nil, nil, fmt.Errorf("the %s configuration file changed since it was read; reload the settings and retry", scope)
-		}
+	if err := checkRevisions(revisions, expected); err != nil {
+		return nil, nil, err
 	}
 	references, err := GateReferences(root, home)
 	if err != nil {
@@ -100,20 +88,19 @@ func RemoveGateSelectionsLocked(root, home, id string, expected map[string]strin
 	removed := map[string][]string{}
 	paths := overlayPaths(root, home)
 	for _, ref := range references[id] {
-		path := paths[0]
-		if ref.Scope == "project" {
-			path = paths[1]
-		}
+		path := configurationScopePath(paths, ref.Scope)
 		removed[path] = append(removed[path], ref.Name)
 	}
 	if err := check(removed); err != nil {
 		return nil, nil, err
 	}
 	for _, scope := range []string{"user", "project"} {
-		if !slices.ContainsFunc(references[id], func(ref GateReference) bool { return ref.Scope == scope }) {
+		if !slices.ContainsFunc(references[id], func(ref GateReference) bool {
+			return ref.Scope == scope
+		}) {
 			continue
 		}
-		written, err := editOverlayLocked(root, home, scope, revisions, func(raw map[string]json.RawMessage, _ Effective, _ []ConfigurationOption) error {
+		written, err := editOverlayLocked(root, home, scope, expected, func(raw map[string]json.RawMessage, _ Effective, _ []ConfigurationOption) error {
 			named, err := configurationMap(raw)
 			if err != nil {
 				return err
@@ -130,7 +117,9 @@ func RemoveGateSelectionsLocked(root, home, id string, expected map[string]strin
 				if err := json.Unmarshal(fields["gates"], &gates); err != nil {
 					return err
 				}
-				gates = slices.DeleteFunc(gates, func(gate string) bool { return gate == id })
+				gates = slices.DeleteFunc(gates, func(gate string) bool {
+					return gate == id
+				})
 				fields["gates"], err = json.Marshal(gates)
 				if err != nil {
 					return err
@@ -147,6 +136,7 @@ func RemoveGateSelectionsLocked(root, home, id string, expected map[string]strin
 			return nil, nil, err
 		}
 		revisions = written.Revisions
+		expected = revisions
 	}
 	return references[id], revisions, nil
 }

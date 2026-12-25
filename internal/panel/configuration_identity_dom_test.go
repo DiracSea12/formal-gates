@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
@@ -22,7 +23,7 @@ func TestPanelDOMConfigurationRecognitionAndBuiltinSave(t *testing.T) {
 	if _, err := settings.WriteConfiguration(root, home, "project", "审查五轮", configuration, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	server, _ := startDomServer(t, Backend{Root: root, Home: home}, make(chan struct{}, 4))
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
 	window, err := server.NewWindow(root, "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +31,7 @@ func TestPanelDOMConfigurationRecognitionAndBuiltinSave(t *testing.T) {
 	keepDomWindowAlive(t, server, window.ID)
 	dump := cdpDOM(t, browser, window.URL+"&probe=configidentity", 1440, 900)
 	domResults(t, dump)
-	state, err := (Backend{Root: root, Home: home}).State()
+	state, err := (Backend{Application: testDependencies(), Root: root, Home: home}).State()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,4 +47,46 @@ func TestPanelDOMConfigurationRecognitionAndBuiltinSave(t *testing.T) {
 		}
 	}
 	t.Fatal("saved builtin missing from settings library")
+}
+
+func TestPanelDOMBoundConfigurationKeepsIdentity(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
+	browser := panelBrowser(t)
+	for _, mode := range []string{"run", "intake"} {
+		t.Run(mode, func(t *testing.T) {
+			home := panelHome(t)
+			var root, candidate, runID string
+			if mode == "run" {
+				var run app.Run
+				root, _, run = panelRun(t, home)
+				runID = run.RunID
+			} else {
+				root = t.TempDir()
+				candidate = intakeFixture(t, root)
+			}
+			server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
+			window, err := server.NewWindow(root, candidate, runID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keepDomWindowAlive(t, server, window.ID)
+			domResults(t, cdpDOM(t, browser, window.URL+"&probe=boundidentity", 1440, 900))
+		})
+	}
+}
+
+func TestPanelDOMConfigurationSemantics(t *testing.T) {
+	if testkit.RunLimitedNativePackageTest(t, browserSlots) {
+		return
+	}
+	home, root := panelHome(t), t.TempDir()
+	server, _ := startDomServer(t, Backend{Application: testDependencies(), Root: root, Home: home}, make(chan struct{}, 4))
+	window, err := server.NewWindow(root, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepDomWindowAlive(t, server, window.ID)
+	domResults(t, cdpDOM(t, panelBrowser(t), window.URL+"&probe=semantics", 1440, 900))
 }

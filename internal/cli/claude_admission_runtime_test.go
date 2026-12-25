@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/installation"
 	"io"
 	"os"
 	"os/exec"
@@ -11,11 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 func init() {
@@ -35,11 +36,13 @@ func init() {
 		}
 		input, output = io.TeeReader(input, incoming), io.MultiWriter(output, outgoing)
 	}
-	os.Exit(Run("formal-gates", os.Args[1:], IO{Stdin: input, Stdout: output, Stderr: os.Stderr}))
+	os.Exit(Run("formal-gates", os.Args[1:], IO{Application: testDependencies(), Services: testExecutionServices(
+
+	// The actual local SDK owns native identities and rows. This fixture supplies
+	// only an isolated original run, fixed protocol replies and raw stream capture.
+	), Stdin: input, Stdout: output, Stderr: os.Stderr}))
 }
 
-// The actual local SDK owns native identities and rows. This fixture supplies
-// only an isolated original run, fixed protocol replies and raw stream capture.
 func TestClaudeNativeAdmission(t *testing.T) {
 	base := os.Getenv("FORMAL_GATES_CLAUDE_ADMISSION_OUTPUT")
 	if base == "" {
@@ -81,7 +84,7 @@ func TestClaudeNativeAdmission(t *testing.T) {
 	original := os.Args[0]
 	os.Args[0] = launcher
 	t.Cleanup(func() { os.Args[0] = original })
-	installation, err := validate.Install(validate.InstallOptions{Source: filepath.Join(base, "package"), Host: "claude", Scope: "project", Project: root, BinaryTarget: launcher, Force: true})
+	report, err := installation.Install(installation.InstallOptions{Source: filepath.Join(base, "package"), Host: "claude", Scope: "project", Project: root, BinaryTarget: launcher, Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,8 +93,8 @@ func TestClaudeNativeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	inside(home)
-	target := installation.Targets[0].TargetPath
-	admission, err := validate.ResolveEngineAdmission(root, target)
+	target := report.Targets[0].TargetPath
+	admission, err := installation.ResolveEngineAdmission(root, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +108,7 @@ func TestClaudeNativeAdmission(t *testing.T) {
 		}
 		mustWriteCLI(t, path, string(body))
 	}
-	write(filepath.Join(base, "installation.json"), installation)
+	write(filepath.Join(base, "installation.json"), report)
 	config := filepath.Join(base, "config")
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
 	write(filepath.Join(root, ".gates", "config.json"), map[string]any{"claudeExecutable": os.Getenv("FORMAL_GATES_CLAUDE_EXECUTABLE")})
@@ -119,7 +122,7 @@ func TestClaudeNativeAdmission(t *testing.T) {
 	receipt := writerIntakeReceipt(t, root)
 	write(filepath.Join(base, "setup.json"), map[string]any{"root": root, "home": home, "target": target, "config": config, "launcher": launcher})
 	if os.Getenv("FORMAL_GATES_CLAUDE_ADMISSION_STABLE_ONLY") == "1" {
-		_, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, RuntimeFiles: admission.RuntimeFiles, Owner: facade.OwnerBinding{Session: "isolated-parent"}, Request: facade.StartRequest{RunID: "native-admission", Provider: admission.Provider, BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: target, Root: root, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+		_, _, err := testDependencies().Start(app.StartOptions{Root: testkit.WithVCSRunner(root, frozenGitRunner{}), ArtifactRoot: root, Owner: app.OwnerBinding{Session: "isolated-parent"}, Request: app.StartRequest{RunID: "native-admission", Provider: admission.Provider, BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: target, Root: root, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -187,7 +190,7 @@ func TestClaudeNativeAdmission(t *testing.T) {
 		}
 	}
 	inside(parent.Transcript)
-	f, _, err := facade.Start(facade.StartOptions{Root: root, ArtifactRoot: root, VCSRunner: frozenGitRunner{}, RuntimeFiles: admission.RuntimeFiles, Owner: facade.OwnerBinding{Session: parent.Session}, Request: facade.StartRequest{RunID: "native-admission", Provider: admission.Provider, BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: receipt}, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: target, Root: root, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+	f, _, err := testDependencies().Start(app.StartOptions{Root: testkit.WithVCSRunner(root, frozenGitRunner{}), ArtifactRoot: root, Owner: app.OwnerBinding{Session: parent.Session}, Request: app.StartRequest{RunID: "native-admission", Provider: admission.Provider, BaseSnapshot: frozenSnapshot, IntakeConfirmationReceipt: receipt}, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: target, Root: root, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,12 +208,12 @@ func TestClaudeNativeAdmission(t *testing.T) {
 		t.Fatal("original review verification boundary missing", run.Next, err)
 	}
 	var evidence []any
-	paths, err := filepath.Glob(filepath.Join(root, facade.EngineNamespace, "native-admission", "jobs", "*", "*", "native-request.json"))
+	paths, err := filepath.Glob(filepath.Join(root, app.EngineNamespace, "native-admission", "jobs", "*", "*", "native-request.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) == 0 {
-		_ = filepath.WalkDir(filepath.Join(root, facade.EngineNamespace, "native-admission"), func(path string, entry os.DirEntry, err error) error {
+		_ = filepath.WalkDir(filepath.Join(root, app.EngineNamespace, "native-admission"), func(path string, entry os.DirEntry, err error) error {
 			if err == nil && !entry.IsDir() && entry.Name() == "native-request.json" {
 				paths = append(paths, path)
 			}
@@ -227,11 +230,11 @@ func TestClaudeNativeAdmission(t *testing.T) {
 		if err != nil || thread.ParentThreadID != parent.Session || turn.State != "completed" || !host.ClaudeModelMatches("opus", turn.Model) || turn.Effort != "max" || turn.Usage.InputCacheMissTokens != 57 || turn.Usage.OutputTokens != 21 {
 			t.Fatal("native source identity/selection/usage mismatch", thread, turn, err)
 		}
-		source, err := harness.HostWorkerResultSource(filepath.Dir(path))
+		source, err := harness.HostWorkerResultSource(filepath.Dir(path), harness.ExecutionServices{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		proof, err := harness.NativeWorkerResultEvidence("claude", filepath.Dir(path), source)
+		proof, err := harness.NativeWorkerResultEvidence("claude", filepath.Dir(path), source, harness.ExecutionServices{})
 		if err != nil || proof.Identity != request.Host.Session {
 			t.Fatal("original native result proof mismatch", proof, err)
 		}

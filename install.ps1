@@ -11,12 +11,14 @@ param(
   [string]$Scope = "global",
   [string]$Project = "",
   [switch]$Force,
+  [switch]$UpgradeRuns,
   [switch]$SkipHooks
 )
 
 $ErrorActionPreference = "Stop"
-if (-not $Version) { $Version = "v0.1.0" }
+if (-not $Version) { throw "Specify a release with -Version or FORMAL_GATES_VERSION before downloading" }
 $stagedLauncher = $false
+$pendingUpgrade = $false
 
 $repo = "DiracSea12/formal-gates"
 $os = "windows"
@@ -31,7 +33,7 @@ $canary = "portable-canary-$suffix.json"
 $checksums = "SHA256SUMS-$suffix.txt"
 
 $tmp = Join-Path $env:TEMP ("formal-gates-" + [guid]::NewGuid().ToString())
-New-Item -ItemType Directory -Path $tmp | Out-Null
+[IO.Directory]::CreateDirectory($tmp) | Out-Null
 try {
   $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/tags/$Version"
   $assetUrl = ($release.assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1).browser_download_url
@@ -43,65 +45,75 @@ try {
   Invoke-WebRequest "https://github.com/$repo/releases/download/$Version/$canary" -OutFile (Join-Path $tmp $canary)
   Invoke-WebRequest "https://github.com/$repo/releases/download/$Version/$checksums" -OutFile (Join-Path $tmp $checksums)
 
-  $lines = Get-Content (Join-Path $tmp $checksums)
+  $lines = Get-Content -LiteralPath (Join-Path $tmp $checksums)
   foreach ($file in @($asset, $canary)) {
-    $check = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $file)).Hash.ToLower() + "  " + $file
+    $check = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $file)).Hash.ToLower() + "  " + $file
     if (-not ($lines -contains $check)) { throw "checksum validation failed: $file" }
   }
 
   $sourceRoot = Join-Path $tmp "source"
-  Expand-Archive -Path $sourceZip -DestinationPath $sourceRoot -Force
-  $sourceDir = Get-ChildItem $sourceRoot | Where-Object { $_.PSIsContainer } | Select-Object -First 1
+  Expand-Archive -LiteralPath $sourceZip -DestinationPath $sourceRoot -Force
+  $sourceDir = Get-ChildItem -LiteralPath $sourceRoot -Directory | Select-Object -First 1
   if (-not $sourceDir) { throw "failed to unpack source zip" }
-  New-Item -ItemType Directory -Force -Path (Join-Path $sourceDir.FullName "bin") | Out-Null
-  Copy-Item (Join-Path $tmp $asset) (Join-Path $sourceDir.FullName "bin\formal-gates.exe") -Force
+  [IO.Directory]::CreateDirectory((Join-Path $sourceDir.FullName "bin")) | Out-Null
+  $candidate = Join-Path $sourceDir.FullName "bin\formal-gates.exe"
+  Copy-Item -LiteralPath (Join-Path $tmp $asset) -Destination $candidate -Force
+  Remove-Item -LiteralPath $sourceZip, (Join-Path $tmp $asset), (Join-Path $tmp $canary), (Join-Path $tmp $checksums) -Force
 
   $installRoot = Join-Path $env:LOCALAPPDATA "formal-gates\releases\$($Version.TrimStart('v'))-$suffix"
-  $formalBinary = Join-Path $env:LOCALAPPDATA "formal-gates\bin\formal-gates.exe"
-
   if ($Scope -eq "project" -and -not $Project) { throw "--project is required when --scope project is used" }
+  $targetArgs = @("--host", $TargetHost, "--scope", $Scope)
+  if ($Project) { $targetArgs += @("--project", $Project) }
+  $consoleEncoding = [Console]::OutputEncoding
+  try {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $formalBinary = & $candidate install --print-launcher @targetArgs
+  }
+  finally {
+    [Console]::OutputEncoding = $consoleEncoding
+  }
+  if ($LASTEXITCODE -ne 0 -or -not $formalBinary) { throw "release $Version did not resolve the stable launcher for this installer" }
   # Native install owns launcher replacement in its journal. The script stages
   # a verified binary only at an empty stable path for the first installation.
-  $launcherDir = Split-Path -Parent $formalBinary
-  New-Item -ItemType Directory -Force -Path $launcherDir | Out-Null
+  [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($formalBinary)) | Out-Null
   if ((Test-Path -LiteralPath $formalBinary) -and -not $Force -and
-      (Get-FileHash -Algorithm SHA256 $formalBinary).Hash -ne (Get-FileHash -Algorithm SHA256 (Join-Path $sourceDir.FullName "bin\formal-gates.exe")).Hash) {
+      (Get-FileHash -Algorithm SHA256 -LiteralPath $formalBinary).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $candidate).Hash) {
     throw "stable launcher differs from the verified release; re-run with -Force to upgrade"
   }
   if (-not (Test-Path -LiteralPath $formalBinary)) {
-    Copy-Item (Join-Path $sourceDir.FullName "bin\formal-gates.exe") $formalBinary -Force
+    Copy-Item -LiteralPath $candidate -Destination $formalBinary -Force
     $stagedLauncher = $true
   }
-  $args = @("install", "--source", $sourceDir.FullName, "--release-root", $installRoot, "--binary-target", $formalBinary, "--host", $TargetHost, "--scope", $Scope)
-  if ($Project) { $args += @("--project", $Project) }
+  $args = @("install", "--source", $sourceDir.FullName, "--release-root", $installRoot, "--binary-target", $formalBinary) + $targetArgs
   if ($Force) { $args += "--force" }
+  if ($UpgradeRuns) { $args += "--upgrade-runs" }
   if ($SkipHooks) { $args += "--skip-hooks" }
   $installOwner = $formalBinary
   if ($Force -and -not $stagedLauncher) {
     # The verified release binary owns its embedded host payload. Its native
     # transaction snapshots the existing launcher before any replacement.
-    $installOwner = Join-Path $sourceDir.FullName "bin\formal-gates.exe"
+    $installOwner = $candidate
   }
-  $ownerOutput = & $installOwner @args 2>&1
+  if ($UpgradeRuns) {
+    & $installOwner @args | Tee-Object -Variable installOutput
+  } else {
+    & $installOwner @args
+  }
   if ($LASTEXITCODE -ne 0) {
-    $ownerText = ($ownerOutput | Out-String)
-    throw "formal-gates install failed with exit code $LASTEXITCODE; $ownerText"
+    throw "formal-gates install failed with exit code $LASTEXITCODE"
+  }
+  # This top-level field identifies the original candidate still awaiting a decision.
+  if ($UpgradeRuns -and ($installOutput -cmatch '^  "installationCandidate": [1-9][0-9]*,?$')) {
+    $pendingUpgrade = $true
+    return
   }
   $stagedLauncher = $false
-  # Bootstrap the installed artifact through the same stable launcher before
-  # any workflow command can write state.
-  $bootstrapArgs = @("install", "--bootstrap", "--source", $installRoot, "--release-root", $installRoot, "--binary-target", $formalBinary, "--host", $TargetHost, "--scope", $Scope)
-  if ($Project) { $bootstrapArgs += @("--project", $Project) }
-  if ($SkipHooks) { $bootstrapArgs += "--skip-hooks" }
-  & $formalBinary @bootstrapArgs
-  if ($LASTEXITCODE -ne 0) { throw "formal-gates bootstrap failed with exit code $LASTEXITCODE" }
-
-  Write-Host "Installed formal-gates to $installRoot"
-  Write-Host "Native binary: $formalBinary"
 }
 finally {
   if ($stagedLauncher -and (Test-Path -LiteralPath $formalBinary)) {
     Remove-Item -LiteralPath $formalBinary -Force
   }
-  Remove-Item $tmp -Recurse -Force
+  if (-not $pendingUpgrade) {
+    Remove-Item -LiteralPath $tmp -Recurse -Force
+  }
 }

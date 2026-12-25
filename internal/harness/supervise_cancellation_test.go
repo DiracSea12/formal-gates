@@ -10,6 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"formal-gates/internal/processowner"
+
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func TestSupervisedCancellationPeer(t *testing.T) {
@@ -50,7 +54,7 @@ func TestSuperviseCancellationPreservesRequestAndStreams(t *testing.T) {
 				t.Fatal(err)
 			}
 			command := exec.Command(supervisorBinary(t), "harness", "supervise", directory)
-			command.SysProcAttr = supervisorSysProcAttr()
+			command.SysProcAttr = processowner.Attributes()
 			if err := command.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +83,7 @@ func TestSuperviseCancellationPreservesRequestAndStreams(t *testing.T) {
 				}
 				time.Sleep(time.Millisecond)
 			}
-			if err := terminateJob(command, command.Process.Pid); err != nil {
+			if err := proofcodec.TerminateJob(command, command.Process.Pid); err != nil {
 				t.Fatal(err)
 			}
 			ticker := time.NewTicker(time.Millisecond)
@@ -92,7 +96,7 @@ func TestSuperviseCancellationPreservesRequestAndStreams(t *testing.T) {
 						t.Fatal("supervisor did not settle repeated cancellation:", err)
 					}
 				case <-ticker.C:
-					_ = terminateJob(command, command.Process.Pid)
+					_ = proofcodec.TerminateJob(command, command.Process.Pid)
 				}
 			}
 			receipt := readReceipt(t, directory)

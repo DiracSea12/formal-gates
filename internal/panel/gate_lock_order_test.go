@@ -2,12 +2,13 @@ package panel
 
 import (
 	"fmt"
+	"formal-gates/internal/host"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/coordination"
-	"formal-gates/internal/engine/facade"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
@@ -62,7 +63,7 @@ func TestGateDeletionWaitsForConfigurationBeforeLockingGate(t *testing.T) {
 	}
 }
 
-func concurrentGateDeletionAndControl(t *testing.T, b Backend, f *facade.Facade, candidate facade.ControlCandidate, runID string) facade.Run {
+func concurrentGateDeletionAndControl(t *testing.T, b Backend, f *app.Application, candidate app.ControlCandidate, runID string) app.Run {
 	t.Helper()
 	if _, err := b.CreateGate("concurrent-one", []string{"user"}, "# Concurrent gate\n"); err != nil {
 		t.Fatal(err)
@@ -78,12 +79,12 @@ func concurrentGateDeletionAndControl(t *testing.T, b Backend, f *facade.Facade,
 		t.Fatal(err)
 	}
 	type result struct {
-		run facade.Run
+		run app.Run
 		err error
 	}
 	controlDone := make(chan result, 1)
 	go func() {
-		accepted, run, err := f.SubmitConversationControl(candidate)
+		accepted, run, err := f.SubmitUserControl(host.Call{}, candidate, func(any) error { return nil })
 		if err == nil && accepted.Status != "ACCEPTED" {
 			err = fmt.Errorf("control acceptance: %s", accepted.Status)
 		}
@@ -109,7 +110,7 @@ func concurrentGateDeletionAndControl(t *testing.T, b Backend, f *facade.Facade,
 		deleteDone <- err
 	}()
 	releaseGate()
-	var current facade.Run
+	var current app.Run
 	select {
 	case outcome := <-controlDone:
 		if outcome.err != nil {
@@ -132,7 +133,7 @@ func concurrentGateDeletionAndControl(t *testing.T, b Backend, f *facade.Facade,
 	}
 	gate = mustGate(t, b, "concurrent-two")
 	revisions = panelRevisions(t, b)
-	reopened, err := facade.Open(candidate.Root, runID)
+	reopened, err := testDependencies().Open(candidate.Root, runID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func concurrentGateDeletionAndControl(t *testing.T, b Backend, f *facade.Facade,
 		deleteDone <- err
 	}()
 	go func() {
-		accepted, run, err := reopened.SubmitConversationControl(candidate)
+		accepted, run, err := reopened.SubmitConversationControl(host.Call{}, candidate)
 		if err == nil && accepted.Status != "ACCEPTED" {
 			err = fmt.Errorf("replayed control acceptance: %s", accepted.Status)
 		}

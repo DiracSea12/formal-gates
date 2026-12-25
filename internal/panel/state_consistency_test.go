@@ -2,9 +2,11 @@ package panel
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
@@ -12,21 +14,19 @@ func TestPanelSaveComparesLockedNodesToLibraryValue(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	home := panelHome(t)
-	root, _, run := panelRun(t, home)
-	if !nodeState(run.NodeStates, "repair").Completed {
-		t.Fatal("fixture must have a completed repair responsibility")
+	backend, _, run := panelReviewFixture(t, "PASS", "P3")
+	const locked = "product-review"
+	if node := nodeState(run.NodeStates, locked); !node.Completed || node.Editable {
+		t.Fatal("fixture must have a completed product review", node)
 	}
-	_, err := settings.EditConfiguration(root, home, "project", "工作", nil, func(configuration *settings.Configuration) error {
-		configuration.Execution = map[string]settings.ExecutionChoice{
-			"repair": {Provider: "zcode", Model: "library-repair"},
-		}
+	original := run.Configuration.Configuration.RoundLimit(locked)
+	_, err := settings.EditConfiguration(backend.Root, backend.Home, "project", "工作", nil, func(configuration *settings.Configuration) error {
+		configuration.RoundLimits = map[string]int{locked: original + 1}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := Backend{Root: root, Home: home}
 	state, err := backend.State()
 	if err != nil {
 		t.Fatal(err)
@@ -37,11 +37,16 @@ func TestPanelSaveComparesLockedNodesToLibraryValue(t *testing.T) {
 			candidate = settings.CloneConfiguration(option.Configuration)
 		}
 	}
-	if candidate.Execution["repair"].Model != "library-repair" {
+	if candidate.RoundLimit(locked) != original+1 {
 		t.Fatal("panel did not read the current library")
 	}
-	candidate.Execution["gate"] = settings.ExecutionChoice{Provider: "zcode", Model: "next-gate"}
-	if _, err := backend.Save("project", "工作", candidate, true, state.Revisions, run.RunID); err != nil {
+	reverted := settings.CloneConfiguration(candidate)
+	reverted.RoundLimits[locked] = original
+	if _, err := backend.Save("project", "工作", reverted, true, state.Revisions); err == nil || !strings.Contains(err.Error(), "changes product-review, which is already completed") {
+		t.Fatalf("the locked node was compared with the run instead of the library: %v", err)
+	}
+	candidate.Execution = map[string]settings.ExecutionChoice{"gate": {Provider: host.Claude, Model: "next-gate"}}
+	if _, err := backend.Save("project", "工作", candidate, true, state.Revisions); err != nil {
 		t.Fatalf("changing only the editable gate rejected the unchanged locked library value: %v", err)
 	}
 }
@@ -56,7 +61,7 @@ func TestPanelStateRevisionsDescribePublishedValuesDuringEdits(t *testing.T) {
 	if _, err := settings.WriteConfiguration(root, home, "project", "work", configuration, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	backend := Backend{Root: root, Home: home}
+	backend := Backend{Application: testDependencies(), Root: root, Home: home}
 	stop := make(chan struct{})
 	finished := make(chan error, 1)
 	go func() {

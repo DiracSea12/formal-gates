@@ -1,8 +1,6 @@
 package validate
 
-import (
-	_ "embed"
-)
+import _ "embed"
 
 // The Codex driver is also served by the running program through the
 // program_source tool, so the binary embeds it. Package validation requires

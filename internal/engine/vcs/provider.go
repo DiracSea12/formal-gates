@@ -41,18 +41,26 @@ type nativeAddress struct{ Depot, Path, Origin string }
 
 func NewNative(root, name string, runner Runner) *Provider {
 	p := New(root, runner)
-	if name != "" {
-		p.name = strings.ToLower(name)
-	}
+	p.name = strings.ToLower(name)
 	return p
 }
-func (p *Provider) Name() string { return p.name }
+func (p *Provider) Name() string {
+	return p.name
+}
 
-// BindIdentity turns a numeric revision into a scoped immutable identity once,
-// at Start. Reopen and all later operations consume the bound identity.
+// BindIdentity resolves a native revision once at Start. Later operations
+// consume only the verified immutable identity.
 func (p *Provider) BindIdentity(identity string) (string, error) {
 	if p.name == "git" {
-		return strings.ToLower(strings.TrimSpace(identity)), p.Verify(identity)
+		identity = strings.TrimSpace(identity)
+		if !gitIdentityPattern.MatchString(identity) {
+			resolved, err := p.runner.Run(p.root, "git", "rev-parse", "--verify", "--end-of-options", identity+"^{commit}")
+			if err != nil {
+				return "", fmt.Errorf("invalid git snapshot identity %q: cannot resolve to a unique commit: %w", identity, err)
+			}
+			identity = strings.TrimSpace(resolved)
+		}
+		return strings.ToLower(identity), p.Verify(identity)
 	}
 	if strings.HasPrefix(identity, "native:") {
 		return identity, p.Verify(identity)
@@ -66,6 +74,7 @@ func encodeNative(id nativeIdentity) string {
 	b, _ := json.Marshal(id)
 	return "native:" + base64.RawURLEncoding.EncodeToString(b)
 }
+
 func decodeNative(identity string) (nativeIdentity, error) {
 	var id nativeIdentity
 	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(identity, "native:"))
@@ -79,6 +88,26 @@ func decodeNative(identity string) (nativeIdentity, error) {
 		return id, fmt.Errorf("incomplete native snapshot identity")
 	}
 	return id, nil
+}
+
+// Revision writes a snapshot identity as its version control system shows it.
+func Revision(identity string) string {
+	id, err := decodeNative(identity)
+	switch {
+	case err != nil:
+		return identity
+	case id.Provider == "svn":
+		return "r" + strconv.Itoa(id.Revision)
+	}
+	return "change " + strconv.Itoa(id.Revision)
+}
+
+// ShortRevision is Revision for a line of text: a Git hash is abbreviated.
+func ShortRevision(identity string) string {
+	if _, err := decodeNative(identity); err == nil {
+		return Revision(identity)
+	}
+	return identity[:min(12, len(identity))]
 }
 
 // PlanWorkspace derives native names before any write. Resource IDs already
@@ -121,7 +150,10 @@ func (p *Provider) nativeResolve(revision string) (string, error) {
 	}
 	return "", fmt.Errorf("unsupported VCS %q", p.name)
 }
-func (p *Provider) nativeRoot() error { _, err := p.nativeResolve(""); return err }
+func (p *Provider) nativeRoot() error {
+	_, err := p.nativeResolve("")
+	return err
+}
 func (p *Provider) nativeVerify(identity string) error {
 	id, err := decodeNative(identity)
 	if err != nil {
@@ -145,10 +177,12 @@ func (p *Provider) nativeVerify(identity string) error {
 	return err
 }
 func (p *Provider) nativeStatus() (string, error) {
-	if p.name == "svn" {
-		return p.svnStatus()
+	paths, err := p.ChangedPaths()
+	if err != nil {
+		return "", err
 	}
-	return p.p4Status()
+
+	return strings.Join(paths, "\n"), nil
 }
 func (p *Provider) nativeChangedPaths() ([]string, error) {
 	if p.name == "svn" {
@@ -162,30 +196,35 @@ func (p *Provider) nativeTrack(paths []string) error {
 	}
 	return p.p4Track(paths)
 }
-func (p *Provider) nativeTracked() (bool, error) {
-	paths, err := p.nativeChangedPaths()
-	return len(paths) > 0, err
-}
-func (p *Provider) nativeCommit(message string) error {
+
+func (p *Provider) nativeCommit(message string, paths []string) error {
 	if p.name == "svn" {
-		return p.svnCommit(message)
+		return p.svnCommit(message, paths)
 	}
-	return p.p4Commit(message)
+	return p.p4Commit(message, paths)
 }
-func (p *Provider) nativeEntries(identity string) (map[string]string, error) {
+func (p *Provider) snapshotIdentity(identity string) (nativeIdentity, error) {
 	if identity == "HEAD" {
 		var err error
 		identity, err = p.Resolve()
 		if err != nil {
-			return nil, err
+			return nativeIdentity{}, err
 		}
 	}
 	id, err := decodeNative(identity)
 	if err != nil {
-		return nil, err
+		return nativeIdentity{}, err
 	}
 	if id.Provider != p.name {
-		return nil, fmt.Errorf("snapshot provider mismatch")
+		return nativeIdentity{}, fmt.Errorf("snapshot provider mismatch")
+	}
+	return id, nil
+}
+
+func (p *Provider) nativeEntries(identity string) (map[string]string, error) {
+	id, err := p.snapshotIdentity(identity)
+	if err != nil {
+		return nil, err
 	}
 	if p.name == "svn" {
 		return p.svnEntries(id)
@@ -245,6 +284,15 @@ func (p *Provider) nativeApply(identity string, paths []string) error {
 		return p.svnApply(id, paths)
 	}
 	return p.p4Apply(id, paths)
+}
+func (p *Provider) nativeRevert(identity string) error {
+	if p.name == "p4" {
+		return p.p4Revert(identity)
+	}
+	if _, err := p.runner.Run(p.root, "svn", "revert", "--recursive", svnLiteral(p.root)); err != nil {
+		return err
+	}
+	return p.Synchronize(identity)
 }
 func (p *Provider) nativeIndex() ([]IndexEntry, error) {
 	if p.name == "svn" {

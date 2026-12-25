@@ -62,7 +62,7 @@ func AppendLimit(history []LimitInterval, value int, revision uint64) []LimitInt
 func SetLimit(set Set, action Action, value int, revision uint64) Set {
 	series, err := set.seriesFor(action)
 	if err != nil {
-		return set
+		panic(err)
 	}
 	series.LimitHistory = AppendLimit(series.LimitHistory, value, revision)
 	series.AutomaticLimit = value
@@ -75,7 +75,7 @@ func SetLimit(set Set, action Action, value int, revision uint64) Set {
 func AdmitRound(set Set, action Action, dispatchID string, revision uint64) Set {
 	series, err := set.seriesFor(action)
 	if err != nil {
-		return set
+		panic(err)
 	}
 	if _, recorded := series.DispatchRounds[dispatchID]; recorded {
 		return set
@@ -84,7 +84,7 @@ func AdmitRound(set Set, action Action, dispatchID string, revision uint64) Set 
 	if series.DispatchRounds == nil {
 		series.DispatchRounds = map[string]RoundExecution{}
 	}
-	series.DispatchRounds[dispatchID] = RoundExecution{Revision: revision, Completed: series.Completed}
+	series.DispatchRounds[dispatchID] = RoundExecution{Revision: revision, Completed: series.LimitedRounds()}
 	return set
 }
 
@@ -102,10 +102,10 @@ func (s Series) validateRoundCapacity() error {
 	}
 	// Admission snapshots cannot multiply automatic slots. The bound comes
 	// from executed intervals, not a later increase or decrease in policy.
-	if s.Completed > historicalAutomatic+len(s.Authorizations) {
+	if s.LimitedRounds() > historicalAutomatic+len(s.Authorizations) {
 		return fmt.Errorf("completed rounds exceed their historical automatic round limit")
 	}
-	if occupiedExtraAuthorizations(s) < max(0, s.Completed-historicalAutomatic) {
+	if occupiedExtraAuthorizations(s) < max(0, s.LimitedRounds()-historicalAutomatic) {
 		return fmt.Errorf("completed extra rounds lack distinct action authorizations")
 	}
 	return nil

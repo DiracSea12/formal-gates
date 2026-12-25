@@ -38,7 +38,7 @@ func TestNativeWorkspaceSearchPublishesOriginalVisibleReads(t *testing.T) {
 		t.Helper()
 		var output, errors bytes.Buffer
 		raw := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspace","arguments":` + args + `}}`
-		if code := NativeTools(directory, strings.NewReader(raw), &output, &errors); code != 0 {
+		if code := NativeTools(directory, strings.NewReader(raw), &output, &errors, ExecutionServices{}); code != 0 {
 			t.Fatalf("tool transport %d: %s", code, &errors)
 		}
 		var response struct {
@@ -67,7 +67,7 @@ func TestNativeWorkspaceSearchPublishesOriginalVisibleReads(t *testing.T) {
 		t.Fatalf("visible matches: %+v", matches)
 	}
 	wantLines := map[string]int{"app.go": 2, "pkg/app_test.go": 3, ".gates/input/task.txt": 1}
-	tools, err := newNativeWorkspaceTools(directory)
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,18 +78,26 @@ func TestNativeWorkspaceSearchPublishesOriginalVisibleReads(t *testing.T) {
 		if int(row["line"].(float64)) != wantLines[sourcePath] || !strings.Contains(row["text"].(string), "needle") {
 			t.Fatal(row)
 		}
-		read, err := tools.fact(int(row["read"].(float64)), "read")
+		listing, err := tools.fact(int(result["listing"].(float64)), "listing")
 		if err != nil {
 			t.Fatal(err)
 		}
-		listing, err := tools.fact(int(row["listing"].(float64)), "listing")
+		if listing.Paths[int(row["entry"].(float64))-1] != sourcePath {
+			t.Fatalf("original search listing evidence: %+v", listing)
+		}
+		published := call(`{"action":"read","listing":` + encodedNumber(result["listing"]) + `,"entry":` + encodedNumber(row["entry"]) + `}`)
+		reopened, err := newNativeWorkspaceTools(directory, ExecutionServices{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(read.Paths, []string{sourcePath}) || !bytes.Equal(read.Content, []byte(sources[sourcePath])) || listing.Paths[int(row["entry"].(float64))-1] != sourcePath {
-			t.Fatalf("original search evidence: %+v %+v", read, listing)
+		read, err := reopened.fact(int(published["read"].(float64)), "read")
+		if err != nil {
+			t.Fatal(err)
 		}
-		published := call(`{"action":"read","listing":` + workspaceNumber(row["listing"]) + `,"entry":` + workspaceNumber(row["entry"]) + `}`)
+		if !reflect.DeepEqual(read.Paths, []string{sourcePath}) || !bytes.Equal(read.Content, []byte(sources[sourcePath])) {
+			t.Fatal("explicit original read differs", read)
+		}
+
 		if sourcePath == "pkg/app_test.go" && len(published["testSymbols"].([]any)) != 1 {
 			t.Fatal("search did not retain original symbol read", published)
 		}
@@ -102,7 +110,7 @@ func TestNativeWorkspaceSearchPublishesOriginalVisibleReads(t *testing.T) {
 			listing, entry = root["listing"], choice["entry"]
 		}
 	}
-	selected := call(`{"action":"search","query":"needle","listing":` + workspaceNumber(listing) + `,"entry":` + workspaceNumber(entry) + `}`)
+	selected := call(`{"action":"search","query":"needle","listing":` + encodedNumber(listing) + `,"entry":` + encodedNumber(entry) + `}`)
 	if rows := selected["matches"].([]any); len(rows) != 1 || rows[0].(map[string]any)["path"] != filepath.Join("pkg", "app_test.go") {
 		t.Fatal(selected)
 	}
@@ -124,9 +132,16 @@ func TestNativeWorkspaceSearchPublishesOriginalVisibleReads(t *testing.T) {
 	if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"create","name":"changed.go","content":"changed"}`)); err == nil {
 		t.Fatal("search bypassed read-only policy")
 	}
-	if err := verifyNativeToolEvidence(directory); err != nil {
+	facts, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyEditCheckFacts(facts); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func workspaceNumber(value any) string { body, _ := json.Marshal(value); return string(body) }
+func encodedNumber(value any) string {
+	body, _ := json.Marshal(value)
+	return string(body)
+}

@@ -1,11 +1,16 @@
 package harness
 
 import (
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
@@ -14,19 +19,24 @@ func TestDevinNativeExecutionResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("devin must resolve as a native execution platform: %v", err)
 	}
-	if impl.resolvePaths == nil || impl.captureConfigured == nil || impl.verifySource == nil || impl.verifyStart == nil || impl.reconcile == nil || impl.execute == nil {
+	if impl.program == nil || impl.verifySource == nil || impl.verifyStart == nil || impl.observe == nil || impl.execute == nil {
 		t.Fatal("devin native implementation is incomplete")
 	}
 }
 
-// devinInstallFixture builds a fake desktop bundle: the PATH anchor
-// (devin-desktop) names the install root; the only executable the adapter may
-// bind is the standalone agent inside resources. The Electron shell decoys
-// are present to prove they are never picked.
-func devinInstallFixture(t *testing.T) (installRoot, standalone string) {
+func devinInstallFixture(t *testing.T) (bin, bundled string) {
 	t.Helper()
-	installRoot = resolveNativePath(t.TempDir())
-	bin := filepath.Join(installRoot, "bin")
+	installRoot := resolveNativePath(t.TempDir())
+	bin = filepath.Join(installRoot, "bin")
+	desktop, bundledBase, agent := filepath.Join(installRoot, "devin-desktop"), installRoot, "devin"
+	switch runtime.GOOS {
+	case "windows":
+		desktop, agent = filepath.Join(installRoot, "Devin.exe"), "devin.exe"
+	case "darwin":
+		contents := filepath.Join(installRoot, "Devin.app", "Contents")
+		bin = filepath.Join(contents, "Resources", "app", "bin")
+		desktop, bundledBase = filepath.Join(contents, "Info.plist"), contents
+	}
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -35,49 +45,143 @@ func devinInstallFixture(t *testing.T) (installRoot, standalone string) {
 			t.Fatal(err)
 		}
 	}
-	standalone = filepath.Join(installRoot, "resources", "app", "extensions", "windsurf", "devin", "bin", "devin.exe")
-	if err := os.MkdirAll(filepath.Dir(standalone), 0o755); err != nil {
+	bundled = filepath.Join(bundledBase, "resources", "app", "extensions", "windsurf", "devin", "bin", agent)
+	if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(standalone, []byte("agent"), 0o755); err != nil {
+	if err := os.WriteFile(bundled, []byte("agent"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The Electron shell: present in the bundle, never a candidate.
-	if err := os.WriteFile(filepath.Join(installRoot, "Devin.exe"), []byte("electron"), 0o755); err != nil {
+	if err := os.WriteFile(desktop, []byte("desktop application"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return installRoot, standalone
+	return bin, bundled
 }
 
-// The PATH resolution binds the standalone ACP binary inside the desktop
-// bundle; the Electron shell and the devin-desktop launcher are anchors, never
-// candidates.
-func TestDevinResolvePathsBindsTheStandaloneBinary(t *testing.T) {
-	installRoot, standalone := devinInstallFixture(t)
-	t.Setenv("PATH", filepath.Join(installRoot, "bin"))
-	native, sources := map[string]string{}, map[string]string{}
-	if err := devinResolvePaths(native, sources); err != nil {
-		t.Fatalf("devinResolvePaths: %v", err)
+func TestDevinDesktopDiscoveryPreservesExecutableOwnership(t *testing.T) {
+	bin, bundled := devinInstallFixture(t)
+	standalone := filepath.Join(resolveNativePath(t.TempDir()), filepath.Base(bundled))
+	if err := os.WriteFile(standalone, []byte("standalone"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if native["devinExecutable"] != resolveNativePath(standalone) {
-		t.Fatalf("devinExecutable = %q, want the standalone agent %q", native["devinExecutable"], resolveNativePath(standalone))
+	t.Setenv("PATH", bin)
+	if !devinDesktopFromPath() {
+		t.Fatal("desktop launcher did not identify its original install")
 	}
-	if sources["devinExecutable"] != "desktop bundle" {
-		t.Fatalf("devinExecutable source = %q", sources["devinExecutable"])
+	initial := loadedNativeValues(t)
+	adapter, err := host.LookupAdapter("devin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := adapter.(host.NativePathResolver)
+	for _, directories := range [][]string{
+		{bin, filepath.Dir(standalone)},
+		{filepath.Dir(bundled), filepath.Dir(standalone)},
+		{filepath.Dir(standalone), filepath.Dir(bundled)},
+	} {
+		t.Setenv("PATH", strings.Join(directories, string(os.PathListSeparator)))
+		frozen, err := settings.Freeze("devin", settings.Effective{Values: initial})
+		if err != nil || frozen.Values.Native["devinExecutable"] != standalone || frozen.Sources["devinExecutable"] != "PATH" {
+			t.Fatalf("independent CLI on %v: %v, %v, %v", directories, frozen.Values.Native["devinExecutable"], frozen.Sources["devinExecutable"], err)
+		}
+		t.Setenv("PATH", bin)
+		binding, err := NativeBinding("devin", frozen.Values)
+		if err != nil || getOf(getOf(binding, "launch"), "executable") != standalone {
+			t.Fatalf("frozen independent CLI: %v, %v", binding, err)
+		}
+	}
+	for _, choice := range []struct{ name, executable string }{
+		{"desktop only", "devin"}, {"bundled CLI", bundled}, {"desktop launcher", "devin-desktop"},
+	} {
+		t.Run(choice.name, func(t *testing.T) {
+			native, sources := maps.Clone(initial.Native), map[string]string{}
+			native["devinExecutable"] = choice.executable
+			before := maps.Clone(native)
+			if err := resolver.ResolveNativePaths(native, sources); blockedText(t, err) != devinDesktopUnavailable || !errors.Is(err, host.ErrNativeProgramRecognized) {
+				t.Fatalf("wrong desktop limitation: %v", err)
+			}
+			if !maps.Equal(native, before) || len(sources) != 0 {
+				t.Fatalf("refused discovery changed native paths: %v, %v", native, sources)
+			}
+		})
+	}
+	initial.Native["devinExecutable"] = standalone
+	effective, err := settings.Freeze("devin", settings.Effective{Values: initial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := NativeBinding("devin", effective.Values)
+	if err != nil || getOf(getOf(binding, "launch"), "executable") != standalone || effective.Sources["devinExecutable"] != "configured" {
+		t.Fatalf("explicit independent CLI was not frozen: %v, %v, %v", binding, effective.Sources, err)
+	}
+	if runtime.GOOS == "windows" {
+		shell := filepath.Join(bin, "..", "Devin.exe")
+		if err := os.Remove(bundled); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := devinExecutablePath(shell, devinDesktopInstalled); blockedText(t, err) != devinDesktopUnavailable {
+			t.Fatalf("desktop shell admitted as standalone: %v", err)
+		}
 	}
 }
 
-// With neither the agent nor the desktop launcher on PATH the answer is the
-// honest unavailable refusal, never a fabricated binding.
-func TestDevinResolvePathsReportsUnavailable(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	native, sources := map[string]string{}, map[string]string{}
-	err := devinResolvePaths(native, sources)
-	if blockedText(t, err) != "DEVIN_UNAVAILABLE: devin is not on PATH" {
+func TestDevinDiscoverySkipsRelativeDirectoriesAndUnusableLaunchers(t *testing.T) {
+	_, bundled := devinInstallFixture(t)
+	root := resolveNativePath(t.TempDir())
+	t.Chdir(root)
+	t.Setenv("PATHEXT", ".CMD;.EXE")
+	t.Setenv("NoDefaultCurrentDirectoryInExePath", "1")
+	cli := filepath.Base(bundled)
+	if runtime.GOOS == "windows" {
+		cli = "devin.cmd"
+	}
+	standalone := filepath.Join(root, "cli", cli)
+	directory := filepath.Join(root, "directory")
+	if err := os.MkdirAll(filepath.Join(directory, cli), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{filepath.Join("relative", cli), standalone} {
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bundled), "relative", directory, filepath.Dir(standalone)}, string(os.PathListSeparator)))
+	path, source, err := devinExecutablePath("devin", devinDesktopInstalled)
+	if err != nil || path != standalone || source != "PATH" {
+		t.Fatalf("standalone executable = %q, %q, %v, want %q", path, source, err, standalone)
+	}
+}
+
+func TestDevinDiscoveryUsesStandaloneCLIWithoutDesktop(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	noDesktop := func() bool { return false }
+	if _, _, err := devinExecutablePath("devin", noDesktop); blockedText(t, err) != "DEVIN_UNAVAILABLE: devin is not on PATH" || errors.Is(err, host.ErrNativeProgramRecognized) {
 		t.Fatalf("err = %v", err)
 	}
-	if native["devinExecutable"] != "" {
-		t.Fatalf("a refused resolution must bind nothing: %v", native)
+	name := "devin"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	anchor := "devin-desktop"
+	if runtime.GOOS == "windows" {
+		anchor += ".cmd"
+	}
+	if err := os.WriteFile(filepath.Join(bin, anchor), []byte("stale launcher"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if devinDesktopFromPath() {
+		t.Fatal("a launcher without its installation was reported as desktop")
+	}
+	standalone := filepath.Join(bin, name)
+	if err := os.WriteFile(standalone, []byte("standalone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if path, source, err := devinExecutablePath("devin", noDesktop); err != nil || path != resolveNativePath(standalone) || source != "PATH" {
+		t.Fatalf("standalone discovery failed: %q, %q, %v", path, source, err)
 	}
 }
 
@@ -100,7 +204,7 @@ func TestDevinExecuteMissingExecutableFailsAtSpawn(t *testing.T) {
 		"reasoning_effort": "",
 		"prompt":           "Review the requirement.",
 	}
-	_, err := devinExecute(request, directory, false)
+	_, err := devinNative.run(request, directory, ExecutionServices{})
 	if err == nil || !strings.Contains(err.Error(), "cannot start") {
 		t.Fatalf("missing executable must fail at spawn, got %v", err)
 	}
@@ -112,30 +216,6 @@ func TestDevinExecuteMissingExecutableFailsAtSpawn(t *testing.T) {
 	entries, err := os.ReadDir(temporary)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("failed native spawn retained temporary configuration: %v, %v", entries, err)
-	}
-}
-
-func TestDevinToolServerBindsOriginalInvocation(t *testing.T) {
-	directory := resolveNativePath(t.TempDir())
-	first, err := devinToolServer(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := devinToolServer(directory)
-	if err != nil || !valuesEqual(first, again) {
-		t.Fatalf("same invocation changed server descriptor: %v, %v", again, err)
-	}
-	other, err := devinToolServer(t.TempDir())
-	if err != nil || first["name"] == other["name"] || first["name"] == "formal-gates" {
-		t.Fatalf("invocation server name collision: %v, %v, %v", first, other, err)
-	}
-	common, err := nativeToolServer(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	common["name"] = first["name"]
-	if !valuesEqual(first, common) {
-		t.Fatalf("Devin changed callback fields: %v != %v", first, common)
 	}
 }
 
@@ -151,12 +231,12 @@ func TestDevinPermissionReplyShape(t *testing.T) {
 	}
 	for _, id := range []string{"allow-1", "reject-1"} {
 		reply, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{OptionID: id})
-		if err != nil || !valuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}}) {
+		if err != nil || !proofcodec.ValuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}}) {
 			t.Fatalf("original option %s: %v %v", id, reply, err)
 		}
 	}
 	reply, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{Cancel: true})
-	if err != nil || !valuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}) {
+	if err != nil || !proofcodec.ValuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}) {
 		t.Fatalf("explicit cancellation: %v %v", reply, err)
 	}
 	if _, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{OptionID: "unoffered"}); err == nil {
@@ -166,54 +246,13 @@ func TestDevinPermissionReplyShape(t *testing.T) {
 
 // Only the host's own session_not_found answer (or a load method it does not
 // implement) classifies the carried identity as destroyed.
-func TestDevinClassifySessionUnavailable(t *testing.T) {
-	cases := []struct {
-		name    string
-		method  string
-		errBody any
-		want    string
-	}{
-		{"load not found", "session/load", map[string]any{"code": -32016, "message": "Session not found: d-old"}, "DEVIN_SESSION_UNAVAILABLE: Session not found: d-old"},
-		{"load by kind", "session/load", map[string]any{"code": -32016, "message": "gone", "data": map[string]any{"cognition.ai/errorKind": "session_not_found"}}, "DEVIN_SESSION_UNAVAILABLE: gone"},
-		{"load unimplemented", "session/load", map[string]any{"code": -32601, "message": "Method not found"}, "DEVIN_SESSION_UNAVAILABLE: Method not found"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := devinClassifySessionUnavailable(tc.method, tc.errBody, map[string]any{"sessionId": "d-old"})
-			unavailable, ok := err.(*sessionUnavailableError)
-			if !ok {
-				t.Fatalf("expected sessionUnavailableError, got %T: %v", err, err)
-			}
-			if unavailable.message != tc.want || textOf(unavailable.identity) != "d-old" || unavailable.method != tc.method {
-				t.Fatalf("unavailable = %+v", unavailable)
-			}
-		})
-	}
-	for _, tc := range []struct {
-		name   string
-		method string
-		err    any
-	}{
-		{"prompt errors are not sessions", "session/prompt", map[string]any{"code": -32016, "message": "Session not found"}},
-		{"unrelated messages stay errors", "session/load", map[string]any{"code": -32016, "message": "quota exceeded"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := devinClassifySessionUnavailable(tc.method, tc.err, map[string]any{"sessionId": "d-old"}); err != nil {
-				t.Fatalf("must stay a plain request error: %v", err)
-			}
-		})
-	}
-}
-
-// The frozen binding carries the resolved executable and the account's home;
-// no invented keys.
 func TestDevinConfiguredBinding(t *testing.T) {
 	executable := filepath.Join(t.TempDir(), "devin.exe")
 	if err := os.WriteFile(executable, []byte("agent"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	config := settings.Values{Native: map[string]string{"devinExecutable": executable}}
-	binding, err := devinConfiguredBinding(config)
+	config := settings.Values{Native: map[string]string{"devinExecutable": executable, "devinHome": filepath.Dir(executable)}}
+	binding, err := devinPaths.binding(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,10 +260,10 @@ func TestDevinConfiguredBinding(t *testing.T) {
 		t.Fatalf("launch = %v", getOf(binding, "launch"))
 	}
 	environment := objectOrEmpty(getOf(binding, "environment"))
-	if environment["HOME"] == "" {
+	if environment["HOME"] != filepath.Dir(executable) {
 		t.Fatalf("environment = %v", environment)
 	}
-	if _, err := devinConfiguredBinding(settings.Values{Native: map[string]string{}}); blockedText(t, err) != "DEVIN_CONFIG: frozen native paths required" {
+	if _, err := devinPaths.binding(settings.Values{Native: map[string]string{}}); blockedText(t, err) != "DEVIN_CONFIG: frozen native paths required" {
 		t.Fatalf("frozen-paths refusal = %v", err)
 	}
 }

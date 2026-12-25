@@ -6,13 +6,16 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"formal-gates/internal/atomicfile"
+	"time"
 
 	"golang.org/x/sys/windows"
+
+	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/engine/definition"
 )
 
 func openPublishedState(t *testing.T, path string, access uint32) *os.File {
@@ -109,7 +112,7 @@ func TestStateCommitAndRecoveryKeepOpenReadersOnCompleteSnapshots(t *testing.T) 
 				t.Fatalf("original open reader changed bytes = %q, %v; want %q", oldBytes, err, original)
 			}
 			wantContent := []byte(`{"padding":"替换完整状态","value":"committed"}`)
-			wantDocument, err := canonicalJSON(newDocument(store.cfg, 2, contentDigestOf(wantContent), wantContent))
+			wantDocument, err := definition.CanonicalJSON(newDocument(store.cfg, 2, contentDigestOf(wantContent), wantContent))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,5 +133,52 @@ func TestStateCommitAndRecoveryKeepOpenReadersOnCompleteSnapshots(t *testing.T) 
 			}
 			assertStateDirExact(t, store.dir, stateFileName, lockFileName)
 		})
+	}
+}
+
+// A replacement can hide the state name from a concurrent open; Load observes
+// the state its writer leaves instead of reporting a missing run.
+func TestLoadWaitsForTheWriterOfAHiddenState(t *testing.T) {
+	store := newTestStore(t)
+	saveOne(t, store, map[string]any{"value": "committed"})
+	unlock, err := store.acquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := store.statePath() + ".hidden"
+	if err := os.Rename(store.statePath(), hidden); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	type loaded struct {
+		snapshot *Snapshot
+		err      error
+	}
+	result := make(chan loaded, 1)
+	go func() {
+		snapshot, err := store.Load()
+		result <- loaded{snapshot, err}
+	}()
+	select {
+	case observed := <-result:
+		unlock()
+		t.Fatalf("load during the writer's replacement = %+v, %v", observed.snapshot, observed.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.Rename(hidden, store.statePath()); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	observed := <-result
+	if observed.err != nil || observed.snapshot.Revision != 1 {
+		t.Fatalf("load after the writer left = %+v, %v", observed.snapshot, observed.err)
+	}
+}
+
+func TestLoadReportsANeverCommittedState(t *testing.T) {
+	store := newTestStore(t)
+	if _, err := store.Load(); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("load of a fresh directory = %v", err)
 	}
 }

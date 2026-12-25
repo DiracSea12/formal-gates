@@ -1,19 +1,22 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
+	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/workflow"
 )
 
-func workflowControlDecisionAsk(candidate facade.ControlCandidate) (facade.PendingAskFace, bool) {
+func workflowControlDecisionAsk(candidate app.ControlCandidate) (app.PendingAskFace, bool) {
 	if candidate.Event.Request != nil {
-		return facade.PendingAskFace{}, false
+		return app.PendingAskFace{}, false
 	}
 	request := ""
 	if candidate.Event.Decide != nil {
@@ -24,169 +27,163 @@ func workflowControlDecisionAsk(candidate facade.ControlCandidate) (facade.Pendi
 			return ask, true
 		}
 	}
-	return facade.PendingAskFace{}, false
+	return app.PendingAskFace{}, false
 }
 
-// The pending Ask owns the question; the original candidate still owns submission.
-func workflowControlDecisionText(candidate facade.ControlCandidate) string {
-	ask, ok := workflowControlDecisionAsk(candidate)
-	if !ok {
-		return ""
-	}
+// workflowDevelopmentPlanText shows the arrangement a plan proposes, or only its
+// changes when the slice already has a confirmed plan.
+func workflowDevelopmentPlanText(run app.Run, plan *developmentplan.GranularityReview) string {
 	var out strings.Builder
 	field := func(label, value string) {
 		if value = strings.TrimSpace(value); value != "" {
-			fmt.Fprintf(&out, "%s：%s\n\n", label, value)
+			fmt.Fprintf(&out, "%s：%s\n", label, value)
 		}
 	}
-	field("待决定", workflowControlTitle(ask.Control))
-	if decision := candidate.Event.Decide; decision != nil {
-		label := string(decision.Choice)
-		for _, option := range ask.Options {
-			if option.ID == decision.Choice {
-				label = option.Label
+	prior := run.Review.ReadinessProposal
+	flow := workflow.DevelopmentPlanFlow(plan, "proposal")
+	segments := developmentplan.WorkspaceSegments(plan)
+	dependenciesChanged := prior == nil
+	if prior != nil {
+		dependenciesChanged = len(plan.Batches) != len(prior.Batches) || slices.ContainsFunc(plan.Batches, func(batch developmentplan.DevelopmentBatch) bool {
+			return !slices.ContainsFunc(prior.Batches, func(old developmentplan.DevelopmentBatch) bool {
+				return batch.ID == old.ID && batch.Owner == old.Owner && slices.Equal(batch.DependsOn, old.DependsOn)
+			})
+		})
+	}
+	if slices.ContainsFunc(flow.DevelopmentBatches, func(batch workflow.DevelopmentBatchProgress) bool {
+		return batch.Segment > 1
+	}) && dependenciesChanged {
+		for segment := 1; ; segment++ {
+			var workspaces, units []string
+			for index, batch := range flow.DevelopmentBatches {
+				if segments[batch.Owner] != segment {
+					continue
+				}
+				if !slices.Contains(workspaces, batch.Owner) {
+					workspaces = append(workspaces, batch.Owner)
+				}
+				units = append(units, fmt.Sprintf("开发单元 %d", index+1))
+			}
+			if len(workspaces) == 0 {
 				break
 			}
+			field(fmt.Sprintf("工作区第 %d 段", segment), strings.Join(workspaces, "、")+"；"+strings.Join(units, "、"))
 		}
-		field("本次操作", label)
+		field("段间屏障", "各工作区等待自身依赖的工作区合并并通过所选合并门后，从该合并结果创建；无依赖的工作区独立推进。")
 	}
-	switch ask.Control {
-	case protocol.ControlSelectRoute, protocol.ControlConfirmTopology:
-		plan := candidate.Run.Review.ReadinessProposal
-		if candidate.DevelopmentPlan != nil {
-			plan = &candidate.DevelopmentPlan.Proposal
+	if prior != nil {
+		differences, descriptions := developmentplan.PlanDifferences(prior, plan)
+		return "分片已确认的计划有以下变化。\n" + out.String() + workflowPlanChangesText(plan, differences, descriptions)
+	}
+	field("安排理由", plan.Reason)
+	for _, note := range plan.Notes {
+		label := "修订开发单元 " + note.Batch
+		value := note.Reason
+		if note.Removed {
+			label = "删减开发单元 " + note.Batch
 		}
-		if ask.Control == protocol.ControlSelectRoute {
-			field("问题", "当前开发计划及路线等待确认。")
-		} else if input, determined := reviewedWorkflowTopology(candidate.Run); determined {
-			if input.Choice == "no-split" {
-				field("问题", "已审查方案建议保持一个流程，统一完成。")
-			} else {
-				field("问题", "已审查方案建议拆分职责，并按依赖衔接。")
+		if note.Draft != "" {
+			label = "删减草案单元 " + note.Draft
+			if !note.Removed {
+				label = "承接草案单元 " + note.Draft
+				for position, unit := range plan.Batches {
+					if unit.ID == note.Batch {
+						value = fmt.Sprintf("开发单元 %d", position+1)
+						if note.Reason != "" {
+							value += "；" + note.Reason
+						}
+						break
+					}
+				}
 			}
 		} else {
-			field("问题", "当前任务拆分及职责衔接等待确认。")
-		}
-		if plan != nil {
-			if ask.Control == protocol.ControlConfirmTopology {
-				field("安排理由", plan.Reason)
-			}
-			for index, batch := range plan.Batches {
-				dependencies := []string{}
-				for _, id := range batch.DependsOn {
-					for position, dependency := range plan.Batches {
-						if dependency.ID == id {
-							dependencies = append(dependencies, fmt.Sprintf("开发批次 %d", position+1))
-						}
-					}
-				}
-				arrangement := batch.Deliverable
-				if len(dependencies) > 0 {
-					arrangement += "；先完成" + strings.Join(dependencies, "、")
-				}
-				field(fmt.Sprintf("开发批次 %d", index+1), arrangement)
-			}
-		}
-		field("怎么处理", "确认本次展示的计划和安排后继续；取消会保留当前待办。")
-	case protocol.ControlRecovery:
-		for index, record := range candidate.Run.RecoveryRecords {
-			if record.Action != protocol.RecoveryAsk || record.RequestID != ask.RequestID {
-				continue
-			}
-			reason := record.InterruptionReason
-			if record.Handoff {
-				if strings.TrimSpace(reason) == "" {
-					for previous := index - 1; previous >= 0; previous-- {
-						original := candidate.Run.RecoveryRecords[previous]
-						if !original.Handoff && original.ActionID == record.ActionID && original.AttemptID == record.AttemptID && strings.TrimSpace(original.InterruptionReason) != "" {
-							reason = original.InterruptionReason
-							break
-						}
-					}
-				}
-				if strings.TrimSpace(reason) == "" {
-					field("问题", "未完成工作等待决定是否交接。")
-				} else {
-					field("原中断原因", reason)
-				}
-				field("交接原因", record.Detail)
-				break
-			}
-			if strings.TrimSpace(reason) == "" {
-				reason = "原执行未记录明确的中断原因。"
-			}
-			field("问题", reason)
-			field("当前处理依据", record.Detail)
-			break
-		}
-	case protocol.ControlValidation:
-		if ask.Validation != nil {
-			switch ask.Validation.Mode {
-			case "BLACKBOX":
-				field("受影响节点", "黑盒用例")
-			case "WHITEBOX":
-				field("受影响节点", "白盒用例")
-			case "MERGE":
-				field("受影响节点", "合并用例")
-			}
-			problem := workflowValidationRemedyLabel(ask.Validation.Kind)
-			field("问题", problem)
-			for _, detail := range workflowValidationDecisionDetails(*ask.Validation) {
-				field("当前依据", detail)
-			}
-			for index, obligation := range ask.Validation.Obligations {
-				field("本次检查义务", workflowValidationObligationText(candidate.Run, obligation, index+1))
-			}
-			field("受影响用例", strings.Join(ask.Validation.AffectedCases, "、"))
-			for _, remedy := range ask.Validation.Remedies {
-				label := workflowValidationRemedyLabel(remedy)
-				if label != problem {
-					field("可用措施", label)
+			for position, unit := range plan.Batches {
+				if unit.ID == note.Batch {
+					label = fmt.Sprintf("修订开发单元 %d", position+1)
 				}
 			}
 		}
-	case protocol.ControlReviewRoundGrant:
-		if ask.RoundGrant != nil {
-			field("问题", fmt.Sprintf("%s已完成 %d 轮，自动上限为 %d 轮。", workflowReviewActionTitle(string(ask.RoundGrant.Action)), ask.RoundGrant.Completed, ask.RoundGrant.AutomaticLimit))
+		field(label, value)
+	}
+	for index, batch := range flow.DevelopmentBatches {
+		field(fmt.Sprintf("开发单元 %d", index+1), batch.Deliverable)
+		for task, subtask := range batch.Subtasks {
+			field(fmt.Sprintf("子任务 %d.%d", index+1, task+1), subtask.Description)
 		}
-	case protocol.ControlContinueNode:
-		if preview := ask.Continuation; preview != nil {
-			field("继续到", preview.To.Label)
-			field("尚缺", strings.Join(preview.To.Missing, "；"))
-			field("处理影响", strings.Join(preview.Effects, "；"))
+		field("负责验收条件", strings.Join(batch.RequirementPoints, "、"))
+		field("工作区", batch.OwnerDisplayName)
+		field("工作区依据", batch.ContextCost)
+		if checkpoint := batch.Checkpoint; checkpoint != 0 {
+			field("检查点分段", fmt.Sprintf("第 %d 段", checkpoint))
 		}
-	case protocol.ControlReset:
-		if preview := candidate.Reset; preview != nil {
-			field("保留", strings.Join(preview.Preserve, "；"))
-			field("清理", strings.Join(preview.Clear, "；"))
+		dependencies := []string{}
+		parallel := []string{}
+		for position, other := range flow.DevelopmentBatches {
+			label := fmt.Sprintf("开发单元 %d", position+1)
+			if slices.Contains(batch.DependsOn, other.ID) {
+				dependencies = append(dependencies, label)
+			}
+			if slices.Contains(batch.ParallelWith, other.ID) {
+				parallel = append(parallel, label)
+			}
+		}
+		if len(dependencies) == 0 {
+			field("依赖", "无前置单元")
+		} else {
+			field("依赖", strings.Join(dependencies, "、"))
+		}
+		if len(parallel) > 0 {
+			parallelText := strings.Join(parallel, "、") + "（仍受容量和工作区约束）"
+			if len(plan.CheckpointGroups) != 0 {
+				parallelText += "；同时受检查点分段约束"
+			}
+			field("可并行", parallelText)
+		} else {
+			field("可并行", "无独立并行单元")
 		}
 	}
-	if candidate.Event.Decide == nil && ask.Control != protocol.ControlSelectRoute && ask.Control != protocol.ControlConfirmTopology {
-		for _, option := range ask.Options {
-			field("怎么处理", option.Label)
-		}
-	}
-	return strings.TrimSpace(out.String())
+	return "当前分片计划等待确认。\n" + strings.TrimSpace(out.String())
 }
 
-func workflowControlConfirmationForm(candidate facade.ControlCandidate) *harness.Form {
-	message := "确认当前操作"
-	if ask, ok := workflowControlDecisionAsk(candidate); ok {
-		message = workflowControlTitle(ask.Control)
-		if decision := candidate.Event.Decide; decision != nil {
-			for _, option := range ask.Options {
-				if option.ID == decision.Choice {
-					message = option.Label
-					break
-				}
-			}
+func workflowValidationCaseLabels(run app.Run, request *workflow.ValidationRequest) []string {
+	if len(request.AffectedCases) == 0 || run.Validation == nil || run.Validation.Sets[request.Mode] == nil {
+		return request.AffectedCases
+	}
+	var labels []string
+	for index, item := range run.Validation.Sets[request.Mode].Manifest.Cases {
+		if slices.Contains(request.AffectedCases, item.CaseID) {
+			labels = append(labels, fmt.Sprintf("第 %d 条", index+1))
 		}
 	}
-	return &harness.Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}}
+	if len(labels) == len(request.AffectedCases) {
+		return labels
+	}
+	return request.AffectedCases
 }
 
-func workflowValidationObligationText(run facade.Run, obligation string, number int) string {
+func workflowValidationObligations(candidate app.ControlCandidate, request *workflow.ValidationRequest) []string {
+	ids := request.Obligations
+	var selected, labels []string
+	if decision := candidate.Event.Decide; decision != nil && decision.Validation != nil {
+		selected = decision.Validation.Obligations
+		ask, _ := workflowControlDecisionAsk(candidate)
+		if targets := ask.Targets[decision.OptionID()]; len(targets) > 0 {
+			ids = targets
+		}
+	}
+	for index, id := range ids {
+		if len(selected) == 0 || slices.Contains(selected, id) {
+			labels = append(labels, workflowValidationObligationText(candidate.Run, id, index+1))
+		}
+	}
+	return labels
+}
+
+func workflowValidationObligationText(run app.Run, obligation string, number int) string {
 	var messages []string
+	if name := workflowTaskName(run, obligation); name != "" {
+		messages = append(messages, name)
+	}
 	if validation := run.Validation; validation != nil {
 		ids := []string{obligation}
 		if problem := validation.Problems[obligation]; problem != nil {
@@ -195,16 +192,29 @@ func workflowValidationObligationText(run facade.Run, obligation string, number 
 		for _, id := range ids {
 			if finding := validation.Findings[id]; finding != nil {
 				if finding.Raw != nil {
-					messages = append(messages, finding.Raw.Message)
-				} else if finding.ExecutionFailure != nil {
-					messages = append(messages, "用例 "+finding.ExecutionFailure.CaseID+" 的执行失败")
+					messages = append(messages, cmp.Or(finding.Raw.ActualError, finding.Raw.Title, finding.Raw.Message))
+				} else if failure := finding.ExecutionFailure; failure != nil {
+					version := run.DispatchBindings[failure.ResultAction].CaseVersion
+					var cases []string
+					for _, set := range validation.Sets {
+						if set != nil && version != "" && set.Version == version {
+							cases = set.Manifest.ReviewIDs(qa.ReviewCase)
+						}
+					}
+					var names []string
+					for _, id := range failure.Cases {
+						name := "用例 " + id
+						if version == "" {
+							name = "批准的检查 " + id
+						}
+						if index := slices.Index(cases, id); index >= 0 {
+							name = workflowQACaseName(index + 1)
+						}
+						names = append(names, name)
+					}
+					messages = append(messages, strings.Join(names, "、")+" 的执行失败")
 				}
 			}
-		}
-	}
-	for _, node := range run.BusinessNodes {
-		if node.Task != nil && node.Task.String() == obligation && node.Label != "" {
-			messages = append(messages, node.Label)
 		}
 	}
 	text := fmt.Sprintf("检查项 %d", number)
@@ -214,132 +224,234 @@ func workflowValidationObligationText(run facade.Run, obligation string, number 
 	return text
 }
 
-func workflowValidationRemedyLabel(remedy string) string {
-	switch remedy {
-	case "RETRY":
-		return "当前执行重试额度已用完；可只追加一次当前执行。"
-	case "QA_REVIEW", "FRESH_REVIEW":
-		return "对当前用例集再审查一次。"
-	case "REDESIGN":
-		return "重新设计当前用例集并审查一次。"
-	case "REPAIR":
-		return "按当前问题和检查义务继续返修实现。"
-	case "QA_RETRY", "RETRY_QA":
-		return "在当前固定候选上重试所选质量检查。"
-	case "THAW", "QA_ARTIFACT_REPAIR":
-		return "重开受影响用例，修订测试材料；当前验证候选及对应验证将失效。"
-	case "VALIDATION_DETAIL_DISPOSITION":
-		return "当前校验问题仍有未完成的检查义务，需要选择具体处理措施。"
-	case "WAIVE", "DISMISS", "DISPOSE":
-		return "豁免本次明确选中的检查义务，不将它们记为验证通过。"
-	case "REQUEST_REQUIREMENT_CHANGE":
-		return "提出需求修订，另行确认这次修订。"
-	case "ABORT":
-		return "终止当前流程。"
-	case protocol.KindDispatchBudgetDisposition:
-		return "当前执行额度不足，需要决定是否为本次受阻操作增加一次重试。"
+// workflowTaskName names the work a serialized task key identifies.
+func workflowTaskName(run app.Run, target string) string {
+	var task workflow.TaskKey
+	if task.UnmarshalText([]byte(target)) != nil {
+		return ""
 	}
-	return remedy
+	return run.DutyNames[task]
 }
 
-func workflowValidationDecisionDetails(request protocol.ValidationRequest) []string {
-	var summary struct {
-		Detail          json.RawMessage
-		Reason, Message string
+const workflowQARepairImpact = "本轮验证作废，复审通过后重新验证。"
+
+// workflowValidationEffect states what one option of a validation question leads to.
+func workflowValidationEffect(request *workflow.ValidationRequest, option workflow.AskOptionID) string {
+	action := string(option)
+	if option == "approve" {
+		action = request.Kind
 	}
-	if json.Unmarshal(request.Summary, &summary) != nil {
-		return nil
-	}
-	var detail struct {
-		Reason, Message, Summary string
-		Rejection                protocol.RejectedResult
-		Repair                   *protocol.RepairInput
-		Review                   *struct {
-			SourceDecisions, PointDecisions, CaseDecisions []struct{ Reason, Status string }
+	switch action {
+	case "RETRY":
+		return "再执行这项工作一次。"
+	case "REPAIR":
+		return "按当前问题和待完成的检查继续返修实现。"
+	case "retry_qa", "QA_RETRY":
+		return "在当前版本上重试所选质量检查。"
+	case "THAW", "QA_ARTIFACT_REPAIR":
+		cases := "受影响的用例"
+		if count := len(request.AffectedCases); count > 0 {
+			cases = fmt.Sprintf("受影响的 %d 条用例", count)
 		}
-		Attempts, MaxAttempts int
+		return "重开" + cases + "并修订测试材料。" + workflowQARepairImpact
+	case "DISMISS":
+		return "只驳回所选问题，不选则驳回整组。原验证结果保留。"
+	case "DISPOSE":
+		if request.Mode != "" {
+			return "只对当前版本有效，原审查判定保留。"
+		}
+		return "跳过这项检查，原验证结果保留。"
+	case "waive":
+		return "豁免所选检查并继续，不记为通过。"
+	case "requirement", "REQUEST_REQUIREMENT_CHANGE":
+		return "按你写明的要求修改需求，改好后再由你确认。"
+	case "continue":
+		return "只放行当前就绪的工作一次，失败次数上限不变。"
+	case "abort":
+		return workflowAbortEffect
+	case "decline", "skip":
+		return "这项工作停在这里，其他工作继续。" + workflowKeptChoices
 	}
-	_ = json.Unmarshal(summary.Detail, &detail)
-	var lines []string
-	add := func(text string) {
-		if text = strings.TrimSpace(text); text != "" && !slices.Contains(lines, text) {
-			lines = append(lines, text)
+	return ""
+}
+
+// workflowValidationProblem states which work the question is about, how often
+// it was tried and why it stopped, from the facts recorded with the question.
+func workflowValidationProblem(run app.Run, request workflow.ValidationRequest) workflowConfirmationItem {
+	var recorded struct {
+		Detail struct {
+			Intent                workflow.HostActionIntent
+			Failures              []workflow.HostActionReceipt
+			Attempts, MaxAttempts int
+			Repair                *workflow.RepairInput
+			WavesUsed             int
 		}
 	}
-	for _, text := range []string{summary.Reason, summary.Message, detail.Reason, detail.Message, detail.Summary, detail.Rejection.Reason} {
-		add(text)
-	}
-	if detail.MaxAttempts > 0 {
-		add(fmt.Sprintf("已执行 %d 次，当前上限 %d 次。", detail.Attempts, detail.MaxAttempts))
-	}
-	if detail.Repair != nil {
-		for _, finding := range detail.Repair.Findings {
-			if finding.Raw != nil {
-				add(finding.Raw.Message)
-				add(finding.Raw.ActualError)
-			}
-		}
-	}
-	if detail.Review != nil {
-		for _, decisions := range [][]struct{ Reason, Status string }{detail.Review.SourceDecisions, detail.Review.PointDecisions, detail.Review.CaseDecisions} {
-			for _, decision := range decisions {
-				if decision.Status != "PASS" {
-					add(decision.Reason)
+	name, cases := "「"+workflowTaskName(run, request.Target)+"」", request.Mode.Name()+"用例"
+	switch request.Kind {
+	case "RETRY":
+		_ = json.Unmarshal(request.Summary, &recorded)
+		return workflowHostOperationProblem(recorded.Detail.Intent, recorded.Detail.Failures)
+	case "REPAIR":
+		_ = json.Unmarshal(request.Summary, &recorded)
+		item := workflowConfirmationItem{problem: fmt.Sprintf("验证 %d 轮后仍有检查没有通过，自动返修次数已用完。", recorded.Detail.WavesUsed)}
+		if repair := recorded.Detail.Repair; repair != nil {
+			var findings []string
+			for _, finding := range repair.Findings {
+				if finding.Raw != nil {
+					findings = append(findings, workflowFindingText(*finding.Raw))
 				}
 			}
+			item.problem += "\n" + strings.Join(findings, "\n")
 		}
+		return item
+	case "QA_RETRY":
+		return workflowConfirmationItem{problem: "当前版本上的质量检查没有通过，等待决定是否重试。"}
+	case "THAW", "QA_ARTIFACT_REPAIR":
+		return workflowConfirmationItem{problem: cases + "的测试材料需要修订，等待确认修订范围。"}
+	case "DISPOSE":
+		if request.Mode != "" {
+			return workflowConfirmationItem{problem: cases + "还没有通过审查。"}
+		}
+		return workflowConfirmationItem{problem: name + "未能完成检查。"}
+	case workflow.KindDispatchBudgetDisposition:
+		_ = json.Unmarshal(request.Summary, &recorded)
+		if recorded.Detail.MaxAttempts == 0 {
+			return workflowConfirmationItem{problem: "流程的执行额度已用完，就绪的工作正在等待。"}
+		}
+		return workflowConfirmationItem{problem: fmt.Sprintf("流程的执行额度已用完，%s正在等待，已失败 %d/%d 次。", name, recorded.Detail.Attempts, recorded.Detail.MaxAttempts)}
 	}
-	return lines
+	return workflowConfirmationItem{problem: "验证仍有检查没有通过，需要选择处理方式。"}
 }
 
-func workflowControlTitle(control protocol.ControlKind) string {
+func workflowHostOperationProblem(intent workflow.HostActionIntent, failures []workflow.HostActionReceipt) workflowConfirmationItem {
+	last := failures[len(failures)-1]
+	item := workflowConfirmationItem{original: workflowOriginal(last.Reason, last.FailureClass, "")}
+	name := "「" + definition.DutyName(string(intent.Adapter.Operation)) + "」"
+	if last.FailureClass == definition.FailureUserActionRequired {
+		item.problem = name + "受宿主环境的问题阻塞，需要先排除问题。"
+	} else {
+		item.problem = fmt.Sprintf("%s执行 %d 次后仍未成功，已达到自动重试上限。", name, len(failures))
+	}
+	return item
+}
+
+func workflowControlTitle(control workflow.ControlKind) string {
 	switch control {
-	case protocol.ControlRequestRequirementChange:
+	case workflow.ControlRequestRequirementChange:
 		return "需求修订"
-	case protocol.ControlReviewFindingDecision:
+	case workflow.ControlReviewFindingDecision:
 		return "审查意见处理"
-	case protocol.ControlReviewRoundGrant:
+	case workflow.ControlReviewRoundGrant:
 		return "追加审查"
-	case protocol.ControlSelectRoute:
-		return "开发计划及路线确认"
-	case protocol.ControlConfirmTopology:
-		return "任务拆分确认"
-	case protocol.ControlRecovery:
+	case workflow.ControlSelectRoute:
+		return "分片计划确认"
+	case workflow.ControlRecovery:
 		return "恢复未完成工作"
-	case protocol.ControlValidation:
+	case workflow.ControlValidation:
 		return "校验待办处理"
-	case protocol.ControlContinueNode:
+	case workflow.ControlContinueNode:
 		return "继续流程"
-	case protocol.ControlReset:
+	case workflow.ControlReset:
 		return "重置流程"
-	case protocol.ControlAbort:
-		return "终止流程"
+	case workflow.ControlAbort:
+		return definition.DutyName("abort")
 	}
 	return "流程决定"
 }
 
-func workflowChoiceProperty(title string, options []protocol.AskOption) map[string]any {
-	values, labels := []string{}, []string{}
-	for _, option := range options {
-		values = append(values, string(option.ID))
-		labels = append(labels, option.Label)
+// workflowDecisionTitle names a decision by the work that it concerns, so that
+// the user can tell decisions of one kind apart. A decision on the whole run
+// keeps the name of its kind.
+func workflowDecisionTitle(run app.Run, control workflow.ControlKind, ask app.PendingAskFace) string {
+	verb, work := "", ""
+	switch {
+	case ask.Execution != nil:
+		verb, work = "恢复", run.DutyNames[ask.Execution.Task]
+	case ask.RoundGrant != nil:
+		verb, work = "追加", definition.DutyName(string(ask.RoundGrant.Action))
+	case ask.Validation != nil:
+		verb, work = "处理", workflowValidationWork(run, *ask.Validation)
+	case ask.AbortedSlice != "":
+		verb, work = "处理已终止的分片", ask.AbortedSlice
 	}
-	return map[string]any{"type": "string", "title": title, "enum": values, "enumNames": labels}
+	if work == "" {
+		return workflowControlTitle(control)
+	}
+	return verb + "「" + work + "」"
 }
 
-func workflowControlQuestion(ask facade.PendingAskFace) string {
-	message := workflowControlTitle(ask.Control) + "：请选择本次操作，可填写补充说明。取消输入不会提交本次决定。"
-	switch ask.Control {
-	case protocol.ControlRequestRequirementChange:
-		message = "是否采用这次说明的修订？采用将替换原确认版本；保留原需求则继续原流程。取消输入会保留这项待办。"
-	case protocol.ControlAbort:
-		message = "是否终止当前流程？请确认终止范围；取消输入会保留当前待办。"
-	case protocol.ControlReset:
-		message = "是否按已展示的保留与清理范围重置流程？请说明理由。取消输入不会提交重置决定。"
-	case protocol.ControlRecovery:
-		message = "如何恢复这项未完成工作？请选择本次实际可用的操作；取消会保留待办。"
-	case protocol.ControlReviewRoundGrant:
-		message = "是否只追加一轮当前审查？追加时请说明理由；取消会保留待办。"
+// workflowValidationWork names the work that a validation question is about,
+// empty when it is about the whole round.
+func workflowValidationWork(run app.Run, request workflow.ValidationRequest) string {
+	switch {
+	case request.Kind == "RETRY":
+		var recorded struct {
+			Detail struct{ Intent workflow.HostActionIntent }
+		}
+		_ = json.Unmarshal(request.Summary, &recorded)
+		return definition.DutyName(string(recorded.Detail.Intent.Adapter.Operation))
+	case request.Mode != "":
+		return request.Mode.Name() + "用例"
 	}
-	return message
+	return workflowTaskName(run, request.Target)
+}
+
+// workflowPlanField names a unit field for the user by its plan JSON key.
+type workflowPlanField struct {
+	key, label string
+	value      any
+}
+
+func workflowPlanFields(batch developmentplan.DevelopmentBatch) []workflowPlanField {
+	return []workflowPlanField{
+		{"deliverable", "交付", batch.Deliverable}, {"subtasks", "子任务", batch.Subtasks},
+		{"requirementPoints", "验收条件", batch.RequirementPoints}, {"owner", "工作区", workflowPlanOwner(batch.Owner)},
+		{"dependsOn", "依赖", batch.DependsOn}, {"publicEntry", "公共入口", batch.PublicEntry},
+		{"artifacts", "工件", batch.Artifacts}, {"interfaces", "接口", batch.Interfaces},
+		{"stateBoundary", "状态边界", batch.StateBoundary}, {"risk", "风险", batch.Risk},
+		{"dod", "完成条件", batch.DoD}, {"checks", "开发检查", batch.Checks},
+		{"rollback", "回滚", batch.Rollback}, {"recovery", "恢复", batch.Recovery},
+		{"handoff", "交接", batch.Handoff}, {"contextCost", "工作区依据", batch.ContextCost},
+		{"spike", "探路", batch.Spike},
+	}
+}
+
+func workflowPlanOwner(owner string) string {
+	if owner == "" || owner == "master-merge" {
+		return "主工作区"
+	}
+	return owner
+}
+
+func workflowPlanValue(value any) string {
+	switch value := value.(type) {
+	case string:
+		if value != "" {
+			return value
+		}
+	case bool:
+		if value {
+			return "是"
+		}
+		return "否"
+	}
+	return "无"
+}
+
+func workflowPlanValues(value any) []string {
+	var items []string
+	switch value := value.(type) {
+	case []string:
+		return value
+	case []developmentplan.DevelopmentSubtask:
+		for _, item := range value {
+			items = append(items, item.Description)
+		}
+	case []developmentplan.DevelopmentCriterion:
+		for _, item := range value {
+			items = append(items, item.Description)
+		}
+	}
+	return items
 }

@@ -1,4 +1,6 @@
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
 .artifacts/
 contract_review/
 
@@ -33,3 +35,7 @@ PROMPT-ENGINEERING-KNOWLEDGE.md
 .gates/config.json
 .gates/*.lock
 .mimosa/
+
+# Machine-local host leftovers at the repository root (may hold account data)
+/error.log
+/.codex/config.toml

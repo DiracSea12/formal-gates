@@ -9,7 +9,7 @@ import (
 )
 
 func openLockFile(path string, create bool) (*os.File, error) {
-	flags := os.O_RDWR
+	flags := os.O_RDONLY
 	if create {
 		flags |= os.O_CREATE
 	}
@@ -28,6 +28,10 @@ func lockFile(f *os.File) error {
 // 排队，持有者释放（含死亡）后取得锁。
 func lockFileBlocking(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+}
+
+func lockFileSharedBlocking(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
 }
 
 // A concurrent fork can retain the open file description after this close.

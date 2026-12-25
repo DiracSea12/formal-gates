@@ -2,244 +2,361 @@
 
 package harness
 
-// Native peers acknowledge the exact submitted input. Receipt interruption
-// leaves the original payload and acknowledgement available to recovery.
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
+	"reflect"
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
-func supplementaryMaterial(t *testing.T, directory string, request map[string]any) {
+const (
+	supplementaryThread = "original-native-thread"
+	supplementaryTurn   = "original-native-turn"
+	supplementaryText   = "Original supplementary text\n原文  "
+)
+
+// The native peer accepts only input steered into its existing thread and turn.
+// It then fails that turn, independently of whether the steer request was acknowledged.
+func supplementaryCodexPeer(t *testing.T, delivery string) (string, string, map[string]any, workflow.TaskMessage) {
 	t.Helper()
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", Provider: textOf(request["provider"]), Pending: protocol.PendingAction{ActionID: "issued-action", AttemptID: "issued-attempt"}, Validation: &protocol.ValidationInput{}}
-	schema, err := worker.ResultSchema(input)
+	directory, workspace := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
+	execution := fixtureOperation(directory).Ref
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", Provider: "codex", Pending: workflow.PendingAction{ActionID: "issued-action", AttemptID: execution.AttemptID}, Validation: &workflow.ValidationInput{}}
+	materialPath := filepath.Join(directory, "material.json")
+	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: input}); err != nil {
+		t.Fatal(err)
+	}
+	request := map[string]any{"provider": "codex", "workspace": workspace, "read_only": true, "prompt": "Original signed task prompt",
+		"engine": map[string]any{"execution": execution, "workerMaterial": map[string]any{"path": materialPath, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID}}}
+	thread := map[string]any{"id": supplementaryThread, "ephemeral": false, "cwd": workspace}
+	configuration := map[string]any{"thread": thread, "cwd": workspace, "model": "peer-default", "reasoningEffort": "low", "sandbox": map[string]any{"type": "readOnly"}, "approvalPolicy": "never", "approvalsReviewer": "user"}
+	terminal := `{"method":"turn/completed","params":{"threadId":"` + supplementaryThread + `","turn":{"id":"` + supplementaryTurn + `","status":"failed","error":{"message":"original model result failed"}}}}`
+	steerReply := terminal
+	acknowledgement := `{"id":"@ID@","result":{"turnId":"` + supplementaryTurn + `"}}`
+	var afterSteer []peerStep
+	switch delivery {
+	case "acknowledged":
+		steerReply = acknowledgement + "\n" + terminal
+	case "late":
+		steerReply = terminal + "\n" + acknowledgement
+	case "refused":
+		steerReply = `{"id":"@ID@","error":{"code":-32600,"message":"original steer denied"}}` + "\n" + terminal
+	case "cached-result":
+		steerReply = acknowledgement + "\n" + `{"id":"semantic-submit","method":"item/tool/call","params":{"threadId":"` + supplementaryThread + `","turnId":"` + supplementaryTurn + `","callId":"semantic-submit","tool":"` + nativeSemanticTool + `","arguments":{"findings":[]}}}`
+		afterSteer = []peerStep{{On: `"success":true`, Send: `{"method":"turn/completed","params":{"threadId":"` + supplementaryThread + `","turn":{"id":"` + supplementaryTurn + `","status":"completed"}}}`}}
+	}
+	turnParams, err := codexTurnParameters(request, supplementaryThread)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(filepath.Dir(directory), "material.json")
-	if err := writeAtomicJSON(path, worker.Material{ReadOnly: true, Input: input, ResultSchema: schema}); err != nil {
+	hook, err := codexToolArguments(directory)
+	if err != nil {
 		t.Fatal(err)
 	}
-	request["read_only"] = true
-	request["schema"] = schema
-	request["engine"] = map[string]any{"workerMaterial": map[string]any{"path": path, "actionId": input.Pending.ActionID, "attemptId": input.Pending.AttemptID}}
+	steps := []peerStep{
+		{On: `"method":"initialize"`, Send: `{"id":"@ID@","result":{"userAgent":"local protocol peer"}}`},
+		{On: `"method":"thread/start"`, Send: `{"id":"@ID@","result":` + string(mustJSON(t, configuration)) + `}`},
+		{On: `"method":"turn/start"`, Params: turnParams, Send: `{"id":"@ID@","result":{"turn":{"id":"` + supplementaryTurn + `","status":"inProgress"}}}`},
+		{On: `"method":"turn/steer"`, Params: map[string]any{"threadId": supplementaryThread, "expectedTurnId": supplementaryTurn, "input": []any{map[string]any{"type": "text", "text": supplementaryText, "text_elements": []any{}}}}, Send: steerReply},
+		{On: `"method":"thread/unsubscribe"`, Params: map[string]any{"threadId": supplementaryThread}, Send: `{"id":"@ID@","result":{}}`},
+	}
+	peer, frames := startPeer(t, peerScript{Workspace: workspace, Args: append([]string{"app-server", "--stdio"}, hook...), Steps: append(steps, afterSteer...)})
+	binding, err := buildCaptureBinding("codex", map[string]any{"executable": peer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request["binding"] = binding
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
+		t.Fatal(err)
+	}
+	message := workflow.TaskMessage{ID: "original-message", ActionID: input.Pending.ActionID, AttemptID: execution.AttemptID, Execution: execution, Text: supplementaryText, Status: "SENDING", Revision: 7}
+	return directory, frames, request, message
 }
 
-func supplementaryServices(t *testing.T, directory string, identity string, receipt func(protocol.TaskMessage) error) ExecutionServices {
+func supplementaryCodexServices(t *testing.T, directory string, message workflow.TaskMessage, receipt func(workflow.TaskMessageDelivery) error) ExecutionServices {
 	t.Helper()
 	claimed := false
 	return ExecutionServices{
-		ClaimMessage: func(actual, session string, begin bool) (*protocol.TaskMessage, error) {
-			if actual != directory || session != identity || begin == claimed {
-				t.Fatalf("original claim differs: %s %s %t", actual, session, begin)
+		ClaimMessage: func(actual, session string, begin bool) (*workflow.TaskMessage, error) {
+			if actual != directory || session != supplementaryThread || begin {
+				t.Fatalf("message claim changed its original recipient: %s %s %t", actual, session, begin)
 			}
 			if claimed {
 				return nil, nil
 			}
 			claimed = true
-			return &protocol.TaskMessage{ID: "original-message", ActionID: "issued-action", AttemptID: "issued-attempt", Identity: identity, Text: "Original supplementary text\n原文  ", Status: "SENDING", Revision: 7}, nil
+			return &message, nil
 		},
-		ReceiptMessage: func(actual string, message protocol.TaskMessage) error {
-			if actual != directory || message.ID != "original-message" || message.ActionID != "issued-action" || message.AttemptID != "issued-attempt" || message.Identity != identity || message.Text != "Original supplementary text\n原文  " || message.Revision != 7 {
-				t.Fatalf("original receipt differs: %s %+v", actual, message)
+		ReceiptMessage: func(actual, id string, delivered workflow.TaskMessageDelivery) error {
+			if actual != directory || id != message.ID || delivered.Execution != message.Execution || delivered.Read {
+				t.Fatalf("receipt changed its original task message: %s %+v", actual, delivered)
 			}
-			return receipt(message)
+			return receipt(delivered)
 		},
+	}
+}
+
+func assertSupplementaryWire(t *testing.T, frames, id string) {
+	t.Helper()
+	log := readTestFile(t, frames)
+	for _, method := range []string{"thread/start", "turn/start", "turn/steer"} {
+		if strings.Count(log, `"method":"`+method+`"`) != 1 {
+			t.Fatalf("original message replayed or missed %s: %s", method, log)
+		}
+	}
+	if strings.Contains(log, `"method":"thread/resume"`) || !strings.Contains(log, `"id":"message:`+id+`"`) {
+		t.Fatalf("supplementary text differs from its original native send: %s", log)
+	}
+}
+
+func assertOriginalSupplementaryACK(t *testing.T, directory, id string, receipt workflow.TaskMessageDelivery) {
+	t.Helper()
+	if receipt.Status != "ACCEPTED" || receipt.Read || receipt.Reason != "" || receipt.DeliveryID != "message:"+id || filepath.Dir(receipt.Source) != directory {
+		t.Fatalf("acceptance does not represent the original native acknowledgement: %+v", receipt)
+	}
+	raw, err := readJSONFile(receipt.Source)
+	if err != nil || getOf(raw, "id") != receipt.DeliveryID || getOf(getOf(raw, "result"), "turnId") != supplementaryTurn {
+		t.Fatalf("original acknowledgement differs: %v %v", raw, err)
 	}
 }
 
 func TestNativeSupplementaryInputAcknowledgementPrecedesResult(t *testing.T) {
 	t.Parallel()
-	for _, provider := range []string{"dsh", "zcode", "zcode-unacknowledged"} {
+	for _, test := range []struct {
+		name        string
+		acknowledge bool
+	}{{"acknowledged", true}, {"late", true}, {"unknown", false}} {
+		t.Run(test.name, func(t *testing.T) {
+			directory, frames, request, message := supplementaryCodexPeer(t, test.name)
+			var receipts []workflow.TaskMessageDelivery
+			services := supplementaryCodexServices(t, directory, message, func(receipt workflow.TaskMessageDelivery) error {
+				if _, err := os.Stat(filepath.Join(directory, "source.json")); !os.IsNotExist(err) {
+					t.Fatal("message settlement was coupled to the business result", err)
+				}
+				receipts = append(receipts, receipt)
+				return nil
+			})
+			_, err := codexNative.run(request, directory, services)
+			if err == nil || !strings.Contains(err.Error(), "original model result failed") || len(receipts) != 1 {
+				t.Fatalf("expected one independent delivery outcome before the original model failure: %+v %v", receipts, err)
+			}
+			assertSupplementaryWire(t, frames, message.ID)
+			if test.acknowledge {
+				assertOriginalSupplementaryACK(t, directory, message.ID, receipts[0])
+				return
+			}
+			if receipt := receipts[0]; receipt.Status != "FAILED" || receipt.Source != "" || receipt.DeliveryID != "" || receipt.Read || !strings.Contains(receipt.Reason, "delivery outcome unknown; not automatically resent") {
+				t.Fatalf("missing acknowledgement became a known delivery: %+v", receipt)
+			}
+		})
+	}
+}
+
+func TestStandaloneNativeTurnDoesNotAcknowledgeAnUnsentSupplement(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"dsh", "zcode"} {
 		t.Run(provider, func(t *testing.T) {
-			t.Parallel()
+			var directory, frames, method, wantError string
 			var request map[string]any
-			var directory, echo string
-			var execute func(any, string, bool, ...ExecutionServices) (map[string]any, error)
+			var params map[string]any
+			var execute func(any, string, bool, ExecutionServices) (map[string]any, error)
 			if provider == "dsh" {
 				steps := successSteps()
-				steps[1].On = `"method":"session/resume"`
-				steps[3].Semantics = nil
-				steps[3].Send = `{"id": "@ID@", "result": {"stopReason": "max_tokens"}}`
-				scenario := newDSHScenario(t, steps, func(request map[string]any) { request["identity"] = "s-1" })
-				request, directory, echo, execute = scenario.request, scenario.directory, scenario.echoPath, dshExecute
+				steps[3] = peerStep{On: `"method":"session/prompt"`, Send: `{"id":"@ID@","result":{"stopReason":"max_tokens"}}`}
+				s := newDSHScenario(t, steps, nil)
+				directory, frames, request, execute = s.directory, s.echoPath, s.request, dshExecute
+				method, wantError = "session/prompt", "DSH_STOP: max_tokens"
+				params = map[string]any{"sessionId": "s-1", "prompt": []any{map[string]any{"type": "text", "text": dshTestPrompt}}}
 			} else {
-				scenario := newZcodeScenario(t, func(input string) []peerStep {
-					steps := zcodeSuccessSteps(input)
-					steps[0].On = `"method":"session/resume"`
-					if provider == "zcode-unacknowledged" {
-						steps[2] = peerStep{On: `"method":"session/send"`, Close: true}
-					} else {
-						steps[5] = peerStep{On: `"method":"session/send"`, Close: true}
-					}
+				s := newZcodeScenario(t, func(inputID string) []peerStep {
+					steps := zcodeSuccessSteps(inputID)
+					steps[5] = peerStep{On: `"method":"session/send"`, Close: true}
 					return steps
-				}, func(request map[string]any) { request["identity"] = "s-1" })
-				request, directory, echo, execute = scenario.request, scenario.directory, scenario.echoPath, zcodeExecute
+				}, nil)
+				directory, frames, request, execute = s.directory, s.echoPath, s.request, zcodeExecute
+				method, wantError = "session/send", "ZCODE_TRANSPORT: Native output closed: native output closed"
+				params = map[string]any{"sessionId": "s-1", "inputId": s.inputID, "content": zcodeTestPrompt}
 			}
-			supplementaryMaterial(t, directory, request)
-			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
-				t.Fatal(err)
+			op := fixtureOperation(directory)
+			op.Provider, op.Kind, op.MessageID, op.Message = provider, workflow.ExecutionSend, "original-message", supplementaryText
+			services := ExecutionServices{
+				ClaimMessage: func(string, string, bool) (*workflow.TaskMessage, error) {
+					t.Fatal("standalone transport claimed a message without a receiving channel")
+					return nil, nil
+				},
+				ReceiptMessage: func(string, string, workflow.TaskMessageDelivery) error {
+					t.Fatal("a native input acknowledgement became a supplementary delivery")
+					return nil
+				},
 			}
-			receipts := []protocol.TaskMessage{}
-			services := supplementaryServices(t, directory, "s-1", func(message protocol.TaskMessage) error { receipts = append(receipts, message); return nil })
-			prepared, err := queueNativeMessages(directory, request, []ExecutionServices{services})
-			if err != nil {
-				t.Fatal(err)
+			if fact, err := PerformExecution(context.Background(), op, services); err == nil || !strings.Contains(err.Error(), "NATIVE_SEND_UNAVAILABLE") || fact.Kind != "" {
+				t.Fatalf("absent native receiver produced a delivery: %+v %v", fact, err)
 			}
-			_, turnErr := execute(prepared, directory, false, services)
-			if turnErr == nil {
-				t.Fatal("peer unexpectedly completed the result")
+			if _, err := execute(request, directory, false, services); err == nil || err.Error() != wantError || (provider == "zcode" && !errors.Is(err, errNativeOutputClosed)) {
+				t.Fatalf("supplementary text changed the original native error: got %v, want %q", err, wantError)
 			}
-			t.Logf("provider=%s native_error=%v receipts=%+v", provider, turnErr, receipts)
-			expected := 1
-			if provider == "zcode-unacknowledged" {
-				expected = 0
+			log := readTestFile(t, frames)
+			frame := frameByMethod(t, log, method)
+			if strings.Count(log, `"method":"`+method+`"`) != 1 || !proofcodec.ValuesEqual(getOf(frame, "params"), params) {
+				t.Fatalf("unavailable supplement changed the original native input: %s", log)
 			}
-			if len(receipts) != expected || expected == 1 && receipts[0].Status != "ACCEPTED" {
-				t.Fatalf("acknowledgement was coupled to result: %+v", receipts)
-			}
-			raw, err := os.ReadFile(echo)
-			if err != nil {
-				t.Fatal(err)
-			}
-			prompt := request["prompt"].(string) + "\n\n[Supplementary user message]\nOriginal supplementary text\n原文  "
-			method := "session/send"
-			params := map[string]any{"sessionId": "s-1", "inputId": "formal-gates-" + filepath.Base(directory), "content": prompt}
-			if provider == "dsh" {
-				method = "session/prompt"
-				params = map[string]any{"sessionId": "s-1", "prompt": []any{map[string]any{"type": "text", "text": prompt}}}
-			}
-			frame := frameByMethod(t, string(raw), method)
-			if !valuesEqual(getOf(frame, "params"), params) {
-				t.Fatalf("native input differs: %v != %v", frame, params)
-			}
-			if expected == 0 {
-				if err := settleQueuedMessages(directory, request, turnErr, []ExecutionServices{services}); err != nil {
-					t.Fatal(err)
-				}
-				if len(receipts) != 1 || receipts[0].Status != "FAILED" || !strings.Contains(receipts[0].Reason, "delivery outcome unknown; not automatically resent") || !strings.Contains(receipts[0].Reason, turnErr.Error()) {
-					t.Fatalf("missing acknowledgement became a known outcome: %+v", receipts)
+			for _, name := range []string{"source.json", "answer.json"} {
+				if _, err := os.Stat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+					t.Fatalf("incomplete turn published %s: %v", name, err)
 				}
 			}
 		})
 	}
 }
 
+const supplementaryRecoveryDirectory = "FORMAL_GATES_SUPPLEMENTARY_RECOVERY_DIRECTORY"
+const supplementarySupervisorDirectory = "FORMAL_GATES_SUPPLEMENTARY_SUPERVISOR_DIRECTORY"
+
+func TestCodexSupplementaryRecoveryProcess(t *testing.T) {
+	directory := os.Getenv(supplementaryRecoveryDirectory)
+	if directory == "" {
+		return
+	}
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := workflow.TaskMessage{ID: "original-message", ActionID: "issued-action", AttemptID: "attempt", Execution: fixtureOperation(directory).Ref, Text: supplementaryText, Status: "SENDING", Revision: 7}
+	services := supplementaryCodexServices(t, directory, message, func(receipt workflow.TaskMessageDelivery) error {
+		if err := writeAtomicJSON(filepath.Join(directory, "unadmitted-delivery.json"), receipt); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("FORMAL_GATES_SUPPLEMENTARY_RECOVERY_INTERRUPT") == "1" {
+			return errors.New("original acknowledgement could not be admitted before interruption")
+		}
+		return nil
+	})
+	services.AdmitWorkspace = func(actual string, given map[string]any) (worker.WorkspaceAccess, error) {
+		if actual != directory || !proofcodec.ValuesEqual(given, request) {
+			t.Fatal("semantic tool uses another issued request")
+		}
+		return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
+	}
+	_, err = codexNative.run(request, directory, services)
+	if err == nil {
+		os.Exit(0)
+	}
+	writeNativeError(directory, &nativeInvocationError{err: err}, os.Stderr)
+	os.Exit(1)
+}
+
+func TestCodexSupplementaryRecoverySupervisor(t *testing.T) {
+	directory := os.Getenv(supplementarySupervisorDirectory)
+	if directory == "" {
+		return
+	}
+	os.Exit(Supervise(directory, ExecutionServices{AdmitWorkspace: func(string, map[string]any) (worker.WorkspaceAccess, error) {
+		return worker.WorkspaceAccess{}, nil
+	}}))
+}
+
 func TestCodexSupplementaryReceiptRecoversOriginalAcknowledgement(t *testing.T) {
 	t.Parallel()
-	f, ref, scenario, binary := engineNativeFixture(t, true)
-	scenario.peer.Mode = "bad_json"
-	scenario.save(t)
-	command := scenario.command(binary, "workflow", "drive", "--root", scenario.workspace, "--run-id", scenario.runID, "--machine")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("original native failure: %v %s", err, output)
+	for _, test := range []struct {
+		name, reply, status, reason string
+		cause                       workflow.ExecutionEndCause
+		interrupt, journalOnly      bool
+	}{
+		{"published-receipt", "acknowledged", "ACCEPTED", "original acknowledgement could not be admitted before interruption", workflow.ExecutionFailed, true, false},
+		{"journaled-receipt", "late", "ACCEPTED", "original model result failed", workflow.ExecutionFailed, false, true},
+		{"native-refusal", "refused", "FAILED", "original model result failed", workflow.ExecutionFailed, false, false},
+		{"stopped-without-exit", "acknowledged", "ACCEPTED", "original supervisor and owned native process tree stopped without an exit receipt", workflow.ExecutionInterrupted, false, false},
+		{"cached-result", "cached-result", "ACCEPTED", "", workflow.ExecutionCompleted, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory, frames, _, message := supplementaryCodexPeer(t, test.reply)
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			environment := map[string]string{supplementaryRecoveryDirectory: directory}
+			if test.interrupt {
+				environment["FORMAL_GATES_SUPPLEMENTARY_RECOVERY_INTERRUPT"] = "1"
+			}
+			supervised := map[string]any{"kind": "native", "engine": map[string]any{"execution": message.Execution},
+				"argv": []string{executable, "-test.run=^TestCodexSupplementaryRecoveryProcess$"}, "cwd": directory, "environment": environment}
+			writeRequest(t, directory, supervised)
+			supervisor := exec.Command(executable, "-test.run=^TestCodexSupplementaryRecoverySupervisor$")
+			supervisor.Env = append(os.Environ(), supplementarySupervisorDirectory+"="+directory)
+			DetachSupervisor(supervisor)
+			if output, err := supervisor.CombinedOutput(); err != nil {
+				t.Fatalf("original supervision failed: %v %s", err, output)
+			}
+			if test.cause == workflow.ExecutionInterrupted {
+				if err := os.Remove(filepath.Join(directory, "exit.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var original workflow.TaskMessageDelivery
+			if err := json.Unmarshal(readBytes(t, filepath.Join(directory, "unadmitted-delivery.json")), &original); err != nil {
+				t.Fatal(err)
+			}
+			if original.Status != test.status {
+				t.Fatalf("original wire outcome differs: %+v", original)
+			}
+			if test.status == "ACCEPTED" {
+				assertOriginalSupplementaryACK(t, directory, message.ID, original)
+			} else if !strings.Contains(original.Reason, "original steer denied") {
+				t.Fatalf("original refusal was lost: %+v", original)
+			}
+			if test.journalOnly {
+				if err := os.Remove(original.Source); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			operation := fixtureOperation(directory)
+			operation.Provider = "codex"
+			operation.Request = readBytes(t, filepath.Join(directory, "native-request.json"))
+			operation.RequestDigest = definition.Digest(operation.Request)
+			sourcePath := filepath.Join(directory, "source.json")
+			var source []byte
+			if test.cause == workflow.ExecutionCompleted {
+				source = readBytes(t, sourcePath)
+				answer := readBytes(t, filepath.Join(directory, "answer.json"))
+				if string(answer) != `{"findings":[]}` {
+					t.Fatalf("original successful semantics missing: %s", answer)
+				}
+			}
+			var recovered []workflow.TaskMessageDelivery
+			recovery := supplementaryCodexServices(t, directory, message, func(receipt workflow.TaskMessageDelivery) error {
+				recovered = append(recovered, receipt)
+				return nil
+			})
+			for range 2 {
+				fact, err := PerformExecution(context.Background(), operation, recovery)
+				if err != nil || fact.Kind != workflow.ExecutionEnded || fact.Cause != test.cause || !strings.Contains(fact.Reason, test.reason) {
+					t.Fatalf("message recovery changed the original process result: %+v %v", fact, err)
+				}
+				if source == nil && fact.SourceResult != "" || source != nil && fact.SourceResult != sourcePath {
+					t.Fatalf("message recovery changed the original semantic source: %+v", fact)
+				}
+			}
+			assertSupplementaryWire(t, frames, message.ID)
+			if _, err := os.Stat(sourcePath); source == nil && !os.IsNotExist(err) {
+				t.Fatal("interrupted invocation fabricated a completed result", err)
+			}
+			if source != nil && !reflect.DeepEqual(source, readBytes(t, sourcePath)) {
+				t.Fatal("supplementary acknowledgement rewrote the original semantic result")
+			}
+			if !reflect.DeepEqual(recovered, []workflow.TaskMessageDelivery{original, original}) {
+				t.Fatalf("recovery lost or changed the original acknowledgement: recovered=%+v original=%+v", recovered, original)
+			}
+		})
 	}
-	message, err := f.QueueWorkerMessage(1, "Original supplementary text\n原文  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := f.Show()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ask := 0
-	for i, request := range run.PendingAsks {
-		if request.Control == protocol.ControlRecovery {
-			ask = i + 1
-		}
-	}
-	if ask == 0 {
-		t.Fatal("original recovery Ask missing")
-	}
-	candidate, err := f.PrepareControl(facade.ControlInput{Ask: ask, Choice: "resume"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, run, err = confirmFacadeFixtureControl(t, f, candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resume := ""
-	for _, intent := range run.AdapterIntents {
-		if intent.Resume != nil {
-			resume = intent.ActionID
-		}
-	}
-	if resume == "" {
-		t.Fatal("original resume intent missing")
-	}
-	request, _, directory, _, err := f.WorkerExecutionRequest(ref, resume)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request["binding"] = scenario.request["binding"]
-	scenario.request, scenario.directory = request, directory
-	scenario.runtime = ""
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
-	scenario.save(t)
-	effective := map[string]any{}
-	for k, v := range request {
-		effective[k] = v
-	}
-	effective["prompt"] = request["prompt"].(string) + "\n\n[Supplementary user message]\n" + message.Text
-	scenario.peer.TurnParams, err = codexTurnParameters(effective, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(scenario.peer.TurnParams, "threadId")
-	if err := writeAtomicJSON(filepath.Join(scenario.config, "peer.json"), scenario.peer); err != nil {
-		t.Fatal(err)
-	}
-	services := ExecutionServices{Admit: facade.AdmitExecution, ClaimMessage: facade.PendingNativeMessage, ReceiptMessage: func(actual string, receipt protocol.TaskMessage) error {
-		if actual != directory || receipt.ID != message.ID || receipt.ActionID != message.ActionID || receipt.AttemptID != message.AttemptID || receipt.Identity != message.Identity || receipt.Text != message.Text || receipt.Revision != message.Revision || receipt.Status != "ACCEPTED" {
-			t.Errorf("original receipt differs: %s %+v", actual, receipt)
-		}
-		runtime.Goexit()
-		return nil
-	}}
-	interrupted := make(chan struct{})
-	go func() {
-		defer close(interrupted)
-		_, err := runNativeJob(directory, services)
-		t.Errorf("receipt interruption did not stop invocation: %v", err)
-	}()
-	<-interrupted
-	current, err := f.Show()
-	if err != nil || current.TaskMessages[message.ID].Status != "SENDING" {
-		t.Fatalf("interruption completed delivery: %+v %v", current.TaskMessages[message.ID], err)
-	}
-	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
-	if err != nil || getOf(getOf(source, "turn_ack"), "id") == nil {
-		t.Fatalf("original acknowledged turn missing: %v %v", source, err)
-	}
-	if _, err := os.Stat(filepath.Join(directory, "source.json")); !os.IsNotExist(err) {
-		t.Fatal("interrupted invocation fabricated a completed result")
-	}
-	f, err = facade.Open(scenario.workspace, scenario.runID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recovery := ExecutionServices{ReceiptMessage: facade.RecordNativeMessage}
-	var acceptedRevision uint64
-	for i := range 2 {
-		_, reconcileErr := codexReconcile(directory, map[string]any{"exit_code": 1, "error": "invocation interrupted before message receipt"}, recovery)
-		current, err = f.Show()
-		delivery := current.TaskMessages[message.ID]
-		expected := message
-		expected.Status = "ACCEPTED"
-		if err != nil || reconcileErr == nil || !strings.Contains(reconcileErr.Error(), "original native process did not complete successfully") || delivery != expected || nativePeerTurns(t, scenario) != 2 || i == 1 && current.Revision != acceptedRevision {
-			t.Fatalf("recovery conflated input with result: %+v %v %v", delivery, reconcileErr, err)
-		}
-		acceptedRevision = current.Revision
-	}
-	t.Logf("original_turn_ack=%v recovered_delivery=%+v", getOf(source, "turn_ack"), current.TaskMessages[message.ID])
 }

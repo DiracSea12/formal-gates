@@ -58,10 +58,7 @@ func Freeze(provider string, effective Effective) (Effective, error) {
 	if err != nil {
 		return effective, err
 	}
-	if !adapter.HostDescriptor().Installable {
-		return effective, nil
-	}
-	if len(adapter.HostDescriptor().Configuration) == 0 {
+	if !adapter.HostDescriptor().Installable || len(adapter.HostDescriptor().Configuration) == 0 {
 		return effective, nil
 	}
 	resolver, ok := adapter.(host.NativePathResolver)
@@ -105,7 +102,7 @@ func load(root, home, candidatePath string, candidate []byte) (Effective, []Conf
 		e.Sources[name] = "default"
 	}
 	// The supported project cap input participates in this same overlay.
-	legacy := filepath.Join(root, ".gates", "token-cap.json")
+	legacy := ProjectTokenCapPath(root)
 	if data, err := os.ReadFile(legacy); err == nil {
 		var value struct {
 			Cap *int64 `json:"engineDispatchMaxTotalTokens"`
@@ -150,8 +147,23 @@ func load(root, home, candidatePath string, candidate []byte) (Effective, []Conf
 	return e, configurations.options(), nil
 }
 
+// ProjectPath returns the program-owned project settings file.
+func ProjectPath(root string) string {
+	return filepath.Join(root, ".gates", "config.json")
+}
+
+// ProjectTokenCapPath returns the supported project token cap input.
+func ProjectTokenCapPath(root string) string {
+	return filepath.Join(root, ".gates", "token-cap.json")
+}
+
+// UserPath returns the program-owned user settings file.
+func UserPath(home string) string {
+	return filepath.Join(home, ".config", "formal-gates", "config.json")
+}
+
 func overlayPaths(root, home string) []string {
-	return []string{filepath.Join(home, ".config", "formal-gates", "config.json"), filepath.Join(root, ".gates", "config.json")}
+	return []string{UserPath(home), ProjectPath(root)}
 }
 
 // GateDirs returns the user and project gate directories beside their overlays.
@@ -165,11 +177,13 @@ func GateDirs(root, home string) (user, project string) {
 func applyOverlay(e *Effective, configurations *configurationSet, path string, data []byte, preserveTokenCap bool) error {
 	nativeFields := host.Configuration()
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("%s: expected a JSON object: %v", path, err)
 	}
-	// Settings saved by earlier versions may still carry panelIdleTimeout,
-	// which no longer exists; it is ignored rather than rejected.
+	if raw == nil {
+		return fmt.Errorf("%s: expected a JSON object", path)
+	}
+	// panelIdleTimeout is accepted as an ignored configuration field.
 	delete(raw, "panelIdleTimeout")
 	for field, value := range raw {
 		if _, ok := e.Sources[field]; !ok && field != "configurations" && field != "configuration" {
@@ -235,10 +249,8 @@ func applyOverlay(e *Effective, configurations *configurationSet, path string, d
 		e.Values.Model = *in.Model
 	}
 	if in.ReasoningEffort != nil {
-		switch *in.ReasoningEffort {
-		case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
-		default:
-			return fmt.Errorf("%s: reasoningEffort: expected minimal, low, medium, high, xhigh, max, or ultra", path)
+		if strings.TrimSpace(*in.ReasoningEffort) == "" {
+			return fmt.Errorf("%s: reasoningEffort: use a nonempty native effort identifier or remove the field", path)
 		}
 		e.Values.ReasoningEffort = *in.ReasoningEffort
 	}
@@ -256,13 +268,9 @@ func applyOverlay(e *Effective, configurations *configurationSet, path string, d
 	return nil
 }
 
-// NativeString reads an adapter-owned option. Load freezes all configured defaults
-// into Native; the descriptor default also supports existing zero-value callers.
+// NativeString reads an adapter-owned option from resolved settings.
 func (v Values) NativeString(name string) string {
-	if value, ok := v.Native[name]; ok {
-		return value
-	}
-	return host.Configuration()[name].Default
+	return v.Native[name]
 }
 
 // The flat JSON wire carries common values and all adapter-owned strings.
@@ -321,4 +329,11 @@ func (v *Values) UnmarshalJSON(data []byte) error {
 	*v = Values(base)
 	v.Native = native
 	return nil
+}
+
+func configurationScopePath(files []string, scope string) string {
+	if scope == "user" {
+		return files[0]
+	}
+	return files[1]
 }

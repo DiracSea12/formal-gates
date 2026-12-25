@@ -106,3 +106,39 @@ func TestAcquireExistingPathWaitingDoesNotCreateLock(t *testing.T) {
 		})
 	}
 }
+
+func TestAcquirePathInDirectoryDoesNotRecreateDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "retired")
+	path := filepath.Join(dir, "shared.lock")
+	release, err := AcquirePathInDirectory(path, "retired lock")
+	if err == nil {
+		release()
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("locking in a missing directory returned %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lock acquisition created the directory: %v", err)
+	}
+}
+
+func TestPathLockAcquiresReadOnlyLockFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "read-only.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	shared, err := AcquirePathSharedWaiting(path, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared()
+	exclusive, err := AcquirePath(path, "writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exclusive()
+}

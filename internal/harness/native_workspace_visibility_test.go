@@ -66,7 +66,7 @@ func TestNativeWorkspaceVisibilityAcrossProcesses(t *testing.T) {
 		}
 		t.Logf("process %d: %s", i+1, output)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestNativeWorkspaceVisibilityProcess(t *testing.T) {
 	}
 	var output, errors bytes.Buffer
 	raw := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"search","query":"needle"}}}`
-	if code := NativeTools(directory, strings.NewReader(raw), &output, &errors, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+	if code := NativeTools(directory, strings.NewReader(raw), &output, &errors, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 		t.Fatalf("MCP: %d %s", code, &errors)
 	}
 	var response struct {
@@ -145,7 +145,7 @@ func TestNativeWorkspaceVisibilityProcess(t *testing.T) {
 
 func TestNativeWorkspacePublishedAliasesRespectRuntimeVisibility(t *testing.T) {
 	directory, workspace := nativeToolFixture(t)
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}

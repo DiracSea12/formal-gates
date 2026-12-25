@@ -12,6 +12,13 @@ import (
 )
 
 func TestNativeConfirmationAcceptsOnlyCurrentHostResponse(t *testing.T) {
+	directory := t.TempDir()
+	writeNativeTestRequest(t, directory, "dsh")
+	permission := objectOrEmpty(decodeTestJSON(t, cliPendingPermission))
+	permission["toolCall"] = map[string]any{
+		"toolCallId": "call-9", "title": "pwsh",
+		"rawInput": map[string]any{"command": "git status", "description": "private material"},
+	}
 	for _, test := range []struct {
 		name, capabilities, response, problem string
 		accepted                              bool
@@ -33,16 +40,34 @@ func TestNativeConfirmationAcceptsOnlyCurrentHostResponse(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			wire := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":` + test.capabilities + `}}` + "\n" +
-				`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"confirm","arguments":{}}}` + "\n" + test.response + "\n"
+				`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"confirm","arguments":{}}}` + "\n"
 			var out, errors bytes.Buffer
+			input, feed := io.Pipe()
+			defer input.Close()
+			delivered := make(chan struct{})
+			output := immediateReplyWriter{write: func(body []byte) (int, error) {
+				count, err := out.Write(body)
+				if bytes.Contains(body, []byte(`"method":"elicitation/create"`)) {
+					close(delivered)
+				}
+				return count, err
+			}}
+			go func() {
+				defer feed.Close()
+				fmt.Fprint(feed, wire)
+				if test.name != "missing capability" && test.name != "url only" {
+					<-delivered
+				}
+				fmt.Fprintln(feed, test.response)
+			}()
 			executed := false
-			code := ServeTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+			code := serveContextTools(input, output, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 				if name != "confirm" || string(arguments) != "{}" {
 					err := fmt.Errorf("unexpected original call: %s %s", name, arguments)
 					t.Error(err)
 					return nil, err
 				}
-				if err := confirm(map[string]any{"operation": "original operation", "revision": "original revision"}); err != nil {
+				if err := confirm(NativeAnswerCandidate{Directory: directory, Pending: permission, Selection: nativeSelection{Choice: 1}}); err != nil {
 					return nil, err
 				}
 				executed = true
@@ -78,8 +103,8 @@ func TestNativeConfirmationAcceptsOnlyCurrentHostResponse(t *testing.T) {
 					t.Fatal("operation confirmation asked the host to collect an extra answer", schema)
 				}
 				message := textOf(getOf(getOf(requests[0], "params"), "message"))
-				if !strings.Contains(message, "original operation") || !strings.Contains(message, "original revision") {
-					t.Fatal("host did not receive the exact operation", message)
+				if message != "提交权限决定「Allow once」（请求 41） · pwsh · git status" {
+					t.Fatal("host window did not show the requested operation", message)
 				}
 			}
 		})
@@ -94,14 +119,14 @@ func TestNativeConfirmationKeepsOriginalCallWhileAnotherCallIsBusy(t *testing.T)
 		`{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}` + "\n"
 	var output, errors bytes.Buffer
 	calls := 0
-	code := ServeTools(strings.NewReader(wire), &output, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+	code := serveContextTools(strings.NewReader(wire), &output, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 		calls++
 		if name != "original" || string(arguments) != `{"operation":"first"}` {
 			err := fmt.Errorf("another request replaced the original operation: %s %s", name, arguments)
 			t.Error(err)
 			return nil, err
 		}
-		if err := confirm(json.RawMessage(arguments)); err != nil {
+		if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "original"}}); err != nil {
 			return nil, err
 		}
 		return "original accepted", nil
@@ -134,8 +159,8 @@ func TestNativeConfirmationIgnoresStaleFormReplies(t *testing.T) {
 		`{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}` + "\n"
 	var out, errors bytes.Buffer
 	executed := false
-	code := ServeTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-		if err := confirm(map[string]any{"operation": "original"}); err != nil {
+	code := serveContextTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "original"}}); err != nil {
 			return nil, err
 		}
 		executed = true
@@ -222,8 +247,8 @@ func TestNativeConfirmationAcceptsBufferedReplyAtEOF(t *testing.T) {
 		`{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}` + "\n"
 	var out, errors bytes.Buffer
 	executed := 0
-	code := ServeTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-		if err := confirm(map[string]any{"operation": "original"}); err != nil {
+	code := serveContextTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "original"}}); err != nil {
 			return nil, err
 		}
 		executed++
@@ -243,8 +268,8 @@ func TestNativeConfirmationRejectsReplyAfterCancel(t *testing.T) {
 		`{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}` + "\n"
 	var out, errors bytes.Buffer
 	executed := false
-	code := ServeTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-		if err := confirm(map[string]any{"operation": "original"}); err != nil {
+	code := serveContextTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "original"}}); err != nil {
 			return nil, err
 		}
 		executed = true
@@ -255,62 +280,6 @@ func TestNativeConfirmationRejectsReplyAfterCancel(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "not executed") {
 		t.Fatal("the cancelled call did not report its refusal", out.String())
-	}
-}
-
-// Legacy transports queue an ordinary call behind a running one instead of
-// refusing it; both run exactly once in order.
-func TestServeToolsQueuesOrdinaryCallWhileActive(t *testing.T) {
-	wire := `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}` + "\n" +
-		`{"id":2,"method":"tools/call","params":{"name":"first","arguments":{}}}` + "\n" +
-		`{"id":3,"method":"tools/call","params":{"name":"second","arguments":{}}}` + "\n"
-	var out, errors bytes.Buffer
-	release := make(chan struct{})
-	started := make(chan struct{})
-	var order []string
-	done := make(chan int, 1)
-	go func() {
-		done <- ServeTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-			order = append(order, name)
-			if name == "first" {
-				close(started)
-				<-release
-			}
-			return name + " done", nil
-		}, nil)
-	}()
-	select {
-	case <-started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("first call never started")
-	}
-	close(release)
-	select {
-	case code := <-done:
-		if code != 0 || errors.Len() != 0 {
-			t.Fatalf("code=%d stderr=%s", code, errors.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("queued call never ran")
-	}
-	// ServeTools only returns after both callbacks finished, so reading the
-	// recorded order below races with nothing.
-	if len(order) != 2 || order[0] != "first" || order[1] != "second" {
-		t.Fatal("calls did not run once each in order:", order)
-	}
-	responses := map[float64]map[string]any{}
-	decoder := json.NewDecoder(&out)
-	for decoder.More() {
-		var frame map[string]any
-		if err := decoder.Decode(&frame); err != nil {
-			t.Fatal(err)
-		}
-		if id, ok := frame["id"].(float64); ok {
-			responses[id] = frame
-		}
-	}
-	if getOf(responses[2]["result"], "isError") != false || getOf(responses[3]["result"], "isError") != false {
-		t.Fatal("queued calls did not both succeed", responses)
 	}
 }
 
@@ -338,12 +307,12 @@ func TestNativeConfirmationScopingAcrossCalls(t *testing.T) {
 	confirming := make(chan struct{})
 	done := make(chan int, 1)
 	go func() {
-		done <- ServeTools(input, outW, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		done <- serveContextTools(input, outW, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			if name == "noop" {
 				return "ok", nil
 			}
 			close(confirming)
-			if err := confirm(map[string]any{"operation": "second"}); err != nil {
+			if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "second"}}); err != nil {
 				return nil, err
 			}
 			return "confirmed", nil
@@ -353,6 +322,16 @@ func TestNativeConfirmationScopingAcrossCalls(t *testing.T) {
 	fmt.Fprint(feed, `{"id":2,"method":"tools/call","params":{"name":"noop","arguments":{}}}`+"\n")
 	fmt.Fprint(feed, `{"id":"stray-foreign","result":{"action":"accept","content":{}}}`+"\n")
 	fmt.Fprint(feed, `{"id":"formal-gates-confirmation-9","result":{"action":"accept","content":{}}}`+"\n")
+	// The context server refuses concurrent ordinary calls; start the next call after completion.
+	for {
+		frame := <-frames
+		if frame["id"] == float64(2) {
+			if getOf(frame["result"], "isError") != false {
+				t.Fatal(frame)
+			}
+			break
+		}
+	}
 	fmt.Fprint(feed, `{"id":3,"method":"tools/call","params":{"name":"confirm","arguments":{}}}`+"\n")
 	<-confirming
 	fmt.Fprint(feed, `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}`+"\n")
@@ -414,6 +393,9 @@ func TestServeToolsWithContextHostPingRoundTrip(t *testing.T) {
 	if outbound["method"] != "ping" || !ok || !strings.HasPrefix(id, "formal-gates-ping-") {
 		t.Fatal("outbound frame is not an identified ping", outbound)
 	}
+	if _, present := outbound["params"]; present {
+		t.Fatal("a ping without parameters carried a params member; hosts reject null params", outbound)
+	}
 	body, err := json.Marshal(map[string]any{"id": id, "result": map[string]any{}})
 	if err != nil {
 		t.Fatal(err)
@@ -451,8 +433,8 @@ func TestServeToolsIgnoresStalePingReply(t *testing.T) {
 		`{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}` + "\n"
 	var out, errors bytes.Buffer
 	executed := false
-	code := ServeTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
-		if err := confirm(map[string]any{"operation": "original"}); err != nil {
+	code := serveContextTools(strings.NewReader(wire), &out, &errors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "original"}}); err != nil {
 			return nil, err
 		}
 		executed = true
@@ -460,5 +442,40 @@ func TestServeToolsIgnoresStalePingReply(t *testing.T) {
 	}, nil)
 	if code != 0 || !executed || errors.Len() != 0 {
 		t.Fatalf("code=%d executed=%v stderr=%s", code, executed, errors.String())
+	}
+}
+
+func TestServeEOFEndsConnectionOwnerBeforeJoiningCalls(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	owner, stopOwner := context.WithCancel(context.Background())
+	defer stopOwner()
+	input, feed := io.Pipe()
+	defer input.Close()
+	defer feed.Close()
+	var out, diagnostics bytes.Buffer
+	started := make(chan struct{})
+	done := make(chan int, 1)
+	go func() {
+		done <- ServeToolsWithContext(ctx, input, &out, &diagnostics, nil,
+			func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error) {
+				close(started)
+				<-owner.Done()
+				return nil, owner.Err()
+			}, nil, &HostChannel{Closed: stopOwner})
+	}()
+	fmt.Fprint(feed, `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{}}}`+"\n")
+	fmt.Fprint(feed, `{"id":2,"method":"tools/call","params":{"name":"wait","arguments":{}}}`+"\n")
+	<-started
+	if err := feed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		if code != 0 || diagnostics.Len() != 0 {
+			t.Fatalf("serve exit %d: %s", code, diagnostics.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection owner stayed alive while serve joined its calls")
 	}
 }

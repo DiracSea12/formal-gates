@@ -20,7 +20,11 @@ func TestAcquirePathHolderProcess(t *testing.T) {
 	if path == "" {
 		t.Skip("subprocess entry only")
 	}
-	if _, err := AcquirePath(path, "holder"); err != nil {
+	acquire := AcquirePath
+	if os.Getenv("COORDINATION_SHARED_HOLDER") == "1" {
+		acquire = AcquirePathSharedWaiting
+	}
+	if _, err := acquire(path, "holder"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(os.Getenv(lockHolderReadyEnv), nil, 0o600); err != nil {
@@ -41,7 +45,7 @@ const (
 	lockHolderReleaseEnv = "COORDINATION_LOCK_HOLDER_RELEASE"
 )
 
-func startHolderProcess(t *testing.T, path, ready, release string) *exec.Cmd {
+func startHolderProcess(t *testing.T, path, ready, release string, environment ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAcquirePathHolderProcess$")
 	cmd.Env = append(os.Environ(),
@@ -50,6 +54,7 @@ func startHolderProcess(t *testing.T, path, ready, release string) *exec.Cmd {
 		lockHolderReleaseEnv+"="+release,
 		"GORACE=atexit_sleep_ms=0",
 	)
+	cmd.Env = append(cmd.Env, environment...)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start holder: %v", err)
 	}

@@ -15,13 +15,9 @@ func verifiedByOperator() OperatorVerification {
 	}
 }
 
-// noDispatchInFlight 是绑定选槽的"在途判定"：本包测试不构造挂起派发账，
-// 恒为不在途。需要区分在途承载的测试就地给出自己的判定。
-func noDispatchInFlight(string) bool { return false }
-
 // mustBind 把派发绑到第一条干净授权槽并断言成功——夹具内绑定与生产闸的
 // 背书形绑定走同一条选槽规则。
-func mustBind(t *testing.T, set Set, runID string, action Action, dispatchID string, live func(dispatchID string) bool) Set {
+func mustBind(t *testing.T, set Set, runID string, action Action, dispatchID string, live map[string]bool) Set {
 	t.Helper()
 	updated, err := BindDispatch(set, runID, action, dispatchID, live)
 	if err != nil {
@@ -70,10 +66,10 @@ func TestNewSetInitializesBothSeries(t *testing.T) {
 		if series.Action != action || series.ActivationSource != "WORKFLOW_START" {
 			t.Fatalf("%s binding is wrong: %#v", action, series)
 		}
-		if series.AutomaticLimit != 3 || series.CurrentLimit != 3 || series.RemainingAutomatic != 3 || series.RemainingCapacity != 3 {
+		if series.AutomaticLimit != 3 || series.CurrentLimit() != 3 || series.RemainingAutomatic() != 3 || series.RemainingCapacity() != 3 {
 			t.Fatalf("%s capacity is not flat: %#v", action, series)
 		}
-		if series.Completed != 0 || series.ExtraAuthorized != 0 || series.ExtraConsumed != 0 || series.NextRoundRequirement != "AUTOMATIC_CAPACITY" {
+		if series.Completed() != 0 || series.ExtraAuthorized() != 0 || occupiedExtraAuthorizations(series) != 0 || series.NextRoundRequirement() != "AUTOMATIC_CAPACITY" {
 			t.Fatalf("%s projections are not flat: %#v", action, series)
 		}
 		if series.Authorizations == nil || series.RawCandidates == nil || series.Adjudications == nil || series.Corrections == nil {
@@ -93,7 +89,7 @@ func TestCompleteResultsCountRoundsWhileDispositionsDoNot(t *testing.T) {
 	set := NewSet()
 	set, candidate := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-1", RequirementRevision: "rev-1"}, Result{Status: "FAIL", Findings: []Finding{{Severity: "P1", Message: "candidate blocker"}}})
 	series, _ := set.Series(ProductReview)
-	if series.Completed != 1 || series.Effective.Status != "FAIL" || series.Effective.Revision != 1 {
+	if series.Completed() != 1 || series.Effective.Status != "FAIL" || series.Effective.Revision != 1 {
 		t.Fatalf("first complete result did not count/propagate: %#v", series)
 	}
 	set = mustApply(t, set, runID, "rev-1", CorrectionInput{
@@ -101,14 +97,14 @@ func TestCompleteResultsCountRoundsWhileDispositionsDoNot(t *testing.T) {
 		FindingID: candidate.Findings[0].ID, Decision: "CONFIRM", Reason: "user confirms the blocker", Source: "user", UserAuthorized: true,
 	})
 	series, _ = set.Series(ProductReview)
-	if series.Completed != 1 || series.Effective.Status != "FAIL" || series.RemainingAutomatic != 2 || series.RemainingCapacity != 2 {
+	if series.Completed() != 1 || series.Effective.Status != "FAIL" || series.RemainingAutomatic() != 2 || series.RemainingCapacity() != 2 {
 		t.Fatalf("disposition changed round counting or capacity: %#v", series)
 	}
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-2", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	series, _ = set.Series(ProductReview)
 	// 计轮只认完整有效结果；已确认的 P1 跨候选阻塞聚合（refactor-plan/
 	// final-implementation-draft.md §4.4），PASS 轮不改聚合状态。
-	if series.Completed != 2 || series.Effective.Status != "FAIL" || series.Effective.ResultDigest == candidate.ResultDigest || len(series.Effective.BlockingFindingIDs) != 1 {
+	if series.Completed() != 2 || series.Effective.Status != "FAIL" || series.Effective.ResultDigest == candidate.ResultDigest || len(series.Effective.BlockingFindingIDs) != 1 {
 		t.Fatalf("second complete result did not count or keep the confirmed blocker: %#v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -126,7 +122,7 @@ func TestNonSemanticStatusNeverCreatesACandidate(t *testing.T) {
 		t.Fatalf("rejected recording mutated the set: %v", err)
 	}
 	series, _ := set.Series(ProductReview)
-	if len(series.RawCandidates) != 0 || series.Completed != 0 {
+	if len(series.RawCandidates) != 0 || series.Completed() != 0 {
 		t.Fatalf("runtime error built ledger state: %#v", series)
 	}
 }
@@ -138,7 +134,7 @@ func TestCapacityAcrossAutomaticAndAuthorizedRounds(t *testing.T) {
 		set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: fmt.Sprintf("dispatch-%d", round), RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	}
 	series, _ := set.Series(ProductReview)
-	if series.Completed != 3 || series.RemainingAutomatic != 0 || series.RemainingCapacity != 0 || series.CurrentLimit != 3 || series.NextRoundRequirement != "USER_DECISION_REQUIRED" {
+	if series.Completed() != 3 || series.RemainingAutomatic() != 0 || series.RemainingCapacity() != 0 || series.CurrentLimit() != 3 || series.NextRoundRequirement() != "USER_DECISION_REQUIRED" {
 		t.Fatalf("automatic boundary is wrong: %#v", series)
 	}
 	_, _, err := RecordCandidate(set, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1"}, Result{Status: "PASS"}, verifiedByOperator())
@@ -151,18 +147,18 @@ func TestCapacityAcrossAutomaticAndAuthorizedRounds(t *testing.T) {
 	}
 	series, _ = set.Series(ProductReview)
 	authorizationID := series.Authorizations[0].ID
-	if !strings.HasPrefix(authorizationID, "review-authorization-") || series.CurrentLimit != 4 || series.ExtraAuthorized != 1 || series.RemainingCapacity != 1 || series.NextRoundRequirement != "AUTHORIZED_EXTRA_ROUND" {
+	if !strings.HasPrefix(authorizationID, "review-authorization-") || series.CurrentLimit() != 4 || series.ExtraAuthorized() != 1 || series.RemainingCapacity() != 1 || series.NextRoundRequirement() != "AUTHORIZED_EXTRA_ROUND" {
 		t.Fatalf("authorization did not extend capacity: %#v", series)
 	}
 	// 授权先于派发存在：签发点把派发自动绑上（空账授权的 issuance 绑定）。
-	set = mustBind(t, set, runID, ProductReview, "dispatch-4", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-4", nil)
 	_, _, err = RecordCandidate(set, runID, ProductReview, Dispatch{ID: "dispatch-other", RequirementRevision: "rev-1", AuthorizationID: authorizationID}, Result{Status: "PASS"}, verifiedByOperator())
 	if err == nil || !strings.Contains(err.Error(), "not bound to a valid review authorization") {
 		t.Fatalf("result with an unbound dispatch was accepted: %v", err)
 	}
 	set, fourth := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1", AuthorizationID: authorizationID}, Result{Status: "PASS"})
 	series, _ = set.Series(ProductReview)
-	if series.Completed != 4 || series.ExtraConsumed != 1 || series.RemainingCapacity != 0 || series.NextRoundRequirement != "USER_DECISION_REQUIRED" || len(series.Authorizations[0].RecordedResultDigests) != 1 {
+	if series.Completed() != 4 || occupiedExtraAuthorizations(series) != 1 || series.RemainingCapacity() != 0 || series.NextRoundRequirement() != "USER_DECISION_REQUIRED" || len(series.Authorizations[0].RecordedResultDigests) != 1 {
 		t.Fatalf("authorized round did not consume its slot: %#v", series)
 	}
 	set = mustApply(t, set, runID, "rev-1", CorrectionInput{
@@ -170,7 +166,7 @@ func TestCapacityAcrossAutomaticAndAuthorizedRounds(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "INVALID", Reason: "whole round was misrecorded", Source: "user", UserAuthorized: true,
 	})
 	series, _ = set.Series(ProductReview)
-	if series.Completed != 3 || series.ExtraConsumed != 0 || series.RemainingCapacity != 1 || series.NextRoundRequirement != "AUTHORIZED_EXTRA_ROUND" {
+	if series.Completed() != 3 || occupiedExtraAuthorizations(series) != 0 || series.RemainingCapacity() != 1 || series.NextRoundRequirement() != "AUTHORIZED_EXTRA_ROUND" {
 		t.Fatalf("invalidation did not recycle the authorization slot: %#v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -194,17 +190,17 @@ func TestConcurrentlyFreedAuthorizationSlotsKeepTheLedgerValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-4", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-4", nil)
 	firstGrant := mustSeries(t, set, ProductReview).Authorizations[0].ID
 	set, fourth := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1", AuthorizationID: firstGrant}, Result{Status: "PASS"})
 	set, err = AppendAuthorization(set, runID, ProductReview, "fifth round required")
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-5", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-5", nil)
 	secondGrant := mustSeries(t, set, ProductReview).Authorizations[1].ID
 	set, fifth := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-5", RequirementRevision: "rev-1", AuthorizationID: secondGrant}, Result{Status: "PASS"})
-	if series := mustSeries(t, set, ProductReview); series.Completed != 5 || series.ExtraConsumed != 2 {
+	if series := mustSeries(t, set, ProductReview); series.Completed() != 5 || occupiedExtraAuthorizations(series) != 2 {
 		t.Fatalf("granted rounds did not consume their slots: %+v", series)
 	}
 	for _, candidate := range []RawCandidate{fourth, fifth} {
@@ -214,10 +210,10 @@ func TestConcurrentlyFreedAuthorizationSlotsKeepTheLedgerValid(t *testing.T) {
 		})
 	}
 	series := mustSeries(t, set, ProductReview)
-	if series.Completed != 3 || series.Effective.Status != "PENDING" {
+	if series.Completed() != 3 || series.Effective.Status != "PENDING" {
 		t.Fatalf("invalidations did not roll back completion and effective: %+v", series)
 	}
-	if series.ExtraAuthorized != 2 || series.ExtraConsumed != 0 || series.RemainingCapacity != 2 || series.NextRoundRequirement != "AUTHORIZED_EXTRA_ROUND" {
+	if series.ExtraAuthorized() != 2 || occupiedExtraAuthorizations(series) != 0 || series.RemainingCapacity() != 2 || series.NextRoundRequirement() != "AUTHORIZED_EXTRA_ROUND" {
 		t.Fatalf("both freed grants must be empty slots: %+v", series)
 	}
 	if occupied := OccupiedAuthorizationIDs(series); occupied[firstGrant] || occupied[secondGrant] {
@@ -229,13 +225,13 @@ func TestConcurrentlyFreedAuthorizationSlotsKeepTheLedgerValid(t *testing.T) {
 }
 
 // TestAppendAuthorizationGrantsOneRoundPrecedingItsDispatch：授权先于派发
-// 存在——理由必填、创建时不含派发绑定；存在未占用授权时不得预先累计下一
+// 存在——说明选填、创建时不含派发绑定；存在未占用授权时不得预先累计下一
 // 轮；占用后可再授权下一轮，身份随序号区分、各自的派发由签发点绑定。
 func TestAppendAuthorizationGrantsOneRoundPrecedingItsDispatch(t *testing.T) {
 	runID := "run-authorize"
 	set := NewSet()
-	if _, err := AppendAuthorization(set, runID, ProductReview, "   "); err == nil || !strings.Contains(err.Error(), "non-empty reason") {
-		t.Fatalf("blank reason was accepted: %v", err)
+	if blank, err := AppendAuthorization(NewSet(), runID, ProductReview, "   "); err != nil || Validate(runID, blank) != nil {
+		t.Fatalf("a grant without a note must be a legal authorization: %v", err)
 	}
 	set, err := AppendAuthorization(set, runID, ProductReview, "operator asks for more evidence")
 	if err != nil {
@@ -249,7 +245,7 @@ func TestAppendAuthorizationGrantsOneRoundPrecedingItsDispatch(t *testing.T) {
 		t.Fatalf("accumulating an unconsumed authorization was accepted: %v", err)
 	}
 	// 授权的派发绑定发生在签发点：首个派发自动绑上。
-	set = mustBind(t, set, runID, ProductReview, "dispatch-1", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-1", nil)
 	series, _ := set.Series(ProductReview)
 	firstID := series.Authorizations[0].ID
 	set, _, err = RecordCandidate(set, runID, ProductReview, Dispatch{ID: "dispatch-1", RequirementRevision: "rev-1", AuthorizationID: firstID}, Result{Status: "PASS"}, verifiedByOperator())
@@ -261,7 +257,7 @@ func TestAppendAuthorizationGrantsOneRoundPrecedingItsDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-2", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-2", nil)
 	series, _ = set.Series(ProductReview)
 	first, second := series.Authorizations[0], series.Authorizations[1]
 	if first.ID != firstID || first.ID == second.ID || first.DispatchIDs[0] != "dispatch-1" || second.DispatchIDs[0] != "dispatch-2" {
@@ -283,8 +279,8 @@ func TestBindDispatchAttachesToFirstUnoccupiedAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, StartReadiness, "dispatch-4a", noDispatchInFlight)
-	set, err = BindDispatch(set, runID, StartReadiness, "dispatch-4b", noDispatchInFlight)
+	set = mustBind(t, set, runID, StartReadiness, "dispatch-4a", nil)
+	set, err = BindDispatch(set, runID, StartReadiness, "dispatch-4b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +290,7 @@ func TestBindDispatchAttachesToFirstUnoccupiedAuthorization(t *testing.T) {
 		t.Fatalf("retry dispatch was not bound to the same authorization: %#v", authorization)
 	}
 	set, _ = mustRecord(t, set, runID, StartReadiness, Dispatch{ID: "dispatch-4b", RequirementRevision: "rev-1", AuthorizationID: authorization.ID}, Result{Status: "PASS"})
-	if _, err := BindDispatch(set, runID, StartReadiness, "dispatch-5", noDispatchInFlight); err == nil || !strings.Contains(err.Error(), "no unoccupied") {
+	if _, err := BindDispatch(set, runID, StartReadiness, "dispatch-5", nil); err == nil || !strings.Contains(err.Error(), "no unoccupied") {
 		t.Fatalf("binding to an occupied authorization was accepted: %v", err)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -318,14 +314,14 @@ func TestOverLimitBindingSkipsSlotsCarryingInFlightDispatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-4", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-4", nil)
 	first := mustSeries(t, set, ProductReview).Authorizations[0].ID
 	set, fourth := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1", AuthorizationID: first}, Result{Status: "PASS"})
 	set, err = AppendAuthorization(set, runID, ProductReview, "fifth round")
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-5", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-5", nil)
 	second := mustSeries(t, set, ProductReview).Authorizations[1].ID
 	set, fifth := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-5", RequirementRevision: "rev-1", AuthorizationID: second}, Result{Status: "PASS"})
 	// 两轮整轮失效：completed 回到 3、两条授权槽同时空出。
@@ -337,8 +333,8 @@ func TestOverLimitBindingSkipsSlotsCarryingInFlightDispatches(t *testing.T) {
 	}
 	// 第一条越限派发绑回首空槽（无在途承载）；它仍在途时，第二条越限派发
 	// 必须跳过该槽、绑到另一条空槽。
-	set = mustBind(t, set, runID, ProductReview, "dispatch-6a", noDispatchInFlight)
-	live := func(dispatchID string) bool { return dispatchID == "dispatch-6a" }
+	set = mustBind(t, set, runID, ProductReview, "dispatch-6a", nil)
+	live := map[string]bool{"dispatch-6a": true}
 	set = mustBind(t, set, runID, ProductReview, "dispatch-6b", live)
 	series := mustSeries(t, set, ProductReview)
 	if firstOnSlot := series.Authorizations[0].DispatchIDs; firstOnSlot[len(firstOnSlot)-1] != "dispatch-6a" || slices.Contains(firstOnSlot, "dispatch-6b") {
@@ -351,12 +347,12 @@ func TestOverLimitBindingSkipsSlotsCarryingInFlightDispatches(t *testing.T) {
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-6a", RequirementRevision: "rev-1", AuthorizationID: first}, Result{Status: "PASS"})
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-6b", RequirementRevision: "rev-1", AuthorizationID: second}, Result{Status: "PASS"})
 	series = mustSeries(t, set, ProductReview)
-	if series.Completed != 5 || series.ExtraConsumed != 2 {
+	if series.Completed() != 5 || occupiedExtraAuthorizations(series) != 2 {
 		t.Fatalf("both exclusive slots must endorse their own round: %+v", series)
 	}
 	// 全部空槽都在途承载：无可独占槽，越限绑定拒绝（签发闸下不可达形状的
 	// 负控）。
-	_, err = BindDispatch(set, runID, ProductReview, "dispatch-7", func(string) bool { return true })
+	_, err = BindDispatch(set, runID, ProductReview, "dispatch-7", map[string]bool{"dispatch-6a": true, "dispatch-6b": true})
 	if err == nil || !strings.Contains(err.Error(), "no unoccupied") {
 		t.Fatalf("binding over a fully in-flight-carried slot set was accepted: %v", err)
 	}
@@ -377,11 +373,11 @@ func TestBindingRequiresASlotFreeOfInFlightCarriers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-2a", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-2a", nil)
 	authorization := mustSeries(t, set, ProductReview).Authorizations[0]
 	// dispatch-2a 在途：其槽不再干净，dispatch-2b 绑不上（容量内的派发不
 	// 绑槽，入账走自动容量）。
-	live := func(dispatchID string) bool { return dispatchID == "dispatch-2a" }
+	live := map[string]bool{"dispatch-2a": true}
 	if _, err := BindDispatch(set, runID, ProductReview, "dispatch-2b", live); err == nil || !strings.Contains(err.Error(), "no unoccupied") {
 		t.Fatalf("binding over a slot carrying a live dispatch was accepted: %v", err)
 	}
@@ -389,7 +385,7 @@ func TestBindingRequiresASlotFreeOfInFlightCarriers(t *testing.T) {
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-2b", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-2a", RequirementRevision: "rev-1", AuthorizationID: authorization.ID}, Result{Status: "PASS"})
 	series := mustSeries(t, set, ProductReview)
-	if series.Completed != 3 || series.ExtraConsumed != 1 {
+	if series.Completed() != 3 || occupiedExtraAuthorizations(series) != 1 {
 		t.Fatalf("the unslotted round consumes automatic capacity and the slot holder the slot: %+v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -410,12 +406,12 @@ func TestReleasedSlotsAreConsumedByTheNextBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-4", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-4", nil)
 	series, _ := set.Series(ProductReview)
 	authorizationID := series.Authorizations[0].ID
 	set, fourth := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1", AuthorizationID: authorizationID}, Result{Status: "PASS"})
 	// 占用中的授权：无干净槽，绑定拒绝。
-	if _, err := BindDispatch(set, runID, ProductReview, "dispatch-5", noDispatchInFlight); err == nil || !strings.Contains(err.Error(), "no unoccupied") {
+	if _, err := BindDispatch(set, runID, ProductReview, "dispatch-5", nil); err == nil || !strings.Contains(err.Error(), "no unoccupied") {
 		t.Fatalf("binding onto an occupied authorization was accepted: %v", err)
 	}
 	// 整轮失效释放：下一次绑定绑上新派发。
@@ -424,7 +420,7 @@ func TestReleasedSlotsAreConsumedByTheNextBinding(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "INVALID",
 		Reason: "wrong document binding", Source: "user", UserAuthorized: true,
 	})
-	set = mustBind(t, set, runID, ProductReview, "dispatch-5", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-5", nil)
 	series, _ = set.Series(ProductReview)
 	if got := series.Authorizations[0].DispatchIDs; len(got) != 2 || got[1] != "dispatch-5" {
 		t.Fatalf("the released slot was not consumed at issuance: %#v", got)
@@ -445,8 +441,8 @@ func TestAuthorizationEndorsesAtMostOneValidResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set = mustBind(t, set, runID, ProductReview, "dispatch-a", noDispatchInFlight)
-	set, err = BindDispatch(set, runID, ProductReview, "dispatch-b", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-a", nil)
+	set, err = BindDispatch(set, runID, ProductReview, "dispatch-b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +459,7 @@ func TestAuthorizationEndorsesAtMostOneValidResult(t *testing.T) {
 	})
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-b", RequirementRevision: "rev-1", AuthorizationID: authorizationID}, Result{Status: "PASS"})
 	series, _ = set.Series(ProductReview)
-	if series.Completed != 4 || series.ExtraConsumed != 1 {
+	if series.Completed() != 4 || occupiedExtraAuthorizations(series) != 1 {
 		t.Fatalf("freed slot was not reusable: %#v", series)
 	}
 	if err := Validate(runID, set); err != nil {
@@ -479,13 +475,13 @@ func TestRemainingCapacityAdmitsOnlyWhatTheLedgerBacks(t *testing.T) {
 	runID := "run-remaining"
 	set := NewSet()
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-1", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
-	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity != 2 {
-		t.Fatalf("after one automatic round remaining = %d, want 2", series.RemainingCapacity)
+	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity() != 2 {
+		t.Fatalf("after one automatic round remaining = %d, want 2", series.RemainingCapacity())
 	}
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-2", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	set, third := mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-3", RequirementRevision: "rev-1"}, Result{Status: "PASS"})
 	// 三个自动轮完成、无授权：remaining 0，下一轮须用户决定。
-	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity != 0 || series.NextRoundRequirement != "USER_DECISION_REQUIRED" {
+	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity() != 0 || series.NextRoundRequirement() != "USER_DECISION_REQUIRED" {
 		t.Fatalf("exhausted automatic capacity = %+v", series)
 	}
 	var err error
@@ -494,13 +490,13 @@ func TestRemainingCapacityAdmitsOnlyWhatTheLedgerBacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 空槽授权可立即使用：remaining 1。
-	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity != 1 || series.NextRoundRequirement != "AUTHORIZED_EXTRA_ROUND" {
+	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity() != 1 || series.NextRoundRequirement() != "AUTHORIZED_EXTRA_ROUND" {
 		t.Fatalf("granted capacity = %+v", series)
 	}
 	authorizationID := mustSeries(t, set, ProductReview).Authorizations[0].ID
-	set = mustBind(t, set, runID, ProductReview, "dispatch-4", noDispatchInFlight)
+	set = mustBind(t, set, runID, ProductReview, "dispatch-4", nil)
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1", AuthorizationID: authorizationID}, Result{Status: "PASS"})
-	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity != 0 || series.Completed != 4 {
+	if series := mustSeries(t, set, ProductReview); series.RemainingCapacity() != 0 || series.Completed() != 4 {
 		t.Fatalf("authorized round did not consume its slot: %+v", series)
 	}
 	// 关键态：失效一个自动轮（历史轮，不碰授权轮）——completed 3、授权仍
@@ -510,7 +506,7 @@ func TestRemainingCapacityAdmitsOnlyWhatTheLedgerBacks(t *testing.T) {
 		Decision: "INVALIDATE_RESULT", Invalidity: "INVALID", Reason: "the round was misrecorded", Source: "user", UserAuthorized: true,
 	})
 	series := mustSeries(t, set, ProductReview)
-	if series.Completed != 3 || series.CurrentLimit != 4 || series.RemainingCapacity != 0 || series.NextRoundRequirement != "USER_DECISION_REQUIRED" {
+	if series.Completed() != 3 || series.CurrentLimit() != 4 || series.RemainingCapacity() != 0 || series.NextRoundRequirement() != "USER_DECISION_REQUIRED" {
 		t.Fatalf("recycled automatic round inflated remaining: %+v", series)
 	}
 	// remaining=0 与准入互证：无新授权的第五轮必须被拒。
@@ -556,7 +552,7 @@ func TestTransformsKeepTheCallerInputSetImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	occupied = mustBind(t, occupied, runID, ProductReview, "dispatch-4", noDispatchInFlight)
+	occupied = mustBind(t, occupied, runID, ProductReview, "dispatch-4", nil)
 	authorizationID := mustSeries(t, occupied, ProductReview).Authorizations[0].ID
 	occupied, fourth := mustRecord(t, occupied, runID, ProductReview, Dispatch{ID: "dispatch-4", RequirementRevision: "rev-1", AuthorizationID: authorizationID}, Result{Status: "FAIL", Findings: []Finding{{Severity: "P2", Message: "advisory concern"}}})
 
@@ -588,14 +584,14 @@ func TestTransformsKeepTheCallerInputSetImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sparse = mustBind(t, sparse, runID, StartReadiness, "dispatch-4a", noDispatchInFlight)
-	sparse, err = BindDispatch(sparse, runID, StartReadiness, "dispatch-4b", noDispatchInFlight)
+	sparse = mustBind(t, sparse, runID, StartReadiness, "dispatch-4a", nil)
+	sparse, err = BindDispatch(sparse, runID, StartReadiness, "dispatch-4b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	before = snapshot(t, sparse)
-	_, err = BindDispatch(sparse, runID, StartReadiness, "dispatch-4c", noDispatchInFlight)
+	_, err = BindDispatch(sparse, runID, StartReadiness, "dispatch-4c", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +624,7 @@ func TestDuplicateResultDigestIsRejected(t *testing.T) {
 	}
 	set, _ = mustRecord(t, set, runID, ProductReview, Dispatch{ID: "dispatch-2", RequirementRevision: "rev-1"}, result)
 	series, _ := set.Series(ProductReview)
-	if series.Completed != 2 {
+	if series.Completed() != 2 {
 		t.Fatalf("a distinct dispatch must be a distinct result: %#v", series)
 	}
 }

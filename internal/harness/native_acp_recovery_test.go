@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	proofcodec "formal-gates/internal/harness/proof"
+
+	"formal-gates/internal/engine/worker"
 )
 
 func TestACPRecoveryInputFailureOrder(t *testing.T) {
@@ -55,7 +59,7 @@ func TestACPRecoveryInputFailureOrder(t *testing.T) {
 					if provider == "dsh" && (item.name == "changed-model" || item.name == "changed-effort") {
 						want, file = "DSH_RECONCILE: original model selection differs", ""
 					}
-					_, err := impl.reconcile(directory, process)
+					_, err := impl.reconcile(directory, process, ExecutionServices{})
 					if err == nil {
 						t.Fatal("incomplete original recovery inputs were accepted")
 					}
@@ -97,7 +101,7 @@ func TestACPRecoveryRetainsOriginalEvidence(t *testing.T) {
 				directory, workspace := t.TempDir(), t.TempDir()
 				selection := map[string]any{"model": "selected", "reasoning_effort": "high", "native_option": map[string]any{"value": nil}}
 				identity := map[string]any{"identity": "s-1", "workspace": workspace, "acknowledgement": map[string]any{"sessionId": "s-1"}}
-				request := map[string]any{"provider": provider, "workspace": workspace, "read_only": true, "schema": map[string]any{"type": "object"}}
+				request := map[string]any{"provider": provider, "workspace": workspace, "read_only": true}
 				switch selectionKind {
 				case "selected":
 					identity["selection"], request["model"], request["reasoning_effort"] = selection, "selected", "high"
@@ -109,23 +113,27 @@ func TestACPRecoveryRetainsOriginalEvidence(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				peerSubmitSemantics(directory, map[string]any{"status": "PASS", "summary": "original"})
+				submission := map[string]any{"status": "PASS", "summary": "original"}
 				if provider == "dsh" {
-					writeEvidence(t, directory, `{"sessionId":"s-1","turn":1}`, []string{peerEvent("s-1", "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})})
+					peerSubmitSemantics(directory, submission, openDSHTurn(t, directory, "s-1"))
+					completeDSHTurn(t, directory, "s-1")
 				} else {
-					source, err := canonicalBody(map[string]any{"sessionId": "s-1", "workspace": workspace, "selection": selection})
-					if err != nil {
+					peerSubmitSemantics(directory, submission)
+					if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "s-1", "workspace": workspace, "selection": selection}); err != nil {
 						t.Fatal(err)
 					}
-					writeEvidence(t, directory, string(source), []string{`{"id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":3}}}`})
+					appendTestLines(t, filepath.Join(directory, "native-events.jsonl"), `{"id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":3}}}`)
 				}
-				names := []string{"identity.json", "native-request.json", "native-source.json", "native-events.jsonl", nativeToolCallsFile, nativeToolContextFile}
+				names := []string{"identity.json", "native-request.json", "native-source.json", "native-events.jsonl", worker.ToolCallsFile, nativeToolContextFile}
+				if provider == "dsh" {
+					names = append(names, "session-events.jsonl")
+				}
 				proofs := proofsOf(t, directory, names)
 				if err := writeAtomicJSON(filepath.Join(directory, "exit.json"), map[string]any{"exit_code": 0, "error": ""}); err != nil {
 					t.Fatal(err)
 				}
-				original, err := NativeJobSource(provider, directory)
-				if err != nil || original["identity"] != "s-1" || original["provider"] != provider || !valuesEqual(original["selection"], getOrOf(identity, "selection", map[string]any{})) {
+				original, err := NativeJobSource(provider, directory, ExecutionServices{})
+				if err != nil || original["identity"] != "s-1" || original["provider"] != provider || !proofcodec.ValuesEqual(original["selection"], getOrOf(identity, "selection", map[string]any{})) {
 					t.Fatalf("recovery changed its original identity/selection: %v %v", original, err)
 				}
 				body := readTestFileBytes(t, filepath.Join(directory, "source.json"))
@@ -136,13 +144,13 @@ func TestACPRecoveryRetainsOriginalEvidence(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					repeated, err := NativeJobSource(provider, directory)
-					if err != nil || !valuesEqual(original, repeated) || !bytes.Equal(body, readTestFileBytes(t, filepath.Join(directory, "source.json"))) || !valuesEqual(proofs, proofsOf(t, directory, names)) {
+					repeated, err := NativeJobSource(provider, directory, ExecutionServices{})
+					if err != nil || !proofcodec.ValuesEqual(original, repeated) || !bytes.Equal(body, readTestFileBytes(t, filepath.Join(directory, "source.json"))) || !proofcodec.ValuesEqual(proofs, proofsOf(t, directory, names)) {
 						t.Fatalf("%s changed original source/evidence: %v", replay, err)
 					}
 				}
-				answer, digest, session, err := NativeResultEvidence(provider, directory, original)
-				expectedDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(readTestFileBytes(t, filepath.Join(directory, nativeToolCallsFile))))
+				answer, digest, session, err := NativeResultEvidence(provider, directory, original, ExecutionServices{})
+				expectedDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(readTestFileBytes(t, filepath.Join(directory, worker.ToolCallsFile))))
 				if err != nil || string(answer) != `{"status":"PASS","summary":"original"}` || digest != expectedDigest || session != "s-1" {
 					t.Fatalf("recovered semantic bytes/digest/identity differ: %s %s %s %v", answer, digest, session, err)
 				}

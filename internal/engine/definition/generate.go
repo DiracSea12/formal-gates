@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 
 	"formal-gates/internal/atomicfile"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/encoder"
 )
 
 // 同源生成的两个交付物（相对仓库根；生成物 checked-in，CI 校验零 diff）。
@@ -29,18 +27,18 @@ const (
 // 由 internal/engine/definition 的零 diff 测试执行（Generate 到临时目录后与
 // checked-in 文件逐字节比对），不可用 round-trip 替代。
 func Generate(root string) error {
-	cd, err := compiler.Compile(Workflow(), Registry())
+	cd, err := Compile(Workflow(), WorkflowRegistry())
 	if err != nil {
 		return fmt.Errorf("gen-definition: %w", err)
 	}
-	data, err := encoder.Encode(cd)
+	data, err := Encode(cd)
 	if err != nil {
 		return fmt.Errorf("gen-definition: %w", err)
 	}
 	if err := writeGenerated(filepath.Join(root, filepath.FromSlash(artifactPath)), data); err != nil {
 		return err
 	}
-	src, err := identitySource(string(cd.Version), encoder.Digest(data))
+	src, err := identitySource(string(cd.Version), Digest(data))
 	if err != nil {
 		return err
 	}

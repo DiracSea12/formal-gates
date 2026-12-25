@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,7 +55,7 @@ func TestDSHPluginSuggestionForms(t *testing.T) {
 				args = []string{args[0], "normal", sdk}
 			}
 			command := exec.Command(node, args...)
-			command.Env = append(os.Environ(), "FORMAL_GATES_DSH_SUGGESTION_PEER=1", "HOME="+home, "USERPROFILE="+home, "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
+			command.Env = append(os.Environ(), "FORMAL_GATES_DSH_SUGGESTION_PEER=1", "FORMAL_GATES_TEST_DSH_LAUNCHER="+binary, "HOME="+home, "USERPROFILE="+home, "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
 			output, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("suggestion Form protocol failed: %v\n%s", err, output)
@@ -67,6 +68,15 @@ func TestDSHPluginSuggestionForms(t *testing.T) {
 func dshSuggestionFormPeer() {
 	send := func(value any) { body, _ := json.Marshal(value); fmt.Println(string(body)) }
 	request := func(id, method string) {
+		if id == "grouped" || id == "group-cancel" {
+			fields := map[string]any{}
+			for i, suffix := range []string{"first", "second"} {
+				key := id + "-" + suffix
+				fields[key] = map[string]any{"type": "array", "title": fmt.Sprintf("第 %d/2 条：短标题", i+1), "description": fmt.Sprintf("第 %d 条完整原说明🙂", i+1), "minItems": 1, "maxItems": 2, "items": map[string]any{"type": "string", "x-openai-suggestions": []any{map[string]any{"const": key + "-accept", "title": "采纳", "description": "原采纳说明"}, map[string]any{"const": key + "-decline", "title": "不采纳", "description": "原不采纳说明"}}}}
+			}
+			send(map[string]any{"id": id, "method": method, "params": map[string]any{"mode": "form", "message": "处置本次审查意见", "requestedSchema": map[string]any{"type": "object", "properties": fields, "required": []string{id + "-first", id + "-second"}}}})
+			return
+		}
 		if id == "standard-options" {
 			fields := map[string]any{"text": map[string]any{"type": "string", "title": "Answer"}}
 			for i, label := range []string{"Keep", "Apply", "Inspect", "Retain"} {
@@ -75,16 +85,16 @@ func dshSuggestionFormPeer() {
 			send(map[string]any{"id": id, "method": method, "params": map[string]any{"mode": "form", "message": "Original generic multiple question", "requestedSchema": map[string]any{"type": "object", "properties": fields, "required": []string{}}}})
 			return
 		}
-		field := map[string]any{"type": "array", "minItems": 1, "maxItems": 2, "items": map[string]any{"type": "string", "x-openai-suggestions": []any{map[string]any{"const": id + "-one", "title": "Same label"}, map[string]any{"const": id + "-two", "title": "Same label"}}}}
+		field := map[string]any{"type": "array", "description": "Original field detail", "minItems": 1, "maxItems": 2, "items": map[string]any{"type": "string", "x-openai-suggestions": []any{map[string]any{"const": id + "-one", "title": "Same label", "description": "  First option detail\n🙂  "}, map[string]any{"const": id + "-two", "title": "Same label", "description": "Second option detail"}}}}
 		if id == "scalar" {
-			field = map[string]any{"type": "string", "enum": []string{"unchanged"}}
+			field = map[string]any{"type": "string", "description": "Original field detail", "oneOf": []any{map[string]any{"const": "unchanged", "title": "Original scalar option", "description": "Scalar option detail"}}}
 		}
 		if id == "invalid-schema" {
 			field["items"] = map[string]any{"type": "string", "x-openai-suggestions": []any{map[string]any{"const": 17, "title": "invalid"}}}
 		}
-		send(map[string]any{"id": id, "method": method, "params": map[string]any{"mode": "form", "message": "Original native form", "requestedSchema": map[string]any{"type": "object", "properties": map[string]any{id: field}, "required": []string{id}}}})
+		send(map[string]any{"id": id, "method": method, "params": map[string]any{"mode": "form", "message": "Original complete question <text>\n\n" + strings.Repeat("长正文🙂 ", 300), "requestedSchema": map[string]any{"type": "object", "title": "Original short title", "properties": map[string]any{id: field}, "required": []string{id}}}})
 	}
-	stages := []string{"disposition", "different-id", "two-choices", "over-limit", "text-only", "empty-text", "cancelled", "sibling", "user-cancel", "unknown", "wrong-id", "wrong-text", "invalid-schema", "scalar", "standard-options"}
+	stages := []string{"disposition", "different-id", "two-choices", "over-limit", "text-only", "empty-text", "cancelled", "sibling", "user-cancel", "unknown", "wrong-id", "wrong-text", "invalid-schema", "scalar", "standard-options", "grouped", "group-cancel"}
 	var call json.RawMessage
 	mode, available := "", false
 	missingCount := 0
@@ -192,7 +202,7 @@ func dshSuggestionFormPeer() {
 			if value, ok := expected[id]; ok {
 				body, _ := json.Marshal(value)
 				if result.Action != "accept" || string(result.Content[id]) != string(body) || len(frame.Error) != 0 {
-					panic("submitted original values or action changed: " + id)
+					panic("submitted original values or action changed: " + id + "; " + string(frame.Error))
 				}
 			} else if id == "standard-options" {
 				want, _ := json.Marshal(map[string]any{"option_1": true, "option_2": true, "option_3": false, "option_4": true, "text": "  raw standard\n🙂  "})
@@ -200,7 +210,13 @@ func dshSuggestionFormPeer() {
 				if result.Action != "accept" || string(got) != string(want) || len(frame.Error) > 0 {
 					panic("standard multiple primitive fields changed: " + string(got))
 				}
-			} else if id == "user-cancel" {
+			} else if id == "grouped" {
+				want, _ := json.Marshal(map[string]any{"grouped-first": []string{"grouped-first-accept", "  第一条说明\n🙂  "}, "grouped-second": []string{"grouped-second-decline", "  第二条说明  "}})
+				got, _ := json.Marshal(result.Content)
+				if result.Action != "accept" || string(got) != string(want) || len(frame.Error) != 0 {
+					panic("grouped questions changed original per-question values: " + string(got))
+				}
+			} else if id == "user-cancel" || id == "group-cancel" {
 				if result.Action != "cancel" || len(result.Content) != 0 {
 					panic("native cancellation became an answer")
 				}

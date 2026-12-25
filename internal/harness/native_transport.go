@@ -20,6 +20,7 @@ package harness
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -36,6 +38,13 @@ import (
 	"time"
 
 	"formal-gates/internal/atomicfile"
+	"formal-gates/internal/coordination"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
+	"formal-gates/internal/processowner"
 )
 
 // nativeUnbounded is the request timeout marker for "the host decides how long
@@ -58,20 +67,44 @@ type bindingError struct{ message string }
 
 func (e *bindingError) Error() string { return e.message }
 
-// blockedError reports a blocked native run.
-type blockedError struct{ message string }
+// blockedError reports a blocked native run. host marks a failure the
+// platform host itself produced: its own error answer, a closed connection or
+// an unanswered request. model marks a terminal model execution failure,
+// which consumes a business attempt when the failure is accepted.
+type blockedError struct {
+	message           string
+	host              bool
+	model             bool
+	programRecognized bool
+	cause             error
+}
 
 func (e *blockedError) Error() string { return e.message }
 
-// sessionUnavailableError is the subclass of blockedError for "the host
-// rejected the persistent session identity, or its saved native resource is absent".
-// Identity and code keep
-// the host's original JSON values (number, string or null) verbatim.
-type sessionUnavailableError struct {
-	blockedError
-	identity any
-	method   string
-	code     any
+func (e *blockedError) Unwrap() error { return e.cause }
+
+func (e *blockedError) Is(target error) bool {
+	return target == host.ErrNativeProgramRecognized && e.programRecognized
+}
+
+// modelOutputError reports that the platform rejected the model's own output
+// as malformed (for example tool input that is not valid JSON). It is a model
+// execution failure; the failure consumes a business attempt.
+type modelOutputError struct{ prefix, output string }
+
+func (e *modelOutputError) Error() string { return e.prefix + "_OUTPUT: " + e.output }
+
+// nativeModelOutputFailure recognizes the platform's explicit malformed-output
+// diagnostics only on failed protocol/result channels; it never repairs JSON.
+func nativeModelOutputFailure(prefix string, failure any) error {
+	raw := textOf(failure)
+	if getOf(failure, "code") == "MALFORMED_RESPONSE" ||
+		getOf(getOf(failure, "data"), "code") == "MALFORMED_RESPONSE" ||
+		getOf(getOf(failure, "error"), "code") == "MALFORMED_RESPONSE" ||
+		strings.Contains(raw, "tool input is invalid JSON") {
+		return &modelOutputError{prefix: prefix, output: raw}
+	}
+	return nil
 }
 
 // duplicateKeyError reports a repeated object key in a native document.
@@ -83,35 +116,71 @@ func (e *duplicateKeyError) Error() string { return "duplicate JSON field: " + e
 // Untyped request, file and spawn errors retain their own text.
 func nativeErrorText(err error) string {
 	switch typed := err.(type) {
-	case *sessionUnavailableError:
-		return "SessionUnavailable: " + typed.message
 	case *blockedError:
 		return "RuntimeBlocked: " + typed.message
 	case *bindingError:
 		return "HarnessError: " + typed.message
+	case *modelOutputError:
+		return "ModelOutput: " + typed.Error()
 	default:
 		return err.Error()
 	}
 }
 
+var (
+	nativeErrorFamily = regexp.MustCompile(`^(?:RuntimeBlocked|HarnessError|ModelOutput): `)
+	recordedErrorCode = regexp.MustCompile(`^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+: `)
+)
+
+// OriginalError returns a recorded failure's own message without its error
+// family and code, and whether it carries a family nativeErrorText wrote.
+func OriginalError(reason string) (message string, native bool) {
+	message = nativeErrorFamily.ReplaceAllString(reason, "")
+	native = message != reason
+	return recordedErrorCode.ReplaceAllString(message, ""), native
+}
+
 // --- JSON decoding and decoded-value access -----------------------------------
 
-// readJSONFile reads and decodes one evidence/request file: a
-// repeated object key is refused, never silently collapsed.
+// readJSONFile decodes a single evidence or request document.
 func readJSONFile(path string) (any, error) {
+	value, _, err := readJSONFileBytes(path)
+	return value, err
+}
+
+func readJSONFileBytes(path string) (any, []byte, error) {
 	data, err := atomicfile.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	value, err := decodeUniqueKeys(data)
+	value, err := decodeNativeJSON(data)
 	if err != nil {
-		var duplicate *duplicateKeyError
-		if errors.As(err, &duplicate) {
-			return nil, &bindingError{message: err.Error()}
-		}
-		return nil, fmt.Errorf("invalid JSON in %s: %w", path, err)
+		return nil, data, fmt.Errorf("invalid JSON in %s: %w", path, err)
 	}
-	return value, nil
+	return value, data, nil
+}
+
+// nativeRequest reads the request through the host worker read sampled for
+// this directory, so the checks for one result share the original request.
+func (services ExecutionServices) nativeRequest(directory string) (any, string, error) {
+	if read := hostWorkerReadFor(directory, services); read != nil {
+		return read.request, strings.TrimPrefix(read.requestDigest, "sha256:"), nil
+	}
+	return readNativeRequest(directory)
+}
+
+// readNativeRequest obtains the decoded request and digest from the same bytes.
+func readNativeRequest(directory string) (any, string, error) {
+	value, digest, err := readSignedNativeRequest(directory)
+	return value, strings.TrimPrefix(digest, "sha256:"), err
+}
+
+func readSignedNativeRequest(directory string) (any, string, error) {
+	value, body, err := readJSONFileBytes(filepath.Join(directory, "native-request.json"))
+	if body == nil {
+		return value, "", err
+	}
+	return value, definition.Digest(body), err
 }
 
 // decodeNativeJSON decodes one JSON document: number literals keep their text
@@ -215,13 +284,13 @@ func entryOf(v any, key string) (any, bool) {
 	return nil, false
 }
 
-// getOf is v.get(key): nil when absent.
+// getOf returns nil when the key is absent.
 func getOf(v any, key string) any {
 	value, _ := entryOf(v, key)
 	return value
 }
 
-// getOrOf is v.get(key, default): the default only when the key is absent.
+// getOrOf uses the fallback only when the key is absent.
 func getOrOf(v any, key string, fallback any) any {
 	if value, ok := entryOf(v, key); ok {
 		return value
@@ -267,7 +336,7 @@ func textOf(v any) string {
 	case string:
 		return typed
 	default:
-		encoded, err := CanonicalJSON(typed)
+		encoded, err := proofcodec.CanonicalJSON(typed)
 		if err != nil {
 			return fmt.Sprintf("%v", v)
 		}
@@ -275,7 +344,7 @@ func textOf(v any) string {
 	}
 }
 
-// Equality at decision points is verify.go's valuesEqual: two decoded JSON
+// Equality at decision points is verify.go's proofcodec.ValuesEqual: two decoded JSON
 // values are equal when they denote the same value, numbers compared exactly
 // across representations (this package's int counters and proof sizes meet the
 // host's decoded literals). A bool is never equal to a number.
@@ -297,6 +366,77 @@ func nativeExecutablePath(executable string) (string, string, error) {
 		source = "configured"
 	}
 	return path, source, err
+}
+
+// A bundled launcher can shadow a standalone CLI with the same command.
+// Keep LookPath's executable and extension checks for each later directory.
+func nativeStandaloneCLI(name string, bundled func(string) bool) (string, string, error) {
+	path, source, err := nativeExecutablePath(name)
+	if err != nil || !bundled(resolveNativePath(path)) {
+		return path, source, err
+	}
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	first := slices.IndexFunc(dirs, func(dir string) bool { return filepath.Clean(dir) == filepath.Dir(path) })
+	for _, dir := range dirs[first+1:] {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate, err := exec.LookPath(filepath.Join(dir, name))
+		if err == nil && !bundled(resolveNativePath(candidate)) {
+			return candidate, source, nil
+		}
+	}
+	return "", "", host.ErrNativeProgramRecognized
+}
+
+// For platforms without a public desktop execution interface, only automatic
+// discovery tries aliases or checks for a separate desktop installation.
+func nativeCLIOnly(executable string, desktop func(string) bool, installed func() bool, commands ...string) (string, string, error) {
+	if executable != "" && executable != commands[0] {
+		path, source, err := nativeExecutablePath(executable)
+		if err != nil {
+			// A configured desktop payload can be a script without an executable suffix.
+			if source != "configured" || !nativeRegularFile(executable) {
+				return "", "", err
+			}
+			path = executable
+		}
+		if desktop(resolveNativePath(path)) {
+			return "", "", host.ErrNativeProgramRecognized
+		}
+		return path, source, err
+	}
+	var missing error
+	for _, command := range commands {
+		path, source, err := nativeStandaloneCLI(command, desktop)
+		if err == nil {
+			return path, source, nil
+		}
+		if missing != host.ErrNativeProgramRecognized {
+			missing = err
+		}
+	}
+	if missing == host.ErrNativeProgramRecognized || installed() {
+		return "", "", host.ErrNativeProgramRecognized
+	}
+	return "", "", missing
+}
+
+func nativeBundleMatch(patterns []string) func(string) bool {
+	return func(path string) bool {
+		if runtime.GOOS == "windows" {
+			path = strings.ToLower(path)
+		}
+		for _, pattern := range patterns {
+			if runtime.GOOS == "windows" {
+				pattern = strings.ToLower(pattern)
+			}
+			if matches, _ := filepath.Match(pattern, path); matches {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // nativeRegularFile reports a regular file: it follows symlinks and refuses
@@ -391,29 +531,6 @@ func nativeEditorExtensionRoots() []string {
 	return roots
 }
 
-func nativeUserHome(home string) (string, string, error) {
-	if home != "" {
-		return home, "configured", nil
-	}
-	home, err := os.UserHomeDir()
-	source := "HOME"
-	if runtime.GOOS == "windows" {
-		source = "USERPROFILE"
-	}
-	return home, source, err
-}
-
-func recordNativePaths(native, sources, paths, origins map[string]string) {
-	for name, value := range paths {
-		native[name] = value
-	}
-	for name, source := range origins {
-		if sources[name] == "" || sources[name] == "default" {
-			sources[name] = source
-		}
-	}
-}
-
 // resolveNativePath resolves an absolute, cleaned path and its existing symlinks.
 // Missing trailing components retain the resolved nearest existing prefix.
 func resolveNativePath(path string) string {
@@ -421,53 +538,29 @@ func resolveNativePath(path string) string {
 	if err != nil {
 		return filepath.Clean(path)
 	}
-	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
-		return resolved
-	}
-	for current := filepath.Dir(absolute); ; current = filepath.Dir(current) {
-		if resolved, err := filepath.EvalSymlinks(current); err == nil {
-			tail, err := filepath.Rel(current, absolute)
-			if err != nil {
-				return absolute
-			}
-			return filepath.Clean(filepath.Join(resolved, tail))
-		}
-		if filepath.Dir(current) == current {
-			return absolute
-		}
-	}
+	return vcs.CanonicalPath(absolute)
 }
 
-// --- shared evidence helpers (native_transport) --------------------------------
-
-// proofObj carries the content digest and byte size.
-func proofObj(proof ContentProof) map[string]any {
-	return map[string]any{"sha256": proof.SHA256, "size": proof.Size}
-}
-
-// fileProofOf is file_proof: the content proof, or a blockedError carrying the
+// fileProofOf returns the content proof, or a blockedError carrying the
 // refusal text for a missing/unreadable file.
 func fileProofOf(path string) (map[string]any, error) {
-	proof, refusal := FileProof(path)
+	proof, refusal := proofcodec.FileProof(path)
 	if refusal != "" {
 		return nil, &blockedError{message: refusal}
 	}
-	return proofObj(proof), nil
+	return map[string]any{"sha256": proof.SHA256, "size": proof.Size}, nil
 }
 
-// buildCaptureBinding is capture_binding: {'provider', 'launch', 'files':
-// {path: proof}} for every executed file the launch names.
-func buildCaptureBinding(provider string, launch map[string]any) (map[string]any, error) {
-	files := map[string]any{}
-	for _, target := range launch {
-		path := textOf(target)
-		proof, err := fileProofOf(path)
+func nativeFileProofs(directory string, names []string) (map[string]any, error) {
+	files := make(map[string]any, len(names))
+	for _, name := range names {
+		proof, err := fileProofOf(filepath.Join(directory, name))
 		if err != nil {
 			return nil, err
 		}
-		files[path] = proof
+		files[name] = proof
 	}
-	return map[string]any{"provider": provider, "launch": launch, "files": files}, nil
+	return files, nil
 }
 
 // nativeArgv is the spawn argv for a captured launch: the executable, its
@@ -481,92 +574,64 @@ func nativeArgv(launch map[string]any, args ...string) []string {
 	return append(argv, args...)
 }
 
-// validateNativeBinding checks the provider and each bound file proof.
-func validateNativeBinding(binding any, provider string) error {
-	object, ok := binding.(map[string]any)
-	if !ok {
-		return fmt.Errorf("binding must be a JSON object")
-	}
-	if !valuesEqual(getOf(object, "provider"), provider) {
-		return &bindingError{message: "HOST_BINDING: provider differs"}
-	}
-	files := objectOrEmpty(getOrOf(object, "files", nil))
-	for name, bound := range files {
-		proof, err := fileProofOf(textOf(name))
-		if err != nil {
-			return err
-		}
-		if !valuesEqual(proof, bound) {
-			return &blockedError{
-				message: "HOST_CHANGED: bound native executable/script changed: " + textOf(name),
-			}
-		}
-	}
-	return nil
-}
-
 // verifyNativeSource checks a result source for adapters without their own
 // verifySource: provider and identity must match, the proof set must be
 // exactly the original evidence files, and each proof must still hold against
 // the directory.
-func verifyNativeSource(directory string, source any, provider string) error {
+func verifyNativeSource(directory string, source any, provider string, services ExecutionServices) (*nativeSubmission, error) {
+	original, err := verifyNativeSourceFiles(directory, source, provider)
+	if err != nil {
+		return nil, err
+	}
+	submission, err := verifySubmittedFacts(directory, "", original, services)
+	if err != nil {
+		return nil, err
+	}
+	facts, err := nativeEffects(directory, submission.fact().Content, services)
+	if err != nil {
+		return nil, err
+	}
+	if facts != nil && !proofcodec.ValuesEqual(getOf(source, "effects"), facts) {
+		return nil, &blockedError{message: "EVIDENCE_CHANGED: native terminal path facts"}
+	}
+	return submission, nil
+}
+
+func verifyNativeSourceFiles(directory string, source any, provider string) ([]nativeToolFact, error) {
 	object, ok := source.(map[string]any)
 	if !ok {
-		return fmt.Errorf("source must be a JSON object")
+		return nil, fmt.Errorf("source must be a JSON object")
 	}
 	identity, _ := getOf(object, "identity").(string)
-	if !valuesEqual(getOf(object, "provider"), provider) || identity == "" {
-		return &blockedError{message: "NATIVE_BINDING: missing or different provider/identity"}
+	if !proofcodec.ValuesEqual(getOf(object, "provider"), provider) || identity == "" {
+		return nil, &blockedError{message: "NATIVE_BINDING: missing or different provider/identity"}
 	}
 	proofs := objectOrEmpty(getOrOf(object, "files", nil))
-	expectedFiles, err := nativeEvidenceFiles(directory)
+	facts, err := nativeToolFacts(directory, readNativeRequest)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	expectedFiles, err := nativeEvidenceFiles(directory, facts)
+	if err != nil {
+		return nil, err
 	}
 	if !sameKeySet(proofs, expectedFiles) {
-		return &blockedError{message: "EVIDENCE_MISSING: native source proofs absent"}
+		return nil, &blockedError{message: "EVIDENCE_MISSING: native source proofs absent"}
 	}
+	return facts, verifyNativeSourceProofs(directory, proofs)
+}
+
+func verifyNativeSourceProofs(directory string, proofs map[string]any) error {
 	for name, bound := range proofs {
 		proof, err := fileProofOf(filepath.Join(directory, textOf(name)))
 		if err != nil {
 			return err
 		}
-		if !valuesEqual(proof, bound) {
+		if !proofcodec.ValuesEqual(proof, bound) {
 			return &blockedError{message: "EVIDENCE_CHANGED: " + textOf(name)}
 		}
 	}
-	raw, err := submittedSemantics(directory)
-	if err != nil {
-		return err
-	}
-	facts, err := nativePathEvidence(directory, string(raw), false)
-	if err != nil {
-		return err
-	}
-	if facts != nil {
-		encoded, err := canonicalBody(facts)
-		if err != nil {
-			return err
-		}
-		value, err := decodeNativeJSON(encoded)
-		if err != nil {
-			return err
-		}
-		if !valuesEqual(getOf(source, "effects"), value) {
-			return &blockedError{message: "EVIDENCE_CHANGED: native terminal path facts"}
-		}
-	}
 	return nil
-}
-
-// forEachSessionEvent streams this session's evidence events one line at a
-// time, rejecting mixed-session evidence.
-// Only one decoded line is alive at a time: native-events.jsonl reaches tens
-// of megabytes on a long turn, and the whole turn is never held in memory.
-func forEachSessionEvent(directory string, identity any, handle func(record map[string]any) error) error {
-	return forEachNativeLine(directory, func(path, line string) error {
-		return handleSessionLine(path, line, identity, handle)
-	})
 }
 
 func forEachNativeEvent(directory string, handle func(any) error) error {
@@ -580,20 +645,27 @@ func forEachNativeEvent(directory string, handle func(any) error) error {
 }
 
 func forEachNativeLine(directory string, handle func(path, line string) error) error {
-	path := filepath.Join(directory, "native-events.jsonl")
+	return forEachEventLine(filepath.Join(directory, "native-events.jsonl"), handle)
+}
+
+func forEachEventLine(path string, handle func(path, line string) error) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(file, 64*1024)
+	return forEachEventLineReader(file, func(line string) error { return handle(path, line) })
+}
+
+func forEachEventLineReader(in io.Reader, handle func(string) error) error {
+	reader := bufio.NewReaderSize(in, 64*1024)
 	for {
 		line, readErr := readNativeLine(reader)
 		// A yielded line is handled even when it is empty after terminator
 		// stripping (an empty line is a non-JSON failure); the empty read at
 		// clean EOF is not a line at all.
 		if line != "" || readErr == nil {
-			if err := handle(path, line); err != nil {
+			if err := handle(line); err != nil {
 				return err
 			}
 		}
@@ -606,151 +678,105 @@ func forEachNativeLine(directory string, handle func(path, line string) error) e
 	}
 }
 
-// handleSessionLine decodes one event line and checks its session binding
-// before the caller sees it.
-func handleSessionLine(path, line string, identity any, handle func(map[string]any) error) error {
-	value, err := decodeNativeJSON([]byte(line))
-	if err != nil {
-		return fmt.Errorf("invalid JSON in %s: %w", path, err)
-	}
-	record, ok := value.(map[string]any)
-	if !ok {
-		return fmt.Errorf("invalid event record in %s: not a JSON object", path)
-	}
-	if !valuesEqual(record["sessionId"], identity) {
-		return &blockedError{message: "BINDING: mixed session evidence"}
-	}
-	return handle(record)
-}
-
 // Submitted semantics are payload evidence; native events still prove completion.
-func writeSubmittedAnswer(directory string) error {
-	body, err := submittedSemantics(directory)
+func writeSubmittedAnswer(directory, turnID string, services ExecutionServices) (*nativeSubmission, error) {
+	submission, err := submittedToolFacts(directory, turnID, services)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	body := submission.fact().Content
 	path := filepath.Join(directory, "answer.json")
 	original, err := os.ReadFile(path)
 	if err == nil {
 		if !bytes.Equal(original, body) {
-			return &blockedError{message: "NATIVE_RESULT: saved semantics differ from original tool submission"}
+			return nil, &blockedError{message: "NATIVE_RESULT: saved semantics differ from original tool submission"}
 		}
-		return nil
+		return submission, nil
 	}
 	if !os.IsNotExist(err) {
-		return err
+		return nil, err
 	}
-	if _, err := nativePathEvidence(directory, string(body), true); err != nil {
-		return err
+	if _, err := nativePathEvidence(directory, string(body), true, services); err != nil {
+		return nil, err
 	}
-	return os.WriteFile(path, body, 0600)
+	return submission, os.WriteFile(path, body, 0600)
 }
 
 // ErrSemanticSubmissionMissing identifies a completed model's omitted result;
 // unavailable or inconsistent evidence retains its original error.
 var ErrSemanticSubmissionMissing = &blockedError{message: "NATIVE_RESULT: current invocation has no submitted semantic tool evidence"}
 
-func submittedSemantics(directory string) ([]byte, error) {
-	if err := verifyNativeToolEvidence(directory); err != nil {
-		return nil, err
-	}
-	proof, err := fileProofOf(filepath.Join(directory, "native-request.json"))
+func submittedSemantics(directory string, services ExecutionServices) ([]byte, error) {
+	submission, err := submittedToolFacts(directory, "", services)
 	if err != nil {
 		return nil, err
 	}
-	facts, err := nativeToolFacts(directory)
+	return submission.fact().Content, nil
+}
+
+// File proofs cover the full context. Locations in a worker result end at its submission.
+type nativeSubmission struct {
+	facts []nativeToolFact
+	index int
+}
+
+func (s nativeSubmission) fact() nativeToolFact { return s.facts[s.index] }
+
+func submittedToolFacts(directory, turnID string, services ExecutionServices) (*nativeSubmission, error) {
+	facts, err := nativeToolFacts(directory, services.nativeRequest)
 	if err != nil {
 		return nil, err
 	}
-	for _, fact := range facts {
-		if fact.Kind == "semantics" && resolveNativePath(fact.Job) == resolveNativePath(directory) && fact.RequestDigest == textOf(proof["sha256"]) {
-			if err := verifyNativeToolFact(fact, directory, fact.Action, fact.Workspace); err != nil {
-				return nil, err
-			}
-			if err := verifySemanticCall(directory, fact.Content); err != nil {
-				return nil, err
-			}
-			return fact.Content, nil
+	return verifySubmittedFacts(directory, turnID, facts, services)
+}
+
+func verifySubmittedFacts(directory, turnID string, facts []nativeToolFact, services ExecutionServices) (*nativeSubmission, error) {
+	if facts == nil && hostWorkerReadFor(directory, services) == nil {
+		if _, err := fileProofOf(filepath.Join(directory, "native-request.json")); err != nil {
+			return nil, err
 		}
+	}
+	if err := verifyEditCheckFacts(facts); err != nil {
+		return nil, err
+	}
+	for i := len(facts) - 1; i >= 0; i-- {
+		fact := facts[i]
+		if fact.Kind != "semantics" || resolveNativePath(fact.Job) != resolveNativePath(directory) ||
+			turnID != "" && fact.TurnID != turnID {
+			continue
+		}
+		if err := verifySemanticCall(directory, fact.Content, fact.TurnID, services); err != nil {
+			return nil, err
+		}
+		return &nativeSubmission{facts: facts, index: i}, nil
 	}
 	return nil, ErrSemanticSubmissionMissing
 }
 
-// normalizeNewlines splits native diagnostic streams with LF, CRLF or CR endings.
-func normalizeNewlines(text string) string {
-	if !strings.ContainsRune(text, '\r') {
-		return text
-	}
-	var out strings.Builder
-	out.Grow(len(text))
-	for i := 0; i < len(text); i++ {
-		if text[i] == '\r' {
-			out.WriteByte('\n')
-			if i+1 < len(text) && text[i+1] == '\n' {
-				i++
-			}
-			continue
-		}
-		out.WriteByte(text[i])
-	}
-	return out.String()
-}
-
 // evidenceSource is the receipt every host returns: provider, identity, the
 // caller's extra keys and the original evidence file proofs.
-func evidenceSource(directory, provider string, identity any, extra map[string]any) (map[string]any, error) {
+func (submission *nativeSubmission) evidenceSource(directory, provider string, identity any, extra map[string]any, services ExecutionServices) (map[string]any, error) {
 	receipt := map[string]any{"provider": provider, "identity": identity}
 	for key, value := range extra {
 		receipt[key] = value
 	}
-	files := map[string]any{}
-	names, err := nativeEvidenceFiles(directory)
+	names, err := nativeEvidenceFiles(directory, submission.facts)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range names {
-		proof, err := fileProofOf(filepath.Join(directory, name))
-		if err != nil {
-			return nil, err
-		}
-		files[name] = proof
+	files, err := nativeFileProofs(directory, names)
+	if err != nil {
+		return nil, err
 	}
 	receipt["files"] = files
-	raw, err := submittedSemantics(directory)
-	if err != nil {
-		return nil, err
-	}
-	facts, err := nativePathEvidence(directory, string(raw), false)
+	facts, err := nativeEffects(directory, submission.fact().Content, services)
 	if err != nil {
 		return nil, err
 	}
 	if facts != nil {
-		encoded, err := canonicalBody(facts)
-		if err != nil {
-			return nil, err
-		}
-		value, err := decodeNativeJSON(encoded)
-		if err != nil {
-			return nil, err
-		}
-		receipt["effects"] = value
+		receipt["effects"] = facts
 	}
 	return receipt, nil
-}
-
-// recoverNativeSource observes the original successful process without replay.
-func recoverNativeSource(directory string, process any, prefix string, observe func() (map[string]any, error)) (map[string]any, error) {
-	if !valuesEqual(getOf(process, "exit_code"), 0) || textOf(getOrOf(process, "error", "")) != "" {
-		return nil, &blockedError{message: prefix + "_RECONCILE: original native process did not complete successfully"}
-	}
-	source, err := observe()
-	if err != nil {
-		return nil, err
-	}
-	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
-		return nil, err
-	}
-	return source, nil
 }
 
 // --- the transport client ------------------------------------------------------
@@ -758,26 +784,27 @@ func recoverNativeSource(directory string, process any, prefix string, observe f
 // nativeReply is a client-directed request's answer: the payload plus its
 // recorded status.
 type nativeReply struct {
-	payload map[string]any
-	status  string
+	payload    map[string]any
+	status     string
+	afterWrite func(error)
 }
 
 // nativeAnswerChoice is one delivered user decision for a held native
-// interaction: a chosen host-offered option id, or a cancel.
+// interaction: a chosen host-offered option id, input, decline, or cancel.
 type nativeAnswerChoice struct {
 	Cancel   bool
+	Decline  bool
 	OptionID string
 	Answers  any
 }
 
-// nativeInteractionSpec is one host's declaration of a client-directed request
+// nativeInteractionSpec is one host's declaration of an original native request
 // this transport holds for a user decision instead of answering inline:
-// each adapter declares only its permission method names and reply-frame
-// contract. Every function is
+// each adapter declares its original question and reply-frame contract. Every function is
 // pure: the spec never touches client state, so the shared mechanics can hold,
 // re-announce-track, validate and deliver on any transport.
 type nativeInteractionSpec struct {
-	// method is the client-directed method name this spec holds.
+	// method is the native method or hook event name this spec holds.
 	method string
 	// requestID derives the stable logical identity of the request. DSH's ACP
 	// has no id inside the params, so the frame id is it; ZCode re-announces
@@ -793,6 +820,9 @@ type nativeInteractionSpec struct {
 	// verbatim" rule): what the user must see to decide. Present keys only;
 	// nil persists nothing beyond the summary and options.
 	body func(params map[string]any) map[string]any
+	// project derives display, action and answer semantics from the original
+	// pending body. The projection is never persisted.
+	project func(record map[string]any) nativeInteractionProjection
 	// reply builds the reply payload (result/error members, no envelope, no
 	// id) for one validated choice, or refuses a choice the host never
 	// offered. The frame shape is each host's own, reverse-read from its
@@ -800,11 +830,12 @@ type nativeInteractionSpec struct {
 	reply func(params map[string]any, choice nativeAnswerChoice) (map[string]any, error)
 }
 
-// spec returns the held-interaction declaration for one method, or nil.
-func (h nativeHooks) interactionSpec(method string) *nativeInteractionSpec {
-	for i := range h.interactions {
-		if h.interactions[i].method == method {
-			return &h.interactions[i]
+type nativeInteractionSpecs []nativeInteractionSpec
+
+func (specs nativeInteractionSpecs) lookup(method string, _ map[string]any) *nativeInteractionSpec {
+	for i := range specs {
+		if specs[i].method == method {
+			return &specs[i]
 		}
 	}
 	return nil
@@ -829,53 +860,58 @@ type nativeHooks struct {
 	invalidMessage string
 	// The client-directed requests this transport holds for a user decision
 	// instead of answering inline.
-	interactions []nativeInteractionSpec
-	// observes reports whether one inbound non-request message is
-	// attributable to a delivered hold's continuation on this host - the fact
-	// that advances a delivered vote to observed. This is host knowledge the
-	// shared transport never guesses; nil keeps every hold honestly at
-	// delivered. Called with the interaction state locked, so it must not
-	// touch client state.
-	observes func(hold *nativePendingHold, message map[string]any) bool
+	interactions nativeInteractionSpecs
 
-	identify     func(c *nativeClient) any
-	envelope     func(value map[string]any) map[string]any
+	identify func(c *nativeClient) any
+	envelope func(value map[string]any) map[string]any
+	// evidence projects persisted events without changing the live response.
+	evidence     func(message map[string]any) map[string]any
 	respond      func(method string, params any) (*nativeReply, error)
 	classify     func(method string, errValue any, params map[string]any) error
 	notification func(message any)
-	// received records each original inbound frame, including held requests.
-	received func(message any)
+	// received observes each persisted inbound frame and can reject its facts.
+	received func(message any) error
+	// observeError keeps a turn-scoped diagnostic on the original protocol.
+	observeError func(params map[string]any) bool
+	// recordRequest retains selected original requests alongside their replies.
+	recordRequest func(message map[string]any) bool
+	// deferReverse lets the owner answer the original frame once its native
+	// identity has been acknowledged.
+	deferReverse func(message map[string]any) bool
 }
 
-func (h nativeHooks) closedKeyOr() string {
+// Owners replace per-turn callbacks on a live client from its request
+// goroutine, so these accessors read their one field through a pointer instead
+// of copying every hook on the reader goroutine.
+func (h *nativeHooks) closedKeyOr() string {
 	if h.closedKey != "" {
 		return h.closedKey
 	}
 	return "closed"
 }
 
-func (h nativeHooks) closedMessageOr() string {
+func (h *nativeHooks) closedMessageOr() string {
 	if h.closedMessage != "" {
 		return h.closedMessage
 	}
 	return "Native output closed"
 }
 
-func (h nativeHooks) invalidMessageOr() string {
+func (h *nativeHooks) invalidMessageOr() string {
 	if h.invalidMessage != "" {
 		return h.invalidMessage
 	}
 	return "Invalid native protocol output"
 }
 
-func (h nativeHooks) closeMethodOr() string {
+func (h *nativeHooks) closeMethodOr() string {
 	if h.closeMethod != "" {
 		return h.closeMethod
 	}
 	return "session/close"
 }
 
-func (h nativeHooks) defaultTimeoutOr() time.Duration {
+func (h *nativeHooks) defaultTimeoutOr() time.Duration {
 	if h.defaultTimeout > 0 {
 		return h.defaultTimeout
 	}
@@ -894,118 +930,99 @@ type nativePendingHold struct {
 	frameID any
 	params  map[string]any
 	spec    *nativeInteractionSpec
-	status  string // pending | delivered | observed | invalidated
+	// send returns an optional completion callback. It runs after receipt
+	// publication, with no answer or state lock held.
+	send    func(map[string]any) (func(error), error)
+	status  string // pending | delivered | invalidated
 	summary string
 	options any
 	// body is the spec-picked params payload the pending record persists
 	// verbatim (nil: none).
-	body map[string]any
-	// deliveredArrival is the message-arrival sequence at delivery time:
-	// only messages that arrived under a higher sequence are facts after
-	// the vote. Zero until delivered.
-	deliveredArrival   int64
+	body               map[string]any
 	actualAnswerDigest string
 	updatedAt          time.Time
 }
 
 // nativeAnswerPollInterval is how often a job process polls the answer file
-// while a native interaction is held. A variable only so tests can shorten it.
-var nativeAnswerPollInterval = 200 * time.Millisecond
+// while a native interaction is held.
+const nativeAnswerPollInterval = 200 * time.Millisecond
 
 // nativeConnectionGeneration counts native transports this process created:
 // the "连接代次" every pending record carries as the label of the connection
-// that held it. New answers carry the same connection value; answers without
-// that metadata remain a supported input format for the original sender.
+// that held it. Answers carry the same connection value.
 var nativeConnectionGeneration int64
 
 // nativeClient is one host process and the JSON request/reply loop over its
 // stdio.
 type nativeClient struct {
-	hooks        nativeHooks
-	directory    string
-	generation   int
-	counter      int
-	interactions []any
-	messages     *nativeQueue
-	errorsFile   *os.File
-	traceFile    *os.File
-	cmd          *exec.Cmd
-	stdin        io.WriteCloser
-	readerDone   chan struct{}
-	closeOnce    sync.Once
-	sendMu       sync.Mutex
-	// stateMu guards the held-interaction state and the interactions log.
-	stateMu       sync.Mutex
-	holdings      []*nativePendingHold
-	priorPendings []any
-	pendingsRead  bool
-	answerPoller  sync.Once
-	answerStop    chan struct{}
-	waitErr       error
-}
+	hooks      nativeHooks
+	directory  string
+	generation int
+	counter    int
+	messages   *nativeQueue
+	errorsFile *os.File
+	traceFile  *os.File
+	eventsFile *os.File
+	cmd        *exec.Cmd
+	settle     func() error
+	stdin      io.WriteCloser
+	readerDone chan struct{}
+	closeOnce  sync.Once
+	sendMu     sync.Mutex
+	// stateMu guards the held-interaction state.
+	stateMu      sync.Mutex
+	holdings     []*nativePendingHold
+	answerPoller sync.Once
+	answerStop   chan struct{}
+	waitErr      error
 
-// newNativeClient spawns the host process: cwd is the workspace, the
-// environment is the caller's own (never trimmed or extended), stderr appends
-// to host.stderr, native-process.json is written atomically with the child's
-// pid/pgid (pgid is null on Windows; the spawn never creates a new group so
-// the pgid is the caller's), and the read loop starts immediately.
-func newNativeClient(hooks nativeHooks, argv []string, workspace, directory string) (*nativeClient, error) {
-	return newNativeClientWithEnv(hooks, argv, workspace, directory, nil)
+	transientTurns int
 }
 
 // newNativeClientWithEnv layers the adapter’s bound environment over the caller’s.
 // Adapter values take precedence, including native configuration paths.
 func newNativeClientWithEnv(hooks nativeHooks, argv []string, workspace, directory string, environment map[string]string) (*nativeClient, error) {
-	c := &nativeClient{
-		hooks:      hooks,
-		directory:  directory,
-		generation: int(atomic.AddInt64(&nativeConnectionGeneration, 1)),
-		messages:   newNativeQueue(),
-		readerDone: make(chan struct{}),
-		answerStop: make(chan struct{}),
-	}
+	c := newNativeInteractionClient(directory)
+	c.hooks, c.messages, c.readerDone = hooks, newNativeQueue(), make(chan struct{})
+	var opened []io.Closer
+	success := false
+	defer func() {
+		if !success {
+			if c.cmd != nil && c.cmd.Process != nil {
+				_ = c.cmd.Process.Kill()
+				_ = c.cmd.Wait()
+				if c.settle != nil {
+					_ = c.settle()
+				}
+			}
+			for _, file := range opened {
+				_ = file.Close()
+			}
+		}
+	}()
 	var err error
 	c.errorsFile, err = os.OpenFile(filepath.Join(directory, "host.stderr"),
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s: %w", filepath.Join(directory, "host.stderr"), err)
 	}
+	opened = append(opened, c.errorsFile)
 	c.traceFile, err = os.OpenFile(filepath.Join(directory, "protocol.jsonl"),
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		c.errorsFile.Close()
 		return nil, fmt.Errorf("cannot open %s: %w", filepath.Join(directory, "protocol.jsonl"), err)
 	}
-	if workspace != "" {
-		info, statErr := os.Stat(workspace)
-		if statErr != nil {
-			c.errorsFile.Close()
-			c.traceFile.Close()
-			if os.IsNotExist(statErr) {
-				return nil, fmt.Errorf("workspace does not exist: %s", workspace)
-			}
-			return nil, fmt.Errorf("cannot stat workspace %s: %w", workspace, statErr)
-		}
-		if !info.IsDir() {
-			c.errorsFile.Close()
-			c.traceFile.Close()
-			return nil, fmt.Errorf("workspace is not a directory: %s", workspace)
-		}
-	}
+	opened = append(opened, c.traceFile)
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
-		c.errorsFile.Close()
-		c.traceFile.Close()
 		return nil, fmt.Errorf("cannot create the stdio pipes: %w", err)
 	}
+	opened = append(opened, stdinRead, stdinWrite)
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
-		stdinRead.Close()
-		stdinWrite.Close()
-		c.errorsFile.Close()
-		c.traceFile.Close()
 		return nil, fmt.Errorf("cannot create the stdio pipes: %w", err)
 	}
+	opened = append(opened, stdoutRead, stdoutWrite)
 	c.stdin = stdinWrite
 	c.cmd = exec.Command(argv[0], argv[1:]...)
 	c.cmd.Dir = workspace
@@ -1013,14 +1030,9 @@ func newNativeClientWithEnv(hooks nativeHooks, argv []string, workspace, directo
 	c.cmd.Stdin = stdinRead
 	c.cmd.Stdout = stdoutWrite
 	c.cmd.Stderr = c.errorsFile
-	if startErr := c.cmd.Start(); startErr != nil {
-		stdinRead.Close()
-		stdinWrite.Close()
-		stdoutRead.Close()
-		stdoutWrite.Close()
-		c.errorsFile.Close()
-		c.traceFile.Close()
-		return nil, fmt.Errorf("cannot start %s: %w", argv[0], startErr)
+	c.settle, err = startNativeChild(c.cmd)
+	if err != nil {
+		return nil, fmt.Errorf("cannot start %s: %w", argv[0], err)
 	}
 	// The child owns the other ends now.
 	stdinRead.Close()
@@ -1028,16 +1040,8 @@ func newNativeClientWithEnv(hooks nativeHooks, argv []string, workspace, directo
 
 	var pgid any
 	if runtime.GOOS != "windows" {
-		group, groupErr := nativeProcessGroupID(os.Getpid())
+		group, groupErr := proofcodec.NativeProcessGroupID(c.cmd.Process.Pid)
 		if groupErr != nil {
-			// The child inherits the caller's process group. If that group
-			// cannot be observed, terminate and reap the started child.
-			c.stdin.Close()
-			stdoutRead.Close()
-			_ = c.cmd.Process.Kill()
-			_, _ = c.cmd.Process.Wait()
-			c.errorsFile.Close()
-			c.traceFile.Close()
 			return nil, groupErr
 		}
 		pgid = group
@@ -1046,11 +1050,25 @@ func newNativeClientWithEnv(hooks nativeHooks, argv []string, workspace, directo
 		map[string]any{"pid": c.cmd.Process.Pid, "pgid": pgid}); err != nil {
 		return nil, err
 	}
+	c.eventsFile, err = os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	success = true
 	go func() {
 		defer close(c.readerDone)
+		defer stdoutRead.Close()
 		c.collect(stdoutRead)
 	}()
 	return c, nil
+}
+
+func newNativeInteractionClient(directory string) *nativeClient {
+	return &nativeClient{
+		directory:  directory,
+		generation: int(atomic.AddInt64(&nativeConnectionGeneration, 1)),
+		answerStop: make(chan struct{}),
+	}
 }
 
 // nextCounter is the default ident hook's counter, starting at 1.
@@ -1110,7 +1128,7 @@ func (c *nativeClient) traceLine(value any) {
 			record["method"] = method
 		}
 	}
-	text, err := CanonicalJSON(record)
+	text, err := proofcodec.CanonicalJSON(record)
 	if err != nil {
 		return
 	}
@@ -1140,12 +1158,17 @@ func (c *nativeClient) closureOf(message map[string]any) string {
 // interaction's reply from its own goroutine while the request loop may be
 // sending, and two interleaved lines would corrupt the stream.
 func (c *nativeClient) send(value map[string]any) error {
-	encoded, err := CanonicalJSON(value)
+	encoded, err := proofcodec.CanonicalBody(value)
 	if err != nil {
 		return err
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
+	if c.eventsFile != nil && c.hooks.recordRequest != nil && c.hooks.recordRequest(value) {
+		if err := json.NewEncoder(c.eventsFile).Encode(map[string]any{"request": json.RawMessage(encoded)}); err != nil {
+			return err
+		}
+	}
 	if _, err := c.stdin.Write(append(encoded, '\n')); err != nil {
 		return fmt.Errorf("cannot write to the host process stdin: %w", err)
 	}
@@ -1164,16 +1187,11 @@ func (c *nativeClient) frame(ident any, method string, params map[string]any) ma
 // errNativeTimedOut is the internal "queue stayed empty" sentinel; request
 // converts it into the observable timeout error.
 var errNativeTimedOut = errors.New("native message wait timed out")
+var errNativeOutputClosed = errors.New("native output closed")
 
-// receive pops one message, raising the closure error when the transport ended
-// and answering host→client requests inline (a reverse request is consumed,
-// never matched against a pending ident). A held interaction's request is
-// consumed the same way - no frame leaves, the pending record does - and a
-// later message advances a delivered interaction to observed only when it
-// arrived after the delivery and the host's own rule attributes it to that
-// hold (hooks.observes).
+// receive handles client-directed requests on their original connection.
 func (c *nativeClient) receive(wait *time.Duration) (any, error) {
-	message, arrival, ok := c.messages.get(wait)
+	message, ok := c.messages.get(wait)
 	if !ok {
 		return nil, errNativeTimedOut
 	}
@@ -1183,13 +1201,43 @@ func (c *nativeClient) receive(wait *time.Duration) (any, error) {
 			// are invalidated before the closure propagates, so the old
 			// option ids stop being authorized answers.
 			c.invalidatePendings("")
+			if reason == c.hooks.closedMessageOr() {
+				return nil, fmt.Errorf("%s: %w", c.blocked(reason), errNativeOutputClosed)
+			}
 			return nil, c.blocked(reason)
 		}
+		if c.eventsFile != nil {
+			evidence := object
+			if c.hooks.evidence != nil {
+				evidence = c.hooks.evidence(object)
+			}
+			if err := json.NewEncoder(c.eventsFile).Encode(evidence); err != nil {
+				return nil, err
+			}
+		}
+		if object["id"] == nil {
+			// Typed stream events carry their own diagnostics.
+			eventType, _ := object["type"].(string)
+			if !isLiveMethod(object["method"]) && object["error"] != nil &&
+				(eventType == "" || eventType == "error" || object["jsonrpc"] != nil) {
+				return nil, c.requestFailure("", object["error"], nil)
+			}
+			params := objectOrEmpty(object["params"])
+			if object["method"] == "error" && params["error"] != nil && params["willRetry"] != true &&
+				(c.hooks.observeError == nil || !c.hooks.observeError(params)) {
+				return nil, c.requestFailure("error", params["error"], params)
+			}
+		}
 		if c.hooks.received != nil {
-			c.hooks.received(message)
+			if err := c.hooks.received(message); err != nil {
+				return nil, err
+			}
 		}
 		if method, hasMethod := object["method"]; hasMethod && isLiveMethod(method) {
 			if _, hasID := object["id"]; hasID {
+				if c.hooks.deferReverse != nil && c.hooks.deferReverse(object) {
+					return message, nil
+				}
 				if err := c.answerReverse(object); err != nil {
 					return nil, err
 				}
@@ -1199,12 +1247,71 @@ func (c *nativeClient) receive(wait *time.Duration) (any, error) {
 		// Everything that is not a reverse request goes to the notification
 		// hook: notifications (a live method without an id) and plain
 		// responses alike.
-		c.observePendings(object, arrival)
 		if c.hooks.notification != nil {
 			c.hooks.notification(message)
 		}
 	}
 	return message, nil
+}
+
+func nativeRetryPrompt(platform, turn, reason string) string {
+	return "Continue the original task from its current progress. If its context has a ruling section, follow it. " + platform + " turn " + turn + " failed with this original error:\n" + reason
+}
+
+func nativeTurnTransportFailure(input string, err error) error {
+	if errors.Is(err, errNativeOutputClosed) {
+		return &nativeTurnError{turnID: input, err: err, failureClass: definition.FailureTransientEngine}
+	}
+	return err
+}
+
+// awaitTurnContinuation services native frames until the original failed turn
+// receives permission for one new input. A retry establishes upstream recovery
+// through its native receipt.
+func (c *nativeClient) awaitTurnContinuation(ctx context.Context, failure *nativeTurnError, services ExecutionServices) error {
+	if services.TurnBoundary == nil {
+		return fmt.Errorf("native turn continuation is unavailable")
+	}
+	claim, err := services.TurnBoundary(ctx, c.directory, workflow.ExecutionObservation{Kind: workflow.ExecutionTurnFailed, TurnID: failure.turnID})
+	if err != nil {
+		return err
+	}
+	var retryAt time.Time
+	if failure.failureClass == definition.FailureTransientEngine {
+		retryAt = time.Now().Add(time.Duration(min(c.transientTurns+1, nativeStartAttempts)) * nativeStartBackoff)
+	} else {
+		c.transientTurns = 0
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		wait := nativeAnswerPollInterval
+		if remaining := time.Until(retryAt); remaining > 0 {
+			wait = min(wait, remaining)
+		} else {
+			directive, err := claim()
+			if err != nil {
+				return err
+			}
+			switch directive.Disposition {
+			case workflow.ExecutionTurnResume:
+				if directive.RetryOf != failure.turnID || directive.Reason != failure.Error() {
+					return &bindingError{message: c.hooks.transportPrefix + ": retry differs from the original failed input"}
+				}
+				if failure.failureClass == definition.FailureTransientEngine {
+					c.transientTurns = min(c.transientTurns+1, nativeStartAttempts)
+				}
+				return nil
+			case workflow.ExecutionTurnWait, workflow.ExecutionTurnAwaitReceipt:
+			default:
+				return failure
+			}
+		}
+		if _, err := c.receive(&wait); err != nil && !errors.Is(err, errNativeTimedOut) {
+			return nativeTurnTransportFailure(failure.turnID, err)
+		}
+	}
 }
 
 // isLiveMethod reports a method value that names a client-directed request: a
@@ -1224,7 +1331,7 @@ func isLiveMethod(v any) bool {
 func (c *nativeClient) answerReverse(message map[string]any) error {
 	method := textOf(message["method"])
 	params := objectOrEmpty(message["params"])
-	if spec := c.hooks.interactionSpec(method); spec != nil {
+	if spec := c.hooks.interactions.lookup(method, params); spec != nil {
 		return c.holdInteraction(spec, message, params)
 	}
 	var reply *nativeReply
@@ -1250,10 +1357,16 @@ func (c *nativeClient) answerReverse(message map[string]any) error {
 	if c.hooks.envelope != nil {
 		frame = c.hooks.envelope(frame)
 	}
-	if err := c.send(frame); err != nil {
-		return err
+	writeErr := c.send(frame)
+	if reply.afterWrite != nil {
+		reply.afterWrite(writeErr)
 	}
-	c.appendInteraction(map[string]any{"method": method, "status": reply.status})
+	if writeErr != nil {
+		return writeErr
+	}
+	if reply.payload["error"] != nil || strings.Contains(reply.status, "unavailable") {
+		c.recordInteraction(map[string]any{"method": method, "status": reply.status})
+	}
 	return nil
 }
 
@@ -1268,7 +1381,7 @@ func nativeSerializeID(value any) string {
 	if text, ok := value.(string); ok {
 		return text
 	}
-	if encoded, err := CanonicalJSON(value); err == nil {
+	if encoded, err := proofcodec.CanonicalJSON(value); err == nil {
 		return string(encoded)
 	}
 	return fmt.Sprintf("%v", value)
@@ -1276,10 +1389,14 @@ func nativeSerializeID(value any) string {
 
 // holdInteraction records one client-directed request this transport holds for
 // a user decision: the pending file gains the request (status pending), the
-// interactions log gains its pending entry, the answer poller starts, and no
+// answer poller starts, and no
 // reply frame is sent. A re-announced request (same logical id, fresh frame
 // id) only re-aims the frame the eventual reply will answer.
 func (c *nativeClient) holdInteraction(spec *nativeInteractionSpec, message map[string]any, params map[string]any) error {
+	return c.holdInteractionWithReply(spec, message, params, nil)
+}
+
+func (c *nativeClient) holdInteractionWithReply(spec *nativeInteractionSpec, message map[string]any, params map[string]any, send func(map[string]any) (func(error), error)) error {
 	frameID, hasFrameID := message["id"]
 	if !hasFrameID {
 		frameID = nil
@@ -1288,9 +1405,22 @@ func (c *nativeClient) holdInteraction(spec *nativeInteractionSpec, message map[
 	if err != nil {
 		return err
 	}
+	unlock, err := lockNativeAnswer(c.directory)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	select {
+	case <-c.answerStop:
+		return fmt.Errorf("original native connection has ended")
+	default:
+	}
 	if hold := c.holdByIDLocked(requestID); hold != nil {
+		if send != nil || hold.send != nil {
+			return fmt.Errorf("original native request is already held or answered")
+		}
 		hold.frameID = frameID
 		hold.updatedAt = time.Now()
 		return c.writePendingsLocked()
@@ -1309,6 +1439,7 @@ func (c *nativeClient) holdInteraction(spec *nativeInteractionSpec, message map[
 		frameID:   frameID,
 		params:    params,
 		spec:      spec,
+		send:      send,
 		status:    "pending",
 		summary:   spec.summary(params),
 		options:   options,
@@ -1317,10 +1448,6 @@ func (c *nativeClient) holdInteraction(spec *nativeInteractionSpec, message map[
 	}
 	c.holdings = append(c.holdings, hold)
 	if err := c.writePendingsLocked(); err != nil {
-		return err
-	}
-	if err := c.appendInteractionLocked(map[string]any{
-		"request_id": requestID, "method": hold.method, "status": "pending"}); err != nil {
 		return err
 	}
 	// One poller per transport, started when there is finally something to
@@ -1363,129 +1490,153 @@ func (c *nativeClient) pollAnswers() {
 // deliverOneAnswer consumes at most one answer file and delivers it; false
 // means there was nothing (more) to consume.
 func (c *nativeClient) deliverOneAnswer() bool {
-	answerPath := filepath.Join(c.directory, "interaction-answer.json")
-	consumedPath := filepath.Join(c.directory, "interaction-answer.consumed.json")
-	// Consume by rename first: the decision is persisted in the answer file,
-	// and the rename makes one answer deliverable exactly once even if the
-	// poll tick races a second file.
-	if err := os.Rename(answerPath, consumedPath); err != nil {
-		return false
-	}
-	body, err := os.ReadFile(consumedPath)
-	if err != nil {
-		return true
-	}
-	value, err := decodeUniqueKeys(body)
-	if err != nil {
+	var hold *nativePendingHold
+	var answerDigest string
+	var transaction func()
+	var send func() (func(error), error)
+	consumed := func() bool {
+		unlock, err := lockNativeAnswer(c.directory)
+		if err != nil {
+			c.recordInteraction(map[string]any{"method": "native-answer", "status": "answer-lock-failed"})
+			return false
+		}
+		defer func() {
+			if unlock != nil {
+				unlock()
+			}
+		}()
+		select {
+		case <-c.answerStop:
+			return false
+		default:
+		}
+		answerPath := nativeAnswerPath(c.directory)
+		body, err := os.ReadFile(answerPath)
+		if err != nil {
+			return false
+		}
+		value, err := decodeUniqueKeys(body)
 		c.stateMu.Lock()
-		c.appendInteractionLocked(map[string]any{
-			"method": "native-answer", "status": "answer-refused-malformed"})
-		c.stateMu.Unlock()
+		defer c.stateMu.Unlock()
+		record, isObject := value.(map[string]any)
+		if err != nil || !isObject {
+			_ = os.Remove(answerPath)
+			c.recordInteraction(map[string]any{"method": "native-answer", "status": "answer-refused-malformed"})
+			return true
+		}
+		requestID, _ := record["request_id"].(string)
+		hold = c.holdByIDLocked(requestID)
+		ownsAnswer := hold != nil && hold.status == "pending" && proofcodec.ValuesEqual(record["connection"], c.generation)
+		if !ownsAnswer {
+			// A live transport may hold another call on this execution. Only its
+			// owner may claim the queued answer; a withdrawn reply is still archived.
+			pending, err := readNativePendings(c.directory)
+			if err != nil {
+				return false
+			}
+			for _, raw := range pending {
+				original := objectOrEmpty(raw)
+				if original["status"] == "pending" && original["request_id"] == requestID && proofcodec.ValuesEqual(original["connection"], record["connection"]) {
+					active, err := (nativeHeldQuestion{c.directory, original}).active()
+					if err != nil || active {
+						return false
+					}
+				}
+			}
+		}
+		consumedPath, err := proofcodec.NativeConsumedAnswerPath(c.directory, record)
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(consumedPath), 0700)
+		}
+		if err == nil {
+			// The original answer stays with its request while external hooks
+			// release the transaction to write their own stdout.
+			err = atomicfile.Replace(answerPath, consumedPath)
+		}
+		if err != nil {
+			c.recordInteraction(map[string]any{"method": "native-answer", "status": "answer-payload-failed", "error": err.Error()})
+			return false
+		}
+		if !ownsAnswer {
+			c.recordInteraction(map[string]any{
+				"request_id": requestID, "method": "native-answer", "status": "answer-refused-no-pending-request"})
+			return true
+		}
+		option, _ := getOrOf(record, "option", "").(string)
+		choice := nativeAnswerChoice{Cancel: getOf(record, "cancel") == true, Decline: getOf(record, "decline") == true, OptionID: option, Answers: getOf(record, "answers")}
+		payload, err := hold.spec.reply(hold.params, choice)
+		if err != nil {
+			c.recordInteraction(map[string]any{
+				"request_id": requestID, "method": hold.method, "status": "answer-refused-invalid-choice"})
+			return true
+		}
+		answerDigest, err = nativeAnswerDigest(record)
+		if err != nil {
+			c.recordInteraction(map[string]any{"request_id": requestID, "method": hold.method, "status": "answer-refused-malformed"})
+			return true
+		}
+		if original := hold.send; original != nil {
+			send = func() (func(error), error) { return original(payload) }
+		} else {
+			frame := map[string]any{"id": hold.frameID}
+			for key, value := range payload {
+				frame[key] = value
+			}
+			if c.hooks.envelope != nil {
+				frame = c.hooks.envelope(frame)
+			}
+			send = func() (func(error), error) { return nil, c.send(frame) }
+			transaction, unlock = unlock, nil
+		}
 		return true
+	}()
+	if !consumed || send == nil {
+		return consumed
 	}
-	record, isObject := value.(map[string]any)
-	if !isObject {
+	finish, err := send()
+	committed := func() error {
+		unlock := transaction
+		if unlock == nil {
+			var lockErr error
+			unlock, lockErr = lockNativeAnswer(c.directory)
+			if lockErr != nil {
+				c.recordInteraction(map[string]any{"method": "native-answer", "status": "answer-lock-failed"})
+				return lockErr
+			}
+		}
+		defer unlock()
 		c.stateMu.Lock()
-		c.appendInteractionLocked(map[string]any{
-			"method": "native-answer", "status": "answer-refused-malformed"})
-		c.stateMu.Unlock()
-		return true
+		defer c.stateMu.Unlock()
+		if err != nil {
+			// A failed attempt has no delivered digest. Connection invalidation
+			// independently retires its original hold.
+			c.recordInteraction(map[string]any{
+				"request_id": hold.requestID, "method": hold.method,
+				"status": "answer-send-failed", "connection": c.generation, "attemptedAnswerDigest": answerDigest, "error": err.Error()})
+			return err
+		}
+		// Successful delivery remains a fact even if that connection has closed.
+		hold.status = "delivered"
+		hold.actualAnswerDigest = answerDigest
+		hold.updatedAt = time.Now()
+		return c.writePendingsLocked()
+	}()
+	if finish != nil {
+		finish(committed)
 	}
-	requestID, _ := getOrOf(record, "request_id", "").(string)
-	option, _ := getOrOf(record, "option", "").(string)
-	choice := nativeAnswerChoice{Cancel: getOf(record, "cancel") == true, OptionID: option, Answers: getOf(record, "answers")}
-
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-	hold := c.holdByIDLocked(requestID)
-	if hold == nil || hold.status != "pending" || record["connection"] != nil && !valuesEqual(record["connection"], c.generation) {
-		// An answer names a request this connection never held, or one that
-		// already got its single vote: refused, recorded, and the wait for the
-		// real user decision continues.
-		c.appendInteractionLocked(map[string]any{
-			"request_id": requestID, "method": "native-answer",
-			"status": "answer-refused-no-pending-request"})
-		return true
-	}
-	payload, err := hold.spec.reply(hold.params, choice)
-	if err != nil {
-		c.appendInteractionLocked(map[string]any{
-			"request_id": requestID, "method": hold.method,
-			"status": "answer-refused-invalid-choice"})
-		return true
-	}
-	answerDigest, err := nativeAnswerDigest(record)
-	if err != nil {
-		c.appendInteractionLocked(map[string]any{"request_id": requestID, "method": hold.method, "status": "answer-refused-malformed"})
-		return true
-	}
-	frame := map[string]any{"id": hold.frameID}
-	for key, value := range payload {
-		frame[key] = value
-	}
-	if c.hooks.envelope != nil {
-		frame = c.hooks.envelope(frame)
-	}
-	// Sample before writing: a host can enqueue the reply's immediate
-	// continuation before stdin.Write returns.
-	deliveredArrival := c.messages.arrived()
-	err = c.send(frame)
-	if err != nil {
-		// The reply could not be delivered: the transport is dying and the
-		// next receive reports why. The hold stays pending, so the failure
-		// state is visible rather than laundered into a delivered vote.
-		c.appendInteractionLocked(map[string]any{
-			"request_id": requestID, "method": hold.method,
-			"status": "answer-send-failed", "connection": c.generation, "attemptedAnswerDigest": answerDigest})
-		return true
-	}
-	// Fact two of three: the vote was delivered to the original connection.
-	// (Fact one was the answer file; fact three - observed - lands when a
-	// message the host attributes to the held request arrives afterwards.)
-	hold.status = "delivered"
-	hold.actualAnswerDigest = answerDigest
-	hold.deliveredArrival = deliveredArrival
-	hold.updatedAt = time.Now()
-	if err := c.writePendingsLocked(); err != nil {
-		return true
-	}
-	c.setInteractionStatusLocked(requestID, "pending", "delivered")
-	_ = c.writeInteractionsLocked()
 	return true
 }
 
-// observePendings advances a delivered interaction to observed when the
-// inbound message both arrived after the delivery (a strictly later arrival
-// sequence) and is attributable to that hold's continuation by the host's own
-// rule (hooks.observes). The shared transport never guesses attribution, and
-// without a rule nothing becomes observed. A no-op unless something was
-// delivered.
-func (c *nativeClient) observePendings(message map[string]any, arrival int64) {
-	if c.hooks.observes == nil {
-		return
-	}
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-	changed := false
-	for _, hold := range c.holdings {
-		if hold.status == "delivered" && arrival > hold.deliveredArrival &&
-			c.hooks.observes(hold, message) {
-			hold.status = "observed"
-			hold.updatedAt = time.Now()
-			c.setInteractionStatusLocked(hold.requestID, "delivered", "observed")
-			changed = true
-		}
-	}
-	if changed {
-		_ = c.writePendingsLocked()
-		_ = c.writeInteractionsLocked()
-	}
-}
-
 // invalidatePendings withdraws the original request named by requestID, or
-// every pending interaction when requestID is empty because the connection is gone. Delivered and observed records keep
+// every pending interaction when requestID is empty because the connection is gone. Delivered records keep
 // their status because those responses reached their original connection.
 func (c *nativeClient) invalidatePendings(requestID string) {
+	unlock, err := lockNativeAnswer(c.directory)
+	if err != nil {
+		c.recordInteraction(map[string]any{"method": "native-answer", "status": "answer-lock-failed"})
+		return
+	}
+	defer unlock()
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	changed := false
@@ -1496,44 +1647,39 @@ func (c *nativeClient) invalidatePendings(requestID string) {
 		if hold.status == "pending" {
 			hold.status = "invalidated"
 			hold.updatedAt = time.Now()
-			c.setInteractionStatusLocked(hold.requestID, "pending", "invalidated")
 			changed = true
 		}
 	}
 	if changed {
 		_ = c.writePendingsLocked()
-		_ = c.writeInteractionsLocked()
 	}
 }
 
-// appendInteraction records one inline-answered reverse request with its
-// method and status.
-func (c *nativeClient) appendInteraction(entry map[string]any) {
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-	c.appendInteractionLocked(entry)
+// recordInteraction adds the transport's own response or delivery evidence.
+func (c *nativeClient) recordInteraction(entry map[string]any) {
+	_ = appendNativeInteraction(c.directory, entry)
 }
 
-func (c *nativeClient) appendInteractionLocked(entry map[string]any) error {
-	c.interactions = append(c.interactions, entry)
-	return writeAtomicJSON(filepath.Join(c.directory, "interaction-status.json"), c.interactions)
-}
-
-// setInteractionStatusLocked advances one held request's lifecycle entry in
-// this process's interactions log (the pending path's extension of the
-// mechanism: one entry per request, advanced through its lifecycle). Only an
-// entry in the expected prior stage matches, so a refused answer recorded for
-// the same request id is never rewritten into a lifecycle status.
-func (c *nativeClient) setInteractionStatusLocked(requestID, prior, status string) {
-	for _, entry := range c.interactions {
-		object, isObject := entry.(map[string]any)
-		if !isObject || !valuesEqual(object["request_id"], requestID) {
-			continue
-		}
-		if valuesEqual(object["status"], prior) {
-			object["status"] = status
-		}
+func nativeInteractionStatus(directory string) ([]any, error) {
+	value, err := readJSONFile(filepath.Join(directory, "interaction-status.json"))
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
+	return listOf(value), err
+}
+
+func appendNativeInteraction(directory string, entry map[string]any) error {
+	path := filepath.Join(directory, "interaction-status.json")
+	unlock, err := coordination.AcquirePathWaiting(path+".lock", "native interaction evidence")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	records, err := nativeInteractionStatus(directory)
+	if err != nil {
+		return err
+	}
+	return writeAtomicJSON(path, append(records, entry))
 }
 
 // pendingRecord is the on-disk shape of one held interaction
@@ -1577,30 +1723,23 @@ func nativePickParams(params map[string]any, keys ...string) map[string]any {
 	return picked
 }
 
-// writePendingsLocked rewrites interaction-pending.json: the records earlier
-// processes left behind stay as evidence, this connection's holds follow in
-// their current state.
+// writePendingsLocked preserves other connections' original evidence and
+// publishes this connection's current holds.
 func (c *nativeClient) writePendingsLocked() error {
-	if !c.pendingsRead {
-		c.pendingsRead = true
-		if value, err := readJSONFile(filepath.Join(c.directory, "interaction-pending.json")); err == nil {
-			if records, isList := value.([]any); isList {
-				c.priorPendings = records
-			}
+	current, err := readNativePendings(c.directory)
+	if err != nil {
+		return err
+	}
+	records := make([]any, 0, len(current)+len(c.holdings))
+	for _, raw := range current {
+		if !proofcodec.ValuesEqual(getOf(raw, "connection"), c.generation) || c.holdByIDLocked(textOf(getOf(raw, "request_id"))) == nil {
+			records = append(records, raw)
 		}
 	}
-	records := make([]any, 0, len(c.priorPendings)+len(c.holdings))
-	records = append(records, c.priorPendings...)
 	for _, hold := range c.holdings {
 		records = append(records, hold.pendingRecord(c.generation))
 	}
 	return writeAtomicJSON(filepath.Join(c.directory, "interaction-pending.json"), records)
-}
-
-// writeInteractionsLocked flushes the interactions log (kept for symmetry with
-// the append path; both write the same file).
-func (c *nativeClient) writeInteractionsLocked() error {
-	return writeAtomicJSON(filepath.Join(c.directory, "interaction-status.json"), c.interactions)
 }
 
 // nativeWaitDuration is the next receive's blocking budget: none for UNBOUNDED,
@@ -1661,25 +1800,13 @@ func (c *nativeClient) request(method string, params map[string]any, timeout ...
 			return nil, err
 		}
 		object, isObject := message.(map[string]any)
-		if !isObject || !valuesEqual(object["id"], ident) || isLiveMethod(object["method"]) {
+		if !isObject || !proofcodec.ValuesEqual(object["id"], ident) || isLiveMethod(object["method"]) {
 			continue
 		}
 		// JSON-RPC: an error member that is present and non-null is an error
 		// response, whatever its (degenerate) body.
 		if errorValue, present := object["error"]; present && errorValue != nil {
-			var specific error
-			if c.hooks.classify != nil {
-				specific = c.hooks.classify(method, errorValue, params)
-			}
-			if specific != nil {
-				return nil, specific
-			}
-			embedded, err := CanonicalJSON(errorValue)
-			if err != nil {
-				return nil, err
-			}
-			return nil, &blockedError{message: fmt.Sprintf(
-				"%s %s: %s", c.hooks.requestPrefix, method, string(embedded))}
+			return nil, c.requestFailure(method, errorValue, params)
 		}
 		if result, present := object["result"]; present {
 			return result, nil
@@ -1688,18 +1815,35 @@ func (c *nativeClient) request(method string, params map[string]any, timeout ...
 	}
 }
 
+// requestFailure preserves native classification and the complete error body.
+func (c *nativeClient) requestFailure(method string, value any, params map[string]any) error {
+	if c.hooks.classify != nil {
+		if specific := c.hooks.classify(method, value, params); specific != nil {
+			return specific
+		}
+	}
+	if malformed := nativeModelOutputFailure(c.hooks.requestPrefix, value); malformed != nil {
+		return malformed
+	}
+	embedded, err := proofcodec.CanonicalJSON(value)
+	if err != nil {
+		return err
+	}
+	return &blockedError{message: fmt.Sprintf("%s %s: %s", c.hooks.requestPrefix, method, string(embedded)), host: true}
+}
+
 // blocked prefixes a transport failure so evidence names the transport.
 func (c *nativeClient) blocked(text string) error {
 	message := text
 	if c.hooks.transportPrefix != "" {
 		message = c.hooks.transportPrefix + ": " + text
 	}
-	return &blockedError{message: message}
+	return &blockedError{message: message, host: true}
 }
 
 // timeoutError is the observable per-message/total timeout text.
 func (c *nativeClient) timeoutError(method string) error {
-	return &blockedError{message: fmt.Sprintf("%s_TIMEOUT: %s", c.hooks.requestPrefix, method)}
+	return &blockedError{message: fmt.Sprintf("%s_TIMEOUT: %s", c.hooks.requestPrefix, method), host: true}
 }
 
 // close ends the transport: close stdin, give the host 8s to exit on EOF,
@@ -1717,7 +1861,11 @@ func (c *nativeClient) close() error {
 		select {
 		case c.waitErr = <-waited:
 		case <-time.After(8 * time.Second):
-			_ = c.cmd.Process.Signal(syscall.SIGTERM)
+			if runtime.GOOS == "windows" {
+				_ = c.cmd.Process.Kill()
+			} else {
+				_ = c.cmd.Process.Signal(syscall.SIGTERM)
+			}
 			select {
 			case c.waitErr = <-waited:
 			case <-time.After(5 * time.Second):
@@ -1725,12 +1873,16 @@ func (c *nativeClient) close() error {
 				c.waitErr = <-waited
 			}
 		}
+		if c.settle != nil {
+			c.waitErr = errors.Join(c.waitErr, c.settle())
+		}
 		select {
 		case <-c.readerDone:
 		case <-time.After(2 * time.Second):
 		}
 		c.traceFile.Close()
 		c.errorsFile.Close()
+		c.eventsFile.Close()
 	})
 	return c.waitErr
 }
@@ -1769,19 +1921,11 @@ func readNativeLine(reader *bufio.Reader) (string, error) {
 	}
 }
 
-// nativeQueue preserves notification order while a response is pending. Each
-// item carries its receive sequence so consumers can distinguish new messages.
+// nativeQueue preserves notification order while a response is pending.
 type nativeQueue struct {
 	mu     sync.Mutex
-	items  []nativeQueueItem
+	items  []any
 	notify chan struct{}
-	seq    int64
-}
-
-// nativeQueueItem is one queued message with its arrival sequence.
-type nativeQueueItem struct {
-	value any
-	seq   int64
 }
 
 func newNativeQueue() *nativeQueue {
@@ -1790,44 +1934,41 @@ func newNativeQueue() *nativeQueue {
 
 func (q *nativeQueue) put(value any) {
 	q.mu.Lock()
-	q.seq++
-	q.items = append(q.items, nativeQueueItem{value: value, seq: q.seq})
-	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
+	defer q.mu.Unlock()
+	q.items = append(q.items, value)
+	if len(q.items) == 1 {
+		q.notify <- struct{}{}
 	}
 }
 
-// arrived is the sequence of the newest message so far: a message queued
-// under this number was already queued (or arriving with it) when the caller
-// looked, and only a higher sequence is strictly later.
-func (q *nativeQueue) arrived() int64 {
+func (q *nativeQueue) get(wait *time.Duration) (any, bool) {
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.seq
-}
-
-func (q *nativeQueue) get(wait *time.Duration) (any, int64, bool) {
-	for {
-		q.mu.Lock()
-		if len(q.items) > 0 {
-			item := q.items[0]
-			q.items = q.items[1:]
-			q.mu.Unlock()
-			return item.value, item.seq, true
-		}
+	if len(q.items) == 0 {
 		q.mu.Unlock()
-		if wait == nil {
-			<-q.notify
-			continue
+		var timeout <-chan time.Time
+		if wait != nil {
+			timeout = time.After(*wait)
 		}
 		select {
 		case <-q.notify:
-		case <-time.After(*wait):
-			return nil, 0, false
+		case <-timeout:
+			return nil, false
 		}
+		q.mu.Lock()
 	}
+	defer q.mu.Unlock()
+	// The sole reader may already have selected this notification.
+	select {
+	case <-q.notify:
+	default:
+	}
+	item := q.items[0]
+	q.items[0] = nil
+	q.items = q.items[1:]
+	if len(q.items) > 0 {
+		q.notify <- struct{}{}
+	}
+	return item, true
 }
 
 // intOf renders a decoded JSON number as an int (-1 when it is not one).
@@ -1850,28 +1991,71 @@ func floatOf(value any) float64 {
 	return 0
 }
 
-// Native subprocesses share the issued launch environment.
+// Native subprocesses share the issued launch environment. An empty value
+// for a host's own configuration key leaves that host on its default
+// directory: the ambient value is dropped and nothing is named instead.
 func nativeChildEnvironment(environment map[string]string) []string {
 	childEnv := os.Environ()
 	for key, value := range environment {
 		filtered := childEnv[:0]
 		for _, entry := range childEnv {
-			if !strings.HasPrefix(entry, key+"=") {
+			entryKey, _, _ := strings.Cut(entry, "=")
+			if entryKey != key && (runtime.GOOS != "windows" || !strings.EqualFold(entryKey, key)) {
 				filtered = append(filtered, entry)
 			}
 		}
-		childEnv = append(filtered, key+"="+value)
+		childEnv = filtered
+		if value != "" || !hostConfigurationKey(key) {
+			childEnv = append(childEnv, key+"="+value)
+		}
 	}
-	return childEnv
+	filtered := childEnv[:0]
+	for _, entry := range childEnv {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, supervisedProcessGroupEnv) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+// startNativeChild starts a platform program that ends with its task. On POSIX
+// a supervised one stays in the task's process group; any other gets its own.
+func startNativeChild(cmd *exec.Cmd) (settle func() error, err error) {
+	owned := runtime.GOOS == "windows" || os.Getenv(supervisedProcessGroupEnv) != "true"
+	if owned {
+		cmd.SysProcAttr = processowner.Attributes()
+	}
+	return startChild(cmd, owned)
+}
+
+func nativeCommand(argv []string, workspace string, environment map[string]string) *exec.Cmd {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir, cmd.Env = workspace, nativeChildEnvironment(environment)
+	ApplyNativeCommandLine(cmd)
+	return cmd
+}
+
+func hostConfigurationKey(key string) bool {
+	for _, descriptor := range host.All() {
+		if slices.Contains(descriptor.ConfigurationKeys, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // nativePackageRoot locates the package supplying the native host assets.
-func nativePackageRoot() (string, error) {
-	exe, err := os.Executable()
+func nativePackageRoot(directory string) (string, error) {
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
 	if err != nil {
 		return "", err
 	}
-	return filepath.Dir(filepath.Dir(exe)), nil
+	root, _ := getOf(request, "package_root").(string)
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("native request requires its admitted package root")
+	}
+	return root, nil
 }
 
 func sameKeySet(object map[string]any, names []string) bool {
@@ -1884,4 +2068,16 @@ func sameKeySet(object map[string]any, names []string) bool {
 		}
 	}
 	return true
+}
+
+func nativeEffects(directory string, raw []byte, services ExecutionServices) (any, error) {
+	facts, err := nativePathEvidence(directory, string(raw), false, services)
+	if err != nil || facts == nil {
+		return nil, err
+	}
+	body, err := proofcodec.CanonicalBody(facts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeNativeJSON(body)
 }

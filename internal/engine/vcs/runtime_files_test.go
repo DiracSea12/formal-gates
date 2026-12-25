@@ -27,7 +27,7 @@ func TestRegisteredRuntimeFilesPreserveUserAndTrackedChanges(t *testing.T) {
 			if err := p.VerifyReady(); err == nil {
 				t.Fatal("unbound names were treated as tool ownership")
 			}
-			inventory := RuntimeFiles{Files: []string{canonicalPath(filepath.Join(p.root, tool))}, EmptyDirectories: []string{canonicalPath(filepath.Join(p.root, resources))}}
+			inventory := RuntimeFiles{Files: []string{CanonicalPath(filepath.Join(p.root, tool))}, EmptyDirectories: []string{CanonicalPath(filepath.Join(p.root, resources))}}
 			p.WithRuntimeFiles(inventory)
 			for _, current := range []*Provider{p, p.At(p.root)} {
 				if err := current.VerifyReady(); err != nil {
@@ -56,7 +56,7 @@ func TestRegisteredRuntimeFilesPreserveUserAndTrackedChanges(t *testing.T) {
 			if err := p.Track(users); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("declared user delivery"); err != nil {
+			if err := p.Commit("declared user delivery", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			head, err := p.Resolve()
@@ -90,7 +90,7 @@ func TestRegisteredRuntimeFilesPreserveUserAndTrackedChanges(t *testing.T) {
 			if err := p.Track([]string{tool}); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("tracked installation fixture"); err != nil {
+			if err := p.Commit("tracked installation fixture", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			if name == "p4" {
@@ -118,6 +118,30 @@ func TestRegisteredRuntimeFilesPreserveUserAndTrackedChanges(t *testing.T) {
 				t.Fatalf("same name in independent workspace hidden: %v %v", leaves, err)
 			}
 		})
+	}
+}
+
+func TestInstalledPackageCoversItsPresentFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	directory := filepath.Join(root, ".claude", "skills", "formal-gates")
+	installed, beside := filepath.Join(directory, "SKILL.md"), directory+"-notes.md"
+	for _, path := range []string{installed, beside} {
+		writeRuntimeStatusFile(t, root, filepath.ToSlash(path[len(root)+1:]), "content\n")
+	}
+	files := RuntimeFiles{Packages: []string{CanonicalPath(directory)}}
+	generated := filepath.Join(directory, "types", "index.d.ts")
+	if !files.ContainsFile(installed) || files.ContainsFile(generated) || files.ContainsFile(beside) || files.ContainsFile(directory) || files.ContainsFile(filepath.Dir(directory)) {
+		t.Fatal("the installed package does not cover exactly its present files")
+	}
+	// The host adds files to an installed package and the user removes a gate
+	// without publishing a registration; the same inventory follows both.
+	writeRuntimeStatusFile(t, root, filepath.ToSlash(generated[len(root)+1:]), "export {}\n")
+	if err := os.Remove(installed); err != nil {
+		t.Fatal(err)
+	}
+	if !files.ContainsFile(generated) || files.ContainsFile(installed) {
+		t.Fatal("the inventory kept an earlier listing of the installed package")
 	}
 }
 

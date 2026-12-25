@@ -1,37 +1,60 @@
 package cli
 
 import (
-	"bytes"
+	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"formal-gates/internal/prompts"
+	"formal-gates/internal/installation"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/prompts"
+	"formal-gates/internal/settings"
 	"formal-gates/internal/validate"
+	"formal-gates/internal/validate/canary"
 )
 
 // IO carries one command's streams. When a host serves the command it also
 // carries that host's connection and the direct exchange with the user.
 type IO struct {
-	Stdin          io.Reader
-	Stdout, Stderr io.Writer
-	Context        context.Context
+	Application         app.Dependencies
+	Services            harness.ExecutionServices
+	Stdin               io.Reader
+	Stdout, Stderr      io.Writer
+	Context             context.Context
+	consumerContext     context.Context
+	consumerWaits       *sync.WaitGroup
+	consumerRuns        *sync.Map
+	consumerOwnRun      func(string, string) bool
+	consumerOwner       func(string, uint64, bool)
+	consumerRequests    <-chan app.AdvanceRequest
+	consumerResponse    *workflowResponse
+	consumerObserveOnly bool
+	consumerClaimOnly   bool
+	consumerWake        []workflow.ExecutionRef
+	holdInteraction     func()
+	installedResume     func(context.Context, installedWorkflow) (workflowConsumption, error)
+
+	// consumerDetached marks a consumer that outlives its foreground call.
+	consumerDetached bool
 
 	// The serving host's connection: how the program asks the user and the
 	// host for decisions, and who is calling.
@@ -41,38 +64,51 @@ type IO struct {
 	nativeForm func(any) error
 	// Worker permission decisions belong to the specific native request, not
 	// the permission that allowed the containing drive tool call.
-	nativePermission func(any) error
 	// The same host connection can bind native waits to each child consumer.
-	nativeConfirmation   func(context.Context) func(any) error
+	nativeConfirmation   func(context.Context, string, any) error
 	nativeChild          func(context.Context, any) (json.RawMessage, error)
 	nativeChildAvailable func(string) bool
+	nativeChildStart     func() bool
+	nativeWake           func(context.Context, app.NativeStartRequirement) error
 	nativeControl        func(context.Context, any) (json.RawMessage, error)
+	nativeCommand        func(context.Context, any) error
 	// confirmationChannel records conversational startup or the serving host's
 	// channel for control decisions and native answers.
 	confirmationChannel host.ConfirmationChannel
-	owner               *facade.OwnerBinding
+	owner               *app.OwnerBinding
 	nativeSource        *workflowNativeSource
-	nativeTurn          string
+	nativeCall          *host.Call
 	nativeMetadata      json.RawMessage
+	nativeTool          string
+	nativeArguments     json.RawMessage
+	startSourceRoot     string
 
 	// Direct exchange with the user: the terminal, streamed review output, and
 	// delivery of the user's replies. userReply is shared by pointer so the
 	// answer captured deep in a call reaches the result that call returns;
 	// presentation lists the replies the caller has already shown.
-	terminal     *workflowTerminal
-	terminalHeld bool
-	reviewOutput func(string) error
-	userReply    *workflowUserReply
-	replyRoot    string
-	presentation []workflowPresentation
+	terminal           *workflowTerminal
+	terminalHeld       bool
+	reviewOutput       func(string) error
+	userReply          *workflowUserReply
+	replyRoot          string
+	groupDigest        string
+	show               workflowReplyInput
+	reopened           bool
+	reopen             string
+	presentation       workflowPresentation
+	inlineConfirmation *workflowInlineConfirmation
+	// hostFacts receives what a host script acts on, beside the printed text.
+	hostFacts *workflowHostFacts
 
-	panelCtl *panelController
+	panelCtl          *panelController
+	servingExecutable os.FileInfo
 }
 
 // feedbackInChat reports a host connection that answers in its conversation,
 // so feedback goes to the caller to present there instead of to a terminal.
 func (streams IO) feedbackInChat() bool {
-	return streams.nativeForm != nil || streams.nativeConfirmation != nil || workflowCodeModeConfirmation(streams)
+	return streams.nativeTool != "" || streams.nativeForm != nil || streams.nativeConfirmation != nil || workflowCodeModeConfirmation(streams)
 }
 
 func Run(program string, args []string, streams IO) int {
@@ -87,7 +123,7 @@ func Run(program string, args []string, streams IO) int {
 	}
 	code, err := run(program, args, streams)
 	if err != nil {
-		var lockErr *validate.LockHeldError
+		var lockErr *installation.LockHeldError
 		if errors.As(err, &lockErr) {
 			_, _ = printJSON(streams.Stdout, map[string]any{
 				"code": "LOCK_HELD", "operation": lockErr.Operation,
@@ -95,25 +131,9 @@ func Run(program string, args []string, streams IO) int {
 			})
 			return code
 		}
-		fmt.Fprintln(streams.Stderr, err)
+		fmt.Fprintln(streams.Stderr, shellAccessError(args, streams, err))
 	}
 	return code
-}
-
-func operationError(streams IO, err error) (int, error) {
-	var lockErr *validate.LockHeldError
-	if !errors.As(err, &lockErr) {
-		return 1, err
-	}
-	if _, printErr := printJSON(streams.Stdout, map[string]any{
-		"code":      "LOCK_HELD",
-		"operation": lockErr.Operation,
-		"path":      lockErr.Path,
-		"message":   lockErr.Error(),
-	}); printErr != nil {
-		return 1, printErr
-	}
-	return 1, nil
 }
 
 func run(program string, args []string, streams IO) (int, error) {
@@ -179,28 +199,20 @@ func runPackage(args []string, streams IO) (int, error) {
 		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 			return code, err
 		}
-		result := validate.Package(*root)
+		receipt, result := installation.ValidatePackage(*root)
 		code, err := printValidationResult(streams.Stdout, "package", result)
 		if code != 0 || err != nil {
 			return code, err
-		}
-		receipt, receiptErr := validate.PackageReceipt(*root)
-		if receiptErr != nil {
-			return 1, receiptErr
 		}
 		if strings.TrimSpace(*installed) != "" || strings.TrimSpace(*vcs) != "" || len(pathFlags) != 0 {
 			if strings.TrimSpace(*installed) == "" || strings.TrimSpace(*vcs) == "" {
 				return 1, fmt.Errorf("package validate identity output requires --installed-target and --vcs-identity together")
 			}
-			canonical := map[string]string{}
-			for _, item := range pathFlags {
-				parts := strings.SplitN(item, "=", 2)
-				if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-					return 1, fmt.Errorf("--path must use name=PATH")
-				}
-				canonical[parts[0]] = parts[1]
+			canonical, err := parseNamedPaths(pathFlags)
+			if err != nil {
+				return 1, err
 			}
-			baseline, baselineErr := validate.BuildBaselineReceipt(*vcs, *root, *installed, canonical)
+			baseline, baselineErr := receipt.Baseline(*vcs, *installed, canonical)
 			if baselineErr != nil {
 				return 1, baselineErr
 			}
@@ -209,7 +221,6 @@ func runPackage(args []string, streams IO) (int, error) {
 			receipt.VCSIdentity = baseline.VCSIdentity
 			receipt.Disjoint = baseline.Disjoint
 			receipt.CanonicalPaths = baseline.CanonicalPaths
-			receipt.DisjointProof = baseline.DisjointProof
 			receipt.PathIdentities = baseline.PathIdentities
 			receipt.HookConfigDigest = baseline.HookConfigDigest
 			receipt.ManagedRuleDigest = baseline.ManagedRuleDigest
@@ -222,6 +233,7 @@ func runPackage(args []string, streams IO) (int, error) {
 			return code, err
 		}
 		candidates, err := prompts.PackageRouteCandidates(*root)
+		candidates = append(slices.Clone(settings.QAModes), candidates...)
 		return printValue(streams.Stdout, candidates, err)
 	case "baseline":
 		fs := newFlagSet("package baseline", streams)
@@ -237,17 +249,13 @@ func runPackage(args []string, streams IO) (int, error) {
 		if strings.TrimSpace(*vcs) == "" || strings.TrimSpace(*output) == "" {
 			return 1, fmt.Errorf("package baseline requires --vcs-identity and --output")
 		}
-		canonical := map[string]string{}
-		for _, item := range pathFlags {
-			parts := strings.SplitN(item, "=", 2)
-			if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-				return 1, fmt.Errorf("--path must use name=PATH")
-			}
-			canonical[parts[0]] = parts[1]
+		canonical, err := parseNamedPaths(pathFlags)
+		if err != nil {
+			return 1, err
 		}
-		receipt, err := validate.BuildBaselineReceipt(*vcs, *root, *installed, canonical)
+		receipt, err := installation.BuildBaselineReceipt(*vcs, *root, *installed, canonical)
 		if err == nil {
-			err = validate.WriteBaselineReceipt(*output, receipt)
+			err = installation.WriteBaselineReceipt(*output, receipt)
 		}
 		return printValue(streams.Stdout, receipt, err)
 	default:
@@ -272,7 +280,7 @@ func runRegistry(args []string, streams IO) (int, error) {
 		if strings.TrimSpace(*path) == "" || strings.TrimSpace(*recordID) == "" {
 			return 1, fmt.Errorf("registry admit requires --path and --record-id")
 		}
-		receipt, err := validate.AdmitRegistry(*path, *recordID)
+		receipt, err := installation.AdmitRegistry(*path, *recordID)
 		if printCode, printErr := printValue(streams.Stdout, receipt, err); printErr != nil {
 			return printCode, printErr
 		}
@@ -286,7 +294,7 @@ func runRegistry(args []string, streams IO) (int, error) {
 		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 			return code, err
 		}
-		doc, err := validate.LoadRegistry(*path)
+		doc, err := installation.LoadRegistry(*path)
 		return printValue(streams.Stdout, doc, err)
 	default:
 		return 1, fmt.Errorf("unknown registry subcommand: %s", subcommand)
@@ -294,6 +302,12 @@ func runRegistry(args []string, streams IO) (int, error) {
 }
 
 func runInstall(args []string, streams IO) (int, error) {
+	if len(args) == 3 && args[0] == "check-run" {
+		if err := app.CheckInstallationUpgrade(args[1], args[2]); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	}
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(streams.Stderr)
 	source := fs.String("source", "", "formal-gates source directory")
@@ -301,9 +315,11 @@ func runInstall(args []string, streams IO) (int, error) {
 	scope := fs.String("scope", "", "install scope: global or project")
 	project := fs.String("project", "", "project path for project installs")
 	releaseRoot := fs.String("release-root", "", "native transaction release root (bootstrap use)")
-	binaryTarget := fs.String("binary-target", "", "native transaction executable target (bootstrap use)")
+	binaryTarget := fs.String("binary-target", "", "stable launcher path (use the registered path for an upgrade)")
+	printLauncher := fs.Bool("print-launcher", false, "print the selected target's stable launcher without changing the installation")
 	bootstrap := fs.Bool("bootstrap", false, "register the selected target in the installation registry without installing runtime files")
 	force := fs.Bool("force", false, "replace an existing target")
+	upgradeRuns := fs.Bool("upgrade-runs", false, "request a user-confirmed compatible upgrade of unfinished runs")
 	skipHooks := fs.Bool("skip-hooks", false, "install without changing native host hooks")
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
@@ -311,13 +327,42 @@ func runInstall(args []string, streams IO) (int, error) {
 	if fs.NArg() != 0 {
 		return 1, fmt.Errorf("install does not accept positional arguments")
 	}
-	options := validate.InstallOptions{Source: *source, Host: *host, Scope: *scope, Project: *project, ReleaseRoot: *releaseRoot, BinaryTarget: *binaryTarget, Bootstrap: *bootstrap, Force: *force, SkipHooks: *skipHooks}
-	if err := validate.RequireInstallLauncher(options); err != nil {
-		return operationError(streams, err)
+	options := installation.InstallOptions{Context: streams.Context, Source: *source, Host: *host, Scope: *scope, Project: *project, ReleaseRoot: *releaseRoot, BinaryTarget: *binaryTarget, Bootstrap: *bootstrap, UpgradeRuns: *upgradeRuns, Force: *force, SkipHooks: *skipHooks}
+	if *printLauncher {
+		path, err := installation.ResolveInstallLauncher(options)
+		if err != nil {
+			return 1, err
+		}
+		if _, err := fmt.Fprintln(streams.Stdout, path); err != nil {
+			return 1, err
+		}
+		return 0, nil
 	}
-	report, err := validate.Install(options)
+	if input, ok := streams.Stdin.(*os.File); options.UpgradeRuns && ok && userTerminal(input) {
+		options.ConfirmUpgrade = func(candidate installation.InstallUpgradeCandidate) error {
+			fmt.Fprintln(streams.Stderr, "本次兼容升级影响以下未结束的 run：")
+			for _, run := range candidate.Runs {
+				fmt.Fprintln(streams.Stderr, run.RunID+": "+run.Path)
+			}
+			fmt.Fprintln(streams.Stderr, "兼容升级会保留这些 run 的任务和材料，并绑定新安装凭据。确认升级请输入 upgrade；拒绝或取消不执行：")
+			answer, err := bufio.NewReader(input).ReadString('\n')
+			if err != nil || strings.TrimSpace(answer) != "upgrade" {
+				return fmt.Errorf("INSTALL_UPGRADE_CANCELLED: 用户未确认；未更改安装或 run")
+			}
+			return nil
+		}
+	}
+	if err := installation.RequireInstallLauncher(options); err != nil {
+		return 1, err
+	}
+	_, executable := workflowExecutable()
+	report, err := installation.Install(options)
 	if err != nil {
-		return operationError(streams, err)
+		var required *installation.InstallUpgradeRequired
+		if errors.As(err, &required) {
+			return saveInstallUpgrade(streams, required.Candidate)
+		}
+		return 1, err
 	}
 	for _, target := range report.Targets {
 		fmt.Fprintf(streams.Stdout, "formal-gates installed for %s: %s\n", target.Host, target.TargetPath)
@@ -331,6 +376,9 @@ func runInstall(args []string, streams IO) (int, error) {
 	// Keep the friendly lines above for interactive bootstrap users, and also
 	// emit the complete immutable receipt so callers can bind source/installed
 	// digests, manifests and hook/rule paths without scraping prose.
+	if len(report.ReboundRuns) != 0 {
+		return printInstallContinuation(streams, report, executable)
+	}
 	if _, printErr := printJSON(streams.Stdout, report); printErr != nil {
 		return 1, printErr
 	}
@@ -349,13 +397,13 @@ func runUninstall(args []string, streams IO) (int, error) {
 	if fs.NArg() != 0 {
 		return 1, fmt.Errorf("uninstall does not accept positional arguments")
 	}
-	options := validate.UninstallOptions{Host: *host, Scope: *scope, Project: *project}
-	if err := validate.RequireUninstallLauncher(options); err != nil {
+	options := installation.UninstallOptions{Host: *host, Scope: *scope, Project: *project}
+	if err := installation.RequireUninstallLauncher(options); err != nil {
 		return 1, err
 	}
-	report, err := validate.Uninstall(options)
+	report, err := installation.Uninstall(options)
 	if err != nil {
-		return operationError(streams, err)
+		return 1, err
 	}
 	for _, target := range report.Targets {
 		fmt.Fprintf(streams.Stdout, "formal-gates uninstalled for %s: %s\n", target.Host, target.TargetPath)
@@ -371,7 +419,7 @@ func runUninstall(args []string, streams IO) (int, error) {
 
 func runWorkflow(program string, args []string, streams IO) (int, error) {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") && !isHelpArg(args[0]) {
-		return 1, fmt.Errorf("workflow subcommand is required (start|drive|submit|show|status|next|diagnose|guard-preview|progress|message|handoff|replan|serve|select|worker|execution-options)")
+		return 1, fmt.Errorf("workflow subcommand is required (%s)", workflowCommandNames())
 	}
 	if isHelpArg(args[0]) {
 		printWorkflowUsage(streams.Stdout, program)
@@ -384,20 +432,28 @@ func runWorkflow(program string, args []string, streams IO) (int, error) {
 }
 
 var workflowSubcommands = map[string]func([]string, IO) (int, error){
+	"repair":            runWorkflowRepair,
 	"select":            runWorkflowSelect,
+	"events":            runWorkflowEvents,
 	"worker":            runWorkflowWorker,
 	"execution-options": runWorkflowExecutionOptions,
-	"replan":            runWorkflowReplan, "handoff": runWorkflowHandoff, "message": runWorkflowMessage, "progress": runWorkflowProgress, "start": runWorkflowStart, "drive": runWorkflowDrive, "submit": runWorkflowSubmit, "show": runWorkflowShow, "status": runWorkflowStatus, "next": runWorkflowNext, "diagnose": runWorkflowDiagnose, "guard-preview": runWorkflowGuardPreview, "serve": runWorkflowServe,
+	"show": func(args []string, streams IO) (int, error) {
+		return runWorkflowDisplay("workflow show", args, streams)
+	},
+	"status": func(args []string, streams IO) (int, error) {
+		return runWorkflowDisplay("workflow status", args, streams)
+	},
+	"replan": runWorkflowReplan, "handoff": runWorkflowHandoff, "message": runWorkflowMessage, "progress": runWorkflowProgress, "start": runWorkflowStart, "drive": runWorkflowDrive, "submit": runWorkflowSubmit, "next": runWorkflowNext, "diagnose": runWorkflowDiagnose, "guard-preview": runWorkflowGuardPreview, "serve": runWorkflowServe,
 }
 
-func runWorkflowStart(args []string, streams IO) (int, error) {
+func runWorkflowStart(args []string, streams IO) (code int, err error) {
 	fs := newFlagSet("workflow start", streams)
 	machine := fs.Bool("machine", false, "print the complete program projection for machine consumers")
 	root, pkg := rootFlags(fs)
-	runID := fs.String("run-id", "", "current engine run id")
-	vcsName := fs.String("vcs", "", "external VCS name")
-	base := fs.String("base-snapshot", "", "native base identity for the run")
-	configuration := fs.String("configuration", "", "saved configuration name or position for this run; omitted uses the active default")
+	runID := fs.String("run-id", "", "id for the new run; omitted generates one")
+	vcsName := fs.String("vcs", "", "git, svn or p4; omitted uses the working copy rooted at the project")
+	base := fs.String("base-snapshot", "", "revision the run starts from; omitted uses the current one")
+	configuration := fs.String("configuration", "", "saved configuration name or position for this run; omitted uses the intake's recorded choice")
 	intakePath := fs.String("intake-receipt", "", "program integration: exact original intake candidate file")
 	intakeChoice := fs.Int("intake", 0, "original displayed intake candidate position")
 	document := fs.Int("document", 0, "original displayed requirement document or material position")
@@ -426,45 +482,80 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 	}
 	if *precheck {
 		if *listMaterials {
-			return printIntakeMaterials(*root, streams.Stdout)
+			return printIntakeMaterials(*root, *vcsName, streams.Stdout)
 		}
-		selected, err := selectIntakeDocuments(*root, requirementPath, *document, solutionPath, *solutionDocument, &artifacts, artifactDocuments, streams.Stdout)
+		native, err := vcs.Select(*root, *vcsName, nil)
+		if err != nil {
+			return 1, fmt.Errorf("workflow precheck: %w", err)
+		}
+		selected, err := selectIntakeDocuments(*root, native, requirementPath, *document, solutionPath, *solutionDocument, &artifacts, artifactDocuments, streams.Stdout)
 		if err != nil {
 			return 1, err
 		}
 		if !selected {
 			return 0, nil
 		}
-		preview, err := facade.PrepareIntake(*root, *requirementPath, *solutionPath, artifacts, false)
+		workspace, err := filepath.Abs(*root)
 		if err != nil {
 			return 1, err
 		}
-		if err := facade.IdentifyIntake(&preview.IntakeCandidate); err != nil {
+		home, err := os.UserHomeDir()
+		if err != nil {
 			return 1, err
+		}
+		project, err := settings.Load(workspace, home)
+		if err != nil {
+			return 1, err
+		}
+		caller, _ := workflowCaller(streams)
+		if confined, err := streams.Application.ShellConfined(caller, project.Values, workspace); err != nil {
+			return 1, err
+		} else if confined {
+			return 1, fmt.Errorf("HOST_SANDBOX_CONFINED: this shell runs inside the host sandbox and cannot commit intake materials or open the panel; call the MCP tool precheck_intake for the same materials")
+		}
+		runtimeFiles, err := installation.PrecheckRuntimeFiles(*root, packageRoot)
+		if err != nil {
+			return 1, err
+		}
+		provider := vcs.NewNative(*root, native, nil).WithRuntimeFiles(lifecycle.VCSRuntimeFiles(runtimeFiles))
+		// Resolve validates the working root and its committed HEAD before readiness.
+		current, err := provider.Resolve()
+		if err != nil {
+			return 1, fmt.Errorf("workflow precheck: %w", err)
+		}
+		baseline := *base
+		if baseline != "" {
+			if baseline, err = provider.BindIdentity(baseline); err != nil {
+				return 1, fmt.Errorf("workflow precheck: %w", err)
+			}
+			if err := provider.IsAncestorOrEqual(baseline, current); err != nil {
+				return 1, fmt.Errorf("workflow precheck: base snapshot %s: %w", baseline, err)
+			}
+		}
+		preview, err := app.PrepareIntake(*root, *requirementPath, *solutionPath, artifacts, *clarificationComplete)
+		if err != nil {
+			return 1, err
+		}
+		if err := app.BindIntakeSource(&preview.IntakeCandidate, native, baseline); err != nil {
+			return 1, err
+		}
+		if err := commitIntakeMaterials(provider, preview.IntakeCandidate); err != nil {
+			return 1, fmt.Errorf("workflow precheck: %w", err)
+		}
+		if err := provider.VerifyReady(); err != nil {
+			return 1, fmt.Errorf("workflow precheck: %w", err)
 		}
 		if *clarificationComplete {
-			if err := facade.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
+			if err := app.CompleteIntakeClarification(&preview.IntakeCandidate); err != nil {
 				return 1, err
 			}
 		}
-		position := 0
-		if *saveCandidate != "" {
-			err = saveWorkflowCandidate(*saveCandidate, preview.IntakeCandidate)
-		} else {
-			position, err = facade.SaveOriginalCandidate(workflowPayloadDirectory(*root, "", "intake"), preview.IntakeCandidate)
-		}
+		candidatePath, position, reused, err := publishIntakePreview(*root, *saveCandidate, &preview)
 		if err != nil {
 			return 1, err
 		}
-		if streams.Stderr != nil {
-			fmt.Fprintf(streams.Stderr, "已绑定需求文档：%s\n", preview.IntakeCandidate.RequirementSource)
-		}
-		candidatePath := *saveCandidate
-		if candidatePath == "" {
-			candidatePath, _, err = selectOriginalPayload(workflowPayloadDirectory(*root, "", "intake"), position, io.Discard)
-			if err != nil {
-				return 1, err
-			}
+		if reused {
+			return printRepeatedIntakePreview(streams, *root, candidatePath, preview, position)
 		}
 		return printInitialIntakePreview(streams, *root, candidatePath, preview, position, *clarificationComplete, packageRoot)
 	}
@@ -490,41 +581,104 @@ func runWorkflowStart(args []string, streams IO) (int, error) {
 	}
 	receipt.Confirmation = string(host.ConfirmationConversation)
 	if strings.TrimSpace(*runID) == "" {
-		return 1, fmt.Errorf("workflow start requires --run-id")
+		var identity [16]byte
+		if _, err := rand.Read(identity[:]); err != nil {
+			return 1, err
+		}
+		*runID = fmt.Sprintf("run-%x", identity)
 	}
-	admission, err := validate.ResolveEngineAdmission(*root, packageRoot)
+	defer func() {
+		if err == nil {
+			return
+		}
+		if selection, checkErr := app.CheckIntakeSelection(*root, *intakePath, "", ""); checkErr == nil {
+			err = fmt.Errorf("%w\n没有创建 run，选择已保留，处理好上面的问题后再启动一次即可。%s", err, intakeSelectedText(streams, selection.Configuration, *intakeChoice))
+		}
+	}()
+	launcher, err := streams.activateWorkflowInstallation("")
 	if err != nil {
 		return 1, err
 	}
-	effective, err := facade.StartConfiguration(*root, *configuration)
-	if err != nil {
-		return 1, err
-	}
-	if err := facade.ValidateStartConfiguration(effective.Configuration); err != nil {
-		return 1, err
-	}
-	baseIdentity := *base
-	if baseIdentity == "" {
-		baseIdentity, err = vcs.NewNative(*root, *vcsName, nil).Resolve()
+	provider, controller := streams.workflowStartController()
+	crossProject := false
+	if packageRoot != "" && provider != "" && streams.startSourceRoot != "" && !vcs.SamePath(*root, streams.startSourceRoot) {
+		original, err := installation.ResolveHostedEngineAdmission(streams.startSourceRoot, packageRoot, provider)
 		if err != nil {
 			return 1, err
 		}
+		if original.Provider != provider || !vcs.SamePath(original.Target, packageRoot) {
+			return 1, fmt.Errorf("UNREGISTERED_INSTALL: the serving package must belong to the original host")
+		}
+		if original.Scope == "project" {
+			crossProject, packageRoot = true, ""
+		}
 	}
-	var owner facade.OwnerBinding
+	admission, err := installation.ResolveHostedEngineAdmission(*root, packageRoot, provider)
+	if err != nil {
+		return 1, err
+	}
+	if crossProject && admission.Scope != "project" {
+		return 1, fmt.Errorf("UNREGISTERED_INSTALL: the requested project must have its own registered installation")
+	}
+	if controller.Provider != "" && controller.Provider != admission.Provider {
+		return 1, fmt.Errorf("UNREGISTERED_INSTALL: the startup package differs from the controlling host")
+	}
+	if launcher != "" {
+		return streams.handoffWorkflowCommand(admission.LauncherPath, "start", args)
+	}
+	if err := admission.VerifyPackage(); err != nil {
+		return 1, err
+	}
+	selection, err := app.CheckIntakeSelection(*root, *intakePath, *configuration, "")
+	if err != nil {
+		return 1, err
+	}
+	*configuration = selection.Configuration
+	var owner app.OwnerBinding
 	if streams.owner != nil {
 		owner = *streams.owner
-	} else if admission.Provider == host.Codex && os.Getenv("CODEX_THREAD_ID") != "" {
-		owner.Session = os.Getenv("CODEX_THREAD_ID")
+	} else if controller.Session != "" {
+		owner.Session = controller.Session
+	} else if descriptor, err := host.Lookup(admission.Provider); err == nil {
+		owner.Session = descriptor.CurrentSession()
+		if streams.startSourceRoot == "" && owner.Session != "" && descriptor.VerifyController != nil {
+			controller = host.Call{Provider: admission.Provider, Session: owner.Session}
+		}
 	}
-	f, run, err := facade.Start(facade.StartOptions{Root: *root, Configuration: *configuration, Owner: owner, Request: facade.StartRequest{VCS: *vcsName, RunID: strings.TrimSpace(*runID), BaseSnapshot: baseIdentity, Provider: admission.Provider, DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, ArtifactRoot: *root, RuntimeFiles: admission.RuntimeFiles, Admission: &facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+	configured, err := streams.workflowStartSettings(*root, *configuration, controller)
+	if err != nil {
+		return 1, err
+	}
+	caller, err := workflowCaller(streams)
+	if err != nil {
+		return 1, err
+	}
+	f, run, err := streams.Application.Start(app.StartOptions{Root: *root, Configuration: *configuration, Settings: configured, Owner: owner, Caller: caller, Request: app.StartRequest{VCS: *vcsName, RunID: strings.TrimSpace(*runID), BaseSnapshot: *base, Provider: admission.Provider, DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: receipt}, ArtifactRoot: *root, Admission: &app.Admission{LauncherPath: admission.LauncherPath, RegistryPath: admission.RegistryPath, Target: admission.Target, Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID, Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}})
+	if err == nil {
+		data, repairErr := os.ReadFile(filepath.Join(*root, receipt.RequirementSource))
+		var binding *app.RepairBinding
+		if repairErr == nil {
+			binding, repairErr = app.RepairRequirementBinding(string(data))
+		}
+		if repairErr != nil {
+			return 1, repairErr
+		}
+		if binding != nil {
+			value, consumeErr := consumeWorkflow(streams, f, *root, *runID)
+			return printCurrentWorkflowConsumption(streams, f, value, *machine, consumeErr)
+		}
+	}
 	if *machine {
 		return printValue(streams.Stdout, run, err)
 	}
-	return printCurrentWorkflowRun(streams, f, err)
+	if err != nil {
+		return 1, err
+	}
+	return printText(streams.Stdout, workflowStartedText(run))
 }
 
-func runWorkflowShow(args []string, streams IO) (int, error) {
-	fs := newFlagSet("workflow show", streams)
+func runWorkflowDisplay(command string, args []string, streams IO) (int, error) {
+	fs := newFlagSet(command, streams)
 	machine := fs.Bool("machine", false, "print the complete program projection for machine consumers")
 	root := fs.String("root", ".", "repository root")
 	runID := fs.String("run-id", "", "program integration: exact engine run id")
@@ -532,44 +686,15 @@ func runWorkflowShow(args []string, streams IO) (int, error) {
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
-	}
-	if f == nil {
-		return 1, fmt.Errorf("UNSUPPORTED_RUN_VERSION: current engine run not found; use workflow diagnose")
 	}
 	if *machine {
 		run, err := f.Show()
-		return printValue(streams.Stdout, run, err)
-	}
-	return printCurrentWorkflowRun(streams, f, nil)
-}
-
-func runWorkflowStatus(args []string, streams IO) (int, error) {
-	fs := newFlagSet("workflow status", streams)
-	machine := fs.Bool("machine", false, "print the complete program projection for machine consumers")
-	root := fs.String("root", ".", "repository root")
-	runID := fs.String("run-id", "", "program integration: exact engine run id")
-	runChoice := fs.Int("run", 0, "select a run by its displayed number")
-	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
-		return code, err
-	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
-	if err != nil {
-		return 1, err
-	}
-	if !selected {
-		return 0, nil
-	}
-	if f == nil {
-		return 1, fmt.Errorf("workflow status is UNSUPPORTED_RUN_VERSION: current engine run not found; use workflow diagnose")
-	}
-	if *machine {
-		run, err := f.Status()
 		return printValue(streams.Stdout, run, err)
 	}
 	return printCurrentWorkflowRun(streams, f, nil)
@@ -583,19 +708,16 @@ func runWorkflowNext(args []string, streams IO) (int, error) {
 	runChoice := fs.Int("run", 0, "select a run by its displayed number")
 	draftPath := fs.String("decision", "", "program integration: typed control input file; - reads stdin")
 	saveCandidate := fs.String("save-candidate", "", "save the complete program-generated control confirmation")
-	arguments := registerControlArguments(fs)
+	arguments := registerNextArguments(fs)
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
-	}
-	if f == nil {
-		return 1, fmt.Errorf("workflow next is UNSUPPORTED_RUN_VERSION: current engine run not found; use workflow diagnose")
 	}
 	input, provided, err := arguments.input()
 	if err != nil {
@@ -627,19 +749,14 @@ func runWorkflowNext(args []string, streams IO) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	position := 0
-	if *saveCandidate != "" {
-		err = saveWorkflowCandidate(*saveCandidate, candidate)
-	} else {
-		position, err = facade.SaveOriginalCandidate(workflowPayloadDirectory(*root, *runID, "control"), candidate)
-	}
+	position, err := saveControlCandidate(*root, *runID, *saveCandidate, candidate)
 	if err != nil {
 		return 1, err
 	}
 	if *machine {
 		return printPayloadValue(streams.Stdout, candidate, "confirmationCandidate", position)
 	}
-	return printPayloadValue(streams.Stdout, workflowConfirmationView(candidate), "confirmationCandidate", position)
+	return printWorkflowCandidate(streams, f, candidate, position)
 }
 
 func runWorkflowDrive(args []string, streams IO) (int, error) {
@@ -649,35 +766,143 @@ func runWorkflowDrive(args []string, streams IO) (int, error) {
 	root := fs.String("root", ".", "repository root")
 	runID := fs.String("run-id", "", "program integration: exact engine run id")
 	runChoice := fs.Int("run", 0, "select a run by its displayed number")
+	replyJSON := fs.String("reply", "", "JSON reply to one work item returned by drive")
 	singleStep := fs.Bool("single-step", false, "diagnostic: advance engine facts without consuming native workers")
+	var generation uint64
+	if !hasHelpArg(args) {
+		fs.Uint64Var(&generation, strings.TrimPrefix(installedGenerationFlag, "--"), 0, "")
+	}
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	var reply workflowReplyInput
+	var kind string
+	if *replyJSON != "" {
+		if err := harness.StrictDecode([]byte(*replyJSON), &reply); err != nil {
+			return 1, err
+		}
+		id, k, err := app.WorkIdentity(reply.Item)
+		if err != nil {
+			return 1, err
+		}
+		*runID, kind = id, k
+	}
+	if generation != 0 && strings.TrimSpace(*runID) == "" {
+		return 1, fmt.Errorf("installation continuation requires the exact run-id")
+	}
+	var original *app.Admission
+	var err error
+	var registryPath string
+	if strings.TrimSpace(*runID) != "" {
+		if *runChoice != 0 {
+			return 1, fmt.Errorf("select a run number or an exact run-id, not both")
+		}
+		original, err = app.UnfinishedRunAdmission(*root, *runID)
+		if err != nil {
+			return 1, err
+		}
+		if original != nil {
+			registryPath = original.RegistryPath
+		} else if established, err := app.RunEstablished(*root, *runID); err != nil {
+			return 1, err
+		} else if !established {
+			return 1, missingWorkflowRun(*runID)
+		}
+	}
+	launcher, err := streams.activateWorkflowInstallation(registryPath)
 	if err != nil {
 		return 1, err
 	}
-	if !selected {
-		return 0, nil
+	if original == nil && launcher != "" && streams.consumerRuns == nil {
+		return streams.handoffWorkflowCommand(launcher, "drive", args)
 	}
-	if f == nil {
-		return 1, fmt.Errorf("workflow drive is UNSUPPORTED_RUN_VERSION: current engine run not found; use workflow diagnose")
+	var f *app.Application
+	switch {
+	case original == nil && strings.TrimSpace(*runID) != "":
+		// A finished run retains its original reply even after its host is removed.
+		f, err = streams.Application.Open(*root, *runID)
+		if err != nil {
+			return 1, err
+		}
+	case original == nil:
+		var selected bool
+		f, selected, err = streams.resolveWorkflowRun(*root, runID, *runChoice, streams.Stdout, true)
+		if err != nil {
+			return 1, err
+		}
+		if !selected {
+			return 0, nil
+		}
+		if f == nil {
+			return 1, missingWorkflowRun(*runID)
+		}
+	default:
+		admission, err := installation.ResolveEngineAdmissionForRun(*root, original.InstalledTargetIdentity, registryPath)
+		if err != nil {
+			return 1, err
+		}
+		if launcher != "" {
+			launcher = admission.LauncherPath
+			if streams.consumerRuns == nil {
+				return streams.handoffWorkflowCommand(launcher, "drive", args)
+			}
+		}
+		f, err = streams.Application.Open(*root, *runID)
+		if err != nil {
+			return 1, err
+		}
+	}
+	if launcher != "" {
+		generation, owns := workflowConsumerGeneration(streams.consumerRuns, f.Root()+"\x00"+*runID)
+		if !owns || generation != f.InstallationGeneration() {
+			return streams.handoffWorkflowCommand(launcher, "drive", args)
+		}
+	}
+	if generation != 0 && generation != f.InstallationGeneration() {
+		return 1, fmt.Errorf("installation continuation no longer matches the approved generation")
 	}
 	if *singleStep {
-		run, err := f.Drive()
+		caller, _ := workflowCaller(streams)
+		run, err := f.DriveAs(caller)
+		confined := workflowConsumption{Run: run}
+		if workflowConfinedBoundary(&confined, err) {
+			return printCurrentWorkflowConsumption(streams, f, confined, *machine, nil)
+		}
 		if err == nil {
 			err = presentWorkflowReviewConfirmations(streams, f, *root)
 		}
-		if err == nil {
-			run, err = f.Show()
-		}
 		if *machine {
+			if err == nil {
+				run, err = f.Show()
+			}
 			return printValue(streams.Stdout, run, err)
 		}
 		return printCurrentWorkflowRun(streams, f, err)
 	}
+	streams.replyRoot = *root
+	if generation != 0 {
+		value, err := consumeInstalledRun(streams, f, *root, *runID)
+		return printCurrentWorkflowConsumption(streams, f, value, *machine, err)
+	}
+	var accepted *workflow.Acceptance
+	if kind != "" {
+		accepted, err = reply.submit(&streams, f, kind)
+		if err != nil {
+			blocked := map[string]string{reply.Item: workflowReplyProblem(err)}
+			return printWorkflowControlSnapshot(streams, f, app.AdvanceResult{Blocked: blocked}, *machine)
+		}
+	}
 	value, executionErr := consumeWorkflow(streams, f, *root, *runID)
-	return printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
+	if accepted != nil {
+		value.Acceptance = accepted
+		executionErr = acceptedContinuationError(&value, executionErr)
+	}
+	code, err := printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
+	if err == nil && code == 0 && accepted == nil && !*machine && streams.nativeTool == "" && value.Blocked[value.Run.RunID] != "" {
+		// A shell learns from the exit code that the advance it asked for failed.
+		return 1, nil
+	}
+	return code, err
 }
 
 func runWorkflowSubmit(args []string, streams IO) (int, error) {
@@ -713,17 +938,14 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 	if *conversation && (*materialPath != "" || provided || *confirmationPath == "" && !chooseCandidate) {
 		return 1, fmt.Errorf("conversation requires an original saved control candidate")
 	}
-	var selectedOwner *facade.Facade
+	var selectedOwner *app.Application
 	if chooseCandidate {
-		owner, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+		owner, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 		if err != nil {
 			return 1, err
 		}
 		if !selected {
 			return 0, nil
-		}
-		if owner == nil {
-			return 1, fmt.Errorf("current engine run not found")
 		}
 		path, done, err := selectOriginalPayload(workflowPayloadDirectory(*root, *runID, "control"), *candidateChoice, streams.Stdout)
 		if err != nil {
@@ -736,7 +958,7 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		selectedOwner = owner
 		*runChoice = 0
 	}
-	var saved *facade.ControlCandidate
+	var saved *app.ControlCandidate
 	if *confirmationPath != "" && *materialPath == "" {
 		candidate, err := readSubmitCandidate(fs, *confirmationPath, streams.Stdin, selectedOwner, *root, *runID)
 		if err != nil {
@@ -745,25 +967,27 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		*root, *runID = candidate.Root, candidate.Run.RunID
 		saved = &candidate
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
 	}
-	if f == nil {
-		return 1, fmt.Errorf("workflow submit is UNSUPPORTED_RUN_VERSION: current engine run not found; use workflow diagnose")
-	}
 	if streams.userReply == nil {
 		streams.userReply = &workflowUserReply{}
 	}
 	if *materialPath != "" {
-		acceptance, err := submitWorkerResultFiles(f, *materialPath, *sourcePath, *nativeDirectory)
+		acceptance, run, err := submitWorkerResultFiles(f, *materialPath, *sourcePath, *nativeDirectory)
 		if err != nil {
 			return 1, err
 		}
-		return printSubmission(streams, f, *root, acceptance, *machine)
+		if !*singleStep {
+			value, executionErr := consumeWorkflow(streams, f, *root, *runID)
+			value.Acceptance = &acceptance
+			return printCurrentWorkflowConsumption(streams, f, value, *machine, acceptedContinuationError(&value, executionErr))
+		}
+		return printSubmission(streams, f, *root, acceptance, run, *machine)
 	}
 	if saved == nil {
 		if !provided {
@@ -772,7 +996,7 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 			}
 		}
 		if input.Request == "" {
-			return 1, fmt.Errorf("user decisions require the complete candidate prepared by workflow next with semantic choice flags, then submit --confirmation-candidate after user confirmation")
+			return 1, fmt.Errorf("an Ask answer is a user decision: use workflow drive --reply with the original item and the user's explicit choice. For a requested intervention, use workflow submit --confirmation-candidate <number> with the prepared control")
 		}
 		prepare := f.PrepareCurrentControl
 		if *machine {
@@ -783,7 +1007,7 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 			return 1, err
 		}
 		if candidate.Run.RunID != *runID {
-			f, _, err = openEngineIfPresent(candidate.Root, candidate.Run.RunID)
+			f, _, err = streams.openEngineIfPresent(candidate.Root, candidate.Run.RunID)
 			if err != nil {
 				return 1, err
 			}
@@ -791,71 +1015,89 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		*root, *runID = candidate.Root, candidate.Run.RunID
 		saved = &candidate
 	}
+	streams.replyRoot = *root
 	pending, err := resumeWorkflowUserReply(streams, f, *root, saved.Run.RunID)
 	if err != nil {
 		return 1, err
 	}
-	if pending {
-		current, err := f.Show()
-		if err != nil {
-			return 1, err
-		}
-		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current, Boundary: "USER_REPLY", UserReply: streams.userReply}, *machine, nil)
-	}
 	saved.Confirmation = string(streams.confirmationChannel)
+	// A presented control replay returns its original receipt. An undelivered
+	// accepted native reply resumes the same consumer after interruption.
+	_, replay, err := f.RecordedControl(*saved)
+	if err != nil {
+		return 1, err
+	}
 	acceptance, run, err := submitSavedControl(streams, f, *saved, *confirmationPath, *conversation)
+	var replyRequired *harness.FormReplyRequired
+	if errors.As(err, &replyRequired) && streams.userReply.RunID != "" && !streams.userReply.Accepted {
+		return printWorkflowControlSnapshot(streams, f, app.AdvanceResult{
+			InteractionErrors: map[string]error{streams.userReply.RunID: replyRequired},
+		}, *machine)
+	}
 	if errors.Is(err, errReviewCorrectionPending) {
 		// The user's review correction stays pending; show the current run.
 		if err := presentWorkflowReviewConfirmations(streams, f, *root); err != nil {
 			return 1, err
 		}
-		current, err := f.Show()
-		if err != nil {
-			return 1, err
-		}
-		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: current}, *machine, nil)
+		return printWorkflowControlSnapshot(streams, f, app.AdvanceResult{}, *machine)
 	}
 	if err != nil {
 		return 1, err
 	}
-	if reply := acceptedWorkflowUserReply(streams); reply != nil {
-		return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: run, Boundary: "USER_REPLY", Acceptance: &acceptance, UserReply: reply}, *machine, nil)
-	}
-	if !*singleStep && workflowControlEvent(saved.Event) {
+	if !*singleStep && (!replay || pending) && workflowControlEvent(saved.Event) {
 		value, executionErr := consumeWorkflow(streams, f, *root, *runID)
 		value.Acceptance = &acceptance
-		return printCurrentWorkflowConsumption(streams, f, value, *machine, executionErr)
+		return printCurrentWorkflowConsumption(streams, f, value, *machine, acceptedContinuationError(&value, executionErr))
 	}
-	return printSubmission(streams, f, *root, acceptance, *machine)
+	return printSubmission(streams, f, *root, acceptance, run, *machine)
+}
+
+// acceptedContinuationError keeps an accepted submission accepted: a failure
+// while continuing after it is the BLOCKED boundary where drive resumes.
+func acceptedContinuationError(value *workflowConsumption, err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if value.Blocked == nil {
+		value.Blocked = map[string]string{}
+	}
+	value.Boundary, value.Blocked["continuation"] = workflowBlocked, err.Error()
+	return nil
 }
 
 // readSubmitCandidate reads a saved control candidate that must belong to the
 // selected run and to any explicitly given root, run or run id.
-func readSubmitCandidate(fs *flag.FlagSet, path string, stdin io.Reader, selectedOwner *facade.Facade, root, runID string) (facade.ControlCandidate, error) {
-	var candidate facade.ControlCandidate
+func readSubmitCandidate(fs *flag.FlagSet, path string, stdin io.Reader, selectedOwner *app.Application, root, runID string) (app.ControlCandidate, error) {
+	var candidate app.ControlCandidate
 	if err := readWorkflowInput(path, stdin, &candidate); err != nil {
 		return candidate, err
 	}
 	if selectedOwner != nil {
-		runs, err := selectedOwner.ControlRuns()
+		runs, err := selectedOwner.ControlRunStates()
 		if err != nil {
 			return candidate, err
 		}
-		if !slices.ContainsFunc(runs, func(run facade.Run) bool { return run.RunID == candidate.Run.RunID }) {
+		if !slices.ContainsFunc(runs, func(run app.Run) bool {
+			return run.RunID == candidate.Run.RunID
+		}) {
 			return candidate, fmt.Errorf("confirmation belongs to a different project or run")
 		}
 	}
 	mismatch := false
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "root":
-			mismatch = mismatch || !vcs.SamePath(root, candidate.Root)
-		case "run":
-			mismatch = mismatch || selectedOwner == nil
-		case "run-id":
-			mismatch = mismatch || selectedOwner == nil && runID != candidate.Run.RunID
-		}
-	})
+	if fs == nil {
+		mismatch = !vcs.SamePath(root, candidate.Root)
+	} else {
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "root":
+				mismatch = mismatch || !vcs.SamePath(root, candidate.Root)
+			case "run":
+				mismatch = mismatch || selectedOwner == nil
+			case "run-id":
+				mismatch = mismatch || selectedOwner == nil && runID != candidate.Run.RunID
+			}
+		})
+	}
 	if mismatch {
 		return candidate, fmt.Errorf("confirmation belongs to a different project or run")
 	}
@@ -864,22 +1106,21 @@ func readSubmitCandidate(fs *flag.FlagSet, path string, stdin io.Reader, selecte
 
 // submitWorkerResultFiles accepts a native worker's result from its saved
 // material reference and source receipt.
-func submitWorkerResultFiles(f *facade.Facade, materialPath, sourcePath, nativeDirectory string) (protocol.Acceptance, error) {
-	var material facade.WorkerMaterial
+func submitWorkerResultFiles(f *app.Application, materialPath, sourcePath, nativeDirectory string) (workflow.Acceptance, app.Run, error) {
+	var material workflow.WorkerMaterial
 	if err := readJSONFileInto(materialPath, &material); err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, app.Run{}, err
 	}
 	var source map[string]any
 	if err := readJSONFileInto(sourcePath, &source); err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, app.Run{}, err
 	}
-	sourceDigest, err := harness.CanonicalDigest(source)
+	sourceDigest, err := proofcodec.CanonicalDigest(source)
 	if err != nil {
-		return protocol.Acceptance{}, err
+		return workflow.Acceptance{}, app.Run{}, err
 	}
-	eventID := protocol.EventID("worker-result:" + material.Digest + ":" + sourceDigest)
-	acceptance, _, err := f.SubmitWorkerResult(eventID, material, nativeDirectory, source, harness.NativeWorkerResultEvidence)
-	return acceptance, err
+	eventID := workflow.EventID("worker-result:" + material.Digest + ":" + sourceDigest)
+	return f.SubmitWorkerResult(eventID, material, nativeDirectory, source, f.Dependencies().WorkerResultEvidence)
 }
 
 // errReviewCorrectionPending reports a review correction the user could not
@@ -889,12 +1130,27 @@ var errReviewCorrectionPending = errors.New("review correction stays pending")
 // submitSavedControl submits a saved candidate through the authority it
 // requires: the user's conversation decision, the user's own window, or the
 // serving host's confirmation.
-func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandidate, confirmationPath string, conversation bool) (acceptance protocol.Acceptance, run facade.Run, err error) {
-	userControl, err := f.UserControlRequired(saved)
+func submitSavedControl(streams IO, f *app.Application, saved app.ControlCandidate, confirmationPath string, conversation bool) (acceptance workflow.Acceptance, run app.Run, err error) {
+	if decision := saved.Event.Decide; decision != nil && decision.Review != nil && decision.Review.Correction != nil {
+		if _, recorded, err := f.RecordedControl(saved); err != nil {
+			return acceptance, run, err
+		} else if !recorded {
+			return acceptance, run, errReviewCorrectionPending
+		}
+	}
+	if reply := streams.userReply; reply.hasPendingControl() &&
+		(reply.Control.OriginalCandidate != 0 && saved.Event.Request != nil || reply.matchesRequest(saved) && saved.AcceptsNativeControlReply()) {
+		return submitWorkflowNativeControlReply(streams, f, saved)
+	}
+	if streams.userReply.hasPendingControl() {
+		return acceptance, run, &harness.FormReplyRequired{Problem: "请先处理已返回的原生回复；当前候选尚未提交。"}
+	}
+	caller, _ := workflowCaller(streams)
+	userControl, err := f.UserControlPreview(&saved)
 	if err != nil {
 		return acceptance, run, err
 	}
-	material := workflowReviewRequirementPackage(saved.Run, workflowRequirementPackage(saved))
+	material := workflowRequirementPackage(saved) != nil
 	ordinaryDecision := saved.Event.Decide != nil && saved.Event.Decide.Review == nil && !material
 	// A user-exclusive candidate either may be decided in conversation or needs
 	// the user's own window.
@@ -906,18 +1162,27 @@ func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandid
 		conversation = conversation && eligible
 	}
 	if conversation {
-		acceptance, run, err = f.SubmitConversationControl(saved)
+		acceptance, run, err = f.SubmitConversationControl(caller, saved)
 		return acceptance, run, err
+	}
+	if saved.Event.Decide != nil || userControl && workflowRequestJoinsDecisions(saved) {
+		if _, recorded, replayErr := f.RecordedControl(saved); replayErr != nil {
+			return acceptance, run, replayErr
+		} else if !recorded {
+			if acceptance, run, grouped, err := confirmWorkflowDecisions(streams, f, saved.Root, saved.Run, &saved); grouped || err != nil {
+				return acceptance, run, err
+			}
+		}
 	}
 	if !userControl {
 		confirmation, err := confirmSavedFile(confirmationPath, hostControlConfirmation(streams))
 		if err != nil {
 			return acceptance, run, err
 		}
-		acceptance, run, err = f.SubmitControl(saved, confirmation)
+		acceptance, run, err = f.SubmitControl(caller, saved, confirmation)
 		return acceptance, run, err
 	}
-	confirmUser, err := workflowUserControlConfirmation(streams, f, saved)
+	confirmUser, err := workflowUserControlConfirmation(streams, saved)
 	if err != nil {
 		if decision := saved.Event.Decide; decision != nil && decision.Review != nil && decision.Review.Correction != nil {
 			return acceptance, run, errReviewCorrectionPending
@@ -927,121 +1192,71 @@ func submitSavedControl(streams IO, f *facade.Facade, saved facade.ControlCandid
 	if confirmUser, err = confirmSavedFile(confirmationPath, confirmUser); err != nil {
 		return acceptance, run, err
 	}
-	if streams.nativeForm != nil && (material || !eligible && ordinaryDecision) {
+	if streams.nativeForm != nil && workflowControlNeedsInput(saved, eligible) {
 		acceptance, run, err = submitWorkflowUserControl(streams, f, saved, confirmUser)
 	} else {
-		acceptance, run, err = f.SubmitUserControl(saved, confirmUser)
+		acceptance, run, err = f.SubmitUserControl(caller, saved, confirmUser)
 	}
 	if errors.Is(err, errUserControlCancelled) {
-		acceptance, run, err = cancelUserControl(f, saved)
+		note := ""
+		if streams.userReply != nil {
+			note = streams.userReply.Reason
+		}
+		acceptance, run, err = cancelUserControl(f, caller, saved, note)
 	}
 	return acceptance, run, err
 }
 
-// hostControlConfirmation asks the serving host to confirm a candidate: a
-// pending decision as its native form, any other operation as its view.
 func hostControlConfirmation(streams IO) func(any) error {
 	if streams.confirmation == nil {
 		return nil
 	}
 	return func(value any) error {
-		candidate := value.(facade.ControlCandidate)
+		candidate := value.(app.ControlCandidate)
 		if _, hasAsk := workflowControlDecisionAsk(candidate); hasAsk && workflowRequirementPackage(candidate) == nil && candidate.Run.PendingRequirementAsk == nil {
 			if err := requireWorkflowControlFeedback(streams, candidate, false); err != nil {
 				return err
 			}
-			return streams.confirmation(workflowControlConfirmationForm(candidate))
 		}
-		view := workflowConfirmationView(candidate)
-		if candidate.Input.Choice != "" {
-			view["decision"] = candidate.Input.Choice
+		form, err := workflowControlForm(candidate)
+		if err != nil {
+			return err
 		}
-		run := view["run"].(map[string]any)
-		if questions := run["questions"].([]map[string]any); len(questions) != 0 {
-			view["question"] = questions
-		}
-		delete(run, "questions")
-		return streams.confirmation(view)
+		return streams.confirmation(form)
 	}
 }
 
 // printSubmission shows the run after an accepted submission.
-func printSubmission(streams IO, f *facade.Facade, root string, acceptance protocol.Acceptance, machine bool) (int, error) {
+func printSubmission(streams IO, f *app.Application, root string, acceptance workflow.Acceptance, submitted app.Run, machine bool) (int, error) {
+	streams.replyRoot = root
 	if err := presentWorkflowReviewConfirmations(streams, f, root); err != nil {
 		return 1, err
 	}
-	run, err := f.Show()
-	if err != nil {
-		return 1, err
-	}
 	if machine {
+		run, err := f.Show()
+		if err != nil {
+			return 1, err
+		}
+		run.Blocked = submitted.Blocked
 		return printJSON(streams.Stdout, map[string]any{"acceptance": acceptance, "next": run.Next, "run": run})
 	}
-	return printCurrentWorkflowConsumption(streams, f, workflowConsumption{Run: run, Acceptance: &acceptance}, false, nil)
+	return printWorkflowControlSnapshot(streams, f, app.AdvanceResult{Acceptance: &acceptance, Blocked: submitted.Blocked}, false)
 }
 
-func runWorkflowDiagnose(args []string, streams IO) (int, error) {
-	fs := newFlagSet("workflow diagnose", streams)
-	root := fs.String("root", ".", "repository root")
-	runID := fs.String("run-id", "", "run id")
-	path := fs.String("path", "", "raw state or terminal summary path")
-	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
-		return code, err
-	}
-	statePath := strings.TrimSpace(*path)
-	if statePath == "" && strings.TrimSpace(*runID) == "" {
-		reports := []facade.DiagnosticReport{}
-		for _, namespace := range []string{facade.EngineNamespace, filepath.Join(".gates", "tmp")} {
-			directory := filepath.Join(*root, namespace)
-			entries, err := os.ReadDir(directory)
-			if os.IsNotExist(err) {
-				continue
-			}
-			if err != nil {
-				return 1, err
-			}
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					continue
-				}
-				path := filepath.Join(directory, entry.Name(), "state.json")
-				report, err := facade.Diagnose(path, "", "")
-				if os.IsNotExist(err) {
-					continue
-				}
-				reports = append(reports, report)
-				if err != nil {
-					if _, printErr := printJSON(streams.Stdout, reports); printErr != nil {
-						return 1, printErr
-					}
-					return 1, err
-				}
-			}
-		}
-		return printJSON(streams.Stdout, reports)
-	}
-	if statePath == "" {
-		statePath = filepath.Join(*root, facade.EngineNamespace, *runID, "state.json")
-		if _, err := os.Stat(statePath); os.IsNotExist(err) {
-			summary := filepath.Join(*root, facade.EngineNamespace, *runID, "terminal-summary.json")
-			if _, err := os.Stat(summary); err == nil {
-				statePath = summary
-			} else {
-				statePath = validate.RunStatePath(*root, *runID)
-				if _, err := os.Stat(statePath); os.IsNotExist(err) {
-					statePath = validate.RunSummaryPath(*root, *runID)
-				}
-			}
-		}
-	}
-	report, err := facade.Diagnose(statePath, "", "")
+// Controls that stop without advancing take a single snapshot after the decision.
+func printWorkflowControlSnapshot(streams IO, f *app.Application, result app.AdvanceResult, machine bool) (int, error) {
+	runs, err := f.ControlRuns()
 	if err != nil {
-		if _, printErr := printJSON(streams.Stdout, report); printErr != nil {
-			return 1, printErr
-		}
 		return 1, err
 	}
-	return printValue(streams.Stdout, report, err)
+	result.Run = runs[0]
+	result.Run.Blocked = result.Blocked
+	result.Children = make(map[string]app.Run, len(runs)-1)
+	for _, child := range runs[1:] {
+		result.Children[child.RunID] = child
+	}
+	value, err := workflowReply(streams, f, result, nil)
+	return printCurrentWorkflowConsumption(streams, f, value, machine, err)
 }
 
 // standalonePromptSeparator visually splits multiple standalone gate prompts
@@ -1068,12 +1283,12 @@ func runGate(program string, args []string, streams IO) (int, error) {
 	case "run":
 		fs := newFlagSet("gate run", streams)
 		root, pkg := rootFlags(fs)
-		vcsName := fs.String("vcs", "git", "external VCS name")
+		vcsName := fs.String("vcs", "", "git, svn or p4; omitted uses the working copy rooted at the project")
 		scope := fs.String("scope", "", "optional logical review scope")
 		contextPath := fs.String("save-context", "", "save original review comparison and numeric location evidence; defaults to a program-selected review payload")
 		gateChoices := stringListFlag{}
 		fs.Var(&gateChoices, "gate", "select a discovered gate by its displayed number (repeatable)")
-		ids, code, err, done := parseFlagSetAllowPositional(fs, args, streams.Stdout)
+		ids, code, err, done := parseFlagSetParsed(fs, args, streams.Stdout)
 		if done {
 			return code, err
 		}
@@ -1088,6 +1303,13 @@ func runGate(program string, args []string, streams IO) (int, error) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return 1, err
+		}
+		if *pkg == "" {
+			admission, err := installation.ResolveEngineAdmission(*root, "")
+			if err != nil {
+				return 1, err
+			}
+			*pkg = admission.Target
 		}
 		catalog, err := prompts.LoadGateCatalog(*pkg, *root, home, nil)
 		if err != nil {
@@ -1112,56 +1334,30 @@ func runGate(program string, args []string, streams IO) (int, error) {
 				return 1, fmt.Errorf("unknown discovered gate %q", id)
 			}
 		}
+		catalog.Base, err = prompts.ReadReviewerContract(*pkg)
+		if err != nil {
+			return 1, err
+		}
 		reviewContext, err := validate.CaptureStandaloneGateContext(*root, *vcsName, *scope)
 		if err != nil {
 			return 1, err
 		}
+		reviewContext.Gates = ids
+		reviewPosition := 0
 		if *contextPath == "" {
 			directory := filepath.Join(*root, ".gates", "tmp", "gate-review")
-			if err := os.MkdirAll(directory, 0700); err != nil {
-				return 1, err
-			}
-			paths, err := filepath.Glob(filepath.Join(directory, "review-*.json"))
+			_, reviewPosition, err = app.SaveOriginalCandidate(directory, reviewContext)
 			if err != nil {
 				return 1, err
 			}
-			for ordinal := len(paths) + 1; ; ordinal++ {
-				*contextPath = filepath.Join(directory, fmt.Sprintf("review-%09d.json", ordinal))
-				file, err := os.OpenFile(*contextPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-				if os.IsExist(err) {
-					continue
-				}
-				if err != nil {
-					return 1, err
-				}
-				if err := file.Close(); err != nil {
-					return 1, err
-				}
-				break
-			}
-		}
-		if err := saveWorkflowCandidate(*contextPath, reviewContext); err != nil {
+		} else if err := saveWorkflowCandidate(*contextPath, reviewContext); err != nil {
 			return 1, err
-		}
-		reviewPaths, err := filepath.Glob(filepath.Join(*root, ".gates", "tmp", "gate-review", "review-*.json"))
-		if err != nil {
-			return 1, err
-		}
-		reviewPosition := 0
-		for i, path := range reviewPaths {
-			if vcs.SamePath(path, *contextPath) {
-				reviewPosition = i + 1
-				break
-			}
 		}
 		prompts := make([]string, 0, len(ids))
 		for _, id := range ids {
-			prompt, err := validate.ComposeStandaloneGatePrompt(catalog, id, reviewContext)
+			prompt, err := validate.ComposeStandaloneGatePrompt(catalog, id, reviewContext, reviewPosition)
 			if err != nil {
 				return 1, err
-			}
-			if reviewPosition != 0 {
-				prompt = strings.Replace(prompt, "[Current change]\n", fmt.Sprintf("[Current change]\nOriginal review position: %d\n", reviewPosition), 1)
 			}
 			prompts = append(prompts, prompt)
 		}
@@ -1248,21 +1444,21 @@ func runHook(program string, args []string, streams IO) (int, error) {
 	if strings.TrimSpace(string(payload)) == "" {
 		return 1, fmt.Errorf("hook decide requires a JSON decision payload on stdin (e.g. the host PreToolUse payload); got empty input")
 	}
-	decision, err := validate.Hook(payload, *provider)
+	decision, resp, err := decideHook(streams, payload, *provider)
 	if err != nil {
 		return 1, err
 	}
 	var response []byte
-	if resp := validate.HookResponse(*provider, decision); resp != nil {
+	if resp != nil {
 		response, err = json.Marshal(resp)
 		if err != nil {
 			return 1, err
 		}
 		response = append(response, '\n')
 	}
-	exitCode := validate.HookExitCode(*provider, decision)
+	exitCode := host.HookExitCode(*provider, decision)
 	if *recordDir != "" {
-		if err := validate.RecordHookDecision(*recordDir, payload, *provider, decision, response, exitCode); err != nil {
+		if err := canary.RecordHookDecision(*recordDir, payload, *provider, decision, response, exitCode); err != nil {
 			return 1, err
 		}
 	}
@@ -1272,6 +1468,22 @@ func runHook(program string, args []string, streams IO) (int, error) {
 		}
 	}
 	return exitCode, nil
+}
+
+// decideHook returns the decision on the event and what the host reads of it.
+func decideHook(streams IO, payload []byte, provider string) (host.HookDecision, any, error) {
+	if turn, ended := app.ReadTurnEnd(payload, provider); ended {
+		unfinished, err := workflowTurnUnfinished(streams, turn)
+		if err != nil || !unfinished {
+			return host.HookDecision{}, nil, err
+		}
+		return host.HookDecision{}, host.ContinueTurn("流程还没有走完。" + workflowDriveAgain + "。"), nil
+	}
+	decision, err := app.Hook(streams.Application, payload, provider)
+	if err != nil {
+		return decision, nil, err
+	}
+	return decision, host.HookResponse(provider, decision), nil
 }
 
 func runLifecycle(program string, args []string, streams IO) (int, error) {
@@ -1291,11 +1503,11 @@ func runLifecycle(program string, args []string, streams IO) (int, error) {
 		fs := newFlagSet("lifecycle verify", streams)
 		root := fs.String("root", ".", "repository root")
 		runID := fs.String("run-id", "", "run id")
-		dispatch := fs.String("dispatch", "", "prepared dispatch id")
+		dispatch := fs.String("dispatch", "", "issued action id or exact execution id")
 		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 			return code, err
 		}
-		result, err := lifecycle.VerifyDispatch(*root, *runID, *dispatch)
+		result, err := app.VerifyExecutionLifecycle(*root, *runID, *dispatch)
 		return printValue(streams.Stdout, result, err)
 	default:
 		return 1, fmt.Errorf("unknown lifecycle subcommand: %s", sub)
@@ -1322,7 +1534,7 @@ func runCanary(program string, args []string, streams IO) (int, error) {
 		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 			return code, err
 		}
-		report, result := validate.InstallFaultMatrix(validate.InstallFaultMatrixOptions{Root: *root, Fixture: *fixture})
+		report, result := canary.InstallFaultMatrix(canary.InstallFaultMatrixOptions{Root: *root, Fixture: *fixture})
 		if code, err := printJSON(streams.Stdout, report); err != nil {
 			return code, err
 		}
@@ -1341,9 +1553,14 @@ func runCanary(program string, args []string, streams IO) (int, error) {
 		if formatValue != "text" && formatValue != "json" {
 			return 1, fmt.Errorf("canary portable --format must be text or json; got %q", *format)
 		}
-		report, result := validate.PortableCanary(validate.PortableCanaryOptions{Root: *root})
+		report, result := canary.PortableCanary(canary.PortableCanaryOptions{
+			Root:        *root,
+			Application: app.Dependencies{ResolveInstallation: streams.Application.ResolveInstallation, NativeConfigRoot: streams.Application.NativeConfigRoot, WorkerTools: streams.Application.WorkerTools},
+		})
 		if formatValue == "json" {
-			printJSON(streams.Stdout, report)
+			if _, err := printJSON(streams.Stdout, report); err != nil {
+				return 1, err
+			}
 		} else {
 			for _, check := range report.Checks {
 				fmt.Fprintf(streams.Stdout, "%s %s: %s\n", check.Status, check.Name, check.Detail)
@@ -1363,9 +1580,11 @@ func runCanary(program string, args []string, streams IO) (int, error) {
 		if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 			return code, err
 		}
-		summary, result := validate.CodexHookCanary(validate.CodexHookCanaryOptions{Worktree: *worktree, CodexCommand: *command, KeepTemp: *keep, Binary: *binary})
+		summary, result := canary.CodexHookCanary(canary.CodexHookCanaryOptions{Worktree: *worktree, CodexCommand: *command, KeepTemp: *keep, Binary: *binary})
 		if *format == "json" {
-			printJSON(streams.Stdout, summary)
+			if _, err := printJSON(streams.Stdout, summary); err != nil {
+				return 1, err
+			}
 		} else {
 			fmt.Fprintf(streams.Stdout, "%s codex-hook-client-canary\n", summary.Status)
 		}
@@ -1384,7 +1603,7 @@ func runCanary(program string, args []string, streams IO) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		probe, result := validate.CodexHookProbe(validate.CodexHookProbeOptions{PayloadDir: *dir, Payload: payload})
+		probe, result := canary.CodexHookProbe(canary.CodexHookProbeOptions{PayloadDir: *dir, Payload: payload})
 		if !result.OK() {
 			return printValidationResult(streams.Stdout, "canary codex-hook-probe", result)
 		}
@@ -1399,35 +1618,43 @@ func runCanary(program string, args []string, streams IO) (int, error) {
 
 type stringListFlag []string
 
-func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+func (f *stringListFlag) String() string {
+	return strings.Join(*f, ",")
+}
 func (f *stringListFlag) Set(value string) error {
 	*f = append(*f, value)
 	return nil
 }
 
 func rootFlags(fs *flag.FlagSet) (*string, *string) {
-	return fs.String("root", ".", "repository root"), fs.String("package-root", ".", "installed formal-gates package root")
+	return fs.String("root", ".", "repository root"), fs.String("package-root", "", "installed formal-gates package root")
 }
 
 func readWorkflowInput(path string, stdin io.Reader, value any) error {
 	reader := stdin
 	if path != "-" {
-		file, err := os.Open(path)
+		file, err := atomicfile.OpenRead(path)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
 		reader = file
 	}
+	return decodeJSON(reader, value, true)
+}
+
+func decodeJSON(reader io.Reader, value any, strict bool) error {
 	decoder := json.NewDecoder(reader)
-	decoder.DisallowUnknownFields()
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
 	if err := decoder.Decode(value); err != nil {
 		return err
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return fmt.Errorf("expected one complete JSON object")
+			return fmt.Errorf("expected exactly one JSON object")
 		}
 		return err
 	}
@@ -1438,63 +1665,63 @@ func saveWorkflowCandidate(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	return facade.WriteOriginalPayload(path, append(data, '\n'), false)
+	return app.WriteOriginalPayload(path, append(data, '\n'), false)
 }
 
-func readEngineIntakeReceipt(input string) (facade.IntakeConfirmationReceipt, error) {
+func readEngineIntakeReceipt(input string) (app.IntakeConfirmationReceipt, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
-		return facade.IntakeConfirmationReceipt{}, fmt.Errorf("%s: workflow start requires --intake-receipt", facade.InvalidIntakeConfirmation)
+		return app.IntakeConfirmationReceipt{}, fmt.Errorf("%s: workflow start requires --intake-receipt", app.InvalidIntakeConfirmation)
 	}
-	var data []byte
-	var err error
-	data, err = os.ReadFile(input)
+	data, err := atomicfile.ReadFile(input)
 	if err != nil {
-		return facade.IntakeConfirmationReceipt{}, fmt.Errorf("%s: intake receipt is unavailable", facade.InvalidIntakeConfirmation)
+		return app.IntakeConfirmationReceipt{}, fmt.Errorf("%s: intake receipt is unavailable", app.InvalidIntakeConfirmation)
 	}
-	var receipt facade.IntakeConfirmationReceipt
+	var receipt app.IntakeConfirmationReceipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
-		return facade.IntakeConfirmationReceipt{}, fmt.Errorf("%s: intakeConfirmationReceipt JSON is invalid", facade.InvalidIntakeConfirmation)
+		return app.IntakeConfirmationReceipt{}, fmt.Errorf("%s: intakeConfirmationReceipt JSON is invalid", app.InvalidIntakeConfirmation)
 	}
 	return receipt, nil
 }
 
-func openEngineIfPresent(root, runID string) (*facade.Facade, bool, error) {
+func (streams IO) openEngineIfPresent(root, runID string) (*app.Application, bool, error) {
+	root, request, found, err := readEngineRunRequest(root, runID)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	// The original record selects one binding even when the launcher owns
+	// multiple projects, and that launcher must be the one running.
+	if _, err := installation.ResolveEngineAdmissionForRun(root, request.InstalledTargetIdentity, request.AdmissionRegistryPath); err != nil {
+		return nil, true, err
+	}
+	f, err := streams.Application.Open(root, runID)
+	return f, true, err
+}
+
+func readEngineRunRequest(root, runID string) (string, *app.StartRequest, bool, error) {
 	if strings.TrimSpace(root) == "" || strings.TrimSpace(runID) == "" {
-		return nil, false, nil
+		return "", nil, false, nil
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {
-		return nil, false, err
+		return "", nil, false, err
 	}
-	dir := filepath.Join(root, facade.EngineNamespace, runID)
+	dir := filepath.Join(root, app.EngineNamespace, runID)
 	if _, err := os.Stat(dir); err != nil {
 		if os.IsNotExist(err) {
-			return nil, false, nil
+			return root, nil, false, nil
 		}
-		return nil, true, err
+		return root, nil, true, err
 	}
 	requestData, err := os.ReadFile(filepath.Join(dir, "request.json"))
 	if err != nil {
-		return nil, true, err
+		return root, nil, true, err
 	}
-	var request facade.StartRequest
+	var request app.StartRequest
 	if err := json.Unmarshal(requestData, &request); err != nil {
-		return nil, true, fmt.Errorf("UNREGISTERED_INSTALL: engine request is invalid: %w", err)
+		return root, nil, true, fmt.Errorf("UNREGISTERED_INSTALL: engine request is invalid: %w", err)
 	}
-	// The original record selects one binding even when the launcher owns
-	// multiple projects. Package verification and project binding share a read.
-	admission, err := validate.ResolveEngineAdmissionForRun(root, request.InstalledTargetIdentity, request.AdmissionRegistryPath)
-	if err != nil {
-		return nil, true, err
-	}
-	f, err := facade.OpenWithInstallation(root, runID, facade.Admission{RegistryPath: admission.RegistryPath, Target: admission.Target, Root: root,
-		Provider: admission.Provider, PackageDigest: admission.PackageDigest, InstalledTargetIdentity: admission.RecordID,
-		Generation: admission.Generation, Lease: admission.Lease, Token: admission.Token}, admission.RuntimeFiles)
-	if err != nil {
-		return nil, true, err
-	}
-	return f, true, nil
+	return root, &request, true, nil
 }
 
 func newFlagSet(name string, streams IO) *flag.FlagSet {
@@ -1513,10 +1740,15 @@ func printJSON(stdout io.Writer, value any) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	fmt.Fprintln(stdout, string(data))
+	return printText(stdout, string(data))
+}
+
+func printText(stdout io.Writer, text string) (int, error) {
+	fmt.Fprintln(stdout, text)
 	return 0, nil
 }
-func printValidationResult(stdout io.Writer, name string, result validate.Result) (int, error) {
+
+func printValidationResult(stdout io.Writer, name string, result installation.Result) (int, error) {
 	if result.OK() {
 		fmt.Fprintf(stdout, "PASS formal-gates %s validation\n", name)
 		return 0, nil
@@ -1531,7 +1763,7 @@ func isHelpArg(arg string) bool {
 }
 func hasHelpArg(args []string) bool {
 	for _, arg := range args {
-		if arg == "-h" || arg == "--help" {
+		if arg != "help" && isHelpArg(arg) {
 			return true
 		}
 	}
@@ -1565,14 +1797,8 @@ func parseFlagSet(fs *flag.FlagSet, args []string, help io.Writer) (int, error, 
 	return 0, nil, false
 }
 
-// parseFlagSetAllowPositional is parseFlagSet's variant for commands that accept
-// positional arguments (gate run <ids...>); it returns the remaining positional
-// args instead of rejecting them.
-func parseFlagSetAllowPositional(fs *flag.FlagSet, args []string, help io.Writer) ([]string, int, error, bool) {
-	return parseFlagSetParsed(fs, args, help)
-}
 func printUsage(w io.Writer, program string) {
-	fmt.Fprintf(w, "Usage: %s <command>\n\nCommands:\n  package validate|route-candidates|baseline\n  registry admit|show\n  install\n  uninstall\n  workflow start|drive|submit|show|status|next|progress|message|replan|handoff|diagnose|guard-preview|serve|select|worker|execution-options\n  requirement show|append|edit|remove\n  settings show|save|set|remove|use|delete|rename|execution-options\n  config [--root DIR]  open the flow-configuration panel\n  native show|respond\n  coverage validate|project-whitelist|reconcile-execution\n  gate run <ids...>|report\n  hook decide\n  lifecycle verify\n  canary portable|fault-matrix|codex-hook|codex-hook-probe\n", program)
+	fmt.Fprintf(w, "Usage: %s <command>\n\nCommands:\n  package validate|route-candidates|baseline\n  registry admit|show\n  install\n  uninstall\n  workflow %s\n  requirement show|append|edit|remove\n  settings show|save|set|remove|use|delete|rename|execution-options\n  config [--root DIR]  open the flow-configuration panel\n  native show|respond\n  coverage validate|project-whitelist|reconcile-execution\n  gate run <ids...>|report\n  hook decide\n  lifecycle verify\n  canary portable|fault-matrix|codex-hook|codex-hook-probe\n", program, workflowCommandNames())
 }
 
 func printCoverageUsage(w io.Writer, program string) {
@@ -1584,7 +1810,7 @@ func printRegistryUsage(w io.Writer, program string) {
 }
 
 func printWorkflowUsage(w io.Writer, program string) {
-	fmt.Fprintf(w, "Usage: %s workflow <subcommand>\n\nSubcommands:\n  start|drive|submit|show|status|next|diagnose|guard-preview|progress|message|handoff|replan|serve|select|worker|execution-options\n\nRun `%s workflow <subcommand> --help` for a subcommand's flags.\n", program, program)
+	fmt.Fprintf(w, "Usage: %s workflow <subcommand>\n\nSubcommands:\n  %s\n\nRun `%s workflow <subcommand> --help` for a subcommand's flags.\n", program, workflowCommandNames(), program)
 }
 
 func printGateUsage(w io.Writer, program string) {
@@ -1631,13 +1857,7 @@ func providerHelp() string {
 }
 
 func readJSONFileInto(path string, value any) error {
-	data, err := atomicfile.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(value)
+	return readWorkflowInput(path, nil, value)
 }
 
 func runWorkflowProgress(args []string, streams IO) (int, error) {
@@ -1654,15 +1874,12 @@ func runWorkflowProgress(args []string, streams IO) (int, error) {
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
-	}
-	if f == nil {
-		return 1, fmt.Errorf("current engine run not found")
 	}
 	if *afterChoice != 0 || hasFlagArgument(args, "after") || *listProgress {
 		if *afterFile != "" || *after != 0 {
@@ -1709,13 +1926,13 @@ func runWorkflowProgress(args []string, streams IO) (int, error) {
 		}
 		*after = cursor.Revision
 	}
-	progress, err := f.ProgressSince(*after, harness.NativeJobAlive)
+	progress, err := f.ProgressSince(*after)
 	if err != nil {
 		return 1, err
 	}
 	position := 0
 	if *saveProgress {
-		position, err = facade.SaveOriginalCandidate(workflowPayloadDirectory(*root, *runID, "progress"), progress)
+		_, position, err = app.SaveOriginalCandidate(workflowPayloadDirectory(*root, *runID, "progress"), progress)
 		if err != nil {
 			return 1, err
 		}
@@ -1747,15 +1964,12 @@ func runWorkflowMessage(args []string, streams IO) (int, error) {
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
-	}
-	if f == nil {
-		return 1, fmt.Errorf("current engine run not found")
 	}
 	if *withdraw != "" || hasFlagArgument(args, "withdraw") {
 		if *text != "" || *textFile != "" || hasFlagArgument(args, "text-payload") || hasFlagArgument(args, "reference-text-payload") || *prepareText || *listText {
@@ -1797,7 +2011,7 @@ func runWorkflowMessage(args []string, streams IO) (int, error) {
 			if err != nil {
 				return 1, err
 			}
-			_, position, err := facade.SaveOriginalPayload(directory, body)
+			_, position, err := app.SaveOriginalPayload(directory, body)
 			return printValue(streams.Stdout, map[string]any{"textPayload": position, "text": string(body)}, err)
 		}
 		if *listText {
@@ -1816,7 +2030,7 @@ func runWorkflowMessage(args []string, streams IO) (int, error) {
 		if *text != "" {
 			return 1, fmt.Errorf("choose authored text or original text file")
 		}
-		body, err := os.ReadFile(*textFile)
+		body, err := atomicfile.ReadFile(*textFile)
 		if err != nil {
 			return 1, err
 		}
@@ -1836,17 +2050,19 @@ func runWorkflowHandoff(args []string, streams IO) (int, error) {
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
 	}
-	if f == nil {
-		return 1, fmt.Errorf("current engine run not found")
+	caller, _ := workflowCaller(streams)
+	run, err := f.RequestWorkerHandoff(caller, *worker, *reason)
+	value := workflowConsumption{Run: run}
+	if workflowConfinedBoundary(&value, err) {
+		return printCurrentWorkflowConsumption(streams, f, value, false, nil)
 	}
-	_, err = f.RequestWorkerHandoff(*worker, *reason)
 	return printCurrentWorkflowRun(streams, f, err)
 }
 func runWorkflowReplan(args []string, streams IO) (int, error) {
@@ -1860,15 +2076,12 @@ func runWorkflowReplan(args []string, streams IO) (int, error) {
 	if code, err, done := parseFlagSet(fs, args, streams.Stdout); done {
 		return code, err
 	}
-	f, selected, err := selectWorkflowRun(*root, runID, *runChoice, streams.Stdout)
+	f, selected, err := streams.requireWorkflowRun(*root, runID, *runChoice, streams.Stdout)
 	if err != nil {
 		return 1, err
 	}
 	if !selected {
 		return 0, nil
-	}
-	if f == nil {
-		return 1, fmt.Errorf("current engine run not found")
 	}
 	control, provided, err := arguments.input()
 	if err != nil {
@@ -1877,12 +2090,14 @@ func runWorkflowReplan(args []string, streams IO) (int, error) {
 	if provided && *inputPath != "" {
 		return 1, fmt.Errorf("select semantic flags or machine decision input")
 	}
-	var input facade.RequirementChangeInput
+	var input app.RequirementChangeInput
 	if provided {
 		if control.Requirement == nil {
 			return 1, fmt.Errorf("replan requires requirement semantic fields")
 		}
 		input = *control.Requirement
+	} else if *inputPath == "" {
+		return 1, fmt.Errorf("provide semantic control arguments or --input")
 	} else if err := readWorkflowInput(*inputPath, streams.Stdin, &input); err != nil {
 		return 1, err
 	}
@@ -1890,14 +2105,37 @@ func runWorkflowReplan(args []string, streams IO) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	position := 0
-	if *save != "" {
-		err = saveWorkflowCandidate(*save, candidate)
-	} else {
-		position, err = facade.SaveOriginalCandidate(workflowPayloadDirectory(*root, *runID, "control"), candidate)
-	}
+	position, err := saveControlCandidate(*root, *runID, *save, candidate)
 	if err != nil {
 		return 1, err
 	}
-	return printPayloadValue(streams.Stdout, workflowConfirmationView(candidate), "confirmationCandidate", position)
+	return printWorkflowCandidate(streams, f, candidate, position)
+}
+
+func parseNamedPaths(values []string) (map[string]string, error) {
+	paths := map[string]string{}
+	for _, value := range values {
+		name, path, ok := strings.Cut(value, "=")
+		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(path) == "" {
+			return nil, fmt.Errorf("--path must use name=PATH")
+		}
+		paths[name] = path
+	}
+	return paths, nil
+}
+
+func saveControlCandidate(root, runID, path string, candidate app.ControlCandidate) (int, error) {
+	if path != "" {
+		return 0, saveWorkflowCandidate(path, candidate)
+	}
+	return app.SaveOriginalControlCandidate(workflowPayloadDirectory(root, runID, "control"), candidate)
+}
+
+func workflowCommandNames() string {
+	names := make([]string, 0, len(workflowSubcommands))
+	for name := range workflowSubcommands {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, "|")
 }

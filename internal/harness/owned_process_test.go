@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"formal-gates/internal/processowner"
 )
 
 // TestOwnedProcessStopKillsDescendants proves the job/process-group ownership
@@ -24,7 +26,7 @@ func TestOwnedProcessStopKillsDescendants(t *testing.T) {
 	beat := filepath.Join(t.TempDir(), "heartbeat")
 	child := exec.Command(exe, "-test.run=TestOwnedProcessStopKillsDescendants$")
 	child.Env = append(os.Environ(), "OWNED_HELPER_ROLE=child", "OWNED_BEAT="+beat)
-	proc, err := StartOwnedProcess(child)
+	proc, err := processowner.StartOwnedProcess(child)
 	if err != nil {
 		t.Fatalf("start owned child: %v", err)
 	}
@@ -115,7 +117,7 @@ func TestOwnedProcessJoinFreesPipeHoldingDescendant(t *testing.T) {
 	beat := filepath.Join(t.TempDir(), "heartbeat")
 	child := exec.Command(exe, "-test.run=TestOwnedProcessJoinFreesPipeHoldingDescendant$")
 	child.Env = append(os.Environ(), "OWNED_HELPER_ROLE=childexit", "OWNED_BEAT="+beat)
-	proc, err := StartOwnedProcess(child)
+	proc, err := processowner.StartOwnedProcess(child)
 	if err != nil {
 		t.Fatalf("start owned child: %v", err)
 	}
@@ -135,7 +137,10 @@ func TestOwnedProcessJoinFreesPipeHoldingDescendant(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- proc.Join() }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatal("a command that succeeded failed because of the descendant it left behind", err)
+		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("Join deadlocked on a descendant holding the child's output pipe")
 	}

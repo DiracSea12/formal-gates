@@ -3,17 +3,15 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"sync"
 
-	"formal-gates/internal/coordination"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/installation"
 	"formal-gates/internal/panel"
-	"formal-gates/internal/settings"
+	"formal-gates/internal/processowner"
 )
 
 // panelController owns the machine-wide panel service child for one MCP
@@ -28,12 +26,12 @@ type panelController struct {
 	mu          sync.Mutex
 	service     *controlledService
 	closed      bool
+	owned       func(panel.Instance, <-chan struct{})
 }
 
 type controlledService struct {
-	proc       *harness.OwnedProcess
+	proc       *processowner.OwnedProcess
 	stdin      io.Closer
-	errbuf     *lockedBuffer
 	descriptor panel.Instance
 }
 
@@ -91,11 +89,11 @@ func (c *panelController) Close() {
 // ensureService returns the live panel service: an already-owned child, a
 // delegate descriptor when another owner holds the lock, or a newly spawned
 // `config --serve --owned` child this controller then owns.
-func (c *panelController) ensureService(ctx context.Context) (panel.Instance, *controlledService, error) {
+func (c *panelController) ensureService(ctx context.Context) (panel.Instance, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return panel.Instance{}, nil, fmt.Errorf("panel controller is closed")
+		return panel.Instance{}, fmt.Errorf("panel controller is closed")
 	}
 	if svc := c.service; svc != nil {
 		select {
@@ -103,69 +101,33 @@ func (c *panelController) ensureService(ctx context.Context) (panel.Instance, *c
 			// The owned child exited on its own (last window
 			// closed); evict it and re-enter the normal ensure path.
 			c.service = nil
-			c.mu.Unlock()
 			_ = svc.stdin.Close()
 			_ = svc.proc.Join()
-			goto resolve
+
 		default:
 			c.mu.Unlock()
-			return svc.instance(), svc, nil
+			return svc.descriptor, nil
 		}
 	}
 	c.mu.Unlock()
 
-resolve:
-	lockPath, err := panel.InstanceLockPath()
-	if err != nil {
-		return panel.Instance{}, nil, err
-	}
-	unlock, err := coordination.AcquirePath(lockPath, "panel service probe")
-	if err != nil {
-		var held *coordination.LockHeldError
-		if !errors.As(err, &held) {
-			return panel.Instance{}, nil, err
-		}
-		// Another owner is starting or serving; wait for its descriptor or
-		// take over if it dies before publishing one.
-		instance, acquired, err := panel.WaitOrAcquire(ctx)
-		if err != nil {
-			return panel.Instance{}, nil, err
-		}
-		if acquired == nil {
-			return instance, nil, nil
-		}
-		// The starting owner is gone; this caller owns the lock now, but the
-		// spawned service re-acquires it for its real lifetime.
-		acquired()
-	} else {
-		// The probe only reads the kernel's answer; the spawned service
-		// re-acquires the lock for its real lifetime.
-		unlock()
-	}
-
 	cmd := exec.Command(c.binary, "config", "--serve", "--owned")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return panel.Instance{}, nil, err
+		return panel.Instance{}, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return panel.Instance{}, nil, err
+		return panel.Instance{}, err
 	}
 	errbuf := &lockedBuffer{}
 	cmd.Stderr = errbuf
-	proc, err := harness.StartOwnedProcess(cmd)
+	proc, err := processowner.StartOwnedProcess(cmd)
 	if err != nil {
-		return panel.Instance{}, nil, err
+		return panel.Instance{}, err
 	}
-	svc := &controlledService{proc: proc, stdin: stdin, errbuf: errbuf}
-	var descriptor struct {
-		Ready     bool   `json:"ready"`
-		Delegated bool   `json:"delegated"`
-		PID       int    `json:"pid"`
-		Addr      string `json:"addr"`
-		Token     string `json:"token"`
-	}
+	svc := &controlledService{proc: proc, stdin: stdin}
+	var descriptor panelServiceDescriptor
 	decode := make(chan error, 1)
 	go func() {
 		decode <- json.NewDecoder(stdout).Decode(&descriptor)
@@ -175,41 +137,40 @@ resolve:
 		if err != nil {
 			_ = stdin.Close()
 			_ = proc.Join()
-			return panel.Instance{}, nil, fmt.Errorf("panel service did not report ready: %v %s", err, errbuf.String())
+			return panel.Instance{}, fmt.Errorf("panel service did not report ready: %v %s", err, errbuf.String())
 		}
 	case <-ctx.Done():
 		_ = stdin.Close()
 		_ = proc.Join()
-		return panel.Instance{}, nil, ctx.Err()
+		return panel.Instance{}, ctx.Err()
 	}
 	instance := panel.Instance{PID: descriptor.PID, Addr: descriptor.Addr, Token: descriptor.Token}
 	if descriptor.Delegated {
 		// The spawned process delegated and is exiting on its own.
 		_ = stdin.Close()
 		_ = proc.Join()
-		return instance, nil, nil
+		return instance, nil
 	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		_ = stdin.Close()
 		_ = proc.Join()
-		return panel.Instance{}, nil, fmt.Errorf("panel controller is closed")
+		return panel.Instance{}, fmt.Errorf("panel controller is closed")
 	}
 	svc.descriptor = instance
 	c.service = svc
 	c.mu.Unlock()
-	return instance, svc, nil
-}
-
-func (s *controlledService) instance() panel.Instance {
-	return s.descriptor
+	if c.owned != nil {
+		c.owned(instance, proc.Done())
+	}
+	return instance, nil
 }
 
 // configure implements the MCP configure tool: ensure the project service,
 // open (or reuse) the intake/library window, launch its managed browser, and
 // wait for the window's result. It never starts, resets, or authorizes a run.
-func (c *panelController) configure(ctx context.Context, root string, intake int, runID string, force bool) (panel.Result, error) {
+func (c *panelController) configure(ctx context.Context, root string, intake int, runID string, force bool, provider string) (panel.Result, error) {
 	canonical, err := panel.CanonicalRoot(root)
 	if err != nil {
 		return panel.Result{}, err
@@ -219,11 +180,11 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 		return panel.Result{}, err
 	}
 	if !force {
-		effective, err := settings.Load(canonical, home)
+		enabled, err := panelSelectionEnabled(canonical, home)
 		if err != nil {
 			return panel.Result{}, err
 		}
-		if !effective.Values.PanelSelection {
+		if !enabled {
 			return panel.Result{Status: "disabled", Reason: "panelSelection is disabled; equivalent settings and conversation selection remain available, or run formal-gates config in a terminal"}, nil
 		}
 	}
@@ -238,7 +199,15 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 		}
 		intakePath = selected
 	}
-	instance, desc, err := c.openWindow(ctx, canonical, intakePath, runID, "")
+	packageRoot := c.packageRoot
+	if runID == "" && provider != "" {
+		if admission, err := installation.ResolveHostedEngineAdmission(canonical, packageRoot, provider); err == nil {
+			packageRoot = admission.Target
+		} else if packageRoot == "" {
+			return panel.Result{Status: "unavailable", Reason: err.Error()}, nil
+		}
+	}
+	instance, desc, err := c.openWindow(ctx, canonical, intakePath, runID, packageRoot)
 	if err != nil {
 		return panel.Result{Status: "unavailable", Reason: err.Error()}, nil
 	}
@@ -263,18 +232,10 @@ func (c *panelController) configure(ctx context.Context, root string, intake int
 // service owns each browser and reuses the live window for the same run or
 // intake candidate.
 func (c *panelController) openWindow(ctx context.Context, root, intakePath, runID, packageRoot string) (panel.Instance, panel.WindowDescriptor, error) {
-	canonical, err := panel.CanonicalRoot(root)
-	if err != nil {
-		return panel.Instance{}, panel.WindowDescriptor{}, err
-	}
-	instance, _, err := c.ensureService(ctx)
+	instance, err := c.ensureService(ctx)
 	if err != nil {
 		return instance, panel.WindowDescriptor{}, err
 	}
-	selected := c.packageRoot
-	if packageRoot != "" {
-		selected = packageRoot
-	}
-	descriptor, err := panel.OpenWindowOn(ctx, instance, canonical, intakePath, runID, selected)
+	descriptor, err := panel.OpenWindowOn(ctx, instance, root, intakePath, runID, packageRoot)
 	return instance, descriptor, err
 }

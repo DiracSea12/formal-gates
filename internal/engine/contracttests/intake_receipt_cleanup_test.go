@@ -2,20 +2,21 @@ package contracttests
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/host"
 )
 
-func fixtureAdmission(t *testing.T, root, packageDigest, recordID string) *facade.Admission {
+func fixtureAdmission(t *testing.T, root, packageDigest, recordID string) *app.Admission {
 	t.Helper()
-	registryPath, target, generation, lease, token := testkit.Installation(t, root, recordID, packageDigest, "engine")
+	registryPath, target, generation, lease, token := testkit.Installation(t, root, recordID, packageDigest, host.Claude)
 	for _, directory := range []string{"prompts", "gates"} {
 		source := os.DirFS(filepath.Join("..", "..", "..", directory))
 		if err := fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, walkErr error) error {
@@ -35,7 +36,7 @@ func fixtureAdmission(t *testing.T, root, packageDigest, recordID string) *facad
 			t.Fatal(err)
 		}
 	}
-	return &facade.Admission{RegistryPath: registryPath, Target: target, Root: root, Provider: "engine",
+	return &app.Admission{RegistryPath: registryPath, Target: target, Root: root, Provider: host.Claude,
 		PackageDigest: packageDigest, InstalledTargetIdentity: recordID, Generation: generation, Lease: lease, Token: token}
 }
 
@@ -74,16 +75,16 @@ func TestFixtureAdmissionPreservesMaterials(t *testing.T) {
 func TestFacadeOpenMissingReceiptHidesFilesystemPath(t *testing.T) {
 	root := t.TempDir()
 	runID := "missing-intake-receipt"
-	stateDir := filepath.Join(root, filepath.FromSlash(facade.EngineNamespace), runID)
+	stateDir := filepath.Join(root, filepath.FromSlash(app.EngineNamespace), runID)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := facade.Open(root, runID)
+	_, err := applicationDependencies().Open(root, runID)
 	if err == nil {
 		t.Fatal("open without request receipt unexpectedly succeeded")
 	}
-	want := facade.InvalidIntakeConfirmation + ": intake receipt is unavailable"
+	want := app.InvalidIntakeConfirmation + ": intake receipt is unavailable"
 	if err.Error() != want {
 		t.Fatalf("missing receipt error = %q, want %q", err, want)
 	}
@@ -149,13 +150,13 @@ func TestCandidateStartRejectsRetainedLegacyResult(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := facade.Start(facade.StartOptions{
+	_, _, err := applicationDependencies().Start(app.StartOptions{
 		Root: root, Request: verticalStartRequest(runID, workflowIntakeReceipt()), Admission: fixtureAdmission(t, root, "sha256:fixture-package", "fixture-target"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "already has a retained legacy result") {
+	if err == nil || err.Error() != fmt.Sprintf("run %q already has a retained workflow result", runID) {
 		t.Fatalf("candidate start retained-result error = %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(facade.EngineNamespace))); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(app.EngineNamespace))); !os.IsNotExist(statErr) {
 		t.Fatalf("rejected candidate start created engine namespace: %v", statErr)
 	}
 	after, err := os.ReadFile(resultPath)

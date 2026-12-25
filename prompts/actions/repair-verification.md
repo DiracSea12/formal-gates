@@ -7,7 +7,7 @@ shared: [read-submit]
 
 ## 读取
 
-按需读取 `cases`、`sharedSteps`、`coverage` 和 `facts`，保留原步骤、前置、输入、精确调用及 oracle；按用例对应的黑盒公开入口或白盒结构测试判断。
+通过 workspace 的 context 读取 `facts`。每项包含原批准用例和该项执行事实，编号就是批准清单的用例编号，`records` 每条用例一项。按需读取用例引用的 `sharedSteps` 或 `coverage`，按用例对应的黑盒公开入口或白盒结构测试判断。
 
 ## 比较
 

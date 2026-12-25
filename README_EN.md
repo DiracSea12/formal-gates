@@ -24,7 +24,7 @@ AI coding assistants handle small edits well. Larger changes tend to go wrong in
 | The same agent writes, reviews, and approves its own work | Writing, reviewing, and testing run in **isolated** AI sessions. Reviewers never see the developer's reasoning |
 | Long conversations forget things, and earlier decisions get overturned | The **program** records every step and its result in your project, so nothing depends on the AI's memory |
 | A broken session leaves you not knowing where things stopped | Say "continue" and it picks up where it stopped |
-| The AI makes decisions that should be yours | Starting, deciding on review findings, going back, and running the full test suite are **yours alone to approve** |
+| The AI makes decisions that should be yours | Key decisions such as starting, deciding on review findings, and going back are **yours alone to make** |
 
 > [!NOTE]
 > formal-gates stays out of your way by default. For ordinary edits it mentions itself once at most. **The formal workflow only starts when you explicitly ask for it.**
@@ -49,13 +49,13 @@ You don't need Go. Download the source archive from [Releases](https://github.co
 
 ```bash
 # macOS / Linux
-./install.command --host claude --scope global
+./install.command --version vX.Y.Z --host claude --scope global
 
 # Windows
-install.bat -Host claude -Scope global
+install.bat -Version vX.Y.Z -Host claude -Scope global
 ```
 
-Set `--host` to the tool you use:
+Replace `vX.Y.Z` with the release version and set `--host` to the tool you use.
 
 | Your tool | `--host` value |
 | --- | --- |
@@ -68,11 +68,11 @@ Set `--host` to the tool you use:
 | Devin | `devin` |
 
 > [!TIP]
-> Each stage can be run by a different tool, not necessarily the one you're chatting in. If you start the workflow from Cursor, ZCode, WorkBuddy, or Devin, pick a **different** tool for the execution stages. Claude Code, Codex, and DeepSeek Harness can run stages themselves.
+> Each stage can be run by a different tool, not necessarily the one you're chatting in. Stages you leave unassigned run on the tool that started the workflow: Claude Code, Codex, and DeepSeek Harness use subagents in the current conversation, while Cursor, ZCode, WorkBuddy, and Devin get separate sessions opened by the program. Workflows started from those last four can't pass on permission to run commands yet, so development and repair are refused; see [native installation](references/install-and-hooks.md#原生安装).
 
 - The install scripts support macOS (Apple silicon and Intel), Linux x86_64, and Windows x86_64.
 - `--scope global` installs for all of your projects. `--scope project --project <path>` installs into a single project.
-- To pick a version, add `--version v0.1.0` (Windows: `-Version v0.1.0`). Without it, the script reads `FORMAL_GATES_VERSION`, then falls back to `v0.1.0`; it does not use the version of the archive it runs from.
+- To install a release, pass `--version vX.Y.Z` (Windows: `-Version vX.Y.Z`) or set `FORMAL_GATES_VERSION`. For an early release such as `v0.1.0`, use the installer published with that release. For a local build from the current source, follow the [native installation instructions](references/install-and-hooks.md#原生安装).
 - When upgrading from an older version, add `--force` (Windows: `-Force`).
 
 The installer verifies the downloads' SHA256 checksums, then merges its rules and hooks into your tool's configuration. Your existing settings and hooks are left untouched.
@@ -87,12 +87,12 @@ Open your AI tool and say:
 
 ```mermaid
 flowchart LR
-    A[Clarify] --> B[Pick a route] --> C[Confirm start] --> D[Product review<br/>Technical review]
+    A[Clarify] --> B[Pick a route and start] --> D[Product review<br/>Technical review]
     D --> E[Build in batches] --> F[QA and gates]
     F -->|problems found| G[Repair] --> F
     F -->|all passed| H[Seal]
     classDef you fill:#fff3cd,stroke:#d4a106,color:#000
-    class B,C,D you
+    class B,D you
 ```
 
 <sub>Yellow steps need you. The program drives everything else.</sub>
@@ -100,12 +100,11 @@ flowchart LR
 | Step | What happens | What you do |
 | --- | --- | --- |
 | 1. Clarify | The AI reads your repo and writes the requirements, plan, and acceptance criteria into one formal document | Answer the questions it genuinely can't resolve |
-| 2. Pick a route | A configuration panel opens so you can choose which stages run (reviews, QA, quality gates, …) | Click in the panel, or just say it in chat |
-| 3. Confirm start | The AI explains the current issues and concrete approach; the full requirements remain available | Say "confirm start" |
-| 4. Product and technical review | Two independent reviewers look for problems in the plan. The technical review also splits the work into batches | Accept, reject, or defer each finding, then confirm the development plan |
-| 5. Build in batches | Each batch is written by a fresh AI session, so context doesn't leak between batches | Wait |
-| 6. QA and gates | Independent QA and several quality gates (implementation quality, complexity, …) check the result. Problems are fixed in one combined repair round | Wait |
-| 7. Seal | Once everything passes, the result is sealed and temporary resources are cleaned up | Take delivery |
+| 2. Pick a route and start | You see the requirements, plan, and configuration together, and choose which stages run (reviews, QA, quality gates, …) | Click in the panel, or just say it in chat. This choice also starts the run |
+| 3. Product and technical review | Two independent reviewers look for problems in the plan. The technical review also splits the work into batches | Decide on the findings and the development plan of the same round in one form. The plan is one item, however many changes it has. Checked items are accepted. All start checked except findings the main agent verified as invalid. Write any objection to the plan in the note, and the plan is revised before work starts |
+| 4. Build in batches | Each batch is written by a fresh AI session, so context doesn't leak between batches | Wait |
+| 5. QA and gates | Independent QA and several quality gates (implementation quality, complexity, …) check the result. Problems are fixed in one combined repair round | Wait. If the same part of the test cases keeps failing review, the main agent rules on it and tells you the outcome and reason in chat without stopping. Say so if you disagree. You are asked only when the requirements or the plan must change |
+| 6. Seal | Once everything passes, the result is sealed and temporary resources are cleaned up | Take delivery |
 
 A conversation looks roughly like this (illustrative; real wording varies):
 
@@ -121,13 +120,13 @@ AI:  The requirements are saved. The plan moves completed tasks into an archive
      Pick there, or just tell me.
 You: Use the default configuration.
 
-AI:  "默认" (Default) selected. Confirm start?
-You: Confirm start.
+AI:  "默认" (Default) selected. Starting with these requirements, this plan, and this configuration.
 
 AI:  Product review raised 2 issues (current problems and proposed changes below…).
      Decide them in your current host's dedicated confirmation window. The original report remains available.
      …
-AI:  All gates passed and the run is sealed. Summary of changes…
+AI:  All gates passed and the run is sealed. Delivered as 3f2c1ab, 6 files changed:
+     the archive command, the archive list, and the restore command. Took 1 h 20 min…
 ```
 
 ## Everyday actions
@@ -138,7 +137,7 @@ AI:  All gates passed and the run is sealed. Summary of changes…
 | Choose a route | Click in the panel or tell the AI in chat. Either works |
 | Resume after an interruption | Tell the AI "continue" |
 | Go back to an earlier step | Ask in chat; the program shows a confirmation for you to approve |
-| Run the full test suite | The program asks for your approval for that run specifically. No other confirmation counts as approval |
+| Run the full test suite | Follows your project's own rules and the confirmed check contract, and keeps the actual execution evidence |
 
 ### Two built-in configurations
 
@@ -149,14 +148,16 @@ AI:  All gates passed and the run is sealed. Summary of changes…
 
 You can copy, edit, and save your own configurations in the panel. You can also set the platform, model, and reasoning effort separately for each stage.
 
+The judgement stage (验证取舍) decides which tests and gates to redo after a repair. It runs with QA and the quality gates and cannot be turned off on its own.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
 | In a new conversation, the AI reports leftover workflow state | An earlier run didn't finish. Tell the AI whether to continue it or end it through the workflow. The AI won't decide on its own |
-| A version or installation identity mismatch blocks reads and writes | The run was created by an older version and can't be continued by this one. Start a new run with the current version. The AI can inspect the old one read-only with `workflow diagnose` |
+| A version or installation identity mismatch blocks reads and writes | Ask the AI to inspect the cause with `workflow diagnose`. You can continue after switching back to the installation that runs this workflow. A [confirmed compatible upgrade](references/install-and-hooks.md#原生安装) keeps the run going only while that installation is still in use and the new version has the same state format and workflow definition |
 | Reinstalling stops and lists conflicting files | Prompts you edited conflict with the new release. Back them up, decide what to keep or merge them by hand, then reinstall. `--force` won't overwrite them either |
-| You get `HOST_SUBAGENT_UNAVAILABLE` | This stage's execution platform is the tool you're using, but that tool has no subagent interface the program can call (only Claude Code, Codex, and DeepSeek Harness do today). The task stays where it was. Open the panel, switch this stage to another platform, then say "continue" |
+| The dispatch module isn't responding (派发模块没有响应) | The task wasn't sent out, or its progress can't be received. If the message gives code or a call to make, use it. Otherwise exit and reopen the session that runs the workflow, then say "continue". Finished work is kept |
 | The Devin install says it can't write the config file | The config file contains comments (JSONC), which isn't supported yet. Remove the comments and reinstall |
 
 ## Customize the review criteria
@@ -189,7 +190,7 @@ Uninstalling removes only what formal-gates added. Your own settings and hooks s
 Under `.gates/` in your project. That's what makes resuming possible.
 
 **Can the AI click "approve" for me?**
-No. Starting a run and each specific full test invocation need your explicit authorization in chat. Returning to a completed node, skipping a selected future node through chat, and deciding requirements, product review, or technical review findings need your decision in the current host's dedicated confirmation window. Changes you personally save to future nodes in the configuration panel take effect directly. The panel provides configuration and reference views; it cannot replace that confirmation window. Ordinary permissions follow your tool's YOLO/bypass setting, while protected decisions still require you.
+No. Choosing the route and configuration is also your decision to start. Test authorization follows your project's own rules. Returning to a completed node, skipping a selected future node through chat, and deciding requirements, product review, or technical review findings need your decision in the current host's dedicated confirmation window. Changes you personally save to future nodes in the configuration panel take effect directly. The panel provides configuration and reference views; it cannot replace that confirmation window. Ordinary permissions follow your tool's YOLO/bypass setting, while protected decisions still require you.
 
 **Why separate the writer and the reviewer?**
 An agent that reviews its own work tends to find nothing wrong. A separate reviewer sees only the requirements and the code change, not the developer's reasoning, so its review is more objective.

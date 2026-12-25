@@ -41,7 +41,7 @@ func (choice ExecutionChoice) Clone() ExecutionChoice {
 
 // Configuration groups workflow choices. A nil Gates selects all discovered
 // ordinary gates; an explicit empty list selects none. QA is selected separately.
-// An omitted round limit uses DefaultRoundLimit.
+// An omitted round limit uses the default of its responsibility.
 type Configuration struct {
 	FlowSelection *FlowSelection             `json:"flowSelection,omitempty"`
 	QAModes       []string                   `json:"qaModes"`
@@ -63,8 +63,11 @@ var RoundLimitNodes = []string{"product-review", "tech-review", "qa-blackbox", "
 
 const DefaultRoundLimit = 3
 
+// DefaultCaseReviewLimit is how often one place of a case set may be rejected.
+const DefaultCaseReviewLimit = 2
+
 // QAModes are the QA groups a configuration can select.
-var QAModes = []string{"blackbox", "whitebox"}
+var QAModes = []string{BlackboxQAID, WhiteboxQAID}
 
 // ErrActiveConfigurationMissing reports an active pointer that names no
 // configuration in any layer.
@@ -88,9 +91,26 @@ func DefaultConfiguration() Configuration {
 	return Configuration{QAModes: []string{}}
 }
 
-// FlowNodeRuns reports whether a flow node runs: it is not disabled, and
-// QA has at least one selected mode.
+// QAModeForNode returns the configuration mode of a selectable QA group node.
+func QAModeForNode(node string) string {
+	switch node {
+	case "qa-" + BlackboxQAID:
+		return BlackboxQAID
+	case "qa-" + WhiteboxQAID:
+		return WhiteboxQAID
+	default:
+		return ""
+	}
+}
+
+// FlowNodeRuns reports whether the configuration enables a flow node or QA group.
 func (configuration Configuration) FlowNodeRuns(node string) bool {
+	if mode := QAModeForNode(node); mode != "" {
+		return configuration.QAModeEnabled(mode)
+	}
+	if sources := definition.SwitchlessSources(node); sources != nil {
+		return slices.ContainsFunc(sources, configuration.FlowNodeRuns)
+	}
 	if configuration.FlowSelection != nil && slices.Contains(configuration.FlowSelection.Disabled, node) {
 		return false
 	}
@@ -116,8 +136,12 @@ func (configuration *Configuration) SetQAMode(mode string, enabled bool) {
 	configuration.FlowSelection.Disabled = SetSelection(configuration.FlowSelection.Disabled, "qa", len(configuration.QAModes) == 0)
 }
 
-// SetFlowNodeEnabled treats the QA node as an aggregate switch for both groups.
+// SetFlowNodeEnabled edits a flow node or QA group. The aggregate QA node switches both groups.
 func (configuration *Configuration) SetFlowNodeEnabled(node string, enabled bool) {
+	if mode := QAModeForNode(node); mode != "" {
+		configuration.SetQAMode(mode, enabled)
+		return
+	}
 	if node == "qa" {
 		for _, mode := range QAModes {
 			configuration.SetQAMode(mode, enabled)
@@ -131,8 +155,12 @@ func (configuration *Configuration) SetFlowNodeEnabled(node string, enabled bool
 }
 
 func (configuration Configuration) EffectiveExecutionChoice(node string, defaults ExecutionChoice) ExecutionChoice {
+	return configuration.Execution[node].WithDefaults(defaults)
+}
+
+// WithDefaults fills omissions from the defaults of the same provider.
+func (choice ExecutionChoice) WithDefaults(defaults ExecutionChoice) ExecutionChoice {
 	defaults = defaults.Clone()
-	choice := configuration.Execution[node]
 	if choice.Provider != "" && choice.Provider != defaults.Provider {
 		defaults = ExecutionChoice{Provider: choice.Provider}
 	}
@@ -151,9 +179,20 @@ func (configuration Configuration) EffectiveExecutionChoice(node string, default
 	return defaults
 }
 
+// RoundLimitKey maps an execution responsibility to its persisted limit key.
+func RoundLimitKey(node string) string {
+	if node == "start-readiness" {
+		return "tech-review"
+	}
+	return node
+}
+
 func (configuration Configuration) RoundLimit(node string) int {
-	if limit, present := configuration.RoundLimits[node]; present {
+	if limit, present := configuration.RoundLimits[RoundLimitKey(node)]; present {
 		return limit
+	}
+	if node == "qa-blackbox" || node == "qa-whitebox" {
+		return DefaultCaseReviewLimit
 	}
 	return DefaultRoundLimit
 }
@@ -172,6 +211,13 @@ func ValidateFlowSelection(selection *FlowSelection) error {
 		}
 		if slices.Contains(selection.Disabled[:i], id) {
 			return fmt.Errorf("flow selection: node %q is disabled more than once", id)
+		}
+		if sources := definition.SwitchlessSources(id); sources != nil {
+			var names []string
+			for _, source := range sources {
+				names = append(names, definition.DutyName(source))
+			}
+			return fmt.Errorf("%s随%s启用，不能单独关闭；可以改它的平台、模型和推理强度", definition.DutyName(id), strings.Join(names, "、"))
 		}
 	}
 	return nil
@@ -371,7 +417,9 @@ func CloneConfiguration(configuration Configuration) Configuration {
 }
 
 func SetSelection(values []string, value string, selected bool) []string {
-	values = slices.DeleteFunc(values, func(existing string) bool { return existing == value })
+	values = slices.DeleteFunc(values, func(existing string) bool {
+		return existing == value
+	})
 	if selected {
 		values = append(values, value)
 	}
@@ -405,10 +453,14 @@ func SaveConfiguration(root, home, scope, name, from string, expected map[string
 		if name == "" {
 			base := selected.Name + " 副本"
 			name = base
-			for number := 2; slices.ContainsFunc(options, func(option ConfigurationOption) bool { return option.Name == name }); number++ {
+			for number := 2; slices.ContainsFunc(options, func(option ConfigurationOption) bool {
+				return option.Name == name
+			}); number++ {
 				name = fmt.Sprintf("%s %d", base, number)
 			}
-		} else if slices.ContainsFunc(options, func(option ConfigurationOption) bool { return option.Name == name }) {
+		} else if slices.ContainsFunc(options, func(option ConfigurationOption) bool {
+			return option.Name == name
+		}) {
 			return fmt.Errorf("configuration %q already exists; use settings set to modify it", name)
 		}
 		return storeConfiguration(raw, name, selected.Configuration)
@@ -488,10 +540,7 @@ func WriteConfiguration(root, home, scope, name string, configuration Configurat
 			if existing == nil {
 				return fmt.Errorf("configuration %q does not exist", name)
 			}
-			path := effective.Files[1]
-			if scope == "user" {
-				path = effective.Files[0]
-			}
+			path := configurationScopePath(effective.Files, scope)
 			if existing.Source != path && !isBuiltinConfiguration(name) {
 				return fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", name, existing.Source, scope)
 			}
@@ -508,14 +557,9 @@ func EditConfiguration(root, home, scope, selection string, expected map[string]
 		if err != nil {
 			return err
 		}
-		if scope == "user" {
-			source := newConfigurationSet()
-			if err := source.apply(effective.Files[0], raw); err != nil {
-				return err
-			}
-			if source.sources[selected.Name] == effective.Files[0] {
-				selected.Configuration = source.values[selected.Name]
-			}
+		path := configurationScopePath(effective.Files, scope)
+		if scope == "user" && selected.Source != path && !isBuiltinConfiguration(selected.Name) {
+			return fmt.Errorf("configuration %q source is %s, not the %s scope; select its source scope", selected.Name, selected.Source, scope)
 		}
 		configuration := CloneConfiguration(selected.Configuration)
 		if err := change(&configuration); err != nil {
@@ -589,10 +633,7 @@ func unboundSavedConfiguration(raw map[string]json.RawMessage, effective Effecti
 	if isBuiltinConfiguration(selected.Name) {
 		return "", nil, builtinConfigurationError(selected.Name)
 	}
-	path := effective.Files[1]
-	if scope == "user" {
-		path = effective.Files[0]
-	}
+	path := configurationScopePath(effective.Files, scope)
 	named, err := configurationMap(raw)
 	if err != nil {
 		return "", nil, err

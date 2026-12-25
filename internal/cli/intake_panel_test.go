@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/installation"
 	"io"
 	"net/http"
 	"os"
@@ -16,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
@@ -32,9 +33,13 @@ type intakePanelTransport struct {
 	early       atomic.Bool
 	window      panel.Window
 	packageRoot string
+	waiting     chan struct{}
 }
 
 func (p *intakePanelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if waitsForIntakePanel(r) {
+		p.waiting <- struct{}{}
+	}
 	if r.Method == "POST" && r.URL.Path == "/api/windows/open" {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -56,7 +61,7 @@ func (p *intakePanelTransport) RoundTrip(r *http.Request) (*http.Response, error
 		if input.Intake == "" {
 			return nil, fmt.Errorf("automatic opening selected the library instead of the original intake")
 		}
-		var receipt facade.IntakeConfirmationReceipt
+		var receipt app.IntakeConfirmationReceipt
 		body, err := os.ReadFile(input.Intake)
 		if err != nil {
 			return nil, err
@@ -71,11 +76,16 @@ func (p *intakePanelTransport) RoundTrip(r *http.Request) (*http.Response, error
 			p.early.Store(true)
 		}
 		p.opens.Add(1)
-		window, err := p.server.NewWindow(input.Root, input.Intake, input.RunID, input.PackageRoot)
+		response, err := p.base.RoundTrip(r)
+		if err != nil {
+			return nil, err
+		}
+		window, err := panelWindowResponse(response)
 		if err != nil {
 			return nil, err
 		}
 		p.window = window
+		return response, nil
 	}
 	return p.base.RoundTrip(r)
 }
@@ -91,30 +101,57 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("LOCALAPPDATA", home)
 			t.Setenv("XDG_CACHE_HOME", home)
+			source := writeInstallSource(t, "Original precheck package")
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			launcher := filepath.Join(home, ".local", "bin", installTestBinaryName())
+			previous := os.Args[0]
+			os.Args[0] = launcher
+			t.Cleanup(func() {
+				os.Args[0] = previous
+			})
+			option := installation.InstallOptions{Source: source, Host: "zcode", Scope: "global", BinaryTarget: launcher, Force: true}
+			report, err := installation.Install(option)
+			if err != nil {
+				t.Fatal(err)
+			}
+			option.Bootstrap = true
+			if _, err := installation.Install(option); err != nil {
+				t.Fatal(err)
+			}
 			setIntakePanelPreference(t, root, true)
 			mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Keep the original input and return the documented result."))
+			commitWorkflowInputs(t, root)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			service, err := panel.PrepareService(ctx, home)
+			service, err := panel.PrepareService(ctx, home, testDependencies())
 			if err != nil {
 				t.Fatal(err)
 			}
 			served := make(chan error, 1)
-			go func() { served <- service.Serve(ctx) }()
-			t.Cleanup(func() { cancel(); <-served; service.Release() })
+			go func() {
+				served <- service.Serve(ctx)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-served
+				service.Release()
+			})
 			var output, stderr lockedTestBuffer
 			base := http.DefaultClient.Transport
 			if base == nil {
 				base = http.DefaultTransport
 			}
-			selected, err := panel.CanonicalRoot(t.TempDir())
+			selected, err := panel.CanonicalRoot(report.Targets[0].TargetPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			peer := &intakePanelTransport{base: base, server: service.Server, output: &output, packageRoot: selected}
+			peer := &intakePanelTransport{base: base, server: service.Server, output: &output, packageRoot: selected, waiting: make(chan struct{}, 1)}
 			http.DefaultClient.Transport = peer
-			defer func() { http.DefaultClient.Transport = base }()
-			streams := IO{Context: ctx, Stdout: &output, Stderr: &stderr}
+			defer func() {
+				http.DefaultClient.Transport = base
+			}()
+			streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdout: &output, Stderr: &stderr}
 			arguments := []string{"--root", root, "--package-root", selected, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}
 			candidate := ""
 			if mode == "exact" {
@@ -127,16 +164,12 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 				if err == nil && code != 0 {
 					err = fmt.Errorf("precheck returned %d", code)
 				}
+				if err != nil {
+					t.Logf("precheck failed: %v", err)
+				}
 				finished <- err
 			}()
-			waitSelectionOutput(t, &output, "clarificationDigest")
-			var preview struct {
-				facade.IntakePreview
-				Intake int `json:"intake"`
-			}
-			if err := json.Unmarshal(output.Bytes(), &preview); err != nil {
-				t.Fatal("precheck mixed non-JSON output", err, output.String())
-			}
+			waitSelectionOutput(t, &output, "预检通过")
 			if peer.opens.Load() != 1 || !peer.early.Load() {
 				t.Fatal("program published a ready candidate before opening its initial panel", peer.opens.Load())
 			}
@@ -145,11 +178,11 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 				t.Fatal("precheck abandoned its window owner", err)
 			default:
 			}
-			if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(root, app.EngineNamespace)); !os.IsNotExist(err) {
 				t.Fatal("precheck created a workflow", err)
 			}
 			if mode == "close then select" {
-				if err := service.CloseWindow(ctx, peer.window.ID); err != nil {
+				if err := closePanelTestWindow(ctx, service.Instance, peer.window.ID); err != nil {
 					t.Fatal(err)
 				}
 				if err := <-finished; err != nil {
@@ -163,34 +196,59 @@ func TestInitialIntakePanelPrecedesPublicationAndConversationSelection(t *testin
 				}
 				selectArgs = append(selectArgs, "--intake-receipt", candidate)
 			} else {
-				selectArgs = append(selectArgs, "--intake", strconv.Itoa(preview.Intake))
+				_, position := repliedIntake(t, root, output.String())
+				selectArgs = append(selectArgs, "--intake", strconv.Itoa(position))
+			}
+			form := acceptIntakeForm
+			clicked := make(chan error, 1)
+			if mode != "close then select" {
+				form = func(any) error {
+					t.Error("selection opened a form beside its open panel")
+					return nil
+				}
+				go func() {
+					<-peer.waiting
+					clicked <- selectPanelTestWindow(ctx, service.Instance, root, home, peer.window.ID, settings.DefaultConfigurationName)
+				}()
 			}
 			var selection, selectionErr bytes.Buffer
-			if code, err := runWorkflowSelect(selectArgs, IO{nativeForm: acceptIntakeForm, Context: ctx, Stdout: &selection, Stderr: &selectionErr}); err != nil || code != 0 {
+			if code, err := presentIntakeSelection(t, func(streams IO) (any, error) {
+				return runWorkflowSelect(selectArgs, streams)
+			}, IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: form, Context: ctx, Stdout: &selection, Stderr: &selectionErr}); err != nil || code != 0 {
 				t.Fatal("conversation choice did not use the original intake", code, err, selectionErr.String())
 			}
+			if strings.Contains(selectionErr.String(), openPanelNotice) != (mode != "close then select") {
+				t.Fatal("selection notice does not match its open panel", selectionErr.String())
+			}
 			if mode != "close then select" {
+				if err := <-clicked; err != nil {
+					t.Fatal(err)
+				}
 				if err := <-finished; err != nil {
 					t.Fatal(err)
 				}
 			}
-			select {
-			case <-peer.window.Done:
-			default:
-				t.Fatal("original intake window stayed open after its conversation choice")
+			if _, result, err := panel.WaitWindowOn(ctx, service.Instance, peer.window.ID); err != nil || result == nil {
+				t.Fatal("original window did not resolve", result, err)
 			}
+
 			if peer.opens.Load() != 1 {
 				t.Fatal("conversation choice automatically reopened a panel")
 			}
-			decoder := json.NewDecoder(bytes.NewReader(output.Bytes()))
-			var one any
-			if err := decoder.Decode(&one); err != nil {
-				t.Fatal(err)
+			if strings.Count(output.String(), "预检通过") != 1 {
+				t.Fatal("precheck told its result twice", output.String())
 			}
-			if err := decoder.Decode(&one); err != io.EOF {
-				t.Fatal("precheck emitted a second JSON value", err)
+			next := "用户已选择配置「" + settings.DefaultConfigurationName + "」，这也是启动决定。用 workflow start 启动，加上 --intake 1。"
+			switch mode {
+			case "exact":
+				next = strings.Replace(next, "--intake 1", "--intake-receipt 和保存的文件", 1)
+			case "close then select":
+				next = "用 workflow select 请用户选择配置，加上 --intake 1。"
 			}
-			if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
+			if !strings.HasSuffix(output.String(), next+"\n") {
+				t.Fatalf("precheck did not end with its panel's result and next step %q: %s", next, output.String())
+			}
+			if _, err := os.Stat(filepath.Join(root, app.EngineNamespace)); !os.IsNotExist(err) {
 				t.Fatal("selection created a workflow", err)
 			}
 		})
@@ -207,18 +265,16 @@ func TestInitialIntakePanelRespectsPreviewAndDisabledPreference(t *testing.T) {
 			t.Setenv("XDG_CACHE_HOME", home)
 			setIntakePanelPreference(t, root, test.enabled)
 			mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Read the selected input."))
+			commitWorkflowInputs(t, root)
 			var out, stderr bytes.Buffer
 			args := []string{"--root", root, "--precheck", "--requirement", "requirements.md"}
 			if test.complete {
 				args = append(args, "--clarification-complete")
 			}
-			if code, err := runWorkflowStart(args, IO{Stdout: &out, Stderr: &stderr}); err != nil || code != 0 {
+			if code, err := runWorkflowStart(args, IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &out, Stderr: &stderr}); err != nil || code != 0 {
 				t.Fatal(code, err, stderr.String())
 			}
-			var value facade.IntakePreview
-			if err := json.Unmarshal(out.Bytes(), &value); err != nil {
-				t.Fatal(err)
-			}
+			repliedIntake(t, root, out.String())
 			if _, err := os.Stat(panelRecord(t)); !os.IsNotExist(err) {
 				t.Fatal("preview or disabled preference opened a panel", err)
 			}
@@ -245,6 +301,12 @@ func TestConcurrentIntakeWindowsShareForegroundService(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", home)
 	setIntakePanelPreference(t, root, true)
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Preserve each independent intake selection."))
+	mustWriteCLI(t, filepath.Join(root, "other-requirements.md"), cliStructuredRequirement("Preserve the other independent intake selection."))
+	commitWorkflowInputs(t, root)
+	configurations := [2]string{settings.DefaultConfigurationName, "另一套"}
+	if _, err := settings.WriteConfiguration(root, home, "project", configurations[1], settings.DefaultConfiguration(), false, nil); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	base := http.DefaultClient.Transport
@@ -253,26 +315,28 @@ func TestConcurrentIntakeWindowsShareForegroundService(t *testing.T) {
 	}
 	observed := &intakeWindowObserver{base: base, opened: make(chan panel.WindowDescriptor, 2)}
 	http.DefaultClient.Transport = observed
-	defer func() { http.DefaultClient.Transport = base }()
+	defer func() {
+		http.DefaultClient.Transport = base
+	}()
 	var outputs [2]lockedTestBuffer
 	results := [2]chan error{make(chan error, 1), make(chan error, 1)}
-	var previews [2]struct {
-		facade.IntakePreview
-		Intake int `json:"intake"`
-	}
+	var previews [2]app.IntakePreview
+	var positions [2]int
 	var windows [2]panel.WindowDescriptor
 	for i := range outputs {
 		go func(i int) {
-			code, err := runWorkflowStart([]string{"--root", root, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, IO{Context: ctx, Stdout: &outputs[i], Stderr: io.Discard})
+			requirement := "requirements.md"
+			if i != 0 {
+				requirement = "other-requirements.md"
+			}
+			code, err := runWorkflowStart([]string{"--root", root, "--precheck", "--clarification-complete", "--requirement", requirement}, IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdout: &outputs[i], Stderr: io.Discard})
 			if err == nil && code != 0 {
 				err = fmt.Errorf("precheck returned %d", code)
 			}
 			results[i] <- err
 		}(i)
-		waitSelectionOutput(t, &outputs[i], "clarificationDigest")
-		if err := json.Unmarshal(outputs[i].Bytes(), &previews[i]); err != nil {
-			t.Fatal(err)
-		}
+		waitSelectionOutput(t, &outputs[i], "预检通过")
+		previews[i], positions[i] = repliedIntake(t, root, outputs[i].String())
 		windows[i] = <-observed.opened
 	}
 	body, err := os.ReadFile(panelRecord(t))
@@ -285,9 +349,8 @@ func TestConcurrentIntakeWindowsShareForegroundService(t *testing.T) {
 	}
 	choose := func(index int) {
 		t.Helper()
-		code, err := runWorkflowSelect([]string{"--root", root, "--intake", strconv.Itoa(previews[index].Intake), "--configuration", settings.DefaultConfigurationName}, IO{nativeForm: acceptIntakeForm, Context: ctx, Stdout: io.Discard, Stderr: io.Discard})
-		if err != nil || code != 0 {
-			t.Fatal("original intake choice", code, err)
+		if err := selectPanelTestWindow(ctx, instance, root, home, windows[index].Window, configurations[index]); err != nil {
+			t.Fatal("original intake choice", err)
 		}
 	}
 	choose(0)
@@ -299,7 +362,7 @@ func TestConcurrentIntakeWindowsShareForegroundService(t *testing.T) {
 		}
 	}
 	handle := &panel.ServiceHandle{Instance: instance}
-	open, result, err := handle.WindowStatus(ctx, windows[1].Window)
+	open, result, err := panelTestWindowStatus(ctx, handle.Instance, windows[1].Window)
 	if err != nil || !open || result != nil {
 		t.Fatal("unselected original window lost its service", open, result, err)
 	}
@@ -316,8 +379,11 @@ func TestConcurrentIntakeWindowsShareForegroundService(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("foreground owner did not settle all original windows", ctx.Err())
 		}
+		if want := intakeSelectedText(IO{}, configurations[index], positions[index]); !strings.Contains(outputs[index].String(), want) {
+			t.Fatalf("precheck did not return its own window's choice %q: %s", want, outputs[index].String())
+		}
 	}
-	if _, err := os.Stat(filepath.Join(root, facade.EngineNamespace)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, app.EngineNamespace)); !os.IsNotExist(err) {
 		t.Fatal("concurrent selection created a workflow", err)
 	}
 }
@@ -352,7 +418,6 @@ type unresolvedPrecheck struct {
 	stdout   *lockedTestBuffer
 	stderr   *lockedTestBuffer
 	finished chan error
-	intake   int
 	ctx      context.Context
 }
 
@@ -367,15 +432,22 @@ func startUnresolvedPrecheck(t *testing.T) *unresolvedPrecheck {
 	t.Setenv("XDG_CACHE_HOME", home)
 	setIntakePanelPreference(t, root, true)
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Keep the original input and return the documented result."))
+	commitWorkflowInputs(t, root)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
-	service, err := panel.PrepareService(ctx, home)
+	service, err := panel.PrepareService(ctx, home, testDependencies())
 	if err != nil {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- service.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); <-served; service.Release() })
+	go func() {
+		served <- service.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-served
+		service.Release()
+	})
 	run := &unresolvedPrecheck{root: root, service: service, stdout: &lockedTestBuffer{}, stderr: &lockedTestBuffer{}, finished: make(chan error, 1), ctx: ctx}
 	base := http.DefaultClient.Transport
 	if base == nil {
@@ -383,8 +455,10 @@ func startUnresolvedPrecheck(t *testing.T) *unresolvedPrecheck {
 	}
 	run.peer = &intakePanelTransport{base: base, server: service.Server, output: run.stdout}
 	http.DefaultClient.Transport = run.peer
-	t.Cleanup(func() { http.DefaultClient.Transport = base })
-	streams := IO{Context: ctx, Stdout: run.stdout, Stderr: run.stderr}
+	t.Cleanup(func() {
+		http.DefaultClient.Transport = base
+	})
+	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdout: run.stdout, Stderr: run.stderr}
 	go func() {
 		code, err := runWorkflowStart([]string{"--root", root, "--precheck", "--clarification-complete", "--requirement", "requirements.md"}, streams)
 		if err == nil && code != 0 {
@@ -392,14 +466,7 @@ func startUnresolvedPrecheck(t *testing.T) *unresolvedPrecheck {
 		}
 		run.finished <- err
 	}()
-	waitSelectionOutput(t, run.stdout, "clarificationDigest")
-	var preview struct {
-		Intake int `json:"intake"`
-	}
-	if err := json.Unmarshal(run.stdout.Bytes(), &preview); err != nil {
-		t.Fatal(err)
-	}
-	run.intake = preview.Intake
+	waitSelectionOutput(t, run.stdout, "预检通过")
 	return run
 }
 
@@ -415,56 +482,112 @@ func (r *unresolvedPrecheck) wait(t *testing.T) {
 	}
 }
 
-func requireWindowEndNotice(t *testing.T, stderr string, status string, parts ...string) {
+func requirePanelResult(t *testing.T, run *unresolvedPrecheck, parts ...string) {
 	t.Helper()
-	for _, want := range append([]string{"配置选择面板结束但没有产生选择", "状态 " + status, "原因：", "回到对话选择本次配置", "重新运行预检"}, parts...) {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("stderr lacks %q: %q", want, stderr)
+	stdout := run.stdout.String()
+	for _, want := range append([]string{"预检通过，已存为受理材料 1（intake）"}, parts...) {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("precheck result lacks %q: %q", want, stdout)
 		}
+	}
+	if stderr := run.stderr.String(); stderr != "" {
+		t.Fatalf("precheck split its result across outputs: %q", stderr)
 	}
 }
 
-func TestInitialIntakePanelExplainsSupersededWindowOnStderr(t *testing.T) {
+func TestInitialIntakePanelReturnsSupersededIntake(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	run := startUnresolvedPrecheck(t)
 	mustWriteCLI(t, filepath.Join(run.root, "requirements.md"), cliStructuredRequirement("Another session changed the bound requirement."))
 	run.wait(t)
-	requireWindowEndNotice(t, run.stderr.String(), "superseded", "绑定材料已变化", "取代")
-	var preview facade.IntakePreview
-	if err := json.Unmarshal(run.stdout.Bytes(), &preview); err != nil || preview.IntakeCandidate.IntakeID == "" {
-		t.Fatalf("precheck result was not printed to stdout: %v %q", err, run.stdout.String())
+	requirePanelResult(t, run, "状态 superseded", "请重新预检")
+	if strings.Contains(run.stdout.String(), "用 workflow select") {
+		t.Fatalf("precheck offered to select an intake that no longer holds: %q", run.stdout.String())
 	}
 }
 
-func TestInitialIntakePanelExplainsCancelledWindowOnStderr(t *testing.T) {
+func TestInitialIntakePanelReturnsNextStepWhenClosedUnselected(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	run := startUnresolvedPrecheck(t)
-	if err := run.service.CloseWindow(run.ctx, run.peer.window.ID); err != nil {
+	if err := closePanelTestWindow(run.ctx, run.service.Instance, run.peer.window.ID); err != nil {
 		t.Fatal(err)
 	}
 	run.wait(t)
-	requireWindowEndNotice(t, run.stderr.String(), "cancelled", panel.ReasonWindowClosed)
-	if !strings.Contains(run.stdout.String(), "clarificationDigest") {
-		t.Fatal("precheck result missing from stdout")
-	}
+	requirePanelResult(t, run, "状态 cancelled", panel.ReasonWindowClosed, "用 workflow select 请用户选择配置，加上 --intake 1。")
 }
 
-func TestInitialIntakePanelSelectionLeavesStderrQuiet(t *testing.T) {
+func TestInitialIntakePanelReturnsSelectedConfiguration(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	run := startUnresolvedPrecheck(t)
-	var out, errOut bytes.Buffer
-	args := []string{"--root", run.root, "--configuration", settings.DefaultConfigurationName, "--intake", strconv.Itoa(run.intake)}
-	if code, err := runWorkflowSelect(args, IO{nativeForm: acceptIntakeForm, Context: run.ctx, Stdout: &out, Stderr: &errOut}); err != nil || code != 0 {
-		t.Fatal(code, err, errOut.String())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := selectPanelTestWindow(run.ctx, run.service.Instance, run.root, home, run.peer.window.ID, settings.DefaultConfigurationName); err != nil {
+		t.Fatal(err)
 	}
 	run.wait(t)
-	if got := run.stderr.String(); strings.Contains(got, "配置选择面板") {
-		t.Fatalf("selected window produced a window-end notice: %q", got)
+	requirePanelResult(t, run, "用户已选择配置「"+settings.DefaultConfigurationName+"」", "用 workflow start 启动，加上 --intake 1。")
+}
+
+func TestRepairReturnsItsPanelSelection(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	run := startUnresolvedPrecheck(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(run.root, app.EngineNamespace, "run-original")
+	mustWriteCLI(t, filepath.Join(original, "request.json"), `{"runId":"run-original"}`)
+	mustWriteCLI(t, filepath.Join(original, "state.json"), `{}`)
+	source := filepath.Join(run.root, "findings.md")
+	mustWriteCLI(t, source, "1. The original run needs this repair.\n")
+	var output lockedTestBuffer
+	finished := make(chan error, 1)
+	go func() {
+		_, err := runWorkflowRepair([]string{"--root", run.root, "--run-id", "run-original", "--source", source + "#1"}, IO{Application: testDependencies(), Services: testExecutionServices(), Context: run.ctx, Stdout: &output})
+		finished <- err
+	}()
+	waitSelectionOutput(t, &output, "预检通过")
+	if err := selectPanelTestWindow(run.ctx, run.service.Instance, run.root, home, run.peer.window.ID, settings.DefaultConfigurationName); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if want := intakeSelectedText(IO{}, settings.DefaultConfigurationName, 2); !strings.HasSuffix(output.String(), want+"\n") {
+		t.Fatalf("repair did not end with its panel's choice %q: %s", want, output.String())
+	}
+}
+
+func TestIntakePanelTextDiffersOnlyInTheEntryToCall(t *testing.T) {
+	selected := panel.Result{Status: "selected", Configuration: "方案甲"}
+	closed := panel.Result{Status: "cancelled", Reason: panel.ReasonWindowClosed}
+	unavailable := panel.Result{Status: "unavailable", Reason: "no browser"}
+	superseded := panel.Result{Status: "superseded", Reason: "bound file changed"}
+	for _, test := range []struct {
+		result       panel.Result
+		outcome      string
+		command, mcp string
+	}{
+		{selected, "用户已选择配置「方案甲」，这也是启动决定。", "用 workflow start 启动，加上 --intake 3。", "用 select_intake 启动，intake = 3。"},
+		{closed, "配置选择面板没有产生选择：状态 cancelled，原因：窗口已被关闭。\n", "用 workflow select 请用户选择配置，加上 --intake 3。", "用 select_intake 请用户选择配置并启动，intake = 3。"},
+		{unavailable, "配置选择面板没有产生选择：状态 unavailable，原因：no browser。\n", "用 workflow select 请用户选择配置，加上 --intake 3。", "用 select_intake 请用户选择配置并启动，intake = 3。"},
+		{superseded, "配置选择面板没有产生选择：状态 superseded，原因：bound file changed。\n", "这份受理材料已失效，请重新预检，再请用户选择配置。", "这份受理材料已失效，请重新预检，再请用户选择配置。"},
+	} {
+		if got := intakePanelText(IO{}, test.result, 3); got != test.outcome+test.command {
+			t.Errorf("command result = %q", got)
+		}
+		if got := intakePanelText(IO{nativeTool: "configure"}, test.result, 3); got != test.outcome+test.mcp {
+			t.Errorf("tool result = %q", got)
+		}
 	}
 }

@@ -53,7 +53,7 @@ func (s Series) validate(runID string, action Action) error {
 		// 授权先于派发存在：DispatchIDs 允许为空（grant 已落账、签发闸尚未
 		// 绑上首个派发的窗口）；已绑定的派发身份必须非空、不重复，且独占
 		// 一条授权——同一派发绑两条授权即可在入账时择槽消费，属结构破坏。
-		if authorization.Action != action || authorization.Source != authorizationUserSource || strings.TrimSpace(authorization.Reason) == "" || authorization.DispatchIDs == nil || authorization.RecordedResultDigests == nil {
+		if authorization.Action != action || authorization.Source != authorizationUserSource || authorization.DispatchIDs == nil || authorization.RecordedResultDigests == nil {
 			return fail("authorization %d has an incomplete binding, source, or reason", index+1)
 		}
 		expectedID := "review-authorization-" + shortDigest(authorizationDigest(runID, action, authorization.Reason, index+1))
@@ -139,25 +139,14 @@ func (s Series) validate(runID string, action Action) error {
 			return fail("adjudication %s binding is invalid", adjudication.ID)
 		}
 		finding, findingOK := findingByID(candidate, adjudication.FindingID)
-		if !findingOK || !adjudication.UserAuthorized || adjudication.Source == "" || strings.TrimSpace(adjudication.Reason) == "" || adjudication.OldValue == "" || adjudication.NewValue == "" || adjudication.EffectiveRevision <= 0 || adjudication.EffectiveRevision > s.Effective.Revision {
+		if !findingOK || !adjudication.UserAuthorized || adjudication.Source == "" || adjudication.OldValue == "" || adjudication.NewValue == "" || adjudication.EffectiveRevision <= 0 || adjudication.EffectiveRevision > s.Effective.Revision {
 			return fail("adjudication %s target, authorization, or source is incomplete", adjudication.ID)
 		}
 		if !validFindingDecision(adjudication.Decision) {
 			return fail("adjudication %s decision %q is invalid", adjudication.ID, adjudication.Decision)
 		}
-		if adjudication.Decision == decisionReseveritize && !validSeverity(adjudication.Severity) {
-			return fail("adjudication %s re-severity target is invalid", adjudication.ID)
-		}
-		if adjudication.Decision == decisionReseveritize {
-			if err := ValidateFindingClassification(action, finding.Category, adjudication.Severity); err != nil {
-				return fail("adjudication %s: %v", adjudication.ID, err)
-			}
-		}
-		if adjudication.Decision == decisionReseveritize && blockingSeverity(adjudication.Severity) && strings.TrimSpace(adjudication.SeverityRationale) == "" {
-			return fail("adjudication %s raises a blocking severity without an independent rationale", adjudication.ID)
-		}
-		if adjudication.Decision != decisionReseveritize && (adjudication.Severity != "" || adjudication.SeverityRationale != "") {
-			return fail("adjudication %s carries severity fields outside RESEVERITIZE", adjudication.ID)
+		if err := validateDecisionSeverity(action, finding, adjudication.Decision, adjudication.Severity, adjudication.SeverityRationale); err != nil {
+			return fail("adjudication %s: %v", adjudication.ID, err)
 		}
 		expectedOld := decisionValue("", finding.Severity)
 		expectedNew := decisionValue(adjudication.Decision, correctedSeverity(CorrectionInput{Decision: adjudication.Decision, Severity: adjudication.Severity}, finding.Severity))
@@ -193,19 +182,8 @@ func (s Series) validate(runID string, action Action) error {
 			if correction.Invalidity != "" {
 				return fail("finding correction %s carries whole-result invalidity", correction.ID)
 			}
-			if correction.Decision == decisionReseveritize && !validSeverity(correction.Severity) {
-				return fail("correction %s re-severity target is invalid", correction.ID)
-			}
-			if correction.Decision == decisionReseveritize {
-				if err := ValidateFindingClassification(action, finding.Category, correction.Severity); err != nil {
-					return fail("correction %s: %v", correction.ID, err)
-				}
-			}
-			if correction.Decision == decisionReseveritize && blockingSeverity(correction.Severity) && strings.TrimSpace(correction.SeverityRationale) == "" {
-				return fail("correction %s raises a blocking severity without an independent rationale", correction.ID)
-			}
-			if correction.Decision != decisionReseveritize && (correction.Severity != "" || correction.SeverityRationale != "") {
-				return fail("correction %s carries severity fields outside RESEVERITIZE", correction.ID)
+			if err := validateDecisionSeverity(action, finding, correction.Decision, correction.Severity, correction.SeverityRationale); err != nil {
+				return fail("correction %s: %v", correction.ID, err)
 			}
 			previousValue := decisionValues[correction.Supersedes]
 			expectedNew := decisionValue(correction.Decision, correctedSeverity(CorrectionInput{Decision: correction.Decision, Severity: correction.Severity}, decisionValueSeverity(previousValue)))
@@ -217,7 +195,7 @@ func (s Series) validate(runID string, action Action) error {
 		} else if correction.OldValue != "VALID_RESULT:"+candidate.RawStatus || correction.NewValue != "INVALID_RESULT:"+correction.Invalidity {
 			return fail("whole-result invalidation %s old/new values are inconsistent", correction.ID)
 		}
-		if !correction.UserAuthorized || correction.Source == "" || strings.TrimSpace(correction.Reason) == "" || correction.OldValue == "" || correction.NewValue == "" || correction.EffectiveRevision <= 0 || correction.EffectiveRevision > s.Effective.Revision {
+		if !correction.UserAuthorized || correction.Source == "" || correction.Decision == decisionInvalidateResult && strings.TrimSpace(correction.Reason) == "" || correction.OldValue == "" || correction.NewValue == "" || correction.EffectiveRevision <= 0 || correction.EffectiveRevision > s.Effective.Revision {
 			return fail("correction %s authorization or source is incomplete", correction.ID)
 		}
 		identity := correction
@@ -240,19 +218,6 @@ func (s Series) validate(runID string, action Action) error {
 		if validResults > 1 {
 			return fail("authorization %s backs more than one valid result", authorization.ID)
 		}
-	}
-	projectedCompleted := completedRounds(s)
-	if s.Completed != projectedCompleted {
-		return fail("completed=%d does not match the candidate projection %d", s.Completed, projectedCompleted)
-	}
-	currentLimit := s.AutomaticLimit + len(s.Authorizations)
-	remainingAutomatic := max(0, s.AutomaticLimit-s.Completed)
-	remainingCapacity := remainingAutomatic + unoccupiedAuthorizations(s)
-	if s.CurrentLimit != currentLimit || s.RemainingAutomatic != remainingAutomatic || s.RemainingCapacity != remainingCapacity || s.ExtraAuthorized != len(s.Authorizations) || s.ExtraConsumed != occupiedExtraAuthorizations(s) {
-		return fail("capacity projection does not match candidates and authorizations")
-	}
-	if s.NextRoundRequirement != nextRoundRequirement(s) {
-		return fail("next-round requirement is %q, want %q", s.NextRoundRequirement, nextRoundRequirement(s))
 	}
 	if err := s.validateRoundCapacity(); err != nil {
 		return fail("%v", err)
@@ -299,6 +264,25 @@ func validateEffectiveProjection(action Action, s Series) error {
 	}
 	if len(effective.DownstreamImpact) != 0 && (effective.Status != statusFail || !slices.Equal(effective.DownstreamImpact, downstreamImpact(action))) {
 		return fmt.Errorf("effective downstream impact is inconsistent")
+	}
+	return nil
+}
+
+func validateDecisionSeverity(action Action, finding Finding, decision, severity, rationale string) error {
+	if decision != decisionReseveritize {
+		if severity != "" || rationale != "" {
+			return fmt.Errorf("carries severity fields outside RESEVERITIZE")
+		}
+		return nil
+	}
+	if !validSeverity(severity) {
+		return fmt.Errorf("re-severity target is invalid")
+	}
+	if err := ValidateFindingClassification(action, finding.Category, severity); err != nil {
+		return err
+	}
+	if blockingSeverity(severity) && strings.TrimSpace(rationale) == "" {
+		return fmt.Errorf("raises a blocking severity without an independent rationale")
 	}
 	return nil
 }

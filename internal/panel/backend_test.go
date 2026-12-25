@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"formal-gates/internal/installation"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -17,14 +18,12 @@ import (
 	"sync"
 	"testing"
 
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/facade"
-	"formal-gates/internal/engine/protocol"
 	"formal-gates/internal/engine/testkit"
-	_ "formal-gates/internal/harness" // native platform capabilities, as the CLI binary registers them
+	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
-	"formal-gates/internal/validate"
 )
 
 const panelRequirement = "# Delivery\n\n## 需求点\n\n### REQ-001：命令\n\n#### 要求\n命令验证输入。\n\n#### 验收条件\n- AC-001：正常输入成功，错误输入拒绝。\n\n#### 来源\n用户要求。\n"
@@ -91,7 +90,7 @@ func panelFixtureRuntime(t *testing.T) []byte {
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
-		binary := filepath.Join(os.TempDir(), "panel-fixture-"+name)
+		binary := filepath.Join(t.TempDir(), name)
 		command := exec.Command("go", "build", "-o", binary, "./cmd/formal-gates")
 		command.Dir = source
 		if output, err := command.CombinedOutput(); err != nil {
@@ -106,9 +105,51 @@ func panelFixtureRuntime(t *testing.T) []byte {
 	return panelRuntime.data
 }
 
+// panelInstallSource copies this repository's package parts beside a launcher
+// built from the current source, as an installable candidate package.
+func panelInstallSource(t *testing.T) string {
+	t.Helper()
+	repository, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(repository, "formal-gates.manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Parts []string `json:"package_parts"`
+	}
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	for _, part := range manifest.Parts {
+		if part == "bin/" {
+			continue
+		}
+		destination := filepath.Join(source, filepath.FromSlash(part))
+		if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		copyTree(t, filepath.Join(repository, filepath.FromSlash(part)), destination)
+	}
+	binary := filepath.Join(source, "bin", "formal-gates")
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, panelFixtureRuntime(t), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
 // panelAdmission installs a registered fixture runtime: the testkit registry
 // record plus the real prompt/gate package and a compiled runtime binary.
-func panelAdmission(t *testing.T, root, recordID, provider string) (*facade.Admission, string) {
+func panelAdmission(t *testing.T, root, recordID, provider string) (*app.Admission, string) {
 	t.Helper()
 	registryPath, target, generation, lease, token := testkit.Installation(t, root, recordID, "sha256:package", provider)
 	source, err := filepath.Abs("../..")
@@ -137,7 +178,7 @@ func panelAdmission(t *testing.T, root, recordID, provider string) (*facade.Admi
 			t.Fatal(err)
 		}
 	}
-	return &facade.Admission{RegistryPath: registryPath, Target: target, Root: root,
+	return &app.Admission{RegistryPath: registryPath, Target: target, Root: root,
 		Provider: provider, PackageDigest: "sha256:package", InstalledTargetIdentity: recordID,
 		Generation: generation, Lease: lease, Token: token}, registryPath
 }
@@ -164,16 +205,16 @@ func copyTree(t *testing.T, source, destination string) {
 	}
 }
 
-func panelReceipt(root, requirementPath string) facade.IntakeConfirmationReceipt {
+func panelReceipt(root, requirementPath string) app.IntakeConfirmationReceipt {
 	data, err := os.ReadFile(filepath.Join(root, requirementPath))
 	if err != nil {
-		return facade.IntakeConfirmationReceipt{}
+		return app.IntakeConfirmationReceipt{}
 	}
 	revision := fmt.Sprintf("%x", sha256.Sum256(data))
-	return facade.IntakeConfirmationReceipt{
-		Source: facade.DefaultIntakeSource, Authority: facade.DefaultIntakeAuthority, Transport: facade.DefaultIntakeTransport,
+	return app.IntakeConfirmationReceipt{
+		Source: app.DefaultIntakeSource, Authority: app.DefaultIntakeAuthority, Transport: app.DefaultIntakeTransport,
 		RequirementSource: requirementPath, RequirementRevision: revision,
-		Artifacts:        []facade.IntakeArtifact{{Path: requirementPath, Revision: revision}},
+		Artifacts:        []app.IntakeArtifact{{Path: requirementPath, Revision: revision}},
 		SolutionRevision: revision, SolutionDigest: "sha256:" + revision,
 	}
 }
@@ -190,11 +231,11 @@ func panelGit(t *testing.T, root string, args ...string) string {
 }
 
 // panelRun starts a real bound run: a saved project configuration, a git
-// baseline, the native admission fixture, and a drive through facade.Start.
-func panelRun(t *testing.T, home string) (string, *facade.Facade, facade.Run) {
+// baseline, the native admission fixture, and a drive through app.Start.
+func panelRun(t *testing.T, home string) (string, *app.Application, app.Run) {
 	t.Helper()
 	root := t.TempDir()
-	testkit.ConfigureNativePaths(t, root, "zcode")
+	testkit.ConfigureNativePaths(t, root, host.Claude)
 	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
 	putJSON(t, filepath.Join(root, "app.go"), "package main\nfunc main() {}\n")
 	if _, err := settings.SaveConfiguration(root, home, "project", "工作", "", nil); err != nil {
@@ -207,10 +248,10 @@ func panelRun(t *testing.T, home string) (string, *facade.Facade, facade.Run) {
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", ".")
 	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial command")
 	base := panelGit(t, root, "rev-parse", "HEAD")
-	admission, _ := panelAdmission(t, root, "panel-target", "zcode")
-	f, run, err := startPanelRun(t, facade.StartOptions{Root: root,
-		Request: facade.StartRequest{RunID: "panel-run", Provider: "zcode", VCS: "git",
-			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
+	admission, _ := panelAdmission(t, root, "panel-target", host.Claude)
+	f, run, err := startPanelRun(t, app.StartOptions{Root: root,
+		Request: app.StartRequest{RunID: "panel-run", Provider: host.Claude, VCS: "git",
+			BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
 		Admission: admission, Capacity: 2})
 	if err != nil {
@@ -221,17 +262,17 @@ func panelRun(t *testing.T, home string) (string, *facade.Facade, facade.Run) {
 
 // panelBoundRun starts an additional run in an existing panelRun root, bound
 // to a freshly saved configuration of the given name through the same
-// facade.Start path.
-func panelBoundRun(t *testing.T, root, home, runID, configName string) facade.Run {
+// app.Start path.
+func panelBoundRun(t *testing.T, root, home, runID, configName string) app.Run {
 	t.Helper()
 	if _, err := settings.SaveConfiguration(root, home, "project", configName, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	base := panelGit(t, root, "rev-parse", "HEAD")
-	admission, _ := panelAdmission(t, root, runID+"-target", "zcode")
-	_, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: configName,
-		Request: facade.StartRequest{RunID: runID, Provider: "zcode", VCS: "git",
-			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
+	admission, _ := panelAdmission(t, root, runID+"-target", host.Claude)
+	_, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: configName,
+		Request: app.StartRequest{RunID: runID, Provider: host.Claude, VCS: "git",
+			BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
 		Admission: admission, Capacity: 2})
 	if err != nil {
@@ -240,61 +281,33 @@ func panelBoundRun(t *testing.T, root, home, runID, configName string) facade.Ru
 	return run
 }
 
-// claimFirstMaterial drives the run and marks its first issued worker claimed
-// exactly as the supervisor leaves it on disk: the augmented native request
-// beside the owner marker inside the owned job directory.
-func claimFirstMaterial(t *testing.T, f *facade.Facade) {
+// claimFirstMaterial claims the exact execution through the application owner.
+func claimFirstMaterial(t *testing.T, f *app.Application) {
 	t.Helper()
-	driven, err := f.Drive()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, material := range driven.WorkerMaterials {
-		request, supervised, directory, _, err := f.WorkerExecutionRequest(material, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		for name, payload := range map[string]map[string]any{"native-request.json": request, "request.json": supervised} {
-			body, err := json.Marshal(payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(directory, name), body, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(directory, "owner"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	t.Fatal("drive issued no worker materials")
+	panelExecution(t, f, "")
 }
 
-func nodeState(states []protocol.ExecutionNodeState, node string) protocol.ExecutionNodeState {
+func nodeState(states []workflow.ExecutionNodeState, node string) workflow.ExecutionNodeState {
 	for _, state := range states {
 		if state.Node == node {
 			return state
 		}
 	}
-	return protocol.ExecutionNodeState{Node: node}
+	return workflow.ExecutionNodeState{Node: node}
 }
 
 func TestRunSummaryRequirementUsesIntakeSourceBasename(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	got := runSummary(facade.Run{RunID: "r1", IntakeConfirmationReceipt: &facade.IntakeConfirmationReceipt{RequirementSource: "docs/需求说明.md"}})
+	got := runSummary(app.Run{RunID: "r1", IntakeConfirmationReceipt: &app.IntakeConfirmationReceipt{RequirementSource: "docs/需求说明.md"}}, nil, nil)
 	if got.Requirement != "需求说明.md" {
 		t.Fatalf("nested requirement source = %q", got.Requirement)
 	}
-	if got := runSummary(facade.Run{RunID: "r1"}); got.Requirement != "" {
+	if got := runSummary(app.Run{RunID: "r1"}, nil, nil); got.Requirement != "" {
 		t.Fatalf("missing receipt must leave requirement empty: %q", got.Requirement)
 	}
-	if got := runSummary(facade.Run{RunID: "r1", IntakeConfirmationReceipt: &facade.IntakeConfirmationReceipt{}}); got.Requirement != "" {
+	if got := runSummary(app.Run{RunID: "r1", IntakeConfirmationReceipt: &app.IntakeConfirmationReceipt{}}, nil, nil); got.Requirement != "" {
 		t.Fatalf("empty requirement source must leave requirement empty: %q", got.Requirement)
 	}
 }
@@ -312,7 +325,7 @@ func TestPanelStateReadsMergedLibraryBindingsAndRuns(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", "项目层", nil); err != nil {
 		t.Fatal(err)
 	}
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	state, err := b.State()
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +345,7 @@ func TestPanelStateReadsMergedLibraryBindingsAndRuns(t *testing.T) {
 	}
 
 	root, _, run := panelRun(t, home)
-	b = Backend{Root: root, Home: home}
+	b = Backend{Application: testDependencies(), Root: root, Home: home}
 	state, err = b.State()
 	if err != nil {
 		t.Fatal(err)
@@ -358,10 +371,10 @@ func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
 	home := panelHome(t)
 	root, _, original := panelRun(t, home)
 	base := panelGit(t, root, "rev-parse", "HEAD")
-	admission, _ := panelAdmission(t, root, "full-route-target", "zcode")
-	_, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: settings.FullConfigurationName,
-		Request: facade.StartRequest{RunID: "full-route-run", Provider: "zcode", VCS: "git", BaseSnapshot: base,
-			DefinitionSource: facade.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
+	admission, _ := panelAdmission(t, root, "full-route-target", host.Claude)
+	_, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: settings.FullConfigurationName,
+		Request: app.StartRequest{RunID: "full-route-run", Provider: host.Claude, VCS: "git", BaseSnapshot: base,
+			DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
 		Admission: admission, Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +385,7 @@ func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
 	if _, err := settings.UseConfiguration(root, home, "project", settings.DefaultConfigurationName, nil); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := facade.Open(root, run.RunID)
+	reopened, err := testDependencies().Open(root, run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +393,7 @@ func TestFullRouteBuiltinBindsByNameAcrossActivationAndReopen(t *testing.T) {
 	if err != nil || shown.Configuration.Name != settings.FullConfigurationName || !shown.Configuration.Configuration.QAModeEnabled("blackbox") || !shown.Configuration.Configuration.QAModeEnabled("whitebox") {
 		t.Fatalf("bound name changed with active pointer = %+v %v", shown.Configuration, err)
 	}
-	state, err := (Backend{Root: root, Home: home}).State()
+	state, err := (Backend{Application: testDependencies(), Root: root, Home: home}).State()
 	if err != nil || !slices.Contains(state.Bindings[settings.FullConfigurationName], run.RunID) || !slices.Contains(state.Bindings["工作"], original.RunID) {
 		t.Fatalf("configuration bindings = %+v %v", state.Bindings, err)
 	}
@@ -392,7 +405,7 @@ func TestPanelStateReportsEmptyProjectAndDanglingPointer(t *testing.T) {
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	state, err := b.State()
 	if err != nil {
 		t.Fatal(err)
@@ -419,17 +432,17 @@ func TestPanelSaveWritesCompleteDraftAndRespectsOwners(t *testing.T) {
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	putJSON(t, userConfigPath(home), `{"configurations":{"用户层":{"qaModes":["blackbox"]}},"configuration":"用户层"}`)
 	beforeUser, beforeProject := overlayBytes(t, root, home)
 	revisions := panelRevisions(t, b)
 	draft := settings.Configuration{
 		FlowSelection: &settings.FlowSelection{Disabled: []string{"repair"}},
 		QAModes:       []string{"blackbox", "whitebox"},
-		Execution:     map[string]settings.ExecutionChoice{"development": {Provider: "zcode", Model: "m"}},
+		Execution:     map[string]settings.ExecutionChoice{"development": {Provider: host.Claude, Model: "m"}},
 		RoundLimits:   map[string]int{"product-review": 1, "tech-review": 2, "qa-blackbox": 3, "qa-whitebox": 4, "repair": 5},
 	}
-	if _, err := b.Save("project", "完整", draft, false, revisions, ""); err != nil {
+	if _, err := b.Save("project", "完整", draft, false, revisions); err != nil {
 		t.Fatal(err)
 	}
 	_, options, err := settings.LoadConfigurations(root, home)
@@ -459,13 +472,13 @@ func TestPanelSaveWritesCompleteDraftAndRespectsOwners(t *testing.T) {
 
 	// Overwrite keeps the scope owner; other layers are untouched.
 	draft.QAModes = []string{"whitebox"}
-	if _, err := b.Save("project", "完整", draft, true, panelRevisions(t, b), ""); err != nil {
+	if _, err := b.Save("project", "完整", draft, true, panelRevisions(t, b)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Save("user", "完整", draft, true, panelRevisions(t, b), ""); err == nil {
+	if _, err := b.Save("user", "完整", draft, true, panelRevisions(t, b)); err == nil {
 		t.Fatal("wrong-scope overwrite wrote through")
 	}
-	if _, err := b.Save("project", "默认", draft, true, panelRevisions(t, b), ""); err != nil {
+	if _, err := b.Save("project", "默认", draft, true, panelRevisions(t, b)); err != nil {
 		t.Fatalf("default overwrite = %v", err)
 	}
 	effective, options, err = settings.LoadConfigurations(root, home)
@@ -473,7 +486,7 @@ func TestPanelSaveWritesCompleteDraftAndRespectsOwners(t *testing.T) {
 	if err != nil || selectErr != nil || effective.ConfigurationName != "用户层" || !builtin.Builtin || builtin.Source != projectConfigPath(root) || !reflect.DeepEqual(builtin.Configuration, draft) {
 		t.Fatalf("saved builtin value/owner/active = %+v %+v %v %v", builtin, effective, err, selectErr)
 	}
-	if _, err := b.Save("project", "   ", draft, false, panelRevisions(t, b), ""); err == nil {
+	if _, err := b.Save("project", "   ", draft, false, panelRevisions(t, b)); err == nil {
 		t.Fatal("whitespace name wrote")
 	}
 	afterUser, _ := overlayBytes(t, root, home)
@@ -501,7 +514,7 @@ func TestPanelLibraryRejectsBoundRenameAndDelete(t *testing.T) {
 	}
 	home := panelHome(t)
 	root, _, run := panelRun(t, home)
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	beforeUser, beforeProject := overlayBytes(t, root, home)
 	if _, err := b.Rename("project", "工作", "新名", panelRevisions(t, b)); err == nil {
 		t.Fatal("bound rename wrote")
@@ -525,163 +538,146 @@ func TestPanelSaveGuardsBoundRunResponsibilities(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
-	home := panelHome(t)
-	root, f, run := panelRun(t, home)
-	b := Backend{Root: root, Home: home}
+	b, _, run := panelReviewFixture(t, "PASS", "P3")
+	root, home := b.Root, b.Home
 	beforeUser, beforeProject := overlayBytes(t, root, home)
 	current := run.Configuration.Configuration
 
-	// Completed responsibilities are locked: repair is enabled yet never owed
-	// work in this run, so its fields cannot change.
+	if !nodeState(run.NodeStates, "product-review").Completed {
+		t.Fatal("fixture must have a completed product review")
+	}
 	locked := settings.CloneConfiguration(current)
-	locked.Execution = map[string]settings.ExecutionChoice{"repair": {Provider: "zcode", Model: "late"}}
-	if _, err := b.Save("project", "工作", locked, true, panelRevisions(t, b), run.RunID); err == nil {
-		t.Fatal("completed responsibility change wrote")
+	locked.RoundLimits = map[string]int{"product-review": current.RoundLimit("product-review") + 1}
+	if _, err := b.Save("project", "工作", locked, true, panelRevisions(t, b)); err == nil || !strings.Contains(err.Error(), "changes product-review, which is already completed") {
+		t.Fatalf("completed responsibility round limit change: %v", err)
+	}
+	closed := settings.CloneConfiguration(current)
+	closed.SetFlowNodeEnabled("product-review", false)
+	if _, err := b.Save("project", "工作", closed, true, panelRevisions(t, b)); err == nil || !strings.Contains(err.Error(), "changes product-review, which is already completed") {
+		t.Fatalf("completed responsibility closure: %v", err)
+	}
+	unjudged := settings.CloneConfiguration(current)
+	unjudged.SetFlowNodeEnabled("judgement", false)
+	if _, err := b.Save("project", "工作", unjudged, true, panelRevisions(t, b)); err == nil || !strings.Contains(err.Error(), "验证取舍随黑盒 QA、白盒 QA、质量门启用，不能单独关闭") {
+		t.Fatalf("closing judgements on their own: %v", err)
 	}
 	afterUser, afterProject := overlayBytes(t, root, home)
 	if string(beforeUser) != string(afterUser) || string(beforeProject) != string(afterProject) {
 		t.Fatal("locked rejection changed overlay bytes")
 	}
 
-	// A disabled node is a configuration state, not a completed verdict:
-	// enabling blackbox QA writes and takes effect at the next dispatch.
+	// A disabled QA mode can be enabled for future work.
 	enabledQA := settings.CloneConfiguration(current)
 	enabledQA.QAModes = []string{"blackbox"}
-	if _, err := b.Save("project", "工作", enabledQA, true, panelRevisions(t, b), run.RunID); err != nil {
+	if _, err := b.Save("project", "工作", enabledQA, true, panelRevisions(t, b)); err != nil {
 		t.Fatalf("disabled-node enable rejected: %v", err)
 	}
-	_, savedProject := overlayBytes(t, root, home)
+	savedUser, savedProject := overlayBytes(t, root, home)
 
 	// The gate owes future work, so development cannot be closed under it.
 	tail := settings.CloneConfiguration(current)
 	tail.FlowSelection = &settings.FlowSelection{Disabled: []string{"development"}}
-	if _, err := b.Save("project", "工作", tail, true, panelRevisions(t, b), run.RunID); err == nil {
-		t.Fatal("closed development under an owed gate wrote")
+	if _, err := b.Save("project", "工作", tail, true, panelRevisions(t, b)); err == nil || !strings.Contains(err.Error(), "outstanding QA, gate, or repair work") {
+		t.Fatalf("closed development under an owed gate: %v", err)
 	}
 
 	// Disabling every owed enabled node leaves the run nothing to dispatch.
 	stuck := settings.CloneConfiguration(current)
-	stuck.FlowSelection = &settings.FlowSelection{Disabled: []string{"product-review", "start-readiness", "development", "gate"}}
-	if _, err := b.Save("project", "工作", stuck, true, panelRevisions(t, b), run.RunID); err == nil {
-		t.Fatal("zero-dispatchable candidate wrote")
+	stuck.FlowSelection = &settings.FlowSelection{Disabled: []string{"start-readiness", "development", "gate"}}
+	if _, err := b.Save("project", "工作", stuck, true, panelRevisions(t, b)); err == nil || !strings.Contains(err.Error(), "no enabled node with outstanding dispatchable work") {
+		t.Fatalf("zero-dispatchable candidate: %v", err)
 	}
-	_, afterProject = overlayBytes(t, root, home)
-	if string(savedProject) != string(afterProject) {
+	afterUser, afterProject = overlayBytes(t, root, home)
+	if !slices.Equal(savedUser, afterUser) || !slices.Equal(savedProject, afterProject) {
 		t.Fatal("stuck rejection changed overlay bytes")
 	}
 
-	// A still-editable responsibility saves.
-	editable := settings.CloneConfiguration(current)
-	editable.Execution = map[string]settings.ExecutionChoice{"product-review": {Provider: "zcode", Model: "fresh"}}
-	if _, err := b.Save("project", "工作", editable, true, panelRevisions(t, b), run.RunID); err != nil {
+	editable := settings.CloneConfiguration(enabledQA)
+	choice := settings.ExecutionChoice{Provider: host.Claude, Model: "fresh"}
+	editable.Execution = map[string]settings.ExecutionChoice{"product-review": choice}
+	if _, err := b.Save("project", "工作", editable, true, panelRevisions(t, b)); err != nil {
 		t.Fatalf("editable save rejected: %v", err)
 	}
 	effective, options, err := settings.LoadConfigurations(root, home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var saved *settings.ConfigurationOption
-	for i := range options {
-		if options[i].Name == "工作" {
-			saved = &options[i]
-		}
-	}
-	if saved == nil || saved.Configuration.Execution["product-review"].Model != "fresh" || effective.ConfigurationName != "工作" {
-		t.Fatalf("saved value = %+v active=%q", saved, effective.ConfigurationName)
+	saved, err := settings.SelectConfiguration(options, "工作")
+	if err != nil || !saved.Configuration.Execution["product-review"].Equal(choice) || !slices.Equal(saved.Configuration.QAModes, enabledQA.QAModes) || effective.ConfigurationName != "工作" {
+		t.Fatalf("saved value = %+v active=%q: %v", saved, effective.ConfigurationName, err)
 	}
 
 	// A non-bound save under a different name does not touch the binding.
-	if _, err := b.Save("project", "旁路", editable, false, panelRevisions(t, b), run.RunID); err != nil {
+	if _, err := b.Save("project", "旁路", editable, false, panelRevisions(t, b)); err != nil {
 		t.Fatalf("nonbound save rejected: %v", err)
 	}
-	bindings, err := facade.BoundConfigurations(root)
+	bindings, err := testDependencies().BoundConfigurations(root)
 	if err != nil || !slices.Equal(bindings["工作"], []string{run.RunID}) || len(bindings["旁路"]) != 0 {
 		t.Fatalf("nonbound save rebound: %v", bindings)
 	}
-
-	// Once an owed node is claimed its fields lock; a candidate that leaves
-	// the locked responsibilities unchanged still saves.
-	claimFirstMaterial(t, f)
-	claimed, err := f.Show()
-	if err != nil {
-		t.Fatal(err)
-	}
-	running := ""
-	for _, state := range claimed.NodeStates {
-		if state.Running {
-			running = state.Node
-		}
-	}
-	if running == "" {
-		t.Fatalf("claim did not mark any node running: %+v", claimed.NodeStates)
-	}
-	taken := settings.CloneConfiguration(current)
-	taken.Execution = map[string]settings.ExecutionChoice{running: {Provider: "zcode", Model: "taken"}}
-	if _, err := b.Save("project", "工作", taken, true, panelRevisions(t, b), run.RunID); err == nil {
-		t.Fatal("claimed responsibility change wrote")
-	}
-
-	// An unchanged candidate still saves over the claimed obligation: the
-	// claimed owed node still counts as dispatchable work.
-	_, options, err = settings.LoadConfigurations(root, home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var latest settings.Configuration
-	for _, option := range options {
-		if option.Name == "工作" {
-			latest = option.Configuration
-		}
-	}
-	if latest.Execution["product-review"].Model != "fresh" {
-		t.Fatalf("library value before claimed save = %+v", latest.Execution)
-	}
-	if _, err := b.Save("project", "工作", latest, true, panelRevisions(t, b), run.RunID); err != nil {
-		t.Fatalf("unchanged candidate over a claimed obligation rejected: %v", err)
-	}
-	_, options, err = settings.LoadConfigurations(root, home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, option := range options {
-		if option.Name == "工作" && option.Configuration.Execution["product-review"].Model != "fresh" {
-			t.Fatal("claimed write leaked")
-		}
-	}
 }
 
-func TestPanelSaveCanonicalizesAliasesBeforeBoundRunGuard(t *testing.T) {
+// Repairs wait for the gates, so their switch and round limit stay editable
+// until the gates have ended.
+func TestPanelSaveChangesRepairBeforeTheGatesEnd(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	home := panelHome(t)
 	root, _, run := panelRun(t, home)
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
+	for _, id := range []string{"repair", "judgement"} {
+		if node := nodeState(run.NodeStates, id); node.Completed || !node.Editable || node.WaitingReason != "等待验证结果" {
+			t.Fatalf("%s before any verification = %+v", id, node)
+		}
+	}
+	candidate := settings.CloneConfiguration(run.Configuration.Configuration)
+	candidate.RoundLimits = map[string]int{"repair": candidate.RoundLimit("repair") + 1}
+	if _, err := b.Save("project", "工作", candidate, true, panelRevisions(t, b)); err != nil {
+		t.Fatalf("round limit before the gates ended: %v", err)
+	}
+	candidate.SetFlowNodeEnabled("repair", false)
+	if _, err := b.Save("project", "工作", candidate, true, panelRevisions(t, b)); err != nil {
+		t.Fatalf("closing repairs before the gates ended: %v", err)
+	}
+}
+
+func TestPanelSaveCanonicalizesExecutionAliasesForBoundConfiguration(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	b, _, run := panelReviewFixture(t, "PASS", "P3")
+	root := b.Root
 	current := settings.CloneConfiguration(run.Configuration.Configuration)
-	current.Execution = map[string]settings.ExecutionChoice{"repair": {Provider: host.DeepSeek}}
-	if _, err := settings.WriteConfiguration(root, home, "project", "工作", current, true, nil); err != nil {
-		t.Fatal(err)
+	if !nodeState(run.NodeStates, "product-review").Completed {
+		t.Fatal("fixture must have a completed product review")
 	}
-	current.Execution["repair"] = settings.ExecutionChoice{Provider: "dsh"}
-	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err != nil {
-		t.Fatalf("unchanged execution identity rejected by guard: %v", err)
-	}
-	if current.Execution["repair"].Provider != "dsh" {
-		t.Fatal("save changed caller's draft")
-	}
-	_, options, err := settings.LoadConfigurations(root, home)
-	selected, selectErr := settings.SelectConfiguration(options, "工作")
-	if err != nil || selectErr != nil || selected.Configuration.Execution["repair"].Provider != host.DeepSeek {
-		t.Fatalf("reopened guarded value = %+v %v %v", selected, err, selectErr)
-	}
-	beforeUser, beforeProject := overlayBytes(t, root, home)
-	current.Execution["repair"] = settings.ExecutionChoice{Provider: "claude"}
-	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b), run.RunID); err == nil {
-		t.Fatal("different canonical platform changed a locked responsibility")
-	}
-	afterUser, afterProject := overlayBytes(t, root, home)
-	if !slices.Equal(beforeUser, afterUser) || !slices.Equal(beforeProject, afterProject) {
-		t.Fatal("rejected platform change wrote an overlay")
+	for _, provider := range []struct{ alias, canonical string }{
+		{"dsh", host.DeepSeek},
+		{"claude", host.Claude},
+	} {
+		draft := settings.ExecutionChoice{Provider: provider.alias, Model: "review-model"}
+		current.Execution = map[string]settings.ExecutionChoice{"product-review": draft}
+		if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b)); err != nil {
+			t.Fatalf("saving %s for product review: %v", provider.alias, err)
+		}
+		if !current.Execution["product-review"].Equal(draft) {
+			t.Fatalf("save changed caller's draft: %+v", current.Execution["product-review"])
+		}
+		data, err := os.ReadFile(projectConfigPath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored struct {
+			Configurations map[string]settings.Configuration
+		}
+		if err := json.Unmarshal(data, &stored); err != nil {
+			t.Fatal(err)
+		}
+		want := settings.ExecutionChoice{Provider: provider.canonical, Model: draft.Model}
+		if got := stored.Configurations["工作"].Execution["product-review"]; !got.Equal(want) {
+			t.Fatalf("saved %s execution = %+v, want %+v", provider.alias, got, want)
+		}
 	}
 }
 
@@ -692,22 +688,22 @@ func TestPanelBuiltinOverwriteRemainsBoundAcrossReopen(t *testing.T) {
 	home := panelHome(t)
 	root, _, _ := panelRun(t, home)
 	base := panelGit(t, root, "rev-parse", "HEAD")
-	admission, _ := panelAdmission(t, root, "builtin-target", "zcode")
-	_, run, err := startPanelRun(t, facade.StartOptions{Root: root, Configuration: settings.DefaultConfigurationName,
-		Request: facade.StartRequest{RunID: "builtin-run", Provider: "zcode", VCS: "git",
-			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
+	admission, _ := panelAdmission(t, root, "builtin-target", host.Claude)
+	_, run, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: settings.DefaultConfigurationName,
+		Request: app.StartRequest{RunID: "builtin-run", Provider: host.Claude, VCS: "git",
+			BaseSnapshot: base, DefinitionSource: app.DefaultDefinitionSource,
 			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
 		Admission: admission, Capacity: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	candidate := settings.CloneConfiguration(run.Configuration.Configuration)
 	candidate.Execution = map[string]settings.ExecutionChoice{"product-review": {Provider: "z-code", Model: "selected-native-model"}}
-	if _, err := b.Save("project", settings.DefaultConfigurationName, candidate, true, panelRevisions(t, b), run.RunID); err != nil {
+	if _, err := b.Save("project", settings.DefaultConfigurationName, candidate, true, panelRevisions(t, b)); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := facade.Open(root, run.RunID)
+	reopened, err := testDependencies().Open(root, run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -733,155 +729,36 @@ func TestPanelBuiltinOverwriteRemainsBoundAcrossReopen(t *testing.T) {
 	}
 }
 
-func TestGuardCandidateStatesRejectsClosedDevelopmentWithOwedTail(t *testing.T) {
-	if testkit.RunNativePackageTest(t) {
-		return
-	}
-	states := []protocol.ExecutionNodeState{
-		{Node: "development", Enabled: false},
-		{Node: "qa-blackbox", Enabled: true, Owed: true, Dispatchable: true},
-	}
-	if err := guardCandidateStates(states); err == nil || !strings.Contains(err.Error(), "development") {
-		t.Fatalf("owed QA with closed development = %v", err)
-	}
-	states[0].Enabled = true
-	if err := guardCandidateStates(states); err != nil {
-		t.Fatalf("owed QA with open development rejected: %v", err)
-	}
-	states[1].Dispatchable = false
-	if err := guardCandidateStates(states); err == nil {
-		t.Fatal("no dispatchable node accepted")
-	}
-}
-
-func TestPanelIntakeCheckReportsSupersededAndSelection(t *testing.T) {
-	if testkit.RunNativePackageTest(t) {
-		return
-	}
-	home := panelHome(t)
-	root := t.TempDir()
-	putJSON(t, filepath.Join(root, "requirements.md"), panelRequirement)
-	b := Backend{Root: root, Home: home}
-	candidate := filepath.Join(root, "intake-candidate.json")
-	writeReceipt := func(receipt facade.IntakeConfirmationReceipt) {
-		data, err := json.Marshal(receipt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		putJSON(t, candidate, string(data))
-	}
-	writeReceipt(panelReceipt(root, "requirements.md"))
-
-	check, err := b.CheckIntake(candidate, "默认")
-	if err != nil || check.Superseded || check.Preview == nil || check.Selection == nil {
-		t.Fatalf("valid check = %+v %v", check, err)
-	}
-	if check.Selection.Configuration != "默认" || len(check.Selection.Disabled) != 0 {
-		t.Fatalf("selection = %+v", check.Selection)
-	}
-
-	// A candidate already consumed by another run stays valid: the check owns
-	// artifact freshness, not run history.
-	if _, err := settings.SaveConfiguration(root, home, "project", "工作", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := settings.UseConfiguration(root, home, "project", "工作", nil); err != nil {
-		t.Fatal(err)
-	}
-	testkit.ConfigureNativePaths(t, root, "zcode")
-	putJSON(t, filepath.Join(root, "app.go"), "package main\nfunc main() {}\n")
-	panelGit(t, root, "init", "-q")
-	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", ".")
-	panelGit(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Initial")
-	base := panelGit(t, root, "rev-parse", "HEAD")
-	admission, _ := panelAdmission(t, root, "panel-intake", "zcode")
-	if _, _, err := startPanelRun(t, facade.StartOptions{Root: root,
-		Request: facade.StartRequest{RunID: "intake-consumer", Provider: "zcode", VCS: "git",
-			BaseSnapshot: base, DefinitionSource: facade.DefaultDefinitionSource,
-			DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")},
-		Admission: admission}); err != nil {
-		t.Fatal(err)
-	}
-	check, err = b.CheckIntake(candidate, "默认")
-	if err != nil || check.Superseded {
-		t.Fatalf("used candidate = %+v %v", check, err)
-	}
-
-	putJSON(t, filepath.Join(root, "requirements.md"), "# changed\n\n"+panelRequirement)
-	check, err = b.CheckIntake(candidate, "默认")
-	if err != nil || !check.Superseded || check.Reason == "" {
-		t.Fatalf("changed artifact = %+v %v", check, err)
-	}
-	check, err = b.CheckIntake(filepath.Join(root, "missing.json"), "默认")
-	if err != nil || !check.Superseded {
-		t.Fatalf("missing candidate = %+v %v", check, err)
-	}
-
-	// A malformed requirement fails the structured check even when its
-	// bindings are fresh.
-	putJSON(t, filepath.Join(root, "broken.md"), "# nothing here\n")
-	writeReceipt(panelReceipt(root, "broken.md"))
-	receipt := panelReceipt(root, "broken.md")
-	receipt.RequirementSource = "broken.md"
-	data, _ := json.Marshal(receipt)
-	putJSON(t, candidate, string(data))
-	check, err = b.CheckIntake(candidate, "默认")
-	if err == nil || check.Superseded {
-		t.Fatalf("malformed candidate = %+v %v", check, err)
-	}
-}
-
-func TestPanelIntakeCheckRejectsAllDisabledConfiguration(t *testing.T) {
-	if testkit.RunNativePackageTest(t) {
-		return
-	}
-	home := panelHome(t)
-	root := t.TempDir()
-	putJSON(t, filepath.Join(root, "requirements.md"), "# plain notes, no requirement structure\n")
-	b := Backend{Root: root, Home: home}
-	disabled := settings.Configuration{FlowSelection: &settings.FlowSelection{Disabled: []string{"product-review", "start-readiness", "development", "qa", "gate", "repair"}}}
-	if _, err := settings.WriteConfiguration(root, home, "project", "全禁", disabled, false, nil); err != nil {
-		t.Fatal(err)
-	}
-	candidate := filepath.Join(root, "intake-candidate.json")
-	data, _ := json.Marshal(panelReceipt(root, "requirements.md"))
-	putJSON(t, candidate, string(data))
-	check, err := b.CheckIntake(candidate, "全禁")
-	if err == nil || !strings.Contains(err.Error(), "at least one enabled") {
-		t.Fatalf("all-disabled check = %+v %v", check, err)
-	}
-}
-
 func TestPanelEditSettingRestrictsToPanelFlags(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	putJSON(t, projectConfigPath(root), `{"panelSelection":false}`)
 	revisions := panelRevisions(t, b)
-	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "true", "", revisions); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "true", programSelection{}, revisions); err != nil {
 		t.Fatal(err)
 	}
 	effective, err := settings.Load(root, home)
 	if err != nil || !effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "false", "", panelRevisions(t, b)); err != nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "false", programSelection{}, panelRevisions(t, b)); err != nil {
 		t.Fatal(err)
 	}
 	effective, err = settings.Load(root, home)
 	if err != nil || effective.Values.PanelSelection {
 		t.Fatalf("selection flag = %v %v", effective.Values.PanelSelection, err)
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "panelIdleTimeout", "300", "", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelIdleTimeout", "300", programSelection{}, panelRevisions(t, b)); err == nil {
 		t.Fatal("retired panel setting wrote")
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "capacity", "9", "", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "capacity", "9", programSelection{}, panelRevisions(t, b)); err == nil {
 		t.Fatal("non-panel flag wrote")
 	}
-	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "bogus", "", panelRevisions(t, b)); err == nil {
+	if _, err := b.EditPanelSetting(context.Background(), "panelSelection", "bogus", programSelection{}, panelRevisions(t, b)); err == nil {
 		t.Fatal("invalid boolean wrote")
 	}
 }
@@ -892,11 +769,11 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	}
 	home := panelHome(t)
 	root := t.TempDir()
-	b := Backend{Root: root, Home: home}
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
 	if _, err := b.Gates(); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("gates without runtime = %v", err)
 	}
-	if _, err := b.ExecutionDefaults("", facade.ExecutionSelectionInput{Node: "development"}); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
+	if _, err := b.ExecutionDefaults(t.Context(), "", app.ExecutionSelectionInput{Node: "development"}); err == nil || !strings.Contains(err.Error(), "UNREGISTERED_INSTALL") {
 		t.Fatalf("options without runtime = %v", err)
 	}
 	state, err := b.State()
@@ -907,12 +784,13 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	// A registered runtime resolves candidates minus the QA gates. The record
 	// needs a real installed package identity and the launcher's invocation
 	// path, exactly as a project-scope install would leave them.
-	admission, registryPath := panelAdmission(t, root, "panel-gates", "zcode")
+	admission, registryPath := panelAdmission(t, root, "panel-gates", host.Claude)
 	putJSON(t, filepath.Join(admission.Target, "gates", "quality.md"), "---\r\n简介: |\r\n  安装目录的简介\r\n  第二行\r\n---\r\nQUALITY_PROMPT_BODY")
 	putJSON(t, filepath.Join(admission.Target, "gates", "security.md"), "# 安全门\n简介: 正文不是简介字段")
 	putJSON(t, filepath.Join(admission.Target, "gates", "performance.md"), "---\ndescription: Installed performance description\n---\nPERFORMANCE_PROMPT_BODY")
-	putJSON(t, filepath.Join(admission.Target, "formal-gates.manifest.json"), `{}`)
-	receipt, err := validate.PackageReceipt(admission.Target)
+	// The installed identity covers the package parts the fixture declares.
+	putJSON(t, filepath.Join(admission.Target, "formal-gates.manifest.json"), `{"package_parts":["formal-gates.manifest.json","bin/","prompts/","gates/"]}`)
+	receipt, err := installation.PackageReceipt(admission.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,7 +833,9 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	}
 	original := os.Args[0]
 	os.Args[0] = launcher
-	t.Cleanup(func() { os.Args[0] = original })
+	t.Cleanup(func() {
+		os.Args[0] = original
+	})
 	b.Root, err = CanonicalRoot(root)
 	if err != nil {
 		t.Fatal(err)
@@ -970,14 +850,16 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 	}
 	want := map[string]string{"quality": "安装目录的简介\n第二行", "security": "", "performance": "Installed performance description"}
 	for id, description := range want {
-		index := slices.IndexFunc(gates.Gates, func(gate GateView) bool { return gate.ID == id })
+		index := slices.IndexFunc(gates.Gates, func(gate GateView) bool {
+			return gate.ID == id
+		})
 		if index < 0 || gates.Gates[index].Description != description || gates.Gates[index].Content == "" || gates.Gates[index].Revision == "" {
 			t.Fatalf("gate %s missing content or metadata: %+v", id, gates.Gates)
 		}
 	}
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "http://127.0.0.1:1234/api/gates?root="+url.QueryEscape(root), nil)
-	NewHandler(b.Home, "127.0.0.1:1234", "token").ServeHTTP(recorder, req)
+	panelTestHandler(t, b.Home, "127.0.0.1:1234", "token").ServeHTTP(recorder, req)
 	if recorder.Code != 200 {
 		t.Fatalf("gate API: %d %s", recorder.Code, recorder.Body.String())
 	}
@@ -988,32 +870,116 @@ func TestPanelExecutionOptionsAndGatesNeedRegisteredRuntime(t *testing.T) {
 
 }
 
-func startPanelRun(t *testing.T, options facade.StartOptions) (*facade.Facade, facade.Run, error) {
+func startPanelRun(t *testing.T, options app.StartOptions) (*app.Application, app.Run, error) {
 	t.Helper()
-	if err := facade.CompleteIntakeClarification(&options.Request.IntakeConfirmationReceipt); err != nil {
+	if err := app.CompleteIntakeClarification(&options.Request.IntakeConfirmationReceipt); err != nil {
 		t.Fatal(err)
 	}
 	if options.Request.IntakeConfirmationReceipt.IntakeID == "" {
-		if err := facade.IdentifyIntake(&options.Request.IntakeConfirmationReceipt); err != nil {
+		if err := app.IdentifyIntake(&options.Request.IntakeConfirmationReceipt); err != nil {
 			t.Fatal(err)
 		}
 	}
 	directory := filepath.Join(options.Root, ".gates", "tmp", "intake")
-	position, err := facade.SaveOriginalCandidate(directory, options.Request.IntakeConfirmationReceipt)
+	_, position, err := app.SaveOriginalCandidate(directory, options.Request.IntakeConfirmationReceipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths, err := facade.OriginalPayloadPaths(directory)
+	paths, err := app.OriginalPayloadPaths(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	configuration, err := facade.StartConfiguration(options.Root, options.Configuration)
+	configuration, err := app.StartConfiguration(options.Root, options.Configuration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := facade.SelectIntake(context.Background(), options.Root, paths[position-1], configuration.ConfigurationName, func(facade.IntakeSelection, settings.Configuration) error { return nil }, nil, ""); err != nil {
+	if _, err := app.SelectIntake(context.Background(), options.Root, paths[position-1], configuration.ConfigurationName, func(app.IntakeSelection, settings.Effective, app.IntakePreview) error {
+		return nil
+	}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	options.ArtifactRoot = options.Root
-	return facade.Start(options)
+	if options.Owner.Session == "" {
+		options.Owner.Session = "panel-parent"
+	}
+	return testDependencies().Start(options)
+}
+
+func TestPanelSaveChecksEveryRunBoundToTheName(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	home := panelHome(t)
+	root, first, firstRun := panelRun(t, home)
+	b := Backend{Application: testDependencies(), Root: root, Home: home}
+	const node = "product-review"
+	originalChoice := settings.ExecutionChoice{Provider: host.Claude, Model: "original-model"}
+	current := settings.CloneConfiguration(firstRun.Configuration.Configuration)
+	current.Execution = map[string]settings.ExecutionChoice{node: originalChoice}
+	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b)); err != nil {
+		t.Fatal(err)
+	}
+	admission, _ := panelAdmission(t, root, "shared-target", host.Claude)
+	second, secondRun, err := startPanelRun(t, app.StartOptions{Root: root, Configuration: "工作", Request: app.StartRequest{RunID: "shared-run", Provider: host.Claude, VCS: "git", BaseSnapshot: panelGit(t, root, "rev-parse", "HEAD"), DefinitionSource: app.DefaultDefinitionSource, DefinitionDigest: definition.WorkflowDefinitionDigest, IntakeConfirmationReceipt: panelReceipt(root, "requirements.md")}, Admission: admission, Capacity: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRun, err = first.Drive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed := panelExecution(t, second, "")
+	if !claimed.Choice.Equal(originalChoice) || len(claimed.Request) == 0 {
+		t.Fatalf("claimed request did not use the original choice: %+v", claimed.Choice)
+	}
+	unclaimed := firstRun.Attempts[claimed.Ref.Task]
+	if !nodeState(firstRun.NodeStates, node).Editable || unclaimed.Bindings.Responsibility != originalChoice.Provider || unclaimed.Bindings.Model == nil || *unclaimed.Bindings.Model != originalChoice.Model {
+		t.Fatalf("the first run must have an editable review issued with the original choice: %+v", unclaimed)
+	}
+	if execution, ok := unclaimed.CurrentExecution(); ok && execution.ClaimRevision != 0 {
+		t.Fatal("the first run already claimed its review")
+	}
+	bound, err := b.Application.BoundConfigurations(root)
+	boundRuns := bound["工作"]
+	if err != nil || len(boundRuns) != 2 || !slices.Contains(boundRuns, firstRun.RunID) || !slices.Contains(boundRuns, secondRun.RunID) {
+		t.Fatalf("bindings: %v %v", bound, err)
+	}
+	if _, err := b.Save("project", "工作", current, true, panelRevisions(t, b)); err != nil {
+		t.Fatalf("unchanged candidate over a claimed obligation rejected: %v", err)
+	}
+
+	locked := settings.CloneConfiguration(current)
+	locked.RoundLimits = map[string]int{node: current.RoundLimit(node) + 1}
+	beforeUser, beforeProject := overlayBytes(t, root, home)
+	if _, err := b.Save("project", "工作", locked, true, panelRevisions(t, b)); err == nil || !strings.Contains(err.Error(), "changes product-review, which is already completed, claimed, or bypassed") {
+		t.Fatalf("round limit change under the claimed responsibility in %s: %v", secondRun.RunID, err)
+	}
+	afterUser, afterProject := overlayBytes(t, root, home)
+	if !slices.Equal(beforeUser, afterUser) || !slices.Equal(beforeProject, afterProject) {
+		t.Fatal("rejected multi-run save changed configuration sources")
+	}
+
+	candidate := settings.CloneConfiguration(current)
+	nextChoice := settings.ExecutionChoice{Provider: host.Claude, Model: "changed-model"}
+	candidate.Execution[node] = nextChoice
+	if _, err := b.Save("project", "工作", candidate, true, panelRevisions(t, b)); err != nil {
+		t.Fatalf("saving shared execution choice: %v", err)
+	}
+	second, err = b.Application.Open(root, secondRun.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := second.Drive()
+	if err != nil || !updated.Configuration.Configuration.Execution[node].Equal(nextChoice) || !nodeState(updated.NodeStates, node).Running {
+		t.Fatalf("run did not apply the shared setting alongside the running review: %+v %v", updated.Configuration, err)
+	}
+	preserved, err := second.ExecutionOperation(claimed.Ref)
+	if err != nil || preserved.Ref != claimed.Ref || !preserved.Choice.Equal(originalChoice) || preserved.RequestDigest != claimed.RequestDigest || !slices.Equal(preserved.Request, claimed.Request) {
+		t.Fatalf("shared save changed the claimed request in %s: choice=%+v error=%v", secondRun.RunID, preserved.Choice, err)
+	}
+	next := panelExecution(t, first, unclaimed.ActionID)
+	var request struct{ Model string }
+	if err := json.Unmarshal(next.Request, &request); err != nil || request.Model != nextChoice.Model || !next.Choice.Equal(nextChoice) || next.Ref.AttemptID != unclaimed.ID {
+		t.Fatalf("unclaimed review did not use the saved model: choice=%+v request model=%q attempt=%s error=%v", next.Choice, request.Model, next.Ref.AttemptID, err)
+	}
 }

@@ -20,7 +20,7 @@ func TestWorkingTreeDigestBindsCleanConvertedBytes(t *testing.T) {
 	if err := p.Track([]string{"material.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("text input"); err != nil {
+	if err := p.Commit("text input", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	base, err := p.Resolve()
@@ -67,7 +67,7 @@ func TestWorkingTreeDigestBindsSymlinkAndCleanExecutableMode(t *testing.T) {
 	if err := p.Track([]string{"first.txt", "second.txt", "alias"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("linked inputs"); err != nil {
+	if err := p.Commit("linked inputs", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	base, err := p.Resolve()
@@ -114,7 +114,7 @@ func TestWorkingTreeDigestBindsAllContentAndNativeModes(t *testing.T) {
 	if err := p.Track([]string{"first.txt", "second.txt", ".gates/tmp/tracked.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("input contents"); err != nil {
+	if err := p.Commit("input contents", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	base, err := p.Resolve()
@@ -175,7 +175,7 @@ func TestWorkingTreeDigestUsesExactRuntimeInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool := ".zcode/skills/formal-gates/prompts/action.md"
-	p.WithRuntimeFiles(RuntimeFiles{Files: []string{canonicalPath(filepath.Join(p.root, tool))}})
+	p.WithRuntimeFiles(RuntimeFiles{Files: []string{CanonicalPath(filepath.Join(p.root, tool))}})
 	original, err := p.WorkingTreeDigest(base)
 	if err != nil {
 		t.Fatal(err)

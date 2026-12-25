@@ -1,42 +1,37 @@
-// Package workflow provides the six-step-kind protocol test graph.
+// Package workflow provides the executable-step protocol test graph.
 package workflow
 
 import (
 	"fmt"
 	"time"
 
-	"formal-gates/internal/engine/authoring"
-	"formal-gates/internal/engine/compiler"
-	"formal-gates/internal/engine/encoder"
+	"formal-gates/internal/engine/definition"
 )
 
-const Version authoring.DefinitionVersion = "3"
+const Version definition.DefinitionVersion = "3"
 
-const entryNode authoring.NodeID = "entry"
+const entryNode definition.NodeID = "entry"
 
 var (
 	workflowHandlers = []struct {
-		id     authoring.HandlerID
-		runner authoring.RunnerKind
+		id     definition.HandlerID
+		runner definition.RunnerKind
 	}{
-		{"engine.entry.parse", authoring.RunnerEngineLocal},
-		{"engine.entry.persist", authoring.RunnerDurableActivity},
-		{authoring.HandlerReviewWorker, authoring.RunnerAgentWorker},
-		{"engine.fan.slice", authoring.RunnerEngineLocal},
-		{"engine.fan.transport", authoring.RunnerHostAdapter},
-		{"engine.fan.join", authoring.RunnerEngineLocal},
-		{"engine.report.cost", authoring.RunnerEngineLocal},
+		{"engine.entry.parse", definition.RunnerEngineLocal},
+		{definition.HandlerReviewWorker, definition.RunnerAgentWorker},
+		{"engine.fan.slice", definition.RunnerEngineLocal},
+		{"engine.fan.transport", definition.RunnerHostAdapter},
+		{"engine.fan.join", definition.RunnerEngineLocal},
+		{"engine.report.cost", definition.RunnerEngineLocal},
 	}
-	workflowCodecs     = []authoring.CodecID{"codec.any.in", "codec.any.out"}
-	workflowPredicates = []authoring.PredicateID{"pred.review.post"}
-	workflowReconciles = []authoring.ReconcileID{"reconcile.entry.persist"}
-	workflowSchemas    = []authoring.SchemaID{"schema.ask.decision.request", "schema.ask.decision.response", "schema.candidate.review-range"}
-	workflowOperations = []authoring.OperationID{"op.fan.transport"}
-	workflowAskKinds   = []authoring.AskKindID{"decision"}
+	workflowCodecs     = []definition.CodecID{"codec.any.in", "codec.any.out"}
+	workflowPredicates = []definition.PredicateID{"pred.review.post"}
+	workflowSchemas    = []definition.SchemaID{"schema.candidate.review-range"}
+	workflowOperations = []definition.OperationID{"op.fan.transport"}
 )
 
-func Registry() *compiler.Registry {
-	reg := compiler.NewRegistry()
+func Registry() *definition.Registry {
+	reg := definition.NewRegistry()
 	for _, h := range workflowHandlers {
 		must(h.id, reg.RegisterHandler(h.id, h.runner))
 	}
@@ -46,76 +41,50 @@ func Registry() *compiler.Registry {
 	for _, id := range workflowPredicates {
 		must(id, reg.RegisterPredicate(id))
 	}
-	for _, id := range workflowReconciles {
-		must(id, reg.RegisterReconciler(id))
-	}
 	for _, id := range workflowSchemas {
 		must(id, reg.RegisterSchema(id))
 	}
 	for _, id := range workflowOperations {
 		must(id, reg.RegisterOperation(id))
 	}
-	for _, id := range workflowAskKinds {
-		must(id, reg.RegisterAskKind(id))
-	}
 	return reg
 }
 
-func Workflow() *compiler.Definition {
-	parse, err := authoring.NewLocalStep(header("entry.parse", "entry"), typedIO(),
-		authoring.LocalSpec{Handler: "engine.entry.parse"})
+func Workflow() *definition.Definition {
+	parse, err := definition.NewLocalStep(header("entry.parse", "entry"), typedIO(),
+		definition.LocalSpec{Handler: "engine.entry.parse"})
 	must("entry.parse", err)
-	persist, err := authoring.NewDurableStep(header("entry.persist", "entry", "entry.parse"),
-		typedIO(), authoring.DurableSpec{
-			Handler: "engine.entry.persist", Idempotency: authoring.IdempotencyDeterministicInput,
-			Reconcile: "reconcile.entry.persist", Timeout: 30 * time.Second,
-			Retry: authoring.RetryPolicy{MaxAttempts: 3, Backoff: 2 * time.Second},
-		})
-	must("entry.persist", err)
-	review, err := authoring.NewAgentStep(header("review.worker", "review", "entry.persist"),
-		reviewIO(), authoring.AgentSpec{
-			Handler: authoring.HandlerReviewWorker, Reason: authoring.ReasonIndependentReview,
-			ReviewSeries: authoring.ReviewSeriesProductReview, Timeout: time.Minute,
+	review, err := definition.NewAgentStep(header("review.worker", "review", "entry.parse"),
+		reviewIO(), definition.AgentSpec{
+			Handler: definition.HandlerReviewWorker, Reason: definition.ReasonIndependentReview,
+			ReviewSeries: definition.ReviewSeriesProductReview, Timeout: time.Minute,
 		})
 	must("review.worker", err)
-	readiness, err := authoring.NewAgentStep(header("review.readiness", "review", "review.worker"),
-		reviewIO(), authoring.AgentSpec{
-			Handler: authoring.HandlerReviewWorker, Reason: authoring.ReasonIndependentReview,
-			ReviewSeries: authoring.ReviewSeriesStartReadiness, Timeout: time.Minute,
+	readiness, err := definition.NewAgentStep(header("review.readiness", "review", "review.worker"),
+		reviewIO(), definition.AgentSpec{
+			Handler: definition.HandlerReviewWorker, Reason: definition.ReasonIndependentReview,
+			ReviewSeries: definition.ReviewSeriesStartReadiness, Timeout: time.Minute,
 		})
 	must("review.readiness", err)
-	ask, err := authoring.NewHumanAskStep(header("ask.decide", "ask", "entry.persist"),
-		authoring.HumanAskSpec{
-			AskKind: "decision", RequestSchema: "schema.ask.decision.request",
-			ResponseSchema: "schema.ask.decision.response", FreshnessTTL: 15 * time.Minute,
-		})
-	must("ask.decide", err)
-	split, err := authoring.NewParallelStep(header("fan.split", "fan", "entry.parse"),
-		authoring.ParallelSpec{
-			Children: []authoring.StepID{"fan.transport", "fan.slice"},
-			Join:     authoring.JoinPolicy{JoinStep: "fan.join", Mode: authoring.JoinAll},
-			Failure:  authoring.FailurePolicy{Mode: authoring.FailFast, Escalate: authoring.FailureInvariantViolation},
-		})
-	must("fan.split", err)
-	slice, err := authoring.NewLocalStep(header("fan.slice", "fan", "fan.split"),
-		typedIO(), authoring.LocalSpec{Handler: "engine.fan.slice"})
+	slice, err := definition.NewLocalStep(header("fan.slice", "fan", "entry.parse"),
+		typedIO(), definition.LocalSpec{Handler: "engine.fan.slice"})
 	must("fan.slice", err)
-	transport, err := authoring.NewHostActionStep(header("fan.transport", "fan", "fan.split"),
-		typedIO(), authoring.HostActionSpec{
-			Handler: "engine.fan.transport", Boundary: authoring.BoundaryAgentDispatchAPI,
+	transport, err := definition.NewHostActionStep(header("fan.transport", "fan", "entry.parse"),
+		typedIO(), definition.HostActionSpec{
+			Handler: "engine.fan.transport", Boundary: definition.BoundaryAgentDispatchAPI,
 			Operation: "op.fan.transport", Schema: "schema.candidate.review-range", Timeout: 10 * time.Second,
 		})
 	must("fan.transport", err)
-	join, err := authoring.NewLocalStep(header("fan.join", "fan", "fan.slice", "fan.transport"),
-		typedIO(), authoring.LocalSpec{Handler: "engine.fan.join"})
+	join, err := definition.NewLocalStep(header("fan.join", "fan", "fan.slice", "fan.transport"),
+		typedIO(), definition.LocalSpec{Handler: "engine.fan.join"})
 	must("fan.join", err)
-	cost, err := authoring.NewLocalStep(header("report.cost", "report", "fan.join", "ask.decide"),
-		typedIO(), authoring.LocalSpec{
-			Handler: "engine.report.cost", Retry: &authoring.RetryPolicy{MaxAttempts: 2},
+	cost, err := definition.NewLocalStep(header("report.cost", "report", "fan.join"),
+		typedIO(), definition.LocalSpec{
+			Handler: "engine.report.cost", Retry: &definition.RetryPolicy{MaxAttempts: 2},
 		})
 	must("report.cost", err)
-	return &compiler.Definition{Version: Version, EntryNode: entryNode,
-		Steps: []authoring.Step{parse, persist, review, readiness, ask, split, slice, transport, join, cost}}
+	return &definition.Definition{Version: Version, EntryNode: entryNode,
+		Steps: []definition.Step{parse, review, readiness, slice, transport, join, cost}}
 }
 
 func must(id any, err error) {
@@ -124,39 +93,39 @@ func must(id any, err error) {
 	}
 }
 
-func header(id, node string, deps ...string) authoring.Header {
-	ds := make([]authoring.StepID, 0, len(deps))
+func header(id, node string, deps ...string) definition.Header {
+	ds := make([]definition.StepID, 0, len(deps))
 	for _, d := range deps {
-		ds = append(ds, authoring.StepID(d))
+		ds = append(ds, definition.StepID(d))
 	}
-	return authoring.Header{
-		ID:                authoring.StepID(id),
-		NodeID:            authoring.NodeID(node),
+	return definition.Header{
+		ID:                definition.StepID(id),
+		NodeID:            definition.NodeID(node),
 		Dependencies:      ds,
 		DefinitionVersion: Version,
 	}
 }
 
-func typedIO() authoring.IO {
-	return authoring.IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out"}
+func typedIO() definition.IO {
+	return definition.IO{InputCodec: "codec.any.in", OutputCodec: "codec.any.out"}
 }
 
-func reviewIO() authoring.IO {
+func reviewIO() definition.IO {
 	review := typedIO()
-	review.Postconditions = []authoring.PredicateRef{{ID: "pred.review.post"}}
+	review.Postconditions = []definition.PredicateRef{{ID: "pred.review.post"}}
 	return review
 }
 
 const WorkflowDefinitionVersion = string(Version)
 
 var WorkflowDefinitionDigest = func() string {
-	cd, err := compiler.Compile(Workflow(), Registry())
+	cd, err := definition.Compile(Workflow(), Registry())
 	if err != nil {
 		panic(err)
 	}
-	data, err := encoder.Encode(cd)
+	data, err := definition.Encode(cd)
 	if err != nil {
 		panic(err)
 	}
-	return encoder.Digest(data)
+	return definition.Digest(data)
 }()

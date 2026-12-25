@@ -53,7 +53,7 @@ func peerExecutable(t *testing.T, dir, scriptPath string) string {
 		t.Fatal(err)
 	}
 	peer := filepath.Join(dir, "peer.cmd")
-	body := fmt.Sprintf("@set \"FORMAL_GATES_NATIVE_PEER_SCRIPT=%s\"\r\n@%s -test.run=^TestScriptedPeer$ -- %%*\r\n",
+	body := fmt.Sprintf("@set \"FORMAL_GATES_NATIVE_PEER_SCRIPT=%s\"\r\n@\"%s\" -test.run=^TestScriptedPeer$ -- %%*\r\n",
 		scriptPath, binary)
 	if err := os.WriteFile(peer, []byte(body), 0o755); err != nil {
 		t.Fatal(err)

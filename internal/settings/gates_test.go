@@ -20,7 +20,7 @@ func TestRemoveGateSelectionsPreservesPhysicalOverlayFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := func(map[string][]string) error { return nil }
-	if _, _, err := RemoveGateSelections(root, home, "custom", map[string]string{"user": "stale", "project": revisions["project"]}, check); err == nil || !strings.Contains(err.Error(), "changed since it was read") {
+	if _, _, err := removeGateSelections(root, home, "custom", map[string]string{"user": "stale", "project": revisions["project"]}, check); err == nil || !strings.Contains(err.Error(), "changed since it was read") {
 		t.Fatalf("stale removal = %v", err)
 	}
 	for i, want := range []string{user, project} {
@@ -28,7 +28,7 @@ func TestRemoveGateSelectionsPreservesPhysicalOverlayFields(t *testing.T) {
 			t.Fatalf("stale removal changed %s: %s, %v", paths[i], got, err)
 		}
 	}
-	cleaned, committed, err := RemoveGateSelections(root, home, "custom", revisions, check)
+	cleaned, committed, err := removeGateSelections(root, home, "custom", revisions, check)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestRemoveGateSelectionsPreservesPhysicalOverlayFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cleaned, committed, err := RemoveGateSelections(root, home, "custom", revisions, check); err != nil || len(cleaned) != 0 || !reflect.DeepEqual(committed, revisions) {
+	if cleaned, committed, err := removeGateSelections(root, home, "custom", revisions, check); err != nil || len(cleaned) != 0 || !reflect.DeepEqual(committed, revisions) {
 		t.Fatalf("repeated removal = %+v, revisions = %v, %v", cleaned, committed, err)
 	}
 	for i, path := range paths {
@@ -110,4 +110,13 @@ func TestSavedConfigurationsRejectReservedOrdinaryGatesWithoutWrites(t *testing.
 	if _, err := WriteConfiguration(root, home, "project", "Work", Configuration{QAModes: []string{"blackbox", "whitebox"}, Gates: &gates}, true, nil); err != nil {
 		t.Fatalf("ordinary gate and route QA modes rejected: %v", err)
 	}
+}
+
+func removeGateSelections(root, home, id string, expected map[string]string, check func(map[string][]string) error) ([]GateReference, map[string]string, error) {
+	release, err := LockConfigurations(root, home)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+	return RemoveGateSelectionsLocked(root, home, id, expected, check)
 }

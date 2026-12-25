@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	proofcodec "formal-gates/internal/harness/proof"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,8 +23,29 @@ func TestMain(m *testing.M) {
 		codexProfilePeer(log)
 		return
 	}
-	testkit.PinGoCaches()
-	code := m.Run()
+	if peer := os.Getenv("NATIVE_SILENT_PLATFORM"); peer != "" {
+		os.Exit(silentPlatformQuery(peer))
+	}
+	if role := os.Getenv(sampleRole); role != "" {
+		os.Exit(sampleProcess(role))
+	}
+	if log := os.Getenv("FORMAL_GATES_SANDBOX_LAUNCHER_LOG"); log != "" {
+		os.Exit(sandboxLauncherPeer(log))
+	}
+	// These entrypoints execute a parent's frozen native request. They retain
+	// its isolated account directories and explicit credential environment.
+	for _, key := range []string{
+		"FORMAL_GATES_NATIVE_PEER_SCRIPT", "CLAUDE_PEER_SCRIPT", "CODEX_PEER_SCRIPT", "CURSOR_PEER_SCRIPT", "WORKBUDDY_PEER_SPEC",
+		"CLAUDE_PERMISSION_SEMANTIC_JOB", "WORKBUDDY_PERMISSION_SEMANTIC_JOB", "FORMAL_GATES_CANARY_STARTUP_PEER",
+		"FORMAL_GATES_SELECTION_RUNTIME",
+		"NATIVE_EDIT_CHECK_JOB", "FORMAL_GATES_WORKSPACE_TOOL_DIRECTORY", "CANARY_PROMOTION_COMMAND_SPEC",
+		"WINDOWS_CANCELLATION_ROLE", "SUPERVISED_WINDOWS_PEER", "FORMAL_GATES_CANCELLATION_PEER", "OWNED_HELPER_ROLE", "OWNED_FILE_ROLE", "FORMAL_GATES_ASSERT_LIVE_PEER",
+	} {
+		if os.Getenv(key) != "" {
+			os.Exit(m.Run())
+		}
+	}
+	code := testkit.RunWithIsolatedHome(m.Run)
 	os.RemoveAll(supervisorBuildDirectory)
 	os.Exit(code)
 }
@@ -220,7 +242,7 @@ func TestSuperviseOwnerExists(t *testing.T) {
 
 // TestSuperviseReceiptShape asserts the receipt has exactly the six fields and the
 // streams map exactly the two keys, and that request_digest equals the canonical
-// digest of the request (reusing CanonicalDigest, no second hasher).
+// digest of the request (reusing proofcodec.CanonicalDigest, no second hasher).
 func TestSuperviseReceiptShape(t *testing.T) {
 	t.Parallel()
 	bin := supervisorBinary(t)
@@ -254,7 +276,7 @@ func TestSuperviseReceiptShape(t *testing.T) {
 			t.Fatalf("proof %s = %v", name, proof)
 		}
 	}
-	// request_digest must equal CanonicalDigest(request). The request is decoded
+	// request_digest must equal proofcodec.CanonicalDigest(request). The request is decoded
 	// exactly as the supervisor decodes it (JSON with number fidelity), so we
 	// round-trip through JSON+UseNumber before digesting.
 	want, err := digestOf(t, req)
@@ -319,7 +341,7 @@ func digestOf(t *testing.T, req map[string]any) (string, error) {
 	if err := dec.Decode(&m); err != nil {
 		return "", err
 	}
-	return CanonicalDigest(m)
+	return proofcodec.CanonicalDigest(m)
 }
 
 func keysOf(m map[string]any) []string {

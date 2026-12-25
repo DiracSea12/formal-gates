@@ -3,36 +3,36 @@ package worker
 import (
 	"fmt"
 
-	"formal-gates/internal/engine/authoring"
+	"formal-gates/internal/engine/definition"
 )
 
 // workerAction is the executable role binding used by both material rendering
 // and definition admission. QA modes are selected from their typed input.
 func workerAction(handler string) (action string, independent, editable bool, err error) {
 	switch handler {
-	case authoring.HandlerReviewWorker:
+	case definition.HandlerReviewWorker:
 		return "product-review", true, false, nil
-	case authoring.HandlerReadinessPlan:
+	case definition.HandlerReadinessPlan:
 		return "start-readiness", true, false, nil
-	case authoring.HandlerDevelopmentPlan:
+	case definition.HandlerDevelopmentPlan:
 		return "development-plan", false, false, nil
-	case authoring.HandlerDevelopmentBatch:
+	case definition.HandlerDevelopmentBatch:
 		return "development-worker", false, true, nil
-	case authoring.HandlerRepair:
+	case definition.HandlerRepair:
 		return "repair-worker", false, true, nil
-	case authoring.HandlerMergeResolve:
+	case definition.HandlerMergeResolve:
 		return "merge-resolution", false, true, nil
-	case authoring.HandlerRepairVerify:
+	case definition.HandlerRepairVerify:
 		return "repair-verification", false, false, nil
-	case authoring.HandlerQADesign:
+	case definition.HandlerQADesign:
 		return "qa-design", false, false, nil
-	case authoring.HandlerQAReview:
+	case definition.HandlerQAReview:
 		return "qa-review", true, false, nil
-	case authoring.HandlerQAExecution:
+	case definition.HandlerQAExecution:
 		return "qa-execution", false, false, nil
-	case authoring.HandlerValidationObservation:
+	case definition.HandlerValidationObservation:
 		return "validation-observation", true, false, nil
-	case authoring.HandlerGate:
+	case definition.HandlerGate:
 		return "gate", true, false, nil
 	default:
 		return "", false, false, fmt.Errorf("unsupported worker role %s", handler)

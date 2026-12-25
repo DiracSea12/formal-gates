@@ -18,14 +18,15 @@ func TestPathLockWaitsForCleanupWithExclusiveAdmission(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "maintenance.lock")
-			cleanup, err := openLockFile(path, true)
+			// The admission byte must exist for the observer to read it.
+			if err := os.WriteFile(path, []byte{0, 0}, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cleanup, err := openLockFile(path, false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { cleanup.Close() })
-			if _, err := cleanup.Write([]byte{0, 0}); err != nil {
-				t.Fatal(err)
-			}
 			before, err := cleanup.Stat()
 			if err != nil {
 				t.Fatal(err)

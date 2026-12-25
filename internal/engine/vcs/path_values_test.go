@@ -43,7 +43,7 @@ func TestChangedPathsPreserveFilenameBytes(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, current := range []*Provider{p, New(p.Root(), nil)} {
-					for _, read := range []func() ([]string, error){current.ChangedPaths, func() ([]string, error) { return current.ChangedPathsFrom(base) }} {
+					for _, read := range []func() ([]string, error){func() ([]string, error) { return current.ChangedPaths() }, func() ([]string, error) { return current.ChangedPathsFrom(base) }} {
 						got, err := read()
 						if err != nil || !slices.Equal(got, []string{path}) {
 							t.Fatalf("path list=%q err=%v want=%q", got, err, path)
@@ -61,7 +61,7 @@ func TestChangedPathsPreserveFilenameBytes(t *testing.T) {
 			if err := p.Track([]string{path}); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Commit("tracked artifact"); err != nil {
+			if err := p.Commit("tracked artifact", "HEAD"); err != nil {
 				t.Fatal(err)
 			}
 			base, err = p.Resolve()
@@ -118,7 +118,7 @@ func TestTrackPreservesFilenameBytes(t *testing.T) {
 				if err != nil || !bytes.Equal(got, []byte(body)) {
 					t.Fatalf("staged original content=%q err=%v want=%q", got, err, body)
 				}
-				if err := p.Commit("artifact content"); err != nil {
+				if err := p.Commit("artifact content", "HEAD"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -155,7 +155,7 @@ func TestChangesPreserveOriginalPathsWithDefaultGitQuoting(t *testing.T) {
 	if err := p.Track([]string{removed}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("removable artifact"); err != nil {
+	if err := p.Commit("removable artifact", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	base, err := p.Resolve()
@@ -174,7 +174,7 @@ func TestChangesPreserveOriginalPathsWithDefaultGitQuoting(t *testing.T) {
 	if err := p.Track(wanted); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("artifact transitions"); err != nil {
+	if err := p.Commit("artifact transitions", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	head, err := p.Resolve()
@@ -214,7 +214,7 @@ func TestApplyArtifactPreservesOriginalPathsAcrossStagedPrefix(t *testing.T) {
 	if err := p.Track([]string{removed, modified}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("artifact base"); err != nil {
+	if err := p.Commit("artifact base", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	base, err := p.Resolve()
@@ -233,7 +233,7 @@ func TestApplyArtifactPreservesOriginalPathsAcrossStagedPrefix(t *testing.T) {
 	if err := p.Track(paths); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit("artifact content"); err != nil {
+	if err := p.Commit("artifact content", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	artifact, err := p.Resolve()

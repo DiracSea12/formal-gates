@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 )
 
@@ -32,15 +34,10 @@ func TestWorkBuddyContextCatalogueKeepsEachNativeBudget(t *testing.T) {
 	}
 }
 
-func TestWorkBuddyOptionsRejectUnsupportedAndInvalidValues(t *testing.T) {
-	for _, options := range []any{map[string]string{"speed": "fast"}, map[string]string{"contextWindow": "123"}, map[string]string{"context_window": "1.5"}, map[string]string{"autoCompactWindow": "0"}, map[string]string{"autoCompactWindow": "9007199254740992"}, map[string]any{"autoCompactWindow": 123}} {
-		if err := workbuddyValidateOptions(map[string]any{"options": options}); err == nil {
-			t.Fatalf("accepted %v", options)
-		}
-	}
-	config, err := workbuddyOptionConfig(map[string]any{"options": map[string]string{"context_window": "654000", "autoCompactWindow": "432123"}})
-	if err != nil || !valuesEqual(config, map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
-		t.Fatalf("native config: %v %v", config, err)
+func TestWorkBuddyTokenOptionsUseTheCLINames(t *testing.T) {
+	config := workbuddyOptionConfig(map[string]any{"options": map[string]any{"context_window": "654000", "autoCompactWindow": "432123"}})
+	if !proofcodec.ValuesEqual(config, map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
+		t.Fatalf("native config: %v", config)
 	}
 }
 
@@ -51,14 +48,14 @@ func TestWorkBuddyPrintOptionsConfigureBeforePrompt(t *testing.T) {
 	if err != nil {
 		t.Skip("Node is unavailable")
 	}
-	for _, mode := range []string{"start", "resume", "repeat", "rejected", "wrong-value", "wrong-session", "missing-budget"} {
+	for _, mode := range []string{"start", "repeat", "rejected", "wrong-value", "wrong-session", "missing-budget"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			script := filepath.Join(root, "peer.cjs")
 			echo := filepath.Join(root, "input.jsonl")
 			body := `const assert=require('node:assert/strict'),fs=require('node:fs');
 const mode=process.env.PEER_MODE,echo=process.env.PEER_ECHO,args=process.argv.slice(2);
-assert.deepEqual(args,[mode==='resume'?'--resume':'--session-id','native-session']);
+assert.deepEqual(args,['--session-id','native-session']);
 const steps=['initialize','get_available_models','set_config'];
 let index=0;
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -66,7 +63,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  if(f.type==='user') {assert.equal(index,3);assert.equal(f.session_id,'native-session');assert.deepEqual(f.message,{role:'user',content:'original prompt'});return;}
  assert.equal(f.type,'control_request'); assert.equal(f.request.subtype,steps[index++]);
  let response={};
- if(f.request.subtype==='initialize') response={currentModelId:'other'};
+ if(f.request.subtype==='initialize') {assert.deepEqual(f.request,{subtype:'initialize',capabilities:{askUserQuestion:true,elicitation:{form:true}}});response={currentModelId:'other'};}
  if(f.request.subtype==='get_available_models') response={rawModels:[{id:'other',maxInputTokens:9999999,contextWindow:{supportedLengths:[222000,888000]}},{id:'target',maxInputTokens:700000,contextWindow:{supportedLengths:mode==='missing-budget'?[333000,444000]:[222000,654000]}}]};
  if(f.request.subtype==='set_config') {
   assert.deepEqual(f.request,{subtype:'set_config',session_id:'native-session',config:{autoCompactWindow:432123,contextWindow:654000}});
@@ -83,21 +80,15 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				t.Fatal(err)
 			}
 			identityFlag := "--session-id"
-			if mode == "resume" {
-				identityFlag = "--resume"
-			}
 			client, err := newNativeClientWithEnv(nativeHooks{transportPrefix: "WORKBUDDY_TEST"}, []string{node, script, identityFlag, "native-session"}, root, directory, map[string]string{"PEER_MODE": mode, "PEER_ECHO": echo})
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := map[string]any{"model": "target", "options": map[string]string{"context_window": "654000", "autoCompactWindow": "432123"}}
-			if mode == "resume" {
-				request["identity"] = "native-session"
-			}
+			request := map[string]any{"model": "target", "options": map[string]any{"context_window": "654000", "autoCompactWindow": "432123", "permission_mode": "bypassPermissions"}}
 			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 				t.Fatal(err)
 			}
-			err = workbuddyPrepareInput(client, request, directory, "original prompt")
+			err = workbuddyPrepareInput(client, request, directory, "original prompt", nil)
 			client.stdin.Close()
 			closeErr := client.close()
 			input := readTestFile(t, echo)
@@ -119,10 +110,15 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 			}
 			original := readTestFile(t, filepath.Join(directory, "native-events.jsonl"))
 			var ack map[string]any
-			if err := json.Unmarshal([]byte(original), &ack); err != nil {
+			if err := forEachNativeEvent(directory, func(value any) error {
+				if getOf(value, "type") == "control_response" {
+					ack = objectOrEmpty(value)
+				}
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
-			if getOf(getOf(getOf(ack, "response"), "response"), "session_id") != "native-session" || !valuesEqual(getOf(getOf(getOf(ack, "response"), "response"), "updated"), map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
+			if getOf(getOf(getOf(ack, "response"), "response"), "session_id") != "native-session" || !proofcodec.ValuesEqual(getOf(getOf(getOf(ack, "response"), "response"), "updated"), map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
 				t.Fatalf("original acknowledgement evidence missing: %s", original)
 			}
 			// Recovery consumes the same original acknowledgement and never reissues input.
@@ -132,7 +128,21 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 			if readTestFile(t, echo) != input {
 				t.Fatal("recovery replayed native input")
 			}
-			if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(strings.Replace(original, "654000", "333000", 1)), 0600); err != nil {
+			var changed bytes.Buffer
+			mutations := 0
+			if err := forEachNativeEvent(directory, func(value any) error {
+				if getOf(value, "type") == "control_response" && getOf(getOf(value, "response"), "request_id") == "workbuddy-options" {
+					objectOrEmpty(getOf(getOf(getOf(value, "response"), "response"), "updated"))["contextWindow"] = 333000
+					mutations++
+				}
+				return json.NewEncoder(&changed).Encode(value)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if mutations != 1 {
+				t.Fatalf("changed %d original configuration acknowledgements", mutations)
+			}
+			if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), changed.Bytes(), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := workbuddyVerifyOptionEvidence(directory); err == nil {

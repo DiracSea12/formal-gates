@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/facade"
+	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/settings"
 )
@@ -25,7 +26,7 @@ func TestPanelSelectionBindsDisplayedConfiguration(t *testing.T) {
 	home, root := panelHome(t), t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -44,27 +45,47 @@ func TestPanelSelectionBindsDisplayedConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("displayed limits=%v", shown.Configuration.RoundLimits)
-	_, err = settings.EditConfiguration(root, home, "project", "面板", nil, func(c *settings.Configuration) error { c.RoundLimits = map[string]int{"product-review": 7}; return nil })
+	_, err = settings.EditConfiguration(root, home, "project", "面板", nil, func(c *settings.Configuration) error {
+		c.RoundLimits = map[string]int{"product-review": 7}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := serverPost(t, server, "/api/window/select", fmt.Sprintf(`{"window":%q,"configuration":"面板","expected":%s}`, window.ID, expectedJSON))
 	result := bodyJSON(t, response)
-	selection, checkErr := facade.CheckIntakeSelection(root, candidate, "面板")
+	selection, checkErr := app.CheckIntakeSelection(root, candidate, "面板", "")
 	t.Logf("POST status=%d result=%v currentSelection=%+v check=%v", response.StatusCode, result, selection, checkErr)
 	if checkErr == nil {
 		t.Fatal("configuration changed after display but panel wrote a valid selection and closed its waiter")
 	}
 }
 
-func TestPanelCancellationWhileSelectionWaitsDoesNotRecordChoice(t *testing.T) {
+func TestPanelCancellationWhileSelectionWaitsPreservesOriginalChoice(t *testing.T) {
 	if testkit.RunNativePackageTest(t) {
 		return
 	}
+	for _, selected := range []bool{false, true} {
+		t.Run(fmt.Sprint(selected), func(t *testing.T) {
+			panelCancellationWhileSelectionWaits(t, selected)
+		})
+	}
+}
+
+func panelCancellationWhileSelectionWaits(t *testing.T, selected bool) {
+	t.Helper()
 	home, root := panelHome(t), t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	var original app.IntakeSelection
+	if selected {
+		var err error
+		original, err = app.SelectIntake(context.Background(), root, candidate, "面板", func(app.IntakeSelection, settings.Effective, app.IntakePreview) error { return nil }, nil, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -93,9 +114,9 @@ func TestPanelCancellationWhileSelectionWaitsDoesNotRecordChoice(t *testing.T) {
 		buf := make([]byte, 1<<20)
 		n := runtime.Stack(buf, true)
 		for _, stack := range strings.Split(string(buf[:n]), "\n\n") {
-			if strings.Contains(stack, "facade.SelectIntake(") && strings.Contains(stack, "settings.LockConfigurations(") {
+			if strings.Contains(stack, "app.SelectIntake(") && strings.Contains(stack, "settings.LockConfigurations(") {
 				waiting = true
-				t.Logf("blocked after panel callback: %s", stack)
+				t.Logf("blocked at configuration lock: %s", stack)
 				break
 			}
 		}
@@ -120,15 +141,76 @@ func TestPanelCancellationWhileSelectionWaitsDoesNotRecordChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var receipt facade.IntakeConfirmationReceipt
+	var receipt app.IntakeConfirmationReceipt
 	if err = json.Unmarshal(body, &receipt); err != nil {
 		t.Fatal(err)
 	}
 	evidence, readErr := os.ReadFile(filepath.Join(root, ".gates", "tmp", "intake-selection", receipt.IntakeID))
-	_, checkErr := facade.CheckIntakeSelection(root, candidate, "面板")
+	current, checkErr := app.CheckIntakeSelection(root, candidate, "面板", "")
 	t.Logf("window=%+v saved=%s read=%v validation=%v", window.Result(), evidence, readErr, checkErr)
-	if readErr == nil {
+	if selected {
+		var saved app.IntakeSelection
+		if readErr != nil || json.Unmarshal(evidence, &saved) != nil || saved != original || current != original || checkErr != nil {
+			t.Fatal("cancelled window changed the original selection", string(evidence), current, readErr, checkErr)
+		}
+	} else if readErr == nil {
 		t.Fatal("cancelled window still persisted selection after acquiring the configuration lock")
+	}
+	if result := window.Result(); result.Status != "cancelled" {
+		t.Fatal("selection replaced cancellation", result)
+	}
+}
+
+func TestPanelSelectionReusesChoiceAndClosesWindow(t *testing.T) {
+	if testkit.RunNativePackageTest(t) {
+		return
+	}
+	home, root := panelHome(t), t.TempDir()
+	candidate := intakeFixture(t, root)
+	selectionConfig(t, root, home, "面板")
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
+	window, err := server.NewWindow(root, candidate, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := 0
+	if err := server.attachWindowCloser(window.ID, func() error {
+		closed++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	choice, err := app.SelectIntake(context.Background(), root, candidate, "面板", func(app.IntakeSelection, settings.Effective, app.IntakePreview) error { return nil }, nil, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, ".gates", "tmp", "intake-selection", choice.IntakeID)
+	original, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := bodyJSON(t, panelGet(t, server, "/api/state?root="+root))
+	expected, _ := json.Marshal(shown["revisions"])
+	response := serverPost(t, server, "/api/window/select", fmt.Sprintf(`{"window":%q,"configuration":"面板","expected":%s}`, window.ID, expected))
+	body := bodyJSON(t, response)
+	if response.StatusCode != http.StatusOK {
+		t.Fatal("same selected configuration failed", response.StatusCode, body)
+	}
+	current, err := app.CheckIntakeSelection(root, candidate, "面板", home)
+	if err != nil || current != choice {
+		t.Fatal("panel changed the original selection", current, err)
+	}
+	reused, err := os.Stat(path)
+	if err != nil || !os.SameFile(original, reused) || !original.ModTime().Equal(reused.ModTime()) {
+		t.Fatal("panel rewrote the original selection", err)
+	}
+	if result := window.Result(); result.Status != "selected" || result.Configuration != "面板" || !reflect.DeepEqual(result.Disabled, []string{"qa-blackbox", "qa-whitebox", "repair"}) || closed != 1 {
+		t.Fatal("panel reuse lost its result or window closure", result, closed)
+	}
+	select {
+	case <-window.session.done:
+	default:
+		t.Fatal("panel reuse left its waiter open")
 	}
 }
 
@@ -139,7 +221,7 @@ func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
 	home, root := panelHome(t), t.TempDir()
 	candidate := intakeFixture(t, root)
 	selectionConfig(t, root, home, "面板")
-	server, _, _ := startPanelServer(t, Backend{Root: root, Home: home})
+	server, _, _ := startPanelServer(t, Backend{Application: testDependencies(), Root: root, Home: home})
 	window, err := server.NewWindow(root, candidate, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +232,7 @@ func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
 		if response.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(body["error"]), "both user and project revisions") {
 			t.Fatal("incomplete displayed version was accepted", response.StatusCode, body)
 		}
-		if _, err := facade.CheckIntakeSelection(root, candidate, "面板"); err == nil {
+		if _, err := app.CheckIntakeSelection(root, candidate, "面板", ""); err == nil {
 			t.Fatal("unversioned panel input minted selection")
 		}
 		if result := window.Result(); result.Status != "" {
@@ -164,7 +246,7 @@ func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatal("current displayed choice failed", response.StatusCode, body)
 	}
-	committed, err := facade.CheckIntakeSelection(root, candidate, "面板")
+	committed, err := app.CheckIntakeSelection(root, candidate, "面板", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +255,7 @@ func TestPanelSelectionRequiresDisplayedRevisions(t *testing.T) {
 	if result := window.Result(); result.Status != "selected" || result.Configuration != "面板" {
 		t.Fatal("later close rewrote committed result", result)
 	}
-	current, err := facade.CheckIntakeSelection(root, candidate, "面板")
+	current, err := app.CheckIntakeSelection(root, candidate, "面板", "")
 	if err != nil || current != committed {
 		t.Fatal("later close changed committed evidence", current, err)
 	}
@@ -195,16 +277,35 @@ func TestPanelSelectSubmitsTheDisplayedConfigurationRevisions(t *testing.T) {
 	if start < 0 {
 		t.Fatal("panel selection function is missing")
 	}
-	end := strings.Index(string(source)[start:], "\nif (DOM)")
+	end := strings.Index(string(source)[start:], "\n$(\"#apply\")")
 	if end < 0 {
 		t.Fatal("panel selection function is missing")
 	}
-	script := `const calls=[];const BOOT={window:"current-window"};let editing="shown-config",closing=false;
+	script := `const calls=[];
+const BOOT={window:"current-window"};
+let editing="shown-config",closing=false;
  let state={revisions:{user:"new-user",project:"new-project"}},baselineRev={user:"shown-user",project:"shown-project"};
- const api={post:async(path,body)=>{calls.push({path,body});return {result:{status:"selected"}};}};
- function showClosed(){}function toast(message){throw new Error(message);}function banner(){}function render(){}
+ const api={post:async(path,body)=>{
+	calls.push({ path, body });
+	return { result: { status: "selected" } };
+ }};
+ function showClosed(){}
+ function toast(message){
+	throw new Error(message);
+ }
+ function banner(){}
+ function render(){}
  ` + string(source[start:start+end]) + `
- (async()=>{await doSelect();baselineRev=null;await doSelect();process.stdout.write(JSON.stringify(calls));})().catch(e=>{process.stderr.write(String(e));process.exit(1);});`
+(async () => {
+	await doSelect();
+	baselineRev = null;
+	await doSelect();
+	process.stdout.write(JSON.stringify(calls));
+})().catch(e => {
+	process.stderr.write(String(e));
+	process.exit(1);
+});
+`
 	output, err := exec.Command(node, "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatal("actual panel selection function failed", err, string(output))
@@ -224,5 +325,53 @@ func TestPanelSelectSubmitsTheDisplayedConfigurationRevisions(t *testing.T) {
 		if call.Path != "/api/window/select" || call.Body.Window != "current-window" || call.Body.Configuration != "shown-config" || !reflect.DeepEqual(call.Body.Expected, expected) {
 			t.Fatal("selection lost its displayed input", string(output))
 		}
+	}
+}
+
+func TestIntakeSelectionDisplaysBoundVersionsAndStartupDecision(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := ui.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(string(source), "function renderFooter() {")
+	end := strings.Index(string(source)[start:], "async function doSelect() {")
+	script := `
+const fields = { "#msg": {}, "#apply": {}, "#save": { style: {} } };
+const $ = id => fields[id];
+const BOOT = { mode: "intake" };
+let dirty = false, editing = "bound-config";
+let state = { revisions: { project: "live-config-version" } }, baselineRev = { project: "shown-config-version" };
+let winInfo = { solutionSource: "solution.md", intake: { requirementSource: "requirements.md", requirementRevision: "requirement-version", solutionSource: "solution.md", solutionRevision: "solution-version" } };
+function selectedRun() {
+	return null;
+}
+` + string(source[start:start+end]) + `
+ renderFooter();process.stdout.write(JSON.stringify(fields));`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	var fields map[string]map[string]any
+	if err := json.Unmarshal(out, &fields); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := fields["#msg"]["textContent"].(string)
+	versions, _ := fields["#msg"]["title"].(string)
+	for _, value := range []string{"bound-config", "requirements.md", "solution.md", "启动"} {
+		if !strings.Contains(message, value) {
+			t.Fatal("selection did not display its original materials and startup meaning", message)
+		}
+	}
+	for _, value := range []string{"requirement-version", "solution-version", "shown-config-version"} {
+		if !strings.Contains(versions, value) {
+			t.Fatal("selection lost a displayed version", versions)
+		}
+	}
+	if strings.Contains(versions, "live-config-version") || strings.Contains(message, "确认开始") {
+		t.Fatal("selection changed the displayed configuration or requested another decision", fields)
 	}
 }

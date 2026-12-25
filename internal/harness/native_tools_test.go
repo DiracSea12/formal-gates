@@ -2,8 +2,10 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,13 +15,20 @@ import (
 	"sync"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/engine/workflow"
+	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func nativeToolFixture(t *testing.T) (string, string) {
+	t.Helper()
+	return nativeToolFixtureFor(t, "")
+}
+
+func nativeToolFixtureFor(t *testing.T, handler string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
@@ -31,14 +40,37 @@ func nativeToolFixture(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	materialPath := filepath.Join(root, "material.json")
-	material := worker.Material{Input: protocol.WorkerInput{Pending: protocol.PendingAction{ActionID: "issued-action"}, Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: workspace}}}}
+	material := worker.Material{Input: workflow.WorkerInput{
+		InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec,
+		Handler: handler, Pending: workflow.PendingAction{ActionID: "issued-action"},
+		Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}},
+	}}
+	request := map[string]any{"workspace": workspace,
+		"engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": material.Input.Pending.ActionID}}}
+	if handler != "" {
+		readOnly, err := worker.ReadOnly(material.Input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		material.ReadOnly = readOnly
+		request["nativeCommands"] = worker.NativeCommands(handler)
+	}
+	request["read_only"] = material.ReadOnly
 	if err := writeAtomicJSON(materialPath, material); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"workspace": workspace, "read_only": false, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": "issued-action"}}}); err != nil {
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
 	return directory, workspace
+}
+
+// addWorkspaceFile changes what the next listing of the workspace shows.
+func addWorkspaceFile(t *testing.T, workspace, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(workspace, name), []byte(name+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func callWorkspace(t *testing.T, tools *nativeWorkspaceTools, args string) map[string]any {
@@ -50,6 +82,64 @@ func callWorkspace(t *testing.T, tools *nativeWorkspaceTools, args string) map[s
 	return value.(map[string]any)
 }
 
+func TestQARevisionReusesPublishedCommandInputAcrossCases(t *testing.T) {
+	t.Parallel()
+	operation := func(script string) qa.Operation {
+		return qa.Operation{Kind: qa.OperationArgv, Argv: []string{"git", "hash-object", "--stdin"}, Stdin: script}
+	}
+	const script = "已接纳的脚本\r\n最后一行"
+	const setup = "fixture\n"
+	input := semanticAdmissionInput(definition.HandlerQADesign)
+	input.Validation = &workflow.ValidationInput{
+		AffectedCases: []string{"target"},
+		Manifest: qa.AcceptanceManifest{
+			Binding: qa.ManifestBinding{ReviewKind: qa.ReviewBlackbox},
+			Cases: []qa.AcceptanceCase{
+				{CaseID: "original", SharedSteps: []string{"prepare"}, Operations: []qa.Operation{operation("first"), operation(script)}},
+				{CaseID: "target", Operations: []qa.Operation{operation("retained")}},
+			},
+			SharedSteps: []qa.SharedStep{{ID: "prepare", Procedure: "prepare the fixture", Operations: []qa.Operation{operation(setup)}}},
+		},
+	}
+	directory := nativeSchemaToolFixture(t, "", input.Provider, input)
+	index := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "approvedStdin", "entry": 1})
+	original := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "approvedStdin", "entry": 1, "record": 2, "from": 2})
+	shared := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "sharedStdin", "entry": 1, "record": 1})
+	if index["stdin"] != nil || original["stdin"] == nil || shared["stdin"] == nil || !proofcodec.ValuesEqual(original["lines"], []any{"最后一行"}) {
+		t.Fatalf("only original operation records should supply command input: %v, %v, %v", index, original, shared)
+	}
+	if _, failed := workspaceMCP(t, directory, map[string]any{"action": "context", "section": "approvedStdin", "entry": 2, "record": 2}); !failed {
+		t.Fatal("a record from another case filled a missing input")
+	}
+	submit := func(source any) any {
+		t.Helper()
+		return nativeSchemaSemanticRequest(t, directory, map[string]any{"cases": []any{map[string]any{
+			"case":       2,
+			"operations": []any{map[string]int{"reuse": 1}, map[string]any{"reuse": 1, "stdin": shared["stdin"]}, map[string]any{"reuse": 1, "stdin": source}},
+		}}})
+	}
+	if reply := submit(map[string]any{"read": 99, "from": 1, "to": 1}); getOf(reply, "isError") != true || getOf(getOf(reply, "structuredContent"), "requirementRejected") != true {
+		t.Fatal("an unpublished read did not return a correctable rejection", reply)
+	}
+	if reply := submit(original["stdin"]); getOf(reply, "isError") != false {
+		t.Fatal("original input could not be submitted", reply)
+	}
+	facts := semanticAdmissionFacts(t, directory)
+	last := facts[len(facts)-1]
+	if last.Kind != "semantics" {
+		t.Fatal("missing published submission")
+	}
+	event, err := worker.DecodeResultWithFacts(input, "result", last.Content, "original-source", []string{}, workerLocationFacts(facts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := event.Result.Validation.Manifest
+	if !reflect.DeepEqual(got.Cases[0], input.Validation.Manifest.Cases[0]) || !reflect.DeepEqual(got.SharedSteps, input.Validation.Manifest.SharedSteps) ||
+		!reflect.DeepEqual(got.Cases[1].Operations, []qa.Operation{operation("retained"), operation(setup), operation(script)}) {
+		t.Fatal("recovery changed an original input or wrote outside the affected case", got)
+	}
+}
+
 func TestNativeToolsWithoutEngineDoNotRequestWorkerEvidenceWindow(t *testing.T) {
 	t.Parallel()
 	directory, workspace := nativeToolFixture(t)
@@ -58,8 +148,8 @@ func TestNativeToolsWithoutEngineDoNotRequestWorkerEvidenceWindow(t *testing.T) 
 	}
 	var out, errout bytes.Buffer
 	call := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"list"}}}` + "\n"
-	services := ExecutionServices{EvidenceWindow: func(string, string) (func(), error) {
-		return nil, fmt.Errorf("unexpected worker evidence window")
+	services := ExecutionServices{EvidenceWindow: func(string, string, bool) (worker.WorkspaceAccess, error) {
+		return worker.WorkspaceAccess{}, fmt.Errorf("unexpected worker evidence window")
 	}}
 	if code := NativeTools(directory, strings.NewReader(call), &out, &errout, services); code != 0 || strings.Contains(out.String(), `"isError":true`) {
 		t.Fatalf("standalone native tools: %d %s %s", code, out.String(), errout.String())
@@ -76,7 +166,7 @@ func TestNativeWorkspaceTransfersOriginalFileBytes(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(workspace, "destination"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +195,7 @@ func TestNativeWorkspaceTransfersOriginalFileBytes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(continued, "native-request.json"), request, 0600); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := newNativeWorkspaceTools(continued, ExecutionServices{Admit: nativeToolAdmission})
+	resumed, err := newNativeWorkspaceTools(continued, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +214,43 @@ func TestNativeWorkspaceTransfersOriginalFileBytes(t *testing.T) {
 	}
 }
 
-func nativeToolAdmission(directory string, request map[string]any) (func(), error) {
+func (t *nativeWorkspaceTools) invoke(name string, raw json.RawMessage, turn ...string) (any, error) {
+	defer t.leaveExecutionWindow()
+	return t.invokeCall(context.Background(), name, raw, turn...)
+}
+
+func nativeToolAdmission(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
 	if getOf(getOf(request, "engine"), "workerMaterial") == nil {
-		return nil, fmt.Errorf("missing original material reference")
+		return worker.WorkspaceAccess{}, fmt.Errorf("missing original material reference")
 	}
 	if _, err := os.Stat(filepath.Join(directory, "withdrawn")); err == nil {
-		return nil, fmt.Errorf("original action was withdrawn")
+		return worker.WorkspaceAccess{}, fmt.Errorf("original action was withdrawn")
 	}
-	return func() {}, nil
+	return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission, Context: func() (worker.Material, *workflow.WorkerInput, error) {
+		var material worker.Material
+		path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+		body, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(body, &material)
+		}
+		return material, nil, err
+	}}, nil
+}
+
+// checkFixtureSubmission applies the content rules of a duty that has no run.
+func checkFixtureSubmission(input workflow.WorkerInput, body []byte, facts []worker.LocationFact) ([]string, error) {
+	readOnly, err := worker.ReadOnly(input)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	if !readOnly {
+		paths = []string{}
+	}
+	if _, err := worker.DecodeSubmission(input, body, paths, facts); err != nil {
+		return nil, worker.SubmissionRejection{Reason: err.Error()}
+	}
+	return paths, nil
 }
 
 func TestNativeWorkspacePublishedFactsSurviveContinuation(t *testing.T) {
@@ -140,7 +259,7 @@ func TestNativeWorkspacePublishedFactsSurviveContinuation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "file.txt"), []byte("first\nsecond\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +285,7 @@ func TestNativeWorkspacePublishedFactsSurviveContinuation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(continued, "native-request.json"), body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := newNativeWorkspaceTools(continued, ExecutionServices{Admit: nativeToolAdmission})
+	recovered, err := newNativeWorkspaceTools(continued, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +310,7 @@ func TestNativeWorkspacePublishedFactsSurviveContinuation(t *testing.T) {
 func TestNativeWorkspaceFactsRejectDifferentWorkspace(t *testing.T) {
 	t.Parallel()
 	directory, _ := nativeToolFixture(t)
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,13 +322,29 @@ func TestNativeWorkspaceFactsRejectDifferentWorkspace(t *testing.T) {
 	other := t.TempDir()
 	objectOrEmpty(request)["workspace"] = other
 	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-	if err := writeAtomicJSON(materialPath, worker.Material{Input: protocol.WorkerInput{Pending: protocol.PendingAction{ActionID: "issued-action"}, Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: other}}}}); err != nil {
+	material := worker.Material{Input: workflow.WorkerInput{
+		InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3",
+		Pending:    workflow.PendingAction{ActionID: "issued-action"},
+		Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: other}},
+	}}
+	if err := writeAtomicJSON(materialPath, material); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newNativeWorkspaceTools(directory); err == nil || !strings.Contains(err.Error(), "another action/workspace") {
+	toolsList := listOf(getOf(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
+	if len(toolsList) != 2 || getOf(toolsList[0], "name") != nativeWorkspaceTool || getOf(toolsList[1], "name") != nativeSemanticTool {
+		t.Fatalf("discovery lost the issued tool contract: %v", toolsList)
+	}
+	reopened, _, err := openNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"list"}`)); err == nil || !strings.Contains(err.Error(), "another action/workspace") {
+		t.Fatalf("workspace call reused foreign facts: %v", err)
+	}
+	if _, err := newNativeWorkspaceTools(directory, ExecutionServices{}); err == nil || !strings.Contains(err.Error(), "another action/workspace") {
 		t.Fatalf("wrong workspace reused published facts: %v", err)
 	}
 }
@@ -217,15 +352,26 @@ func TestNativeWorkspaceFactsRejectDifferentWorkspace(t *testing.T) {
 func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 	t.Parallel()
 	directory, workspace := nativeToolFixture(t)
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	input := workflow.WorkerInput{
+		InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: definition.HandlerDevelopmentBatch,
+		Pending: workflow.PendingAction{ActionID: "issued-action"},
+		Validation: &workflow.ValidationInput{
+			Workspace: &workflow.NativeResource{Path: workspace}, Development: &workflow.DevelopmentInput{},
+		},
+	}
+	if err := writeAtomicJSON(materialPath, worker.Material{Input: input}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workspace, "input.txt"), []byte("original\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	input := strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace\",\"arguments\":{\"action\":\"list\"}}}\n")
-	var output, errors bytes.Buffer
-	if code := RunCommand([]string{"native-tools", directory}, input, &output, &errors, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
-		t.Fatalf("MCP code %d: %s", code, &errors)
-	}
-	decoder := json.NewDecoder(&output)
+	wire := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace\",\"arguments\":{\"action\":\"list\"}}}\n"
+	decoder := json.NewDecoder(strings.NewReader(readNativeToolReplies(t, directory, wire, 3)))
 	decoder.UseNumber()
 	for _, id := range []int{1, 2, 3} {
 		var reply map[string]any
@@ -249,16 +395,12 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 					t.Fatalf("tool has no valid object declaration: %v", tool)
 				}
 			}
-			var actions []any
-			for _, branch := range listOf(getOf(getOf(declared[0], "inputSchema"), "oneOf")) {
-				actions = append(actions, getOf(getOf(getOf(branch, "properties"), "action"), "const"))
-			}
-			if !slices.Contains(actions, any("replace")) {
+			if !slices.Contains(declaredWorkspaceActions(declared[0]), "replace") {
 				t.Fatal("writable workspace lost its original operation declaration")
 			}
 		}
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,13 +408,13 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 		t.Fatalf("tool receipt lacks original authority: %+v", tools.facts)
 	}
 	readDirectory, readWorkspace := nativeToolFixture(t)
-	request, err := readJSONFile(filepath.Join(readDirectory, "native-request.json"))
+	request, err = readJSONFile(filepath.Join(readDirectory, "native-request.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	objectOrEmpty(request)["read_only"] = true
-	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: protocol.WorkerInput{Pending: protocol.PendingAction{ActionID: "issued-action"}, Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: readWorkspace}}}}); err != nil {
+	materialPath = textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: workflow.WorkerInput{Pending: workflow.PendingAction{ActionID: "issued-action"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: readWorkspace}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(readDirectory, "native-request.json"), request); err != nil {
@@ -281,7 +423,7 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(readWorkspace, "input.txt"), []byte("original\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	readTools, err := newNativeWorkspaceTools(readDirectory, ExecutionServices{Admit: nativeToolAdmission})
+	readTools, err := newNativeWorkspaceTools(readDirectory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +455,31 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 	}
 }
 
+func readNativeToolReplies(t *testing.T, directory, frames string, lastID int) string {
+	t.Helper()
+	input, peer := io.Pipe()
+	defer input.Close()
+	defer peer.Close()
+	var output panelWaitBuffer
+	var diagnostics bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		defer input.Close()
+		done <- RunCommand([]string{"native-tools", directory}, input, &output, &diagnostics, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
+	}()
+	if _, err := io.WriteString(peer, frames); err != nil {
+		t.Fatal(err)
+	}
+	waitPanelOutput(t, &output, fmt.Sprintf(`"id":%d,`, lastID))
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 0 {
+		t.Fatalf("MCP code %d: %s", code, &diagnostics)
+	}
+	return output.String()
+}
+
 func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *testing.T) {
 	t.Parallel()
 	directory, workspace := nativeToolFixture(t)
@@ -322,37 +489,57 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 	}
 	objectOrEmpty(request)["read_only"] = true
 	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", Pending: protocol.PendingAction{ActionID: "issued-action"}, Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: workspace}}}}); err != nil {
+	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", Provider: "claude", Pending: workflow.PendingAction{ActionID: "issued-action"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	call := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"list"},"_meta":{"original":"native-context"}}}` + "\n"
-	var output, errors bytes.Buffer
-	if code := NativeTools(directory, strings.NewReader(call), &output, &errors, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
-		t.Fatalf("original tools call: %d %s", code, &errors)
+	listWorkspace := func(directory string, listing int) {
+		t.Helper()
+		call := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"list"},"_meta":{"original":"native-context"}}}` + "\n"
+		var output, diagnostics bytes.Buffer
+		if code := NativeTools(directory, strings.NewReader(call), &output, &diagnostics, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
+			t.Fatalf("workspace list: %d %s", code, &diagnostics)
+		}
+		reply, err := decodeNativeJSON(output.Bytes())
+		result := getOf(reply, "result")
+		content := listOf(getOf(result, "content"))
+		if err != nil || intOf(getOf(reply, "id")) != 7 || getOf(result, "isError") != false || len(content) != 1 {
+			t.Fatalf("workspace list reply: %s (%v)", output.Bytes(), err)
+		}
+		value, err := decodeNativeJSON([]byte(textOf(getOf(content[0], "text"))))
+		if err != nil || intOf(getOf(value, "listing")) != listing {
+			t.Fatalf("expected workspace listing %d: %s (%v)", listing, output.Bytes(), err)
+		}
 	}
-	peerSubmitSemantics(directory, map[string]any{"findings": []any{}})
+	listWorkspace(directory, 1)
+	result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}})
+	if getOf(result, "isError") != false {
+		t.Fatalf("original semantic submission failed: %v", result)
+	}
 	for _, name := range []string{"native-source.json", "native-events.jsonl"} {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte("{}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := writeSubmittedAnswer(directory); err != nil {
+	if _, err := writeSubmittedAnswer(directory, "", ExecutionServices{}); err != nil {
 		t.Fatal(err)
+	}
+	if got := readTestFile(t, filepath.Join(directory, "answer.json")); got != `{"findings":[]}` {
+		t.Fatalf("original semantic result changed: %q", got)
 	}
 	source, err := evidenceSource(directory, "fixture", "native-session", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyNativeSource(directory, source, "fixture"); err != nil {
+	if _, err := verifyNativeSource(directory, source, "fixture", ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	if getOf(getOf(source, "files"), nativeToolCallsFile) == nil || getOf(getOf(source, "files"), nativeToolContextFile) == nil {
+	if getOf(getOf(source, "files"), worker.ToolCallsFile) == nil || getOf(getOf(source, "files"), nativeToolContextFile) == nil {
 		t.Fatal("original source omitted tools proof", source)
 	}
-	recorded, err := os.ReadFile(filepath.Join(directory, nativeToolCallsFile))
+	recorded, err := os.ReadFile(filepath.Join(directory, worker.ToolCallsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,16 +559,13 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 	if err := writeAtomicJSON(filepath.Join(continued, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	output.Reset()
-	errors.Reset()
-	if code := NativeTools(continued, strings.NewReader(call), &output, &errors, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
-		t.Fatalf("continued tools call: %d %s", code, &errors)
-	}
-	if err := verifyNativeSource(directory, source, "fixture"); err != nil {
+	addWorkspaceFile(t, workspace, "later.txt")
+	listWorkspace(continued, 3)
+	if _, err := verifyNativeSource(directory, source, "fixture", ExecutionServices{}); err != nil {
 		t.Fatalf("later appended facts invalidated completed source: %v", err)
 	}
 	replayed, err := evidenceSource(directory, "fixture", "native-session", nil)
-	if err != nil || !valuesEqual(replayed, source) {
+	if err != nil || !proofcodec.ValuesEqual(replayed, source) {
 		t.Fatalf("lost response rebound tool facts: %v", err)
 	}
 	context, err := readJSONFile(filepath.Join(directory, nativeToolContextFile))
@@ -392,7 +576,7 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 	if err := writeAtomicJSON(filepath.Join(directory, nativeToolContextFile), context); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyNativeSource(directory, source, "fixture"); err == nil {
+	if _, err := verifyNativeSource(directory, source, "fixture", ExecutionServices{}); err == nil {
 		t.Fatal("source accepted changed tool authority")
 	}
 }
@@ -411,7 +595,7 @@ func TestNativeWorkspaceComparisonUsesIssuedSnapshots(t *testing.T) {
 	if err := provider.Track([]string{"left.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := provider.Commit("candidate source"); err != nil {
+	if err := provider.Commit("candidate source", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	head, err := provider.Resolve()
@@ -420,14 +604,14 @@ func TestNativeWorkspaceComparisonUsesIssuedSnapshots(t *testing.T) {
 	}
 	directory := t.TempDir()
 	materialPath := filepath.Join(directory, "material.json")
-	material := worker.Material{ReadOnly: true, Input: protocol.WorkerInput{VCS: "git", Pending: protocol.PendingAction{ActionID: "gate-action"}, Validation: &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: workspace}, Gate: &protocol.GateInput{BaseSnapshot: base, Candidate: coverage.ValidationCandidate{Identity: head}}}}}
+	material := worker.Material{ReadOnly: true, Input: workflow.WorkerInput{VCS: "git", Pending: workflow.PendingAction{ActionID: "gate-action"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}, Gate: &workflow.GateInput{BaseSnapshot: base, Candidate: qa.ValidationCandidate{Identity: head}}}}}
 	if err := writeAtomicJSON(materialPath, material); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"workspace": workspace, "read_only": true, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": "gate-action"}}}); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +624,7 @@ func TestNativeWorkspaceComparisonUsesIssuedSnapshots(t *testing.T) {
 		t.Fatalf("issued range: %v", rows)
 	}
 	row := rows[0].(map[string]any)
-	if row["path"] != "left.txt" || row["before"] != "initial\n" || row["after"] != "candidate\n" {
+	if row["path"] != "left.txt" || comparedText(row, "before") != "initial\n" || comparedText(row, "after") != "candidate\n" {
 		t.Fatalf("tool read a later workspace or wrong range: %v", row)
 	}
 	if row["entry"] != nil || row["baseText"] != nil || row["text"] != nil {
@@ -471,7 +655,7 @@ func TestNativeWorkspaceComparisonPreservesSliceAndMergedRanges(t *testing.T) {
 		if err := provider.Track([]string{path}); err != nil {
 			t.Fatal(err)
 		}
-		if err := provider.Commit("Native comparison input"); err != nil {
+		if err := provider.Commit("Native comparison input", "HEAD"); err != nil {
 			t.Fatal(err)
 		}
 		return git("rev-parse", "HEAD")
@@ -497,7 +681,7 @@ func TestNativeWorkspaceComparisonPreservesSliceAndMergedRanges(t *testing.T) {
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), map[string]any{"workspace": workspace, "read_only": true, "engine": map[string]any{"workerMaterial": map[string]any{"path": materialPath, "actionId": "merge-review"}}}); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +703,7 @@ func TestNativeWorkspaceComparisonPreservesSliceAndMergedRanges(t *testing.T) {
 			t.Fatal("slice comparison reused another range", child)
 		}
 		row := rows[0].(map[string]any)
-		if row["path"] != expected.path || row["before"] != "initial\n" || row["after"] != expected.content {
+		if row["path"] != expected.path || comparedText(row, "before") != "initial\n" || comparedText(row, "after") != expected.content {
 			t.Fatal("slice comparison used master base, merged source or live bytes", row)
 		}
 	}
@@ -527,34 +711,35 @@ func TestNativeWorkspaceComparisonPreservesSliceAndMergedRanges(t *testing.T) {
 
 func TestNativeWorkspaceParallelProcessesAllocateOriginalFactsInAdmissionWindow(t *testing.T) {
 	t.Parallel()
-	directory, _ := nativeToolFixture(t)
+	directory, workspace := nativeToolFixture(t)
+	addWorkspaceFile(t, workspace, "source.txt")
 	var window sync.Mutex
-	admit := func(directory string, request map[string]any) (func(), error) {
+	admit := func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
 		if _, err := nativeToolAdmission(directory, request); err != nil {
-			return nil, err
+			return worker.WorkspaceAccess{}, err
 		}
 		window.Lock()
-		return window.Unlock, nil
+		return worker.WorkspaceAccess{Release: window.Unlock}, nil
 	}
-	first, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: admit})
+	first, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: admit})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: admit})
+	second, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: admit})
 	if err != nil {
 		t.Fatal(err)
 	}
 	results := make(chan int, 2)
 	errors := make(chan error, 2)
-	for _, tools := range []*nativeWorkspaceTools{first, second} {
-		go func(tools *nativeWorkspaceTools) {
-			value, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"list"}`))
+	for arguments, tools := range map[string]*nativeWorkspaceTools{`{"action":"list"}`: first, `{"action":"search","query":"absent"}`: second} {
+		go func() {
+			value, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(arguments))
 			if err != nil {
 				errors <- err
 				return
 			}
 			results <- value.(map[string]any)["listing"].(int)
-		}(tools)
+		}()
 	}
 	seen := map[int]bool{}
 	for range 2 {
@@ -568,7 +753,7 @@ func TestNativeWorkspaceParallelProcessesAllocateOriginalFactsInAdmissionWindow(
 	if !seen[1] || !seen[2] {
 		t.Fatalf("two original calls reused a published identity: %v", seen)
 	}
-	recovered, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: admit})
+	recovered, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: admit})
 	if err != nil || len(recovered.facts) != 2 {
 		t.Fatalf("actual published facts: %+v %v", recovered, err)
 	}
@@ -581,7 +766,7 @@ func workspaceMCP(t *testing.T, directory string, args map[string]any) (map[stri
 		t.Fatal(err)
 	}
 	var output, errors bytes.Buffer
-	if code := RunCommand([]string{"native-tools", directory}, bytes.NewReader(frame), &output, &errors, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+	if code := RunCommand([]string{"native-tools", directory}, bytes.NewReader(frame), &output, &errors, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 		t.Fatalf("public MCP: %d %s", code, &errors)
 	}
 	var reply map[string]any
@@ -688,7 +873,7 @@ func TestNativeWorkspaceSymlinkReadAndReplaceUseOriginalTarget(t *testing.T) {
 		}
 	}
 	read, failed := workspaceMCP(t, directory, map[string]any{"action": "read", "listing": listing["listing"], "entry": entry})
-	if failed || !valuesEqual(read["lines"], []any{"before\n"}) {
+	if failed || !proofcodec.ValuesEqual(read["lines"], []any{"before\n"}) {
 		t.Fatalf("link target read: %v", read)
 	}
 	replaced, failed := workspaceMCP(t, directory, map[string]any{"action": "replace", "read": read["read"], "from": 1, "to": 1, "content": "after\n"})
@@ -722,7 +907,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 	if err := provider.Track([]string{owned, "developer_test.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := provider.Commit("fixture base"); err != nil {
+	if err := provider.Commit("fixture base", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	base, err := provider.Resolve()
@@ -737,7 +922,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 	if err := provider.Track([]string{owned, "developer_test.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := provider.Commit("fixture candidate"); err != nil {
+	if err := provider.Commit("fixture candidate", "HEAD"); err != nil {
 		t.Fatal(err)
 	}
 	head, err := provider.Resolve()
@@ -754,15 +939,15 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 			if err := os.Mkdir(directory, 0700); err != nil {
 				t.Fatal(err)
 			}
-			validation := &protocol.ValidationInput{Workspace: &protocol.NativeResource{Path: workspace}}
+			validation := &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}}
 			if role == "engine.gate.v3" {
-				validation.Gate = &protocol.GateInput{BaseSnapshot: base, Candidate: coverage.ValidationCandidate{Identity: head}, TestOwnedPaths: []string{owned}}
+				validation.Gate = &workflow.GateInput{BaseSnapshot: base, Candidate: qa.ValidationCandidate{Identity: head}, TestOwnedPaths: []string{owned}}
 			} else {
 				validation.ReviewBase = base
-				validation.ReviewArtifact = &protocol.CandidateEvidence{Identity: head}
+				validation.ReviewArtifact = &workflow.CandidateEvidence{Identity: head}
 			}
 			materialPath := filepath.Join(owner, "material.json")
-			material := worker.Material{ReadOnly: true, Input: protocol.WorkerInput{Handler: role, VCS: "git", Pending: protocol.PendingAction{ActionID: role}, Validation: validation}}
+			material := worker.Material{ReadOnly: true, Input: workflow.WorkerInput{Handler: role, VCS: "git", Pending: workflow.PendingAction{ActionID: role}, Validation: validation}}
 			if err := writeAtomicJSON(materialPath, material); err != nil {
 				t.Fatal(err)
 			}
@@ -774,7 +959,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 				t.Helper()
 				raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "workspace", "arguments": arguments}})
 				var out, errout bytes.Buffer
-				if code := NativeTools(directory, bytes.NewReader(raw), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+				if code := NativeTools(directory, bytes.NewReader(raw), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 					t.Fatalf("RPC %d: %s", code, errout.String())
 				}
 				var response map[string]any
@@ -804,7 +989,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 				if getOf(row, "path") == owned {
 					ownedRow = objectOrEmpty(row)
 				}
-				if getOf(row, "path") == "developer_test.txt" && getOf(row, "after") != "ordinary developer test after\n" {
+				if getOf(row, "path") == "developer_test.txt" && comparedText(row, "after") != "ordinary developer test after\n" {
 					t.Fatal("ordinary test content hidden", row)
 				}
 			}
@@ -815,7 +1000,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 				if len(ownedRow) != 3 || ownedRow["testOwned"] != true {
 					t.Fatalf("gate comparison leaks owned body or metadata: %v", ownedRow)
 				}
-			} else if ownedRow["after"] != "QA case body after\n" {
+			} else if comparedText(ownedRow, "after") != "QA case body after\n" {
 				t.Fatal("QA reviewer lost owned body", ownedRow)
 			}
 			listing, failed := rpc(map[string]any{"action": "list"})
@@ -846,7 +1031,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 			if failed != (role == "engine.gate.v3") {
 				t.Fatal("resolved owned alias violates role boundary", role)
 			}
-			tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+			tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -867,7 +1052,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 			if failed != (role == "engine.gate.v3") {
 				t.Fatal("resumed owned read violates role boundary")
 			}
-			resumed, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+			resumed, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -883,7 +1068,7 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 					}
 				}
 				for _, job := range []string{filepath.Join(owner, "call"), continued} {
-					for _, file := range []string{nativeToolCallsFile, nativeToolContextFile} {
+					for _, file := range []string{worker.ToolCallsFile, nativeToolContextFile} {
 						body, err := os.ReadFile(filepath.Join(job, file))
 						if err != nil {
 							t.Fatal(err)
@@ -907,7 +1092,7 @@ func TestNativeWorkspaceTestSymbolsBindOriginalReadAndRealExecution(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -933,7 +1118,7 @@ func TestNativeWorkspaceTestSymbolsBindOriginalReadAndRealExecution(t *testing.T
 	if len(created["testSymbols"].([]map[string]any)) != 3 {
 		t.Fatal("new code symbol was not published")
 	}
-	resumed, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	resumed, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -941,7 +1126,7 @@ func TestNativeWorkspaceTestSymbolsBindOriginalReadAndRealExecution(t *testing.T
 	for _, fact := range resumed.facts {
 		facts = append(facts, worker.LocationFact{Kind: fact.Kind, Paths: fact.Paths, Content: fact.Content})
 	}
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "run", Handler: "engine.qa.design.v6", Provider: "host", Pending: protocol.PendingAction{ActionID: "action", AttemptID: "attempt"}, Validation: &protocol.ValidationInput{Manifest: coverage.AcceptanceManifest{Binding: coverage.ManifestBinding{ReviewKind: coverage.ReviewWhitebox}}}}
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "run", Handler: "engine.qa.design.v6", Provider: "host", Pending: workflow.PendingAction{ActionID: "action", AttemptID: "attempt"}, Validation: &workflow.ValidationInput{Manifest: qa.AcceptanceManifest{Binding: qa.ManifestBinding{ReviewKind: qa.ReviewWhitebox}}}}
 	raw := []byte(fmt.Sprintf(`{"cases":[{"scenario":"SUCCESS","oracle":"selected.txt contains chosen","test":{"read":%d,"symbol":2}}],"coverage":[]}`, originalRead))
 	event, err := worker.DecodeResultWithFacts(input, "result", raw, "original-output", []string{}, facts)
 	if err != nil {
@@ -956,17 +1141,17 @@ func TestNativeWorkspaceTestSymbolsBindOriginalReadAndRealExecution(t *testing.T
 	if qaCase.TestRef != "sample_test.go::TestChosen" {
 		t.Fatal("result used another read's symbol table", qaCase.TestRef)
 	}
-	if err := coverage.ValidateGoTestReference(workspace, qaCase.TestRef); err != nil {
+	if err := validateSelectedGoTestSource(workspace, qaCase.TestRef); err != nil {
 		t.Fatal("selected test declaration is invalid", err)
 	}
-	operation, err := coverage.GoTestOperation(qaCase.TestRef)
+	operation, err := qa.GoTestOperation(qaCase.TestRef)
 	if err != nil {
 		t.Fatal("selected test cannot execute", err)
 	}
 	cmd := exec.Command(operation.Operation.Argv[0], operation.Operation.Argv[1:]...)
 	cmd.Dir = filepath.Join(workspace, operation.Directory)
 	output, err := cmd.CombinedOutput()
-	if err != nil || coverage.GoTestExecutionResult(output, operation.GoTestName) != "pass" {
+	if err != nil || qa.GoTestExecutionResult(output, operation.GoTestName) != "pass" {
 		t.Fatalf("original selected test did not actually pass: %v\n%s", err, output)
 	}
 	value, err := os.ReadFile(filepath.Join(workspace, "selected.txt"))
@@ -995,16 +1180,16 @@ func TestNativeRequirementReaderReturnsBoundOriginalLinesAfterWorkspaceChanges(t
 	material.Input.RequirementDocument.Path = "requirements.md"
 	material.Input.RequirementDocument.ContentDigest = "bound-original"
 	material.Input.RequirementDocument.Content = "# Original\n完整确认正文。\n尾行。\n"
-	material.Input.Scope = &protocol.WorkerScope{Owner: "slice-2", AcceptanceOwners: map[string]string{"AC-001": "slice-1", "AC-002": "slice-2", "AC-003": "master-merge"}}
+	material.Input.Scope = &workflow.WorkerScope{Owner: "slice-2", AcceptanceOwners: map[string]string{"AC-001": "slice-1", "AC-002": "slice-2", "AC-003": "master-merge"}}
 	originalScope := material.Input.Scope
 	os.WriteFile(filepath.Join(workspace, "requirements.md"), []byte("unconfirmed edits"), 0600)
-	for _, handler := range []string{"engine.development.batch.v6", "engine.gate.v3", "engine.validation.observation.v2", "engine.repair.v7", "engine.repair.verify.v2"} {
+	for _, handler := range []string{"engine.development.batch.v6", "engine.gate.v3", "engine.validation.observation.v3", "engine.repair.v7", "engine.repair.verify.v2"} {
 		t.Run(handler, func(t *testing.T) {
 			material.Input.Handler = handler
 			if err := writeAtomicJSON(path, material); err != nil {
 				t.Fatal(err)
 			}
-			tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+			tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1016,7 +1201,7 @@ func TestNativeRequirementReaderReturnsBoundOriginalLinesAfterWorkspaceChanges(t
 				t.Fatalf("original material missing: %v", full)
 			}
 			partial := callWorkspace(t, tools, `{"action":"requirement","from":2,"to":2}`)
-			if !reflect.DeepEqual(partial["lines"], []string{"完整确认正文。\n"}) {
+			if !reflect.DeepEqual(partial["lines"], []string{"完整确认正文。\n"}) || partial["total"] != 3 {
 				t.Fatalf("wrong original line range: %v", partial)
 			}
 			if _, err := tools.invoke(nativeWorkspaceTool, json.RawMessage(`{"action":"requirement","from":2,"to":9}`)); err == nil {
@@ -1043,7 +1228,7 @@ func TestNativeWorkspaceCopiesOriginalLineRangesAndBasenames(t *testing.T) {
 		t.Helper()
 		wire, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeWorkspaceTool, "arguments": value}})
 		var out, errout bytes.Buffer
-		if code := NativeTools(directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{Admit: nativeToolAdmission}); code != 0 {
+		if code := NativeTools(directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatal(errout.String())
 		}
 		reply, err := decodeNativeJSON(out.Bytes())
@@ -1097,7 +1282,7 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1120,7 +1305,7 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 		t.Fatal("published symbol choices did not match nested source declarations", choices)
 	}
 	originalRead := read["read"].(int)
-	resumed, err := newNativeWorkspaceTools(directory, ExecutionServices{Admit: nativeToolAdmission})
+	resumed, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,8 +1320,8 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 	for _, fact := range resumed.facts {
 		facts = append(facts, worker.LocationFact{Kind: fact.Kind, Paths: fact.Paths, Content: fact.Content})
 	}
-	binding := coverage.SourceBinding{RunID: "run", RequirementRevision: "req", SolutionRevision: "sol"}
-	input := protocol.WorkerInput{InputCodec: protocol.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "run", Handler: "engine.qa.design.v6", Provider: "host", Pending: protocol.PendingAction{ActionID: "action", AttemptID: "attempt"}, Validation: &protocol.ValidationInput{Manifest: coverage.AcceptanceManifest{Binding: coverage.ManifestBinding{SourceBinding: binding, ReviewKind: coverage.ReviewWhitebox, RouteScope: "route-scope", TopologyScope: "master"}, Sources: []string{"REQ"}, Points: []coverage.AcceptancePoint{{PointID: "P-1", ObservableBehavior: "chosen test runs", Oracle: "selected.txt contains chosen"}}}, SourcePoints: []protocol.SourcePoint{{SourceID: "REQ", PointID: "P-1"}}}}
+	binding := qa.SourceBinding{RunID: "run", RequirementRevision: "req", SolutionRevision: "sol"}
+	input := workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, RunID: "run", Handler: "engine.qa.design.v6", Provider: "host", Pending: workflow.PendingAction{ActionID: "action", AttemptID: "attempt"}, Validation: &workflow.ValidationInput{Manifest: qa.AcceptanceManifest{Binding: qa.ManifestBinding{SourceBinding: binding, ReviewKind: qa.ReviewWhitebox, RouteScope: "route-scope", TopologyScope: "master"}, Sources: []string{"REQ"}, Points: []qa.AcceptancePoint{{PointID: "P-1", ObservableBehavior: "chosen test runs", Oracle: "selected.txt contains chosen"}}}, SourcePoints: []workflow.SourcePoint{{SourceID: "REQ", PointID: "P-1"}}}}
 	raw := []byte(fmt.Sprintf(`{"cases":[{"scenario":"SUCCESS","oracle":"selected.txt contains chosen","files":[{"read":%d}],"test":{"read":%d,"symbol":2}}],"coverage":[[1]]}`, originalRead, originalRead))
 	event, err := worker.DecodeResultWithFacts(input, "result", raw, "original-output", []string{}, facts)
 	if err != nil {
@@ -1149,21 +1334,21 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 	if qaCase.TestRef != "cmd/labelctl/main_test.go::TestChosen" {
 		t.Fatal("assembled test reference is not canonical", qaCase.TestRef)
 	}
-	contract := coverage.CoverageContract{RequiredSources: coverage.RequiredSources{Binding: binding, Sources: []coverage.RequiredSource{{SourceID: "REQ", Category: coverage.ProductRequirement, Applicability: coverage.QAApplicability}}}, Manifests: []coverage.AcceptanceManifest{*event.Result.Validation.Manifest}, Candidate: &coverage.ValidationCandidate{Identity: "candidate"}}
+	contract := qa.CoverageContract{RequiredSources: qa.RequiredSources{Binding: binding, Sources: []qa.RequiredSource{{SourceID: "REQ", Category: qa.ProductRequirement, Applicability: qa.QAApplicability}}}, Manifests: []qa.AcceptanceManifest{*event.Result.Validation.Manifest}, Candidate: &qa.ValidationCandidate{Identity: "candidate"}}
 	if err := contract.Validate(); err != nil {
 		t.Fatal("assembled manifest fails ordinary contract validation", err)
 	}
-	if err := coverage.ValidateGoTestReference(workspace, qaCase.TestRef); err != nil {
+	if err := validateSelectedGoTestSource(workspace, qaCase.TestRef); err != nil {
 		t.Fatal("selected test declaration is invalid", err)
 	}
-	operation, err := coverage.GoTestOperation(qaCase.TestRef)
+	operation, err := qa.GoTestOperation(qaCase.TestRef)
 	if err != nil {
 		t.Fatal("selected test cannot execute", err)
 	}
 	cmd := exec.Command(operation.Operation.Argv[0], operation.Operation.Argv[1:]...)
 	cmd.Dir = filepath.Join(workspace, operation.Directory)
 	output, err := cmd.CombinedOutput()
-	if err != nil || coverage.GoTestExecutionResult(output, operation.GoTestName) != "pass" {
+	if err != nil || qa.GoTestExecutionResult(output, operation.GoTestName) != "pass" {
 		t.Fatalf("selected nested test did not actually pass: %v\n%s", err, output)
 	}
 	value, err := os.ReadFile(filepath.Join(workspace, "cmd", "labelctl", "selected.txt"))
@@ -1171,4 +1356,196 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 		t.Fatal("actual selected test side effect differs", err)
 	}
 	t.Logf("read=%d symbol=2 ref=%s persisted=%q", originalRead, qaCase.TestRef, persisted.Paths)
+}
+
+// serveContextTools adapts synchronous test peers to the context-aware server.
+func serveContextTools(in io.Reader, out, errout io.Writer, schemas []any, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error) int {
+	return ServeToolsWithContext(context.Background(), in, out, errout, schemas, func(_ context.Context, name string, args json.RawMessage, confirm func(any) error, meta json.RawMessage) (any, error) {
+		return call(name, args, confirm, meta)
+	}, record, nil)
+}
+
+func TestNativeToolContextSnapshotSurvivesLaterFacts(t *testing.T) {
+	directory, workspace := nativeToolFixture(t)
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callWorkspace(t, tools, `{"action":"list"}`)
+	if err := tools.recordCall(json.RawMessage(`{}`), map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(before) != 1 {
+		t.Fatal(before, err)
+	}
+	addWorkspaceFile(t, workspace, "later.txt")
+	callWorkspace(t, tools, `{"action":"list"}`)
+	saved, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(saved) != len(before) {
+		t.Fatal(saved, err)
+	}
+	reopened, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.recordCall(json.RawMessage(`{}`), map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(after) != 2 {
+		t.Fatal(after, err)
+	}
+	body, err := os.ReadFile(filepath.Join(directory, nativeToolContextFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(body, []byte(`"facts"`)) {
+		t.Fatal("context duplicates full history", string(body))
+	}
+}
+
+func TestSharedToolFactsBindEachJobToItsRequest(t *testing.T) {
+	first, workspace := nativeToolFixture(t)
+	list := map[string]any{"action": "list"}
+	nativeContextRPC(t, first, list)
+	addWorkspaceFile(t, workspace, "first.txt")
+	nativeContextRPC(t, first, list)
+	second := filepath.Join(filepath.Dir(first), "continued")
+	if err := os.Mkdir(second, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(first, "native-request.json")
+	request, err := readJSONFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objectOrEmpty(request)["prompt"] = "Continue the issued action."
+	if err := writeAtomicJSON(filepath.Join(second, "native-request.json"), request); err != nil {
+		t.Fatal(err)
+	}
+	addWorkspaceFile(t, workspace, "second.txt")
+	nativeContextRPC(t, second, list)
+	facts, err := nativeToolFacts(second, readNativeRequest)
+	if err != nil || len(facts) != 3 || facts[0].Job != first || facts[2].Job != second || facts[0].RequestDigest == facts[2].RequestDigest {
+		t.Fatal("shared context lost the different original jobs", facts, err)
+	}
+	for _, change := range []string{"action", "request"} {
+		other := facts[1]
+		if change == "action" {
+			other.Action = "another-action"
+		} else {
+			other.RequestDigest = facts[2].RequestDigest
+		}
+		owner := nativeToolContext{Action: facts[2].Action, Workspace: facts[2].Workspace}
+		verified := map[string]string{}
+		if err := owner.verifyFact(second, facts[0], verified); err != nil {
+			t.Fatal(err)
+		}
+		if err := owner.verifyFact(second, other, verified); err == nil {
+			t.Fatal("an earlier fact authorized a different", change)
+		}
+	}
+	if err := writeAtomicJSON(path, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nativeToolFacts(second, readNativeRequest); err == nil || !strings.Contains(err.Error(), "differ from their original request") {
+		t.Fatal("recovery accepted a replaced earlier job request", err)
+	}
+}
+
+func TestNativeSearchPublishesMatchesWithoutFullRead(t *testing.T) {
+	directory, workspace := nativeToolFixture(t)
+	if err := os.WriteFile(filepath.Join(workspace, "sample.txt"), []byte(strings.Repeat("large unrelated line\n", 10000)+"needle\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := callWorkspace(t, tools, `{"action":"search","query":"needle"}`)
+	matches := result["matches"].([]map[string]any)
+	if len(matches) != 1 || getOf(matches[0], "entry") == nil {
+		t.Fatal(result)
+	}
+	for _, fact := range tools.facts {
+		if fact.Kind == "read" {
+			t.Fatal("search eagerly publishes full document")
+		}
+	}
+}
+
+func TestNativeToolFactsWithoutIssuedActionSurviveInterleavedRecording(t *testing.T) {
+	directory, workspace := nativeToolFixture(t)
+	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
+	ref["actionId"] = ""
+	body, err := os.ReadFile(textOf(ref["path"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var material worker.Material
+	if err := json.Unmarshal(body, &material); err != nil {
+		t.Fatal(err)
+	}
+	material.Input.Pending.ActionID = ""
+	if err := writeAtomicJSON(textOf(ref["path"]), material); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
+		t.Fatal(err)
+	}
+	services := ExecutionServices{AdmitWorkspace: nativeToolAdmission}
+	first, err := newNativeWorkspaceTools(directory, services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := newNativeWorkspaceTools(directory, services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callWorkspace(t, first, `{"action":"list"}`)
+	addWorkspaceFile(t, workspace, "second.txt")
+	callWorkspace(t, second, `{"action":"list"}`)
+	if err := second.recordCall(json.RawMessage(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.recordCall(json.RawMessage(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(facts) != 2 {
+		t.Fatal(facts, err)
+	}
+	reopened, err := newNativeWorkspaceTools(directory, services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addWorkspaceFile(t, workspace, "reopened.txt")
+	callWorkspace(t, reopened, `{"action":"list"}`)
+	if err := reopened.recordCall(json.RawMessage(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	facts, err = nativeToolFacts(directory, readNativeRequest)
+	if err != nil || len(facts) != 3 {
+		t.Fatal(facts, err)
+	}
+	for _, fact := range facts {
+		if fact.Action != "" || fact.Job != directory || fact.Kind != "listing" {
+			t.Fatal(fact)
+		}
+	}
+}
+
+func validateSelectedGoTestSource(workspace, ref string) error {
+	file, _, _ := strings.Cut(ref, "::")
+	filename := filepath.Join(workspace, file)
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return err
+	}
+	return qa.ValidateGoTestSource(filename, ref, data)
 }

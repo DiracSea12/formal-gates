@@ -6,24 +6,24 @@ import (
 	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
+	"formal-gates/internal/engine/qa"
 )
 
-func coverageCLIFixture(t *testing.T) (coverage.CoverageContract, []coverage.ReviewResult, coverage.ApprovedWhitelist, coverage.ExecutionReport) {
+func coverageCLIFixture(t *testing.T) (qa.CoverageContract, []qa.ReviewResult, qa.ApprovedWhitelist, qa.ExecutionReport) {
 	t.Helper()
-	sourceBinding := coverage.SourceBinding{RunID: "run-cli", RequirementRevision: "req-cli", SolutionRevision: "sol-cli"}
-	required := coverage.RequiredSources{Binding: sourceBinding, Sources: []coverage.RequiredSource{{SourceID: "REQ-CLI", Category: coverage.ProductRequirement, Applicability: coverage.QAApplicability}}}
-	manifestBinding := coverage.ManifestBinding{SourceBinding: sourceBinding, ReviewKind: coverage.ReviewBlackbox, RouteScope: "route-scope", TopologyScope: "master"}
-	manifest := coverage.AcceptanceManifest{
+	sourceBinding := qa.SourceBinding{RunID: "run-cli", RequirementRevision: "req-cli", SolutionRevision: "sol-cli"}
+	required := qa.RequiredSources{Binding: sourceBinding, Sources: []qa.RequiredSource{{SourceID: "REQ-CLI", Category: qa.ProductRequirement, Applicability: qa.QAApplicability}}}
+	manifestBinding := qa.ManifestBinding{SourceBinding: sourceBinding, ReviewKind: qa.ReviewBlackbox, RouteScope: "route-scope", TopologyScope: "master"}
+	manifest := qa.AcceptanceManifest{
 		Binding: manifestBinding,
 		Sources: []string{"REQ-CLI"},
-		Points:  []coverage.AcceptancePoint{{PointID: "POINT-CLI", ObservableBehavior: "command returns JSON", Oracle: "ok is true"}},
-		Cases:   []coverage.AcceptanceCase{{CaseID: "CASE-CLI", Mode: coverage.CaseBlackbox, PublicEntry: "formal-gates coverage validate", Preconditions: "valid JSON contract", Steps: "pipe contract JSON to the command", Oracle: "JSON result has ok true"}},
-		Edges:   []coverage.CoverageEdge{{ReviewKind: coverage.ReviewBlackbox, SourceID: "REQ-CLI", PointID: "POINT-CLI", CaseID: "CASE-CLI"}},
+		Points:  []qa.AcceptancePoint{{PointID: "POINT-CLI", ObservableBehavior: "command returns JSON", Oracle: "ok is true"}},
+		Cases:   []qa.AcceptanceCase{{CaseID: "CASE-CLI", PublicEntry: "formal-gates coverage validate", Preconditions: "valid JSON contract", Steps: "pipe contract JSON to the command", Oracle: "JSON result has ok true"}},
+		Edges:   []qa.CoverageEdge{{ReviewKind: qa.ReviewBlackbox, SourceID: "REQ-CLI", PointID: "POINT-CLI", CaseID: "CASE-CLI"}},
 	}
-	candidate := coverage.ValidationCandidate{Identity: "candidate-cli"}
-	contract := coverage.CoverageContract{RequiredSources: required, SelectedKinds: []coverage.ReviewKind{coverage.ReviewBlackbox}, Manifests: []coverage.AcceptanceManifest{manifest}, Candidate: &candidate}
-	reviews := []coverage.ReviewResult{{Binding: manifestBinding, Scope: coverage.ScopeFull, SourceDecisions: []coverage.ReviewDecision{{ID: "REQ-CLI", Status: coverage.StatusPass}}, PointDecisions: []coverage.ReviewDecision{{ID: "POINT-CLI", Status: coverage.StatusPass}}, CaseDecisions: []coverage.ReviewDecision{{ID: "CASE-CLI", Status: coverage.StatusPass}}, SetStatus: coverage.StatusPass}}
+	candidate := qa.ValidationCandidate{Identity: "candidate-cli"}
+	contract := qa.CoverageContract{RequiredSources: required, SelectedKinds: []qa.ReviewKind{qa.ReviewBlackbox}, Manifests: []qa.AcceptanceManifest{manifest}, Candidate: &candidate}
+	reviews := []qa.ReviewResult{{Binding: manifestBinding, Scope: qa.ScopeFull, SourceDecisions: []qa.ReviewDecision{{ID: "REQ-CLI", Status: qa.StatusPass}}, PointDecisions: []qa.ReviewDecision{{ID: "POINT-CLI", Status: qa.StatusPass}}, CaseDecisions: []qa.ReviewDecision{{ID: "CASE-CLI", Status: qa.StatusPass}}, SetStatus: qa.StatusPass}}
 	whitelist, err := contract.ValidateReviews(reviews)
 	if err != nil {
 		t.Fatalf("fixture whitelist: %v", err)
@@ -44,18 +44,18 @@ func coverageCLIFixture(t *testing.T) (coverage.CoverageContract, []coverage.Rev
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution := coverage.ExecutionReport{
-		Binding: coverage.ExecutionBinding{
+	execution := qa.ExecutionReport{
+		Binding: qa.ExecutionBinding{
 			RequiredSourcesDigest: requiredDigest,
 			ManifestDigest:        manifestDigest,
 			MapDigest:             mapDigest,
 			WhitelistDigest:       whitelistDigest,
-			Candidate:             coverage.ValidationCandidate{Identity: "candidate-cli"},
-			Scope:                 coverage.ScopeFull,
+			Candidate:             qa.ValidationCandidate{Identity: "candidate-cli"},
+			Scope:                 qa.ScopeFull,
 			ExpectedCaseIDs:       []string{"CASE-CLI"},
 			ActualCaseIDs:         []string{"CASE-CLI"},
 		},
-		Records: []coverage.ExecutionRecord{{ReviewKind: coverage.ReviewBlackbox, SourceID: "REQ-CLI", PointID: "POINT-CLI", CaseID: "CASE-CLI", Result: coverage.ExecutedPass, Provenance: coverage.ProvenanceExecuted}},
+		Records: []qa.ExecutionRecord{{ReviewKind: qa.ReviewBlackbox, SourceID: "REQ-CLI", PointID: "POINT-CLI", CaseID: "CASE-CLI", Result: qa.ExecutedPass, Provenance: qa.ProvenanceExecuted}},
 	}
 	return contract, reviews, whitelist, execution
 }
@@ -67,7 +67,7 @@ func TestCLICoverageValidateEmitsJSONResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Stdin: bytes.NewReader(payload), Stdout: &stdout, Stderr: &stderr}); code != 0 {
+	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(payload), Stdout: &stdout, Stderr: &stderr}); code != 0 {
 		t.Fatalf("coverage validate code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	var response struct {
@@ -95,19 +95,19 @@ func TestCLICoverageValidateEmitsJSONResult(t *testing.T) {
 func TestCLICoverageProjectWhitelistAndReconcile(t *testing.T) {
 	contract, reviews, wantWhitelist, execution := coverageCLIFixture(t)
 	projectPayload, err := json.Marshal(struct {
-		Contract coverage.CoverageContract `json:"contract"`
-		Reviews  []coverage.ReviewResult   `json:"reviews"`
+		Contract qa.CoverageContract `json:"contract"`
+		Reviews  []qa.ReviewResult   `json:"reviews"`
 	}{contract, reviews})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var projectOut bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "project-whitelist"}, IO{Stdin: bytes.NewReader(projectPayload), Stdout: &projectOut}); code != 0 {
+	if code := Run("formal-gates", []string{"coverage", "project-whitelist"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(projectPayload), Stdout: &projectOut}); code != 0 {
 		t.Fatalf("project-whitelist code=%d output=%s", code, projectOut.String())
 	}
 	var projected struct {
-		OK     bool                       `json:"ok"`
-		Result coverage.ApprovedWhitelist `json:"result"`
+		OK     bool                 `json:"ok"`
+		Result qa.ApprovedWhitelist `json:"result"`
 	}
 	if err := json.Unmarshal(projectOut.Bytes(), &projected); err != nil {
 		t.Fatalf("decode whitelist: %v", err)
@@ -116,22 +116,22 @@ func TestCLICoverageProjectWhitelistAndReconcile(t *testing.T) {
 		t.Fatalf("unexpected whitelist response: %+v", projected)
 	}
 	reconcilePayload, err := json.Marshal(struct {
-		Contract  coverage.CoverageContract  `json:"contract"`
-		Whitelist coverage.ApprovedWhitelist `json:"whitelist"`
-		Execution coverage.ExecutionReport   `json:"execution"`
+		Contract  qa.CoverageContract  `json:"contract"`
+		Whitelist qa.ApprovedWhitelist `json:"whitelist"`
+		Execution qa.ExecutionReport   `json:"execution"`
 	}{contract, wantWhitelist, execution})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var reconcileOut bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "reconcile-execution"}, IO{Stdin: bytes.NewReader(reconcilePayload), Stdout: &reconcileOut}); code != 0 {
+	if code := Run("formal-gates", []string{"coverage", "reconcile-execution"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(reconcilePayload), Stdout: &reconcileOut}); code != 0 {
 		t.Fatalf("reconcile-execution code=%d output=%s", code, reconcileOut.String())
 	}
 	var reconciled struct {
 		OK     bool `json:"ok"`
 		Result struct {
-			Valid   bool                      `json:"valid"`
-			Binding coverage.ExecutionBinding `json:"binding"`
+			Valid   bool                `json:"valid"`
+			Binding qa.ExecutionBinding `json:"binding"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(reconcileOut.Bytes(), &reconciled); err != nil {
@@ -146,34 +146,34 @@ func TestCLICoverageExecutionRequiresMatchingContractCandidate(t *testing.T) {
 	contract, _, whitelist, execution := coverageCLIFixture(t)
 	for _, test := range []struct {
 		name   string
-		mutate func(*coverage.CoverageContract)
+		mutate func(*qa.CoverageContract)
 		path   string
 	}{
-		{name: "missing", mutate: func(contract *coverage.CoverageContract) { contract.Candidate = nil }, path: "contract.candidate"},
-		{name: "mismatched", mutate: func(contract *coverage.CoverageContract) {
-			candidate := coverage.ValidationCandidate{Identity: "different-candidate"}
+		{name: "missing", mutate: func(contract *qa.CoverageContract) { contract.Candidate = nil }, path: "contract.candidate"},
+		{name: "mismatched", mutate: func(contract *qa.CoverageContract) {
+			candidate := qa.ValidationCandidate{Identity: "different-candidate"}
 			contract.Candidate = &candidate
 		}, path: "execution.binding.candidate"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			test.mutate(&contract)
 			payload, err := json.Marshal(struct {
-				Contract  coverage.CoverageContract  `json:"contract"`
-				Whitelist coverage.ApprovedWhitelist `json:"whitelist"`
-				Execution coverage.ExecutionReport   `json:"execution"`
+				Contract  qa.CoverageContract  `json:"contract"`
+				Whitelist qa.ApprovedWhitelist `json:"whitelist"`
+				Execution qa.ExecutionReport   `json:"execution"`
 			}{contract, whitelist, execution})
 			if err != nil {
 				t.Fatal(err)
 			}
 			var stdout bytes.Buffer
-			if code := Run("formal-gates", []string{"coverage", "reconcile-execution"}, IO{Stdin: bytes.NewReader(payload), Stdout: &stdout}); code == 0 {
+			if code := Run("formal-gates", []string{"coverage", "reconcile-execution"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(payload), Stdout: &stdout}); code == 0 {
 				t.Fatalf("reconcile-execution unexpectedly succeeded: %s", stdout.String())
 			}
 			var response coverageErrorEnvelope
 			if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 				t.Fatalf("decode execution error: %v (%s)", err, stdout.String())
 			}
-			if response.Code != coverage.CodeCandidateMismatch || response.Path != test.path {
+			if response.Code != qa.CodeCandidateMismatch || response.Path != test.path {
 				t.Fatalf("candidate error = %+v", response)
 			}
 		})
@@ -189,18 +189,18 @@ func TestCLICoverageValidateAndProjectDoNotRequireCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var validateOut bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Stdin: bytes.NewReader(validatePayload), Stdout: &validateOut}); code != 0 {
+	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(validatePayload), Stdout: &validateOut}); code != 0 {
 		t.Fatalf("coverage validate required a candidate: %s", validateOut.String())
 	}
 	projectPayload, err := json.Marshal(struct {
-		Contract coverage.CoverageContract `json:"contract"`
-		Reviews  []coverage.ReviewResult   `json:"reviews"`
+		Contract qa.CoverageContract `json:"contract"`
+		Reviews  []qa.ReviewResult   `json:"reviews"`
 	}{contract, reviews})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var projectOut bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "project-whitelist"}, IO{Stdin: bytes.NewReader(projectPayload), Stdout: &projectOut}); code != 0 {
+	if code := Run("formal-gates", []string{"coverage", "project-whitelist"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(projectPayload), Stdout: &projectOut}); code != 0 {
 		t.Fatalf("coverage project-whitelist required a candidate: %s", projectOut.String())
 	}
 }
@@ -213,7 +213,7 @@ func TestCLICoverageValidationFailureIsStableJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Stdin: bytes.NewReader(payload), Stdout: &stdout, Stderr: &stderr}); code == 0 {
+	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(payload), Stdout: &stdout, Stderr: &stderr}); code == 0 {
 		t.Fatalf("invalid contract unexpectedly succeeded: %s", stdout.String())
 	}
 	var response struct {
@@ -224,7 +224,7 @@ func TestCLICoverageValidationFailureIsStableJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 		t.Fatalf("decode error response: %v (%s)", err, stdout.String())
 	}
-	if response.Code != coverage.CodeMissingCoverage || response.Path == "" || response.Message == "" {
+	if response.Code != qa.CodeMissingCoverage || response.Path == "" || response.Message == "" {
 		t.Fatalf("unexpected error response: %+v", response)
 	}
 	if stderr.Len() != 0 {
@@ -234,7 +234,7 @@ func TestCLICoverageValidationFailureIsStableJSON(t *testing.T) {
 
 func TestCLICoverageMalformedJSONUsesStableErrorEnvelope(t *testing.T) {
 	var stdout bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Stdin: strings.NewReader("{"), Stdout: &stdout}); code == 0 {
+	if code := Run("formal-gates", []string{"coverage", "validate"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: strings.NewReader("{"), Stdout: &stdout}); code == 0 {
 		t.Fatal("malformed JSON unexpectedly succeeded")
 	}
 	var response coverageErrorEnvelope
@@ -248,31 +248,31 @@ func TestCLICoverageMalformedJSONUsesStableErrorEnvelope(t *testing.T) {
 
 func TestCLICoverageAffectedAuthorizedSkipDiagnosticNamesStatus(t *testing.T) {
 	contract, _, whitelist, execution := coverageCLIFixture(t)
-	execution.Binding.Scope = coverage.ScopeAffected
-	execution.Records[0].Provenance = coverage.ProvenanceInherited
+	execution.Binding.Scope = qa.ScopeAffected
+	execution.Records[0].Provenance = qa.ProvenanceInherited
 	execution.Records[0].InheritedFromCandidate = "candidate-previous"
 	execution.Records[0].ReuseEvidence = "view-receipt"
-	execution.Records[0].Result = coverage.AuthorizedSkip
+	execution.Records[0].Result = qa.AuthorizedSkip
 	payload, err := json.Marshal(struct {
-		Contract  coverage.CoverageContract  `json:"contract"`
-		Whitelist coverage.ApprovedWhitelist `json:"whitelist"`
-		Execution coverage.ExecutionReport   `json:"execution"`
+		Contract  qa.CoverageContract  `json:"contract"`
+		Whitelist qa.ApprovedWhitelist `json:"whitelist"`
+		Execution qa.ExecutionReport   `json:"execution"`
 	}{contract, whitelist, execution})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
-	if code := Run("formal-gates", []string{"coverage", "reconcile-execution"}, IO{Stdin: bytes.NewReader(payload), Stdout: &stdout}); code == 0 {
+	if code := Run("formal-gates", []string{"coverage", "reconcile-execution"}, IO{Application: testDependencies(), Services: testExecutionServices(), Stdin: bytes.NewReader(payload), Stdout: &stdout}); code == 0 {
 		t.Fatalf("AFFECTED AUTHORIZED_SKIP unexpectedly succeeded: %s", stdout.String())
 	}
 	var response coverageErrorEnvelope
 	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
 		t.Fatalf("decode execution error: %v (%s)", err, stdout.String())
 	}
-	if response.Code != coverage.CodeExecutionNotPass {
-		t.Fatalf("expected %s, got %+v", coverage.CodeExecutionNotPass, response)
+	if response.Code != qa.CodeExecutionNotPass {
+		t.Fatalf("expected %s, got %+v", qa.CodeExecutionNotPass, response)
 	}
-	if !strings.Contains(response.Message, string(coverage.AuthorizedSkip)) {
-		t.Fatalf("diagnostic omitted %s: %q", coverage.AuthorizedSkip, response.Message)
+	if !strings.Contains(response.Message, string(qa.AuthorizedSkip)) {
+		t.Fatalf("diagnostic omitted %s: %q", qa.AuthorizedSkip, response.Message)
 	}
 }

@@ -33,7 +33,7 @@ func TestTerminalCleanupRetiresRunPayloadsThroughRecovery(t *testing.T) {
 	for path, body := range files {
 		write(path, body)
 	}
-	store, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+	store, err := NewStore(dir, testStoreConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestTerminalCleanupRetiresRunPayloadsThroughRecovery(t *testing.T) {
 			t.Fatal("owned cleanup resource remains", path, err)
 		}
 	}
-	reopened, err := NewStore(dir, Config{PackageDigest: testPackageDigest})
+	reopened, err := NewStore(dir, testStoreConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

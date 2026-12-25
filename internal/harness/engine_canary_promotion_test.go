@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/workflow"
 )
 
 type canaryPromotionRecovery struct {
 	directory  string
-	intent     protocol.HostActionIntent
-	parameters protocol.CandidateParameters
+	intent     workflow.HostActionIntent
+	parameters workflow.CandidateParameters
 	final      string
 	recovered  bool
 }
@@ -33,8 +33,8 @@ type canaryPromotionWindow struct {
 	Output         []byte                       `json:"output"`
 	ErrorOutput    []byte                       `json:"errorOutput"`
 	ElapsedSeconds float64                      `json:"elapsedSeconds"`
-	Intent         protocol.HostActionIntent    `json:"intent"`
-	Parameters     protocol.CandidateParameters `json:"parameters"`
+	Intent         workflow.HostActionIntent    `json:"intent"`
+	Parameters     workflow.CandidateParameters `json:"parameters"`
 	Snapshot       json.RawMessage              `json:"snapshot"`
 }
 
@@ -98,14 +98,14 @@ func TestCanaryPromotionNativeCommand(t *testing.T) {
 		snapshot, readErr := os.ReadFile(filepath.Join(spec.Root, ".gates", "engine", spec.RunID, "state.json"))
 		if readErr == nil {
 			var envelope struct {
-				Content protocol.State `json:"content"`
+				Content workflow.State `json:"content"`
 			}
 			if err := json.Unmarshal(snapshot, &envelope); err != nil {
 				t.Fatal(err)
 			}
 			intent, pending := envelope.Content.PromotionIntent()
 			if pending {
-				var params protocol.CandidateParameters
+				var params workflow.CandidateParameters
 				raw, _ := json.Marshal(intent.Adapter.Params)
 				if err := json.Unmarshal(raw, &params); err != nil {
 					t.Fatal(err)
@@ -190,7 +190,7 @@ func (r *canaryPromotionRecovery) recover(c *engineCanary, args []string, comman
 		c.fail("original promotion snapshot: %v", err)
 	}
 	var envelope struct {
-		Content protocol.State `json:"content"`
+		Content workflow.State `json:"content"`
 	}
 	if err := json.Unmarshal(snapshot, &envelope); err != nil {
 		c.fail("promotion snapshot decode: %v", err)
@@ -235,7 +235,7 @@ func (r *canaryPromotionRecovery) assertTerminal(c *engineCanary) {
 		c.fail("reentry replaced the original native promotion identity")
 	}
 	receipt, ok := c.run.Termination.HostActionReceipts[r.intent.ActionID]
-	if !ok || receipt.Status != protocol.HostActionStatusReconciled && receipt.Status != protocol.HostActionStatusExecuted || receipt.Digest == "" || receipt.PayloadDigest != r.intent.PayloadDigest {
+	if !ok || receipt.Status != workflow.HostActionStatusExecuted || receipt.Digest == "" || receipt.PayloadDigest != r.intent.PayloadDigest {
 		c.fail("reentry lacks its original native receipt: %+v", receipt)
 	}
 	commands := strings.Split(strings.TrimSpace(string(readTestFileBytes(c.t, filepath.Join(r.directory, "native-delivery-commands.jsonl")))), "\n")

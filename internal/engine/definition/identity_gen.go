@@ -8,8 +8,8 @@ package definition
 
 const (
 	// WorkflowDefinitionVersion 是 canonical 制品的 definition 版本信封。
-	WorkflowDefinitionVersion = "28"
+	WorkflowDefinitionVersion = "34"
 	// WorkflowDefinitionDigest 是 canonical 制品字节的 SHA-256 摘要
 	// （sha256: 前缀，与仓库现行格式一致）。
-	WorkflowDefinitionDigest = "sha256:cb7e014a0f4f2527dee89885fe29d39994f84b3c63554f2ccc772868f7f3fd4d"
+	WorkflowDefinitionDigest = "sha256:8355dc08041996c42b3642d0d0f1ddcd56f64688c02fecef7e8b6c46685ff982"
 )

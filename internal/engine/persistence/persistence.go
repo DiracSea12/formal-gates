@@ -35,10 +35,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/engine/encoder"
 )
 
 const (
@@ -70,16 +68,7 @@ const (
 	FaultExecuteBefore      FaultPoint = "execute_before"
 	FaultExecuteAfter       FaultPoint = "execute_after"
 	FaultObserveBefore      FaultPoint = "observe_before"
-	FaultReconcileBefore    FaultPoint = "reconcile_before"
-	FaultReplaceBefore      FaultPoint = "replace_before"
-	FaultReplaceAfter       FaultPoint = "replace_after"
 	FaultCommitResponseLost FaultPoint = "commit_response_lost"
-	// The remaining points are consumed by the test-only protocol adapters in
-	// internal/engine/testkit. Keeping their names beside the persistence
-	// windows gives every deterministic failure a single vocabulary.
-	FaultSpawnAfterAttach    FaultPoint = "spawn_after_attach"
-	FaultResultBeforeReceipt FaultPoint = "result_before_receipt"
-	FaultSubmitResponseLost  FaultPoint = "submit_response_lost"
 )
 
 // ErrInjectedCrash identifies a simulated process loss. Save deliberately
@@ -111,15 +100,7 @@ func (e *CommitResponseLostError) Error() string {
 // 与 packageDigest 是双重绑定字段：definitionDigest 绑定拓扑与语义身份
 // （同源 definition 生成常量），packageDigest 绑定创建 run 的实现字节
 // （由安装事务计算并注入）。当前写权限由 Store 的 Admission 窗口独立验证。
-type Envelope struct {
-	Writer                    string `json:"writer"`
-	StateSchemaVersion        string `json:"stateSchemaVersion"`
-	WorkflowDefinitionVersion string `json:"workflowDefinitionVersion"`
-	DefinitionSource          string `json:"definitionSource,omitempty"`
-	DefinitionDigest          string `json:"definitionDigest"`
-	PackageDigest             string `json:"packageDigest"`
-	InstalledTargetIdentity   string `json:"installedTargetIdentity,omitempty"`
-}
+type Envelope = definition.RunEnvelope
 
 // expectedEnvelope 返回当前 engine 身份下的唯一合法信封。
 func expectedEnvelope(cfg Config) Envelope {
@@ -128,33 +109,13 @@ func expectedEnvelope(cfg Config) Envelope {
 	}
 	return Envelope{
 		Writer:                    Writer,
-		StateSchemaVersion:        encoder.StateSchemaVersion,
+		StateSchemaVersion:        definition.StateSchemaVersion,
 		WorkflowDefinitionVersion: definition.WorkflowDefinitionVersion,
 		DefinitionSource:          cfg.DefinitionSource,
 		DefinitionDigest:          definition.WorkflowDefinitionDigest,
 		PackageDigest:             cfg.PackageDigest,
 		InstalledTargetIdentity:   cfg.InstalledTargetIdentity,
 	}
-}
-
-// ExpectedEnvelope returns the exact engine envelope for an owning package.
-// It is used by the isolated harness to construct positive and negative
-// envelope samples without opening a state file.
-func ExpectedEnvelope(packageDigest string) (Envelope, error) {
-	if strings.TrimSpace(packageDigest) == "" {
-		return Envelope{}, fmt.Errorf("persistence: package digest is required")
-	}
-	return expectedEnvelope(Config{PackageDigest: packageDigest}), nil
-}
-
-// ValidateEnvelope applies the same exact write barrier used by Store reads.
-// Validation is side-effect free, so a rejected candidate cannot create or
-// truncate its intended target.
-func ValidateEnvelope(observed Envelope, packageDigest string) error {
-	if strings.TrimSpace(packageDigest) == "" {
-		return fmt.Errorf("persistence: package digest is required")
-	}
-	return validateEnvelope(observed, Config{PackageDigest: packageDigest})
 }
 
 // validateEnvelope 逐字段精确比对信封。缺失字段即零值，同样落入不精确
@@ -265,28 +226,10 @@ func (e *LockHeldError) Error() string {
 // 完整性摘要 + 内容。Content 以 RawMessage 原样承载调用方内容，本包
 // 不理解其内部结构。
 type document struct {
-	Writer                    string          `json:"writer"`
-	StateSchemaVersion        string          `json:"stateSchemaVersion"`
-	WorkflowDefinitionVersion string          `json:"workflowDefinitionVersion"`
-	DefinitionSource          string          `json:"definitionSource,omitempty"`
-	DefinitionDigest          string          `json:"definitionDigest"`
-	PackageDigest             string          `json:"packageDigest"`
-	InstalledTargetIdentity   string          `json:"installedTargetIdentity,omitempty"`
-	Revision                  uint64          `json:"revision"`
-	ContentDigest             string          `json:"contentDigest"`
-	Content                   json.RawMessage `json:"content"`
-}
-
-func (d *document) envelope() Envelope {
-	return Envelope{
-		Writer:                    d.Writer,
-		StateSchemaVersion:        d.StateSchemaVersion,
-		WorkflowDefinitionVersion: d.WorkflowDefinitionVersion,
-		DefinitionSource:          d.DefinitionSource,
-		DefinitionDigest:          d.DefinitionDigest,
-		PackageDigest:             d.PackageDigest,
-		InstalledTargetIdentity:   d.InstalledTargetIdentity,
-	}
+	Envelope
+	Revision      uint64          `json:"revision"`
+	ContentDigest string          `json:"contentDigest"`
+	Content       json.RawMessage `json:"content"`
 }
 
 // contentDigestOf 计算 content 紧凑 JSON 字节的完整性摘要（复用 encoder
@@ -294,7 +237,7 @@ func (d *document) envelope() Envelope {
 // Load 侧 json.Compact）：外层文档以缩进形态书写时内嵌内容会被重新
 // 缩进，摘要不因展示形态漂移，而内容的任何语义变化都会改变摘要。
 func contentDigestOf(compactContent []byte) string {
-	return encoder.Digest(compactContent)
+	return definition.Digest(compactContent)
 }
 
 // compactContent 把 content 归一为紧凑 JSON 字节。

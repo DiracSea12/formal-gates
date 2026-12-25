@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/processowner"
 	"golang.org/x/sys/windows"
 )
 
@@ -20,7 +21,7 @@ func TestWindowsCancellationPeer(t *testing.T) {
 	directory := os.Getenv("WINDOWS_CANCELLATION_DIRECTORY")
 	switch os.Getenv("WINDOWS_CANCELLATION_ROLE") {
 	case "supervisor":
-		os.Exit(Supervise(directory))
+		os.Exit(Supervise(directory, ExecutionServices{}))
 	case "cancel":
 		if err := StopNativeJob(directory); err != nil {
 			fmt.Fprint(os.Stderr, err)
@@ -68,7 +69,7 @@ func assertStopNativeJobWithoutConsole(t *testing.T, detachedCaller bool) {
 	}
 	outside := exec.Command(executable, "-test.run=^TestWindowsCancellationPeer$")
 	outside.Env = append(os.Environ(), "WINDOWS_CANCELLATION_ROLE=leaf")
-	outside.SysProcAttr = supervisorSysProcAttr()
+	outside.SysProcAttr = processowner.Attributes()
 	outside.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 	if err := outside.Start(); err != nil {
 		t.Fatal(err)
@@ -85,7 +86,7 @@ func assertStopNativeJobWithoutConsole(t *testing.T, detachedCaller bool) {
 	requestBytes := readBytes(t, filepath.Join(directory, "request.json"))
 	command := exec.Command(executable, "-test.run=^TestWindowsCancellationPeer$")
 	command.Env = append(os.Environ(), "WINDOWS_CANCELLATION_ROLE=supervisor", "WINDOWS_CANCELLATION_DIRECTORY="+directory)
-	command.SysProcAttr = supervisorSysProcAttr()
+	command.SysProcAttr = processowner.Attributes()
 	command.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -141,7 +142,7 @@ func assertStopNativeJobWithoutConsole(t *testing.T, detachedCaller bool) {
 	if detachedCaller {
 		cancel := exec.Command(executable, "-test.run=^TestWindowsCancellationPeer$")
 		cancel.Env = append(os.Environ(), "WINDOWS_CANCELLATION_ROLE=cancel", "WINDOWS_CANCELLATION_DIRECTORY="+directory)
-		cancel.SysProcAttr = supervisorSysProcAttr()
+		cancel.SysProcAttr = processowner.Attributes()
 		cancel.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 		if out, err := cancel.CombinedOutput(); err != nil {
 			t.Fatalf("consoleless original cancellation failed: %v %s", err, out)
@@ -195,7 +196,7 @@ func TestStopNativeJobWithoutConsolePreservesNaturalCompletion(t *testing.T) {
 	writeRequest(t, directory, request)
 	command := exec.Command(executable, "-test.run=^TestWindowsCancellationPeer$")
 	command.Env = append(os.Environ(), "WINDOWS_CANCELLATION_ROLE=supervisor", "WINDOWS_CANCELLATION_DIRECTORY="+directory)
-	command.SysProcAttr = supervisorSysProcAttr()
+	command.SysProcAttr = processowner.Attributes()
 	command.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 	if out, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("natural completion: %v %s", err, out)

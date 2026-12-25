@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
-	"formal-gates/internal/engine/coverage"
-	"formal-gates/internal/engine/protocol"
+	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/workflow"
 )
 
 func TestStringRevisionPreservesOriginalValuesAcrossDesignEntrypoints(t *testing.T) {
@@ -25,12 +26,12 @@ func TestStringRevisionPreservesOriginalValuesAcrossDesignEntrypoints(t *testing
 		} {
 			t.Run(sample.name+map[bool]string{false: "-selected", true: "-affected"}[affected], func(t *testing.T) {
 				input := retainedDesignInput()
-				original := coverage.Operation{Kind: coverage.OperationArgv, Argv: originalArgv, Stdin: " original input\n"}
-				input.Validation.Manifest.Cases[0].Operations = []coverage.Operation{original}
-				input.Validation.Manifest.SharedSteps[0].Operations = []coverage.Operation{original}
+				original := qa.Operation{Kind: qa.OperationArgv, Argv: originalArgv, Stdin: " original input\n"}
+				input.Validation.Manifest.Cases[0].Operations = []qa.Operation{original}
+				input.Validation.Manifest.SharedSteps[0].Operations = []qa.Operation{original}
 				input.Validation.Manifest.SharedSteps[0].Artifacts = originalArtifacts
 				operation := `"operations":[{"reuse":1,"argv":` + sample.argv + `}]`
-				raw := []byte(`{"cases":[{` + operation + `}],"sharedSteps":[{` + operation + `,"artifacts":` + sample.artifacts + `}]}`)
+				raw := []byte(`{"cases":[{"case":1,` + operation + `}],"sharedSteps":[{"step":1,` + operation + `,"artifacts":` + sample.artifacts + `}]}`)
 				if affected {
 					input.Validation.AffectedCases = []string{"keep"}
 				} else {
@@ -43,11 +44,11 @@ func TestStringRevisionPreservesOriginalValuesAcrossDesignEntrypoints(t *testing
 					t.Fatal(err)
 				}
 				manifest := event.Result.Validation.Manifest
-				want := []coverage.Operation{{Kind: original.Kind, Argv: sample.wantArgv, Stdin: original.Stdin}}
+				want := []qa.Operation{{Kind: original.Kind, Argv: sample.wantArgv, Stdin: original.Stdin}}
 				if !reflect.DeepEqual(manifest.Cases[0].Operations, want) || !reflect.DeepEqual(manifest.SharedSteps[0].Operations, want) || !reflect.DeepEqual(manifest.SharedSteps[0].Artifacts, sample.wantArtifacts) || event.Result.PayloadDigest != "original-output" {
 					t.Fatal("array assembly changed selected original values or output identity", manifest)
 				}
-				for _, interruption := range []*protocol.RecoveryRecord{nil, {}} {
+				for _, interruption := range []*workflow.RecoveryRecord{nil, {}} {
 					input.Validation.Interruption = interruption
 					repeated, err := DecodeResultWithPaths(input, "result", raw, "original-output", []string{})
 					if err != nil || !reflect.DeepEqual(event, repeated) {
@@ -72,11 +73,10 @@ func TestStringRevisionPreservesOriginalValuesAcrossDesignEntrypoints(t *testing
 func TestStringRevisionRetainsOmittedFieldsAndCreatesNewArrays(t *testing.T) {
 	input := retainedDesignInput()
 	input.Validation.Manifest.SharedSteps[0].Artifacts = []string{"outputs/raw one", "results/中文"}
-	for _, raw := range []string{
-		`{"cases":[{"case":1}],"sharedSteps":[{"step":1}],"coverage":[null,null]}`,
-		`{"cases":[{}],"sharedSteps":[{}]}`,
-	} {
-		if raw == `{"cases":[{}],"sharedSteps":[{}]}` {
+	for _, affected := range []bool{false, true} {
+		raw := `{"cases":[{"case":1}],"sharedSteps":[{"step":1}],"coverage":[null,null]}`
+		if affected {
+			raw = `{"cases":[{"case":1}],"sharedSteps":[{"step":1}]}`
 			input.Validation.AffectedCases = []string{"keep"}
 		}
 		event, err := DecodeResultWithPaths(input, "result", []byte(raw), "original-output", []string{})
@@ -85,7 +85,7 @@ func TestStringRevisionRetainsOmittedFieldsAndCreatesNewArrays(t *testing.T) {
 		}
 	}
 	input.Validation.AffectedCases = nil
-	raw := []byte(`{"cases":[{"scenario":"SUCCESS","oracle":"new oracle","operations":[{"kind":"ARGV","argv":["new-tool","","two words","\"quoted\"","中文"]}]}],"sharedSteps":[{"procedure":"new preparation","artifacts":["new path","新产物"],"operations":[{"kind":"ARGV","argv":["prepare-tool"]}]}],"coverage":[null,null]}`)
+	raw := []byte(`{"cases":[{"scenario":"SUCCESS","oracle":"new oracle","publicEntry":"new-tool","preconditions":"none","steps":"run new-tool","operations":[{"kind":"ARGV","argv":["new-tool","","two words","\"quoted\"","中文"]}]}],"sharedSteps":[{"procedure":"new preparation","artifacts":["new path","新产物"],"operations":[{"kind":"ARGV","argv":["prepare-tool"]}]}],"coverage":[null,null]}`)
 	event, err := DecodeResultWithPaths(input, "result", raw, "original-output", []string{})
 	if err != nil {
 		t.Fatal(err)
@@ -110,81 +110,21 @@ func TestStringRevisionRejectsUnissuedPositionsAndIncompatibleKindReuse(t *testi
 			raw := `{"cases":[{"case":1,` + fields + `}],"coverage":[null,null]}`
 			if affected {
 				input.Validation.AffectedCases = []string{"keep"}
-				raw = `{"cases":[{` + fields + `}]}`
+				raw = `{"cases":[{"case":1,` + fields + `}]}`
 			}
-			if _, err := DecodeResultWithPaths(input, "invalid", []byte(raw), "original-output", []string{}); err == nil {
-				t.Fatal("invalid or incompatible element selection admitted", raw)
+			if _, err := DecodeResultWithPaths(input, "invalid", []byte(raw), "original-output", []string{}); err == nil || !strings.Contains(err.Error(), "operations 第 1 项") {
+				t.Fatal("invalid or incompatible element selection admitted or not located", raw, err)
 			}
 		}
 	}
 	input.Validation.AffectedCases = nil
-	for _, raw := range []string{
-		`{"cases":[{"scenario":"SUCCESS","oracle":"new oracle","operations":[{"kind":"ARGV","argv":[{"reuse":1}]}]}],"coverage":[null,null]}`,
-		`{"cases":[],"sharedSteps":[{"procedure":"new preparation","artifacts":[{"reuse":1}]}],"coverage":[null,null]}`,
-		`{"cases":[],"sharedSteps":[{"step":1,"artifacts":[{"reuse":99}]}],"coverage":[null,null]}`,
+	for raw, place := range map[string]string{
+		`{"cases":[{"scenario":"SUCCESS","oracle":"new oracle","publicEntry":"app","preconditions":"none","steps":"run app","operations":[{"kind":"ARGV","argv":[{"reuse":1}]}]}],"coverage":[null,null]}`: "argv 第 1 项",
+		`{"cases":[],"sharedSteps":[{"procedure":"new preparation","artifacts":[{"reuse":1}]}],"coverage":[null,null]}`:                                                                                    "artifacts 第 1 项",
+		`{"cases":[],"sharedSteps":[{"step":1,"artifacts":[{"reuse":99}]}],"coverage":[null,null]}`:                                                                                                        "artifacts 第 1 项",
 	} {
-		if _, err := DecodeResultWithPaths(input, "invalid", []byte(raw), "original-output", []string{}); err == nil {
-			t.Fatal("new or unissued artifact selection admitted", raw)
+		if _, err := DecodeResultWithPaths(input, "invalid", []byte(raw), "original-output", []string{}); err == nil || !strings.Contains(err.Error(), place) {
+			t.Fatal("new or unissued artifact selection admitted or not located", raw, err)
 		}
-	}
-}
-
-func TestStringRevisionSchemaBindsEachOriginalArray(t *testing.T) {
-	input := retainedDesignInput()
-	input.Validation.Manifest.Cases[0].Operations = []coverage.Operation{{Kind: coverage.OperationArgv, Argv: []string{"tool", "", "中文"}}, {Kind: coverage.OperationArgv, Argv: []string{"another-tool"}}}
-	input.Validation.Manifest.SharedSteps[0].Artifacts = []string{"old one", "old two"}
-	checkArray := func(t *testing.T, array map[string]any, want []int) {
-		t.Helper()
-		branches := array["items"].(map[string]any)["anyOf"].([]any)
-		if len(branches) != 5 {
-			t.Fatal("string choices omit original lines, columns, parts or reuse", array)
-		}
-		source := branches[1].(map[string]any)
-		required, err := json.Marshal(source["required"])
-		if err != nil || string(required) != `["read","from","to"]` {
-			t.Fatal("original read source range missing", source)
-		}
-		columns := branches[2].(map[string]any)
-		required, err = json.Marshal(columns["required"])
-		if err != nil || string(required) != `["read","from","to","fromColumn","toColumn"]` {
-			t.Fatal("original column range missing", columns)
-		}
-		parts := branches[3].(map[string]any)["properties"].(map[string]any)["parts"].(map[string]any)["items"].(map[string]any)["anyOf"].([]any)
-		if len(parts) != 4 || !reflect.DeepEqual(parts[3], branches[4]) {
-			t.Fatal("parts reuse is not bound to the original array", array)
-		}
-		if !reflect.DeepEqual(branches[4].(map[string]any)["properties"].(map[string]any)["reuse"].(map[string]any)["enum"], want) || array["description"] == "" {
-			t.Fatal("element choices are not bound to the original array", array)
-		}
-	}
-	for _, affected := range []bool{false, true} {
-		if affected {
-			input.Validation.AffectedCases = []string{"keep"}
-		}
-		schema, err := ResultSchema(input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fields := schema["anyOf"].([]any)[0].(map[string]any)["properties"].(map[string]any)
-		var item, step map[string]any
-		if affected {
-			item = fields["cases"].(map[string]any)["prefixItems"].([]any)[0].(map[string]any)
-			step = fields["sharedSteps"].(map[string]any)["prefixItems"].([]any)[0].(map[string]any)
-		} else {
-			item = fields["cases"].(map[string]any)["items"].(map[string]any)["anyOf"].([]any)[1].(map[string]any)
-			step = fields["sharedSteps"].(map[string]any)["items"].(map[string]any)["anyOf"].([]any)[1].(map[string]any)
-		}
-		operations := item["properties"].(map[string]any)["operations"].(map[string]any)["items"].(map[string]any)["anyOf"].([]any)
-		for index, want := range [][]int{{1, 2, 3}, {1}} {
-			properties := operations[index+1].(map[string]any)["properties"].(map[string]any)
-			if !reflect.DeepEqual(properties["reuse"].(map[string]any)["enum"], []int{index + 1}) {
-				t.Fatal("argv choices detached from original operation")
-			}
-			arguments := properties["argv"].(map[string]any)["items"].(map[string]any)["anyOf"].([]any)
-			if len(arguments) != 2 || arguments[0].(map[string]any)["type"] != "string" || !reflect.DeepEqual(arguments[1].(map[string]any)["properties"].(map[string]any)["reuse"].(map[string]any)["enum"], want) {
-				t.Fatal("argument choices expose source text or lost original value positions", arguments)
-			}
-		}
-		checkArray(t, step["properties"].(map[string]any)["artifacts"].(map[string]any), []int{1, 2})
 	}
 }
