@@ -12,7 +12,7 @@ import (
 func TestWorkspaceWritersSurviveReopenAndPreserveDeveloperOwnership(t *testing.T) {
 	t.Parallel()
 	e, dir, _, _ := preparedEngine(t)
-	root := t.TempDir()
+	root := vcs.CanonicalPath(t.TempDir())
 	path := filepath.Join(root, "guide.csv")
 	owner := WorkspaceWriter{Session: "owner"}
 	developer := WorkspaceWriter{Session: "child", ActionID: "issued", Developer: true}

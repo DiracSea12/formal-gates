@@ -497,7 +497,6 @@ func TestClaudeStepObservationRetainsOriginalHeldNativeForm(t *testing.T) {
 		cancel()
 		feed.Close()
 		output.Close()
-		input.Close()
 		if code := <-serverDone; code != 0 {
 			t.Error("original MCP server failed", code)
 		}

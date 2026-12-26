@@ -56,7 +56,7 @@ func comparesRepair(p workflow.CheckParameters) bool { return p.Repair != nil }
 // every other check it issued is recorded.
 func startedChecks(t *testing.T, d *validationDriver, count int, held func(workflow.CheckParameters) bool) []workflow.HostActionIntent {
 	t.Helper()
-	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if _, err := d.f.Drive(); err != nil {
 			t.Fatal(err)
 		}

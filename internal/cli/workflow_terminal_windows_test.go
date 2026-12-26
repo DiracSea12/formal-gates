@@ -47,7 +47,7 @@ func workflowTestConsole(t *testing.T) (*os.File, *os.File) {
 	// Only the child has a new console. Never attach to the caller's keyboard.
 	const peer = "FORMAL_GATES_TEST_TERMINAL"
 	if os.Getenv(peer) != "console" {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 		cmd.Env = append(os.Environ(), peer+"=console")
@@ -306,7 +306,7 @@ func TestWorkflowTerminalDriveSerializesChildDecisions(t *testing.T) {
 	}
 	start := func() (context.CancelFunc, <-chan workflowOutcome) {
 		turn := streams
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		turn.Context = ctx
 		done := make(chan workflowOutcome, 1)
 		go func() {

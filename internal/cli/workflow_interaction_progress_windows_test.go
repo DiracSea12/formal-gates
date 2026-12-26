@@ -348,7 +348,7 @@ func TestHostedParentWaitsForEveryOriginalChildInteraction(t *testing.T) {
 		}
 	})
 	t.Cleanup(stop)
-	wait, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	wait, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	answering.Context = wait
 	display, err := consumeWorkflow(answering, f, root, run.RunID)

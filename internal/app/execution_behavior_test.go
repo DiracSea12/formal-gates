@@ -1264,10 +1264,10 @@ func TestExecutionObservationPreservesAnotherOperationError(t *testing.T) {
 	}
 	var observed atomic.Int32
 	failure := errors.New("original send transport reply unavailable")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	requests := make(chan AdvanceRequest)
-	second := make(chan struct{})
+	second, sent := make(chan struct{}), make(chan struct{})
 	session.Subscribe, session.Requests = true, requests
 	session.Perform = func(ctx context.Context, operation workflow.ExecutionOperation) (workflow.ExecutionObservation, error) {
 		if operation.Ref != original.Ref || operation.RequestDigest != original.RequestDigest {
@@ -1278,7 +1278,12 @@ func TestExecutionObservationPreservesAnotherOperationError(t *testing.T) {
 			if operation.MessageID != message.ID || operation.Message != message.Text {
 				t.Error("operation changed the original message", operation.MessageID, operation.Message)
 			}
-			return workflow.ExecutionObservation{}, failure
+			select {
+			case <-sent:
+				return workflow.ExecutionObservation{}, failure
+			case <-ctx.Done():
+				return workflow.ExecutionObservation{}, ctx.Err()
+			}
 		case workflow.ExecutionObserve:
 		default:
 			t.Error("unexpected operation", operation.Kind)
@@ -1312,6 +1317,12 @@ func TestExecutionObservationPreservesAnotherOperationError(t *testing.T) {
 		}
 	}
 	send(current)
+	select {
+	case result := <-replies:
+		t.Fatal("a drive returned for a message that is still being sent", result.Blocked)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(sent)
 	select {
 	case result := <-replies:
 		if result.Blocked[message.ID] != failure.Error() {

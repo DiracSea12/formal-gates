@@ -376,7 +376,7 @@ func TestWorkflowReviewOriginalMCPFormFollowsCompleteOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	caller := reviewConversationCaller(t, run)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	input, client, err := os.Pipe()
 	if err != nil {

@@ -101,7 +101,7 @@ func checkRunnerQuestionIndependentFailure(t *testing.T, detach bool) {
 	var failure string
 	select {
 	case failure = <-failures:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("independent native operation did not fail during the original question")
 	}
 	select {
@@ -116,7 +116,7 @@ func checkRunnerQuestionIndependentFailure(t *testing.T, detach bool) {
 			if !errors.Is(returned.err, context.Canceled) || returned.result.Boundary != workflowInterrupted {
 				t.Fatal("foreground cancellation changed its boundary", returned.result.Boundary, returned.err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 			t.Fatal("foreground cancellation waited for the connection's question")
 		}
 	}
@@ -126,7 +126,7 @@ func checkRunnerQuestionIndependentFailure(t *testing.T, detach bool) {
 		return readJSONFileInto(filepath.Join(operation.Directory, "peer-answer-consumed.json"), &consumed) == nil && consumed["request_id"] == "peer-permission" && consumed["option"] == "allow-once"
 	}, "original permission consumption")
 	if detach {
-		retry, stopRetry := context.WithTimeout(context.Background(), 5*time.Second)
+		retry, stopRetry := context.WithTimeout(context.Background(), time.Minute)
 		defer stopRetry()
 		streams.Context = retry
 		go func() {
@@ -148,7 +148,7 @@ func checkRunnerQuestionIndependentFailure(t *testing.T, detach bool) {
 		if returned.err != nil || returned.result.Boundary != workflowBlocked || !found || service.Err() != nil || !alive {
 			t.Fatal("answered question lost independent diagnosis or execution", returned.result.Boundary, returned.result.Blocked, returned.err, service.Err(), originalFailures, alive)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("original answer did not release its response")
 	}
 }

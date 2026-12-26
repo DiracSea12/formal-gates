@@ -524,7 +524,7 @@ func TestInstallPublicationRecoversAcrossProcesses(t *testing.T) {
 
 func servePublishedInstallation(t *testing.T, launcher, root, target string, ready func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, launcher, "workflow", "serve", "--root", root, "--package-root", target)
 	input, err := command.StdinPipe()

@@ -141,7 +141,7 @@ func (c *consumption) dispatchRun(owner *Application) {
 	if session.ObserveOnly {
 		return
 	}
-	operations, blocked, deferred, controller := owner.prepareExecutions(c.ctx, session)
+	operations, blocked, deferred, controller := owner.prepareExecutions(c.ctx, session, c.sending())
 	if receiver != nil && session.ReceiveOperations != nil && receiver.Session.ReceiveOperations == nil {
 		c.queue = append(c.queue, owner)
 	}
@@ -231,6 +231,17 @@ func (c *consumption) dispatchOperation(dispatch runDispatch, operation workflow
 	default:
 		c.result.Operations = append(c.result.Operations, operation)
 	}
+}
+
+// sending names the executions that a message is on its way to.
+func (c *consumption) sending() map[workflow.ExecutionRef]bool {
+	recipients := map[workflow.ExecutionRef]bool{}
+	for key := range c.active {
+		if key.kind == workflow.ExecutionSend {
+			recipients[key.ref] = true
+		}
+	}
+	return recipients
 }
 
 func (c *consumption) issued(key operationKey) bool {

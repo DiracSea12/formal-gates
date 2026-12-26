@@ -449,7 +449,9 @@ func (f *Application) stopReplyAlreadySettled(operation workflow.ExecutionOperat
 	return err == nil && snapshot.State.Phase == workflow.PhaseTerminal && snapshot.State.ExecutionStopSettled(operation, fact)
 }
 
-func (f *Application) prepareExecutions(ctx context.Context, session Session) ([]workflow.ExecutionOperation, map[string]error, map[workflow.ExecutionRef]bool, NativeStartRequirement) {
+// prepareExecutions returns the operations the run has available. sending names
+// the executions whose message is still on its way.
+func (f *Application) prepareExecutions(ctx context.Context, session Session, sending map[workflow.ExecutionRef]bool) ([]workflow.ExecutionOperation, map[string]error, map[workflow.ExecutionRef]bool, NativeStartRequirement) {
 	failures := map[string]error{}
 	deferred := map[workflow.ExecutionRef]bool{}
 	snapshot, err := f.engine.Load()
@@ -559,6 +561,11 @@ func (f *Application) prepareExecutions(ctx context.Context, session Session) ([
 		operation, err := f.executionOperation(snapshot.State, attempt, execution)
 		if err != nil {
 			failures[execution.ID] = err
+			continue
+		}
+		// The next claim would take a message on its way for one whose sender
+		// is gone.
+		if sending[operation.Ref] {
 			continue
 		}
 		release, err := f.acquireWriteWindow()

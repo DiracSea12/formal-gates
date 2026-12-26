@@ -118,10 +118,21 @@ func switchPreparedInstallTree(candidate *stagedInstallTree, force bool) error {
 			return err
 		}
 	}
-	if err := os.Rename(candidate.Temp, candidate.Destination); err != nil {
-		return err
+	return moveInstallTree(candidate.Temp, candidate.Destination)
+}
+
+// moveInstallTree moves a tree this transaction has just written or run. Windows
+// refuses the move while another program, such as a virus scanner, still reads
+// one of its files.
+func moveInstallTree(from, to string) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := os.Rename(from, to)
+		if err == nil || !installBinaryInUse(from, err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	return nil
 }
 
 func retiredInstallTreePath(destination, token string) string {
@@ -996,7 +1007,7 @@ func restoreOuterTree(journalPath string, journal *outerInstallJournal, snapshot
 		if err := persistOuterJournal(journalPath, *journal); err != nil {
 			return err
 		}
-		if err := os.Rename(snapshot.Path, oldPath); err != nil {
+		if err := moveInstallTree(snapshot.Path, oldPath); err != nil {
 			return err
 		}
 		oldExists = true
@@ -1006,7 +1017,7 @@ func restoreOuterTree(journalPath string, journal *outerInstallJournal, snapshot
 	if !snapshot.Existed {
 		return nil
 	}
-	if err := os.Rename(restoreTemp, snapshot.Path); err != nil {
+	if err := moveInstallTree(restoreTemp, snapshot.Path); err != nil {
 		if oldExists {
 			_ = os.Rename(oldPath, snapshot.Path)
 		}

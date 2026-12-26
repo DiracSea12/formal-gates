@@ -24,7 +24,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
-        check: [tests, race, canary]
+        # internal/app takes far longer than any other package, so the application
+        # jobs share its tests.
+        check: [tests, application 1/4, application 2/4, application 3/4, application 4/4, race, canary]
         exclude:
           - os: windows-latest
             check: race
@@ -146,8 +148,21 @@ jobs:
           echo "FORMAL_GATES_ARCHIVE_ROOT=$archive_root" >> "$GITHUB_ENV"
       - name: Run Go tests
         if: matrix.check == 'tests'
-        # The longest package, internal/app, takes about an hour on the Linux machine.
-        run: go test -json -count=1 -timeout=150m "-tags=qastructure,e2e" -parallel=20 ./cmd/... ./internal/...
+        shell: bash
+        run: go test -json -count=1 -timeout=150m "-tags=qastructure,e2e" -parallel=20 $(go list ./cmd/... ./internal/... | grep -v '/internal/app$')
+      - name: Run this job's part of the internal/app tests
+        if: startsWith(matrix.check, 'application ')
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          part="${CHECK#application }"
+          # Part 2/4 runs the 2nd, 6th, 10th and so on of the tests the package lists.
+          tests="$(go test "-tags=qastructure,e2e" -list . ./internal/app |
+            grep -E '^(Test|Example|Fuzz)' |
+            awk -v part="${part%/*}" -v parts="${part#*/}" 'NR % parts == part % parts' |
+            paste -sd '|' -)"
+          go test -json -count=1 -timeout=150m "-tags=qastructure,e2e" -parallel=20 -run "^($tests)$" ./internal/app
       - name: Run go vet
         if: matrix.check == 'tests'
         run: go vet ./cmd/... ./internal/...

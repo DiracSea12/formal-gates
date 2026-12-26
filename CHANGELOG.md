@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 修复：终止流程时，`--machine` 输出把没做过的节点也标成已完成。现在只有真正做完的才算完成。
 - 修复：终止流程时，如果另一个进程先收完了尾，正在运行的 `drive` 会崩溃。现在正常返回已终止的结果。
 - 修复：停止正在干活的 Codex 执行者时，它有时会抢先报“没有写入资格”自行退出，没有走 Codex 的正常中断。现在会等停止指令到达再中断。
+- 修复：`drive` 因为要等你回答问题而返回时，会丢下同时在启动的执行者。现在等它启动完再返回。
+- 修复：发给执行者的消息还在发送途中时，`drive` 会误报“没有收到送达确认”并返回。现在等这条消息有了结果再说。
+- 修复：macOS 上执行平台一启动就退出时，报的是“cannot read the process group”，看不到平台自己的错误。现在显示平台原来的错误。
+- 修复：给 SVN 和 P4 项目的撤销步骤里，提交说明是中文，在语言环境不支持中文的终端里会提交失败。现在用英文说明。
 - 改动：`show`、`status`、`next` 对已结束流程返回的内容与结束当时一致，`--machine` 多出节点状态、开发批次进度等字段。
 - 移除：`--machine` 输出里的 `availableActions`。接下来能做什么看 `next`。
 - 移除：`coverage` 命令。正式流程内部自行核对用例覆盖，不使用这个命令。
@@ -39,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 移除：`registry admit`、`package baseline`，以及 `package validate` 的身份参数。查看登记用 `registry show`，校验安装包用 `package validate --root`。
 - 移除：`lifecycle verify` 不再读取早期版本留下的派发日志；没有引擎状态和终态摘要的运行返回 `REJECTED`。
 - 修复：安装已经完成、只是旧文件一时删不掉（例如正被杀毒软件扫描）时，安装、卸载和插件启动不再报失败；剩下的留到下次安装、启动或推进时清理。
+- 修复：Windows 上安装失败后要退回原版本时，如果新文件正被别的程序读取，会退不回去，留下没装完的版本。现在最多等 5 秒再退回。
 - 登记文件仍写有上一发布版需要的内容：几个宿主可以逐个升级，也可以装回上一发布版。
 
 ### 重置子任务后没有改动也能继续验证

@@ -20,6 +20,15 @@ func startChild(cmd *exec.Cmd, owned bool) (func() error, error) {
 }
 func ApplyNativeCommandLine(cmd *exec.Cmd) {}
 
+// childProcessGroup names the group a started child was created in. The system
+// is not asked: macOS no longer knows the group of a child that has ended.
+func childProcessGroup(cmd *exec.Cmd) any {
+	if cmd.SysProcAttr != nil && cmd.SysProcAttr.Setpgid {
+		return cmd.Process.Pid
+	}
+	return syscall.Getpgrp()
+}
+
 func signalSupervisedChild(cmd *exec.Cmd, kill bool) {
 	signal := syscall.SIGTERM
 	if kill {

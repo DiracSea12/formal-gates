@@ -23,6 +23,9 @@ func startChild(cmd *exec.Cmd, owned bool) (func() error, error) {
 	return processowner.StartChild(cmd, owned)
 }
 
+// childProcessGroup is absent: Windows has no process groups to signal.
+func childProcessGroup(*exec.Cmd) any { return nil }
+
 // ApplyNativeCommandLine prepares CMD's command line while keeping the issued
 // arguments, working directory, environment, and process attributes intact.
 func ApplyNativeCommandLine(cmd *exec.Cmd) {

@@ -68,11 +68,12 @@ func TestRestoreStepsReturnTheProjectToItsStart(t *testing.T) {
 				t.Fatalf("steps = %q, %v", steps, err)
 			}
 			commands := regexp.MustCompile("`([^`]+)`")
+			arguments := regexp.MustCompile(`"[^"]*"|\S+`)
 			for _, step := range steps {
 				_, instruction, _ := strings.Cut(step, "：")
 				for _, command := range commands.FindAllStringSubmatch(instruction, -1) {
 					var args []string
-					for _, arg := range strings.Fields(command[1]) {
+					for _, arg := range arguments.FindAllString(command[1], -1) {
 						if arg == "<文件>" {
 							args = append(args, pending...)
 						} else {

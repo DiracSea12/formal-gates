@@ -25,13 +25,21 @@ func validateCI(root string, result *Result) {
 	validateCIStructure(workflow, result)
 }
 
-// completeTestRun matches a CI command that executes every test of every
-// package afresh. Its time and parallelism budgets belong to the CI machines.
-var completeTestRun = regexp.MustCompile(`go test -json -count=1 .*"-tags=qastructure,e2e" .*\./cmd/\.\.\. \./internal/\.\.\.`)
+// completeTestRun lists the parts of the CI workflow that together execute every
+// test of every package afresh. Their time and parallelism budgets belong to the
+// CI machines.
+var completeTestRun = []*regexp.Regexp{
+	regexp.MustCompile(`go test -json -count=1 .*"-tags=qastructure,e2e" .*\$\(go list \./cmd/\.\.\. \./internal/\.\.\. \| grep -v '/internal/app\$'\)`),
+	regexp.MustCompile(`go test "-tags=qastructure,e2e" -list \. \./internal/app`),
+	regexp.MustCompile(`go test -json -count=1 .*"-tags=qastructure,e2e" .*-run "\^\(\$tests\)\$" \./internal/app`),
+	regexp.MustCompile(`check: \[tests, application 1/4, application 2/4, application 3/4, application 4/4, `),
+}
 
 func validateCIText(text string, result *Result) {
-	if !completeTestRun.MatchString(text) {
-		result.add(".github/workflows/portable-validation.yml", "CI must run the complete Go test suite")
+	for _, part := range completeTestRun {
+		if !part.MatchString(text) {
+			result.add(".github/workflows/portable-validation.yml", "CI must run the complete Go test suite: "+part.String())
+		}
 	}
 	for _, required := range []string{
 		"windows-latest",

@@ -159,14 +159,21 @@ func TestPackageRejectsReleaseJobWithoutReleaseCondition(t *testing.T) {
 }
 
 func TestPackageRejectsAnIncompleteTestRun(t *testing.T) {
-	root := copyPackageFixture(t)
-	mutateWorkflow(t, root, `"-tags=qastructure,e2e"`, `"-tags=qastructure"`)
+	for name, change := range map[string][2]string{
+		"build tag":        {`"-tags=qastructure,e2e" -parallel=20 $(go list`, `"-tags=qastructure" -parallel=20 $(go list`},
+		"application part": {"application 3/4, ", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := copyPackageFixture(t)
+			mutateWorkflow(t, root, change[0], change[1])
 
-	result := validateSourcePackage(root)
-	if result.OK() {
-		t.Fatal("expected package validation to reject a CI test run that leaves tests out")
+			result := validateSourcePackage(root)
+			if result.OK() {
+				t.Fatal("expected package validation to reject a CI test run that leaves tests out")
+			}
+			requireWorkflowFailure(t, result)
+		})
 	}
-	requireWorkflowFailure(t, result)
 }
 
 func TestPackageAcceptsPermissionIndentAndCommentVariations(t *testing.T) {

@@ -164,7 +164,7 @@ func (c *consumption) consume(input AdvanceRequest) (err error) {
 			c.start(interact)
 		}
 		if c.finished(input.Session) {
-			return nil
+			return c.finishStarts()
 		}
 		if polled, err = c.wait(); err != nil {
 			return err
@@ -183,6 +183,18 @@ func (c *consumption) finished(session Session) bool {
 	default:
 		return c.pending == 0
 	}
+}
+
+// finishStarts waits for the executions this call is starting. A caller that was
+// answered with a pending decision may not advance the run again for long.
+func (c *consumption) finishStarts() error {
+	starting := func(key operationKey) bool { return key.kind == workflow.ExecutionStart }
+	for slices.ContainsFunc(slices.Collect(maps.Keys(c.active)), starting) {
+		if _, err := c.wait(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // close ends outstanding interactions and answers every remaining request.

@@ -369,11 +369,7 @@ func TestNativeCommandPreservesIssuedRunnerAfterRejectedInvocation(t *testing.T)
 	if err != nil || started.Kind != workflow.ExecutionRunning || started.Ref != op.Ref || started.RequestDigest != op.RequestDigest {
 		t.Fatal("rejected native command blocked the original start", started, err)
 	}
-	t.Cleanup(func() {
-		if harness.NativeJobAlive(op.Directory) {
-			_ = harness.StopNativeJob(op.Directory)
-		}
-	})
+	t.Cleanup(func() { harness.EndNativeFixtureJob(t, op.Directory) })
 	process, err := os.ReadFile(filepath.Join(op.Directory, "process.json"))
 	if err != nil {
 		t.Fatal(err)

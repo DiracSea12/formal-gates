@@ -1,7 +1,6 @@
 package testkit
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,10 +12,6 @@ import (
 
 	"formal-gates/internal/testservice"
 )
-
-// nativeChildTimeout bounds the isolated test; its supervisor allows a short
-// interval for the child's timeout report before reaping the whole tree.
-const nativeChildTimeout = 20 * time.Minute
 
 // RunNativePackageTest runs the parent test in parallel in its own native package.
 // Windows uses independent executable bytes so the parent image cannot pin the
@@ -65,13 +60,15 @@ func RunLimitedNativePackageTest(t *testing.T, slots chan struct{}) bool {
 	} else if err := os.Link(executable, target); err != nil {
 		t.Fatal(err)
 	}
-	// 子进程必须有界：无超时的子进程一旦阻塞会让整个测试包挂起，
-	// 也让失败只剩父进程栈而看不到真正阻塞点。
-	cmd := exec.Command(target, "-test.timeout="+nativeChildTimeout.String(), "-test.v", "-test.run=^"+regexp.QuoteMeta(t.Name())+"$")
+	// The child has the package's time limit and reaches it first, so that a
+	// blocked test reports its own stack.
+	limit := time.Duration(0)
+	if deadline, limited := t.Deadline(); limited {
+		limit = time.Until(deadline) * 9 / 10
+	}
+	cmd := exec.Command(target, "-test.timeout="+limit.String(), "-test.v", "-test.run=^"+regexp.QuoteMeta(t.Name())+"$")
 	cmd.Env = append(os.Environ(), marker+"="+t.Name())
-	ctx, cancel := context.WithTimeout(context.Background(), nativeChildTimeout+5*time.Second)
-	defer cancel()
-	output, err := testservice.CombinedOutput(t, ctx, cmd)
+	output, err := testservice.CombinedOutput(t, t.Context(), cmd)
 	if err != nil {
 		t.Fatalf("native package fixture: %v\n%s", err, output)
 	}

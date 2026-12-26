@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/atomicfile"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -502,5 +504,46 @@ func TestInstallRecoveryRestoresRetiredBinaryInHeldDirectory(t *testing.T) {
 	}
 	if exists(retired + ".exe") {
 		t.Fatal("recovery kept the retired binary")
+	}
+}
+
+func TestInstallRollbackWaitsForReaderOfInstalledTree(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	target := filepath.Join(root, "runtime")
+	binary := installTreeWithBinary(t, target)
+	backup, err := snapshotInstallTree(target, filepath.Join(root, "backup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("MZ\x00\x00failed candidate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Shares deletion as a scanner does: the open file still blocks its directory.
+	reader, err := atomicfile.OpenRead(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := os.Rename(target, target+"-moved"); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatal("an open file did not block its directory", err)
+	}
+	snapshot := outerTreeFromBackup(backup)
+	journal := outerInstallJournal{Phase: "switched", Token: "install", RegistryPath: filepath.Join(root, "registry.json")}
+	done := make(chan error, 1)
+	go func() { done <- restoreOuterTree(installOuterJournalPath(journal.RegistryPath), &journal, snapshot) }()
+	select {
+	case err := <-done:
+		t.Fatal("rollback did not wait for the reader", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(binary); err != nil || string(body) != "MZ\x00\x00original executable" {
+		t.Fatal("rollback did not restore the original package", string(body), err)
 	}
 }

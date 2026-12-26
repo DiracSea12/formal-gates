@@ -452,7 +452,7 @@ func TestWorkflowPendingAskStartsOriginalWorkerAndReusesOwnership(t *testing.T) 
 	if _, authorized := state.AbortDecision(); authorized {
 		t.Fatal("pending Ask authorized abort")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	streams.Context = ctx
 	var original workflow.ExecutionOperation

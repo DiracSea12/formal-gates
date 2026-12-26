@@ -67,11 +67,7 @@ func completeNativePeerExecution(t *testing.T, runProvider string) {
 	if err != nil || first.Ref != op.Ref || first.RequestDigest != op.RequestDigest {
 		t.Fatalf("actual start=%+v %v", first, err)
 	}
-	defer func() {
-		if harness.NativeJobAlive(op.Directory) {
-			_ = harness.StopNativeJob(op.Directory)
-		}
-	}()
+	defer harness.EndNativeFixtureJob(t, op.Directory)
 	archiveExecutionEvidence(t, root, op.Directory)
 
 	ticker := time.NewTicker(20 * time.Millisecond)

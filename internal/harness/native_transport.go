@@ -882,16 +882,8 @@ func newNativeClientWithEnv(hooks nativeHooks, argv []string, workspace, directo
 	stdinRead.Close()
 	stdoutWrite.Close()
 
-	var pgid any
-	if runtime.GOOS != "windows" {
-		group, groupErr := proofcodec.NativeProcessGroupID(c.cmd.Process.Pid)
-		if groupErr != nil {
-			return nil, groupErr
-		}
-		pgid = group
-	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-process.json"),
-		map[string]any{"pid": c.cmd.Process.Pid, "pgid": pgid}); err != nil {
+		map[string]any{"pid": c.cmd.Process.Pid, "pgid": childProcessGroup(c.cmd)}); err != nil {
 		return nil, err
 	}
 	c.eventsFile, err = os.OpenFile(filepath.Join(directory, "native-events.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)

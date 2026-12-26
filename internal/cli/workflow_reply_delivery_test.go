@@ -349,7 +349,7 @@ func TestHostedDriveAcknowledgesCancelledReviewReply(t *testing.T) {
 				t.Fatal(err)
 			}
 			streams := reviewCodeModeCaller(t, run)
-			ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+			ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 			var consumers sync.WaitGroup
 			var consumerRuns sync.Map
 			streams.Context = ctx

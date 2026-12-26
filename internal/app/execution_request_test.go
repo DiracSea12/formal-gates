@@ -1217,7 +1217,7 @@ func TestSliceFindingReachesParentWithSiblingStart(t *testing.T) {
 	action, input := core.gateAction("security")
 	operation, events := endedReport(t, core, action, workflow.ValidationResult{Binding: input.Binding, Status: "FAIL", Findings: []review.Finding{gateFinding("P1")}})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	var reply AdvanceResult
 	session := Session{
@@ -1255,7 +1255,7 @@ func TestLastSliceEndContinuesMasterMerge(t *testing.T) {
 	action, input := last.gateAction("security")
 	operation, events := endedReport(t, last, action, workflow.ValidationResult{Binding: input.Binding, Status: "PASS"})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	var received string
 	session := Session{

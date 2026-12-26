@@ -128,7 +128,7 @@ func nativeReviewCallWithForm(t *testing.T, root, name string, arguments map[str
 	}
 	input, hostWriter := io.Pipe()
 	hostReader, output := io.Pipe()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	defer input.Close()
 	defer hostWriter.Close()

@@ -358,3 +358,44 @@ func TestEndedConsumptionLeavesNoStepRunning(t *testing.T) {
 		t.Fatal("a step outlived its consumption")
 	}
 }
+
+// A drive that stops at a pending decision leaves no later call to start what
+// it issued.
+func TestAnsweredCallFinishesItsStarts(t *testing.T) {
+	f, session := executionApplication(t, host.DeepSeek)
+	question := testkit.RequestEvent("original-user-question", workflow.ControlAbort, testkit.AbortOrKeepRunningOptions()...)
+	if _, _, _, err := f.submit(question, "USER_INTERACTION", true); err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan struct{})
+	session.Respond = func(result AdvanceResult, err error) {
+		if err != nil || result.Boundary() != string(workflow.KindAsk) {
+			t.Error("expected the pending decision", result.Boundary(), err)
+		}
+		close(answered)
+	}
+	var started atomic.Bool
+	f.dependencies.PerformExecution = func(ctx context.Context, op workflow.ExecutionOperation) (workflow.ExecutionObservation, error) {
+		if op.Kind != workflow.ExecutionStart {
+			t.Error("unexpected operation", op.Kind)
+		}
+		<-answered
+		select {
+		case <-ctx.Done():
+			return workflow.ExecutionObservation{}, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+		started.Store(true)
+		return executionStarted(t, op), nil
+	}
+	if _, err := f.AdmitAndAdvance(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	if !started.Load() {
+		t.Fatal("the answered call dropped the execution it was starting")
+	}
+	run, err := f.Show()
+	if err != nil || RunningWorkerCount(run.Attempts) != 1 {
+		t.Fatal("the started execution was not recorded", run.Attempts, err)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"testing"
+	"time"
 
 	"formal-gates/internal/host"
 )
@@ -49,4 +51,22 @@ func RegisterExecutionPeer(readCall func(map[string]json.RawMessage, *host.CallS
 		}},
 		observeChild: dshChildObservation,
 	})
+}
+
+// EndNativeFixtureJob stops a job that still runs and waits for its supervisor,
+// which writes the exit into the run's directory before it ends.
+func EndNativeFixtureJob(t *testing.T, directory string) {
+	t.Helper()
+	if !NativeJobAlive(directory) {
+		return
+	}
+	if err := StopNativeJob(directory); err != nil {
+		t.Logf("stop native fixture job: %v", err)
+	}
+	for deadline := time.Now().Add(time.Minute); !NativeJobStopped(directory); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("the native fixture job did not end")
+			return
+		}
+	}
 }

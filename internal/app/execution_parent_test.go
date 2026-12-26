@@ -358,7 +358,7 @@ func TestManagedStopRetryFollowsOnlyTheOriginalActiveTurn(t *testing.T) {
 	abortHostWorker(t, f)
 	claim := func() workflow.ExecutionOperation {
 		t.Helper()
-		operations, failures, _, _ := f.prepareExecutions(t.Context(), session)
+		operations, failures, _, _ := f.prepareExecutions(t.Context(), session, nil)
 		for _, stop := range operations {
 			if stop.Kind != workflow.ExecutionStop || stop.Ref != op.Ref {
 				continue
@@ -394,7 +394,7 @@ func TestManagedStopRetryFollowsOnlyTheOriginalActiveTurn(t *testing.T) {
 	if retry.ControlRequestID != first.ControlRequestID || retry.StopDelivery <= first.StopDelivery || CheckDispatch(f.root, first) == nil {
 		t.Fatal("stop did not retain the original control with a fresh delivery")
 	}
-	operations, _, _, _ := f.prepareExecutions(t.Context(), session)
+	operations, _, _, _ := f.prepareExecutions(t.Context(), session, nil)
 	var observe workflow.ExecutionOperation
 	for _, next := range operations {
 		if next.Kind == workflow.ExecutionStop {
@@ -485,7 +485,7 @@ func TestExecutionMessageRecoveryUsesOriginalRecipientAndMessageID(t *testing.T)
 		t.Fatal("cancelled recipient retained send qualification")
 	}
 	d.reopen()
-	_, failures, _, _ := d.f.prepareExecutions(t.Context(), session)
+	_, failures, _, _ := d.f.prepareExecutions(t.Context(), session, nil)
 	snapshot, err := d.f.engine.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -496,7 +496,7 @@ func TestExecutionMessageRecoveryUsesOriginalRecipientAndMessageID(t *testing.T)
 			t.Fatalf("lost original delivery %+v, %v", got, failures[message.ID])
 		}
 	}
-	d.f.prepareExecutions(t.Context(), session)
+	d.f.prepareExecutions(t.Context(), session, nil)
 	if again, err := d.f.engine.Load(); err != nil || again.Revision != snapshot.Revision {
 		t.Fatal("receipt replay changed state", err)
 	}
@@ -539,7 +539,7 @@ func TestMessageRecoveryAfterRecipientReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened.prepareExecutions(t.Context(), Session{})
+	reopened.prepareExecutions(t.Context(), Session{}, nil)
 	snapshot, err := reopened.engine.Load()
 	if err != nil {
 		t.Fatal(err)
