@@ -17,10 +17,12 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/qa"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func nativeToolFixture(t *testing.T) (string, string) {
@@ -105,7 +107,7 @@ func TestQARevisionReusesPublishedCommandInputAcrossCases(t *testing.T) {
 	index := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "approvedStdin", "entry": 1})
 	original := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "approvedStdin", "entry": 1, "record": 2, "from": 2})
 	shared := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "sharedStdin", "entry": 1, "record": 1})
-	if index["stdin"] != nil || original["stdin"] == nil || shared["stdin"] == nil || !proofcodec.ValuesEqual(original["lines"], []any{"最后一行"}) {
+	if index["stdin"] != nil || original["stdin"] == nil || shared["stdin"] == nil || !jsondoc.ValuesEqual(original["lines"], []any{"最后一行"}) {
 		t.Fatalf("only original operation records should supply command input: %v, %v, %v", index, original, shared)
 	}
 	if _, failed := workspaceMCP(t, directory, map[string]any{"action": "context", "section": "approvedStdin", "entry": 2, "record": 2}); !failed {
@@ -118,10 +120,10 @@ func TestQARevisionReusesPublishedCommandInputAcrossCases(t *testing.T) {
 			"operations": []any{map[string]int{"reuse": 1}, map[string]any{"reuse": 1, "stdin": shared["stdin"]}, map[string]any{"reuse": 1, "stdin": source}},
 		}}})
 	}
-	if reply := submit(map[string]any{"read": 99, "from": 1, "to": 1}); getOf(reply, "isError") != true || getOf(getOf(reply, "structuredContent"), "requirementRejected") != true {
+	if reply := submit(map[string]any{"read": 99, "from": 1, "to": 1}); jsondoc.Get(reply, "isError") != true || jsondoc.Get(jsondoc.Get(reply, "structuredContent"), "requirementRejected") != true {
 		t.Fatal("an unpublished read did not return a correctable rejection", reply)
 	}
-	if reply := submit(original["stdin"]); getOf(reply, "isError") != false {
+	if reply := submit(original["stdin"]); jsondoc.Get(reply, "isError") != false {
 		t.Fatal("original input could not be submitted", reply)
 	}
 	facts := semanticAdmissionFacts(t, directory)
@@ -220,7 +222,7 @@ func (t *nativeWorkspaceTools) invoke(name string, raw json.RawMessage, turn ...
 }
 
 func nativeToolAdmission(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
-	if getOf(getOf(request, "engine"), "workerMaterial") == nil {
+	if jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial") == nil {
 		return worker.WorkspaceAccess{}, fmt.Errorf("missing original material reference")
 	}
 	if _, err := os.Stat(filepath.Join(directory, "withdrawn")); err == nil {
@@ -228,7 +230,7 @@ func nativeToolAdmission(directory string, request map[string]any) (worker.Works
 	}
 	return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission, Context: func() (worker.Material, *workflow.WorkerInput, error) {
 		var material worker.Material
-		path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+		path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 		body, err := os.ReadFile(path)
 		if err == nil {
 			err = json.Unmarshal(body, &material)
@@ -320,8 +322,8 @@ func TestNativeWorkspaceFactsRejectDifferentWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := t.TempDir()
-	objectOrEmpty(request)["workspace"] = other
-	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	jsondoc.Object(request)["workspace"] = other
+	materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	material := worker.Material{Input: workflow.WorkerInput{
 		InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3",
 		Pending:    workflow.PendingAction{ActionID: "issued-action"},
@@ -333,8 +335,8 @@ func TestNativeWorkspaceFactsRejectDifferentWorkspace(t *testing.T) {
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	toolsList := listOf(getOf(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
-	if len(toolsList) != 2 || getOf(toolsList[0], "name") != nativeWorkspaceTool || getOf(toolsList[1], "name") != nativeSemanticTool {
+	toolsList := jsondoc.List(jsondoc.Get(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
+	if len(toolsList) != 2 || jsondoc.Get(toolsList[0], "name") != nativeWorkspaceTool || jsondoc.Get(toolsList[1], "name") != nativeSemanticTool {
 		t.Fatalf("discovery lost the issued tool contract: %v", toolsList)
 	}
 	reopened, _, err := openNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
@@ -356,7 +358,7 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	input := workflow.WorkerInput{
 		InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: definition.HandlerDevelopmentBatch,
 		Pending: workflow.PendingAction{ActionID: "issued-action"},
@@ -381,16 +383,16 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 		if intOf(reply["id"]) != id || reply["jsonrpc"] != "2.0" || reply["error"] != nil {
 			t.Fatalf("original MCP response: %v", reply)
 		}
-		if id == 1 && getOf(reply["result"], "protocolVersion") != "2024-11-05" {
+		if id == 1 && jsondoc.Get(reply["result"], "protocolVersion") != "2024-11-05" {
 			t.Fatalf("changed MCP protocol: %v", reply)
 		}
 		if id == 2 {
-			declared := listOf(getOf(reply["result"], "tools"))
-			if len(declared) != 2 || getOf(declared[0], "name") != nativeWorkspaceTool || getOf(declared[1], "name") != nativeSemanticTool {
+			declared := jsondoc.List(jsondoc.Get(reply["result"], "tools"))
+			if len(declared) != 2 || jsondoc.Get(declared[0], "name") != nativeWorkspaceTool || jsondoc.Get(declared[1], "name") != nativeSemanticTool {
 				t.Fatalf("tool surface: %v", reply)
 			}
 			for _, tool := range declared {
-				schema := objectOrEmpty(getOf(tool, "inputSchema"))
+				schema := jsondoc.Object(jsondoc.Get(tool, "inputSchema"))
 				if schema["type"] != "object" {
 					t.Fatalf("tool has no valid object declaration: %v", tool)
 				}
@@ -412,8 +414,8 @@ func TestNativeWorkspaceMCPUsesOriginalAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["read_only"] = true
-	materialPath = textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	jsondoc.Object(request)["read_only"] = true
+	materialPath = jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: workflow.WorkerInput{Pending: workflow.PendingAction{ActionID: "issued-action"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: readWorkspace}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +462,7 @@ func readNativeToolReplies(t *testing.T, directory, frames string, lastID int) s
 	input, peer := io.Pipe()
 	defer input.Close()
 	defer peer.Close()
-	var output panelWaitBuffer
+	var output testkit.OutputBuffer
 	var diagnostics bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
@@ -470,7 +472,7 @@ func readNativeToolReplies(t *testing.T, directory, frames string, lastID int) s
 	if _, err := io.WriteString(peer, frames); err != nil {
 		t.Fatal(err)
 	}
-	waitPanelOutput(t, &output, fmt.Sprintf(`"id":%d,`, lastID))
+	testkit.WaitOutput(t, &output, fmt.Sprintf(`"id":%d,`, lastID))
 	if err := peer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -487,8 +489,8 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["read_only"] = true
-	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	jsondoc.Object(request)["read_only"] = true
+	materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	if err := writeAtomicJSON(materialPath, worker.Material{ReadOnly: true, Input: workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", Provider: "claude", Pending: workflow.PendingAction{ActionID: "issued-action"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -502,20 +504,20 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 		if code := NativeTools(directory, strings.NewReader(call), &output, &diagnostics, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("workspace list: %d %s", code, &diagnostics)
 		}
-		reply, err := decodeNativeJSON(output.Bytes())
-		result := getOf(reply, "result")
-		content := listOf(getOf(result, "content"))
-		if err != nil || intOf(getOf(reply, "id")) != 7 || getOf(result, "isError") != false || len(content) != 1 {
+		reply, err := jsondoc.Decode(output.Bytes())
+		result := jsondoc.Get(reply, "result")
+		content := jsondoc.List(jsondoc.Get(result, "content"))
+		if err != nil || intOf(jsondoc.Get(reply, "id")) != 7 || jsondoc.Get(result, "isError") != false || len(content) != 1 {
 			t.Fatalf("workspace list reply: %s (%v)", output.Bytes(), err)
 		}
-		value, err := decodeNativeJSON([]byte(textOf(getOf(content[0], "text"))))
-		if err != nil || intOf(getOf(value, "listing")) != listing {
+		value, err := jsondoc.Decode([]byte(jsondoc.Text(jsondoc.Get(content[0], "text"))))
+		if err != nil || intOf(jsondoc.Get(value, "listing")) != listing {
 			t.Fatalf("expected workspace listing %d: %s (%v)", listing, output.Bytes(), err)
 		}
 	}
 	listWorkspace(directory, 1)
 	result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}})
-	if getOf(result, "isError") != false {
+	if jsondoc.Get(result, "isError") != false {
 		t.Fatalf("original semantic submission failed: %v", result)
 	}
 	for _, name := range []string{"native-source.json", "native-events.jsonl"} {
@@ -536,7 +538,7 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 	if _, err := verifyNativeSource(directory, source, "fixture", ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	if getOf(getOf(source, "files"), worker.ToolCallsFile) == nil || getOf(getOf(source, "files"), nativeToolContextFile) == nil {
+	if jsondoc.Get(jsondoc.Get(source, "files"), worker.ToolCallsFile) == nil || jsondoc.Get(jsondoc.Get(source, "files"), nativeToolContextFile) == nil {
 		t.Fatal("original source omitted tools proof", source)
 	}
 	recorded, err := os.ReadFile(filepath.Join(directory, worker.ToolCallsFile))
@@ -549,7 +551,7 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 	if err := callDecoder.Decode(&originalCall); err != nil {
 		t.Fatal(err)
 	}
-	if getOf(getOf(getOf(originalCall, "request"), "params"), "_meta") == nil || intOf(getOf(getOf(originalCall, "request"), "id")) != 7 {
+	if jsondoc.Get(jsondoc.Get(jsondoc.Get(originalCall, "request"), "params"), "_meta") == nil || intOf(jsondoc.Get(jsondoc.Get(originalCall, "request"), "id")) != 7 {
 		t.Fatal("native call context was discarded", string(recorded))
 	}
 	continued := filepath.Join(filepath.Dir(directory), "resume")
@@ -565,14 +567,14 @@ func TestNativeWorkspaceSourceRemainsValidAfterContinuationPublishesFacts(t *tes
 		t.Fatalf("later appended facts invalidated completed source: %v", err)
 	}
 	replayed, err := evidenceSource(directory, "fixture", "native-session", nil)
-	if err != nil || !proofcodec.ValuesEqual(replayed, source) {
+	if err != nil || !jsondoc.ValuesEqual(replayed, source) {
 		t.Fatalf("lost response rebound tool facts: %v", err)
 	}
 	context, err := readJSONFile(filepath.Join(directory, nativeToolContextFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(context)["workspace"] = t.TempDir()
+	jsondoc.Object(context)["workspace"] = t.TempDir()
 	if err := writeAtomicJSON(filepath.Join(directory, nativeToolContextFile), context); err != nil {
 		t.Fatal(err)
 	}
@@ -775,16 +777,16 @@ func workspaceMCP(t *testing.T, directory string, args map[string]any) (map[stri
 	if err := decoder.Decode(&reply); err != nil {
 		t.Fatal(err)
 	}
-	result := objectOrEmpty(reply["result"])
-	content := listOf(result["content"])
+	result := jsondoc.Object(reply["result"])
+	content := jsondoc.List(result["content"])
 	if len(content) != 1 {
 		t.Fatalf("actual MCP reply: %v", reply)
 	}
 	if result["isError"] == true {
-		return map[string]any{"error": getOf(content[0], "text")}, true
+		return map[string]any{"error": jsondoc.Get(content[0], "text")}, true
 	}
 	var body map[string]any
-	decoder = json.NewDecoder(strings.NewReader(textOf(getOf(content[0], "text"))))
+	decoder = json.NewDecoder(strings.NewReader(jsondoc.Text(jsondoc.Get(content[0], "text"))))
 	decoder.UseNumber()
 	if err := decoder.Decode(&body); err != nil {
 		t.Fatal(err)
@@ -817,9 +819,9 @@ func TestNativeWorkspaceRemovePreservesSymlinkTargets(t *testing.T) {
 				t.Fatal(listing)
 			}
 			var entry any
-			for _, choice := range listOf(listing["entries"]) {
-				if getOf(choice, "name") == "link" {
-					entry = getOf(choice, "entry")
+			for _, choice := range jsondoc.List(listing["entries"]) {
+				if jsondoc.Get(choice, "name") == "link" {
+					entry = jsondoc.Get(choice, "entry")
 				}
 			}
 			if entry == nil {
@@ -867,13 +869,13 @@ func TestNativeWorkspaceSymlinkReadAndReplaceUseOriginalTarget(t *testing.T) {
 		t.Fatal(listing)
 	}
 	var entry any
-	for _, choice := range listOf(listing["entries"]) {
-		if getOf(choice, "name") == "link" {
-			entry = getOf(choice, "entry")
+	for _, choice := range jsondoc.List(listing["entries"]) {
+		if jsondoc.Get(choice, "name") == "link" {
+			entry = jsondoc.Get(choice, "entry")
 		}
 	}
 	read, failed := workspaceMCP(t, directory, map[string]any{"action": "read", "listing": listing["listing"], "entry": entry})
-	if failed || !proofcodec.ValuesEqual(read["lines"], []any{"before\n"}) {
+	if failed || !jsondoc.ValuesEqual(read["lines"], []any{"before\n"}) {
 		t.Fatalf("link target read: %v", read)
 	}
 	replaced, failed := workspaceMCP(t, directory, map[string]any{"action": "replace", "read": read["read"], "from": 1, "to": 1, "content": "after\n"})
@@ -966,18 +968,18 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 				if err := json.Unmarshal(out.Bytes(), &response); err != nil {
 					t.Fatal(err)
 				}
-				result := objectOrEmpty(response["result"])
+				result := jsondoc.Object(response["result"])
 				if result["isError"] == true {
 					return nil, true
 				}
 				var value map[string]any
-				if err := json.Unmarshal([]byte(textOf(getOf(listOf(result["content"])[0], "text"))), &value); err != nil {
+				if err := json.Unmarshal([]byte(jsondoc.Text(jsondoc.Get(jsondoc.List(result["content"])[0], "text"))), &value); err != nil {
 					t.Fatal(err)
 				}
 				return value, false
 			}
 			searched, failed := rpc(map[string]any{"action": "search", "query": "QA case"})
-			if failed || (len(listOf(searched["matches"])) == 0) != (role == "engine.gate.v3") {
+			if failed || (len(jsondoc.List(searched["matches"])) == 0) != (role == "engine.gate.v3") {
 				t.Fatal("search violates the original test-owned role boundary", role, searched)
 			}
 			comparison, failed := rpc(map[string]any{"action": "comparison"})
@@ -985,11 +987,11 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 				t.Fatal("issued comparison failed")
 			}
 			var ownedRow map[string]any
-			for _, row := range listOf(comparison["changes"]) {
-				if getOf(row, "path") == owned {
-					ownedRow = objectOrEmpty(row)
+			for _, row := range jsondoc.List(comparison["changes"]) {
+				if jsondoc.Get(row, "path") == owned {
+					ownedRow = jsondoc.Object(row)
 				}
-				if getOf(row, "path") == "developer_test.txt" && comparedText(row, "after") != "ordinary developer test after\n" {
+				if jsondoc.Get(row, "path") == "developer_test.txt" && comparedText(row, "after") != "ordinary developer test after\n" {
 					t.Fatal("ordinary test content hidden", row)
 				}
 			}
@@ -1008,14 +1010,14 @@ func TestNativeGateToolsExcludeOwnedContentAcrossResume(t *testing.T) {
 				t.Fatal("root listing failed")
 			}
 			entries := map[string]map[string]any{}
-			for _, entry := range listOf(listing["entries"]) {
-				entries[textOf(getOf(entry, "name"))] = objectOrEmpty(entry)
+			for _, entry := range jsondoc.List(listing["entries"]) {
+				entries[jsondoc.Text(jsondoc.Get(entry, "name"))] = jsondoc.Object(entry)
 			}
 			checks, failed := rpc(map[string]any{"action": "list", "listing": listing["listing"], "entry": entries["checks"]["entry"]})
 			if failed {
 				t.Fatal("owned parent directory hidden")
 			}
-			entry := objectOrEmpty(listOf(checks["entries"])[0])
+			entry := jsondoc.Object(jsondoc.List(checks["entries"])[0])
 			if role == "engine.gate.v3" && entry["testOwned"] != true {
 				t.Fatal("listing lost exclusion ownership", entry)
 			}
@@ -1099,8 +1101,8 @@ func TestNativeWorkspaceTestSymbolsBindOriginalReadAndRealExecution(t *testing.T
 	listing := callWorkspace(t, tools, `{"action":"list"}`)
 	entry := 0
 	for _, row := range listing["entries"].([]any) {
-		if getOf(row, "name") == "sample_test.go" {
-			entry = getOf(row, "entry").(int)
+		if jsondoc.Get(row, "name") == "sample_test.go" {
+			entry = jsondoc.Get(row, "entry").(int)
 		}
 	}
 	read := callWorkspace(t, tools, fmt.Sprintf(`{"action":"read","listing":%d,"entry":%d}`, listing["listing"].(int), entry))
@@ -1168,7 +1170,7 @@ func TestNativeRequirementReaderReturnsBoundOriginalLinesAfterWorkspaceChanges(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1231,26 +1233,26 @@ func TestNativeWorkspaceCopiesOriginalLineRangesAndBasenames(t *testing.T) {
 		if code := NativeTools(directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatal(errout.String())
 		}
-		reply, err := decodeNativeJSON(out.Bytes())
+		reply, err := jsondoc.Decode(out.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
-		result := getOf(reply, "result")
-		if getOf(result, "isError") != false {
-			t.Fatal(textOf(result))
+		result := jsondoc.Get(reply, "result")
+		if jsondoc.Get(result, "isError") != false {
+			t.Fatal(jsondoc.Text(result))
 		}
-		content := textOf(getOf(listOf(getOf(result, "content"))[0], "text"))
-		body, err := decodeNativeJSON([]byte(content))
+		content := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(result, "content"))[0], "text"))
+		body, err := jsondoc.Decode([]byte(content))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return objectOrEmpty(body)
+		return jsondoc.Object(body)
 	}
 	list := invoke(map[string]any{"action": "list"})
 	listing := list["listing"]
 	entries := map[string]any{}
-	for _, item := range listOf(list["entries"]) {
-		entries[textOf(getOf(item, "name"))] = getOf(item, "entry")
+	for _, item := range jsondoc.List(list["entries"]) {
+		entries[jsondoc.Text(jsondoc.Get(item, "name"))] = jsondoc.Get(item, "entry")
 	}
 	source := invoke(map[string]any{"action": "read", "listing": listing, "entry": entries["source.go"]})
 	target := invoke(map[string]any{"action": "read", "listing": listing, "entry": entries["target.go"]})
@@ -1289,8 +1291,8 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 	entry := func(list map[string]any, name string) int {
 		t.Helper()
 		for _, row := range list["entries"].([]any) {
-			if getOf(row, "name") == name {
-				return getOf(row, "entry").(int)
+			if jsondoc.Get(row, "name") == name {
+				return jsondoc.Get(row, "entry").(int)
 			}
 		}
 		t.Fatalf("published listing lacks %s: %v", name, list)
@@ -1360,7 +1362,7 @@ func TestNativeWorkspacePublishesCanonicalNestedTestPaths(t *testing.T) {
 
 // serveContextTools adapts synchronous test peers to the context-aware server.
 func serveContextTools(in io.Reader, out, errout io.Writer, schemas []any, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error) int {
-	return ServeToolsWithContext(context.Background(), in, out, errout, schemas, func(_ context.Context, name string, args json.RawMessage, confirm func(any) error, meta json.RawMessage) (any, error) {
+	return mcp.ServeToolsWithContext(context.Background(), in, out, errout, schemas, func(_ context.Context, name string, args json.RawMessage, confirm func(any) error, meta json.RawMessage) (any, error) {
 		return call(name, args, confirm, meta)
 	}, record, nil)
 }
@@ -1420,7 +1422,7 @@ func TestSharedToolFactsBindEachJobToItsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["prompt"] = "Continue the issued action."
+	jsondoc.Object(request)["prompt"] = "Continue the issued action."
 	if err := writeAtomicJSON(filepath.Join(second, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -1465,7 +1467,7 @@ func TestNativeSearchPublishesMatchesWithoutFullRead(t *testing.T) {
 	}
 	result := callWorkspace(t, tools, `{"action":"search","query":"needle"}`)
 	matches := result["matches"].([]map[string]any)
-	if len(matches) != 1 || getOf(matches[0], "entry") == nil {
+	if len(matches) != 1 || jsondoc.Get(matches[0], "entry") == nil {
 		t.Fatal(result)
 	}
 	for _, fact := range tools.facts {
@@ -1481,9 +1483,9 @@ func TestNativeToolFactsWithoutIssuedActionSurviveInterleavedRecording(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
+	ref := jsondoc.Object(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"))
 	ref["actionId"] = ""
-	body, err := os.ReadFile(textOf(ref["path"]))
+	body, err := os.ReadFile(jsondoc.Text(ref["path"]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1492,7 +1494,7 @@ func TestNativeToolFactsWithoutIssuedActionSurviveInterleavedRecording(t *testin
 		t.Fatal(err)
 	}
 	material.Input.Pending.ActionID = ""
-	if err := writeAtomicJSON(textOf(ref["path"]), material); err != nil {
+	if err := writeAtomicJSON(jsondoc.Text(ref["path"]), material); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {

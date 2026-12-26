@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestReviewConsumerMachineAndSingleStepCannotBypassUserDecision(t *testing.T) {
@@ -65,8 +65,8 @@ func TestWorkflowCancelledReviewResponseRetainsOriginalFinding(t *testing.T) {
 	streams := reviewPresentedCaller(t, before, workflowReviewConversationText(before))
 	streams.Context = ctx
 	streams.nativeForm = func(value any) error {
-		value.(*harness.Form).Content = json.RawMessage(`{}`)
-		value.(*harness.Form).Action = "accept"
+		value.(*mcp.Form).Content = json.RawMessage(`{}`)
+		value.(*mcp.Form).Action = "accept"
 		cancel()
 		return nil
 	}
@@ -218,7 +218,7 @@ func TestSingleReviewDecisionAcrossIndependentProgress(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					form := value.(*harness.Form)
+					form := value.(*mcp.Form)
 					properties := form.RequestedSchema["properties"].(map[string]any)
 					choice := properties[workflowReviewField(0)].(map[string]any)
 					if len(properties) != 2 || len(form.RequestedSchema["required"].([]string)) != 0 ||
@@ -296,7 +296,7 @@ func TestSingleReviewDecisionAcrossIndependentProgress(t *testing.T) {
 					}
 					streams.nativeForm = func(value any) error {
 						forms++
-						form := value.(*harness.Form)
+						form := value.(*mcp.Form)
 						form.HostAction, form.Action = "accept", "accept"
 						form.Content = json.RawMessage(`{}`)
 						return nil
@@ -365,7 +365,7 @@ func TestSingleReviewDeclineMakesNoDecision(t *testing.T) {
 		presentation: reviewPresentedCaller(t, run).presentation,
 	}
 	streams.nativeForm = func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		properties := form.RequestedSchema["properties"].(map[string]any)
 		if form.IsConfirmation() || len(properties) != 2 || properties[workflowReviewField(0)] == nil {
 			t.Fatal("a single review must use the same form on every host", form)

@@ -22,8 +22,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 const claudeReadLimit = 4 * 1024 * 1024
@@ -72,7 +72,7 @@ func TestClaudeScriptReplyKeepsFactsTextAndFailure(t *testing.T) {
 		Operations:         []workflowHostOperation{{Request: workflowHostRequest{Prompt: strings.Repeat("原始派发内容\n", 20000)}}},
 		FeedbackDeliveries: []workflowFeedbackDelivery{{Feedback: strings.Repeat("当前问题、影响和建议改法\n", 20000), ConfirmationMarker: "original-marker"}},
 	}
-	original := harness.MCPToolResult{Text: strings.Repeat("当前问题\n", 20000), Program: facts}
+	original := mcp.ToolResult{Text: strings.Repeat("当前问题\n", 20000), Program: facts}
 	want := mustJSON(t, facts)
 	for _, callErr := range []error{nil, errors.New("original continuation failure")} {
 		for _, inputRoot := range []string{"", ".", "child", root} {
@@ -143,7 +143,7 @@ func TestClaudeParentActivationStartsWorkWithoutInterruptingTheConversation(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	activation := value.(harness.MCPToolResult)
+	activation := value.(mcp.ToolResult)
 	issued := activation.Program.(workflowHostFacts)
 	if len(issued.Operations) != 1 || issued.Operations[0].Request.Prompt == "" {
 		t.Fatal("public activation must issue original work", issued)
@@ -167,7 +167,7 @@ func TestClaudeParentActivationStartsWorkWithoutInterruptingTheConversation(t *t
 
 func TestReplyGivesEachReaderItsPart(t *testing.T) {
 	facts := workflowHostFacts{Acceptance: "ACCEPTED"}
-	original := harness.MCPToolResult{Text: "current problem", Program: facts}
+	original := mcp.ToolResult{Text: "current problem", Program: facts}
 	failure := errors.New("original error")
 	drive := workflowProgramCall{Tool: "drive", Arguments: json.RawMessage(`{}`)}
 	for _, test := range []struct {
@@ -185,7 +185,7 @@ func TestReplyGivesEachReaderItsPart(t *testing.T) {
 			var responses workflowNativeResponses
 			caller := workflowResponseCaller(t, test.provider, json.RawMessage(test.source))
 			value, err := responses.present(original, failure, test.request, caller)
-			reply, ok := value.(harness.MCPToolResult)
+			reply, ok := value.(mcp.ToolResult)
 			if !ok || !reflect.DeepEqual(reply.Program, test.program) || !errors.Is(err, failure) || reply.Text != original.Text {
 				t.Fatal("a reader received another reader's part", value, err)
 			}
@@ -204,7 +204,7 @@ func TestCallFactsReachOnlyTheScriptThatAsks(t *testing.T) {
 	caller := workflowResponseCaller(t, host.Claude, json.RawMessage(`{"session":"parent"}`))
 	answer := func(responses *workflowNativeResponses) {
 		t.Helper()
-		if _, err := responses.present(harness.MCPToolResult{Text: "current problem", Program: facts}, nil, drive, caller); err != nil {
+		if _, err := responses.present(mcp.ToolResult{Text: "current problem", Program: facts}, nil, drive, caller); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -227,7 +227,7 @@ func TestClaudeConcurrentResponsesReuseOriginalBytes(t *testing.T) {
 	var responses workflowNativeResponses
 	t.Cleanup(func() { _ = responses.close() })
 	facts := json.RawMessage(`{"operations":[],"original":"unchanged bytes"}`)
-	original := harness.MCPToolResult{Program: facts}
+	original := mcp.ToolResult{Program: facts}
 	caller := workflowResponseCaller(t, host.Claude, json.RawMessage(`{"session":"parent"}`))
 	var waits sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -256,7 +256,7 @@ func TestNativeResponsesRetireOnlyClosedAndLostConnections(t *testing.T) {
 	caller := workflowResponseCaller(t, host.Claude, json.RawMessage(`{"session":"parent"}`))
 	makeResponse := func(responses *workflowNativeResponses, content string) string {
 		t.Helper()
-		value, err := responses.present(harness.MCPToolResult{Program: json.RawMessage(content)}, nil, scriptCall, caller)
+		value, err := responses.present(mcp.ToolResult{Program: json.RawMessage(content)}, nil, scriptCall, caller)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +352,7 @@ func TestClaudeResponseRetainsCompleteUTF8AcrossHostReads(t *testing.T) {
 			Request: workflowHostRequest{Prompt: strings.Repeat("原始材料😀", 400000)}}},
 		FeedbackDeliveries: []workflowFeedbackDelivery{{Feedback: strings.Repeat("当前问题与建议🎯", 200000), FeedbackSources: []map[string]string{{"runId": "original-run"}}}},
 	}
-	original := harness.MCPToolResult{Text: strings.Repeat("当前问题🎯", 1000), Program: facts}
+	original := mcp.ToolResult{Text: strings.Repeat("当前问题🎯", 1000), Program: facts}
 	caller := workflowResponseCaller(t, host.Claude, json.RawMessage(`{"session":"parent"}`))
 	value, err := responses.present(original, errors.New("original error"), scriptCall, caller)
 	if err != nil {
@@ -396,7 +396,7 @@ func TestClaudeResponseSurvivesTerminalCleanup(t *testing.T) {
 	}
 	position := preparedCandidate(t, call("next", "--request", "ABORT"))
 	call("submit", "--confirmation-candidate", strconv.Itoa(position), "--conversation", "--single-step")
-	original := harness.MCPToolResult{Text: call("drive", "--run-id", "writer-exclusive"), Program: workflowHostFacts{}}
+	original := mcp.ToolResult{Text: call("drive", "--run-id", "writer-exclusive"), Program: workflowHostFacts{}}
 	var responses workflowNativeResponses
 	t.Cleanup(func() { _ = responses.close() })
 	directory := filepath.Join(root, app.EngineNamespace, "writer-exclusive")
@@ -443,9 +443,9 @@ func TestClaudeServeWireReturnsOnlyOriginalReference(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		defer sink.Close()
-		done <- harness.ServeToolsWithContext(context.Background(), reader, sink, io.Discard, []any{map[string]any{"name": host.WorkerTool, "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, arguments json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
-			caller, _ := harness.NativeCall(ctx)
-			return responses.present(harness.MCPToolResult{Program: facts}, errors.New("original failure alongside issued operations"), workflowProgramCall{Tool: name, Arguments: arguments}, caller)
+		done <- mcp.ServeToolsWithContext(context.Background(), reader, sink, io.Discard, []any{map[string]any{"name": host.WorkerTool, "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, arguments json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+			caller, _ := mcp.NativeCall(ctx)
+			return responses.present(mcp.ToolResult{Program: facts}, errors.New("original failure alongside issued operations"), workflowProgramCall{Tool: name, Arguments: arguments}, caller)
 		}, nil, nil)
 	}()
 	encoder, decoder := json.NewEncoder(writer), json.NewDecoder(output)

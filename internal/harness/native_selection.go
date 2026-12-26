@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 )
 
@@ -78,8 +79,8 @@ func (p *nativePlatform) SelectionOptionsContext(ctx context.Context, root, laun
 }
 
 func nativeModelSelection(value any) host.ModelSelection {
-	selection := host.ModelSelection{Model: nativeSelectionString(getOf(value, "model")), Effort: nativeSelectionString(getOf(value, "reasoning_effort"))}
-	body, err := json.Marshal(getOf(value, "options"))
+	selection := host.ModelSelection{Model: nativeSelectionString(jsondoc.Get(value, "model")), Effort: nativeSelectionString(jsondoc.Get(value, "reasoning_effort"))}
+	body, err := json.Marshal(jsondoc.Get(value, "options"))
 	if err == nil {
 		_ = json.Unmarshal(body, &selection.Options)
 	}
@@ -125,14 +126,14 @@ func nativeControlRequest(client *nativeClient, subtype string, fields ...map[st
 		if err != nil {
 			return nil, err
 		}
-		response := getOf(message, "response")
-		if getOf(message, "type") != "control_response" || getOf(response, "request_id") != id {
+		response := jsondoc.Get(message, "response")
+		if jsondoc.Get(message, "type") != "control_response" || jsondoc.Get(response, "request_id") != id {
 			continue
 		}
-		if getOf(response, "subtype") != "success" {
-			return nil, fmt.Errorf("%s: %s", subtype, textOf(getOf(response, "error")))
+		if jsondoc.Get(response, "subtype") != "success" {
+			return nil, fmt.Errorf("%s: %s", subtype, jsondoc.Text(jsondoc.Get(response, "error")))
 		}
-		return getOf(response, "response"), nil
+		return jsondoc.Get(response, "response"), nil
 	}
 }
 
@@ -142,12 +143,12 @@ func nativeControlEvidence(message map[string]any) map[string]any {
 	if message["type"] != "control_response" {
 		return message
 	}
-	response := objectOrEmpty(message["response"])
-	result := objectOrEmpty(response["response"])
+	response := jsondoc.Object(message["response"])
+	result := jsondoc.Object(response["response"])
 	_, account := result["account"]
 	switch {
 	case response["request_id"] == nativeSettingsControl && response["subtype"] == "success":
-		result = map[string]any{"applied": nativePickParams(objectOrEmpty(result["applied"]), "model", "effort")}
+		result = map[string]any{"applied": nativePickParams(jsondoc.Object(result["applied"]), "model", "effort")}
 	case account:
 		result = maps.Clone(result)
 		delete(result, "account")
@@ -164,25 +165,6 @@ func nativeControlEvidence(message map[string]any) map[string]any {
 func nativeSelectionControl(launch map[string]any, workspace, directory string, environment map[string]string, customizationArgs ...string) (*nativeClient, error) {
 	args := []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", "", "--strict-mcp-config"}
 	return newNativeClientWithEnv(nativeHooks{transportPrefix: "NATIVE_SELECTION", evidence: nativeControlEvidence}, nativeArgv(launch, append(args, customizationArgs...)...), workspace, directory, environment)
-}
-
-func nativeStringValues(values any, key string) []string {
-	if texts, ok := values.([]string); ok && key == "" {
-		return texts
-	}
-	if values == nil {
-		return nil
-	}
-	out := []string{}
-	for _, value := range listOf(values) {
-		if key != "" {
-			value = getOf(value, key)
-		}
-		if text, ok := value.(string); ok {
-			out = append(out, text)
-		}
-	}
-	return out
 }
 
 // nativeSelectionSnapshot carries only values reported by the live session.

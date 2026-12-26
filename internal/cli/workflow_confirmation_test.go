@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -946,7 +947,7 @@ func TestWorkflowConfirmationStartsBindIndependentRunIdentities(t *testing.T) {
 				return fmt.Errorf("startup requested a native form")
 			}, "", "")
 			if err == nil {
-				starts[i].id = repliedRun(t, result.(harness.MCPToolResult).Text)
+				starts[i].id = repliedRun(t, result.(mcp.ToolResult).Text)
 			}
 			starts[i].err = err
 		}(i)
@@ -1243,7 +1244,7 @@ func TestWorkflowConfirmationReopensOriginalDismissedForm(t *testing.T) {
 	}
 	presented := []string{}
 	if changed, err := harness.RelayNativeInteractions(run, "original-host", nil, func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		presented = append(presented, form.Message)
 		form.Action, form.HostAction = "cancel", "cancel"
 		return nil

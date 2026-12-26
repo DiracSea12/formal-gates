@@ -14,7 +14,7 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 // planProposalFixture offers the proposal to the user as one Ask.
@@ -312,7 +312,7 @@ func TestPlanFormAdoptsOrKeepsTheDecisionOpen(t *testing.T) {
 			var shown string
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				fields := form.RequestedSchema["properties"].(map[string]any)
 				if len(run.PendingAsks) != 1 || len(fields) != 2 || len(form.Questions) != 0 || !strings.Contains(shown, "新增开发单元") || !strings.Contains(shown, "需求文件里还没有开发计划") {
 					t.Fatal("the plan was not one item explained in the conversation", fields, shown)

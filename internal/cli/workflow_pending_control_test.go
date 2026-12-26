@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 func TestWorkflowResumesSoleContinuationToCompletedNode(t *testing.T) {
@@ -49,7 +49,7 @@ func TestWorkflowResumesSoleContinuationToCompletedNode(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if !form.IsConfirmation() || !strings.HasPrefix(form.Message, "确认继续节点") {
 			t.Fatal("the continuation did not use its original dedicated form", form.Message)
 		}
@@ -95,7 +95,7 @@ func TestWorkflowResumesSoleRequestedReset(t *testing.T) {
 			streams.replyRoot = root
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				if !form.IsConfirmation() || !strings.HasPrefix(form.Message, "重置流程") {
 					t.Fatal("original reset was not presented in its dedicated form", form.Message)
 				}

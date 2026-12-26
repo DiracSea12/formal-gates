@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 )
 
@@ -34,7 +35,7 @@ func nativeProcessTreeStopped(directory string, pgid int) bool {
 	if err != nil {
 		return false
 	}
-	nativePGID := intOf(getOf(process, "pgid"))
+	nativePGID := intOf(jsondoc.Get(process, "pgid"))
 	return pgid > 0 && nativePGID > 0 && syscall.Kill(-pgid, 0) == syscall.ESRCH && syscall.Kill(-nativePGID, 0) == syscall.ESRCH
 }
 

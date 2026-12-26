@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestRelayNativeDSHChoiceAndSeparateNoteUseOneOriginalForm(t *testing.T) {
@@ -62,11 +64,11 @@ func TestRelayNativeDSHChoiceAndSeparateNoteUseOneOriginalForm(t *testing.T) {
 						return nil, relayErr
 					}, func(frame map[string]any) string {
 						calls++
-						params := objectOrEmpty(frame["params"])
-						schema := objectOrEmpty(params["requestedSchema"])
-						fields := objectOrEmpty(schema["properties"])
+						params := jsondoc.Object(frame["params"])
+						schema := jsondoc.Object(params["requestedSchema"])
+						fields := jsondoc.Object(schema["properties"])
 						if frame["method"] != method || params["message"] != "第1题：交付演示文本\n\n"+question+"\n\n第2题：备注（可选）\n\n"+instruction ||
-							len(listOf(schema["required"])) != 0 || getOf(fields["text_2"], "title") != "第2题：备注（可选）" || getOf(fields["text_2"], "type") != "string" {
+							len(jsondoc.List(schema["required"])) != 0 || jsondoc.Get(fields["text_2"], "title") != "第2题：备注（可选）" || jsondoc.Get(fields["text_2"], "type") != "string" {
 							t.Fatal("original independent note missing or became mandatory", frame)
 						}
 						content := map[string]any{}
@@ -75,15 +77,15 @@ func TestRelayNativeDSHChoiceAndSeparateNoteUseOneOriginalForm(t *testing.T) {
 						}
 						if extended {
 							field := fields["choice_1"]
-							options := listOf(getOf(getOf(field, "items"), "x-openai-suggestions"))
-							if len(fields) != 2 || getOf(field, "title") != "第1题：交付演示文本" || len(options) != 2 ||
-								getOf(options[0], "title") != "North dock" || getOf(options[0], "description") != "原 North dock 说明" ||
-								getOf(options[1], "title") != "Blue box" || getOf(options[1], "description") != "原 Blue box 说明" {
+							options := jsondoc.List(jsondoc.Get(jsondoc.Get(field, "items"), "x-openai-suggestions"))
+							if len(fields) != 2 || jsondoc.Get(field, "title") != "第1题：交付演示文本" || len(options) != 2 ||
+								jsondoc.Get(options[0], "title") != "North dock" || jsondoc.Get(options[0], "description") != "原 North dock 说明" ||
+								jsondoc.Get(options[1], "title") != "Blue box" || jsondoc.Get(options[1], "description") != "原 Blue box 说明" {
 								t.Fatal("original extended options changed", frame)
 							}
 							entries := []any{}
 							if tc.pick {
-								entries = append(entries, getOf(options[1], "const"))
+								entries = append(entries, jsondoc.Get(options[1], "const"))
 							}
 							if tc.custom != "" {
 								entries = append(entries, tc.custom)
@@ -95,15 +97,15 @@ func TestRelayNativeDSHChoiceAndSeparateNoteUseOneOriginalForm(t *testing.T) {
 							}
 						} else {
 							field := fields["choice_1"]
-							if len(fields) != 3 || getOf(field, "title") != "第1题：交付演示文本" || getOf(fields["choice_1-text_1"], "type") != "string" ||
-								!reflect.DeepEqual(getOf(field, "enumNames"), []any{"North dock", "Blue box"}) ||
-								getOf(field, "description") != "North dock\n原 North dock 说明\n\nBlue box\n原 Blue box 说明" {
+							if len(fields) != 3 || jsondoc.Get(field, "title") != "第1题：交付演示文本" || jsondoc.Get(fields["choice_1-text_1"], "type") != "string" ||
+								!reflect.DeepEqual(jsondoc.Get(field, "enumNames"), []any{"North dock", "Blue box"}) ||
+								jsondoc.Get(field, "description") != "North dock\n原 North dock 说明\n\nBlue box\n原 Blue box 说明" {
 								t.Fatal("original standard options or Other changed", frame)
 							}
 							if tc.nullChoice {
 								content["choice_1"] = nil
 							} else if tc.pick {
-								content["choice_1"] = listOf(getOf(field, "enum"))[1]
+								content["choice_1"] = jsondoc.List(jsondoc.Get(field, "enum"))[1]
 							}
 							if tc.custom != "" {
 								content["choice_1-text_1"] = tc.custom
@@ -124,8 +126,8 @@ func TestRelayNativeDSHChoiceAndSeparateNoteUseOneOriginalForm(t *testing.T) {
 					return
 				}
 				answer, err := readJSONFile(nativeAnswerPath(dir))
-				if relayErr != nil || !changed || err != nil || getOf(answer, "request_id") != "original-request" || textOf(getOf(answer, "connection")) != "1" ||
-					!reflect.DeepEqual(getOf(answer, "answers"), decodeTestJSON(t, tc.want)) {
+				if relayErr != nil || !changed || err != nil || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Text(jsondoc.Get(answer, "connection")) != "1" ||
+					!reflect.DeepEqual(jsondoc.Get(answer, "answers"), decodeTestJSON(t, tc.want)) {
 					t.Fatal("answers crossed original DSH questions", changed, relayErr, answer, err)
 				}
 			})
@@ -142,6 +144,7 @@ type relayFormReply struct {
 func TestNativeQuestionPresentationPreservesOriginalMetadata(t *testing.T) {
 	question := "完整原问题 <text>\n\n" + strings.Repeat("长问题🙂 ", 300)
 	detail := "  ## 原计划\n- 比较两种方案\n- 保留原回退入口 🙂\n  "
+	suggestionConst := func(index int) string { return "\x00formal-gates-option:" + strconv.Itoa(index+1) }
 	options := []any{map[string]any{"label": "同名", "description": "  第一项原说明\n🙂  "}, map[string]any{"label": "同名", "description": "第二项原说明"}}
 	for _, tc := range []struct{ header, detail, message string }{
 		{header: "原短标题", message: question},
@@ -154,40 +157,36 @@ func TestNativeQuestionPresentationPreservesOriginalMetadata(t *testing.T) {
 				calls := 0
 				selection, err := readNativeInteraction(record, registeredNativeImplementation(t, "codex").projectInteraction(record), func(value any) error {
 					calls++
-					form := value.(*Form)
+					form := value.(*mcp.Form)
 					title, _ := form.RequestedSchema["title"].(string)
 					if form.Message != tc.message || title != tc.header {
 						t.Fatal("original title, question and supporting detail changed", form)
 					}
-					schema := form.RequestedSchema
-					var err error
 					if freeText {
-						schema, err = form.questionsSchema()
-						if err != nil {
-							t.Fatal(err)
-						}
-						suggestions := getOf(getOf(getOf(schema["properties"], "choice"), "items"), "x-openai-suggestions").([]map[string]any)
-						if len(suggestions) != len(options) {
-							t.Fatal("original suggestions missing", suggestions)
-						}
-						for i, option := range suggestions {
-							if getOf(option, "title") != "同名" || getOf(option, "description") != getOf(options[i], "description") || getOf(option, "const") != choiceTextOption(i) {
-								t.Fatal("suggestion lost original option metadata or identity", option)
+						return answerDisplayedForm(t, form, true, func(schema map[string]any) json.RawMessage {
+							suggestions := jsondoc.List(jsondoc.Get(jsondoc.Get(jsondoc.Get(schema["properties"], "choice"), "items"), "x-openai-suggestions"))
+							if len(suggestions) != len(options) {
+								t.Fatal("original suggestions missing", suggestions)
 							}
-						}
-						form.RawContent, _ = json.Marshal(map[string]any{"choice": []string{choiceTextOption(1), "  原备注\n🙂  "}})
-						return form.decodeQuestions()
+							for i, option := range suggestions {
+								if jsondoc.Get(option, "title") != "同名" || jsondoc.Get(option, "description") != jsondoc.Get(options[i], "description") || jsondoc.Get(option, "const") != suggestionConst(i) {
+									t.Fatal("suggestion lost original option metadata or identity", option)
+								}
+							}
+							content := map[string]any{"choice": []any{suggestionConst(1), "  原备注\n🙂  "}}
+							return json.RawMessage(mustCanonical(t, map[string]any{"action": "accept", "content": content}))
+						})
 					}
-					fields := objectOrEmpty(schema["properties"])
+					fields := jsondoc.Object(form.RequestedSchema["properties"])
 					if multiple {
-						if getOf(fields["option_2"], "description") != getOf(options[1], "description") {
+						if jsondoc.Get(fields["option_2"], "description") != jsondoc.Get(options[1], "description") {
 							t.Fatal("multiple option metadata changed", fields)
 						}
 						form.Content = json.RawMessage(`{"option_2":true}`)
 					} else {
-						entries := FormOptions(objectOrEmpty(fields["choice"]))
+						entries := mcp.FormOptions(jsondoc.Object(fields["choice"]))
 						for i, option := range entries {
-							if getOf(option, "label") != "同名" || getOf(option, "description") != getOf(options[i], "description") || getOf(option, "value") != strconv.Itoa(i+1) {
+							if jsondoc.Get(option, "label") != "同名" || jsondoc.Get(option, "description") != jsondoc.Get(options[i], "description") || jsondoc.Get(option, "value") != strconv.Itoa(i+1) {
 								t.Fatal("scalar option metadata changed", option)
 							}
 						}
@@ -222,7 +221,7 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 	go func() {
 		done <- serveContextTools(in, out, &stderr, nil, func(_ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			ask := func(value any) error {
-				f := value.(*Form)
+				f := value.(*mcp.Form)
 				err := confirm(value)
 				if len(f.RawContent) > 0 && (f.Action != reply.action || !bytes.Equal(f.RawContent, originalWire)) {
 					t.Error("original raw response changed", f.Action, string(f.RawContent), string(originalWire))
@@ -259,17 +258,17 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 			break
 		}
 		forms++
-		fields := objectOrEmpty(getOf(getOf(frame["params"], "requestedSchema"), "properties"))
+		fields := jsondoc.Object(jsondoc.Get(jsondoc.Get(frame["params"], "requestedSchema"), "properties"))
 		values := map[string]any{}
 		if frame["method"] == "openai/elicitation/create" {
-			if len(fields) != 1 || getOf(fields["choice"], "type") != "array" {
+			if len(fields) != 1 || jsondoc.Get(fields["choice"], "type") != "array" {
 				t.Fatal("same question split", frame)
 			}
-			description := getOf(fields["choice"], "description")
+			description := jsondoc.Get(fields["choice"], "description")
 			if !multiple && description != "选项最多选一个。" || multiple && description != nil {
 				t.Fatal("original selection cardinality was not described", description)
 			}
-			suggestions := listOf(getOf(getOf(fields["choice"], "items"), "x-openai-suggestions"))
+			suggestions := jsondoc.List(jsondoc.Get(jsondoc.Get(fields["choice"], "items"), "x-openai-suggestions"))
 			want := []string{"Keep", "Apply", "Inspect", "Retain"}
 			if !multiple {
 				want = want[:2]
@@ -278,17 +277,17 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 				t.Fatal("original choices changed", suggestions)
 			}
 			for i, title := range want {
-				if getOf(suggestions[i], "title") != title {
+				if jsondoc.Get(suggestions[i], "title") != title {
 					t.Fatal("original label changed", suggestions)
 				}
 			}
-			required := listOf(getOf(getOf(frame["params"], "requestedSchema"), "required"))
-			if len(required) != 0 || getOf(fields["choice"], "minItems") != float64(0) {
+			required := jsondoc.List(jsondoc.Get(jsondoc.Get(frame["params"], "requestedSchema"), "required"))
+			if len(required) != 0 || jsondoc.Get(fields["choice"], "minItems") != float64(0) {
 				t.Fatal("ordinary input became mandatory decision", frame)
 			}
 			entries := []any{}
 			for _, index := range reply.picks {
-				entries = append(entries, getOf(suggestions[index], "const"))
+				entries = append(entries, jsondoc.Get(suggestions[index], "const"))
 			}
 			if reply.text != nil {
 				entries = append(entries, *reply.text)
@@ -306,7 +305,7 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 				}
 				for i, title := range []string{"Keep", "Apply", "Inspect", "Retain"} {
 					field := fields["option_"+strconv.Itoa(i+1)]
-					if getOf(field, "type") != "boolean" || getOf(field, "title") != title {
+					if jsondoc.Get(field, "type") != "boolean" || jsondoc.Get(field, "title") != title {
 						t.Fatal("standard labels/types changed", fields)
 					}
 				}
@@ -314,7 +313,7 @@ func relayFormPeer(t *testing.T, run, capability string, reply relayFormReply, m
 					values["option_"+strconv.Itoa(index+1)] = true
 				}
 			} else if len(fields) == 2 {
-				if !reflect.DeepEqual(getOf(fields["choice"], "enum"), []any{"1", "2"}) || !reflect.DeepEqual(getOf(fields["choice"], "enumNames"), []any{"Keep", "Apply"}) {
+				if !reflect.DeepEqual(jsondoc.Get(fields["choice"], "enum"), []any{"1", "2"}) || !reflect.DeepEqual(jsondoc.Get(fields["choice"], "enumNames"), []any{"Keep", "Apply"}) {
 					t.Fatal("standard original enum changed", fields)
 				}
 				if len(reply.picks) > 0 {
@@ -413,8 +412,8 @@ func TestRelayNativeQuestionKeepsChoiceAndTextOnOnePage(t *testing.T) {
 						t.Fatal("original question did not recover", err, count)
 					}
 					answer, err := readJSONFile(nativeAnswerPath(dir))
-					values := getOf(getOf(getOf(answer, "answers"), "operation"), "answers")
-					if err != nil || getOf(answer, "request_id") != "original-request" || textOf(getOf(answer, "connection")) != "1" || !reflect.DeepEqual(values, []any{"Keep", "  retry original  "}) {
+					values := jsondoc.Get(jsondoc.Get(jsondoc.Get(answer, "answers"), "operation"), "answers")
+					if err != nil || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Text(jsondoc.Get(answer, "connection")) != "1" || !reflect.DeepEqual(values, []any{"Keep", "  retry original  "}) {
 						t.Fatal("reopened question changed the original request or answer", answer, err)
 					}
 				}
@@ -428,12 +427,12 @@ func TestRelayNativeQuestionKeepsChoiceAndTextOnOnePage(t *testing.T) {
 			indices := append([]int(nil), tc.reply.picks...)
 			sort.Ints(indices)
 			for _, index := range indices {
-				want = append(want, getOf(options[index], "label"))
+				want = append(want, jsondoc.Get(options[index], "label"))
 			}
 			if tc.reply.text != nil && *tc.reply.text != "" {
 				want = append(want, *tc.reply.text)
 			}
-			if !reflect.DeepEqual(getOf(getOf(getOf(answer, "answers"), "operation"), "answers"), want) || getOf(answer, "request_id") != "original-request" || textOf(getOf(answer, "connection")) != "1" || getOf(answer, "confirmation") != "original-host" {
+			if !reflect.DeepEqual(jsondoc.Get(jsondoc.Get(jsondoc.Get(answer, "answers"), "operation"), "answers"), want) || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Text(jsondoc.Get(answer, "connection")) != "1" || jsondoc.Get(answer, "confirmation") != "original-host" {
 				t.Fatal("original response changed", answer, want)
 			}
 			original := readCLIFile(t, nativeAnswerPath(dir))

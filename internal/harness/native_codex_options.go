@@ -3,7 +3,7 @@ package harness
 import (
 	"strconv"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // Codex accepts service tiers on the thread and context sizing in its config overlay.
@@ -19,7 +19,7 @@ func codexApplyOptions(request any, params map[string]any) {
 func codexVerifyOptions(request, sent any) error {
 	expected := map[string]any{"config": map[string]any{}}
 	codexApplyOptions(request, expected)
-	if !proofcodec.ValuesEqual(getOf(expected, "serviceTier"), getOf(sent, "serviceTier")) || !proofcodec.ValuesEqual(getOf(getOf(expected, "config"), "model_context_window"), getOf(getOf(sent, "config"), "model_context_window")) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(expected, "serviceTier"), jsondoc.Get(sent, "serviceTier")) || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(expected, "config"), "model_context_window"), jsondoc.Get(jsondoc.Get(sent, "config"), "model_context_window")) {
 		return &blockedError{message: "CODEX_BINDING: issued options differ from original thread request"}
 	}
 	return nil

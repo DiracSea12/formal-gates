@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"path/filepath"
@@ -325,7 +326,7 @@ func TestWorkflowReviewRechecksEachOriginalFindingAndRetainsUserChoices(t *testi
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if len(form.RequestedSchema["properties"].(map[string]any)) != 1+len(findings) {
 			t.Fatal("original findings were not grouped", form)
 		}
@@ -700,7 +701,7 @@ func TestTechnicalReviewPresentsAdmittedFindingsOnceAcrossVerificationAndRecover
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if len(form.RequestedSchema["properties"].(map[string]any)) != 1+len(findings) {
 			t.Fatal("technical opinions were not grouped", form)
 		}
@@ -727,7 +728,7 @@ func TestTechnicalReviewPresentsAdmittedFindingsOnceAcrossVerificationAndRecover
 	}
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action = "accept"
 		form.Content = json.RawMessage(`{}`)
 		return nil

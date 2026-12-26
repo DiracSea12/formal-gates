@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"formal-gates/internal/atomicfile"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 const cursorHookCallField = "formalGatesHookCall"
@@ -51,7 +51,7 @@ func (hook cursorToolHook) bindCommand(root, session, tool, workspace string, re
 		response["updated_input"] = map[string]any{cursorHookCallField: hook.CallID}
 		return nil
 	}
-	arguments, call, err := cursorHookCommandArguments([]byte(textOf(hook.Input)))
+	arguments, call, err := cursorHookCommandArguments([]byte(jsondoc.Text(hook.Input)))
 	if err != nil || call != hook.CallID {
 		return &bindingError{message: "CURSOR_BINDING: beforeMCPExecution differs from its original tool hook"}
 	}
@@ -67,18 +67,18 @@ func (hook cursorToolHook) bindCommand(root, session, tool, workspace string, re
 }
 
 func cursorHookCommandArguments(raw []byte) (map[string]any, string, error) {
-	value, err := decodeNativeJSON(raw)
+	value, err := jsondoc.Decode(raw)
 	if err != nil {
 		return nil, "", err
 	}
-	arguments := objectOrEmpty(value)
+	arguments := jsondoc.Object(value)
 	call := nativeSelectionString(arguments[cursorHookCallField])
 	delete(arguments, cursorHookCallField)
 	return arguments, call, nil
 }
 
 func cursorHookCommandDigest(session, tool string, arguments map[string]any) (string, error) {
-	return proofcodec.CanonicalDigest(map[string]any{"session": session, "tool": tool, "arguments": arguments})
+	return jsondoc.CanonicalDigest(map[string]any{"session": session, "tool": tool, "arguments": arguments})
 }
 
 func verifyCursorHookCommand(path, digest string) error {
@@ -114,6 +114,6 @@ func cursorCommandToolCall(ctx context.Context, directory, tool string, _ json.R
 	}
 	// Cursor print's generation_id aliases the session. The invocation root and
 	// original hook identify the command without a separate native turn.
-	body, err := proofcodec.CanonicalBody(arguments)
+	body, err := jsondoc.CanonicalBody(arguments)
 	return body, "", call, err
 }

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 )
 
@@ -228,7 +228,7 @@ func TestConfigureSelectsTheCallingHostsInstalledPackage(t *testing.T) {
 			args := mustJSON(t, map[string]any{"root": root, "runId": test.runID, "force": true})
 			result, err := callConfirmationTool("configure", args, IO{Application: testDependencies(), Context: ctx, panelCtl: controller, nativeCall: &caller}, nil, root, test.packageRoot)
 			if test.want == "" {
-				if text := result.(harness.MCPToolResult).Text; err != nil || !strings.HasPrefix(text, "配置面板没有打开：") || !strings.Contains(text, "calling host cursor") || capture.packageRoot != "" {
+				if text := result.(mcp.ToolResult).Text; err != nil || !strings.HasPrefix(text, "配置面板没有打开：") || !strings.Contains(text, "calling host cursor") || capture.packageRoot != "" {
 					t.Fatalf("unregistered caller selected a window: %+v %q %v", result, capture.packageRoot, err)
 				}
 				return

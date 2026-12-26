@@ -13,8 +13,8 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type claudeTurn struct {
@@ -60,14 +60,14 @@ func claudeRetryInput(request any, prior string) string {
 }
 
 func (journal *claudeTurnJournal) sent(frame any) error {
-	input := nativeSelectionString(getOf(frame, "uuid"))
-	prompt, ok := getOf(getOf(frame, "message"), "content").(string)
-	if !ok || getOf(getOf(frame, "message"), "role") != "user" || streamSubagent(frame) ||
+	input := nativeSelectionString(jsondoc.Get(frame, "uuid"))
+	prompt, ok := jsondoc.Get(jsondoc.Get(frame, "message"), "content").(string)
+	if !ok || jsondoc.Get(jsondoc.Get(frame, "message"), "role") != "user" || streamSubagent(frame) ||
 		!claudeUUID.MatchString(input) || claudeExecutionID(journal.request) == "" {
 		return &bindingError{message: "CLAUDE_BINDING: original input requires its issued execution and a user UUID"}
 	}
 	if previous := journal.current(); previous != nil {
-		if !previous.released || input != claudeRetryInput(journal.request, previous.input) || getOf(frame, "session_id") != journal.session {
+		if !previous.released || input != claudeRetryInput(journal.request, previous.input) || jsondoc.Get(frame, "session_id") != journal.session {
 			return &bindingError{message: "CLAUDE_BINDING: continuation does not follow the original released input"}
 		}
 	} else {
@@ -78,8 +78,8 @@ func (journal *claudeTurnJournal) sent(frame any) error {
 		if continuation != nil {
 			journal.session = continuation.Session
 		}
-		if input != claudeContinuationInputID(journal.request) || prompt != getOf(journal.request, "prompt") ||
-			getOf(frame, "session_id") != journal.session {
+		if input != claudeContinuationInputID(journal.request) || prompt != jsondoc.Get(journal.request, "prompt") ||
+			jsondoc.Get(frame, "session_id") != journal.session {
 			return &bindingError{message: "CLAUDE_BINDING: first native input differs from its signed request"}
 		}
 	}
@@ -88,18 +88,18 @@ func (journal *claudeTurnJournal) sent(frame any) error {
 }
 
 func (journal *claudeTurnJournal) observe(frame any) error {
-	if sent := getOf(frame, "request"); getOf(frame, "type") == nil && getOf(sent, "type") == "user" {
+	if sent := jsondoc.Get(frame, "request"); jsondoc.Get(frame, "type") == nil && jsondoc.Get(sent, "type") == "user" {
 		return journal.sent(sent)
 	}
 	turn := journal.current()
 	if turn == nil || streamSubagent(frame) {
 		return nil
 	}
-	switch getOf(frame, "type") {
+	switch jsondoc.Get(frame, "type") {
 	case "command_lifecycle":
 		return journal.lifecycle(turn, frame)
 	case "system":
-		if getOf(frame, "subtype") == "init" {
+		if jsondoc.Get(frame, "subtype") == "init" {
 			return journal.initialize(turn, frame)
 		}
 	case "assistant":
@@ -110,7 +110,7 @@ func (journal *claudeTurnJournal) observe(frame any) error {
 		if !journal.supported {
 			return nil
 		}
-		terminal := objectOrEmpty(frame)
+		terminal := jsondoc.Object(frame)
 		_, resultKnown := terminal["is_error"].(bool)
 		if !turn.ready() || turn.terminal != nil || terminal["session_id"] != journal.session ||
 			terminal["user_message_uuid"] != turn.input || !claudeInputEcho(terminal, turn.input) || !resultKnown {
@@ -122,18 +122,18 @@ func (journal *claudeTurnJournal) observe(frame any) error {
 }
 
 func claudeInputEcho(frame any, input string) bool {
-	ids := getOf(frame, "user_message_uuids")
-	return ids == nil || proofcodec.ValuesEqual(ids, []any{input})
+	ids := jsondoc.Get(frame, "user_message_uuids")
+	return ids == nil || jsondoc.ValuesEqual(ids, []any{input})
 }
 
 func (journal *claudeTurnJournal) lifecycle(turn *claudeTurn, frame any) error {
-	session := nativeSelectionString(getOf(frame, "session_id"))
+	session := nativeSelectionString(jsondoc.Get(frame, "session_id"))
 	if !claudeUUID.MatchString(session) || journal.session != "" && journal.session != session ||
-		getOf(frame, "command_uuid") != turn.input {
+		jsondoc.Get(frame, "command_uuid") != turn.input {
 		return &bindingError{message: "CLAUDE_BINDING: command lifecycle differs from the original input or session"}
 	}
 	journal.session = session
-	switch state := getOf(frame, "state"); state {
+	switch state := jsondoc.Get(frame, "state"); state {
 	case "queued":
 		if !turn.started {
 			return nil
@@ -153,14 +153,14 @@ func (journal *claudeTurnJournal) lifecycle(turn *claudeTurn, frame any) error {
 }
 
 func (journal *claudeTurnJournal) initialize(turn *claudeTurn, frame any) error {
-	journal.supported = journal.supported || slices.Contains(listOf(getOf(frame, "capabilities")), any("msg_lifecycle_v1"))
+	journal.supported = journal.supported || slices.Contains(jsondoc.List(jsondoc.Get(frame, "capabilities")), any("msg_lifecycle_v1"))
 	if !journal.supported {
 		turn.init = frame
 		return nil
 	}
-	session := nativeSelectionString(getOf(frame, "session_id"))
+	session := nativeSelectionString(jsondoc.Get(frame, "session_id"))
 	if !claudeUUID.MatchString(session) || journal.session != "" && journal.session != session ||
-		!claudeInitWorkspace(frame, nativeSelectionString(getOf(journal.request, "workspace"))) {
+		!claudeInitWorkspace(frame, nativeSelectionString(jsondoc.Get(journal.request, "workspace"))) {
 		return &bindingError{message: "CLAUDE_BINDING: native init differs from the original session or workspace"}
 	}
 	if err := claudeVerifyStart(journal.request, frame, session); err != nil {
@@ -174,7 +174,7 @@ func (journal *claudeTurnJournal) initialize(turn *claudeTurn, frame any) error 
 		journal.initialized = frame
 	} else {
 		for _, key := range []string{"model", "permissionMode"} {
-			if !proofcodec.ValuesEqual(getOf(frame, key), getOf(journal.initialized, key)) {
+			if !jsondoc.ValuesEqual(jsondoc.Get(frame, key), jsondoc.Get(journal.initialized, key)) {
 				return &bindingError{message: "CLAUDE_BINDING: retry changed the original native " + key}
 			}
 		}
@@ -184,13 +184,13 @@ func (journal *claudeTurnJournal) initialize(turn *claudeTurn, frame any) error 
 }
 
 func (journal *claudeTurnJournal) assistant(turn *claudeTurn, frame any) error {
-	for _, block := range listOf(getOf(getOf(frame, "message"), "content")) {
-		if getOf(block, "type") != "tool_use" {
+	for _, block := range jsondoc.List(jsondoc.Get(jsondoc.Get(frame, "message"), "content")) {
+		if jsondoc.Get(block, "type") != "tool_use" {
 			continue
 		}
-		id, name := nativeSelectionString(getOf(block, "id")), nativeSelectionString(getOf(block, "name"))
-		echo := getOf(frame, "user_message_uuid")
-		if !turn.ready() || turn.terminal != nil || getOf(frame, "session_id") != journal.session ||
+		id, name := nativeSelectionString(jsondoc.Get(block, "id")), nativeSelectionString(jsondoc.Get(block, "name"))
+		echo := jsondoc.Get(frame, "user_message_uuid")
+		if !turn.ready() || turn.terminal != nil || jsondoc.Get(frame, "session_id") != journal.session ||
 			echo != nil && echo != turn.input || !claudeInputEcho(frame, turn.input) || id == "" || name == "" {
 			return &bindingError{message: "CLAUDE_BINDING: native tool use has no current acknowledged input"}
 		}
@@ -215,12 +215,12 @@ func claudeToolTurn(ctx context.Context, directory, tool string, metadata json.R
 	}
 	var original any
 	if len(metadata) != 0 {
-		original, err = decodeNativeJSON(metadata)
+		original, err = jsondoc.Decode(metadata)
 		if err != nil {
 			return "", err
 		}
 	}
-	toolID := nativeSelectionString(getOf(original, "claudecode/toolUseId"))
+	toolID := nativeSelectionString(jsondoc.Get(original, "claudecode/toolUseId"))
 	for {
 		body, err := atomicfile.ReadFile(filepath.Join(directory, "native-events.jsonl"))
 		if os.IsNotExist(err) {
@@ -279,7 +279,7 @@ func claudeReadFrames(directory string, request any, visit func(any) error) (str
 			return err
 		}
 		if journal.supported && !streamSubagent(frame) {
-			switch getOf(frame, "type") {
+			switch jsondoc.Get(frame, "type") {
 			case "result", "command_lifecycle":
 				return nil
 			}
@@ -343,11 +343,11 @@ func (live *claudeLiveTurns) receive(client *nativeClient, frame any) error {
 	if !wasReleased && turn.released {
 		client.invalidatePendings("")
 	}
-	if getOf(frame, "type") == "control_request" && getOf(getOf(frame, "request"), "subtype") == "can_use_tool" {
-		request := getOf(frame, "request")
-		tool := live.journal.tools[nativeSelectionString(getOf(request, "tool_use_id"))]
-		if !turn.ready() || turn.terminal != nil || tool.input != turn.input || getOf(request, "tool_name") != tool.name {
-			id := nativeSelectionString(getOf(frame, "request_id"))
+	if jsondoc.Get(frame, "type") == "control_request" && jsondoc.Get(jsondoc.Get(frame, "request"), "subtype") == "can_use_tool" {
+		request := jsondoc.Get(frame, "request")
+		tool := live.journal.tools[nativeSelectionString(jsondoc.Get(request, "tool_use_id"))]
+		if !turn.ready() || turn.terminal != nil || tool.input != turn.input || jsondoc.Get(request, "tool_name") != tool.name {
+			id := nativeSelectionString(jsondoc.Get(frame, "request_id"))
 			if id == "" {
 				return &bindingError{message: "CLAUDE_BINDING: permission request has no original identity"}
 			}
@@ -421,7 +421,7 @@ func claudeTurnFailure(directory string, turn *claudeTurn, services ExecutionSer
 	}
 	if turn.terminal["is_error"] == true {
 		var class definition.FailureClass
-		reason := textOf(turn.terminal)
+		reason := jsondoc.Text(turn.terminal)
 		err := &blockedError{message: "CLAUDE_RESULT: native result failed: " + reason}
 		switch turn.terminal["terminal_reason"] {
 		case "malformed_tool_use_exhausted", "structured_output_retry_exhausted":
@@ -441,7 +441,7 @@ func claudeTurnFailure(directory string, turn *claudeTurn, services ExecutionSer
 		return streamSemanticOmission("CLAUDE", turn.input, turn.init)
 	}
 	reason, evidenceErr := nativeSemanticRejection(directory, len(turn.semanticTools), func(params any) string {
-		id := nativeSelectionString(getOf(getOf(params, "_meta"), "claudecode/toolUseId"))
+		id := nativeSelectionString(jsondoc.Get(jsondoc.Get(params, "_meta"), "claudecode/toolUseId"))
 		if slices.Contains(turn.semanticTools, id) {
 			return id
 		}
@@ -459,7 +459,7 @@ func claudeTurnFailure(directory string, turn *claudeTurn, services ExecutionSer
 func decodeClaudeTurnJournal(request any, transcript []byte) (*claudeTurnJournal, error) {
 	journal := &claudeTurnJournal{request: request}
 	err := forEachEventLineReader(bytes.NewReader(transcript), func(line string) error {
-		frame, err := decodeNativeJSON([]byte(line))
+		frame, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			return err
 		}

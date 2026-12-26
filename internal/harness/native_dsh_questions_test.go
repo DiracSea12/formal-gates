@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestDSHScopedQuestionUsesOriginalHeldReply(t *testing.T) {
@@ -92,7 +93,7 @@ switch (scenario) {
 				}
 			}
 			record := original.Record
-			if record["toolCallId"] != scenario || record["sessionId"] != "dsh-session" || record["inputId"] != "dsh-input" || !proofcodec.ValuesEqual(record["turn"], 7) || record["method"] != "user-question/ask" || record["request_id"] != record["requestId"] {
+			if record["toolCallId"] != scenario || record["sessionId"] != "dsh-session" || record["inputId"] != "dsh-input" || !jsondoc.ValuesEqual(record["turn"], 7) || record["method"] != "user-question/ask" || record["request_id"] != record["requestId"] {
 				t.Fatal("original DSH request identity was not held", record)
 			}
 			if scenario == "withdraw" {
@@ -112,22 +113,19 @@ switch (scenario) {
 				} else {
 					calls := 0
 					changed, err := RelayNativeInteractions(f.run, "fixture", nil, func(value any) error {
-						form := value.(*Form)
+						form := value.(*mcp.Form)
 						if form.Message != "第1题：Direction\n\nOriginal direction?\n\n第2题\n\nOriginal tags?" {
 							t.Fatalf("display changed original DSH question: %v", form)
 						}
 						calls++
-						schema, err := form.questionsSchema()
-						if err != nil {
-							t.Fatal(err)
-						}
-						choice := func(field string, index int) any {
-							options := getOf(getOf(getOf(schema["properties"], field), "items"), "x-openai-suggestions").([]map[string]any)
-							return options[index]["const"]
-						}
-						content := map[string]any{"choice_1": []any{choice("choice_1", 0), "  原注  "}, "choice_2": []any{choice("choice_2", 0), choice("choice_2", 1)}}
-						answer := json.RawMessage(mustCanonical(t, map[string]any{"action": "accept", "content": content}))
-						return (&mcpServer{extendedFormSupported: true}).confirmAnswer(mcpFrame{Result: answer}, form)
+						return answerDisplayedForm(t, form, true, func(schema map[string]any) json.RawMessage {
+							choice := func(field string, index int) any {
+								options := jsondoc.List(jsondoc.Get(jsondoc.Get(jsondoc.Get(schema["properties"], field), "items"), "x-openai-suggestions"))
+								return jsondoc.Get(options[index], "const")
+							}
+							content := map[string]any{"choice_1": []any{choice("choice_1", 0), "  原注  "}, "choice_2": []any{choice("choice_2", 0), choice("choice_2", 1)}}
+							return json.RawMessage(mustCanonical(t, map[string]any{"action": "accept", "content": content}))
+						})
 					}, nil)
 					if err != nil || !changed || calls != 1 {
 						t.Fatal("original DSH answer was not accepted", changed, err, calls)
@@ -143,7 +141,7 @@ switch (scenario) {
 			}
 			if scenario == "accept" {
 				want := decodeTestJSON(t, `{"answers":[{"id":"direction","selected":["North, dock"],"custom":"  原注  "},{"id":"tags","selected":["One","Two"]}]}`)
-				if got := decodeTestJSON(t, out.String()); !proofcodec.ValuesEqual(got, want) {
+				if got := decodeTestJSON(t, out.String()); !jsondoc.ValuesEqual(got, want) {
 					t.Fatal("DSH tool caller got different answers", got, want)
 				}
 			}
@@ -156,7 +154,7 @@ switch (scenario) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if current := objectOrEmpty(records[len(records)-1]); current["request_id"] == record["request_id"] && current["status"] == status {
+				if current := jsondoc.Object(records[len(records)-1]); current["request_id"] == record["request_id"] && current["status"] == status {
 					break
 				}
 				if time.Now().After(deadline) {

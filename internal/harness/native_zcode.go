@@ -44,8 +44,8 @@ import (
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var zcodeNative = nativeImplementation{
@@ -201,11 +201,11 @@ func zcodeProviderEnvironment(script, data string) map[string]string {
 // "" for a host's own. Only a frozen launcher catalogue
 // receives the account overlay; unpinned host paths do not.
 func zcodePinnedCatalogue(binding map[string]any) string {
-	if getOf(binding, "cataloguePinned") != true {
+	if jsondoc.Get(binding, "cataloguePinned") != true {
 		return ""
 	}
-	environment := objectOrEmpty(getOf(binding, "environment"))
-	catalogue, _ := getOrOf(environment, zcodeBuiltinCatalogueEnv, "").(string)
+	environment := jsondoc.Object(jsondoc.Get(binding, "environment"))
+	catalogue, _ := jsondoc.GetOr(environment, zcodeBuiltinCatalogueEnv, "").(string)
 	return catalogue
 }
 
@@ -362,7 +362,7 @@ func zcodeBind(native map[string]string, binding map[string]any) error {
 	binding["cataloguePinned"] = pinned == "true"
 	if zcodeDesktopCommand(native["zcodeExecutable"]) {
 		// Electron's official switch: the desktop program runs a script as Node.
-		objectOrEmpty(binding["environment"])["ELECTRON_RUN_AS_NODE"] = "1"
+		jsondoc.Object(binding["environment"])["ELECTRON_RUN_AS_NODE"] = "1"
 	}
 	return nil
 }
@@ -371,7 +371,7 @@ func zcodeBind(native map[string]string, binding map[string]any) error {
 // zcode passes no extra child variables.
 func zcodeLaunchEnvironment(binding map[string]any) map[string]string {
 	environment := map[string]string{}
-	for key, value := range objectOrEmpty(getOf(binding, "environment")) {
+	for key, value := range jsondoc.Object(jsondoc.Get(binding, "environment")) {
 		if text, isString := value.(string); isString {
 			environment[key] = text
 		}
@@ -533,7 +533,7 @@ const zcodeUserInputMethod = "interaction/requestUserInput"
 // zcodeInteractionRequestID names a held request independently of delivery frame IDs.
 // Re-announcements retain params.requestId and may use a new frame ID.
 func zcodeInteractionRequestID(params map[string]any, frameID any) (string, error) {
-	if id, isString := getOf(params, "requestId").(string); isString && id != "" {
+	if id, isString := jsondoc.Get(params, "requestId").(string); isString && id != "" {
 		return id, nil
 	}
 	return "", &blockedError{message: "ZCODE_INTERACTION: reverse request carries no requestId"}
@@ -568,9 +568,9 @@ var zcodePermissionInteraction = nativeInteractionSpec{
 	requestID: zcodeInteractionRequestID,
 	project: func(record map[string]any) nativeInteractionProjection {
 		projection := nativeInteractionProjection{permission: true}
-		for i, option := range listOf(record["options"]) {
-			kind := getOf(option, "kind")
-			decision := getOf(getOf(option, "response"), "decision")
+		for i, option := range jsondoc.List(record["options"]) {
+			kind := jsondoc.Get(option, "kind")
+			decision := jsondoc.Get(jsondoc.Get(option, "response"), "decision")
 			switch {
 			case kind == "allow_once" && decision == "allow" && projection.allowOnce == 0:
 				projection.allowOnce = i + 1
@@ -581,8 +581,8 @@ var zcodePermissionInteraction = nativeInteractionSpec{
 		return projection
 	},
 	summary: func(params map[string]any) string {
-		toolName := textOf(getOf(params, "toolName"))
-		reason := textOf(getOf(params, "reason"))
+		toolName := jsondoc.Text(jsondoc.Get(params, "toolName"))
+		reason := jsondoc.Text(jsondoc.Get(params, "reason"))
 		if toolName != "" && toolName != "null" && reason != "" && reason != "null" {
 			return toolName + ": " + reason
 		}
@@ -591,7 +591,7 @@ var zcodePermissionInteraction = nativeInteractionSpec{
 		}
 		return "permission request"
 	},
-	options: func(params map[string]any) any { return getOf(params, "options") },
+	options: func(params map[string]any) any { return jsondoc.Get(params, "options") },
 	body: func(params map[string]any) map[string]any {
 		// The operation being approved: the host's own tool name and input
 		// record, so the displayed request says what a vote authorizes (the
@@ -604,11 +604,11 @@ var zcodePermissionInteraction = nativeInteractionSpec{
 				"code":    -32021,
 				"message": "Client request cancelled: interaction/requestPermission"}}, nil
 		}
-		for _, option := range listOf(getOf(params, "options")) {
-			if !proofcodec.ValuesEqual(getOf(option, "optionId"), choice.OptionID) {
+		for _, option := range jsondoc.List(jsondoc.Get(params, "options")) {
+			if !jsondoc.ValuesEqual(jsondoc.Get(option, "optionId"), choice.OptionID) {
 				continue
 			}
-			response := getOf(option, "response")
+			response := jsondoc.Get(option, "response")
 			if response == nil {
 				return nil, &blockedError{message: "ZCODE_INTERACTION: the host option carries no response object"}
 			}
@@ -627,18 +627,18 @@ var zcodeUserInputInteraction = nativeInteractionSpec{
 	method:    zcodeUserInputMethod,
 	requestID: zcodeInteractionRequestID,
 	project: func(record map[string]any) nativeInteractionProjection {
-		questions := listOf(record["questions"])
+		questions := jsondoc.List(record["questions"])
 		askUserQuestion := record["toolName"] == "AskUserQuestion"
 		return nativeInteractionProjection{
 			questions: questions, optionKey: "value", multiSelectKey: "multiSelect", decline: true,
 			freeText: func(question any) bool {
-				return askUserQuestion || len(listOf(getOf(question, "options"))) == 0
+				return askUserQuestion || len(jsondoc.List(jsondoc.Get(question, "options"))) == 0
 			},
 			encode: func(responses []nativeQuestionAnswer) any {
 				answers := map[string]any{}
 				annotations := map[string]any{}
 				for i, question := range questions {
-					name := textOf(getOf(question, "question"))
+					name := jsondoc.Text(jsondoc.Get(question, "question"))
 					response := responses[i]
 					if len(response.Options) > 0 && response.Text != "" {
 						annotations[name] = map[string]any{"notes": response.Text}
@@ -646,14 +646,14 @@ var zcodeUserInputInteraction = nativeInteractionSpec{
 					}
 					values := response.values()
 					var value any = values[0]
-					if getOf(question, "multiSelect") == true {
+					if jsondoc.Get(question, "multiSelect") == true {
 						value = values
 					}
 					answers[name] = value
 				}
 				content := map[string]any{}
 				if len(questions) == 1 {
-					content["answer"] = answers[textOf(getOf(questions[0], "question"))]
+					content["answer"] = answers[jsondoc.Text(jsondoc.Get(questions[0], "question"))]
 				} else {
 					content["answers"] = answers
 				}
@@ -669,12 +669,12 @@ var zcodeUserInputInteraction = nativeInteractionSpec{
 		// the summary; the generic prompt only titles them and never replaces
 		// them. Every question is kept.
 		questions := []string{}
-		for _, question := range listOf(getOf(params, "questions")) {
-			if text := textOf(getOf(question, "question")); text != "" && text != "null" {
+		for _, question := range jsondoc.List(jsondoc.Get(params, "questions")) {
+			if text := jsondoc.Text(jsondoc.Get(question, "question")); text != "" && text != "null" {
 				questions = append(questions, text)
 			}
 		}
-		prompt := textOf(getOf(params, "prompt"))
+		prompt := jsondoc.Text(jsondoc.Get(params, "prompt"))
 		if prompt == "null" {
 			prompt = ""
 		}
@@ -691,11 +691,11 @@ var zcodeUserInputInteraction = nativeInteractionSpec{
 		}
 	},
 	options: func(params map[string]any) any {
-		questions := listOf(getOf(params, "questions"))
+		questions := jsondoc.List(jsondoc.Get(params, "questions"))
 		if len(questions) != 1 {
 			return []any{}
 		}
-		options := listOf(getOf(questions[0], "options"))
+		options := jsondoc.List(jsondoc.Get(questions[0], "options"))
 		if options == nil {
 			return []any{}
 		}
@@ -714,12 +714,12 @@ var zcodeUserInputInteraction = nativeInteractionSpec{
 		if choice.Answers != nil {
 			return map[string]any{"result": map[string]any{"action": "accept", "content": choice.Answers}}, nil
 		}
-		questions := listOf(getOf(params, "questions"))
+		questions := jsondoc.List(jsondoc.Get(params, "questions"))
 		if len(questions) != 1 {
 			return nil, &blockedError{message: "ZCODE_INTERACTION: an option answer needs exactly one question"}
 		}
-		for _, option := range listOf(getOf(questions[0], "options")) {
-			if proofcodec.ValuesEqual(getOf(option, "value"), choice.OptionID) {
+		for _, option := range jsondoc.List(jsondoc.Get(questions[0], "options")) {
+			if jsondoc.ValuesEqual(jsondoc.Get(option, "value"), choice.OptionID) {
 				return map[string]any{"result": map[string]any{
 					"action":  "accept",
 					"content": map[string]any{"answer": choice.OptionID}}}, nil
@@ -739,7 +739,7 @@ func newZcodeClient(launch map[string]any, workspace, directory string, environm
 	if err != nil {
 		return nil, err
 	}
-	z := &zcodeClient{executable: textOf(executableValue), script: textOf(launch["script"]), hostData: environment["ZCODE_DATA_BASE_DIR"], environment: environment, directory: directory}
+	z := &zcodeClient{executable: jsondoc.Text(executableValue), script: jsondoc.Text(launch["script"]), hostData: environment["ZCODE_DATA_BASE_DIR"], environment: environment, directory: directory}
 	z.client, err = newNativeClientWithEnv(nativeHooks{
 		transportPrefix: "ZCODE_TRANSPORT",
 		requestPrefix:   "ZCODE_NATIVE",
@@ -748,7 +748,7 @@ func newZcodeClient(launch map[string]any, workspace, directory string, environm
 		interactions:    zcodeInteractions,
 		classify: func(method string, value any, _ map[string]any) error {
 			if method == "runtime/capabilities" {
-				z.capabilitiesUnsupported = proofcodec.ValuesEqual(getOf(value, "code"), nativeUnsupportedMethod)
+				z.capabilitiesUnsupported = jsondoc.ValuesEqual(jsondoc.Get(value, "code"), nativeUnsupportedMethod)
 			}
 			return nil
 		},
@@ -797,12 +797,12 @@ func (z *zcodeClient) respond(method string, params any) (*nativeReply, error) {
 		// cannot reach a provider without it. When the host has no such
 		// credential the reply says so and the host reports the failure itself,
 		// so a missing credential is never laundered into a denied turn.
-		provider, _ := getOf(params, "providerId").(string)
+		provider, _ := jsondoc.Get(params, "providerId").(string)
 		// accountAccess carries the provider's family the same way the
 		// catalogue's access rules do; without it only an identity entry names
 		// the account.
-		accountType, _ := getOf(getOf(params, "accountAccess"), "accountType").(string)
-		secret, err := z.requestAuth(provider, accountType, textOf(getOf(getOf(params, "accountAccess"), "mode")))
+		accountType, _ := jsondoc.Get(jsondoc.Get(params, "accountAccess"), "accountType").(string)
+		secret, err := z.requestAuth(provider, accountType, jsondoc.Text(jsondoc.Get(jsondoc.Get(params, "accountAccess"), "mode")))
 		if secret == "" {
 			message := "ZCODE_LOGIN_REQUIRED: 登录已失效，请运行 zcode login 重新登录，或把 zcodeExecutable 设为 ZCode 桌面程序来使用套餐"
 			if z.signsIn {
@@ -832,11 +832,11 @@ func (z *zcodeClient) notification(message any) {
 	if event == nil {
 		return
 	}
-	if getOf(message, "method") == "state.updated" {
+	if jsondoc.Get(message, "method") == "state.updated" {
 		if z.settings == nil {
 			z.settings = map[string]any{}
 		}
-		maps.Copy(z.settings, objectOrEmpty(event["patch"]))
+		maps.Copy(z.settings, jsondoc.Object(event["patch"]))
 	}
 	z.events = append(z.events, event)
 }
@@ -851,7 +851,7 @@ func zcodeReference(value string) (map[string]any, error) {
 	if value == "" {
 		return nil, nil
 	}
-	decoded, err := decodeNativeJSON([]byte(value))
+	decoded, err := jsondoc.Decode([]byte(value))
 	if err != nil {
 		return nil, &blockedError{message: "ZCODE_CONFIG: a bound selection must name a provider and a model"}
 	}
@@ -868,8 +868,8 @@ func zcodeReference(value string) (map[string]any, error) {
 // selection the host does not report stays absent rather than being filled in
 // from its defaults.
 func zcodeSelectedModel(snapshot any) map[string]any {
-	settings := objectOrEmpty(getOf(snapshot, "settings"))
-	current, isObject := getOrOf(objectOrEmpty(getOf(settings, "model")), "current", nil).(map[string]any)
+	settings := jsondoc.Object(jsondoc.Get(snapshot, "settings"))
+	current, isObject := jsondoc.GetOr(jsondoc.Object(jsondoc.Get(settings, "model")), "current", nil).(map[string]any)
 	if !isObject {
 		return nil
 	}
@@ -889,17 +889,17 @@ func zcodeSelection(snapshot any) map[string]any {
 	model := zcodeSelectedModel(snapshot)
 	modelText := ""
 	if model != nil {
-		if encoded, err := proofcodec.CanonicalJSON(model); err == nil {
+		if encoded, err := jsondoc.CanonicalJSON(model); err == nil {
 			modelText = string(encoded)
 		}
 	}
-	settings := objectOrEmpty(getOf(snapshot, "settings"))
-	thought := objectOrEmpty(getOrOf(settings, "thoughtLevel", nil))
+	settings := jsondoc.Object(jsondoc.Get(snapshot, "settings"))
+	thought := jsondoc.Object(jsondoc.GetOr(settings, "thoughtLevel", nil))
 	// The effort is the host's own level name (a string the likes of "low"),
 	// or nothing: a host that reports no level -- or a value that is not a
 	// level name -- expresses no preference here.
 	effort := any("")
-	if current, isString := getOrOf(thought, "current", "").(string); isString && current != "" {
+	if current, isString := jsondoc.GetOr(thought, "current", "").(string); isString && current != "" {
 		effort = current
 	}
 	return map[string]any{"model": modelText, "reasoning_effort": effort}
@@ -908,8 +908,8 @@ func zcodeSelection(snapshot any) map[string]any {
 // zcodeAdvertisedModels is every exact reference the host currently
 // advertises to this client (advertised_models).
 func zcodeAdvertisedModels(snapshot any) []string {
-	settings := objectOrEmpty(getOf(snapshot, "settings"))
-	available := listOf(getOrOf(objectOrEmpty(getOf(settings, "model")), "available", []any{}))
+	settings := jsondoc.Object(jsondoc.Get(snapshot, "settings"))
+	available := jsondoc.List(jsondoc.GetOr(jsondoc.Object(jsondoc.Get(settings, "model")), "available", []any{}))
 	advertised := []string{}
 	for _, entry := range available {
 		object, isObject := entry.(map[string]any)
@@ -920,7 +920,7 @@ func zcodeAdvertisedModels(snapshot any) []string {
 		if !isDict || !sameKeySet(ref, []string{"providerId", "modelId"}) {
 			continue
 		}
-		encoded, err := proofcodec.CanonicalJSON(ref)
+		encoded, err := jsondoc.CanonicalJSON(ref)
 		if err != nil {
 			continue
 		}
@@ -934,16 +934,16 @@ func zcodeAdvertisedModels(snapshot any) []string {
 // object with options.reasoningLevel and refuses unadvertised levels. When the
 // host names no default, it selects the first advertised level.
 func zcodeAdvertisedReasoning(snapshot any, ref map[string]any) map[string]any {
-	settings := objectOrEmpty(getOf(snapshot, "settings"))
-	available := listOf(getOrOf(objectOrEmpty(getOf(settings, "model")), "available", []any{}))
+	settings := jsondoc.Object(jsondoc.Get(snapshot, "settings"))
+	available := jsondoc.List(jsondoc.GetOr(jsondoc.Object(jsondoc.Get(settings, "model")), "available", []any{}))
 	for _, entry := range available {
 		object, isObject := entry.(map[string]any)
-		if !isObject || !proofcodec.ValuesEqual(object["ref"], ref) {
+		if !isObject || !jsondoc.ValuesEqual(object["ref"], ref) {
 			continue
 		}
 		reasoning, _ := object["reasoning"].(map[string]any)
 		levels := []any{}
-		for _, level := range listOf(getOrOf(reasoning, "levels", nil)) {
+		for _, level := range jsondoc.List(jsondoc.GetOr(reasoning, "levels", nil)) {
 			levelObject, isDict := level.(map[string]any)
 			if !isDict {
 				continue
@@ -953,7 +953,7 @@ func zcodeAdvertisedReasoning(snapshot any, ref map[string]any) map[string]any {
 				levels = append(levels, value)
 			}
 		}
-		advertisedDefault := getOf(reasoning, "defaultLevel")
+		advertisedDefault := jsondoc.Get(reasoning, "defaultLevel")
 		chosen := any("")
 		switch {
 		case zcodeContainsValue(levels, advertisedDefault):
@@ -969,7 +969,7 @@ func zcodeAdvertisedReasoning(snapshot any, ref map[string]any) map[string]any {
 // zcodeContainsValue reports value membership in a decoded list.
 func zcodeContainsValue(values []any, want any) bool {
 	for _, value := range values {
-		if proofcodec.ValuesEqual(value, want) {
+		if jsondoc.ValuesEqual(value, want) {
 			return true
 		}
 	}
@@ -1020,11 +1020,11 @@ func zcodeBuiltinProviderRevision(catalogue string) (string, error) {
 	if err != nil {
 		return "", &blockedError{message: "ZCODE_ACCOUNT_CONFIG: cannot read the named provider catalogue " + resolved}
 	}
-	document, err := decodeNativeJSON(data)
+	document, err := jsondoc.Decode(data)
 	if err != nil {
 		return "", &blockedError{message: "ZCODE_ACCOUNT_CONFIG: cannot read the named provider catalogue " + resolved}
 	}
-	revision := getOf(document, "revision")
+	revision := jsondoc.Get(document, "revision")
 	isRevision := false
 	switch typed := revision.(type) {
 	case string:
@@ -1036,7 +1036,7 @@ func zcodeBuiltinProviderRevision(catalogue string) (string, error) {
 		return "", &blockedError{message: "ZCODE_ACCOUNT_CONFIG: the named provider catalogue has no revision: " + resolved}
 	}
 	sum := sha256.Sum256([]byte(resolved))
-	return fmt.Sprintf("zcode-builtin:%s:%s", textOf(revision), hex.EncodeToString(sum[:])), nil
+	return fmt.Sprintf("zcode-builtin:%s:%s", jsondoc.Text(revision), hex.EncodeToString(sum[:])), nil
 }
 
 // zcodeCatalogueAccountRules is every account provider the named catalogue
@@ -1046,11 +1046,11 @@ func zcodeCatalogueAccountRules(catalogue string) (map[string]any, error) {
 	if err != nil {
 		return nil, &blockedError{message: "ZCODE_ACCOUNT_CONFIG: cannot read provider rules from " + catalogue}
 	}
-	document, err := decodeNativeJSON(data)
+	document, err := jsondoc.Decode(data)
 	if err != nil {
 		return nil, &blockedError{message: "ZCODE_ACCOUNT_CONFIG: cannot read provider rules from " + catalogue}
 	}
-	rules, err := mustEntry(getOf(document, "config"), "providerConfigRules")
+	rules, err := mustEntry(jsondoc.Get(document, "config"), "providerConfigRules")
 	if err != nil {
 		return nil, &blockedError{message: "ZCODE_ACCOUNT_CONFIG: cannot read provider rules from " + catalogue}
 	}
@@ -1059,14 +1059,14 @@ func zcodeCatalogueAccountRules(catalogue string) (map[string]any, error) {
 		return nil, &blockedError{message: "ZCODE_ACCOUNT_CONFIG: cannot read provider rules from " + catalogue}
 	}
 	declared := map[string]any{}
-	for _, rule := range listOf(rules) {
+	for _, rule := range jsondoc.List(rules) {
 		object, isObject := rule.(map[string]any)
 		if !isObject {
 			continue
 		}
 		provider, isString := object["providerId"].(string)
-		access, isDict := getOrOf(objectOrEmpty(getOf(rule, "config")), "access", nil).(map[string]any)
-		if isString && provider != "" && isDict && proofcodec.ValuesEqual(access["type"], zcodeAccountAccessType) {
+		access, isDict := jsondoc.GetOr(jsondoc.Object(jsondoc.Get(rule, "config")), "access", nil).(map[string]any)
+		if isString && provider != "" && isDict && jsondoc.ValuesEqual(access["type"], zcodeAccountAccessType) {
 			declared[provider] = access
 		}
 	}
@@ -1089,7 +1089,7 @@ func zcodeHostSelectedAccountProvider(declared map[string]any, provisioned []str
 	settingPath := filepath.Join(home, ".zcode", "v2", zcodeSettingFile)
 	setting := any(nil)
 	if data, err := os.ReadFile(settingPath); err == nil {
-		setting, _ = decodeNativeJSON(data)
+		setting, _ = jsondoc.Decode(data)
 	}
 	settingObject, isObject := setting.(map[string]any)
 	if !isObject {
@@ -1101,15 +1101,15 @@ func zcodeHostSelectedAccountProvider(declared map[string]any, provisioned []str
 	}
 	kind := any(nil)
 	if plans, isDict := settingObject[zcodeSettingPlansKey].(map[string]any); isDict {
-		kind = getOf(objectOrEmpty(getOf(plans, family)), "kind")
+		kind = jsondoc.Get(jsondoc.Object(jsondoc.Get(plans, family)), "kind")
 	}
 	kindText, kindIsString := kind.(string)
 	if !kindIsString {
 		return "", nil
 	}
 	for _, provider := range provisioned {
-		access := objectOrEmpty(declared[provider])
-		if proofcodec.ValuesEqual(access[zcodeAccessFamilyKey], family) && proofcodec.ValuesEqual(access[zcodeAccessModeKey], kindText) {
+		access := jsondoc.Object(declared[provider])
+		if jsondoc.ValuesEqual(access[zcodeAccessFamilyKey], family) && jsondoc.ValuesEqual(access[zcodeAccessModeKey], kindText) {
 			return provider, nil
 		}
 	}
@@ -1223,8 +1223,8 @@ func zcodeProvisionedAccountProviders(known map[string]any, client *zcodeClient,
 		if !declared {
 			continue
 		}
-		family, _ := objectOrEmpty(access)[zcodeAccessFamilyKey].(string)
-		secret, err := client.requestAuth(provider, family, textOf(objectOrEmpty(access)[zcodeAccessModeKey]))
+		family, _ := jsondoc.Object(access)[zcodeAccessFamilyKey].(string)
+		secret, err := client.requestAuth(provider, family, jsondoc.Text(jsondoc.Object(access)[zcodeAccessModeKey]))
 		if err != nil && credentialFailure == nil && (wanted == "" || wanted == provider) {
 			credentialFailure = err
 		}
@@ -1248,7 +1248,7 @@ func zcodeAccountProviderConfiguration(catalogue string, wanted map[string]any, 
 	if err != nil {
 		return nil, err
 	}
-	named, _ := getOf(wanted, "providerId").(string)
+	named, _ := jsondoc.Get(wanted, "providerId").(string)
 	providers, credentialFailure := zcodeProvisionedAccountProviders(rules, client, named)
 	if credentialFailure != nil && (named != "" || !errors.Is(credentialFailure, errZcodeCredentialUnavailable)) {
 		return nil, credentialFailure
@@ -1315,7 +1315,7 @@ func zcodeDeliverAccountProviders(client *zcodeClient, catalogue string, wanted 
 	if delivered == nil {
 		return credentialFailure
 	}
-	configuration, _ := getOf(delivered, "configuration").(map[string]any)
+	configuration, _ := jsondoc.Get(delivered, "configuration").(map[string]any)
 	reply, err := client.request(zcodeAccountConfigMethod, configuration)
 	if err != nil {
 		return err
@@ -1324,13 +1324,13 @@ func zcodeDeliverAccountProviders(client *zcodeClient, catalogue string, wanted 
 	var status any
 	var count any
 	if isObject {
-		status = getOf(replyObject, "status")
-		count = getOf(replyObject, "providerCount")
+		status = jsondoc.Get(replyObject, "status")
+		count = jsondoc.Get(replyObject, "providerCount")
 	}
 	statusText, _ := status.(string)
 	if (statusText != "received" && statusText != "unchanged") ||
-		!proofcodec.ValuesEqual(count, len(listOf(getOf(delivered, "providers")))) {
-		embedded, err := proofcodec.CanonicalJSON(reply)
+		!jsondoc.ValuesEqual(count, len(jsondoc.List(jsondoc.Get(delivered, "providers")))) {
+		embedded, err := jsondoc.CanonicalJSON(reply)
 		if err != nil {
 			return err
 		}
@@ -1339,10 +1339,10 @@ func zcodeDeliverAccountProviders(client *zcodeClient, catalogue string, wanted 
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "account-provider.json"), map[string]any{
 		"catalogue":      catalogue,
-		"based_on":       getOf(delivered, "based_on"),
-		"providers":      getOf(delivered, "providers"),
-		"current":        getOf(delivered, "current"),
-		"current_source": getOf(delivered, "current_source"),
+		"based_on":       jsondoc.Get(delivered, "based_on"),
+		"providers":      jsondoc.Get(delivered, "providers"),
+		"current":        jsondoc.Get(delivered, "current"),
+		"current_source": jsondoc.Get(delivered, "current_source"),
 		"status":         status,
 		"provider_count": count,
 		"source":         "host credential index",
@@ -1356,17 +1356,17 @@ func zcodeDeliverAccountProviders(client *zcodeClient, catalogue string, wanted 
 
 // selectionSnapshot combines the session response with its reported updates.
 func (z *zcodeClient) selectionSnapshot(snapshot any) nativeSelectionSnapshot {
-	settings := maps.Clone(objectOrEmpty(getOf(snapshot, "settings")))
-	model := maps.Clone(objectOrEmpty(settings["model"]))
+	settings := maps.Clone(jsondoc.Object(jsondoc.Get(snapshot, "settings")))
+	model := maps.Clone(jsondoc.Object(settings["model"]))
 	maps.Copy(settings, z.settings)
-	updatedModel := maps.Clone(objectOrEmpty(settings["model"]))
+	updatedModel := maps.Clone(jsondoc.Object(settings["model"]))
 	// session/read and state.updated expose only the selected model. Keep
 	// session/create's complete catalogue while the default arrives.
 	if available, reported := model["available"]; reported {
 		updatedModel["available"] = available
 	}
 	settings["model"] = updatedModel
-	objectOrEmpty(snapshot)["settings"] = settings
+	jsondoc.Object(snapshot)["settings"] = settings
 	_, currentReported := updatedModel["current"]
 	_, availableReported := updatedModel["available"]
 	return nativeSelectionSnapshot{current: nativeSelectionString(zcodeSelection(snapshot)["model"]), currentReported: currentReported,
@@ -1385,19 +1385,19 @@ func (z *zcodeClient) awaitSelection(snapshot any) error {
 			if err != nil {
 				return false, err
 			}
-			if !proofcodec.ValuesEqual(getOf(getOf(readback, "session"), "sessionId"), z.identity) {
+			if !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(readback, "session"), "sessionId"), z.identity) {
 				return false, &blockedError{message: "ZCODE_BINDING: missing or changed identity"}
 			}
 			if z.settings == nil {
 				z.settings = map[string]any{}
 			}
-			maps.Copy(z.settings, objectOrEmpty(getOf(readback, "settings")))
+			maps.Copy(z.settings, jsondoc.Object(jsondoc.Get(readback, "settings")))
 			return true, nil
 		}
 		message, err := z.client.receive(wait)
-		params := getOf(message, "params")
-		return getOf(message, "method") == "state.updated" && getOf(params, "scope") == "session" &&
-			getOf(params, "sessionId") == z.identity, err
+		params := jsondoc.Get(message, "params")
+		return jsondoc.Get(message, "method") == "state.updated" && jsondoc.Get(params, "scope") == "session" &&
+			jsondoc.Get(params, "sessionId") == z.identity, err
 	})
 }
 
@@ -1411,7 +1411,7 @@ func (z *zcodeClient) awaitSelection(snapshot any) error {
 func (z *zcodeClient) applySelection(snapshot any, wanted map[string]any, effort string) (map[string]any, error) {
 	configured := zcodeSelection(snapshot)
 	if wanted != nil {
-		wantedJSON, err := proofcodec.CanonicalJSON(wanted)
+		wantedJSON, err := jsondoc.CanonicalJSON(wanted)
 		if err != nil {
 			return nil, err
 		}
@@ -1419,7 +1419,7 @@ func (z *zcodeClient) applySelection(snapshot any, wanted map[string]any, effort
 		if _, err := nativeSelectionReady(z.selectionSnapshot(snapshot), wantedText); err != nil {
 			return nil, &blockedError{message: "ZCODE_CONFIG: requested exact provider/model is not advertised; no fallback"}
 		}
-		if textOf(configured["model"]) != wantedText {
+		if jsondoc.Text(configured["model"]) != wantedText {
 			changed, err := z.request("session/setModel", map[string]any{
 				"sessionId":                  z.identity,
 				"model":                      zcodeBoundModel(snapshot, wanted, effort),
@@ -1430,17 +1430,17 @@ func (z *zcodeClient) applySelection(snapshot any, wanted map[string]any, effort
 			}
 			// The readback the host confirms with: a settings block with
 			// entries. An absent or empty one keeps the snapshot's selection.
-			if settings, isObject := getOf(changed, "settings").(map[string]any); isObject && len(settings) > 0 {
+			if settings, isObject := jsondoc.Get(changed, "settings").(map[string]any); isObject && len(settings) > 0 {
 				configured = zcodeSelection(changed)
 			}
-			if textOf(configured["model"]) != wantedText {
+			if jsondoc.Text(configured["model"]) != wantedText {
 				return nil, &blockedError{message: "ZCODE_CONFIG: requested selection was not applied"}
 			}
 		}
 	} else if configured["model"] == "" {
 		return nil, &blockedError{message: "ZCODE_CONFIG: native selected model missing"}
 	}
-	if effort != "" && !proofcodec.ValuesEqual(configured["reasoning_effort"], effort) {
+	if effort != "" && !jsondoc.ValuesEqual(configured["reasoning_effort"], effort) {
 		changed, err := z.request("session/setThoughtLevel", map[string]any{
 			"sessionId":                  z.identity,
 			"thoughtLevel":               effort,
@@ -1450,10 +1450,10 @@ func (z *zcodeClient) applySelection(snapshot any, wanted map[string]any, effort
 			return nil, err
 		}
 		// The readback the host confirms with: a settings block with entries.
-		if settings, isObject := getOf(changed, "settings").(map[string]any); isObject && len(settings) > 0 {
+		if settings, isObject := jsondoc.Get(changed, "settings").(map[string]any); isObject && len(settings) > 0 {
 			configured = zcodeSelection(changed)
 		}
-		if !proofcodec.ValuesEqual(configured["reasoning_effort"], effort) {
+		if !jsondoc.ValuesEqual(configured["reasoning_effort"], effort) {
 			return nil, &blockedError{message: "ZCODE_CONFIG: reasoning setting was not applied"}
 		}
 	}
@@ -1463,9 +1463,9 @@ func (z *zcodeClient) applySelection(snapshot any, wanted map[string]any, effort
 // zcodeHandshake checks the agreed protocol and renders an incompatible
 // protocol body as canonical JSON.
 func zcodeHandshake(snapshot any) (map[string]any, error) {
-	protocol := objectOrEmpty(getOf(snapshot, "protocol"))
-	if !proofcodec.ValuesEqual(protocol["name"], zcodeProtocolName) || !proofcodec.ValuesEqual(protocol["version"], zcodeProtocolVersion) {
-		embedded, err := proofcodec.CanonicalJSON(protocol)
+	protocol := jsondoc.Object(jsondoc.Get(snapshot, "protocol"))
+	if !jsondoc.ValuesEqual(protocol["name"], zcodeProtocolName) || !jsondoc.ValuesEqual(protocol["version"], zcodeProtocolVersion) {
+		embedded, err := jsondoc.CanonicalJSON(protocol)
 		if err != nil {
 			return nil, err
 		}
@@ -1507,11 +1507,11 @@ func newZcodeTurnEvidence(identity, inputID, acknowledgement any) *zcodeTurnEvid
 }
 
 func (t *zcodeTurnEvidence) accept(acknowledgement any) {
-	if getOf(acknowledgement, "accepted") != true || !proofcodec.ValuesEqual(getOf(acknowledgement, "sessionId"), t.identity) {
+	if jsondoc.Get(acknowledgement, "accepted") != true || !jsondoc.ValuesEqual(jsondoc.Get(acknowledgement, "sessionId"), t.identity) {
 		return
 	}
 	t.ack = acknowledgement
-	if revision, ok := zcodeRevision(getOf(acknowledgement, "stateRevision")); ok {
+	if revision, ok := zcodeRevision(jsondoc.Get(acknowledgement, "stateRevision")); ok {
 		t.revision = revision
 		t.promptActive = t.end == nil
 	}
@@ -1527,13 +1527,13 @@ func zcodeRevision(value any) (int64, bool) {
 }
 
 func (t *zcodeTurnEvidence) observe(event map[string]any) error {
-	if getOf(event, "scope") == "session" {
-		revision, ok := zcodeRevision(getOf(event, "revision"))
+	if jsondoc.Get(event, "scope") == "session" {
+		revision, ok := zcodeRevision(jsondoc.Get(event, "revision"))
 		if t.revision < 0 || !ok || revision <= t.revision {
 			return nil
 		}
 		t.revision = revision
-		reason := getOf(event, "reason")
+		reason := jsondoc.Get(event, "reason")
 		if t.end != nil && (reason == "prompt_failed" || reason == "prompt_completed") {
 			t.released = true
 			return nil
@@ -1543,13 +1543,13 @@ func (t *zcodeTurnEvidence) observe(event map[string]any) error {
 		}
 		switch reason {
 		case "prompt_failed":
-			return &blockedError{message: fmt.Sprintf("ZCODE_EXECUTION: prompt_failed for input %s in session %s at revision %d; host supplied no error detail", textOf(t.inputID), textOf(t.identity), revision), host: true}
+			return &blockedError{message: fmt.Sprintf("ZCODE_EXECUTION: prompt_failed for input %s in session %s at revision %d; host supplied no error detail", jsondoc.Text(t.inputID), jsondoc.Text(t.identity), revision), host: true}
 		case "prompt_started", "prompt_completed":
 			t.promptActive = false
 		}
 		return nil
 	}
-	value, ok := zcodeRevision(getOf(event, "seq"))
+	value, ok := zcodeRevision(jsondoc.Get(event, "seq"))
 	if !ok {
 		return &blockedError{message: "ZCODE_BINDING: invalid sequence"}
 	}
@@ -1557,8 +1557,8 @@ func (t *zcodeTurnEvidence) observe(event map[string]any) error {
 		return nil
 	}
 	t.seq = value
-	payload := objectOrEmpty(getOf(event, "payload"))
-	if !proofcodec.ValuesEqual(getOf(payload, "inputId"), t.inputID) {
+	payload := jsondoc.Object(jsondoc.Get(event, "payload"))
+	if !jsondoc.ValuesEqual(jsondoc.Get(payload, "inputId"), t.inputID) {
 		return nil
 	}
 	eventType, err := mustEntry(event, "type")
@@ -1566,7 +1566,7 @@ func (t *zcodeTurnEvidence) observe(event map[string]any) error {
 		return err
 	}
 	if eventType == "turn.started" {
-		id := nativeSelectionString(getOf(event, "turnId"))
+		id := nativeSelectionString(jsondoc.Get(event, "turnId"))
 		if t.turn != "" || id == "" {
 			return &blockedError{message: "ZCODE_BINDING: duplicate/missing start"}
 		}
@@ -1576,7 +1576,7 @@ func (t *zcodeTurnEvidence) observe(event map[string]any) error {
 		t.turn = id
 	}
 	if eventType == "turn.failed" || eventType == "turn.completed" {
-		if t.turn == "" || !proofcodec.ValuesEqual(t.turn, getOf(event, "turnId")) || t.end != nil {
+		if t.turn == "" || !jsondoc.ValuesEqual(t.turn, jsondoc.Get(event, "turnId")) || t.end != nil {
 			return &blockedError{message: "ZCODE_BINDING: terminal mismatch"}
 		}
 		t.promptActive = false
@@ -1586,14 +1586,14 @@ func (t *zcodeTurnEvidence) observe(event map[string]any) error {
 }
 
 func (t *zcodeTurnEvidence) terminalError() error {
-	payload := objectOrEmpty(getOf(t.end, "payload"))
-	if getOf(t.end, "type") == "turn.completed" && getOf(payload, "resultType") == "success" {
+	payload := jsondoc.Object(jsondoc.Get(t.end, "payload"))
+	if jsondoc.Get(t.end, "type") == "turn.completed" && jsondoc.Get(payload, "resultType") == "success" {
 		return nil
 	}
 	if malformed := nativeModelOutputFailure("ZCODE", payload); malformed != nil {
 		return malformed
 	}
-	return &blockedError{message: "ZCODE_EXECUTION: turn failed: " + textOf(payload)}
+	return &blockedError{message: "ZCODE_EXECUTION: turn failed: " + jsondoc.Text(payload)}
 }
 
 func zcodeUsageSource(directory, identity string, request any) (string, error) {
@@ -1612,7 +1612,7 @@ func zcodeWriteUsage(directory string, turns []*zcodeTurnEvidence) (string, erro
 		if turn.end == nil || turn.ack == nil {
 			return "", &blockedError{message: "ZCODE_RESULT: matching native usage terminal is missing"}
 		}
-		body, err := proofcodec.CanonicalBody(turn.end)
+		body, err := jsondoc.CanonicalBody(turn.end)
 		if err != nil {
 			return "", err
 		}
@@ -1642,7 +1642,7 @@ func zcodeObserve(directory string, services ExecutionServices) (map[string]any,
 	if err := turn.terminalError(); err != nil {
 		return nil, err
 	}
-	endPayload := objectOrEmpty(getOf(turn.end, "payload"))
+	endPayload := jsondoc.Object(jsondoc.Get(turn.end, "payload"))
 	scope, err := zcodeSemanticTurn(directory, turn)
 	if err != nil {
 		return nil, err
@@ -1660,23 +1660,23 @@ func zcodeObserve(directory string, services ExecutionServices) (map[string]any,
 		"input_id":       turn.inputID,
 		"selection":      selection,
 		"transcript":     transcript,
-		"usage_evidence": getOf(endPayload, "usage"),
+		"usage_evidence": jsondoc.Get(endPayload, "usage"),
 	}, services)
 }
 
 func zcodeContinuationBinding(request any) (map[string]any, error) {
-	handle := getOf(request, "continuation")
+	handle := jsondoc.Get(request, "continuation")
 	if handle == nil {
 		return nil, nil
 	}
-	value := objectOrEmpty(getOf(handle, "payload"))
+	value := jsondoc.Object(jsondoc.Get(handle, "payload"))
 	selection := value["selection"]
-	_, effortReported := getOf(selection, "reasoning_effort").(string)
+	_, effortReported := jsondoc.Get(selection, "reasoning_effort").(string)
 	mode := nativeSelectionString(value["permissionMode"])
-	if getOf(getOf(request, "engine"), "execution") == nil || nativeSelectionString(getOf(request, "sourceResult")) == "" ||
-		getOf(handle, "provider") != host.ZCode || nativeSelectionString(value["sessionId"]) == "" ||
+	if jsondoc.Get(jsondoc.Get(request, "engine"), "execution") == nil || nativeSelectionString(jsondoc.Get(request, "sourceResult")) == "" ||
+		jsondoc.Get(handle, "provider") != host.ZCode || nativeSelectionString(value["sessionId"]) == "" ||
 		nativeSelectionString(value["inputId"]) == "" || nativeSelectionString(value["turnId"]) == "" ||
-		!filepath.IsAbs(nativeSelectionString(value["workspace"])) || nativeSelectionString(getOf(selection, "model")) == "" ||
+		!filepath.IsAbs(nativeSelectionString(value["workspace"])) || nativeSelectionString(jsondoc.Get(selection, "model")) == "" ||
 		!effortReported || mode != "" && !slices.Contains(zcodePermissionModes, mode) {
 		return nil, &blockedError{message: "ZCODE_BINDING: continuation requires its issued original session, input, turn, workspace and configuration"}
 	}
@@ -1696,16 +1696,16 @@ func zcodeContinuationEvidence(directory, identity string) (workflow.NativeHandl
 	if err != nil {
 		return workflow.NativeHandle{}, err
 	}
-	selection := getOf(start, "selection")
+	selection := jsondoc.Get(start, "selection")
 	ack := turn.ack
-	workspace := nativeSelectionString(getOf(start, "workspace"))
-	acknowledgement := getOf(start, "acknowledgement")
+	workspace := nativeSelectionString(jsondoc.Get(start, "workspace"))
+	acknowledgement := jsondoc.Get(start, "acknowledgement")
 	nativeWorkspace := zcodeAcknowledgedWorkspace(acknowledgement)
 	if err := zcodeVerifyStart(nil, acknowledgement, identity); err != nil {
 		return workflow.NativeHandle{}, err
 	}
-	if turn.end == nil || turn.identity != identity || getOf(start, "identity") != identity || getOf(ack, "accepted") != true ||
-		getOf(ack, "sessionId") != identity || !proofcodec.ValuesEqual(getOf(binding, "selection"), selection) ||
+	if turn.end == nil || turn.identity != identity || jsondoc.Get(start, "identity") != identity || jsondoc.Get(ack, "accepted") != true ||
+		jsondoc.Get(ack, "sessionId") != identity || !jsondoc.ValuesEqual(jsondoc.Get(binding, "selection"), selection) ||
 		!filepath.IsAbs(nativeWorkspace) || resolveNativePath(nativeWorkspace) != workspace {
 		return workflow.NativeHandle{}, &blockedError{message: "ZCODE_BINDING: continuation differs from the original acknowledged turn and configuration"}
 	}
@@ -1714,7 +1714,7 @@ func zcodeContinuationEvidence(directory, identity string) (workflow.NativeHandl
 	}
 	body, err := json.Marshal(map[string]any{
 		"sessionId": identity, "inputId": turn.inputID, "turnId": turn.turn,
-		"workspace": workspace, "selection": selection, "permissionMode": getOf(binding, "permission_mode"),
+		"workspace": workspace, "selection": selection, "permissionMode": jsondoc.Get(binding, "permission_mode"),
 	})
 	return workflow.NativeHandle{Provider: host.ZCode, Payload: body}, err
 }
@@ -1737,7 +1737,7 @@ func zcodeExecute(request any, directory string, probe bool, services ExecutionS
 	defer session.close()
 	if probe {
 		result, err := session.probeResult(req.binding)
-		if err == nil && getOf(request, "selection_options") == true {
+		if err == nil && jsondoc.Get(request, "selection_options") == true {
 			result["selection_options"] = zcodeSelectionOptions(session.snapshot)
 		}
 		return result, err
@@ -1763,23 +1763,23 @@ func zcodeSelectionOptions(snapshot any) host.SelectionCatalogue {
 		permission.Choices = append(permission.Choices, host.SelectionOptionValue{Value: mode, Label: mode})
 	}
 	catalogue.Options = append(catalogue.Options, permission)
-	for _, entry := range listOf(getOf(getOf(getOf(snapshot, "settings"), "model"), "available")) {
-		ref, ok := getOf(entry, "ref").(map[string]any)
+	for _, entry := range jsondoc.List(jsondoc.Get(jsondoc.Get(jsondoc.Get(snapshot, "settings"), "model"), "available")) {
+		ref, ok := jsondoc.Get(entry, "ref").(map[string]any)
 		if !ok {
 			continue
 		}
-		encoded, err := proofcodec.CanonicalJSON(ref)
+		encoded, err := jsondoc.CanonicalJSON(ref)
 		if err != nil {
 			continue
 		}
-		option := host.ModelOption{Value: string(encoded), Label: nativeSelectionString(getOf(entry, "name"))}
+		option := host.ModelOption{Value: string(encoded), Label: nativeSelectionString(jsondoc.Get(entry, "name"))}
 		if option.Label == "" {
-			option.Label = nativeSelectionString(getOf(entry, "label"))
+			option.Label = nativeSelectionString(jsondoc.Get(entry, "label"))
 		}
 
 		reasoning := zcodeAdvertisedReasoning(snapshot, ref)
-		option.Efforts = nativeStringValues(getOf(reasoning, "levels"), "")
-		option.DefaultEffort = nativeSelectionString(getOf(reasoning, "default"))
+		option.Efforts = jsondoc.Strings(jsondoc.Get(reasoning, "levels"), "")
+		option.DefaultEffort = nativeSelectionString(jsondoc.Get(reasoning, "default"))
 
 		catalogue.Models = append(catalogue.Models, option)
 	}
@@ -1807,13 +1807,13 @@ func zcodeParseRequest(request any, directory string) (zcodeRequest, error) {
 	if err != nil {
 		return zcodeRequest{}, err
 	}
-	req := zcodeRequest{nativeDispatch: dispatch, selectionOptions: getOf(request, "selection_options") == true}
-	modelValue, _ := getOrOf(request, "model", "").(string)
+	req := zcodeRequest{nativeDispatch: dispatch, selectionOptions: jsondoc.Get(request, "selection_options") == true}
+	modelValue, _ := jsondoc.GetOr(request, "model", "").(string)
 	req.wanted, err = zcodeReference(modelValue)
 	if err != nil {
 		return zcodeRequest{}, err
 	}
-	req.effort, _ = getOrOf(request, "reasoning_effort", "").(string)
+	req.effort, _ = jsondoc.GetOr(request, "reasoning_effort", "").(string)
 	// Approval mode is independent of the issued workspace/tool admission.
 	req.wantedMode = requestOption(request, "permission_mode")
 	req.continuation, err = zcodeContinuationBinding(request)
@@ -1823,13 +1823,13 @@ func zcodeParseRequest(request any, directory string) (zcodeRequest, error) {
 	if req.continuation != nil {
 		workspace := nativeSelectionString(req.continuation["workspace"])
 		selection := req.continuation["selection"]
-		model, err := zcodeReference(nativeSelectionString(getOf(selection, "model")))
+		model, err := zcodeReference(nativeSelectionString(jsondoc.Get(selection, "model")))
 		if err != nil {
 			return zcodeRequest{}, err
 		}
-		effort, _ := getOf(selection, "reasoning_effort").(string)
+		effort, _ := jsondoc.Get(selection, "reasoning_effort").(string)
 		if resolveNativePath(workspace) != req.workspace ||
-			req.wanted != nil && !proofcodec.ValuesEqual(req.wanted, model) ||
+			req.wanted != nil && !jsondoc.ValuesEqual(req.wanted, model) ||
 			req.effort != "" && req.effort != effort {
 			return zcodeRequest{}, &blockedError{message: "ZCODE_BINDING: continuation differs from the original workspace or model selection"}
 		}
@@ -1894,7 +1894,7 @@ func zcodeOpenSession(req zcodeRequest, directory string, probe bool) (*zcodeSes
 		params["mcpServers"] = []any{server}
 		if !nativeCommands(req.request) {
 			tools := zcodeManagedTools
-			if signedGrant(req.request).ControllerCommands() && getOf(req.request, "nativeCommands") == true {
+			if signedGrant(req.request).ControllerCommands() && jsondoc.Get(req.request, "nativeCommands") == true {
 				tools = append(slices.Clone(tools), taskToolPrefix+nativeCommandTool)
 			}
 			params["toolAllowlist"] = tools
@@ -1907,7 +1907,7 @@ func zcodeOpenSession(req zcodeRequest, directory string, probe bool) (*zcodeSes
 	if err != nil {
 		return nil, err
 	}
-	client, err := newZcodeClient(objectOrEmpty(launch), req.workspace, directory, zcodeLaunchEnvironment(req.binding))
+	client, err := newZcodeClient(jsondoc.Object(launch), req.workspace, directory, zcodeLaunchEnvironment(req.binding))
 	if err != nil {
 		return nil, err
 	}
@@ -1928,7 +1928,7 @@ func zcodeOpenSession(req zcodeRequest, directory string, probe bool) (*zcodeSes
 		if err != nil && (catalogue != "" || !client.capabilitiesUnsupported) {
 			return nil, err
 		}
-		s.independentPlanState = getOf(capabilities, "independentPlanState") == true
+		s.independentPlanState = jsondoc.Get(capabilities, "independentPlanState") == true
 	}
 	var credentialFailure error
 	if catalogue != "" {
@@ -1950,7 +1950,7 @@ func zcodeOpenSession(req zcodeRequest, directory string, probe bool) (*zcodeSes
 		return nil, err
 	}
 	s.protocol = protocol
-	sessionIdentity, _ := getOrOf(objectOrEmpty(getOf(snapshot, "session")), "sessionId", "").(string)
+	sessionIdentity, _ := jsondoc.GetOr(jsondoc.Object(jsondoc.Get(snapshot, "session")), "sessionId", "").(string)
 	if sessionIdentity == "" || req.continuation != nil && sessionIdentity != req.continuation["sessionId"] {
 		return nil, &blockedError{message: "ZCODE_BINDING: missing or changed identity"}
 	}
@@ -1972,14 +1972,14 @@ func zcodeOpenSession(req zcodeRequest, directory string, probe bool) (*zcodeSes
 		if err != nil {
 			return nil, err
 		}
-		if req.continuation != nil && !proofcodec.ValuesEqual(req.continuation["selection"], configured) {
+		if req.continuation != nil && !jsondoc.ValuesEqual(req.continuation["selection"], configured) {
 			return nil, &blockedError{message: "ZCODE_CONFIG: resumed session differs from the original model and reasoning"}
 		}
 		s.configured = configured
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{
 		"identity": s.identity, "provider": "zcode", "workspace": req.workspace, "selection": s.configured,
-		"acknowledgement": map[string]any{"protocol": s.protocol, "session": getOf(snapshot, "session")},
+		"acknowledgement": map[string]any{"protocol": s.protocol, "session": jsondoc.Get(snapshot, "session")},
 	}); err != nil {
 		return nil, err
 	}
@@ -2009,7 +2009,7 @@ func (s *zcodeSession) probeResult(binding map[string]any) (map[string]any, erro
 	}
 	mcpAuth := "not_verified"
 	for _, interaction := range interactions {
-		if textOf(getOf(objectOrEmpty(interaction), "status")) == "official_auth_unavailable" {
+		if jsondoc.Text(jsondoc.Get(jsondoc.Object(interaction), "status")) == "official_auth_unavailable" {
 			mcpAuth = "unavailable"
 			break
 		}
@@ -2038,7 +2038,7 @@ func (s *zcodeSession) prepareTurn(req zcodeRequest) error {
 	if err != nil {
 		return err
 	}
-	if !proofcodec.ValuesEqual(getOf(subscribed, "sessionId"), s.identity) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(subscribed, "sessionId"), s.identity) {
 		return &blockedError{message: "ZCODE_BINDING: subscription identity differs"}
 	}
 	permissionMode := ""
@@ -2079,7 +2079,7 @@ func (s *zcodeSession) readPermissionMode(workspace, wanted string) (string, err
 			return "", err
 		}
 	}
-	mode, _ := getOf(getOf(getOf(readback, "settings"), "mode"), "current").(string)
+	mode, _ := jsondoc.Get(jsondoc.Get(jsondoc.Get(readback, "settings"), "mode"), "current").(string)
 	if s.independentPlanState {
 		var err error
 		mode, err = s.readIndependentPermission(workspace)
@@ -2106,10 +2106,10 @@ func (s *zcodeSession) readIndependentPermission(workspace string) (mode string,
 		return "", err
 	}
 	badProof := &blockedError{message: "ZCODE_CONFIG: original independent permission state is unavailable"}
-	ack := getOf(reply, "ack")
-	subscription, _ := getOf(ack, "subscriptionId").(string)
-	epoch, _ := getOf(ack, "logEpoch").(string)
-	if subscription == "" || epoch == "" || getOf(ack, "mode") != "snapshot" {
+	ack := jsondoc.Get(reply, "ack")
+	subscription, _ := jsondoc.Get(ack, "subscriptionId").(string)
+	epoch, _ := jsondoc.Get(ack, "logEpoch").(string)
+	if subscription == "" || epoch == "" || jsondoc.Get(ack, "mode") != "snapshot" {
 		return "", badProof
 	}
 	owner["subscriptionId"] = subscription
@@ -2130,23 +2130,23 @@ func (s *zcodeSession) readIndependentPermission(workspace string) (mode string,
 		if err != nil {
 			return "", err
 		}
-		if getOf(notification, "method") != "v4/conversation/frame" {
+		if jsondoc.Get(notification, "method") != "v4/conversation/frame" {
 			continue
 		}
-		wire := getOf(notification, "params")
-		frame := getOf(wire, "frame")
-		payload := getOf(frame, "payload")
-		snapshot := getOf(payload, "snapshot")
-		if getOf(wire, "topic") != topic || getOf(wire, "subscriptionId") != subscription ||
-			!proofcodec.ValuesEqual(getOf(wire, "wireVersion"), 3) ||
-			getOf(wire, "kind") != "complete" || getOf(wire, "deliveryKind") != "initial" ||
-			getOf(frame, "topic") != topic || getOf(frame, "subscriptionId") != subscription ||
-			getOf(payload, "kind") != "snapshot" || getOf(snapshot, "sessionId") != s.identity || getOf(snapshot, "logEpoch") != epoch {
+		wire := jsondoc.Get(notification, "params")
+		frame := jsondoc.Get(wire, "frame")
+		payload := jsondoc.Get(frame, "payload")
+		snapshot := jsondoc.Get(payload, "snapshot")
+		if jsondoc.Get(wire, "topic") != topic || jsondoc.Get(wire, "subscriptionId") != subscription ||
+			!jsondoc.ValuesEqual(jsondoc.Get(wire, "wireVersion"), 3) ||
+			jsondoc.Get(wire, "kind") != "complete" || jsondoc.Get(wire, "deliveryKind") != "initial" ||
+			jsondoc.Get(frame, "topic") != topic || jsondoc.Get(frame, "subscriptionId") != subscription ||
+			jsondoc.Get(payload, "kind") != "snapshot" || jsondoc.Get(snapshot, "sessionId") != s.identity || jsondoc.Get(snapshot, "logEpoch") != epoch {
 			return "", badProof
 		}
-		config := getOf(snapshot, "config")
-		base, _ := getOf(config, "mode").(string)
-		plan, reported := getOf(config, "planEnabled").(bool)
+		config := jsondoc.Get(snapshot, "config")
+		base, _ := jsondoc.Get(config, "mode").(string)
+		plan, reported := jsondoc.Get(config, "planEnabled").(bool)
 		if base == "" || base == "plan" || !reported {
 			return "", badProof
 		}
@@ -2172,7 +2172,7 @@ func (s *zcodeSession) sendTurn(request any) error {
 	if err != nil {
 		return err
 	}
-	return s.sendInput(prompt, nativeSelectionString(getOf(binding, "previousTurn")))
+	return s.sendInput(prompt, nativeSelectionString(jsondoc.Get(binding, "previousTurn")))
 }
 
 func (s *zcodeSession) sendInput(prompt, previous string) error {
@@ -2191,8 +2191,8 @@ func (s *zcodeSession) sendInput(prompt, previous string) error {
 	if err != nil {
 		return err
 	}
-	if getOf(binding, "inputId") == s.inputID {
-		objectOrEmpty(binding)["sendAcknowledgement"] = ack
+	if jsondoc.Get(binding, "inputId") == s.inputID {
+		jsondoc.Object(binding)["sendAcknowledgement"] = ack
 		return writeAtomicJSON(filepath.Join(s.directory, "native-source.json"), binding)
 	}
 	return nil
@@ -2215,7 +2215,7 @@ func (s *zcodeSession) awaitTurn(onStart func() error) error {
 func (s *zcodeSession) consumeTurnEvents(onStart func() error) error {
 	for index, event := range s.client.events {
 		s.client.events[index] = nil
-		if !proofcodec.ValuesEqual(getOf(event, "sessionId"), s.identity) {
+		if !jsondoc.ValuesEqual(jsondoc.Get(event, "sessionId"), s.identity) {
 			return &blockedError{message: "ZCODE_BINDING: event from another session"}
 		}
 		started := s.turn.turn != ""
@@ -2236,7 +2236,7 @@ func (s *zcodeSession) consumeTurnEvents(onStart func() error) error {
 
 // zcodeVerifyStart checks the original session acknowledgement and protocol.
 func zcodeVerifyStart(request, acknowledgement any, identity string) error {
-	if getOf(getOf(acknowledgement, "session"), "sessionId") != identity {
+	if jsondoc.Get(jsondoc.Get(acknowledgement, "session"), "sessionId") != identity {
 		return fmt.Errorf("native session acknowledgement differs")
 	}
 	if _, err := zcodeHandshake(acknowledgement); err != nil {
@@ -2254,25 +2254,25 @@ func zcodeVerifyContinuationStart(continuation map[string]any, acknowledgement a
 		return nil
 	}
 	workspace := zcodeAcknowledgedWorkspace(acknowledgement)
-	if identity != continuation["sessionId"] || !filepath.IsAbs(workspace) || resolveNativePath(workspace) != resolveNativePath(textOf(continuation["workspace"])) {
+	if identity != continuation["sessionId"] || !filepath.IsAbs(workspace) || resolveNativePath(workspace) != resolveNativePath(jsondoc.Text(continuation["workspace"])) {
 		return &blockedError{message: "ZCODE_BINDING: resumed session or workspace differs from its original"}
 	}
 	return nil
 }
 
 func zcodeAcknowledgedWorkspace(acknowledgement any) string {
-	return nativeSelectionString(getOf(getOf(getOf(acknowledgement, "session"), "workspace"), "workspacePath"))
+	return nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(acknowledgement, "session"), "workspace"), "workspacePath"))
 }
 
 func zcodeRootEvent(message, identity any) map[string]any {
 	if identity == nil || identity == "" {
 		return nil
 	}
-	event, ok := getOf(message, "params").(map[string]any)
-	if !ok || !proofcodec.ValuesEqual(event["sessionId"], identity) {
+	event, ok := jsondoc.Get(message, "params").(map[string]any)
+	if !ok || !jsondoc.ValuesEqual(event["sessionId"], identity) {
 		return nil
 	}
-	switch getOf(message, "method") {
+	switch jsondoc.Get(message, "method") {
 	case "session/event":
 		return event
 	case "state.updated":

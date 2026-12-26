@@ -15,18 +15,18 @@ import (
 	"time"
 
 	"formal-gates/internal/app"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 const workflowConfirmationURI = "ui://formal-gates/workflow-confirmation.html"
-const workflowConfirmationReceiptTool = harness.NativeConfirmationReceiptTool
+const workflowConfirmationReceiptTool = mcp.NativeConfirmationReceiptTool
 const workflowConfirmationMetadata = "formal-gates/confirmation"
 
 //go:embed workflow_confirmation.html
 var workflowConfirmationHTML string
 
-func workflowConfirmationApp() *harness.MCPApp {
+func workflowConfirmationApp() *mcp.App {
 	tools := confirmationTools()
 	for _, entry := range tools {
 		tool := entry.(map[string]any)
@@ -37,7 +37,7 @@ func workflowConfirmationApp() *harness.MCPApp {
 			}
 		}
 	}
-	return &harness.MCPApp{
+	return &mcp.App{
 		Client: "codex-mcp-client", URI: workflowConfirmationURI, HTML: workflowConfirmationHTML,
 		Tools: append(tools, map[string]any{
 			"name": workflowConfirmationReceiptTool, "description": "Continue the original confirmation after its body is visible.",
@@ -245,14 +245,14 @@ func (receipts *workflowInlineReceipts) release(receipt *workflowInlineReceipt) 
 	}
 }
 
-func (receipts *workflowInlineReceipts) forward(ctx context.Context, channel *harness.HostChannel, view *workflowInlineDisplay, name string, arguments, metadata json.RawMessage, caller host.Call) error {
+func (receipts *workflowInlineReceipts) forward(ctx context.Context, channel *mcp.HostChannel, view *workflowInlineDisplay, name string, arguments, metadata json.RawMessage, caller host.Call) error {
 	receipt, fresh := receipts.reserve(view, name, arguments, metadata, caller, false, true)
 	if !fresh {
 		return nil
 	}
 	delivery, cancel := context.WithTimeout(ctx, serveLivenessPingTimeout)
 	defer cancel()
-	result, err := channel.Forward(delivery, harness.NativeConfirmationDisplay, map[string]string{
+	result, err := channel.Forward(delivery, mcp.NativeConfirmationDisplay, map[string]string{
 		"session": caller.Session, "receipt": receipt.token, "body": receipt.body,
 	})
 	var ack struct{ OK bool }
@@ -266,7 +266,7 @@ func (receipts *workflowInlineReceipts) forward(ctx context.Context, channel *ha
 	return fmt.Errorf("宿主未确认投递。")
 }
 
-func (receipts *workflowInlineReceipts) publish(view *workflowInlineDisplay, name string, arguments, metadata json.RawMessage, caller host.Call, reply harness.MCPToolResult, appPresentation bool) harness.MCPToolResult {
+func (receipts *workflowInlineReceipts) publish(view *workflowInlineDisplay, name string, arguments, metadata json.RawMessage, caller host.Call, reply mcp.ToolResult, appPresentation bool) mcp.ToolResult {
 	receipt, _ := receipts.reserve(view, name, arguments, metadata, caller, appPresentation, false)
 	reply.Metadata = map[string]any{workflowConfirmationMetadata: map[string]string{"body": receipt.body, "receipt": receipt.token}}
 	if appPresentation {
@@ -297,7 +297,7 @@ func (receipt *workflowInlineReceipt) finished() bool {
 	}
 }
 
-func (receipt *workflowInlineReceipt) complete(ctx context.Context, reply harness.MCPToolResult, err error) {
+func (receipt *workflowInlineReceipt) complete(ctx context.Context, reply mcp.ToolResult, err error) {
 	receipt.completionMu.Lock()
 	defer receipt.completionMu.Unlock()
 	receipt.returned = true

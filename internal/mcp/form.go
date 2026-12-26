@@ -1,6 +1,7 @@
-package harness
+package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,51 @@ import (
 	"strings"
 
 	"github.com/mattn/go-runewidth"
+
+	"formal-gates/internal/jsondoc"
 )
+
+// Form collects input on the original requesting MCP connection. Content exposes
+// logical fields; RawContent retains the wire response before normalization.
+// The caller validates business fields before applying any operation.
+type Form struct {
+	Message         string
+	RequestedSchema map[string]any
+	Questions       []FormChoiceText
+	Checklists      []FormChecklist `json:"-"`
+	Note            string          `json:"-"` // The field that keeps text a page's own question has no field for.
+	page            bool            // One question of a form asked page by page.
+	RequestMaterial string          `json:"-"` // Original worker request directory for display receipts.
+	ReopenCount     int             `json:"-"` // Each explicit reopen requires a fresh display.
+	OnAnswerQueued  func() error    `json:"-"` // The relay invokes this only for this form's queued business answer.
+	RequestID       string
+	RawContent      json.RawMessage
+	Content         json.RawMessage
+	Action          string
+	// HostAction retains the original MCP action even when validation rejects it.
+	HostAction        string
+	UnacceptedContent json.RawMessage
+	waitContext       context.Context // Ends this form's native wait and withdraws it.
+}
+
+// ConfirmationNoteField defines the optional note shared by workflow forms and
+// terminal questions.
+func ConfirmationNoteField() map[string]any {
+	return map[string]any{"type": "string", "title": "说明（选填）", "description": "可留空。只供参考，不改变所选结果。"}
+}
+
+// ConfirmationForm collects one decision with an independent optional note.
+func ConfirmationForm(message string) Form {
+	return Form{Message: strings.TrimSpace(message), RequestedSchema: map[string]any{
+		"type": "object", "x-formal-gates-confirmation": true,
+		"properties": map[string]any{"reason": ConfirmationNoteField()},
+		"required":   []string{},
+	}}
+}
+
+func (form *Form) IsConfirmation() bool {
+	return form.RequestedSchema["x-formal-gates-confirmation"] == true
+}
 
 // FormChoiceText groups existing fields into one native question. The original
 // properties remain the logical schema and the caller owns business validation.
@@ -50,14 +95,15 @@ func fieldDetails(property map[string]any) []string {
 		details = append(details, description)
 	}
 	for _, option := range FormOptions(property) {
-		if description, _ := getOf(option, "description").(string); description != "" {
-			details = append(details, textOf(getOf(option, "label"))+"\n"+description)
+		if description, _ := jsondoc.Get(option, "description").(string); description != "" {
+			details = append(details, jsondoc.Text(jsondoc.Get(option, "label"))+"\n"+description)
 		}
 	}
 	return details
 }
 
-func (f *Form) standardSchema() (map[string]any, error) {
+// StandardSchema is the form as a standard MCP elicitation schema.
+func (f *Form) StandardSchema() (map[string]any, error) {
 	if f.page {
 		return f.pageSchema(), nil
 	}
@@ -71,15 +117,15 @@ func (f *Form) standardSchema() (map[string]any, error) {
 		if !ok {
 			return nil, fmt.Errorf("native form field %q must be an object", name)
 		}
-		if len(listOf(property["oneOf"])) == 0 {
+		if len(jsondoc.List(property["oneOf"])) == 0 {
 			continue
 		}
 		field := maps.Clone(property)
 		delete(field, "oneOf")
 		values, labels := []any{}, []any{}
 		for _, option := range FormOptions(property) {
-			values = append(values, getOf(option, "value"))
-			labels = append(labels, getOf(option, "label"))
+			values = append(values, jsondoc.Get(option, "value"))
+			labels = append(labels, jsondoc.Get(option, "label"))
 		}
 		field["enum"], field["enumNames"] = values, labels
 		if details := fieldDetails(property); len(details) > 0 {
@@ -87,7 +133,7 @@ func (f *Form) standardSchema() (map[string]any, error) {
 		}
 		fields[name] = field
 	}
-	required := append([]string{}, nativeStringValues(schema["required"], "")...)
+	required := append([]string{}, jsondoc.Strings(schema["required"], "")...)
 	for _, group := range f.Questions {
 		if _, _, _, err := f.choiceTextFields(group); err != nil {
 			return nil, err
@@ -133,7 +179,7 @@ func (f *Form) decodeStandard() error {
 	}
 	if f.IsConfirmation() && f.HostAction == "accept" {
 		var note struct{ Reason *string }
-		if err := StrictDecode(f.Content, &note); err != nil {
+		if err := jsondoc.StrictDecode(f.Content, &note); err != nil {
 			return err
 		}
 		if _, exists := values["reason"]; exists && note.Reason == nil {
@@ -153,14 +199,14 @@ func FormLabelFits(text string) bool { return runewidth.StringWidth(text) <= for
 // FormLabel cuts a title or label to the width a host form shows whole.
 func FormLabel(text string) string { return runewidth.Truncate(text, formTitleColumns, "…") }
 
-// checkTitles asks the worker that wrote the form to name every field for the
+// CheckTitles asks the worker that wrote the form to name every field for the
 // user and to shorten what a host form would cut off.
-func (f *Form) checkTitles() error {
-	for name, property := range objectOrEmpty(f.RequestedSchema["properties"]) {
-		title, _ := getOf(property, "title").(string)
+func (f *Form) CheckTitles() error {
+	for name, property := range jsondoc.Object(f.RequestedSchema["properties"]) {
+		title, _ := jsondoc.Get(property, "title").(string)
 		texts := []string{title}
-		for _, option := range FormOptions(objectOrEmpty(property)) {
-			texts = append(texts, textOf(getOf(option, "label")))
+		for _, option := range FormOptions(jsondoc.Object(property)) {
+			texts = append(texts, jsondoc.Text(jsondoc.Get(option, "label")))
 		}
 		for _, text := range texts {
 			if strings.TrimSpace(title) == "" || strings.ContainsAny(text, "\r\n") || !FormLabelFits(text) {
@@ -180,9 +226,9 @@ func (f *Form) OpenShort(message string, open func(any) error) error {
 	if title, _ := shown.RequestedSchema["title"].(string); title == "" {
 		shown.RequestedSchema["title"] = "执行者提问"
 	}
-	properties := maps.Clone(objectOrEmpty(shown.RequestedSchema["properties"]))
+	properties := maps.Clone(jsondoc.Object(shown.RequestedSchema["properties"]))
 	for name, property := range properties {
-		properties[name] = withoutDescriptions(objectOrEmpty(property))
+		properties[name] = withoutDescriptions(jsondoc.Object(property))
 	}
 	shown.RequestedSchema["properties"] = properties
 	err := open(&shown)
@@ -198,7 +244,7 @@ func withoutDescriptions(field map[string]any) map[string]any {
 		if options, ok := short[key].([]any); ok {
 			labels := make([]any, len(options))
 			for i, option := range options {
-				labels[i] = withoutDescriptions(objectOrEmpty(option))
+				labels[i] = withoutDescriptions(jsondoc.Object(option))
 			}
 			short[key] = labels
 		}
@@ -208,8 +254,8 @@ func withoutDescriptions(field map[string]any) map[string]any {
 
 func (f *Form) questionsSchema() (map[string]any, error) {
 	schema := maps.Clone(f.RequestedSchema)
-	fields := maps.Clone(objectOrEmpty(schema["properties"]))
-	required := append([]string{}, nativeStringValues(schema["required"], "")...)
+	fields := maps.Clone(jsondoc.Object(schema["properties"]))
+	required := append([]string{}, jsondoc.Strings(schema["required"], "")...)
 	schema["properties"] = fields
 	projected := Form{RequestedSchema: schema}
 	for _, group := range f.Questions {
@@ -234,7 +280,7 @@ func (f *Form) decodeQuestions() error {
 	if values == nil {
 		return fmt.Errorf("native form acceptance requires structured content")
 	}
-	properties := maps.Clone(objectOrEmpty(f.RequestedSchema["properties"]))
+	properties := maps.Clone(jsondoc.Object(f.RequestedSchema["properties"]))
 	for _, group := range f.Questions {
 		group.projectChoiceText(properties, nil)
 	}
@@ -274,11 +320,11 @@ type FormReplyRequired struct{ Problem string }
 
 func (e *FormReplyRequired) Error() string { return e.Problem }
 
-// formActionError carries a received user action, distinct from a failed wait
+// FormActionError carries a received user action, distinct from a failed wait
 // that may retain an unaccepted reply in Form as evidence.
-type formActionError string
+type FormActionError string
 
-func (action formActionError) Error() string {
+func (action FormActionError) Error() string {
 	return fmt.Sprintf("native confirmation %s; operation was not executed", string(action))
 }
 
@@ -312,7 +358,7 @@ func (f *Form) choiceTextFields(group FormChoiceText) (map[string]any, map[strin
 		return nil, nil, nil, f.questionFieldError(group, "text", group.Text, "note")
 	}
 	for _, option := range options {
-		if _, ok := getOf(option, "value").(string); !ok {
+		if _, ok := jsondoc.Get(option, "value").(string); !ok {
 			return nil, nil, nil, fmt.Errorf("native question requires original string choices")
 		}
 	}
@@ -322,9 +368,9 @@ func (f *Form) choiceTextFields(group FormChoiceText) (map[string]any, map[strin
 // questionFieldError names the rejected value and the fields the form offers.
 func (f *Form) questionFieldError(group FormChoiceText, key, value, kind string) error {
 	var choices, notes []string
-	properties := objectOrEmpty(f.RequestedSchema["properties"])
+	properties := jsondoc.Object(f.RequestedSchema["properties"])
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
-		property := objectOrEmpty(properties[name])
+		property := jsondoc.Object(properties[name])
 		switch {
 		case len(FormOptions(property)) != 0:
 			choices = append(choices, name)
@@ -351,8 +397,8 @@ func (f *Form) choiceTextProperty(group FormChoiceText, required []string) (map[
 	}
 	suggestions := make([]map[string]any, len(options))
 	for i, option := range options {
-		suggestions[i] = map[string]any{"const": choiceTextOption(i), "title": getOf(option, "label")}
-		if description, ok := getOf(option, "description").(string); ok {
+		suggestions[i] = map[string]any{"const": choiceTextOption(i), "title": jsondoc.Get(option, "label")}
+		if description, ok := jsondoc.Get(option, "description").(string); ok {
 			suggestions[i]["description"] = description
 		}
 	}
@@ -390,7 +436,7 @@ func (f *Form) decodeChoiceText(group FormChoiceText, values map[string]json.Raw
 		return err
 	}
 	reject := func(problem string) error { return &FormReplyRequired{Problem: problem} }
-	required := nativeStringValues(f.RequestedSchema["required"], "")
+	required := jsondoc.Strings(f.RequestedSchema["required"], "")
 	raw, supplied := values[group.Choice]
 	if !supplied && !slices.Contains(required, group.Choice) && !slices.Contains(required, group.Text) {
 		return nil
@@ -432,9 +478,9 @@ func (f *Form) decodeChoiceText(group FormChoiceText, values map[string]json.Raw
 			continue
 		}
 		if multiple {
-			values[getOf(options[i], "value").(string)] = json.RawMessage("true")
+			values[jsondoc.Get(options[i], "value").(string)] = json.RawMessage("true")
 		} else if count == 1 {
-			values[group.Choice], _ = json.Marshal(getOf(options[i], "value"))
+			values[group.Choice], _ = json.Marshal(jsondoc.Get(options[i], "value"))
 		}
 	}
 	if len(comments) == 1 {
@@ -452,4 +498,58 @@ func (f *Form) Reject(problem string) error {
 		return &FormReplyRequired{Problem: problem}
 	}
 	return errors.New(problem)
+}
+
+// FormOptions preserves enum values and titled const values in one codec.
+// Arrays use their original items.enum or items.anyOf options.
+func FormOptions(property map[string]any) []any {
+	key := "oneOf"
+	if property["type"] == "array" {
+		property, key = jsondoc.Object(property["items"]), "anyOf"
+	}
+	options := []any{}
+	for _, entry := range jsondoc.List(property[key]) {
+		options = append(options, map[string]any{"value": jsondoc.Get(entry, "const"), "label": jsondoc.GetOr(entry, "title", jsondoc.Get(entry, "const")), "description": jsondoc.Get(entry, "description")})
+	}
+	if len(options) != 0 {
+		return options
+	}
+	labels := jsondoc.Strings(property["enumNames"], "")
+	values := jsondoc.List(property["enum"])
+	if values == nil {
+		for _, value := range jsondoc.Strings(property["enum"], "") {
+			values = append(values, value)
+		}
+	}
+	for i, value := range values {
+		label := value
+		if i < len(labels) {
+			label = labels[i]
+		}
+		options = append(options, map[string]any{"value": value, "label": label})
+	}
+	return options
+}
+
+// FormValue reads the text entered for a field as its declared type.
+func FormValue(property map[string]any, value string) (any, error) {
+	switch property["type"] {
+	case "string":
+		return value, nil
+	case "boolean":
+		value = strings.TrimSpace(value)
+		if value != "true" && value != "false" {
+			return nil, fmt.Errorf("a boolean form value is true or false")
+		}
+		return value == "true", nil
+	case "integer", "number":
+		value = strings.TrimSpace(value)
+		var number json.Number
+		if err := json.Unmarshal([]byte(value), &number); err != nil || number.String() != value || property["type"] == "integer" && strings.ContainsAny(value, ".eE") {
+			return nil, fmt.Errorf("supply a %s form value", property["type"])
+		}
+		return number, nil
+	default:
+		return nil, fmt.Errorf("form field has unsupported type %q", property["type"])
+	}
 }

@@ -1,7 +1,6 @@
-package proof
+package jsondoc
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -212,17 +211,9 @@ func CanonicalBody(value any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, err := decodeValue(raw)
+	plain, err := Decode(raw)
 	if err != nil {
 		return nil, err
 	}
 	return CanonicalJSON(plain)
-}
-
-func decodeValue(raw json.RawMessage) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	err := decoder.Decode(&value)
-	return value, err
 }

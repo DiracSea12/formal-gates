@@ -12,13 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func nativePendingPath(directory string) string {
@@ -67,7 +68,7 @@ type nativeSelection struct {
 	Values      []any                    `json:"values,omitempty"`
 	Cancel      bool                     `json:"cancel,omitempty"`
 	Decline     bool                     `json:"decline,omitempty"`
-	workerReply *Form
+	workerReply *mcp.Form
 }
 type NativeAnswerCandidate struct {
 	Directory string          `json:"directory"`
@@ -83,7 +84,7 @@ type nativeHeldQuestion struct {
 func nativeDecisionOptions(decisions []any) []any {
 	options := make([]any, 0, len(decisions))
 	for _, decision := range decisions {
-		options = append(options, map[string]any{"value": textOf(decision), "decision": decision})
+		options = append(options, map[string]any{"value": jsondoc.Text(decision), "decision": decision})
 	}
 	return options
 }
@@ -99,11 +100,11 @@ func nativePendingBinding(record map[string]any) map[string]any {
 }
 
 func nativeOption(options any, position int) (map[string]any, error) {
-	choices := listOf(options)
+	choices := jsondoc.List(options)
 	if position < 1 || position > len(choices) {
 		return nil, fmt.Errorf("select an original displayed option")
 	}
-	return objectOrEmpty(choices[position-1]), nil
+	return jsondoc.Object(choices[position-1]), nil
 }
 
 func assembleNativeAnswerFromDirectory(directory string, record map[string]any, selection nativeSelection) (map[string]any, error) {
@@ -120,7 +121,7 @@ func assembleNativeAnswer(record map[string]any, projection nativeInteractionPro
 		reply := selection.workerReply
 		original := &projection.workerForm.Form
 		if reply == nil || reply.Message != original.Message ||
-			!proofcodec.ValuesEqual(reply.RequestedSchema, original.RequestedSchema) || !proofcodec.ValuesEqual(reply.Questions, original.Questions) {
+			!jsondoc.ValuesEqual(reply.RequestedSchema, original.RequestedSchema) || !jsondoc.ValuesEqual(reply.Questions, original.Questions) {
 			return nil, fmt.Errorf("host worker answer requires the original question and real form response")
 		}
 		if selection.Cancel || selection.Decline || selection.Choice != 0 || len(selection.Responses) != 0 || len(selection.Values) != 0 {
@@ -173,7 +174,7 @@ func assembleNativeAnswer(record map[string]any, projection nativeInteractionPro
 			}
 			values := []any{}
 			for _, position := range response.Choices {
-				option, err := nativeOption(getOf(question, "options"), position)
+				option, err := nativeOption(jsondoc.Get(question, "options"), position)
 				if err != nil {
 					return nil, err
 				}
@@ -220,12 +221,12 @@ func assembleNativeAnswer(record map[string]any, projection nativeInteractionPro
 			return nil, fmt.Errorf("supply the displayed form values in order")
 		}
 		content := map[string]any{}
-		properties := objectOrEmpty(getOf(getOf(record, "requestedSchema"), "properties"))
+		properties := jsondoc.Object(jsondoc.Get(jsondoc.Get(record, "requestedSchema"), "properties"))
 		for i, name := range names {
 			value := selection.Values[i]
 			if value == nil {
 				required := false
-				for _, field := range listOf(getOf(getOf(record, "requestedSchema"), "required")) {
+				for _, field := range jsondoc.List(jsondoc.Get(jsondoc.Get(record, "requestedSchema"), "required")) {
 					required = required || field == name
 				}
 				if required {
@@ -233,7 +234,7 @@ func assembleNativeAnswer(record map[string]any, projection nativeInteractionPro
 				}
 				continue
 			}
-			value, err = nativeFormSelectedValue(objectOrEmpty(properties[name]), value)
+			value, err = nativeFormSelectedValue(jsondoc.Object(properties[name]), value)
 			if err != nil {
 				return nil, err
 			}
@@ -248,7 +249,7 @@ func assembleNativeAnswer(record map[string]any, projection nativeInteractionPro
 
 func nativeFormFields(record map[string]any) []string {
 	names := []string{}
-	for name := range objectOrEmpty(getOf(getOf(record, "requestedSchema"), "properties")) {
+	for name := range jsondoc.Object(jsondoc.Get(jsondoc.Get(record, "requestedSchema"), "properties")) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -278,7 +279,7 @@ func scanNativeQuestions(run string, wait bool) ([]nativeHeldQuestion, error) {
 			return nil, err
 		}
 		for _, raw := range records {
-			record := objectOrEmpty(raw)
+			record := jsondoc.Object(raw)
 			if record["status"] == "pending" {
 				held := nativeHeldQuestion{directory, record}
 				active, err := held.active()
@@ -315,7 +316,7 @@ func nativeUnansweredRecords(directory string, wait bool) ([]any, error) {
 	}
 	unanswered := make([]any, 0, len(records))
 	for _, raw := range records {
-		claimed, err := nativeAnswerClaimed(directory, objectOrEmpty(raw))
+		claimed, err := nativeAnswerClaimed(directory, jsondoc.Object(raw))
 		if err != nil {
 			return nil, err
 		}
@@ -338,8 +339,8 @@ func nativeAnswerClaimed(directory string, pending map[string]any) (bool, error)
 
 func nativePendingForBinding(records []any, binding map[string]any) map[string]any {
 	for _, raw := range records {
-		record := objectOrEmpty(raw)
-		if record["status"] == "pending" && proofcodec.ValuesEqual(nativePendingBinding(record), binding) {
+		record := jsondoc.Object(raw)
+		if record["status"] == "pending" && jsondoc.ValuesEqual(nativePendingBinding(record), binding) {
 			return record
 		}
 	}
@@ -523,32 +524,10 @@ func NativeRequestPayloadDirectory(run string, position int) (string, error) {
 	return proofcodec.NativeInputPayloadDirectory(held.Directory, held.Record)
 }
 
-func nativeFormValue(property map[string]any, value string) (any, error) {
-	switch property["type"] {
-	case "string":
-		return value, nil
-	case "boolean":
-		value = strings.TrimSpace(value)
-		if value != "true" && value != "false" {
-			return nil, fmt.Errorf("a boolean form value is true or false")
-		}
-		return value == "true", nil
-	case "integer", "number":
-		value = strings.TrimSpace(value)
-		var number json.Number
-		if err := json.Unmarshal([]byte(value), &number); err != nil || number.String() != value || property["type"] == "integer" && strings.ContainsAny(value, ".eE") {
-			return nil, fmt.Errorf("supply a %s form value", property["type"])
-		}
-		return number, nil
-	default:
-		return nil, fmt.Errorf("form field has unsupported type %q", property["type"])
-	}
-}
-
 func nativeQuestionView(record map[string]any, projection nativeInteractionProjection, position int) map[string]any {
 	view := map[string]any{"question": position, "summary": projection.summary}
 	options := []any{}
-	for i, option := range listOf(record["options"]) {
+	for i, option := range jsondoc.List(record["options"]) {
 		label := nativeOptionLabel(option, i+1)
 		options = append(options, map[string]any{"choice": i + 1, "label": label})
 	}
@@ -560,18 +539,18 @@ func nativeQuestionView(record map[string]any, projection nativeInteractionProje
 		view["summary"] = "Native input"
 		rows := []any{}
 		for i, raw := range questions {
-			row := map[string]any{"question": i + 1, "text": getOf(raw, "question"), "freeText": projection.freeText(raw)}
-			if header, present := entryOf(raw, "header"); present {
+			row := map[string]any{"question": i + 1, "text": jsondoc.Get(raw, "question"), "freeText": projection.freeText(raw)}
+			if header, present := jsondoc.Entry(raw, "header"); present {
 				row["header"] = header
 			}
 			if projection.multiSelectKey != "" {
-				if multiple := getOf(raw, projection.multiSelectKey); multiple != nil {
+				if multiple := jsondoc.Get(raw, projection.multiSelectKey); multiple != nil {
 					row["multiSelect"] = multiple
 				}
 			}
 			choices := []any{}
-			for j, option := range listOf(getOf(raw, "options")) {
-				choices = append(choices, map[string]any{"choice": j + 1, "label": getOf(option, "label"), "description": getOf(option, "description")})
+			for j, option := range jsondoc.List(jsondoc.Get(raw, "options")) {
+				choices = append(choices, map[string]any{"choice": j + 1, "label": jsondoc.Get(option, "label"), "description": jsondoc.Get(option, "description")})
 			}
 			row["options"] = choices
 			rows = append(rows, row)
@@ -584,16 +563,16 @@ func nativeQuestionView(record map[string]any, projection nativeInteractionProje
 			view["summary"] = nativeElicitationMessage(record)
 		}
 		fields := []any{}
-		properties := objectOrEmpty(getOf(getOf(record, "requestedSchema"), "properties"))
+		properties := jsondoc.Object(jsondoc.Get(jsondoc.Get(record, "requestedSchema"), "properties"))
 		for i, name := range nativeFormFields(record) {
-			property := objectOrEmpty(properties[name])
-			label := getOrOf(property, "title", name)
+			property := jsondoc.Object(properties[name])
+			label := jsondoc.GetOr(property, "title", name)
 			field := map[string]any{"field": i + 1, "label": label, "type": property["type"], "description": property["description"]}
-			if choices := FormOptions(property); len(choices) != 0 {
+			if choices := mcp.FormOptions(property); len(choices) != 0 {
 				options := []any{}
 				for i, choice := range choices {
-					option := map[string]any{"choice": i + 1, "label": getOf(choice, "label")}
-					if description, ok := getOf(choice, "description").(string); ok {
+					option := map[string]any{"choice": i + 1, "label": jsondoc.Get(choice, "label")}
+					if description, ok := jsondoc.Get(choice, "description").(string); ok {
 						option["description"] = description
 					}
 					options = append(options, option)

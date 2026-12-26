@@ -21,8 +21,8 @@ import (
 	"formal-gates/internal/commandline"
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var cursorNative = nativeImplementation{
@@ -174,7 +174,7 @@ func cursorFindCredentialStore(store string) nativeOrigin {
 
 func cursorBind(native map[string]string, binding map[string]any) error {
 	executable := native["cursorExecutable"]
-	environment := objectOrEmpty(binding["environment"])
+	environment := jsondoc.Object(binding["environment"])
 	if appData := native["cursorAppData"]; runtime.GOOS == "windows" && appData != "" {
 		environment["APPDATA"] = appData
 	}
@@ -191,7 +191,7 @@ func cursorBind(native map[string]string, binding map[string]any) error {
 	// to index.js. Proof their bytes in the host's runtime layout.
 	for operand, name := range map[string]string{"node": "node", "script": "index.js"} {
 		if path := filepath.Join(filepath.Dir(executable), name); nativeRegularFile(path) {
-			objectOrEmpty(binding["launch"])[operand] = resolveNativePath(path)
+			jsondoc.Object(binding["launch"])[operand] = resolveNativePath(path)
 		}
 	}
 	return nil
@@ -207,7 +207,7 @@ func cursorVerifySource(directory string, source any, services ExecutionServices
 		return nil, err
 	}
 	for key, value := range observed {
-		if !proofcodec.ValuesEqual(value, getOf(source, key)) {
+		if !jsondoc.ValuesEqual(value, jsondoc.Get(source, key)) {
 			return nil, &blockedError{message: "CURSOR_BINDING: receipt differs from original native source: " + key}
 		}
 	}
@@ -227,13 +227,13 @@ func cursorContinuationEvidence(directory, identity string) (workflow.NativeHand
 }
 
 func cursorContinuationBinding(request any) (map[string]any, error) {
-	handle := getOf(request, "continuation")
+	handle := jsondoc.Get(request, "continuation")
 	if handle == nil {
 		return nil, nil
 	}
-	value := objectOrEmpty(getOf(handle, "payload"))
-	if getOf(getOf(request, "engine"), "execution") == nil || nativeSelectionString(getOf(request, "sourceResult")) == "" ||
-		getOf(handle, "provider") != host.Cursor || !cursorUUID.MatchString(nativeSelectionString(value["sessionId"])) ||
+	value := jsondoc.Object(jsondoc.Get(handle, "payload"))
+	if jsondoc.Get(jsondoc.Get(request, "engine"), "execution") == nil || nativeSelectionString(jsondoc.Get(request, "sourceResult")) == "" ||
+		jsondoc.Get(handle, "provider") != host.Cursor || !cursorUUID.MatchString(nativeSelectionString(value["sessionId"])) ||
 		nativeSelectionString(value["requestId"]) == "" || nativeSelectionString(value["store"]) == "" {
 		return nil, &bindingError{message: "CURSOR_BINDING: continuation requires its issued original session, request and store"}
 	}
@@ -254,8 +254,8 @@ func cursorVerifyStart(request, acknowledgement any, identity string) error {
 // Bracket parameters are Cursor's public model syntax, including effort.
 // Keep all supplied parameters and refuse an ambiguous effort declaration.
 func cursorModelArgument(request any) (string, map[string]string, error) {
-	model, _ := getOf(request, "model").(string)
-	effort, _ := getOf(request, "reasoning_effort").(string)
+	model, _ := jsondoc.Get(request, "model").(string)
+	effort, _ := jsondoc.Get(request, "reasoning_effort").(string)
 	parameters := map[string]string{}
 	base := model
 	if start := strings.IndexByte(model, '['); start >= 0 {
@@ -322,22 +322,22 @@ func cursorSelectionSnapshot(config string, event any) (map[string]any, error) {
 	if err != nil {
 		return nil, &blockedError{message: "CURSOR_CONFIG: actual native selection is unavailable"}
 	}
-	model := objectOrEmpty(getOf(value, "model"))
-	selected := objectOrEmpty(getOf(value, "selectedModel"))
-	if !proofcodec.ValuesEqual(getOf(model, "displayName"), getOf(event, "model")) {
+	model := jsondoc.Object(jsondoc.Get(value, "model"))
+	selected := jsondoc.Object(jsondoc.Get(value, "selectedModel"))
+	if !jsondoc.ValuesEqual(jsondoc.Get(model, "displayName"), jsondoc.Get(event, "model")) {
 		return nil, &blockedError{message: "CURSOR_CONFIG: native selection does not match init"}
 	}
 	parameters := []any{}
-	for _, parameter := range listOf(getOf(selected, "parameters")) {
-		parameters = append(parameters, nativePickParams(objectOrEmpty(parameter), "id", "value"))
+	for _, parameter := range jsondoc.List(jsondoc.Get(selected, "parameters")) {
+		parameters = append(parameters, nativePickParams(jsondoc.Object(parameter), "id", "value"))
 	}
-	return map[string]any{"model": nativePickParams(model, "modelId", "displayModelId", "displayName", "aliases"), "selectedModel": map[string]any{"modelId": getOf(selected, "modelId"), "parameters": parameters}}, nil
+	return map[string]any{"model": nativePickParams(model, "modelId", "displayModelId", "displayName", "aliases"), "selectedModel": map[string]any{"modelId": jsondoc.Get(selected, "modelId"), "parameters": parameters}}, nil
 }
 func cursorCheckSelection(request, snapshot any) (map[string]any, error) {
-	model := objectOrEmpty(getOf(snapshot, "model"))
-	selected := objectOrEmpty(getOf(snapshot, "selectedModel"))
-	actual, _ := getOf(model, "modelId").(string)
-	if selectedID, _ := getOf(selected, "modelId").(string); selectedID != "" && selectedID != actual {
+	model := jsondoc.Object(jsondoc.Get(snapshot, "model"))
+	selected := jsondoc.Object(jsondoc.Get(snapshot, "selectedModel"))
+	actual, _ := jsondoc.Get(model, "modelId").(string)
+	if selectedID, _ := jsondoc.Get(selected, "modelId").(string); selectedID != "" && selectedID != actual {
 		return nil, &blockedError{message: "CURSOR_CONFIG: native model and parameters differ"}
 	}
 	if actual == "" {
@@ -348,17 +348,17 @@ func cursorCheckSelection(request, snapshot any) (map[string]any, error) {
 		return nil, err
 	}
 	base := strings.SplitN(argument, "[", 2)[0]
-	matches := base == "" || base == actual || proofcodec.ValuesEqual(base, getOf(model, "displayModelId")) || proofcodec.ValuesEqual(base, getOf(selected, "modelId"))
-	for _, alias := range listOf(getOf(model, "aliases")) {
-		matches = matches || proofcodec.ValuesEqual(alias, base)
+	matches := base == "" || base == actual || jsondoc.ValuesEqual(base, jsondoc.Get(model, "displayModelId")) || jsondoc.ValuesEqual(base, jsondoc.Get(selected, "modelId"))
+	for _, alias := range jsondoc.List(jsondoc.Get(model, "aliases")) {
+		matches = matches || jsondoc.ValuesEqual(alias, base)
 	}
 	if !matches {
 		return nil, &blockedError{message: "CURSOR_CONFIG: model selection was not applied"}
 	}
 	parameters := map[string]string{}
-	for _, value := range listOf(getOf(selected, "parameters")) {
-		key, _ := getOf(value, "id").(string)
-		v, _ := getOf(value, "value").(string)
+	for _, value := range jsondoc.List(jsondoc.Get(selected, "parameters")) {
+		key, _ := jsondoc.Get(value, "id").(string)
+		v, _ := jsondoc.Get(value, "value").(string)
 		parameters[key] = v
 	}
 	for key, value := range wanted {
@@ -366,7 +366,7 @@ func cursorCheckSelection(request, snapshot any) (map[string]any, error) {
 			return nil, &blockedError{message: "CURSOR_CONFIG: model parameter was not applied: " + key}
 		}
 	}
-	return map[string]any{"model": actual, "reasoning_effort": parameters["effort"], "parameters": getOf(selected, "parameters"), "display_name": getOf(model, "displayName")}, nil
+	return map[string]any{"model": actual, "reasoning_effort": parameters["effort"], "parameters": jsondoc.Get(selected, "parameters"), "display_name": jsondoc.Get(model, "displayName")}, nil
 }
 
 // cursorToolPlugin uses Cursor's native plugin and generic permission hooks.
@@ -386,7 +386,7 @@ func cursorToolPlugin(directory, root string) error {
 	if err := os.MkdirAll(filepath.Join(root, "hooks"), 0700); err != nil {
 		return err
 	}
-	command := commandline.QuoteArg(textOf(server["command"])) + " harness cursor-tool-permission " + commandline.QuoteArg(directory)
+	command := commandline.QuoteArg(jsondoc.Text(server["command"])) + " harness cursor-tool-permission " + commandline.QuoteArg(directory)
 	hook := map[string]any{"command": command, "matcher": "*", "failClosed": true}
 	for _, file := range []struct {
 		name string
@@ -428,7 +428,7 @@ func cursorInvocationCleanup(directory string) error {
 	if err != nil {
 		return err
 	}
-	root, _ := getOf(source, "pluginRoot").(string)
+	root, _ := jsondoc.Get(source, "pluginRoot").(string)
 	return cursorPluginCleanup(root)
 }
 
@@ -437,11 +437,11 @@ func cursorToolSource(directory string) (root, session string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	root, _ = getOf(source, "pluginRoot").(string)
+	root, _ = jsondoc.Get(source, "pluginRoot").(string)
 	if root == "" {
 		return "", "", fmt.Errorf("Cursor original plugin assets are unavailable")
 	}
-	return root, nativeSelectionString(getOf(source, "sessionId")), nil
+	return root, nativeSelectionString(jsondoc.Get(source, "sessionId")), nil
 }
 
 // cursorPluginQualifier is what Cursor puts before a plugin MCP server's
@@ -469,11 +469,11 @@ func cursorToolPermission(args []string, in io.Reader, out, errout io.Writer, se
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	if textOf(getOf(request, "provider")) != "cursor" {
+	if jsondoc.Text(jsondoc.Get(request, "provider")) != "cursor" {
 		fmt.Fprintln(errout, "Cursor hook requires its original provider request")
 		return 1
 	}
-	release, err := admitExecution(directory, objectOrEmpty(request), services)
+	release, err := admitExecution(directory, jsondoc.Object(request), services)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 1
@@ -517,7 +517,7 @@ func cursorToolPermission(args []string, in io.Reader, out, errout io.Writer, se
 		}
 	}
 	if allowed && commands {
-		if err := recordNativeToolWrite(directory, objectOrEmpty(request), map[string]any{"tool_name": input.Tool, "tool_input": input.Input, "cwd": input.Cwd}, services); err != nil {
+		if err := recordNativeToolWrite(directory, jsondoc.Object(request), map[string]any{"tool_name": input.Tool, "tool_input": input.Input, "cwd": input.Cwd}, services); err != nil {
 			var rejection *workflow.RejectedError
 			if !errors.As(err, &rejection) || rejection.Code != workflow.CodeChangeBarrierActive {
 				fmt.Fprintln(errout, err)
@@ -538,9 +538,9 @@ func cursorExecute(request any, directory string, probe bool, services Execution
 	if err != nil {
 		return nil, err
 	}
-	launch := objectOrEmpty(getOf(dispatch.binding, "launch"))
+	launch := jsondoc.Object(jsondoc.Get(dispatch.binding, "launch"))
 	prefix := nativeArgv(launch)
-	if getOf(launch, "node") != nil {
+	if jsondoc.Get(launch, "node") != nil {
 		prefix = prefix[:1]
 	}
 	environment, workspace := dispatch.environment, dispatch.workspace
@@ -548,7 +548,7 @@ func cursorExecute(request any, directory string, probe bool, services Execution
 		return nativeCommand(append(append([]string{}, prefix...), args...), workspace, environment)
 	}
 	if probe {
-		if getOf(request, "selection_options") == true {
+		if jsondoc.Get(request, "selection_options") == true {
 			catalogue, err := cursorSelectionOptions(command)
 			return map[string]any{"selection_options": catalogue, "model_calls": 0}, err
 		}
@@ -567,7 +567,7 @@ func cursorExecute(request any, directory string, probe bool, services Execution
 		}
 		return map[string]any{"provider": "cursor", "version": strings.TrimSpace(string(version)), "help": string(help), "selection": map[string]any{}, "model_calls": 0, "capabilities": map[string]any{"source": "cli-help-version", "selection_observed": false}}, nil
 	}
-	prompt, ok := getOf(request, "prompt").(string)
+	prompt, ok := jsondoc.Get(request, "prompt").(string)
 	if !ok {
 		return nil, fmt.Errorf("prompt must be a string")
 	}
@@ -656,8 +656,8 @@ func cursorExecute(request any, directory string, probe bool, services Execution
 			}
 			break
 		}
-		if nativeSource["native_selection"] == nil && proofcodec.ValuesEqual(getOf(event, "type"), "system") && proofcodec.ValuesEqual(getOf(event, "subtype"), "init") {
-			if !proofcodec.ValuesEqual(getOf(event, "session_id"), identity) || resolveNativePath(textOf(getOf(event, "cwd"))) != workspace {
+		if nativeSource["native_selection"] == nil && jsondoc.ValuesEqual(jsondoc.Get(event, "type"), "system") && jsondoc.ValuesEqual(jsondoc.Get(event, "subtype"), "init") {
+			if !jsondoc.ValuesEqual(jsondoc.Get(event, "session_id"), identity) || resolveNativePath(jsondoc.Text(jsondoc.Get(event, "cwd"))) != workspace {
 				streamErr = &blockedError{message: "CURSOR_BINDING: native init does not match the created or resumed session"}
 				break
 			}
@@ -787,20 +787,20 @@ func cursorSource(directory string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	identity, _ := getOf(source, "sessionId").(string)
-	workspace := textOf(getOf(source, "workspace"))
-	store := textOf(getOf(source, "native_store"))
-	config := textOf(getOf(source, "native_config"))
-	if bound := getOf(getOf(getOf(request, "binding"), "environment"), "CURSOR_CONFIG_DIR"); bound != nil && !proofcodec.ValuesEqual(bound, config) {
+	identity, _ := jsondoc.Get(source, "sessionId").(string)
+	workspace := jsondoc.Text(jsondoc.Get(source, "workspace"))
+	store := jsondoc.Text(jsondoc.Get(source, "native_store"))
+	config := jsondoc.Text(jsondoc.Get(source, "native_config"))
+	if bound := jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "binding"), "environment"), "CURSOR_CONFIG_DIR"); bound != nil && !jsondoc.ValuesEqual(bound, config) {
 		return nil, &blockedError{message: "CURSOR_BINDING: native config differs"}
 	}
-	if !cursorUUID.MatchString(identity) || store != cursorStore(config, workspace, identity) || workspace != resolveNativePath(textOf(getOf(request, "workspace"))) {
+	if !cursorUUID.MatchString(identity) || store != cursorStore(config, workspace, identity) || workspace != resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace"))) {
 		return nil, &blockedError{message: "CURSOR_BINDING: source session workspace or native store differs"}
 	}
 	if continuation != nil && (continuation["sessionId"] != identity || continuation["store"] != store) {
 		return nil, &bindingError{message: "CURSOR_BINDING: source differs from the issued original session or store"}
 	}
-	processFailed := !proofcodec.ValuesEqual(getOf(getOf(source, "process"), "exit_code"), 0) || !proofcodec.ValuesEqual(getOf(getOf(source, "process"), "error"), "")
+	processFailed := !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(source, "process"), "exit_code"), 0) || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(source, "process"), "error"), "")
 	initialized := false
 	var terminal map[string]any
 	err = forEachNativeEvent(directory, func(value any) error {
@@ -816,25 +816,25 @@ func cursorSource(directory string) (map[string]any, error) {
 		if terminal != nil {
 			return &blockedError{message: "CURSOR_RESULT: native message after terminal result"}
 		}
-		if proofcodec.ValuesEqual(event["type"], "system") && proofcodec.ValuesEqual(event["subtype"], "init") {
-			if initialized || !proofcodec.ValuesEqual(event["session_id"], identity) || resolveNativePath(textOf(event["cwd"])) != workspace || !proofcodec.ValuesEqual(event["model"], getOf(getOf(getOf(source, "native_selection"), "model"), "displayName")) {
+		if jsondoc.ValuesEqual(event["type"], "system") && jsondoc.ValuesEqual(event["subtype"], "init") {
+			if initialized || !jsondoc.ValuesEqual(event["session_id"], identity) || resolveNativePath(jsondoc.Text(event["cwd"])) != workspace || !jsondoc.ValuesEqual(event["model"], jsondoc.Get(jsondoc.Get(jsondoc.Get(source, "native_selection"), "model"), "displayName")) {
 				return &blockedError{message: "CURSOR_BINDING: native init does not match source"}
 			}
 			initialized = true
 		}
-		if proofcodec.ValuesEqual(event["type"], "result") {
+		if jsondoc.ValuesEqual(event["type"], "result") {
 			requestID, _ := event["request_id"].(string)
-			if !initialized || !proofcodec.ValuesEqual(event["session_id"], identity) || requestID == "" {
+			if !initialized || !jsondoc.ValuesEqual(event["session_id"], identity) || requestID == "" {
 				return &blockedError{message: "CURSOR_BINDING: native result lacks its original session/request identity"}
 			}
 			if continuation != nil && continuation["requestId"] == requestID {
 				return &bindingError{message: "CURSOR_BINDING: resumed result repeats the original request"}
 			}
-			if !proofcodec.ValuesEqual(event["subtype"], "success") || !proofcodec.ValuesEqual(event["is_error"], false) {
+			if !jsondoc.ValuesEqual(event["subtype"], "success") || !jsondoc.ValuesEqual(event["is_error"], false) {
 				if malformed := nativeModelOutputFailure("CURSOR", event); malformed != nil {
 					return malformed
 				}
-				return &blockedError{message: "CURSOR_RESULT: native result failed: " + textOf(event)}
+				return &blockedError{message: "CURSOR_RESULT: native result failed: " + jsondoc.Text(event)}
 			}
 			terminal = event
 		}
@@ -844,16 +844,16 @@ func cursorSource(directory string) (map[string]any, error) {
 		return nil, err
 	}
 	if processFailed {
-		return nil, &blockedError{message: "CURSOR_PROCESS: native process did not exit successfully: " + textOf(getOf(source, "process"))}
+		return nil, &blockedError{message: "CURSOR_PROCESS: native process did not exit successfully: " + jsondoc.Text(jsondoc.Get(source, "process"))}
 	}
 	if terminal == nil {
 		return nil, &blockedError{message: "CURSOR_RESULT: native terminal result is missing"}
 	}
-	selection, err := cursorCheckSelection(request, getOf(source, "native_selection"))
+	selection, err := cursorCheckSelection(request, jsondoc.Get(source, "native_selection"))
 	if err != nil {
 		return nil, err
 	}
-	if !proofcodec.ValuesEqual(selection, getOf(source, "selection")) {
+	if !jsondoc.ValuesEqual(selection, jsondoc.Get(source, "selection")) {
 		return nil, &blockedError{message: "CURSOR_BINDING: native selection differs from source"}
 	}
 	return map[string]any{"identity": identity, "native_store": store, "selection": selection, "native_request": terminal["request_id"], "native_result": terminal, "usage_evidence": terminal["usage"]}, nil

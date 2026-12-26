@@ -9,6 +9,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"github.com/BurntSushi/toml"
 )
 
@@ -58,8 +59,8 @@ func TestCodexHookKeepsControllerCommandsInTheAdmittedWorkspace(t *testing.T) {
 			t.Fatal(tc, code, out.String(), diagnostic.String())
 		}
 		if !tc.allow {
-			decision := getOf(decodeTestJSON(t, out.String()), "hookSpecificOutput")
-			if getOf(decision, "permissionDecision") != "deny" || getOf(decision, "permissionDecisionReason") != "Use the managed workspace interface instead of "+tc.tool {
+			decision := jsondoc.Get(decodeTestJSON(t, out.String()), "hookSpecificOutput")
+			if jsondoc.Get(decision, "permissionDecision") != "deny" || jsondoc.Get(decision, "permissionDecisionReason") != "Use the managed workspace interface instead of "+tc.tool {
 				t.Fatal("lost runner denial", out.String())
 			}
 		}

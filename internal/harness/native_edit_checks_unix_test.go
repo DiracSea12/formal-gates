@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,6 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func TestNativeEditCheckAllowsSiblingResultsAndControl(t *testing.T) {
@@ -219,12 +219,12 @@ func TestNativeEditCheckAllowsSiblingResultsAndControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !vcs.SamePath(fact.Job, editor.Directory) || "sha256:"+textOf(getOf(value, "native_request_digest")) != editor.RequestDigest ||
-		getOf(getOf(value, "check"), "command") != checkCommand {
+	if !vcs.SamePath(fact.Job, editor.Directory) || "sha256:"+jsondoc.Text(jsondoc.Get(value, "native_request_digest")) != editor.RequestDigest ||
+		jsondoc.Get(jsondoc.Get(value, "check"), "command") != checkCommand {
 		t.Fatal("edit check did not retain its original issued command and execution", value)
 	}
-	receipt, err := editCheckReceipt(checkDirectory, objectOrEmpty(value))
-	if err != nil || !proofcodec.ValuesEqual(receipt["exit_code"], 0) ||
+	receipt, err := editCheckReceipt(checkDirectory, jsondoc.Object(value))
+	if err != nil || !jsondoc.ValuesEqual(receipt["exit_code"], 0) ||
 		string(readTestFileBytes(t, filepath.Join(checkDirectory, "stdout.log"))) != "original-check" {
 		t.Fatal(receipt, err)
 	}

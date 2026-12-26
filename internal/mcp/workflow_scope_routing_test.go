@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"bytes"
@@ -62,6 +62,7 @@ func TestWorkflowScopeLookupDoesNotBlockTransportRouting(t *testing.T) {
 		t.Fatal(code, stderr.String())
 	}
 }
+
 func TestWorkflowScopePendingCallRespectsEOFAndCancellation(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		t.Run(fmt.Sprint(cancelled), func(t *testing.T) {

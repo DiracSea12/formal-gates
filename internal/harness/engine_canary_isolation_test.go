@@ -11,8 +11,8 @@ import (
 	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/json"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"io"
 	"os"
 	"os/exec"
@@ -247,7 +247,7 @@ func TestCanaryPreparationPreservesNativeSelection(t *testing.T) {
 				if overlay != nil {
 					t.Fatalf("unprovisioned native host = %#v", overlay)
 				}
-			} else if getOf(overlay, "current") != tc.provider || getOf(overlay, "current_source") != tc.selection || !proofcodec.ValuesEqual(getOf(overlay, "providers"), []any{"p2", "p1"}) {
+			} else if jsondoc.Get(overlay, "current") != tc.provider || jsondoc.Get(overlay, "current_source") != tc.selection || !jsondoc.ValuesEqual(jsondoc.Get(overlay, "providers"), []any{"p2", "p1"}) {
 				t.Fatalf("native selection identity = %#v", overlay)
 			}
 			for name, absent := range map[string]bool{"personal": true, "setting": tc.setting == "", "credentials": !tc.provisioned, "catalogue": !tc.catalogue} {
@@ -257,7 +257,7 @@ func TestCanaryPreparationPreservesNativeSelection(t *testing.T) {
 					}
 				}
 			}
-			t.Logf("prepared native selection=%s provider=%v source=%v nativeError=%v", tc.name, getOf(overlay, "current"), getOf(overlay, "current_source"), err)
+			t.Logf("prepared native selection=%s provider=%v source=%v nativeError=%v", tc.name, jsondoc.Get(overlay, "current"), jsondoc.Get(overlay, "current_source"), err)
 		})
 	}
 }
@@ -308,14 +308,14 @@ func TestCanaryRuntimeIdentitySurvivesPrivateHome(t *testing.T) {
 				c.vcs = vcs.NewNative(c.project, provider, nil)
 				c.initFixtureRepository()
 				bootstrapped, err := zcodePaths.capture()
-				if err != nil || !proofcodec.ValuesEqual(bootstrapped["launch"], original["launch"]) || !proofcodec.ValuesEqual(bootstrapped["files"], original["files"]) || c.hostEnvironment()["FORMAL_GATES_ZCODE_SCRIPT"] != canaryCanonicalPath(script) {
+				if err != nil || !jsondoc.ValuesEqual(bootstrapped["launch"], original["launch"]) || !jsondoc.ValuesEqual(bootstrapped["files"], original["files"]) || c.hostEnvironment()["FORMAL_GATES_ZCODE_SCRIPT"] != canaryCanonicalPath(script) {
 					t.Fatalf("bootstrap changed runtime identity: binding=%#v error=%v", bootstrapped, err)
 				}
 				for repeat := 0; repeat < 2; repeat++ {
 					if err := c.captureBinding(); err != nil {
 						t.Fatal(err)
 					}
-					if !proofcodec.ValuesEqual(c.binding["launch"], original["launch"]) || !proofcodec.ValuesEqual(c.binding["files"], original["files"]) || zcodeLaunchEnvironment(c.binding)["FORMAL_GATES_ZCODE_SCRIPT"] != canaryCanonicalPath(script) || os.Getenv("HOME") != c.home {
+					if !jsondoc.ValuesEqual(c.binding["launch"], original["launch"]) || !jsondoc.ValuesEqual(c.binding["files"], original["files"]) || zcodeLaunchEnvironment(c.binding)["FORMAL_GATES_ZCODE_SCRIPT"] != canaryCanonicalPath(script) || os.Getenv("HOME") != c.home {
 						t.Fatalf("runtime identity across private HOME: %#v", c.binding)
 					}
 				}
@@ -431,11 +431,11 @@ func TestCanaryAccountOverlayFollowsCatalogueReadiness(t *testing.T) {
 			}
 			wrapper := filepath.Join(runtimeRoot, "startup-peer")
 			quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-			wrapperBody := "#!/bin/sh\ncase \"$1\" in\n*/zcode_credential.mjs) exec " + quote(textOf(getOf(public["launch"], "executable"))) + " \"$@\" ;;\n*)\n" + strings.TrimPrefix(canaryPeerWrapper("TestCanaryNativeStartupPeer", "FORMAL_GATES_CANARY_STARTUP_PEER", "1"), "#!/bin/sh\n") + ";;\nesac\n"
+			wrapperBody := "#!/bin/sh\ncase \"$1\" in\n*/zcode_credential.mjs) exec " + quote(jsondoc.Text(jsondoc.Get(public["launch"], "executable"))) + " \"$@\" ;;\n*)\n" + strings.TrimPrefix(canaryPeerWrapper("TestCanaryNativeStartupPeer", "FORMAL_GATES_CANARY_STARTUP_PEER", "1"), "#!/bin/sh\n") + ";;\nesac\n"
 			if err := os.WriteFile(wrapper, []byte(wrapperBody), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			binding, err := buildCaptureBinding("zcode", map[string]any{"executable": wrapper, "script": getOf(c.binding["launch"], "script")})
+			binding, err := buildCaptureBinding("zcode", map[string]any{"executable": wrapper, "script": jsondoc.Get(c.binding["launch"], "script")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -457,10 +457,10 @@ func TestCanaryAccountOverlayFollowsCatalogueReadiness(t *testing.T) {
 					t.Fatal(err)
 				}
 				record := decodeTestJSON(t, readTestFile(t, filepath.Join(directory, "account-provider.json")))
-				if !proofcodec.ValuesEqual(record, map[string]any{"catalogue": c.hostPaths()["catalogue"], "based_on": revision, "providers": []any{"p1"}, "current": "p1", "current_source": "provisioning-order", "status": "received", "provider_count": json.Number("1"), "source": "host credential index"}) || getOf(result, "model_calls") != 0 || !proofcodec.ValuesEqual(getOf(result, "selection"), map[string]any{"model": `{"modelId":"m1","providerId":"p1"}`, "reasoning_effort": "low"}) {
+				if !jsondoc.ValuesEqual(record, map[string]any{"catalogue": c.hostPaths()["catalogue"], "based_on": revision, "providers": []any{"p1"}, "current": "p1", "current_source": "provisioning-order", "status": "received", "provider_count": json.Number("1"), "source": "host credential index"}) || jsondoc.Get(result, "model_calls") != 0 || !jsondoc.ValuesEqual(jsondoc.Get(result, "selection"), map[string]any{"model": `{"modelId":"m1","providerId":"p1"}`, "reasoning_effort": "low"}) {
 					t.Fatalf("first-attempt native account evidence: record=%#v result=%#v", record, result)
 				}
-				if getOf(decodeTestJSON(t, readTestFile(t, filepath.Join(directory, "identity.json"))), "identity") != identity || !proofcodec.ValuesEqual(decodeTestJSON(t, readTestFile(t, c.hostPaths()["catalogue"])), decodeTestJSON(t, selectedContent)) || readTestFile(t, bundled) != bundleContent {
+				if jsondoc.Get(decodeTestJSON(t, readTestFile(t, filepath.Join(directory, "identity.json"))), "identity") != identity || !jsondoc.ValuesEqual(decodeTestJSON(t, readTestFile(t, c.hostPaths()["catalogue"])), decodeTestJSON(t, selectedContent)) || readTestFile(t, bundled) != bundleContent {
 					t.Fatal("program session identity or persisted fixture release differs")
 				}
 				t.Logf("program startup active=%s peer_resume=%t revision=%s observation=%s", activeRevision, previous != "", revision, readTestFile(t, filepath.Join(workspace, "native-startup-observation.json")))
@@ -471,7 +471,7 @@ func TestCanaryAccountOverlayFollowsCatalogueReadiness(t *testing.T) {
 				t.Fatalf("unexpected native startup requests: %v", trace)
 			}
 			for index, line := range trace {
-				if getOf(decodeTestJSON(t, line), "method") != wantMethods[index] {
+				if jsondoc.Get(decodeTestJSON(t, line), "method") != wantMethods[index] {
 					t.Fatalf("native readiness/overlay/session order: %v", trace)
 				}
 			}
@@ -513,7 +513,7 @@ func TestCanaryNativeStartupPeer(t *testing.T) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		method, params := textOf(request["method"]), objectOrEmpty(request["params"])
+		method, params := jsondoc.Text(request["method"]), jsondoc.Object(request["params"])
 		var result any
 		switch step {
 		case 0:
@@ -521,14 +521,14 @@ func TestCanaryNativeStartupPeer(t *testing.T) {
 				t.Fatal("expected native readiness request")
 			}
 			selected := decodeTestJSON(t, readTestFile(t, environment["ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE"]))
-			bundledRevision, err := getOf(selected, "revision").(json.Number).Int64()
+			bundledRevision, err := jsondoc.Get(selected, "revision").(json.Number).Int64()
 			if err != nil {
 				t.Fatal(err)
 			}
 			active, err := os.ReadFile(environment[zcodeBuiltinCatalogueEnv])
 			if err == nil {
 				current := decodeTestJSON(t, string(active))
-				currentRevision, err := getOf(current, "revision").(json.Number).Int64()
+				currentRevision, err := jsondoc.Get(current, "revision").(json.Number).Int64()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -551,7 +551,7 @@ func TestCanaryNativeStartupPeer(t *testing.T) {
 			result = map[string]any{"independentPlanState": true}
 		case 1:
 			want := map[string]any{"revision": "account-config:" + revision + ":p1", "basedOnZCodeBuiltinRevision": revision, "providers": map[string]any{"p1": map[string]any{"access": map[string]any{"entitled": true, "type": "zhipu-account"}}}, "states": map[string]any{"p1": map[string]any{"availability": "available", "current": true, "entitled": true}}}
-			if method != zcodeAccountConfigMethod || !proofcodec.ValuesEqual(params, want) {
+			if method != zcodeAccountConfigMethod || !jsondoc.ValuesEqual(params, want) {
 				t.Fatalf("wrong account overlay/order: %#v", request)
 			}
 			result = map[string]any{"status": "received", "providerCount": 1}
@@ -565,12 +565,12 @@ func TestCanaryNativeStartupPeer(t *testing.T) {
 			default:
 				t.Fatalf("wrong session method: %s", method)
 			}
-			if !proofcodec.ValuesEqual(params, want) {
+			if !jsondoc.ValuesEqual(params, want) {
 				t.Fatalf("wrong session workspace/identity: %#v", request)
 			}
 			result = map[string]any{"protocol": map[string]any{"name": zcodeProtocolName, "version": zcodeProtocolVersion}, "session": map[string]any{"sessionId": identity}, "settings": decodeTestJSON(t, zcodeSettings)}
 		case 3:
-			if method != "session/close" || !proofcodec.ValuesEqual(params, map[string]any{"sessionId": identity}) {
+			if method != "session/close" || !jsondoc.ValuesEqual(params, map[string]any{"sessionId": identity}) {
 				t.Fatalf("wrong close identity: %#v", request)
 			}
 			result = map[string]any{}
@@ -677,11 +677,11 @@ func TestCanaryProviderCatalogueBindingKeepsActiveAndBundle(t *testing.T) {
 					}
 					persisted = content
 					revision, err := zcodeBuiltinProviderRevision(active)
-					if err != nil || !proofcodec.ValuesEqual(decodeTestJSON(t, string(content)), release) {
+					if err != nil || !jsondoc.ValuesEqual(decodeTestJSON(t, string(content)), release) {
 						t.Fatalf("native persistent release/revision identity: error=%v", err)
 					}
 					overlay, err := zcodeAccountProviderConfiguration(active, nil, zcodeTestAccountClient(t, c.home))
-					if err != nil || getOf(overlay, "based_on") != revision || getOf(overlay, "current") != "p2" || getOf(overlay, "current_source") != "provisioning-order" || getOf(getOf(overlay, "configuration"), "basedOnZCodeBuiltinRevision") != revision {
+					if err != nil || jsondoc.Get(overlay, "based_on") != revision || jsondoc.Get(overlay, "current") != "p2" || jsondoc.Get(overlay, "current_source") != "provisioning-order" || jsondoc.Get(jsondoc.Get(overlay, "configuration"), "basedOnZCodeBuiltinRevision") != revision {
 						t.Fatalf("native account revision identity: %#v %v", overlay, err)
 					}
 					if readTestFile(t, bundled) != bundleContent {
@@ -723,7 +723,7 @@ func canaryNativePublicBinding(t *testing.T) map[string]any {
 // Only public zero-model RPCs establish storage and provider bootstrap facts.
 func canaryNativePublicSession(t *testing.T, binding map[string]any, environment map[string]string, workspace, directory string) {
 	t.Helper()
-	client, err := newZcodeClient(objectOrEmpty(binding["launch"]), workspace, directory, environment)
+	client, err := newZcodeClient(jsondoc.Object(binding["launch"]), workspace, directory, environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,18 +738,18 @@ func canaryNativePublicSession(t *testing.T, binding map[string]any, environment
 		return result
 	}
 	capabilities := request("runtime/capabilities", map[string]any{})
-	if getOf(capabilities, "independentPlanState") != true {
+	if jsondoc.Get(capabilities, "independentPlanState") != true {
 		t.Fatalf("native capabilities differ: %#v", capabilities)
 	}
 	snapshot := request("session/create", map[string]any{"workspace": map[string]any{"workspacePath": workspace, "workspaceKey": workspace}, "persistence": "immediate", "titleGenerationEnabled": false})
 	if _, err := zcodeHandshake(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	identity := textOf(getOf(getOf(snapshot, "session"), "sessionId"))
-	if identity == "" || !proofcodec.ValuesEqual(getOf(getOf(snapshot, "session"), "workspace"), map[string]any{"workspacePath": workspace, "workspaceKey": workspace}) {
+	identity := jsondoc.Text(jsondoc.Get(jsondoc.Get(snapshot, "session"), "sessionId"))
+	if identity == "" || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(snapshot, "session"), "workspace"), map[string]any{"workspacePath": workspace, "workspaceKey": workspace}) {
 		t.Fatalf("native session identity/workspace differs: %#v", snapshot)
 	}
-	if getOf(request("session/close", map[string]any{"sessionId": identity}), "closed") != true {
+	if jsondoc.Get(request("session/close", map[string]any{"sessionId": identity}), "closed") != true {
 		t.Fatal("native session was not closed")
 	}
 	if err := client.client.close(); err != nil {
@@ -893,12 +893,12 @@ func TestCanaryInstalledHostUsesPrivateRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		identity := textOf(getOf(identityRecord, "identity"))
-		if identity != "fixture-"+canaryCanonicalPath(workspace) || identities[identity] || getOf(identityRecord, "workspace") != canaryCanonicalPath(workspace) || getOf(source, "model_calls") != 0 {
+		identity := jsondoc.Text(jsondoc.Get(identityRecord, "identity"))
+		if identity != "fixture-"+canaryCanonicalPath(workspace) || identities[identity] || jsondoc.Get(identityRecord, "workspace") != canaryCanonicalPath(workspace) || jsondoc.Get(source, "model_calls") != 0 {
 			t.Fatalf("native input identity=%q record=%#v source=%#v", identity, identityRecord, source)
 		}
 		identities[identity] = true
-		observation := objectOrEmpty(decodeTestJSON(t, readTestFile(t, filepath.Join(workspace, "native-observation.json"))))
+		observation := jsondoc.Object(decodeTestJSON(t, readTestFile(t, filepath.Join(workspace, "native-observation.json"))))
 		if observation["workspace"] != canaryCanonicalPath(workspace) || observation["argvWorkspace"] != canaryCanonicalPath(workspace) || observation["provider"] != "candidate-provider" {
 			t.Fatalf("native peer resolved the wrong input/config: %#v", observation)
 		}
@@ -906,25 +906,25 @@ func TestCanaryInstalledHostUsesPrivateRoot(t *testing.T) {
 			if key == "PATH" {
 				continue
 			}
-			if got := objectOrEmpty(observation["environment"])[key]; got != want {
+			if got := jsondoc.Object(observation["environment"])[key]; got != want {
 				t.Fatalf("native %s=%v, want %s", key, got, want)
 			}
 		}
-		if getOf(observation["nativeRuntime"], "bundledCatalogue") != canaryCanonicalPath(bundled) || getOf(observation["nativeRuntime"], "bundledRevision") != json.Number("7") || observation["activeRevision"] != json.Number("1") {
+		if jsondoc.Get(observation["nativeRuntime"], "bundledCatalogue") != canaryCanonicalPath(bundled) || jsondoc.Get(observation["nativeRuntime"], "bundledRevision") != json.Number("7") || observation["activeRevision"] != json.Number("1") {
 			t.Fatalf("native bundled/active identity: %#v", observation)
 		}
-		for key, got := range objectOrEmpty(observation["paths"]) {
-			if !canaryPathWithin(c.home, textOf(got)) {
+		for key, got := range jsondoc.Object(observation["paths"]) {
+			if !canaryPathWithin(c.home, jsondoc.Text(got)) {
 				t.Fatalf("native observed %s outside candidate: %s", key, got)
 			}
 		}
 		t.Logf("local native observation: %s", readTestFile(t, filepath.Join(workspace, "native-observation.json")))
 	}
-	proof := objectOrEmpty(decodeTestJSON(t, readTestFile(t, filepath.Join(c.jobs, "host-isolation.json"))))
-	if getOf(proof["separateRoots"], "source") != canaryCanonicalPath(sourceRoot) || !proofcodec.ValuesEqual(proof["installReport"], decodeTestJSON(t, mustMarshalCanary(t, c.installed))) || getOf(proof["candidate"], "sessionDatabase") != c.hostPaths()["sessionDatabase"] || getOf(proof["observed"], "sessionDatabase") != false || getOf(proof["observed"], "projectState") != true || getOf(proof["observed"], "log") != false {
+	proof := jsondoc.Object(decodeTestJSON(t, readTestFile(t, filepath.Join(c.jobs, "host-isolation.json"))))
+	if jsondoc.Get(proof["separateRoots"], "source") != canaryCanonicalPath(sourceRoot) || !jsondoc.ValuesEqual(proof["installReport"], decodeTestJSON(t, mustMarshalCanary(t, c.installed))) || jsondoc.Get(proof["candidate"], "sessionDatabase") != c.hostPaths()["sessionDatabase"] || jsondoc.Get(proof["observed"], "sessionDatabase") != false || jsondoc.Get(proof["observed"], "projectState") != true || jsondoc.Get(proof["observed"], "log") != false {
 		t.Fatalf("proof lost actual installation or observed/prospective distinction: %#v", proof)
 	}
-	if getOf(proof["nativeRuntime"], "bundledCatalogue") != canaryCanonicalPath(bundled) || getOf(proof["nativeRuntime"], "bundledCatalogueObserved") != true || canaryPathWithin(c.home, bundled) || string(readTestFileBytes(t, bundled)) != string(bundledContent) {
+	if jsondoc.Get(proof["nativeRuntime"], "bundledCatalogue") != canaryCanonicalPath(bundled) || jsondoc.Get(proof["nativeRuntime"], "bundledCatalogueObserved") != true || canaryPathWithin(c.home, bundled) || string(readTestFileBytes(t, bundled)) != string(bundledContent) {
 		t.Fatalf("read-only native bundle ownership: %#v", proof["nativeRuntime"])
 	}
 	t.Logf("local canonical isolation proof: %s", readTestFile(t, filepath.Join(c.jobs, "host-isolation.json")))

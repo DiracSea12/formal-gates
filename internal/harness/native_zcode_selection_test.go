@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 var zcodeLegacyPermissionCapabilities = peerStep{
@@ -74,14 +74,14 @@ func TestZcodeNativeModePreservesIssuedWorkspaceAdmission(t *testing.T) {
 					t.Fatalf("%v\n%s", err, readTestFile(t, filepath.Join(directory, "host.stderr")))
 				}
 				policy, err := readJSONFile(filepath.Join(directory, "tool-policy.json"))
-				if err != nil || getOf(policy, "read_only") != readOnly {
+				if err != nil || jsondoc.Get(policy, "read_only") != readOnly {
 					t.Fatal("native mode changed issued read-only admission", policy, err)
 				}
-				if readOnly && !proofcodec.ValuesEqual(getOf(policy, "allowed"), zcodeManagedTools) {
+				if readOnly && !jsondoc.ValuesEqual(jsondoc.Get(policy, "allowed"), zcodeManagedTools) {
 					t.Fatal("native mode discarded managed tool policy", policy)
 				}
 				source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
-				if err != nil || mode != "" && getOf(source, "permission_mode") != mode {
+				if err != nil || mode != "" && jsondoc.Get(source, "permission_mode") != mode {
 					t.Fatal("native mode readback lost", source, err)
 				}
 				original := readTestFile(t, trace)
@@ -90,7 +90,7 @@ func TestZcodeNativeModePreservesIssuedWorkspaceAdmission(t *testing.T) {
 				}
 				for range 2 {
 					recovered, err := zcodeNative.reconcile(directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(result, recovered) {
+					if err != nil || !jsondoc.ValuesEqual(result, recovered) {
 						t.Fatal("native recovery changed original mode", recovered, err)
 					}
 				}
@@ -121,7 +121,7 @@ func TestZcodeModeRefusalCannotChangeReadOnlyAdmissionOrSendTurn(t *testing.T) {
 				t.Fatal("native mode refusal was discarded", err)
 			}
 			policy, err := readJSONFile(filepath.Join(directory, "tool-policy.json"))
-			if err != nil || getOf(policy, "read_only") != true || !proofcodec.ValuesEqual(getOf(policy, "allowed"), zcodeManagedTools) {
+			if err != nil || jsondoc.Get(policy, "read_only") != true || !jsondoc.ValuesEqual(jsondoc.Get(policy, "allowed"), zcodeManagedTools) {
 				t.Fatal("native refusal changed managed read-only policy", policy, err)
 			}
 			if strings.Contains(readTestFile(t, trace), `"method":"session/send"`) {
@@ -204,7 +204,7 @@ func TestZcodeIndependentPermissionUsesOriginalSnapshotBeforeInput(t *testing.T)
 				t.Fatalf("native permission preflight differs: error=%v\n%s", err, calls)
 			}
 			policy, err := readJSONFile(filepath.Join(directory, "tool-policy.json"))
-			if err != nil || getOf(policy, "read_only") != false || getOf(policy, "permission_mode") != sample.expected {
+			if err != nil || jsondoc.Get(policy, "read_only") != false || jsondoc.Get(policy, "permission_mode") != sample.expected {
 				t.Fatal("original native permission was not retained", policy, err)
 			}
 		})

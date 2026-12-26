@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // peerStep is one scripted action of the fake host peer. A step with an empty
@@ -138,10 +138,10 @@ func runScriptedPeer(scriptPath string) int {
 			return 91
 		}
 		directory := ""
-		for _, patch := range listOf(profile) {
-			for _, entry := range listOf(getOf(patch, "insert")) {
-				if getOf(entry, "id") == "harness-native" {
-					directory = textOf(getOf(getOf(entry, "config"), "directory"))
+		for _, patch := range jsondoc.List(profile) {
+			for _, entry := range jsondoc.List(jsondoc.Get(patch, "insert")) {
+				if jsondoc.Get(entry, "id") == "harness-native" {
+					directory = jsondoc.Text(jsondoc.Get(jsondoc.Get(entry, "config"), "directory"))
 				}
 			}
 		}
@@ -183,23 +183,23 @@ func runScriptedPeer(scriptPath string) int {
 			echo.WriteString(line)
 		}
 		if script.MCPJob != "" {
-			frame, decodeErr := decodeNativeJSON([]byte(line))
-			method := getOf(frame, "method")
+			frame, decodeErr := jsondoc.Decode([]byte(line))
+			method := jsondoc.Get(frame, "method")
 			if decodeErr == nil && (method == "session/new" || method == "session/load") {
-				servers := listOf(getOf(getOf(frame, "params"), "mcpServers"))
-				if len(servers) != 1 || getOf(servers[0], "name") != "gatetasks" ||
-					getOf(servers[0], "command") != script.MCPCommand ||
-					!proofcodec.ValuesEqual(getOf(servers[0], "args"), []any{"harness", "native-tools", script.MCPJob}) {
+				servers := jsondoc.List(jsondoc.Get(jsondoc.Get(frame, "params"), "mcpServers"))
+				if len(servers) != 1 || jsondoc.Get(servers[0], "name") != "gatetasks" ||
+					jsondoc.Get(servers[0], "command") != script.MCPCommand ||
+					!jsondoc.ValuesEqual(jsondoc.Get(servers[0], "args"), []any{"harness", "native-tools", script.MCPJob}) {
 					fmt.Fprintln(os.Stderr, "ACP MCP server differs from issued job")
 					return 91
 				}
 				for i := range script.Steps {
-					script.Steps[i].SemanticJob = textOf(listOf(getOf(servers[0], "args"))[2])
+					script.Steps[i].SemanticJob = jsondoc.Text(jsondoc.List(jsondoc.Get(servers[0], "args"))[2])
 				}
 			}
 		}
-		if frame, err := decodeNativeJSON([]byte(line)); script.ZCodeTrust && err == nil && getOf(frame, "method") == "session/create" {
-			job := zcodeAdmittedJob(getOf(frame, "params"))
+		if frame, err := jsondoc.Decode([]byte(line)); script.ZCodeTrust && err == nil && jsondoc.Get(frame, "method") == "session/create" {
+			job := zcodeAdmittedJob(jsondoc.Get(frame, "params"))
 			for i := range script.Steps {
 				script.Steps[i].SemanticJob = job
 				if job == "" {
@@ -213,9 +213,9 @@ func runScriptedPeer(scriptPath string) int {
 				continue
 			}
 			if step.Params != nil {
-				frame, decodeErr := decodeNativeJSON([]byte(line))
-				if decodeErr != nil || !proofcodec.ValuesEqual(getOf(frame, "params"), step.Params) {
-					fmt.Fprintf(os.Stderr, "native params differ: %s != %s\n", line, textOf(step.Params))
+				frame, decodeErr := jsondoc.Decode([]byte(line))
+				if decodeErr != nil || !jsondoc.ValuesEqual(jsondoc.Get(frame, "params"), step.Params) {
+					fmt.Fprintf(os.Stderr, "native params differ: %s != %s\n", line, jsondoc.Text(step.Params))
 					return 91
 				}
 			}
@@ -245,14 +245,14 @@ func runScriptedPeer(scriptPath string) int {
 // server named in the project's configuration needs a user's trust record for
 // that declaration, and none exists here; ZCode drops it without an error.
 func zcodeAdmittedJob(params any) string {
-	config, err := readJSONFile(filepath.Join(textOf(getOf(getOf(params, "workspace"), "workspacePath")), ".zcode", "config.json"))
+	config, err := readJSONFile(filepath.Join(jsondoc.Text(jsondoc.Get(jsondoc.Get(params, "workspace"), "workspacePath")), ".zcode", "config.json"))
 	if err != nil {
 		panic(err)
 	}
-	declared := objectOrEmpty(getOf(getOf(config, "mcp"), "servers"))
-	for _, server := range listOf(getOf(params, "mcpServers")) {
-		if declared[textOf(getOf(server, "name"))] == nil {
-			return textOf(listOf(getOf(server, "args"))[2])
+	declared := jsondoc.Object(jsondoc.Get(jsondoc.Get(config, "mcp"), "servers"))
+	for _, server := range jsondoc.List(jsondoc.Get(params, "mcpServers")) {
+		if declared[jsondoc.Text(jsondoc.Get(server, "name"))] == nil {
+			return jsondoc.Text(jsondoc.List(jsondoc.Get(server, "args"))[2])
 		}
 	}
 	return ""
@@ -261,12 +261,12 @@ func zcodeAdmittedJob(params any) string {
 // claimPeerPrompt records the DSH host's claim of the received prompt and
 // returns the metadata of that turn's tool calls.
 func claimPeerPrompt(step peerStep, line string) map[string]any {
-	frame, err := decodeNativeJSON([]byte(line))
+	frame, err := jsondoc.Decode([]byte(line))
 	if err != nil {
 		panic(err)
 	}
-	params := getOf(frame, "params")
-	metadata, err := recordDSHClaim(step.SemanticJob, textOf(getOf(params, "sessionId")), step.DSHClaim, getOf(params, "prompt"))
+	params := jsondoc.Get(frame, "params")
+	metadata, err := recordDSHClaim(step.SemanticJob, jsondoc.Text(jsondoc.Get(params, "sessionId")), step.DSHClaim, jsondoc.Get(params, "prompt"))
 	if err != nil {
 		panic(err)
 	}
@@ -295,12 +295,12 @@ func applyPeerStep(step peerStep, line string) {
 	}
 	send := step.Send
 	if line != "" && (strings.Contains(send, "@ID@") || strings.Contains(send, "@CONTENT_ITEMS@") || strings.Contains(send, "@SUCCESS@")) {
-		if message, err := decodeNativeJSON([]byte(line)); err == nil {
-			if idJSON, err := proofcodec.CanonicalJSON(getOf(message, "id")); err == nil {
+		if message, err := jsondoc.Decode([]byte(line)); err == nil {
+			if idJSON, err := jsondoc.CanonicalJSON(jsondoc.Get(message, "id")); err == nil {
 				send = strings.ReplaceAll(send, `"@ID@"`, string(idJSON))
 			}
 			for _, field := range []struct{ token, key string }{{"@CONTENT_ITEMS@", "contentItems"}, {"@SUCCESS@", "success"}} {
-				if encoded, err := proofcodec.CanonicalJSON(getOf(getOf(message, "result"), field.key)); err == nil {
+				if encoded, err := jsondoc.CanonicalJSON(jsondoc.Get(jsondoc.Get(message, "result"), field.key)); err == nil {
 					send = strings.ReplaceAll(send, `"`+field.token+`"`, string(encoded))
 				}
 			}

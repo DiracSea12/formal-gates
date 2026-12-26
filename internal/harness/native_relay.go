@@ -14,19 +14,15 @@ import (
 	"formal-gates/internal/coordination"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // TerminalConfirmationSource identifies an admitted, directly attached CLI.
 const TerminalConfirmationSource = "terminal"
 
 // ErrNativeFormDismissed reports a business form kept pending by the user.
-var ErrNativeFormDismissed = fmt.Errorf("original form dismissed: %w", formActionError("cancel"))
-
-// ErrHostPermissionRejected reports the host's explicit rejection of this
-// permission request, by the user or the host's own policy. Adapters may
-// wrap it, but must not map cancellation, timeout, disconnection, a missing
-// channel, abort or validation failure to it.
-var ErrHostPermissionRejected = errors.New("host rejected the permission request")
+var ErrNativeFormDismissed = fmt.Errorf("original form dismissed: %w", mcp.FormActionError("cancel"))
 
 // RelayNativeInteractions delivers responses from the requesting host directly
 // to the original native jobs. A written answer still awaits job consumption.
@@ -89,7 +85,7 @@ func ReopenNativeForm(material string, parent host.Call) error {
 		return err
 	}
 	for _, raw := range records {
-		record := objectOrEmpty(raw)
+		record := jsondoc.Object(raw)
 		path, err := proofcodec.NativeInputPayloadDirectory(directory, record)
 		if err != nil {
 			return err
@@ -170,15 +166,15 @@ func (held nativeHeldQuestion) relayForm(projection nativeInteractionProjection,
 	if projection.permission {
 		projection.operation = nativePermissionOperation(held.Directory, held.Record, projection.operation)
 	}
-	var form *Form
+	var form *mcp.Form
 	selection, err := readNativeInteraction(held.Record, projection, func(value any) error {
-		form = value.(*Form)
+		form = value.(*mcp.Form)
 		form.RequestMaterial = material
 		form.ReopenCount = reopenCount
 		return nativeForm(form)
 	})
 	if err != nil {
-		var action formActionError
+		var action mcp.FormActionError
 		if !errors.As(err, &action) {
 			return false, err
 		}
@@ -230,12 +226,12 @@ func (held nativeHeldQuestion) formStatus(projection nativeInteractionProjection
 		return false, 0, err
 	}
 	for _, entry := range records {
-		if getOf(entry, "method") != held.Record["method"] ||
-			!proofcodec.ValuesEqual(getOf(entry, "request_id"), held.Record["request_id"]) ||
-			!proofcodec.ValuesEqual(getOf(entry, "connection"), held.Record["connection"]) {
+		if jsondoc.Get(entry, "method") != held.Record["method"] ||
+			!jsondoc.ValuesEqual(jsondoc.Get(entry, "request_id"), held.Record["request_id"]) ||
+			!jsondoc.ValuesEqual(jsondoc.Get(entry, "connection"), held.Record["connection"]) {
 			continue
 		}
-		switch getOf(entry, "status") {
+		switch jsondoc.Get(entry, "status") {
 		case dismissedNativeForm:
 			dismissed = true
 		case reopenedNativeForm:
@@ -247,10 +243,10 @@ func (held nativeHeldQuestion) formStatus(projection nativeInteractionProjection
 }
 
 // originalForm returns the form relayForm presents, without presenting it.
-func (held nativeHeldQuestion) originalForm(projection nativeInteractionProjection) (*Form, error) {
-	var form *Form
+func (held nativeHeldQuestion) originalForm(projection nativeInteractionProjection) (*mcp.Form, error) {
+	var form *mcp.Form
 	_, err := readNativeInteraction(held.Record, projection, func(value any) error {
-		form = value.(*Form)
+		form = value.(*mcp.Form)
 		return ErrNativeFormDismissed
 	})
 	if form == nil {
@@ -261,12 +257,12 @@ func (held nativeHeldQuestion) originalForm(projection nativeInteractionProjecti
 
 // DismissedNativeForms returns each unanswered question the user closed, with
 // its original material and the display that was closed.
-func DismissedNativeForms(run string) ([]*Form, error) {
+func DismissedNativeForms(run string) ([]*mcp.Form, error) {
 	questions, err := nativeRunQuestions(run)
 	if err != nil {
 		return nil, err
 	}
-	var forms []*Form
+	var forms []*mcp.Form
 	for _, question := range questions {
 		projection, err := readNativeInteractionProjection(question.Directory, question.Record)
 		if err != nil {
@@ -335,7 +331,7 @@ func NativeAnswerFailures(run string) error {
 			return err
 		}
 		for _, raw := range records {
-			record := objectOrEmpty(raw)
+			record := jsondoc.Object(raw)
 			if record["status"] != "delivered" {
 				failures = append(failures, nativeAnswerSendFailure(directory, record, ""))
 			}
@@ -384,7 +380,7 @@ func (held nativeHeldQuestion) relayPermission(projection nativeInteractionProje
 	default:
 		return fmt.Errorf("HOST_PERMISSION_UNAVAILABLE: the current host has no request-specific permission channel; the original native question remains pending")
 	}
-	if errors.Is(err, ErrHostPermissionRejected) {
+	if errors.Is(err, mcp.ErrHostPermissionRejected) {
 		candidate, err = prepare(projection.rejectOnce, "reject-once")
 	}
 	if err != nil {
@@ -395,7 +391,7 @@ func (held nativeHeldQuestion) relayPermission(projection nativeInteractionProje
 
 func readNativePermission(record map[string]any, projection nativeInteractionProjection, callback func(any) error) (nativeSelection, error) {
 	options, positions := []any{}, []int{}
-	for i, option := range listOf(record["options"]) {
+	for i, option := range jsondoc.List(record["options"]) {
 		if i+1 == projection.allowOnce || i+1 == projection.rejectOnce {
 			options = append(options, option)
 			positions = append(positions, i+1)
@@ -404,11 +400,11 @@ func readNativePermission(record map[string]any, projection nativeInteractionPro
 	options = append(options, map[string]any{"label": "取消"})
 	positions = append(positions, 0)
 
-	message := textOf(projection.summary)
+	message := jsondoc.Text(projection.summary)
 	if message == "" || projection.summary == nil {
 		message = "原生操作请求许可"
 	}
-	message += fmt.Sprintf("\n请求 %s", strings.Join(strings.Fields(textOf(record["request_id"])), " "))
+	message += fmt.Sprintf("\n请求 %s", strings.Join(strings.Fields(jsondoc.Text(record["request_id"])), " "))
 	if len(projection.operation) > 0 {
 		operation, err := json.MarshalIndent(projection.operation, "", "  ")
 		if err != nil {
@@ -431,8 +427,8 @@ func readNativePermission(record map[string]any, projection nativeInteractionPro
 func nativeOrdinalProperty(options []any) map[string]any {
 	entries := []any{}
 	for i, option := range options {
-		entry := map[string]any{"const": strconv.Itoa(i + 1), "title": textOf(nativeOptionLabel(option, i+1))}
-		if description, ok := getOf(option, "description").(string); ok {
+		entry := map[string]any{"const": strconv.Itoa(i + 1), "title": jsondoc.Text(nativeOptionLabel(option, i+1))}
+		if description, ok := jsondoc.Get(option, "description").(string); ok {
 			entry["description"] = description
 		}
 		entries = append(entries, entry)
@@ -441,27 +437,27 @@ func nativeOrdinalProperty(options []any) map[string]any {
 }
 
 func readNativeRelayForm(callback func(any) error, message string, properties map[string]any, required []string) (map[string]json.RawMessage, error) {
-	form := Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required}}
+	form := mcp.Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required}}
 	return readNativeFormAnswer(&form, callback)
 }
 
-func readNativeFormAnswer(form *Form, callback func(any) error) (map[string]json.RawMessage, error) {
+func readNativeFormAnswer(form *mcp.Form, callback func(any) error) (map[string]json.RawMessage, error) {
 	if err := callback(form); err != nil {
 		return nil, err
 	}
 	return nativeFormAnswer(form)
 }
 
-func nativeFormAnswer(form *Form) (map[string]json.RawMessage, error) {
+func nativeFormAnswer(form *mcp.Form) (map[string]json.RawMessage, error) {
 	switch form.Action {
 	case "decline", "cancel":
-		return nil, formActionError(form.Action)
+		return nil, mcp.FormActionError(form.Action)
 	case "", "accept":
 	default:
 		return nil, fmt.Errorf("native confirmation has no supported host action")
 	}
 	var answer map[string]json.RawMessage
-	if err := StrictDecode(form.Content, &answer); err != nil {
+	if err := jsondoc.StrictDecode(form.Content, &answer); err != nil {
 		return nil, err
 	}
 	if answer == nil {
@@ -471,11 +467,11 @@ func nativeFormAnswer(form *Form) (map[string]json.RawMessage, error) {
 		if bytes.Equal(bytes.TrimSpace(answer[name]), []byte("null")) {
 			return nil, fmt.Errorf("native response contains a null form value")
 		}
-		if _, ok := objectOrEmpty(form.RequestedSchema["properties"])[name]; !ok {
+		if _, ok := jsondoc.Object(form.RequestedSchema["properties"])[name]; !ok {
 			return nil, fmt.Errorf("native response contains an undeclared field %q", name)
 		}
 	}
-	for _, name := range nativeStringValues(form.RequestedSchema["required"], "") {
+	for _, name := range jsondoc.Strings(form.RequestedSchema["required"], "") {
 		if len(answer[name]) == 0 {
 			return nil, fmt.Errorf("native response omits required field %q", name)
 		}
@@ -496,7 +492,7 @@ func nativeOrdinal(raw json.RawMessage, count int) (int, error) {
 }
 
 type nativeQuestionFields struct {
-	FormChoiceText
+	mcp.FormChoiceText
 	optionCount int
 }
 
@@ -535,14 +531,14 @@ func readNativeQuestionForm(projection nativeInteractionProjection, callback fun
 	properties := map[string]any{}
 	required := []string{}
 	var messages []string
-	var groups []FormChoiceText
+	var groups []mcp.FormChoiceText
 	var title string
 	joined := len(projection.questions) > 1
 	fields := make([]nativeQuestionFields, len(projection.questions))
 	for i, question := range projection.questions {
-		header, _ := getOf(question, "header").(string)
-		message := textOf(getOf(question, "question"))
-		if detail, _ := getOf(question, "detail").(string); detail != "" {
+		header, _ := jsondoc.Get(question, "header").(string)
+		message := jsondoc.Text(jsondoc.Get(question, "question"))
+		if detail, _ := jsondoc.Get(question, "detail").(string); detail != "" {
 			message += "\n\n" + detail
 		}
 		suffix := ""
@@ -559,7 +555,7 @@ func readNativeQuestionForm(projection nativeInteractionProjection, callback fun
 		}
 		messages = append(messages, message)
 
-		options := listOf(getOf(question, "options"))
+		options := jsondoc.List(jsondoc.Get(question, "options"))
 		questionFields := &fields[i]
 		questionFields.optionCount = len(options)
 		freeText := projection.freeText(question)
@@ -568,12 +564,12 @@ func readNativeQuestionForm(projection nativeInteractionProjection, callback fun
 			if projection.multiple(question) {
 				for j, option := range options {
 					name := "option" + suffix + "_" + strconv.Itoa(j+1)
-					title := textOf(nativeOptionLabel(option, j+1))
+					title := jsondoc.Text(nativeOptionLabel(option, j+1))
 					if joined {
 						title = header + " — " + title
 					}
 					property := map[string]any{"type": "boolean", "title": title}
-					if description, ok := getOf(option, "description").(string); ok {
+					if description, ok := jsondoc.Get(option, "description").(string); ok {
 						property["description"] = description
 					}
 					properties[name] = property
@@ -605,7 +601,7 @@ func readNativeQuestionForm(projection nativeInteractionProjection, callback fun
 			groups = append(groups, questionFields.FormChoiceText)
 		}
 	}
-	form := Form{
+	form := mcp.Form{
 		Message: strings.Join(messages, "\n\n"), Questions: groups,
 		RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required},
 	}
@@ -631,9 +627,9 @@ func readNativeInteraction(record map[string]any, projection nativeInteractionPr
 	switch {
 	case projection.workerForm != nil:
 		original := projection.workerForm.Form
-		form := &Form{Message: original.Message, RequestedSchema: original.RequestedSchema, Questions: original.Questions}
+		form := &mcp.Form{Message: original.Message, RequestedSchema: original.RequestedSchema, Questions: original.Questions}
 		if _, err := readNativeFormAnswer(form, callback); err != nil {
-			var action formActionError
+			var action mcp.FormActionError
 			if !errors.As(err, &action) || action != "decline" {
 				return nativeSelection{}, err
 			}
@@ -655,7 +651,7 @@ func readNativeInteraction(record map[string]any, projection nativeInteractionPr
 
 func nativeOptionLabel(option any, fallback any) any {
 	for _, key := range []string{"label", "name", "decision", "value", "kind"} {
-		if value := getOf(option, key); value != nil {
+		if value := jsondoc.Get(option, key); value != nil {
 			return value
 		}
 	}

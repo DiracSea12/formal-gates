@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -107,7 +108,7 @@ func TestWorkflowServeScopeBindsDefaultRunAndRootAliases(t *testing.T) {
 		t.Fatal("an ambiguous public selection acquired a run identity")
 	}
 	result, err := callConfirmationTool("drive", json.RawMessage(`{}`), IO{Application: testDependencies(), Services: testExecutionServices()}, func(any) error { return fmt.Errorf("unselected run requested a form") }, root, "")
-	if err != nil || len(offeredRuns(result.(harness.MCPToolResult).Text)) != 2 {
+	if err != nil || len(offeredRuns(result.(mcp.ToolResult).Text)) != 2 {
 		t.Fatal("ambiguous selection lost its original public choices", result, err)
 	}
 }
@@ -166,7 +167,7 @@ func TestReopeningNativeFormSkipsOtherExecutionTransactions(t *testing.T) {
 	directory := filepath.Join(root, app.EngineNamespace, selected)
 	var material string
 	_, err := harness.RelayNativeInteractions(directory, "original-host", nil, func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action = "cancel"
 		material = form.RequestMaterial
 		return nil
@@ -191,19 +192,19 @@ func TestReopeningNativeFormSkipsOtherExecutionTransactions(t *testing.T) {
 	}
 	raw := mustJSON(t, map[string]any{"reply": reopenDecisionReply(t, workflowConsumptionText(workflowConsumption{Work: work}), selected)})
 	call := &toolCall{serveRoot: root, IO: IO{Application: testDependencies(), Services: testExecutionServices(), nativeCall: &caller}}
-	drive := func(input json.RawMessage) (reply harness.MCPToolResult, _ error) {
+	drive := func(input json.RawMessage) (reply mcp.ToolResult, _ error) {
 		value, err := callConfirmationTool("drive", input, call.IO, func(any) error { return fmt.Errorf("unexpected unshown form") }, root, "")
 		if err != nil {
 			return reply, err
 		}
-		return value.(harness.MCPToolResult), nil
+		return value.(mcp.ToolResult), nil
 	}
 	unlock, err := coordination.AcquirePath(filepath.Join(other.Directory, "interaction-answer.lock"), "other sender")
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	var reopened harness.MCPToolResult
+	var reopened mcp.ToolResult
 	go func() {
 		if scope := call.scope("drive", raw, caller); !strings.HasSuffix(scope, "\x00"+selected) {
 			done <- fmt.Errorf("incorrect form scope %q", scope)
@@ -227,7 +228,7 @@ func TestReopeningNativeFormSkipsOtherExecutionTransactions(t *testing.T) {
 	if err := <-done; err != nil || !reopenedBeside {
 		t.Fatal("reopening one child waited on another", err)
 	}
-	questionsOf := func(reply harness.MCPToolResult) map[string]string {
+	questionsOf := func(reply mcp.ToolResult) map[string]string {
 		questions := map[string]string{}
 		for _, work := range replyWork(reply.Text) {
 			id, _, err := app.WorkIdentity(work.item)
@@ -323,15 +324,15 @@ func serveWorkflowScope(t *testing.T, root string, exercise func(func(int, strin
 	defer output.Close()
 	defer writer.Close()
 	go func() { <-ctx.Done(); input.Close(); output.Close() }()
-	channel := &harness.HostChannel{WorkflowScope: (&toolCall{serveRoot: root, IO: testIO()}).scope}
+	channel := &mcp.HostChannel{WorkflowScope: (&toolCall{serveRoot: root, IO: testIO()}).scope}
 	var diagnostics bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- harness.ServeToolsWithContext(ctx, input, writer, &diagnostics, nil, func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		done <- mcp.ServeToolsWithContext(ctx, input, writer, &diagnostics, nil, func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			if name == "confirm_native" {
 				return channel.NativeControl(callCtx, map[string]any{"operation": "confirm", "arguments": raw})
 			}
-			form := &harness.Form{Message: string(raw), RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}}}
+			form := &mcp.Form{Message: string(raw), RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}}}
 			if err := confirm(form); err != nil {
 				return nil, err
 			}

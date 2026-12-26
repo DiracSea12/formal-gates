@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func groupedNativeForm() *Form {
@@ -83,8 +85,8 @@ func TestNativeQuestionGroupUsesOneOriginalRequest(t *testing.T) {
 				if frame["method"] != scenario.method || frame["id"] != "formal-gates-confirmation-1" {
 					t.Fatal("group was split or rebound", frame)
 				}
-				params := objectOrEmpty(frame["params"])
-				fields := objectOrEmpty(objectOrEmpty(params["requestedSchema"])["properties"])
+				params := jsondoc.Object(frame["params"])
+				fields := jsondoc.Object(jsondoc.Object(params["requestedSchema"])["properties"])
 				expectedFields := 4
 				if scenario.extended {
 					expectedFields = 2
@@ -93,11 +95,11 @@ func TestNativeQuestionGroupUsesOneOriginalRequest(t *testing.T) {
 					t.Fatal("group duplicated question fields or added body text", params)
 				}
 				for i, key := range []string{"first-choice", "second-choice"} {
-					field := objectOrEmpty(fields[key])
+					field := jsondoc.Object(fields[key])
 					if field["title"] != []string{"第 1/2 条：命令输入缺项", "第 2/2 条：命令输出缺项"}[i] || field["default"] != nil {
 						t.Fatal("question order or title changed", field)
 					}
-					if scenario.extended && (field["type"] != "array" || objectOrEmpty(field["items"])["x-openai-suggestions"] == nil) {
+					if scenario.extended && (field["type"] != "array" || jsondoc.Object(field["items"])["x-openai-suggestions"] == nil) {
 						t.Fatal("extended question did not follow the advertised array protocol", field)
 					}
 				}

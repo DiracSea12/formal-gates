@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type zcodeLoginFixture struct {
@@ -123,8 +124,8 @@ func TestZcodeLoginCommandsUseThePluginsOwnStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := getOf(f.binding, "launch")
-	program := []any{getOf(launch, "executable"), getOf(launch, "script")}
+	launch := jsondoc.Get(f.binding, "launch")
+	program := []any{jsondoc.Get(launch, "executable"), jsondoc.Get(launch, "script")}
 	want := [][]any{append(program[:2:2], "login", "bigmodel", "--no-browser"), append(program[:2:2], "--mode", "plan", "--prompt", "只回复 OK")}
 	if len(commands) != len(want) || !commands[0].printsPage || commands[1].printsPage {
 		t.Fatalf("official commands = %v", commands)
@@ -193,8 +194,8 @@ func TestZcodeOfficialLoginServesTheProtectedAccount(t *testing.T) {
 	if err := writeAtomicJSON(store.native(zcodeCredentialsFile), entries); err != nil {
 		t.Fatal(err)
 	}
-	launch := getOf(f.binding, "launch")
-	client := &zcodeClient{directory: f.directory, executable: textOf(getOf(launch, "executable")), script: textOf(getOf(launch, "script")),
+	launch := jsondoc.Get(f.binding, "launch")
+	client := &zcodeClient{directory: f.directory, executable: jsondoc.Text(jsondoc.Get(launch, "executable")), script: jsondoc.Text(jsondoc.Get(launch, "script")),
 		hostData: f.user, environment: nativeBindingEnvironment(f.binding)}
 	if token, err := client.requestAuth("p1", "bigmodel", "individual-coding-plan"); err != nil || token != "fixture-token" {
 		t.Fatalf("credential of the plugin's login = %q %v", token, err)
@@ -203,7 +204,7 @@ func TestZcodeOfficialLoginServesTheProtectedAccount(t *testing.T) {
 		t.Fatal("the plugin's login was not recognized")
 	}
 	overlay, err := zcodeAccountProviderConfiguration(zcodePinnedCatalogue(f.binding), nil, client)
-	if err != nil || mustCanonical(t, getOf(overlay, "providers")) != `["p1"]` {
+	if err != nil || mustCanonical(t, jsondoc.Get(overlay, "providers")) != `["p1"]` {
 		t.Fatalf("providers of the plugin's login = %v %v", overlay, err)
 	}
 	// A platform outage leaves the login alone; a refused login needs a new one.

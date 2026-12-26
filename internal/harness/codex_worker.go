@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation/registry"
+	"formal-gates/internal/mcp"
 )
 
 // The native parent and its children share a tool declaration. The first prompt
@@ -70,10 +71,10 @@ func (p *codexParent) workerReply(caller host.Call, request map[string]any) *nat
 		return codexToolResult(false, err.Error())
 	}
 	var value any
-	invocation := &toolCall{connectionDone: ctx.Done()}
+	invocation := &mcp.ToolCall{ConnectionDone: ctx.Done()}
 	switch name {
 	case hostWorkerInputOperation:
-		value, err = read.InvokeInput(context.WithValue(ctx, dutyKey{}, invocation), raw, resolve, services)
+		value, err = read.InvokeInput(context.WithValue(ctx, mcp.ToolCallKey{}, invocation), raw, resolve, services)
 	default:
 		value, err = read.InvokeTool(ctx, name, raw, services)
 	}
@@ -85,8 +86,8 @@ func (p *codexParent) workerReply(caller host.Call, request map[string]any) *nat
 		content = []byte(err.Error())
 	}
 	reply := codexToolResult(err == nil, string(content))
-	if invocation.afterReply != nil {
-		reply.afterWrite = func(writeErr error) { invocation.afterReply(err, writeErr) }
+	if invocation.AfterReply != nil {
+		reply.afterWrite = func(writeErr error) { invocation.AfterReply(err, writeErr) }
 	}
 	return reply
 }

@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // The fixture writes original held protocol records and the actual test
@@ -77,10 +79,10 @@ func TestRelayNativePermissionPreservesOriginalOptionAndSingleAnswer(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if getOf(answer, "request_id") != "original-request" || getOf(answer, "confirmation") != "same-host-permission" {
+			if jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Get(answer, "confirmation") != "same-host-permission" {
 				t.Fatal("answer lost original request or channel", answer)
 			}
-			payload, err := test.spec.reply(test.record, nativeAnswerChoice{OptionID: textOf(getOf(answer, "option"))})
+			payload, err := test.spec.reply(test.record, nativeAnswerChoice{OptionID: jsondoc.Text(jsondoc.Get(answer, "option"))})
 			if err != nil || mustCanonical(t, payload) != test.want {
 				t.Fatal("actual provider protocol reply changed", payload, err)
 			}
@@ -109,7 +111,7 @@ func TestRelayNativePermissionPreservesOriginalOptionAndSingleAnswer(t *testing.
 				t.Fatal(changed, err)
 			}
 			answer, _ := readJSONFile(nativeAnswerPath(directory))
-			payload, err := spec.reply(record, nativeAnswerChoice{OptionID: textOf(getOf(answer, "option"))})
+			payload, err := spec.reply(record, nativeAnswerChoice{OptionID: jsondoc.Text(jsondoc.Get(answer, "option"))})
 			if err != nil || payload["result"] == nil {
 				t.Fatal("original Codex protocol rejected delivered answer", err)
 			}
@@ -151,14 +153,14 @@ func TestRelayNativePermissionRejection(t *testing.T) {
 				t.Fatal("wrong permission candidate", candidate)
 			}
 			calls++
-			return fmt.Errorf("permission response: %w", ErrHostPermissionRejected)
+			return fmt.Errorf("permission response: %w", mcp.ErrHostPermissionRejected)
 		}
 		changed, err := RelayNativeInteractions(f.run, "host-permission", reject, nil, nil)
 		if err != nil || !changed || calls != 1 {
 			t.Fatal(changed, calls, err)
 		}
 		answer, err := readJSONFile(nativeAnswerPath(f.job))
-		if err != nil || getOf(answer, "confirmation") != "host-permission" || getOf(answer, "option") != "reject-once" {
+		if err != nil || jsondoc.Get(answer, "confirmation") != "host-permission" || jsondoc.Get(answer, "option") != "reject-once" {
 			t.Fatal("missing original denial", answer, err)
 		}
 		if !f.client.deliverOneAnswer() || f.sent.String() != `{"id":41,"result":{"outcome":{"optionId":"reject-once","outcome":"selected"}}}`+"\n" {
@@ -181,7 +183,7 @@ func TestRelayNativePermissionRejection(t *testing.T) {
 			if candidate.Pending["request_id"] != "original-request" || candidate.Selection.Choice != 2 {
 				t.Fatal("wrong permission candidate", candidate)
 			}
-			return ErrHostPermissionRejected
+			return mcp.ErrHostPermissionRejected
 		}, nil, nil)
 		if changed || err == nil || !strings.Contains(err.Error(), "reject-once") || readCLIFile(t, nativePendingPath(directory)) != original {
 			t.Fatal("missing reject-once did not keep the original permission pending", changed, err)
@@ -216,7 +218,7 @@ func TestRelayNativeWorkBuddyPermissionKeepsOriginalBooleanChoice(t *testing.T) 
 	}, nil)
 
 	answer, readErr := readJSONFile(nativeAnswerPath(directory))
-	if err != nil || readErr != nil || !changed || calls != 1 || getOf(answer, "option") != "true" {
+	if err != nil || readErr != nil || !changed || calls != 1 || jsondoc.Get(answer, "option") != "true" {
 		t.Fatal(changed, calls, answer, err, readErr)
 	}
 }
@@ -230,8 +232,8 @@ func TestRelayNativeInputsPreserveCompleteValues(t *testing.T) {
 		t.Fatal("permission approval cannot answer semantic input")
 		return nil
 	}, func(value any) error {
-		form := value.(*Form)
-		if form.Message != "第1题\n\n"+textOf(getOf(questions[0], "question"))+"\n\n第2题\n\n"+textOf(getOf(questions[1], "question")) {
+		form := value.(*mcp.Form)
+		if form.Message != "第1题\n\n"+jsondoc.Text(jsondoc.Get(questions[0], "question"))+"\n\n第2题\n\n"+jsondoc.Text(jsondoc.Get(questions[1], "question")) {
 			t.Fatal("original question was shortened or reformatted")
 		}
 		form.Content, _ = json.Marshal(map[string]any{"choice_1": "2", "text_2": original})
@@ -244,12 +246,12 @@ func TestRelayNativeInputsPreserveCompleteValues(t *testing.T) {
 	}
 	answer, _ := readJSONFile(nativeAnswerPath(directory))
 	expected := map[string]any{"operation": map[string]any{"answers": []any{"Apply original value"}}, "note": map[string]any{"answers": []any{original}}}
-	if !reflect.DeepEqual(getOf(answer, "answers"), expected) {
+	if !reflect.DeepEqual(jsondoc.Get(answer, "answers"), expected) {
 		t.Fatal("text or original options were replaced/truncated", answer)
 	}
 	for _, spec := range codexInteractionSpecs("thread", new(string)) {
 		if spec.method == "item/tool/requestUserInput" {
-			if _, err := spec.reply(map[string]any{"questions": questions}, nativeAnswerChoice{Answers: getOf(answer, "answers")}); err != nil {
+			if _, err := spec.reply(map[string]any{"questions": questions}, nativeAnswerChoice{Answers: jsondoc.Get(answer, "answers")}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -260,7 +262,7 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 	record := map[string]any{"method": zcodeUserInputMethod, "questions": []any{map[string]any{"question": "Flags?", "multiSelect": true, "options": []any{map[string]any{"label": "A", "value": "original-a"}, map[string]any{"label": "B", "value": "original-b"}}}}}
 	run, directory := nativeRelayFixture(t, "zcode", record)
 	changed, err := RelayNativeInteractions(run, "native-input", nil, func(value any) error {
-		value.(*Form).Content = json.RawMessage(`{"option_1":true,"option_2":true}`)
+		value.(*mcp.Form).Content = json.RawMessage(`{"option_1":true,"option_2":true}`)
 		return nil
 	}, nil)
 
@@ -268,7 +270,7 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 	answer, _ := readJSONFile(nativeAnswerPath(directory))
-	payload, err := zcodeUserInputInteraction.reply(record, nativeAnswerChoice{Answers: getOf(answer, "answers")})
+	payload, err := zcodeUserInputInteraction.reply(record, nativeAnswerChoice{Answers: jsondoc.Get(answer, "answers")})
 	if err != nil || mustCanonical(t, payload) != `{"result":{"action":"accept","content":{"answer":["original-a","original-b"]}}}` {
 		t.Fatal(payload, err)
 	}
@@ -276,12 +278,12 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 	run, directory = nativeRelayFixture(t, "codex", formRecord)
 	calls := 0
 	changed, err = RelayNativeInteractions(run, "native-input", nil, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		calls++
-		if fields := objectOrEmpty(form.RequestedSchema["properties"]); len(fields) != 5 {
+		if fields := jsondoc.Object(form.RequestedSchema["properties"]); len(fields) != 5 {
 			t.Fatal("original form lost fields", fields)
 		}
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{"color":"2","count":7,"enabled":true,"note":"line one\nline two","ratio":1.25}}`)}, form)
+		return answerForm(t, form, json.RawMessage(`{"action":"accept","content":{"color":"2","count":7,"enabled":true,"note":"line one\nline two","ratio":1.25}}`))
 	}, nil)
 
 	if err != nil || !changed || calls != 1 {
@@ -289,7 +291,7 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 	}
 	answer, _ = readJSONFile(nativeAnswerPath(directory))
 	expected := map[string]any{"color": "original-blue", "count": json.Number("7"), "enabled": true, "note": "line one\nline two", "ratio": json.Number("1.25")}
-	if getOf(answer, "option") != "accept" || mustCanonical(t, getOf(answer, "answers")) != mustCanonical(t, expected) {
+	if jsondoc.Get(answer, "option") != "accept" || mustCanonical(t, jsondoc.Get(answer, "answers")) != mustCanonical(t, expected) {
 		t.Fatal("original elicitation fields changed", answer)
 	}
 	// A form without fields still relays a schema hosts accept: required is a
@@ -297,7 +299,7 @@ func TestRelayNativeZCodeMultipleAndFormValues(t *testing.T) {
 	run, _ = nativeRelayFixture(t, "codex", map[string]any{"method": "mcpServer/elicitation/request", "mode": "form", "message": "Confirm only", "options": nativeDecisionOptions([]any{"decline", "accept"}), "requestedSchema": map[string]any{"properties": map[string]any{}}})
 	var relayed string
 	if _, err := RelayNativeInteractions(run, "native-input", nil, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		schema, err := json.Marshal(form.RequestedSchema)
 		relayed = string(schema)
 		form.Content = json.RawMessage(`{}`)
@@ -336,7 +338,7 @@ func TestRelayNativeCancellationFreshnessAndUnsupportedLeavePending(t *testing.T
 			if mode != "unavailable" {
 				form = func(value any) error {
 					calls++
-					value.(*Form).OnAnswerQueued = func() error { t.Fatal("unsubmitted form admitted an answer"); return nil }
+					value.(*mcp.Form).OnAnswerQueued = func() error { t.Fatal("unsubmitted form admitted an answer"); return nil }
 					if mode == "stopped-during-response" {
 						if err := writeAtomicJSON(filepath.Join(directory, "exit.json"), map[string]any{"exit_code": 0}); err != nil {
 							t.Fatal(err)
@@ -351,9 +353,9 @@ func TestRelayNativeCancellationFreshnessAndUnsupportedLeavePending(t *testing.T
 							t.Fatal(err)
 						}
 					}
-					value.(*Form).Content = json.RawMessage(`{"text":"original answer"}`)
+					value.(*mcp.Form).Content = json.RawMessage(`{"text":"original answer"}`)
 					if mode == "invalid-content" {
-						value.(*Form).Content = json.RawMessage(`{"text":"answer","unissued":"value"}`)
+						value.(*mcp.Form).Content = json.RawMessage(`{"text":"answer","unissued":"value"}`)
 					}
 					return nil
 				}
@@ -392,15 +394,15 @@ func TestRelayNativeMultipleChoiceUsesOneFormAndPreservesOriginalValues(t *testi
 	run, directory := nativeRelayFixture(t, "zcode", map[string]any{"method": zcodeUserInputMethod, "questions": []any{map[string]any{"question": question, "multiSelect": true, "options": options}}})
 	calls := 0
 	changed, err := RelayNativeInteractions(run, "same-native-host", nil, func(value any) error {
-		form := value.(*Form)
-		properties := objectOrEmpty(form.RequestedSchema["properties"])
+		form := value.(*mcp.Form)
+		properties := jsondoc.Object(form.RequestedSchema["properties"])
 		if len(properties) != len(options) || form.Message != question || len(form.Questions) != 0 {
 			t.Fatal("native form did not carry the complete original question and options", len(properties), form.Questions)
 		}
 		answer := map[string]bool{}
 		for key, property := range properties {
 			index, err := strconv.Atoi(strings.TrimPrefix(key, "option_"))
-			if err != nil || index < 1 || index > len(options) || getOf(property, "title") != getOf(options[index-1], "label") || getOf(property, "description") != getOf(options[index-1], "description") {
+			if err != nil || index < 1 || index > len(options) || jsondoc.Get(property, "title") != jsondoc.Get(options[index-1], "label") || jsondoc.Get(property, "description") != jsondoc.Get(options[index-1], "description") {
 				t.Fatal("original option label or description changed", key, property)
 			}
 			answer[key] = key == "option_1" || key == "option_8"
@@ -410,14 +412,14 @@ func TestRelayNativeMultipleChoiceUsesOneFormAndPreservesOriginalValues(t *testi
 		if err != nil {
 			return err
 		}
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: response}, form)
+		return answerForm(t, form, response)
 	}, nil)
 
 	if err != nil || !changed || calls != 1 {
 		t.Fatal(changed, calls, err)
 	}
 	answer, err := readJSONFile(nativeAnswerPath(directory))
-	if err != nil || getOf(answer, "request_id") != "original-request" || mustCanonical(t, getOf(answer, "answers")) != `{"answer":["original-0","original-7"]}` {
+	if err != nil || jsondoc.Get(answer, "request_id") != "original-request" || mustCanonical(t, jsondoc.Get(answer, "answers")) != `{"answer":["original-0","original-7"]}` {
 		t.Fatal("acceptance did not preserve the original request and selected values", answer, err)
 	}
 }
@@ -467,14 +469,14 @@ func TestRelayTerminalPermissionDeliversOriginalOneShotDecision(t *testing.T) {
 			calls := 0
 			terminal := func(value any) error {
 				calls++
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				form.OnAnswerQueued = func() error { t.Fatal("permission admitted a business answer"); return nil }
 				for _, part := range []string{"Original permission question", "original-request", "original-tool", "Inspect", "original.txt"} {
 					if !strings.Contains(form.Message, part) {
 						t.Errorf("permission lost original operation detail %q: %s", part, form.Message)
 					}
 				}
-				field := objectOrEmpty(getOf(form.RequestedSchema["properties"], "choice"))
+				field := jsondoc.Object(jsondoc.Get(form.RequestedSchema["properties"], "choice"))
 				if got := mustCanonical(t, field["oneOf"]); got != `[{"const":"1","description":"Deny this invocation","title":"Original denial"},{"const":"2","description":"Allow this invocation","title":"Original consent"},{"const":"3","title":"取消"}]` {
 					t.Fatal("terminal choices changed original metadata or added standing permission", got)
 				}
@@ -489,7 +491,7 @@ func TestRelayTerminalPermissionDeliversOriginalOneShotDecision(t *testing.T) {
 			if tc.wire == "" {
 				wantErr := tc.interrupted
 				if wantErr == nil && tc.action == "cancel" {
-					wantErr = formActionError("cancel")
+					wantErr = mcp.FormActionError("cancel")
 				}
 				if changed || err == nil || wantErr != nil && !errors.Is(err, wantErr) {
 					t.Fatal("invalid or lost input became a decision", changed, err)
@@ -503,10 +505,10 @@ func TestRelayTerminalPermissionDeliversOriginalOneShotDecision(t *testing.T) {
 				t.Fatal(changed, err)
 			}
 			answer, err := readJSONFile(nativeAnswerPath(directory))
-			if err != nil || getOf(answer, "request_id") != "original-request" || getOf(answer, "confirmation") != TerminalConfirmationSource {
+			if err != nil || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Get(answer, "confirmation") != TerminalConfirmationSource {
 				t.Fatal("answer lost original request or decision source", answer, err)
 			}
-			payload, err := acpPermissionInteraction.reply(record, nativeAnswerChoice{OptionID: textOf(getOf(answer, "option")), Cancel: getOf(answer, "cancel") == true})
+			payload, err := acpPermissionInteraction.reply(record, nativeAnswerChoice{OptionID: jsondoc.Text(jsondoc.Get(answer, "option")), Cancel: jsondoc.Get(answer, "cancel") == true})
 			if err != nil || mustCanonical(t, payload) != tc.wire {
 				t.Fatal("original ACP choice changed", payload, err)
 			}
@@ -528,10 +530,10 @@ func TestRelayTerminalPermissionPreservesZCodeDenialResponse(t *testing.T) {
 	}
 	run, directory := nativeRelayFixture(t, "zcode", record)
 	changed, err := RelayNativeInteractions(run, TerminalConfirmationSource, nil, func(value any) error {
-		form := value.(*Form)
-		field := objectOrEmpty(getOf(form.RequestedSchema["properties"], "choice"))
-		options := FormOptions(field)
-		if len(options) != 3 || getOf(options[1], "label") != "Deny this request" || !strings.Contains(form.Message, "original.txt") {
+		form := value.(*mcp.Form)
+		field := jsondoc.Object(jsondoc.Get(form.RequestedSchema["properties"], "choice"))
+		options := mcp.FormOptions(field)
+		if len(options) != 3 || jsondoc.Get(options[1], "label") != "Deny this request" || !strings.Contains(form.Message, "original.txt") {
 			t.Fatal("ZCode original denial and operation not offered", options, form.Message)
 		}
 		form.Content = json.RawMessage(`{"choice":"2"}`)
@@ -541,10 +543,10 @@ func TestRelayTerminalPermissionPreservesZCodeDenialResponse(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 	answer, err := readJSONFile(nativeAnswerPath(directory))
-	if err != nil || getOf(answer, "option") != "original-deny" {
+	if err != nil || jsondoc.Get(answer, "option") != "original-deny" {
 		t.Fatal("ZCode option identity changed", answer, err)
 	}
-	payload, err := zcodePermissionInteraction.reply(record, nativeAnswerChoice{OptionID: textOf(getOf(answer, "option"))})
+	payload, err := zcodePermissionInteraction.reply(record, nativeAnswerChoice{OptionID: jsondoc.Text(jsondoc.Get(answer, "option"))})
 	if err != nil || mustCanonical(t, payload) != `{"result":{"decision":"deny","reason":"Original denial reason"}}` {
 		t.Fatal("ZCode original denial response changed", payload, err)
 	}
@@ -578,67 +580,49 @@ func TestRelayNativeChoiceDescriptionsRemainComplete(t *testing.T) {
 			t.Run(fmt.Sprintf("multiple=%t/extended=%t", multiple, extended), func(t *testing.T) {
 				run, directory := nativeRelayFixture(t, "codex", map[string]any{"method": "item/tool/requestUserInput", "questions": []any{map[string]any{"id": "original", "question": question, "multiSelect": multiple, "isOther": true, "options": options}}})
 				changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
-					form := value.(*Form)
+					form := value.(*mcp.Form)
 					if form.Message != question {
 						t.Fatal("original question text changed")
 					}
-					schema, err := form.standardSchema()
-					if err != nil {
-						t.Fatal(err)
-					}
-					if extended {
-						var err error
-						schema, err = form.questionsSchema()
-						if err != nil {
-							t.Fatal(err)
-						}
-					}
-					encoded, err := json.Marshal(schema)
-					if err != nil {
-						t.Fatal(err)
-					}
-					// Unmarshal strings to compare original text independently of JSON escaping.
-					var projected any
-					if err := json.Unmarshal(encoded, &projected); err != nil {
-						t.Fatal(err)
-					}
-					fields := objectOrEmpty(getOf(projected, "properties"))
-					for i, option := range options {
-						label, description := textOf(getOf(option, "label")), textOf(getOf(option, "description"))
-						if multiple && !extended {
-							field := fields["option_"+strconv.Itoa(i+1)]
-							if getOf(field, "title") != label || getOf(field, "description") != description {
-								t.Fatal("boolean option lost its label or description", field)
-							}
-						} else {
-							choice := fields["choice"]
-							if extended {
-								option := listOf(getOf(getOf(choice, "items"), "x-openai-suggestions"))[i]
-								if getOf(option, "title") != label || getOf(option, "description") != description {
-									t.Fatal("suggestion label or complete description changed", choice)
+					return answerDisplayedForm(t, form, extended, func(schema map[string]any) json.RawMessage {
+						fields := jsondoc.Object(schema["properties"])
+						for i, option := range options {
+							label, description := jsondoc.Text(jsondoc.Get(option, "label")), jsondoc.Text(jsondoc.Get(option, "description"))
+							if multiple && !extended {
+								field := fields["option_"+strconv.Itoa(i+1)]
+								if jsondoc.Get(field, "title") != label || jsondoc.Get(field, "description") != description {
+									t.Fatal("boolean option lost its label or description", field)
 								}
-							} else if listOf(getOf(choice, "enumNames"))[i] != label || !strings.Contains(textOf(getOf(choice, "description")), label+"\n"+description) {
-								t.Fatal("standard enum label or complete description changed", choice)
+							} else {
+								choice := fields["choice"]
+								if extended {
+									option := jsondoc.List(jsondoc.Get(jsondoc.Get(choice, "items"), "x-openai-suggestions"))[i]
+									if jsondoc.Get(option, "title") != label || jsondoc.Get(option, "description") != description {
+										t.Fatal("suggestion label or complete description changed", choice)
+									}
+								} else if jsondoc.List(jsondoc.Get(choice, "enumNames"))[i] != label || !strings.Contains(jsondoc.Text(jsondoc.Get(choice, "description")), label+"\n"+description) {
+									t.Fatal("standard enum label or complete description changed", choice)
+								}
 							}
 						}
-					}
-					content := map[string]any{"choice": "2", "choice-text": "  original\nanswer  "}
-					if multiple {
-						content = map[string]any{"option_2": true, "option_2-text": "  original\nanswer  "}
-					}
-					if extended {
-						choice := fields["choice"]
-						optionID := getOf(listOf(getOf(getOf(choice, "items"), "x-openai-suggestions"))[1], "const")
-						content = map[string]any{"choice": []any{optionID, "  original\nanswer  "}}
-					}
-					response, _ := json.Marshal(map[string]any{"action": "accept", "content": content})
-					return (&mcpServer{extendedFormSupported: extended}).confirmAnswer(mcpFrame{Result: response}, form)
+						content := map[string]any{"choice": "2", "choice-text": "  original\nanswer  "}
+						if multiple {
+							content = map[string]any{"option_2": true, "option_2-text": "  original\nanswer  "}
+						}
+						if extended {
+							choice := fields["choice"]
+							optionID := jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.Get(choice, "items"), "x-openai-suggestions"))[1], "const")
+							content = map[string]any{"choice": []any{optionID, "  original\nanswer  "}}
+						}
+						response, _ := json.Marshal(map[string]any{"action": "accept", "content": content})
+						return response
+					})
 				}, nil)
 				if !changed || err != nil {
 					t.Fatal(changed, err)
 				}
 				answer, err := readJSONFile(nativeAnswerPath(directory))
-				if err != nil || !reflect.DeepEqual(getOf(getOf(getOf(answer, "answers"), "original"), "answers"), []any{getOf(options[1], "label"), "  original\nanswer  "}) {
+				if err != nil || !reflect.DeepEqual(jsondoc.Get(jsondoc.Get(jsondoc.Get(answer, "answers"), "original"), "answers"), []any{jsondoc.Get(options[1], "label"), "  original\nanswer  "}) {
 					t.Fatal("projected form changed original answer", answer, err)
 				}
 			})
@@ -659,14 +643,14 @@ func TestRelayNativeElicitationPreservesFieldText(t *testing.T) {
 			record := map[string]any{"method": "mcpServer/elicitation/request", "message": description, "options": nativeDecisionOptions([]any{"accept", "decline", "cancel"}), "requestedSchema": map[string]any{"properties": map[string]any{"original": property}, "required": []any{"original"}}}
 			run, directory := nativeRelayFixture(t, "codex", record)
 			changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
-				form := value.(*Form)
-				displayed := getOf(getOf(form.RequestedSchema, "properties"), "original")
-				if form.Message != description || getOf(displayed, "title") != title || getOf(displayed, "description") != description {
+				form := value.(*mcp.Form)
+				displayed := jsondoc.Get(jsondoc.Get(form.RequestedSchema, "properties"), "original")
+				if form.Message != description || jsondoc.Get(displayed, "title") != title || jsondoc.Get(displayed, "description") != description {
 					t.Fatal("original elicitation text changed", form)
 				}
 				if enumerated {
-					options := FormOptions(objectOrEmpty(displayed))
-					if len(options) != 2 || getOf(options[0], "label") != title || getOf(options[1], "label") != "Other original title" {
+					options := mcp.FormOptions(jsondoc.Object(displayed))
+					if len(options) != 2 || jsondoc.Get(options[0], "label") != title || jsondoc.Get(options[1], "label") != "Other original title" {
 						t.Fatal("original enum labels changed", displayed)
 					}
 				}
@@ -678,7 +662,7 @@ func TestRelayNativeElicitationPreservesFieldText(t *testing.T) {
 			if enumerated {
 				want = "red"
 			}
-			if !changed || err != nil || readErr != nil || getOf(getOf(answer, "answers"), "original") != want {
+			if !changed || err != nil || readErr != nil || jsondoc.Get(jsondoc.Get(answer, "answers"), "original") != want {
 				t.Fatal(changed, answer, err, readErr)
 			}
 		})

@@ -13,7 +13,7 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeSemanticSubmissionPreservesOriginalToolEvidence(t *testing.T) {
@@ -44,7 +44,7 @@ func TestNativeSemanticSubmissionPreservesOriginalToolEvidence(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &reply); err != nil {
 			t.Fatal(err)
 		}
-		return getOf(getOf(reply, "result"), "isError") == false
+		return jsondoc.Get(jsondoc.Get(reply, "result"), "isError") == false
 	}
 	value := map[string]any{"findings": []any{}}
 	if !call(value) || !call(value) {
@@ -78,7 +78,7 @@ func TestNativeSemanticSubmissionPreservesOriginalToolEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered, err := observeNative(directory, "original-session", ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+	if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 		t.Fatal("recovery changed original source", err)
 	}
 	after, _ := os.ReadFile(filepath.Join(directory, worker.ToolCallsFile))
@@ -136,7 +136,7 @@ func nativeSemanticToolRoundTrip(t *testing.T, value any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeNativeJSON(body)
+	return jsondoc.Decode(body)
 }
 
 // peerFinding is a complete minor finding whose message identifies its author.
@@ -176,7 +176,7 @@ func peerSubmitSemantics(directory string, value any, metadata ...map[string]any
 	}
 	var out, errout bytes.Buffer
 	services := ExecutionServices{AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
-		if getOf(getOf(request, "engine"), "workerMaterial") != nil {
+		if jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial") != nil {
 			return nativeToolAdmission(directory, request)
 		}
 		return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -184,12 +184,12 @@ func peerSubmitSemantics(directory string, value any, metadata ...map[string]any
 	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, services); code != 0 {
 		panic(errout.String())
 	}
-	reply, err := decodeNativeJSON(out.Bytes())
+	reply, err := jsondoc.Decode(out.Bytes())
 	if err != nil {
 		panic(err)
 	}
-	if getOf(getOf(reply, "result"), "isError") != false {
-		panic(textOf(reply))
+	if jsondoc.Get(jsondoc.Get(reply, "result"), "isError") != false {
+		panic(jsondoc.Text(reply))
 	}
 }
 

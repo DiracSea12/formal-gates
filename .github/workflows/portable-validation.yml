@@ -154,7 +154,7 @@ jobs:
       - name: Run Go race tests (Unix)
         if: matrix.check == 'race' && runner.os != 'Windows'
         shell: bash
-        run: go test -json -count=1 -timeout=150m -race ./internal/installation ./internal/validate/... ./internal/cli ./internal/harness
+        run: go test -json -count=1 -timeout=150m -race ./internal/installation ./internal/validate/... ./internal/cli ./internal/harness ./internal/mcp
       - name: Validate package (Windows)
         if: matrix.check == 'canary' && runner.os == 'Windows'
         shell: cmd

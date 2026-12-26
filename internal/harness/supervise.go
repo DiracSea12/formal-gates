@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -52,7 +53,7 @@ func Supervise(directory string, services ExecutionServices) int {
 		fmt.Fprintf(os.Stderr, "supervise: cannot parse request.json: %v\n", err)
 		return 1
 	}
-	workerExecution := getOf(request["engine"], "execution") != nil
+	workerExecution := jsondoc.Get(request["engine"], "execution") != nil
 	if workerExecution {
 		var binding struct {
 			Engine struct{ Execution workflow.ExecutionRef }
@@ -131,7 +132,7 @@ func executeRequest(dir string, request map[string]any, cancel <-chan struct{}) 
 }
 
 func publishExit(dir string, request map[string]any, started float64, code int, errorMsg string, executionFacts map[string]string) (*proofcodec.SupervisorExit, error) {
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		return nil, err
 	}
@@ -169,11 +170,11 @@ func claimJob(directory string, request map[string]any) error {
 	if err != nil {
 		return err
 	}
-	value, err := decodeNativeJSON(body)
+	value, err := jsondoc.Decode(body)
 	if err != nil {
 		return err
 	}
-	digest, err := proofcodec.CanonicalDigest(value)
+	digest, err := jsondoc.CanonicalDigest(value)
 	if err != nil {
 		return err
 	}
@@ -196,7 +197,7 @@ func claimProcess(directory string, process any) error {
 	if claimed {
 		return &os.PathError{Op: "claim", Path: directory, Err: os.ErrExist}
 	}
-	body, err := proofcodec.CanonicalBody(process)
+	body, err := jsondoc.CanonicalBody(process)
 	if err != nil {
 		return err
 	}
@@ -210,7 +211,7 @@ func enterChildCall(directory string) error {
 	if err != nil {
 		return err
 	}
-	process := objectOrEmpty(value)
+	process := jsondoc.Object(value)
 	if intOf(process["pid"]) != os.Getpid() {
 		return fmt.Errorf("child creation differs from the original process owner")
 	}
@@ -289,7 +290,7 @@ func executionEnvironmentDigest(request map[string]any) (string, error) {
 	for key, value := range mergedEnvMap(request) {
 		environment[key] = value
 	}
-	return proofcodec.CanonicalDigest(environment)
+	return jsondoc.CanonicalDigest(environment)
 }
 
 // tryExec attempts to start one PATH candidate. It returns ran=false when the
@@ -543,10 +544,10 @@ func toString(v any) string {
 
 // writeAtomicJSON serialises value with the single canonical encoder and writes
 // it through the shared atomic file publisher. The value may be a typed record;
-// proofcodec.CanonicalBody routes it through its JSON tags into the canonical encoder, so
+// jsondoc.CanonicalBody routes it through its JSON tags into the canonical encoder, so
 // the receipt uses the same canonical bytes without a second JSON encoding.
 func writeAtomicJSON(path string, value any) error {
-	encoded, err := proofcodec.CanonicalBody(value)
+	encoded, err := jsondoc.CanonicalBody(value)
 	if err != nil {
 		return err
 	}

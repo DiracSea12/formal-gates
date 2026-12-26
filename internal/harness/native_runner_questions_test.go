@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestDevinDeclaresOriginalFormCapability(t *testing.T) {
@@ -37,8 +38,8 @@ func awaitRunnerQuestion(t *testing.T, directory string, done <-chan error, fini
 		case <-time.After(10 * time.Millisecond):
 			records, _ := readNativePendings(directory)
 			for _, record := range records {
-				if getOf(record, "status") == "pending" {
-					return objectOrEmpty(record)
+				if jsondoc.Get(record, "status") == "pending" {
+					return jsondoc.Object(record)
 				}
 			}
 		}
@@ -66,16 +67,16 @@ func TestDevinFormUsesOriginalFrameAndRecovery(t *testing.T) {
 			cleanupNativePermissionPeer(t, directory, done, &finished)
 			pending := awaitRunnerQuestion(t, directory, done, &finished)
 			for key, value := range params {
-				if !proofcodec.ValuesEqual(pending[key], value) {
+				if !jsondoc.ValuesEqual(pending[key], value) {
 					t.Fatal("original form parameter changed", key, pending)
 				}
 			}
 			selection, err := readNativeInteraction(pending, nativeTestProjection(t, directory, pending), func(value any) error {
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				if form.Message != params["message"] {
 					t.Fatal("original message changed", form.Message)
 				}
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + action + `","content":{"original-field":"  original answer\n "}}`)}, form)
+				return answerForm(t, form, json.RawMessage(`{"action":"`+action+`","content":{"original-field":"  original answer\n "}}`))
 			})
 			if action != "accept" {
 				if err == nil {
@@ -120,7 +121,7 @@ func TestDevinFormUsesOriginalFrameAndRecovery(t *testing.T) {
 			}
 			for range 2 {
 				recovered, err := devinNative.reconcile(directory, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-				if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+				if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 					t.Fatal("recovery changed original source", recovered, err)
 				}
 			}
@@ -175,7 +176,7 @@ func TestWorkBuddyOriginalQuestionRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed, err := RelayNativeInteractions(f.run, "fixture-host", func(any) error { t.Fatal("question became permission"); return nil }, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		form.Action = "accept"
 		form.Content = json.RawMessage(`{"option_2":true,"text":"  exact free text\n  "}`)
 		return nil
@@ -187,8 +188,8 @@ func TestWorkBuddyOriginalQuestionRelay(t *testing.T) {
 	if err := json.Unmarshal(f.sent.Bytes(), &frame); err != nil {
 		t.Fatal(err)
 	}
-	response := getOf(frame, "response")
-	if getOf(response, "request_id") != "perm_original" || getOf(getOf(response, "response"), "allowed") != true || getOf(getOf(getOf(getOf(response, "response"), "updatedInput"), "answers"), "  Original question?\nSecond line") != "second,   exact free text\n  " {
+	response := jsondoc.Get(frame, "response")
+	if jsondoc.Get(response, "request_id") != "perm_original" || jsondoc.Get(jsondoc.Get(response, "response"), "allowed") != true || jsondoc.Get(jsondoc.Get(jsondoc.Get(jsondoc.Get(response, "response"), "updatedInput"), "answers"), "  Original question?\nSecond line") != "second,   exact free text\n  " {
 		t.Fatal("original answer changed", frame)
 	}
 }
@@ -234,7 +235,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				finished := false
 				cleanupNativePermissionPeer(t, job, done, &finished)
 				pending := awaitRunnerQuestion(t, job, done, &finished)
-				if getOf(pending["_meta"], "original") != "trace" || getOf(getOf(pending["input"], "metadata"), "source") != "original-source" || pending["agent_id"] != "original-agent" || pending["tool_use_id"] != "original-tool" {
+				if jsondoc.Get(pending["_meta"], "original") != "trace" || jsondoc.Get(jsondoc.Get(pending["input"], "metadata"), "source") != "original-source" || pending["agent_id"] != "original-agent" || pending["tool_use_id"] != "original-tool" {
 					t.Fatal("original context changed", pending)
 				}
 				projection := nativeTestProjection(t, job, pending)
@@ -242,12 +243,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 					t.Fatal("question became permission")
 				}
 				selection, err := readNativeInteraction(pending, projection, func(value any) error {
-					form := value.(*Form)
+					form := value.(*mcp.Form)
 					if form.Message != "第1题：Multi\n\nOriginal multi?\nDetails\n\n第2题：Single\n\nOriginal single?" {
 						t.Fatal("question or header changed", form.Message)
 					}
 					content := `{"option_1_1":true,"option_1_2":true,"option_1_2-text_1":"  note  ","choice_2-text_2":"  another\nanswer  "}`
-					return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + action + `","content":` + content + `}`)}, form)
+					return answerForm(t, form, json.RawMessage(`{"action":"`+action+`","content":`+content+`}`))
 				})
 				if action != "accept" {
 					if err == nil {
@@ -287,7 +288,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				}
 				for range 2 {
 					recovered, err := workbuddyNative.reconcile(job, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+					if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 						t.Fatal("recovery changed original source", recovered, err)
 					}
 				}
@@ -312,7 +313,7 @@ func TestWorkBuddyWithdrawalKeepsOtherOriginalQuestion(t *testing.T) {
 	if err != nil || len(records) != 2 {
 		t.Fatal(records, err)
 	}
-	first, err := prepareNativeAnswerTest(t, nativeHeldQuestion{f.job, objectOrEmpty(records[0])}, nativeSelection{Responses: []nativeQuestionResponse{{Text: "first answer"}}})
+	first, err := prepareNativeAnswerTest(t, nativeHeldQuestion{f.job, jsondoc.Object(records[0])}, nativeSelection{Responses: []nativeQuestionResponse{{Text: "first answer"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ func TestWorkBuddyWithdrawalKeepsOtherOriginalQuestion(t *testing.T) {
 	if !f.client.deliverOneAnswer() || f.sent.Len() != 0 || submitNativeAnswer(first, "late") == nil {
 		t.Fatal("withdrawal became approval or consumed a late answer", f.sent.String())
 	}
-	second, err := prepareNativeAnswerTest(t, nativeHeldQuestion{f.job, objectOrEmpty(records[1])}, nativeSelection{Responses: []nativeQuestionResponse{{Text: "  second answer  "}}})
+	second, err := prepareNativeAnswerTest(t, nativeHeldQuestion{f.job, jsondoc.Object(records[1])}, nativeSelection{Responses: []nativeQuestionResponse{{Text: "  second answer  "}}})
 	if err != nil {
 		t.Fatal(err)
 	}

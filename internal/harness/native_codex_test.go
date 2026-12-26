@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -75,8 +76,8 @@ func TestCodexResolvePathsBindsExtensionBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := objectOrEmpty(getOf(binding, "launch"))
-	if textOf(getOf(launch, "executable")) != want {
+	launch := jsondoc.Object(jsondoc.Get(binding, "launch"))
+	if jsondoc.Text(jsondoc.Get(launch, "executable")) != want {
 		t.Fatalf("binding launch = %v, want the bundled binary", launch)
 	}
 }
@@ -141,7 +142,7 @@ func TestCodexResolvePathsBindsDesktopRelease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if executable := getOf(getOf(binding, "launch"), "executable"); executable != test.want {
+			if executable := jsondoc.Get(jsondoc.Get(binding, "launch"), "executable"); executable != test.want {
 				t.Fatalf("frozen binding executable = %q, want %q", executable, test.want)
 			}
 		})

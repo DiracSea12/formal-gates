@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func TestWorkBuddyFailedExecutionReleasesInvocationWorkspace(t *testing.T) {
@@ -95,8 +97,8 @@ require('node:readline').createInterface({ input: process.stdin })
 			if err != nil {
 				t.Fatal(err)
 			}
-			cwd := textOf(getOf(source, "nativeWorkspace"))
-			if filepath.Dir(cwd) != base || getOf(source, "workspace") != workspace {
+			cwd := jsondoc.Text(jsondoc.Get(source, "nativeWorkspace"))
+			if filepath.Dir(cwd) != base || jsondoc.Get(source, "workspace") != workspace {
 				t.Fatalf("native source lost the invocation binding: %v", source)
 			}
 			if failure.name != "launch" {
@@ -104,7 +106,7 @@ require('node:readline').createInterface({ input: process.stdin })
 					t.Errorf("native process failed to read its cwd before exiting: %q, %v", id, err)
 				}
 			}
-			if failure.name == "authentication" && getOf(source, "sessionId") != filepath.Base(cwd) {
+			if failure.name == "authentication" && jsondoc.Get(source, "sessionId") != filepath.Base(cwd) {
 				t.Errorf("native failure changed the original session identity: %v", source)
 			}
 			if _, err := os.Stat(cwd); !os.IsNotExist(err) {

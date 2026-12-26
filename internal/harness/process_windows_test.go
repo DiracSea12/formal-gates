@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"io"
 	"os"
 	"os/exec"
@@ -54,7 +55,7 @@ func TestSupervisedWindowsPeer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := prepareNativeInvocation(directory, objectOrEmpty(request)); err != nil {
+		if _, err := prepareNativeInvocation(directory, jsondoc.Object(request)); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(os.Getenv("SUPERVISED_WINDOWS_READY"), []byte("claimed"), 0600); err != nil {
@@ -176,7 +177,7 @@ func TestWindowsBatchLauncherPreservesOriginalInvocation(t *testing.T) {
 			t.Fatal("supervisor failed", code)
 		}
 		receipt := readReceipt(t, directory)
-		tool, digest, _ := strings.Cut(textOf(receipt["tool_identity"]), " sha256:")
+		tool, digest, _ := strings.Cut(jsondoc.Text(receipt["tool_identity"]), " sha256:")
 		proof, problem := proofcodec.FileProof(filepath.Join(bin, "launcher.BAT"))
 		if problem != "" || receipt["exit_code"] != float64(0) || receipt["error"] != "" || !strings.EqualFold(tool, filepath.Join(bin, "launcher.BAT")) || digest != proof.SHA256 {
 			t.Fatal("batch launch changed the approved tool identity or failed", receipt, string(readBytes(t, filepath.Join(directory, "stderr.log"))))
@@ -200,7 +201,7 @@ func TestWindowsBatchLauncherPreservesOriginalInvocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertInvocation(t, []byte(textOf(value)))
+		assertInvocation(t, []byte(jsondoc.Text(value)))
 	})
 	t.Run("version probe", func(t *testing.T) {
 		result, err := claudeProbe(map[string]any{"executable": filepath.Join(bin, "launcher.CmD")}, cwd, map[string]string{"SUPERVISED_WINDOWS_PEER": "version"})
@@ -230,7 +231,7 @@ func TestSupervisorWindowsIdentityUsesOperatingSystemCreationTime(t *testing.T) 
 		t.Fatal(err)
 	}
 	value, err := readJSONFile(filepath.Join(directory, "process.json"))
-	if err != nil || floatOf(getOf(value, "started_at")) != float64(created.UnixNano())/1e9 || !proofcodec.SupervisorAlive(directory) {
+	if err != nil || floatOf(jsondoc.Get(value, "started_at")) != float64(created.UnixNano())/1e9 || !proofcodec.SupervisorAlive(directory) {
 		t.Fatal("live original process identity was not preserved", value, err)
 	}
 	value.(map[string]any)["started_at"] = float64(created.Add(time.Minute).UnixNano()) / 1e9
@@ -456,7 +457,7 @@ func TestNativeJobStoppedRequiresOriginalClaimAndStoppedChild(t *testing.T) {
 		t.Fatal("process creation unavailable")
 	}
 	request := map[string]any{"kind": "native", "engine": map[string]any{"action_id": "original"}}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +541,7 @@ func TestNativeDirectClaimDoesNotBorrowSupervisorStopProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nativeDigest, err := proofcodec.CanonicalDigest(native)
+	nativeDigest, err := jsondoc.CanonicalDigest(native)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,11 +552,11 @@ func TestNativeDirectClaimDoesNotBorrowSupervisorStopProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outerDigest, err := proofcodec.CanonicalDigest(outerRecorded)
+	outerDigest, err := jsondoc.CanonicalDigest(outerRecorded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if intOf(getOf(process, "pid")) != cmd.Process.Pid || getOf(process, "request_digest") != nativeDigest || nativeDigest == outerDigest {
+	if intOf(jsondoc.Get(process, "pid")) != cmd.Process.Pid || jsondoc.Get(process, "request_digest") != nativeDigest || nativeDigest == outerDigest {
 		t.Fatal("direct claim did not retain original native request binding", process)
 	}
 	if !NativeJobAlive(directory) {

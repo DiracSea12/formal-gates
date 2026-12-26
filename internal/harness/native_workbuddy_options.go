@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var workbuddyPermissionModes = []string{"default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"}
@@ -38,17 +38,17 @@ func workbuddyOptionConfig(request any) map[string]any {
 }
 
 func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any) {
-	for _, entry := range listOf(getOf(raw, "rawModels")) {
-		id := nativeSelectionString(getOf(entry, "id"))
+	for _, entry := range jsondoc.List(jsondoc.Get(raw, "rawModels")) {
+		id := nativeSelectionString(jsondoc.Get(entry, "id"))
 		for index := range catalogue.Models {
 			model := &catalogue.Models[index]
 			if model.Value != id {
 				continue
 			}
-			if number, err := strconv.Atoi(textOf(getOf(entry, "maxInputTokens"))); err == nil {
+			if number, err := strconv.Atoi(jsondoc.Text(jsondoc.Get(entry, "maxInputTokens"))); err == nil {
 				model.ContextTokens = number
 			}
-			if number, err := strconv.Atoi(textOf(getOf(entry, "maxOutputTokens"))); err == nil {
+			if number, err := strconv.Atoi(jsondoc.Text(jsondoc.Get(entry, "maxOutputTokens"))); err == nil {
 				model.OutputTokens = number
 			}
 			lengths := workbuddyContextLengths(entry)
@@ -56,7 +56,7 @@ func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any) {
 				continue
 			}
 			option := host.SelectionOption{ID: "context_window", Label: "上下文预算（tokens）", Kind: "select"}
-			current := textOf(getOf(getOf(entry, "contextWindow"), "defaultLength"))
+			current := jsondoc.Text(jsondoc.Get(jsondoc.Get(entry, "contextWindow"), "defaultLength"))
 			if !slices.Contains(lengths, current) {
 				current = lengths[0]
 			}
@@ -78,10 +78,10 @@ func workbuddyContextOptions(catalogue *host.SelectionCatalogue, raw any) {
 
 func workbuddyContextLengths(entry any) []string {
 	lengths := []int64{}
-	maximumValue, hasMaximum := entryOf(entry, "maxInputTokens")
-	maximum, _ := strconv.ParseInt(textOf(maximumValue), 10, 64)
-	for _, value := range listOf(getOf(getOf(entry, "contextWindow"), "supportedLengths")) {
-		number, err := strconv.ParseInt(textOf(value), 10, 64)
+	maximumValue, hasMaximum := jsondoc.Entry(entry, "maxInputTokens")
+	maximum, _ := strconv.ParseInt(jsondoc.Text(maximumValue), 10, 64)
+	for _, value := range jsondoc.List(jsondoc.Get(jsondoc.Get(entry, "contextWindow"), "supportedLengths")) {
+		number, err := strconv.ParseInt(jsondoc.Text(value), 10, 64)
 		if err == nil && number > 0 && number <= 9007199254740991 && (!hasMaximum || number <= maximum) && !slices.Contains(lengths, number) {
 			lengths = append(lengths, number)
 		}
@@ -138,14 +138,14 @@ func workbuddyConfigure(client *nativeClient, request any, hasPrompt bool) error
 		if err != nil {
 			return err
 		}
-		model := nativeSelectionString(getOf(request, "model"))
+		model := nativeSelectionString(jsondoc.Get(request, "model"))
 		if model == "" {
-			model = nativeSelectionString(getOf(initialized, "currentModelId"))
+			model = nativeSelectionString(jsondoc.Get(initialized, "currentModelId"))
 		}
 		valid := false
-		for _, entry := range listOf(getOf(raw, "rawModels")) {
+		for _, entry := range jsondoc.List(jsondoc.Get(raw, "rawModels")) {
 			lengths := workbuddyContextLengths(entry)
-			if getOf(entry, "id") == model && len(lengths) >= 2 && slices.Contains(lengths, fmt.Sprint(requested)) {
+			if jsondoc.Get(entry, "id") == model && len(lengths) >= 2 && slices.Contains(lengths, fmt.Sprint(requested)) {
 				valid = true
 			}
 		}
@@ -165,11 +165,11 @@ func workbuddyConfigure(client *nativeClient, request any, hasPrompt bool) error
 	if err != nil {
 		return err
 	}
-	response := getOf(frame, "response")
-	if getOf(frame, "type") != "control_response" || getOf(response, "request_id") != "workbuddy-options" {
+	response := jsondoc.Get(frame, "response")
+	if jsondoc.Get(frame, "type") != "control_response" || jsondoc.Get(response, "request_id") != "workbuddy-options" {
 		return fmt.Errorf("WORKBUDDY_CONFIG: unexpected native message before configuration acknowledgement")
 	}
-	if getOf(getOf(response, "response"), "session_id") != identity {
+	if jsondoc.Get(jsondoc.Get(response, "response"), "session_id") != identity {
 		return fmt.Errorf("WORKBUDDY_CONFIG: configuration acknowledgement has another session identity")
 	}
 	return workbuddyCheckOptionAcknowledgement(config, response)
@@ -197,18 +197,18 @@ func workbuddyInputFrame(prompt, session, inputID string) map[string]any {
 }
 
 func workbuddyCheckOptionAcknowledgement(config map[string]any, response any) error {
-	if getOf(response, "subtype") != "success" {
-		return fmt.Errorf("WORKBUDDY_CONFIG: %s", textOf(getOf(response, "error")))
+	if jsondoc.Get(response, "subtype") != "success" {
+		return fmt.Errorf("WORKBUDDY_CONFIG: %s", jsondoc.Text(jsondoc.Get(response, "error")))
 	}
-	result := getOf(response, "response")
-	if nativeSelectionString(getOf(result, "session_id")) == "" {
+	result := jsondoc.Get(response, "response")
+	if nativeSelectionString(jsondoc.Get(result, "session_id")) == "" {
 		return fmt.Errorf("WORKBUDDY_CONFIG: acknowledgement has no native session identity")
 	}
-	if len(objectOrEmpty(getOf(result, "errors"))) > 0 {
-		return fmt.Errorf("WORKBUDDY_CONFIG: native set_config rejected options: %s", textOf(getOf(result, "errors")))
+	if len(jsondoc.Object(jsondoc.Get(result, "errors"))) > 0 {
+		return fmt.Errorf("WORKBUDDY_CONFIG: native set_config rejected options: %s", jsondoc.Text(jsondoc.Get(result, "errors")))
 	}
 	for key, value := range config {
-		if !proofcodec.ValuesEqual(getOf(getOf(result, "updated"), key), value) {
+		if !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(result, "updated"), key), value) {
 			return fmt.Errorf("WORKBUDDY_CONFIG: native did not acknowledge %s", key)
 		}
 	}
@@ -236,7 +236,7 @@ func workbuddyVerifyOptionEvidence(directory string) error {
 	acknowledgedIdentity := ""
 	observedIdentity := ""
 	err = forEachNativeEvent(directory, func(frame any) error {
-		if getOf(frame, "type") == nil && getOf(getOf(frame, "request"), "type") == "user" {
+		if jsondoc.Get(frame, "type") == nil && jsondoc.Get(jsondoc.Get(frame, "request"), "type") == "user" {
 			checkResume = nil // WorkBuddy's acknowledged input journal verifies resumed turns.
 		}
 		if checkResume != nil {
@@ -247,16 +247,16 @@ func workbuddyVerifyOptionEvidence(directory string) error {
 		if len(config) == 0 {
 			return nil
 		}
-		response := getOf(frame, "response")
-		if getOf(frame, "type") == "system" && getOf(frame, "subtype") == "init" && !streamSubagent(frame) {
-			observedIdentity = nativeSelectionString(getOf(frame, "session_id"))
+		response := jsondoc.Get(frame, "response")
+		if jsondoc.Get(frame, "type") == "system" && jsondoc.Get(frame, "subtype") == "init" && !streamSubagent(frame) {
+			observedIdentity = nativeSelectionString(jsondoc.Get(frame, "session_id"))
 		}
-		if getOf(frame, "type") == "control_response" && getOf(response, "request_id") == "workbuddy-options" {
+		if jsondoc.Get(frame, "type") == "control_response" && jsondoc.Get(response, "request_id") == "workbuddy-options" {
 			if found {
 				return fmt.Errorf("WORKBUDDY_CONFIG: duplicate configuration acknowledgement")
 			}
 			found = true
-			acknowledgedIdentity = nativeSelectionString(getOf(getOf(response, "response"), "session_id"))
+			acknowledgedIdentity = nativeSelectionString(jsondoc.Get(jsondoc.Get(response, "response"), "session_id"))
 			return workbuddyCheckOptionAcknowledgement(config, response)
 		}
 		return nil

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 var dshInteractions = slices.Concat(acpInteractions, nativeInteractionSpecs{dshQuestionInteraction})
@@ -16,7 +16,7 @@ var dshQuestionInteraction = nativeInteractionSpec{
 	method: "user-question/ask",
 	requestID: func(params map[string]any, _ any) (string, error) {
 		id := nativeSelectionString(params["requestId"])
-		if id == "" || len(listOf(params["questions"])) == 0 {
+		if id == "" || len(jsondoc.List(params["questions"])) == 0 {
 			return "", fmt.Errorf("DSH_INTERACTION: original question request and candidates are required")
 		}
 		return id, nil
@@ -25,7 +25,7 @@ var dshQuestionInteraction = nativeInteractionSpec{
 	options: func(map[string]any) any { return nil },
 	body:    func(params map[string]any) map[string]any { return params },
 	project: func(record map[string]any) nativeInteractionProjection {
-		questions := listOf(record["questions"])
+		questions := jsondoc.List(record["questions"])
 		return nativeInteractionProjection{
 			questions: questions, optionKey: "label", multiSelectKey: "multiSelect", allowSkip: true,
 			freeText: func(any) bool { return true },
@@ -33,7 +33,7 @@ var dshQuestionInteraction = nativeInteractionSpec{
 				answers := make([]any, len(questions))
 				for i, question := range questions {
 					response := responses[i]
-					answer := map[string]any{"id": getOf(question, "id"), "selected": response.Options}
+					answer := map[string]any{"id": jsondoc.Get(question, "id"), "selected": response.Options}
 					if response.Text != "" {
 						answer["custom"] = response.Text
 					}
@@ -59,9 +59,9 @@ func dshQuestionOwner(directory, session string, input map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if input["sessionId"] != session || getOf(claim, "sessionId") != session ||
-		nativeSelectionString(input["inputId"]) == "" || !proofcodec.ValuesEqual(input["inputId"], getOf(claim, "inputId")) ||
-		!isIntegerLiteral(input["turn"]) || !proofcodec.ValuesEqual(input["turn"], getOf(claim, "turn")) {
+	if input["sessionId"] != session || jsondoc.Get(claim, "sessionId") != session ||
+		nativeSelectionString(input["inputId"]) == "" || !jsondoc.ValuesEqual(input["inputId"], jsondoc.Get(claim, "inputId")) ||
+		!isIntegerLiteral(input["turn"]) || !jsondoc.ValuesEqual(input["turn"], jsondoc.Get(claim, "turn")) {
 		return fmt.Errorf("DSH_INTERACTION: native question differs from its original inbox claim")
 	}
 	return nil

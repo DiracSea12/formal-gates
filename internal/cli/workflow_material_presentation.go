@@ -10,6 +10,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -28,12 +29,12 @@ func workflowControlPresentation(candidate app.ControlCandidate, recovery bool) 
 	return item
 }
 
-func workflowControlForm(candidate app.ControlCandidate) (*harness.Form, error) {
+func workflowControlForm(candidate app.ControlCandidate) (*mcp.Form, error) {
 	message, err := workflowControlPresentation(candidate, false).card()
 	if err != nil {
 		return nil, err
 	}
-	form := harness.ConfirmationForm(message)
+	form := mcp.ConfirmationForm(message)
 	form.RequestedSchema["properties"] = map[string]any{"reason": workflowNoteField(false, workflowOpensRevision(candidate))}
 	return &form, nil
 }

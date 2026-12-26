@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestACPSelectionProbeWaitsForOptions(t *testing.T) {
@@ -88,7 +88,7 @@ func TestACPConfigurationPersistsAcknowledgedSelection(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || getOf(persisted, "identity") != "native-session" || getOf(persisted, "workspace") != workspace || !proofcodec.ValuesEqual(getOf(persisted, "acknowledgement"), created) || getOf(getOf(persisted, "selection"), "model") != "chosen-model" || getOf(getOf(persisted, "selection"), "reasoning_effort") != "max" {
+			if err != nil || jsondoc.Get(persisted, "identity") != "native-session" || jsondoc.Get(persisted, "workspace") != workspace || !jsondoc.ValuesEqual(jsondoc.Get(persisted, "acknowledgement"), created) || jsondoc.Get(jsondoc.Get(persisted, "selection"), "model") != "chosen-model" || jsondoc.Get(jsondoc.Get(persisted, "selection"), "reasoning_effort") != "max" {
 				t.Fatalf("persisted native configuration: %v %v", persisted, err)
 			}
 			body, err := os.ReadFile(echo)
@@ -207,7 +207,7 @@ func TestACPConfigurationWaitsForSelection(t *testing.T) {
 			if requested == "" {
 				wantModel = "original"
 			}
-			if err != nil || !proofcodec.ValuesEqual(getOf(persisted, "acknowledgement"), created) || getOf(getOf(persisted, "selection"), "model") != wantModel {
+			if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(persisted, "acknowledgement"), created) || jsondoc.Get(jsondoc.Get(persisted, "selection"), "model") != wantModel {
 				t.Fatalf("persisted=%v error=%v", persisted, err)
 			}
 		})

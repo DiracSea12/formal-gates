@@ -11,13 +11,13 @@ package harness
 import (
 	"bytes"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"formal-gates/internal/engine/testkit"
-	proofcodec "formal-gates/internal/harness/proof"
 
 	"formal-gates/internal/engine/worker"
 )
@@ -121,28 +121,28 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout)
 	}
 	value := decodeTestJSON(t, stdout)
-	if provider := textOf(objectOrEmpty(value)["provider"]); provider != "dsh" {
+	if provider := jsondoc.Text(jsondoc.Object(value)["provider"]); provider != "dsh" {
 		t.Fatalf("provider = %v", provider)
 	}
-	if identity := textOf(objectOrEmpty(value)["identity"]); identity != "s-1" {
+	if identity := jsondoc.Text(jsondoc.Object(value)["identity"]); identity != "s-1" {
 		t.Fatalf("identity = %v", identity)
 	}
-	if turn := textOf(objectOrEmpty(value)["native_turn"]); turn != "1" {
+	if turn := jsondoc.Text(jsondoc.Object(value)["native_turn"]); turn != "1" {
 		t.Fatalf("native_turn = %v", turn)
 	}
-	selection := objectOrEmpty(value)["selection"]
-	if !proofcodec.ValuesEqual(selection, map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+	selection := jsondoc.Object(value)["selection"]
+	if !jsondoc.ValuesEqual(selection, map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 		t.Fatalf("selection = %v", selection)
 	}
 	files := append(append([]string{}, nativeSourceFiles...), "session-events.jsonl", worker.ToolCallsFile, nativeToolContextFile)
-	if !proofcodec.ValuesEqual(objectOrEmpty(value)["files"], proofsOf(t, scenario.directory, files)) {
-		t.Fatalf("files = %v", objectOrEmpty(value)["files"])
+	if !jsondoc.ValuesEqual(jsondoc.Object(value)["files"], proofsOf(t, scenario.directory, files)) {
+		t.Fatalf("files = %v", jsondoc.Object(value)["files"])
 	}
-	usage := listOf(objectOrEmpty(value)["usage_evidence"])
+	usage := jsondoc.List(jsondoc.Object(value)["usage_evidence"])
 	if len(usage) != 1 {
 		t.Fatalf("usage_evidence = %v", usage)
 	}
-	if event := textOf(objectOrEmpty(usage[0])["event"]); event != "assistant/message" {
+	if event := jsondoc.Text(jsondoc.Object(usage[0])["event"]); event != "assistant/message" {
 		t.Fatalf("usage_evidence[0].event = %v", event)
 	}
 
@@ -151,7 +151,7 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(identityRecord, map[string]any{
+	if !jsondoc.ValuesEqual(identityRecord, map[string]any{
 		"identity":  "s-1",
 		"workspace": scenario.workspace,
 		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
@@ -166,7 +166,7 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(sourceRecord, value) {
+	if !jsondoc.ValuesEqual(sourceRecord, value) {
 		t.Fatalf("source.json = %v, stdout = %v", sourceRecord, value)
 	}
 	if _, err := os.Stat(filepath.Join(scenario.directory, "answer.raw.txt")); !os.IsNotExist(err) {
@@ -200,11 +200,11 @@ func TestRunNativeNewSessionSuccessTurn(t *testing.T) {
 
 	wantPrompt := dshTestPrompt
 	promptFrame := frameByMethod(t, echo, "session/prompt")
-	promptParts := listOf(objectOrEmpty(promptFrame["params"])["prompt"])
+	promptParts := jsondoc.List(jsondoc.Object(promptFrame["params"])["prompt"])
 	if len(promptParts) != 1 {
 		t.Fatalf("prompt parts = %v", promptParts)
 	}
-	if got := textOf(objectOrEmpty(promptParts[0])["text"]); got != wantPrompt {
+	if got := jsondoc.Text(jsondoc.Object(promptParts[0])["text"]); got != wantPrompt {
 		t.Fatalf("prompt text:\n got %q\nwant %q", got, wantPrompt)
 	}
 }
@@ -215,11 +215,11 @@ func frameByMethod(t *testing.T, echo, method string) map[string]any {
 		if !strings.Contains(line, `"method":"`+method+`"`) {
 			continue
 		}
-		frame, err := decodeNativeJSON([]byte(line))
+		frame, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			t.Fatalf("echo line not JSON: %v (%s)", err, line)
 		}
-		return objectOrEmpty(frame)
+		return jsondoc.Object(frame)
 	}
 	t.Fatalf("no %s frame in echo:\n%s", method, echo)
 	return nil
@@ -243,15 +243,15 @@ func TestRunNativeProbePath(t *testing.T) {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
 	value := decodeTestJSON(t, stdout)
-	if calls := textOf(objectOrEmpty(value)["model_calls"]); calls != "0" {
+	if calls := jsondoc.Text(jsondoc.Object(value)["model_calls"]); calls != "0" {
 		t.Fatalf("model_calls = %v", calls)
 	}
-	selection := objectOrEmpty(value)["selection"]
-	if !proofcodec.ValuesEqual(selection, map[string]any{"model": "probe-model"}) {
+	selection := jsondoc.Object(value)["selection"]
+	if !jsondoc.ValuesEqual(selection, map[string]any{"model": "probe-model"}) {
 		t.Fatalf("selection = %v", selection)
 	}
-	executable := textOf(objectOrEmpty(objectOrEmpty(scenario.request["binding"])["launch"])["executable"])
-	if got := textOf(objectOrEmpty(value)["executable"]); got != resolveNativePath(executable) {
+	executable := jsondoc.Text(jsondoc.Object(jsondoc.Object(scenario.request["binding"])["launch"])["executable"])
+	if got := jsondoc.Text(jsondoc.Object(value)["executable"]); got != resolveNativePath(executable) {
 		t.Fatalf("executable = %v, want %v", got, resolveNativePath(executable))
 	}
 	echo := readTestFile(t, scenario.echoPath)
@@ -344,12 +344,12 @@ func TestDSHSessionCreationRefusalPreservesOriginalRPCError(t *testing.T) {
 	writeNativeError(scenario.directory, err, &errout)
 	record, readErr := readJSONFile(filepath.Join(scenario.directory, "native-error.json"))
 	want := "RuntimeBlocked: " + original
-	if readErr != nil || !proofcodec.ValuesEqual(record, map[string]any{"error": want}) || errout.String() != want+"\n" {
+	if readErr != nil || !jsondoc.ValuesEqual(record, map[string]any{"error": want}) || errout.String() != want+"\n" {
 		t.Fatalf("original error evidence = %v, %v, %q", record, readErr, errout.String())
 	}
 	echo := readTestFile(t, scenario.echoPath)
 	created := frameByMethod(t, echo, "session/new")
-	if !proofcodec.ValuesEqual(created["params"], map[string]any{"cwd": scenario.workspace, "mcpServers": []any{}}) ||
+	if !jsondoc.ValuesEqual(created["params"], map[string]any{"cwd": scenario.workspace, "mcpServers": []any{}}) ||
 		strings.Count(echo, `"method":"session/new"`) != 1 || strings.Contains(echo, `"method":"session/prompt"`) {
 		t.Fatalf("refused creation changed the original request or started a turn: %s", echo)
 	}
@@ -386,7 +386,7 @@ func TestDSHExecutePermissionDisconnectInvalidates(t *testing.T) {
 	echo := readTestFile(t, scenario.echoPath)
 	for _, line := range strings.Split(strings.TrimSpace(echo), "\n") {
 		frame := decodeTestJSON(t, line)
-		if _, has := objectOrEmpty(frame)["error"]; has {
+		if _, has := jsondoc.Object(frame)["error"]; has {
 			t.Fatalf("a user decision was answered:\n%s", echo)
 		}
 	}
@@ -394,9 +394,9 @@ func TestDSHExecutePermissionDisconnectInvalidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records := listOf(pendings)
-	if len(records) != 1 || textOf(objectOrEmpty(records[0])["status"]) != "invalidated" ||
-		textOf(objectOrEmpty(records[0])["request_id"]) != "41" {
+	records := jsondoc.List(pendings)
+	if len(records) != 1 || jsondoc.Text(jsondoc.Object(records[0])["status"]) != "invalidated" ||
+		jsondoc.Text(jsondoc.Object(records[0])["request_id"]) != "41" {
 		t.Fatalf("pending records = %s", mustCanonical(t, pendings))
 	}
 }
@@ -490,17 +490,17 @@ func TestDSHNativeUsageFollowsEachOriginalExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if original["identity"] != "s-1" || source["identity"] != "s-2" || !proofcodec.ValuesEqual(source["native_turn"], 1) ||
-		proofcodec.ValuesEqual(source["usage_evidence"], original["usage_evidence"]) || !bytes.Equal(before, readTestFileBytes(t, filepath.Join(first.directory, "source.json"))) {
+	if original["identity"] != "s-1" || source["identity"] != "s-2" || !jsondoc.ValuesEqual(source["native_turn"], 1) ||
+		jsondoc.ValuesEqual(source["usage_evidence"], original["usage_evidence"]) || !bytes.Equal(before, readTestFileBytes(t, filepath.Join(first.directory, "source.json"))) {
 		t.Fatalf("second execution changed original identity, metering, or source: %v, %v", original, source)
 	}
 	answer, err := readJSONFile(filepath.Join(second.directory, "answer.json"))
-	if err != nil || getOf(answer, "summary") != "observed second task" {
+	if err != nil || jsondoc.Get(answer, "summary") != "observed second task" {
 		t.Fatalf("second execution answer: %v %v", answer, err)
 	}
 	echo := readTestFile(t, second.echoPath)
 	created := frameByMethod(t, echo, "session/new")
-	if !proofcodec.ValuesEqual(created["params"], map[string]any{"cwd": first.workspace, "mcpServers": []any{}}) ||
+	if !jsondoc.ValuesEqual(created["params"], map[string]any{"cwd": first.workspace, "mcpServers": []any{}}) ||
 		strings.Count(echo, `"method":"session/new"`) != 1 || strings.Contains(echo, `"method":"session/set_config_option"`) {
 		t.Fatalf("second execution input: %s", echo)
 	}

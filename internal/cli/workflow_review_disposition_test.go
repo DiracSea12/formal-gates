@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 func TestReviewDispositionPreselectsEveryItemNotFoundInvalid(t *testing.T) {
@@ -76,7 +76,7 @@ func TestReviewDispositionSettlesUntouchedItemsByTheirDefault(t *testing.T) {
 			streams := reviewPresentedCaller(t, run)
 			streams.replyRoot, streams.userReply = root, &workflowUserReply{}
 			streams.nativeForm = func(value any) error {
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				fields := form.RequestedSchema["properties"].(map[string]any)
 				for index, adopted := range []bool{true, false} {
 					if fields[workflowReviewField(index)].(map[string]any)["default"] != adopted {
@@ -132,7 +132,7 @@ func TestReviewDispositionRecordsOnlyExplicitChoices(t *testing.T) {
 			forms := 0
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				content := map[string]any{}
 				for field, adopted := range example.answer {
 					content[field] = adopted
@@ -193,7 +193,7 @@ func TestReviewDispositionRejectsUnknownAndInvalidOptions(t *testing.T) {
 		{workflowReviewField(1): nil},
 		{workflowReviewField(2): true},
 	} {
-		form := harness.Form{Action: "accept", Content: mustJSON(t, answer)}
+		form := mcp.Form{Action: "accept", Content: mustJSON(t, answer)}
 		candidate, err := prepareWorkflowDecisionResponse(f, run, nil, decisions, &form, nil)
 		after, showErr := f.Show()
 		if candidate.Event.ID != "" || err == nil || showErr != nil || after.Revision != run.Revision || len(after.PendingAsks) != len(run.PendingAsks) {
@@ -203,7 +203,7 @@ func TestReviewDispositionRejectsUnknownAndInvalidOptions(t *testing.T) {
 	var previous string
 	for _, note := range []string{"", "说明说了相反的话"} {
 		content := mustJSON(t, map[string]any{workflowReviewField(0): true, "note": note})
-		form := harness.Form{Action: "accept", Content: content}
+		form := mcp.Form{Action: "accept", Content: content}
 		input := &workflow.ControlUserInput{Session: "original", Choice: "review-findings", Action: "accept", Text: note, ContentDigest: string(content)}
 		candidate, err := prepareWorkflowDecisionResponse(f, run, nil, decisions, &form, input)
 		if err != nil || previous != "" && previous != string(candidate.Event.ID) {
@@ -213,7 +213,7 @@ func TestReviewDispositionRejectsUnknownAndInvalidOptions(t *testing.T) {
 	}
 	// A terminal answer has no host receipt; its note stays with each decision.
 	const note = "终端里写的说明"
-	form := harness.Form{Action: "accept", Content: mustJSON(t, map[string]any{workflowReviewField(0): false, "note": note})}
+	form := mcp.Form{Action: "accept", Content: mustJSON(t, map[string]any{workflowReviewField(0): false, "note": note})}
 	candidate, err := prepareWorkflowDecisionResponse(f, run, nil, decisions, &form, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func TestReviewDispositionCancellationPreservesTheOriginalGroup(t *testing.T) {
 	streams := reviewPresentedCaller(t, run)
 	streams.replyRoot = root
 	streams.nativeForm = func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "cancel", mustJSON(t, map[string]any{workflowReviewField(0): false})
 		return nil
 	}
@@ -256,7 +256,7 @@ func TestWorkflowReviewItemsPreserveEveryMixedChoice(t *testing.T) {
 			forms := 0
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action, form.Content = "accept", mustJSON(t, map[string]any{workflowReviewField(1): false, "decision-000003-choice": "decline", "note": note})
 				switch progress {
 				case "independent":
@@ -345,7 +345,7 @@ func checkReviewGroupReconnect(t *testing.T, drive bool, choice string) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", mustJSON(t, map[string]any{workflowReviewField(1): false, "decision-000003-choice": choice, "note": note})
 		cancel()
 		return nil

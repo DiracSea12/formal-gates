@@ -17,6 +17,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 func claudeCommandRequest(t *testing.T, directory, handler string, readOnly, delegated bool) (map[string]any, worker.Material) {
@@ -75,8 +76,8 @@ func TestClaudeDelegatedCommandPermissionUsesOriginalConnection(t *testing.T) {
 				t.Fatal("offered command was lost or answered before the original host", err, pending, readErr)
 			}
 			p := pending[0]
-			if getOf(p, "request_id") != "original-permission" || getOf(p, "session_id") != "original-session" || getOf(p, "tool_use_id") != "original-tool" ||
-				getOf(p, "tool_name") != tool || !reflect.DeepEqual(getOf(p, "input"), input) {
+			if jsondoc.Get(p, "request_id") != "original-permission" || jsondoc.Get(p, "session_id") != "original-session" || jsondoc.Get(p, "tool_use_id") != "original-tool" ||
+				jsondoc.Get(p, "tool_name") != tool || !reflect.DeepEqual(jsondoc.Get(p, "input"), input) {
 				t.Fatal("permission changed the original Claude operation", p)
 			}
 			switch check.response {
@@ -85,7 +86,7 @@ func TestClaudeDelegatedCommandPermissionUsesOriginalConnection(t *testing.T) {
 					t.Fatal(err)
 				}
 				pending, err := readNativePendings(f.job)
-				if err != nil || len(pending) != 1 || getOf(pending[0], "status") != "invalidated" || f.client.deliverOneAnswer() || f.sent.Len() != 0 {
+				if err != nil || len(pending) != 1 || jsondoc.Get(pending[0], "status") != "invalidated" || f.client.deliverOneAnswer() || f.sent.Len() != 0 {
 					t.Fatal("original permission cancellation produced an answer", pending, err)
 				}
 				return
@@ -100,7 +101,7 @@ func TestClaudeDelegatedCommandPermissionUsesOriginalConnection(t *testing.T) {
 				}
 				changed, err = RelayNativeInteractions(f.run, "original-host-permission", func(value any) error {
 					candidate := value.(NativeAnswerCandidate)
-					if !reflect.DeepEqual(getOf(candidate.Pending, "input"), input) {
+					if !reflect.DeepEqual(jsondoc.Get(candidate.Pending, "input"), input) {
 						t.Fatal("original host lost the command input", candidate)
 					}
 					return nil
@@ -116,10 +117,10 @@ func TestClaudeDelegatedCommandPermissionUsesOriginalConnection(t *testing.T) {
 			if err := json.Unmarshal(f.sent.Bytes(), &wire); err != nil {
 				t.Fatal(err)
 			}
-			response := getOf(wire, "response")
-			answer := getOf(response, "response")
-			if getOf(wire, "type") != "control_response" || getOf(response, "request_id") != "original-permission" || getOf(answer, "behavior") != check.response ||
-				check.response == "allow" && !reflect.DeepEqual(getOf(answer, "updatedInput"), input) {
+			response := jsondoc.Get(wire, "response")
+			answer := jsondoc.Get(response, "response")
+			if jsondoc.Get(wire, "type") != "control_response" || jsondoc.Get(response, "request_id") != "original-permission" || jsondoc.Get(answer, "behavior") != check.response ||
+				check.response == "allow" && !reflect.DeepEqual(jsondoc.Get(answer, "updatedInput"), input) {
 				t.Fatal("original permission returned a different response", wire)
 			}
 		})
@@ -191,14 +192,14 @@ func TestClaudeDelegatedCommandUsesOriginalMCPToolIdentity(t *testing.T) {
 		t.Fatal("delegation changed Claude's native tool or permission launch", argv, err)
 	}
 	config, err := readJSONFile(filepath.Join(directory, "mcp-config.json"))
-	server := getOf(getOf(config, "mcpServers"), "gatetasks")
-	if err != nil || !reflect.DeepEqual(getOf(server, "args"), []any{"harness", "native-tools", directory}) || getOf(server, "alwaysLoad") != true {
+	server := jsondoc.Get(jsondoc.Get(config, "mcpServers"), "gatetasks")
+	if err != nil || !reflect.DeepEqual(jsondoc.Get(server, "args"), []any{"harness", "native-tools", directory}) || jsondoc.Get(server, "alwaysLoad") != true {
 		t.Fatal("Claude did not launch its original managed tool server", config, err)
 	}
 	var calls []string
 	const originalResult = `{"replies":[{"exit_code":7,"output":"original controller output"}]}`
 	services := ExecutionServices{AdmitWorkspace: func(path string, payload map[string]any) (worker.WorkspaceAccess, error) {
-		if path != directory || getOf(payload, "workspace") != directory || getOf(payload, "provider") != "claude" {
+		if path != directory || jsondoc.Get(payload, "workspace") != directory || jsondoc.Get(payload, "provider") != "claude" {
 			t.Fatal("admission received a different signed workspace", path, payload)
 		}
 		return worker.WorkspaceAccess{Context: func() (worker.Material, *workflow.WorkerInput, error) { return material, nil, nil }, Release: func() {},
@@ -243,9 +244,9 @@ func TestClaudeDelegatedEditCheckUsesOriginalWorkspaceToolIdentity(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(original)
+	request := jsondoc.Object(original)
 	request["provider"], request["prompt"], request["nativeCommands"] = "claude", "Original editable responsibility", true
-	objectOrEmpty(request["engine"])["execution"] = map[string]any{"executionId": "original-delegated-edit"}
+	jsondoc.Object(request["engine"])["execution"] = map[string]any{"executionId": "original-delegated-edit"}
 	signTestHandoff(request, map[string]any{"provider": "deepseek-harness", "parent": "original-controller", "editChecks": true})
 	if err := writeAtomicJSON(path, request); err != nil {
 		t.Fatal(err)
@@ -308,7 +309,7 @@ func TestClaudeDelegatedCommandRequiresOriginalToolConfiguration(t *testing.T) {
 			if err := claudeVerifyStart(request, ack, session); (err == nil) != check.allowed {
 				t.Fatalf("unexpected outcome for the original Claude init: %v", err)
 			}
-			delete(objectOrEmpty(request["binding"]), "execution_grant")
+			delete(jsondoc.Object(request["binding"]), "execution_grant")
 			if err := claudeVerifyStart(request, ack, session); err != nil {
 				t.Fatal("delegated command restrictions changed an ordinary invocation", err)
 			}

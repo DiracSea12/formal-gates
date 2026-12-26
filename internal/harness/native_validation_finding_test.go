@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeValidationFindingCanBeCorrectedBeforePublication(t *testing.T) {
@@ -61,7 +62,7 @@ func TestNativeValidationFindingCanBeCorrectedBeforePublication(t *testing.T) {
 				return semanticAdmissionCall(t, directory, string(raw)), raw
 			}
 			finding.Locations = []worker.Location{{Listing: 1, Entry: 1}}
-			if reply, _ := submit(); getOf(reply, "isError") != true || !strings.Contains(textOf(getOf(listOf(getOf(reply, "content"))[0], "text")), "findings 第 1 项.locations 第 1 项：listing 1 不是本次读取或列表得到的编号") {
+			if reply, _ := submit(); jsondoc.Get(reply, "isError") != true || !strings.Contains(jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text")), "findings 第 1 项.locations 第 1 项：listing 1 不是本次读取或列表得到的编号") {
 				t.Fatalf("unpublished location must report its original lookup error: %v", reply)
 			}
 			if facts := semanticAdmissionFacts(t, directory); len(facts) != 0 {
@@ -69,22 +70,22 @@ func TestNativeValidationFindingCanBeCorrectedBeforePublication(t *testing.T) {
 			}
 
 			listing, failed := workspaceMCP(t, directory, map[string]any{"action": "list"})
-			entries := listOf(listing["entries"])
-			if failed || len(entries) != 1 || getOf(entries[0], "name") != "result.txt" {
+			entries := jsondoc.List(listing["entries"])
+			if failed || len(entries) != 1 || jsondoc.Get(entries[0], "name") != "result.txt" {
 				t.Fatalf("did not list the original fixture file: %v", listing)
 			}
-			read, failed := workspaceMCP(t, directory, map[string]any{"action": "read", "listing": listing["listing"], "entry": getOf(entries[0], "entry")})
-			lines := listOf(read["lines"])
-			if failed || len(lines) != 2 || strings.TrimSpace(textOf(lines[1])) != "valid input: queued" {
+			read, failed := workspaceMCP(t, directory, map[string]any{"action": "read", "listing": listing["listing"], "entry": jsondoc.Get(entries[0], "entry")})
+			lines := jsondoc.List(read["lines"])
+			if failed || len(lines) != 2 || strings.TrimSpace(jsondoc.Text(lines[1])) != "valid input: queued" {
 				t.Fatalf("did not read the original source line: %v", read)
 			}
 			finding.Locations = []worker.Location{{Read: intOf(read["read"]), Line: 2}}
 			var submitted []byte
 			for range 2 {
 				reply, raw := submit()
-				response := textOf(getOf(listOf(getOf(reply, "content"))[0], "text"))
-				result, err := decodeNativeJSON([]byte(response))
-				if getOf(reply, "isError") != false || err != nil || getOf(result, "submitted") != true || intOf(getOf(result, "fact")) != 3 {
+				response := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text"))
+				result, err := jsondoc.Decode([]byte(response))
+				if jsondoc.Get(reply, "isError") != false || err != nil || jsondoc.Get(result, "submitted") != true || intOf(jsondoc.Get(result, "fact")) != 3 {
 					t.Fatalf("same invocation must accept the corrected finding and replay its fact: %v", reply)
 				}
 				submitted = raw
@@ -124,7 +125,7 @@ func TestNativeValidationFindingAllowsEmptyVerdictsAndQACheckpoints(t *testing.T
 		t.Helper()
 		directory := nativeSchemaToolFixture(t, "", "dsh", input)
 		for range 2 {
-			if reply := semanticAdmissionCall(t, directory, body); getOf(reply, "isError") != false {
+			if reply := semanticAdmissionCall(t, directory, body); jsondoc.Get(reply, "isError") != false {
 				t.Fatalf("legal result or its replay was rejected: %v", reply)
 			}
 		}

@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/lifecycle"
 )
 
@@ -241,7 +241,7 @@ func (f *Application) verifyNativeEditCheckSource(state *workflow.State, command
 	if err != nil {
 		return err
 	}
-	original, err := proofcodec.CanonicalBody(json.RawMessage(body))
+	original, err := jsondoc.CanonicalBody(json.RawMessage(body))
 	if err != nil || strings.TrimPrefix(definition.Digest(original), "sha256:") != check.RequestDigest {
 		return fmt.Errorf("native edit check differs from its original approved request")
 	}

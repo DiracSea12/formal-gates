@@ -16,6 +16,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestFinishedAbortRetainsOriginalEvidenceAcrossAnInFlightStopReply(t *testing.T) {
@@ -244,7 +245,7 @@ func TestAbortRetriesOnlyUndeliveredOriginalStop(t *testing.T) {
 		count := calls.Add(1)
 		caller := host.Call{Provider: op.Provider, Session: op.Parent}
 		if count <= 2 {
-			var disconnected harness.HostChannel
+			var disconnected mcp.HostChannel
 			_, err := disconnected.NativeChild(ctx, op)
 			return harness.VerifyExecutionObservation(op, harness.ExecutionOperationErrorFact(op, err), caller, harness.ExecutionServices{})
 		}

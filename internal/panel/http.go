@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"io"
 	"net/http"
 	"os"
@@ -16,7 +17,6 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/vcs"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/settings"
 )
 
@@ -140,7 +140,7 @@ func decode(w http.ResponseWriter, r *http.Request, value any) bool {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
-	if err := harness.StrictDecode(body, value); err != nil {
+	if err := jsondoc.StrictDecode(body, value); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
 	}

@@ -13,8 +13,8 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/lifecycle"
 )
 
@@ -89,7 +89,7 @@ func TestManagedEditCheckClaimsTheOriginalSourceAndRecoversItsReceipt(t *testing
 		t.Fatal(err)
 	}
 	request := map[string]any{"argv": check.Argv, "cwd": op.Workspace, "stdin": check.Stdin, "environment": check.Environment, "source_digest": source}
-	body, err := proofcodec.CanonicalBody(request)
+	body, err := jsondoc.CanonicalBody(request)
 	if err != nil {
 		t.Fatal(err)
 	}

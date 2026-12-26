@@ -14,7 +14,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/requirement"
 )
 
@@ -127,7 +127,7 @@ func TestCodexFailedTurnContinuesOnOriginalConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			originalRequest := readTestFile(t, path)
-			originalRequestValue, err := decodeNativeJSON([]byte(originalRequest))
+			originalRequestValue, err := jsondoc.Decode([]byte(originalRequest))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,7 +139,7 @@ func TestCodexFailedTurnContinuesOnOriginalConnection(t *testing.T) {
 			claimed := false
 			source, err := codexNative.run(request, directory, ExecutionServices{
 				AdmitWorkspace: func(dir string, actual map[string]any) (worker.WorkspaceAccess, error) {
-					if dir != directory || !proofcodec.ValuesEqual(originalRequestValue, actual) {
+					if dir != directory || !jsondoc.ValuesEqual(originalRequestValue, actual) {
 						t.Fatalf("dynamic call changed the original workspace request: %s", dir)
 					}
 					return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -240,7 +240,7 @@ func TestCodexFailedTurnContinuesOnOriginalConnection(t *testing.T) {
 					}
 				}
 				reopened, err := codexNative.reconcile(directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-				if err != nil || !proofcodec.ValuesEqual(source, reopened) || readTestFile(t, frames) != wire {
+				if err != nil || !jsondoc.ValuesEqual(source, reopened) || readTestFile(t, frames) != wire {
 					t.Fatalf("cold observation did not reconstruct the same native result without a send: %v %v", reopened, err)
 				}
 				var recovered int
@@ -259,8 +259,8 @@ func TestCodexFailedTurnContinuesOnOriginalConnection(t *testing.T) {
 				}
 				submitted := false
 				if err := forEachEventLine(frames, func(_ string, line string) error {
-					frame, err := decodeNativeJSON([]byte(line))
-					if getOf(frame, "id") == "failed-submit" && getOf(getOf(frame, "result"), "success") == true {
+					frame, err := jsondoc.Decode([]byte(line))
+					if jsondoc.Get(frame, "id") == "failed-submit" && jsondoc.Get(jsondoc.Get(frame, "result"), "success") == true {
 						submitted = true
 					}
 					return err
@@ -443,14 +443,14 @@ func TestCodexRetriesCompletedTurnAfterOriginalSemanticRefusal(t *testing.T) {
 			}
 			operation.Request = []byte(readTestFile(t, path))
 			operation.RequestDigest = definition.Digest(operation.Request)
-			original, err := decodeNativeJSON(operation.Request)
+			original, err := jsondoc.Decode(operation.Request)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var failed, started int
 			source, err := codexNative.run(request, directory, ExecutionServices{
 				AdmitWorkspace: func(dir string, actual map[string]any) (worker.WorkspaceAccess, error) {
-					if dir != directory || !proofcodec.ValuesEqual(original, actual) {
+					if dir != directory || !jsondoc.ValuesEqual(original, actual) {
 						t.Fatal("dynamic tool did not use the original issued request")
 					}
 					if scenario == "admission refusal" {
@@ -489,7 +489,7 @@ func TestCodexRetriesCompletedTurnAfterOriginalSemanticRefusal(t *testing.T) {
 				}
 				if scenario == "native question" {
 					pending, err := readNativePendings(directory)
-					if err != nil || len(pending) != 1 || getOf(pending[0], "turnId") != first || getOf(pending[0], "actualAnswerDigest") != nil {
+					if err != nil || len(pending) != 1 || jsondoc.Get(pending[0], "turnId") != first || jsondoc.Get(pending[0], "actualAnswerDigest") != nil {
 						t.Fatalf("unanswered native request did not retain its original authority: %+v, %v", pending, err)
 					}
 				}
@@ -503,7 +503,7 @@ func TestCodexRetriesCompletedTurnAfterOriginalSemanticRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			recovered, err := codexNative.reconcile(directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(source, recovered) || readTestFile(t, frames) != wire {
+			if err != nil || !jsondoc.ValuesEqual(source, recovered) || readTestFile(t, frames) != wire {
 				t.Fatalf("recovery changed the original acknowledged turn: %+v, %v", recovered, err)
 			}
 		})
@@ -571,7 +571,7 @@ func TestCodexPollsSupplementaryMessagesDuringStreamingAndHeldInput(t *testing.T
 	claimed, receipts := map[string]bool{}, map[string]int{}
 	_, err = codexNative.run(request, directory, ExecutionServices{
 		AdmitWorkspace: func(dir string, original map[string]any) (worker.WorkspaceAccess, error) {
-			if dir != directory || !proofcodec.ValuesEqual(original, issued) {
+			if dir != directory || !jsondoc.ValuesEqual(original, issued) {
 				t.Fatal("read lost the original issued request")
 			}
 			if reads == 0 {
@@ -590,7 +590,7 @@ func TestCodexPollsSupplementaryMessagesDuringStreamingAndHeldInput(t *testing.T
 			id := ""
 			if reads >= 3 && reads < burst {
 				id = "stream-note"
-			} else if records, _ := readNativePendings(directory); len(records) == 1 && getOf(records[0], "status") == "pending" && getOf(records[0], "request_id") == "native-question" {
+			} else if records, _ := readNativePendings(directory); len(records) == 1 && jsondoc.Get(records[0], "status") == "pending" && jsondoc.Get(records[0], "request_id") == "native-question" {
 				id = "held-note"
 			}
 			if id == "" || claimed[id] {
@@ -667,7 +667,7 @@ func TestCodexKeepsReceivingAfterQACommandCheckpoint(t *testing.T) {
 	polledAfterCheckpoint := false
 	source, err := codexNative.run(request, directory, ExecutionServices{
 		AdmitWorkspace: func(dir string, original map[string]any) (worker.WorkspaceAccess, error) {
-			if dir != directory || !proofcodec.ValuesEqual(issued, original) {
+			if dir != directory || !jsondoc.ValuesEqual(issued, original) {
 				t.Fatal("checkpoint lost its original native request")
 			}
 			return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -687,7 +687,7 @@ func TestCodexKeepsReceivingAfterQACommandCheckpoint(t *testing.T) {
 			return nil
 		},
 	})
-	if err != nil || !polledAfterCheckpoint || source["native_turn"] != turn || getOf(source["native_result"], "status") != "completed" {
+	if err != nil || !polledAfterCheckpoint || source["native_turn"] != turn || jsondoc.Get(source["native_result"], "status") != "completed" {
 		t.Fatal("checkpoint wait did not record the original terminal", polledAfterCheckpoint, source, err)
 	}
 }
@@ -713,7 +713,7 @@ func TestCodexTurnFailureClassificationUsesOriginalDiagnostic(t *testing.T) {
 			}
 			terminal := map[string]any{"status": "failed", "error": map[string]any{"message": message, "codexErrorInfo": tc.info},
 				"items": []any{map[string]any{"text": "tool input is invalid JSON"}}}
-			inbound, err := decodeNativeJSON(mustJSON(t, terminal))
+			inbound, err := jsondoc.Decode(mustJSON(t, terminal))
 			if err != nil {
 				t.Fatal(err)
 			}

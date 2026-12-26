@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
 )
@@ -84,7 +84,7 @@ func submitControlWithHost(t *testing.T, f *Application, candidate ControlCandid
 	done := make(chan int, 1)
 	_, recorded, _ := f.recordedEvent(candidate.Event)
 	go func() {
-		code := harness.ServeToolsWithContext(context.Background(), input, outputWriter, &errors, nil, func(_ context.Context, name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		code := mcp.ServeToolsWithContext(context.Background(), input, outputWriter, &errors, nil, func(_ context.Context, name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			var identity workflow.EventID
 			if name != "control" || json.Unmarshal(arguments, &identity) != nil || identity != candidate.Event.ID {
 				return nil, fmt.Errorf("unexpected original control call %s %s", name, arguments)
@@ -101,7 +101,7 @@ func submitControlWithHost(t *testing.T, f *Application, candidate ControlCandid
 				if !bytes.Equal(actual, expected) {
 					return fmt.Errorf("confirmation lost original candidate: %s", actual)
 				}
-				form := harness.ConfirmationForm("Confirm original control")
+				form := mcp.ConfirmationForm("Confirm original control")
 				return confirm(&form)
 			})
 			return accepted, submissionErr

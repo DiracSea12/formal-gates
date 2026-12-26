@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type caseReviewRows map[string][]map[string]any
@@ -78,7 +79,7 @@ func (r *caseReviewer) accepted(t *testing.T, body any, whole caseReviewRows) *w
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := NativeWorkerResultEvidence(host.Codex, r.directory, objectOrEmpty(captured), r.services)
+	evidence, err := NativeWorkerResultEvidence(host.Codex, r.directory, jsondoc.Object(captured), r.services)
 	if err != nil {
 		t.Fatal(err)
 	}

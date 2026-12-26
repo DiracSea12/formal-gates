@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeQuestionCodecUsesOriginalProvider(t *testing.T) {
@@ -25,7 +25,7 @@ func TestNativeQuestionCodecUsesOriginalProvider(t *testing.T) {
 	if err != nil || len(records) != 1 {
 		t.Fatal("missing original held question", records, err)
 	}
-	record := objectOrEmpty(records[0])
+	record := jsondoc.Object(records[0])
 	implementation, err := readNativeInteractionImplementation(f.job)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestNativeQuestionFormsPreserveOriginalReply(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			params := objectOrEmpty(decodeTestJSON(t, tc.params))
+			params := jsondoc.Object(decodeTestJSON(t, tc.params))
 			var originalDigest string
 			entries := []string{"form"}
 			if tc.freeText {
@@ -98,20 +98,20 @@ func TestNativeQuestionFormsPreserveOriginalReply(t *testing.T) {
 					if err := json.Unmarshal(shown.Bytes(), &views); err != nil || len(views) != 1 {
 						t.Fatal("original question not shown", shown.String(), err)
 					}
-					rows := listOf(views[0]["questions"])
+					rows := jsondoc.List(views[0]["questions"])
 					if len(rows) != 1 {
 						t.Fatal("original question count changed", rows)
 					}
 					row := rows[0]
-					if getOf(row, "text") != "Original question?\n  detail" || getOf(row, "header") != "Original header" || getOf(row, "freeText") != tc.freeText {
+					if jsondoc.Get(row, "text") != "Original question?\n  detail" || jsondoc.Get(row, "header") != "Original header" || jsondoc.Get(row, "freeText") != tc.freeText {
 						t.Fatal("question presentation changed", row)
 					}
-					options := listOf(getOf(row, "options"))
+					options := jsondoc.List(jsondoc.Get(row, "options"))
 					if len(options) != 2 {
 						t.Fatal("original option count changed", options)
 					}
 					for i, option := range options {
-						if getOf(option, "label") != []string{"Visible A", "Visible B"}[i] || getOf(option, "description") != []string{"Detail A", "Detail B"}[i] {
+						if jsondoc.Get(option, "label") != []string{"Visible A", "Visible B"}[i] || jsondoc.Get(option, "description") != []string{"Detail A", "Detail B"}[i] {
 							t.Fatal("original option presentation changed", option)
 						}
 					}
@@ -148,11 +148,11 @@ func TestNativeQuestionFormsPreserveOriginalReply(t *testing.T) {
 						return nil, err
 					}, func(frame map[string]any) string {
 						forms++
-						params := objectOrEmpty(frame["params"])
+						params := jsondoc.Object(frame["params"])
 						message := "Original header\n\nOriginal question?\n  detail"
 						if entry == "extended-form" {
 							message = "Original question?\n  detail"
-							if getOf(params["requestedSchema"], "title") != "Original header" {
+							if jsondoc.Get(params["requestedSchema"], "title") != "Original header" {
 								t.Fatal("extended form lost its original short header", frame)
 							}
 						}
@@ -180,7 +180,7 @@ func TestNativeQuestionFormsPreserveOriginalReply(t *testing.T) {
 						t.Fatal("original answer was not delivered exactly once")
 					}
 					want := map[string]any{"id": "original-frame", "result": decodeTestJSON(t, tc.want)}
-					if !proofcodec.ValuesEqual(decodeTestJSON(t, wire.String()), want) {
+					if !jsondoc.ValuesEqual(decodeTestJSON(t, wire.String()), want) {
 						t.Fatal("original reply changed", wire.String(), tc.want)
 					}
 					requireAnswerReceipt(t, candidate, "delivered")
@@ -197,14 +197,14 @@ func TestNativeQuestionFormsPreserveOriginalReply(t *testing.T) {
 // Replies use the fields and option values actually offered by the negotiated peer.
 func projectedQuestionFormReply(t *testing.T, params map[string]any, picks []int, note string) map[string]any {
 	t.Helper()
-	fields := objectOrEmpty(getOf(params["requestedSchema"], "properties"))
+	fields := jsondoc.Object(jsondoc.Get(params["requestedSchema"], "properties"))
 	labels := []any{"Visible A", "Visible B"}
 	details := []any{"Detail A", "Detail B"}
 	const description = "Visible A\nDetail A\n\nVisible B\nDetail B"
 	values := map[string]any{}
 	options := 0
 	for name, raw := range fields {
-		field := objectOrEmpty(raw)
+		field := jsondoc.Object(raw)
 		switch field["type"] {
 		case "boolean":
 			index := slices.Index(labels, field["title"])
@@ -214,7 +214,7 @@ func projectedQuestionFormReply(t *testing.T, params map[string]any, picks []int
 			options++
 			values[name] = slices.Contains(picks, index)
 		case "string":
-			if enum := listOf(field["enum"]); len(enum) != 0 {
+			if enum := jsondoc.List(field["enum"]); len(enum) != 0 {
 				if !reflect.DeepEqual(field["enumNames"], labels) || field["description"] != description || len(enum) != len(labels) || len(picks) != 1 {
 					t.Fatal("single choice lost original presentation", field)
 				}
@@ -227,19 +227,19 @@ func projectedQuestionFormReply(t *testing.T, params map[string]any, picks []int
 				values[name] = note
 			}
 		case "array":
-			suggestions := listOf(getOf(field["items"], "x-openai-suggestions"))
+			suggestions := jsondoc.List(jsondoc.Get(field["items"], "x-openai-suggestions"))
 			if len(suggestions) != len(labels) || field["description"] != nil {
 				t.Fatal("grouped choice lost original presentation", field)
 			}
 			for i, suggestion := range suggestions {
-				if getOf(suggestion, "title") != labels[i] || getOf(suggestion, "description") != details[i] {
+				if jsondoc.Get(suggestion, "title") != labels[i] || jsondoc.Get(suggestion, "description") != details[i] {
 					t.Fatal("grouped option label or complete description changed", suggestion)
 				}
 			}
 			options += len(suggestions)
 			entries := []any{}
 			for _, pick := range picks {
-				entries = append(entries, getOf(suggestions[pick], "const"))
+				entries = append(entries, jsondoc.Get(suggestions[pick], "const"))
 			}
 			entries = append(entries, note)
 			values[name] = entries

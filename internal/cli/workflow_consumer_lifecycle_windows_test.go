@@ -25,6 +25,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestWorkflowChildFailureKeepsIndependentConsumerUntilServiceEOF(t *testing.T) {
@@ -106,7 +107,7 @@ func TestWorkflowChildFailureKeepsIndependentConsumerUntilServiceEOF(t *testing.
 	var output, diagnostics lockedTestBuffer
 	served := make(chan int, 1)
 	go func() {
-		code := harness.ServeToolsWithContext(serviceCtx, in, &output, &diagnostics, nil, func(callCtx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+		code := mcp.ServeToolsWithContext(serviceCtx, in, &output, &diagnostics, nil, func(callCtx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 			current := streams
 			current.Context = callCtx
 			return consumeWorkflow(current, f, root, parent.RunID)

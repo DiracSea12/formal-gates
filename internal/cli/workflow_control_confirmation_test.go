@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"os/exec"
@@ -229,7 +230,7 @@ func TestWorkflowPendingBusinessChoiceDoesNotConsumeHostApproval(t *testing.T) {
 			if semantic {
 				streams.nativeForm = func(value any) error {
 					calls++
-					value.(*harness.Form).Content = json.RawMessage(`{"choice":"abort","reason":"Original user response arrived after cancellation"}`)
+					value.(*mcp.Form).Content = json.RawMessage(`{"choice":"abort","reason":"Original user response arrived after cancellation"}`)
 					cancel()
 					return nil
 				}
@@ -266,7 +267,7 @@ func TestWorkflowRecoveryKeepsItsOriginalConversationChoice(t *testing.T) {
 	calls := 0
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stderr: io.Discard, nativeForm: func(value any) error {
 		calls++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		choice := form.RequestedSchema["properties"].(map[string]any)["choice"].(map[string]any)["enum"].([]string)
 		if !reflect.DeepEqual(choice, []string{"fresh"}) {
 			return errors.New("automatic recovery proactively offered protected operations")

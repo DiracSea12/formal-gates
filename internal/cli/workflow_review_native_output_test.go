@@ -13,9 +13,9 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 )
 
 func TestReviewNativeFeedbackContinuesWithPublishedSource(t *testing.T) {
@@ -63,7 +63,7 @@ func TestReviewNativeFeedbackContinuesWithPublishedSource(t *testing.T) {
 		return id, map[string]any{"action": "cancel"}
 	}, map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{
 		"elicitation":  map[string]any{"form": map[string]any{}},
-		"experimental": map[string]any{harness.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 1}},
+		"experimental": map[string]any{mcp.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 1}},
 	}})
 	defer closeConnection()
 

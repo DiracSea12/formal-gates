@@ -7,12 +7,12 @@ import (
 	"maps"
 	"path/filepath"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func acpToolUpdate(params any) map[string]any {
-	update := objectOrEmpty(getOf(params, "update"))
+	update := jsondoc.Object(jsondoc.Get(params, "update"))
 	switch update["sessionUpdate"] {
 	case "tool_call", "tool_call_update", "tool_call_content_chunk":
 		return update
@@ -27,7 +27,7 @@ func acpNativeCalls(directory, identity string, identify func(any) (string, stri
 	if err != nil {
 		return nil, err
 	}
-	if getOf(binding, "sessionId") != identity {
+	if jsondoc.Get(binding, "sessionId") != identity {
 		return nil, fmt.Errorf("ACP tool source session differs from its original start")
 	}
 	calls := []host.InvocationToolCall{}
@@ -36,18 +36,18 @@ func acpNativeCalls(directory, identity string, identify func(any) (string, stri
 	active := len(promptID) == 0
 	err = forEachNativeEvent(directory, func(frame any) error {
 		if len(promptID) != 0 {
-			request := getOf(frame, "request")
-			if getOf(request, "method") == "session/prompt" {
-				active = proofcodec.ValuesEqual(getOf(request, "id"), promptID[0])
-			} else if getOf(frame, "method") == nil && proofcodec.ValuesEqual(getOf(frame, "id"), promptID[0]) {
+			request := jsondoc.Get(frame, "request")
+			if jsondoc.Get(request, "method") == "session/prompt" {
+				active = jsondoc.ValuesEqual(jsondoc.Get(request, "id"), promptID[0])
+			} else if jsondoc.Get(frame, "method") == nil && jsondoc.ValuesEqual(jsondoc.Get(frame, "id"), promptID[0]) {
 				active = false
 			}
 		}
-		if !active || getOf(frame, "method") != "session/update" {
+		if !active || jsondoc.Get(frame, "method") != "session/update" {
 			return nil
 		}
-		params := getOf(frame, "params")
-		if getOf(params, "sessionId") != identity {
+		params := jsondoc.Get(frame, "params")
+		if jsondoc.Get(params, "sessionId") != identity {
 			return fmt.Errorf("ACP tool event has another session")
 		}
 		update := acpToolUpdate(params)
@@ -103,25 +103,25 @@ func nativePermissionOperation(directory string, record, operation map[string]an
 		return operation
 	}
 	binding, err := readJSONFile(filepath.Join(directory, "native-source.json"))
-	session := nativeSelectionString(getOf(binding, "sessionId"))
+	session := nativeSelectionString(jsondoc.Get(binding, "sessionId"))
 	if err != nil || session == "" {
 		return operation
 	}
 	observed := map[string]any{}
 	err = forEachNativeEvent(directory, func(frame any) error {
-		params := getOf(frame, "params")
-		if getOf(params, "sessionId") != session {
+		params := jsondoc.Get(frame, "params")
+		if jsondoc.Get(params, "sessionId") != session {
 			return nil
 		}
-		switch getOf(frame, "method") {
+		switch jsondoc.Get(frame, "method") {
 		case "session/update":
 			if update := acpToolUpdate(params); update["toolCallId"] == id {
 				maps.Copy(observed, nativePickParams(update, "name", "title", "kind", "rawInput"))
 			}
 		case acpPermissionInteraction.method:
-			if frameID := getOf(frame, "id"); frameID != nil && nativeSerializeID(frameID) == record["request_id"] &&
-				proofcodec.ValuesEqual(getOf(params, "toolCall"), record["toolCall"]) &&
-				proofcodec.ValuesEqual(getOf(params, "options"), record["options"]) {
+			if frameID := jsondoc.Get(frame, "id"); frameID != nil && nativeSerializeID(frameID) == record["request_id"] &&
+				jsondoc.ValuesEqual(jsondoc.Get(params, "toolCall"), record["toolCall"]) &&
+				jsondoc.ValuesEqual(jsondoc.Get(params, "options"), record["options"]) {
 				return fs.SkipAll
 			}
 		}
@@ -150,7 +150,7 @@ func streamNativeCalls(directory, identity string) ([]host.InvocationToolCall, e
 	if err != nil {
 		return nil, err
 	}
-	if getOf(binding, "sessionId") != identity {
+	if jsondoc.Get(binding, "sessionId") != identity {
 		return nil, fmt.Errorf("stream tool source session differs from its original start")
 	}
 	calls := []host.InvocationToolCall{}
@@ -159,14 +159,14 @@ func streamNativeCalls(directory, identity string) ([]host.InvocationToolCall, e
 		if streamSubagent(frame) {
 			return nil
 		}
-		typeName := getOf(frame, "type")
+		typeName := jsondoc.Get(frame, "type")
 		if typeName != "assistant" && typeName != "user" {
 			return nil
 		}
-		if getOf(frame, "session_id") != identity {
+		if jsondoc.Get(frame, "session_id") != identity {
 			return fmt.Errorf("stream tool event has another session")
 		}
-		content, err := json.Marshal(getOf(getOf(frame, "message"), "content"))
+		content, err := json.Marshal(jsondoc.Get(jsondoc.Get(frame, "message"), "content"))
 		if err != nil {
 			return err
 		}

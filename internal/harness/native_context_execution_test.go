@@ -13,6 +13,7 @@ import (
 
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 )
 
@@ -92,7 +93,7 @@ func TestNativeManagedToolsUseAcceptedContinuationContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	input := fixture.material.Input
 	input.InputCodec, input.OutputCodec = workflow.WorkerInputCodec, worker.OutputCodec
 	input.Provider, input.RunID, input.Pending.AttemptID = "codex", "original-run", "original-attempt"
@@ -106,7 +107,7 @@ func TestNativeManagedToolsUseAcceptedContinuationContext(t *testing.T) {
 	if err := writeAtomicJSON(materialPath, material); err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["read_only"] = true
+	jsondoc.Object(request)["read_only"] = true
 	if err := writeAtomicJSON(filepath.Join(fixture.directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -139,11 +140,11 @@ func TestNativeManagedToolsUseAcceptedContinuationContext(t *testing.T) {
 	}
 	initialReadOnly := tools.readOnly
 	contextRead := json.RawMessage(`{"action":"context","section":"development"}`)
-	if result, err := tools.invoke(nativeWorkspaceTool, contextRead); err != nil || getOf(result, "lines") == nil || contextReads != 1 {
+	if result, err := tools.invoke(nativeWorkspaceTool, contextRead); err != nil || jsondoc.Get(result, "lines") == nil || contextReads != 1 {
 		t.Fatal("workspace context did not reuse the admitted input", result, err, contextReads)
 	}
 	submission := mustJSON(t, map[string]any{"summary": "Prepared the original check", "remainingWork": "Create the production file", "commands": []string{command}})
-	if result, err := tools.invoke(nativeSemanticTool, submission); err != nil || getOf(result, "submitted") != true || contextReads != 2 {
+	if result, err := tools.invoke(nativeSemanticTool, submission); err != nil || jsondoc.Get(result, "submitted") != true || contextReads != 2 {
 		t.Fatal("semantic submission did not reuse the admitted input", result, err, contextReads)
 	}
 	create := json.RawMessage(`{"action":"create","name":"continued.txt","content":"accepted continuation"}`)
@@ -177,8 +178,8 @@ func TestNativeManagedToolsUseAcceptedContinuationContext(t *testing.T) {
 	beforeCall := contextReads
 	requestBody := mustJSON(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": nativeWorkspaceTool, "arguments": contextRead}})
 	code := NativeTools(fixture.directory, bytes.NewReader(requestBody), &response, &stderr, services)
-	reply, err := decodeNativeJSON(response.Bytes())
-	if code != 0 || err != nil || getOf(getOf(reply, "result"), "isError") != false || contextReads != beforeCall+1 {
+	reply, err := jsondoc.Decode(response.Bytes())
+	if code != 0 || err != nil || jsondoc.Get(jsondoc.Get(reply, "result"), "isError") != false || contextReads != beforeCall+1 {
 		t.Fatal("standalone call refreshed discovery without tools/list", code, response.String(), stderr.String(), err, contextReads-beforeCall)
 	}
 }

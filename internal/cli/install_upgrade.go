@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"os"
 	"os/exec"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 const workflowUserControlRequired = "USER_CONTROL_REQUIRED"
@@ -84,7 +84,7 @@ func confirmInstallUpgrade(streams IO, root string, position int, conversation b
 		if err != nil {
 			return err
 		}
-		form := harness.ConfirmationForm(message)
+		form := mcp.ConfirmationForm(message)
 		action, _, err := workflowConfirmationAnswer(&form, streams.nativeForm(&form))
 		if err == nil && action != "accept" {
 			err = errUserControlCancelled

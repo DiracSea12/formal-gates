@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,7 +21,6 @@ import (
 
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/settings"
 )
 
@@ -82,13 +82,13 @@ func TestWorkBuddyCLI(t *testing.T) {
 	if values["--resume"] != "" {
 		capabilities["hasPrompt"] = true
 	}
-	if err != nil || json.Unmarshal(initialize, &control) != nil || control["type"] != "control_request" || !proofcodec.ValuesEqual(control["request"], capabilities) {
+	if err != nil || json.Unmarshal(initialize, &control) != nil || control["type"] != "control_request" || !jsondoc.ValuesEqual(control["request"], capabilities) {
 		fail("wrong native question capability")
 	}
 	json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": control["request_id"], "response": map[string]any{}}})
 	prompt, err := reader.ReadBytes('\n')
 	var input map[string]any
-	if err != nil || json.Unmarshal(prompt, &input) != nil || input["type"] != "user" || getOf(input["message"], "content") != "Review current input" {
+	if err != nil || json.Unmarshal(prompt, &input) != nil || input["type"] != "user" || jsondoc.Get(input["message"], "content") != "Review current input" {
 		fail("wrong prompt stdin")
 	}
 	for _, key := range []string{"HOME", "CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR", "ACC_PRODUCT_CONFIG_PATH"} {
@@ -123,10 +123,10 @@ func TestWorkBuddyCLI(t *testing.T) {
 		fail("missing MCP config")
 	}
 	var config map[string]any
-	if json.Unmarshal(raw, &config) != nil || getOf(getOf(getOf(config, "mcpServers"), "gatetasks"), "command") == nil {
+	if json.Unmarshal(raw, &config) != nil || jsondoc.Get(jsondoc.Get(jsondoc.Get(config, "mcpServers"), "gatetasks"), "command") == nil {
 		fail("wrong MCP server")
 	}
-	if getOf(getOf(getOf(config, "mcpServers"), "gatetasks"), "alwaysLoad") != true {
+	if jsondoc.Get(jsondoc.Get(jsondoc.Get(config, "mcpServers"), "gatetasks"), "alwaysLoad") != true {
 		fail("managed MCP tools deferred behind disabled discovery")
 	}
 	calls, _ := os.OpenFile(expected["calls"], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -152,7 +152,7 @@ func TestWorkBuddyCLI(t *testing.T) {
 		printUsage = map[string]any{"input_tokens": 4, "output_tokens": 5, "cache_read_input_tokens": 1, "cache_creation_input_tokens": 3}
 		providerData = map[string]any{"usage": nativeUsage, "rawUsage": printUsage}
 	}
-	encoder.Encode(map[string]any{"type": "assistant", "uuid": itemID, "session_id": identity, "_requestId": getOf(input["_meta"], "codebuddy.ai/conversationRequestId"), "message": map[string]any{"usage": printUsage}})
+	encoder.Encode(map[string]any{"type": "assistant", "uuid": itemID, "session_id": identity, "_requestId": jsondoc.Get(input["_meta"], "codebuddy.ai/conversationRequestId"), "message": map[string]any{"usage": printUsage}})
 	file, err := os.OpenFile(filepath.Join(store, identity+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		fail(err.Error())
@@ -163,9 +163,9 @@ func TestWorkBuddyCLI(t *testing.T) {
 	if err := file.Close(); err != nil {
 		fail(err.Error())
 	}
-	server := getOf(getOf(config, "mcpServers"), "gatetasks")
-	peerSubmitSemantics(textOf(listOf(getOf(server, "args"))[2]), map[string]any{"findings": []any{peerFinding("native " + identity)}})
-	encoder.Encode(map[string]any{"type": "result", "subtype": "success", "uuid": resultID, "session_id": identity, "_requestId": getOf(input["_meta"], "codebuddy.ai/conversationRequestId"), "is_error": false, "usage": printUsage, "structured_output": map[string]any{"summary": "native " + identity}})
+	server := jsondoc.Get(jsondoc.Get(config, "mcpServers"), "gatetasks")
+	peerSubmitSemantics(jsondoc.Text(jsondoc.List(jsondoc.Get(server, "args"))[2]), map[string]any{"findings": []any{peerFinding("native " + identity)}})
+	encoder.Encode(map[string]any{"type": "result", "subtype": "success", "uuid": resultID, "session_id": identity, "_requestId": jsondoc.Get(input["_meta"], "codebuddy.ai/conversationRequestId"), "is_error": false, "usage": printUsage, "structured_output": map[string]any{"summary": "native " + identity}})
 	initialization["__timestamp"] = "2026-01-01T00:00:01Z"
 	encoder.Encode(initialization)
 	os.Exit(0)
@@ -214,17 +214,17 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 		raw, _ := os.ReadFile(filepath.Join(job, "host.stderr"))
 		t.Fatalf("%v: %s", err, raw)
 	}
-	if getOf(getOf(source, "files"), "native-usage.json") == nil {
+	if jsondoc.Get(jsondoc.Get(source, "files"), "native-usage.json") == nil {
 		t.Fatal("native usage source has no original file proof")
 	}
-	identity := textOf(getOf(source, "identity"))
+	identity := jsondoc.Text(jsondoc.Get(source, "identity"))
 	if identity == "" {
 		t.Fatal("missing observed identity")
 	}
 	if _, err := workbuddyVerifySource(job, source, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	usage, err := parseUsageFiles("workbuddy", textOf(source["transcript"]))
+	usage, err := parseUsageFiles("workbuddy", jsondoc.Text(source["transcript"]))
 	if err != nil || usage.InputCacheMissTokens != 9 || usage.InputCacheHitTokens != 2 || usage.OutputTokens != 7 {
 		t.Fatalf("usage=%+v err=%v", usage, err)
 	}
@@ -233,23 +233,23 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, err := decodeNativeJSON([]byte(strings.Split(string(originalEvents), "\n")[0]))
+	initial, err := jsondoc.Decode([]byte(strings.Split(string(originalEvents), "\n")[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	changedInit := objectOrEmpty(initial)
+	changedInit := jsondoc.Object(initial)
 	changedInit["model"] = "other-model"
 	for _, late := range []struct {
 		name  string
 		event any
 	}{
 		{"assistant", map[string]any{"type": "assistant", "session_id": identity, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": "additional answer"}}}}},
-		{"result", getOf(source, "native_result")},
+		{"result", jsondoc.Get(source, "native_result")},
 		{"tool", map[string]any{"type": "tool", "session_id": identity}},
 		{"changed-init", changedInit},
 	} {
 		t.Run(late.name, func(t *testing.T) {
-			body, err := proofcodec.CanonicalJSON(late.event)
+			body, err := jsondoc.CanonicalJSON(late.event)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -281,7 +281,7 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 	continuing["sourceResult"], continuing["continuation"] = "original-result", codexPlain(t, continuation)
 	writeAtomicJSON(filepath.Join(resumed, "native-request.json"), continuing)
 	continued, err := workbuddyNative.run(continuing, resumed, ExecutionServices{})
-	if err != nil || getOf(continued, "identity") != identity {
+	if err != nil || jsondoc.Get(continued, "identity") != identity {
 		t.Fatalf("resume=%v err=%v", continued, err)
 	}
 	if _, err := os.Stat(filepath.Join(os.TempDir(), "formal-gates-workbuddy", identity)); !os.IsNotExist(err) {
@@ -291,21 +291,21 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 	if err != nil || strings.Count(string(raw), "\n") != 2 {
 		t.Fatalf("actual native calls=%q err=%v", raw, err)
 	}
-	combined, err := parseUsageFiles("workbuddy", textOf(source["transcript"]), textOf(source["transcript"]), textOf(continued["transcript"]))
+	combined, err := parseUsageFiles("workbuddy", jsondoc.Text(source["transcript"]), jsondoc.Text(source["transcript"]), jsondoc.Text(continued["transcript"]))
 	if err != nil || combined != (host.Usage{InputCacheMissTokens: 16, InputCacheHitTokens: 3, OutputTokens: 12}) {
 		t.Fatalf("same-session invocation usage=%+v err=%v", combined, err)
 	}
-	originalReceipt, err := proofcodec.CanonicalBody(continued)
+	originalReceipt, err := jsondoc.CanonicalBody(continued)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A lost response is observed through the same native evidence, with no call.
 	os.Remove(filepath.Join(resumed, "source.json"))
 	observed, err := workbuddyNative.reconcile(resumed, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-	if err != nil || getOf(observed, "identity") != identity {
+	if err != nil || jsondoc.Get(observed, "identity") != identity {
 		t.Fatalf("recovery=%v err=%v", observed, err)
 	}
-	recoveredReceipt, err := proofcodec.CanonicalBody(observed)
+	recoveredReceipt, err := jsondoc.CanonicalBody(observed)
 	if err != nil || string(recoveredReceipt) != string(originalReceipt) {
 		t.Fatalf("recovery changed original receipt: %s != %s (%v)", recoveredReceipt, originalReceipt, err)
 	}
@@ -314,7 +314,7 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	recoveredUsage, err := parseUsageFiles("workbuddy", textOf(observed["transcript"]))
+	recoveredUsage, err := parseUsageFiles("workbuddy", jsondoc.Text(observed["transcript"]))
 	if err != nil || recoveredUsage != (host.Usage{InputCacheMissTokens: 7, InputCacheHitTokens: 1, OutputTokens: 5}) {
 		t.Fatalf("recovered usage=%+v err=%v", recoveredUsage, err)
 	}
@@ -363,7 +363,7 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt := readReceipt(t, cancelled)
-	if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+	if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 		t.Fatalf("native cancellation receipt=%v", receipt)
 	}
 	if NativeJobAlive(cancelled) {
@@ -372,7 +372,7 @@ func TestWorkBuddyPrintLifecyclePreservesNativeIdentityAndUsage(t *testing.T) {
 	if _, err := NativeJobSource("workbuddy", cancelled, ExecutionServices{}); err == nil {
 		t.Fatal("cancelled native invocation became successful result evidence")
 	}
-	if _, err := os.Stat(textOf(getOf(start, "nativeWorkspace"))); !os.IsNotExist(err) {
+	if _, err := os.Stat(jsondoc.Text(jsondoc.Get(start, "nativeWorkspace"))); !os.IsNotExist(err) {
 		t.Fatal("cancelled native carrier not cleaned")
 	}
 
@@ -473,7 +473,7 @@ func TestWorkBuddyPathFreezePreservesIndependentRootsWithoutInvocation(t *testin
 		t.Fatal(err)
 	}
 	environment := map[string]any{"HOME": homeA, "CODEBUDDY_CONFIG_DIR": rootA, "WORKBUDDY_CONFIG_DIR": "", "ACC_PRODUCT_CONFIG_PATH": product}
-	if !proofcodec.ValuesEqual(first["environment"], environment) || getOf(first["launch"], "executable") != want["workbuddyExecutable"] {
+	if !jsondoc.ValuesEqual(first["environment"], environment) || jsondoc.Get(first["launch"], "executable") != want["workbuddyExecutable"] {
 		t.Fatalf("binding reread changed environment: %v", first)
 	}
 	if os.Getenv("HOME") != homeB || os.Getenv("CODEBUDDY_CONFIG_DIR") != rootB || os.Getenv("WORKBUDDY_CONFIG_DIR") != desktopB {
@@ -486,7 +486,7 @@ func TestWorkBuddyPathFreezePreservesIndependentRootsWithoutInvocation(t *testin
 		t.Fatal("file change preserved original proof")
 	}
 	second, err := NativeBinding("workbuddy", persisted.Values)
-	if err != nil || proofcodec.ValuesEqual(first["files"], second["files"]) || !proofcodec.ValuesEqual(second["environment"], environment) {
+	if err != nil || jsondoc.ValuesEqual(first["files"], second["files"]) || !jsondoc.ValuesEqual(second["environment"], environment) {
 		t.Fatalf("invocation did not renew proof while preserving paths: %v %v", second, err)
 	}
 	if _, err := os.Stat(calls); !os.IsNotExist(err) {

@@ -8,14 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestNativeElicitationOriginalSchemaValues(t *testing.T) {
 	for _, test := range []struct{ provider, method string }{{"devin", "elicitation/create"}, {"codex", "mcpServer/elicitation/request"}} {
 		method := test.method
 		t.Run(method, func(t *testing.T) {
-			record := objectOrEmpty(decodeTestJSON(t, `{"method":"`+method+`","mode":"form","message":"  Original message\n ","requestedSchema":{"type":"object","title":"Root title","description":"Root description","required":["a-single","b-multi","c-enum","d-enums","e-text","f-number","g-integer","h-bool"],"properties":{
+			record := jsondoc.Object(decodeTestJSON(t, `{"method":"`+method+`","mode":"form","message":"  Original message\n ","requestedSchema":{"type":"object","title":"Root title","description":"Root description","required":["a-single","b-multi","c-enum","d-enums","e-text","f-number","g-integer","h-bool"],"properties":{
 			"a-single":{"type":"string","title":"Single","description":"Single description","oneOf":[{"const":"wire-red","title":"Red title","description":"Red detail"},{"const":"wire-blue","title":"Blue title","description":"Blue detail"}]},
 			"b-multi":{"type":"array","title":"Multiple","description":"Multiple description","minItems":1,"maxItems":2,"items":{"anyOf":[{"const":"wire-one","title":"One","description":"One detail"},{"const":"wire-two","title":"Two","description":"Two detail"},{"const":"wire-three","title":"Three","description":"Three detail"}]}},
 			"c-enum":{"type":"string","title":"Enum","enum":["raw-a","raw-b"],"enumNames":["Label a","Label b"]},
@@ -27,20 +28,20 @@ func TestNativeElicitationOriginalSchemaValues(t *testing.T) {
 			calls := 0
 			selection, err := readNativeInteraction(record, projection, func(value any) error {
 				calls++
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				if form.Message != "  Original message\n \n\nRoot title\n\nRoot description\n\nMultiple\nMultiple description" {
 					t.Fatal("root form text changed", form.Message)
 				}
-				fields := objectOrEmpty(form.RequestedSchema["properties"])
-				if len(fields) != 14 || !slices.Equal(nativeStringValues(form.RequestedSchema["required"], ""), []string{"a-single", "c-enum", "e-text", "f-number", "g-integer", "h-bool"}) {
+				fields := jsondoc.Object(form.RequestedSchema["properties"])
+				if len(fields) != 14 || !slices.Equal(jsondoc.Strings(form.RequestedSchema["required"], ""), []string{"a-single", "c-enum", "e-text", "f-number", "g-integer", "h-bool"}) {
 					t.Fatal("same original form lost fields or required flags", form.RequestedSchema)
 				}
-				single := objectOrEmpty(fields["a-single"])
-				if options := FormOptions(single); len(options) != 2 || single["title"] != "Single" || single["description"] != "Single description" || getOf(options[0], "description") != "Red detail" || getOf(options[1], "description") != "Blue detail" {
+				single := jsondoc.Object(fields["a-single"])
+				if options := mcp.FormOptions(single); len(options) != 2 || single["title"] != "Single" || single["description"] != "Single description" || jsondoc.Get(options[0], "description") != "Red detail" || jsondoc.Get(options[1], "description") != "Blue detail" {
 					t.Fatal("option descriptions lost", single)
 				}
-				enum := FormOptions(objectOrEmpty(fields["c-enum"]))
-				if len(enum) != 2 || getOf(enum[0], "label") != "Label a" || getOf(enum[1], "label") != "Label b" {
+				enum := mcp.FormOptions(jsondoc.Object(fields["c-enum"]))
+				if len(enum) != 2 || jsondoc.Get(enum[0], "label") != "Label a" || jsondoc.Get(enum[1], "label") != "Label b" {
 					t.Fatal("enum titles lost", enum)
 				}
 				response := map[string]any{
@@ -51,10 +52,10 @@ func TestNativeElicitationOriginalSchemaValues(t *testing.T) {
 				optionDescriptions := map[string]string{"Multiple — One": "One detail", "Multiple — Two": "Two detail", "Multiple — Three": "Three detail"}
 				seenOptions := map[string]bool{}
 				for key, field := range fields {
-					title := textOf(getOf(field, "title"))
+					title := jsondoc.Text(jsondoc.Get(field, "title"))
 					if selected, ok := optionValues[title]; ok {
-						description, _ := getOf(field, "description").(string)
-						if _, exists := response[key]; exists || getOf(field, "type") != "boolean" || description != optionDescriptions[title] {
+						description, _ := jsondoc.Get(field, "description").(string)
+						if _, exists := response[key]; exists || jsondoc.Get(field, "type") != "boolean" || description != optionDescriptions[title] {
 							t.Fatal("array option lost its independent field or description", key, field)
 						}
 						seenOptions[title], response[key] = selected, selected
@@ -67,14 +68,14 @@ func TestNativeElicitationOriginalSchemaValues(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: reply}, form)
+				return answerForm(t, form, reply)
 			})
 			if err != nil || calls != 1 {
 				t.Fatal("expected one confirmation for the entire requested schema", calls, err)
 			}
 			answer, err := assembleNativeAnswer(record, projection, selection)
 			want := decodeTestJSON(t, `{"a-single":"wire-blue","b-multi":["wire-one","wire-three"],"b-multi_option_1":"original scalar","b-multi_option_1_":"another scalar","c-enum":"raw-a","d-enums":["b"],"e-text":"  free text\n original bytes  ","f-number":1.75,"g-integer":17,"h-bool":false}`)
-			if err != nil || !proofcodec.ValuesEqual(answer["answers"], want) {
+			if err != nil || !jsondoc.ValuesEqual(answer["answers"], want) {
 				t.Fatal("form values changed", answer, err)
 			}
 		})
@@ -82,7 +83,7 @@ func TestNativeElicitationOriginalSchemaValues(t *testing.T) {
 }
 
 func TestNativeElicitationKeepsOriginalChoices(t *testing.T) {
-	record := objectOrEmpty(decodeTestJSON(t, `{"method":"elicitation/create","mode":"form","message":"Original","options":[{"value":"accept"}],"requestedSchema":{"properties":{"a-single":{"type":"string","oneOf":[{"const":"red","title":"Red title"},{"const":"blue","title":"Blue title"}]},"b-multiple":{"type":"array","items":{"anyOf":[{"const":"one","title":"One"},{"const":"two","title":"Two"},{"const":"three","title":"Three"}]}},"c-empty":{"type":"array","items":{"enum":["first","second"]}}}}}`))
+	record := jsondoc.Object(decodeTestJSON(t, `{"method":"elicitation/create","mode":"form","message":"Original","options":[{"value":"accept"}],"requestedSchema":{"properties":{"a-single":{"type":"string","oneOf":[{"const":"red","title":"Red title"},{"const":"blue","title":"Blue title"}]},"b-multiple":{"type":"array","items":{"anyOf":[{"const":"one","title":"One"},{"const":"two","title":"Two"},{"const":"three","title":"Three"}]}},"c-empty":{"type":"array","items":{"enum":["first","second"]}}}}}`))
 	projection := registeredNativeImplementation(t, "devin").projectInteraction(record)
 	selection := nativeSelection{Choice: 1, Values: []any{
 		map[string]any{"choice": 2},
@@ -90,11 +91,11 @@ func TestNativeElicitationKeepsOriginalChoices(t *testing.T) {
 		map[string]any{"choices": []any{}},
 	}}
 	answer, err := assembleNativeAnswer(record, projection, selection)
-	if err != nil || !proofcodec.ValuesEqual(getOf(answer, "answers"), decodeTestJSON(t, `{"a-single":"blue","b-multiple":["three","one"],"c-empty":[]}`)) {
+	if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(answer, "answers"), decodeTestJSON(t, `{"a-single":"blue","b-multiple":["three","one"],"c-empty":[]}`)) {
 		t.Fatal("original form values changed", answer, err)
 	}
 	view := nativeQuestionView(record, projection, 1)
-	if getOf(listOf(getOf(listOf(view["fields"])[0], "options"))[1], "label") != "Blue title" {
+	if jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.List(view["fields"])[0], "options"))[1], "label") != "Blue title" {
 		t.Fatal("CLI lost original choice title", view)
 	}
 }
@@ -135,7 +136,7 @@ func TestNativeElicitationRejectsInvalidSchemaSelections(t *testing.T) {
 }
 
 func TestNativeElicitationMultipleChoiceConstraints(t *testing.T) {
-	property := objectOrEmpty(decodeTestJSON(t, `{"type":"array","minItems":1,"maxItems":2,"items":{"enum":["a","b","c"]}}`))
+	property := jsondoc.Object(decodeTestJSON(t, `{"type":"array","minItems":1,"maxItems":2,"items":{"enum":["a","b","c"]}}`))
 	for _, choices := range [][]any{{}, {1, 2, 3}, {1, 1}, {4}, {"1"}} {
 		if _, err := nativeFormSelectedValue(property, map[string]any{"choices": choices}); err == nil {
 			t.Fatal("accepted invalid native choice", choices)
@@ -159,15 +160,15 @@ func TestNativeElicitationArrayOmissionAndBounds(t *testing.T) {
 		{name: "too many selected", explicit: true, selected: true, failure: "maxItems"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := objectOrEmpty(decodeTestJSON(t, `{"method":"elicitation/create","mode":"form","message":"Original","options":[{"value":"accept"}],"requestedSchema":{"properties":{"original":{"type":"array","minItems":1,"maxItems":1,"items":{"enum":["one","two"]}},"note":{"type":"string"}}}}`))
+			record := jsondoc.Object(decodeTestJSON(t, `{"method":"elicitation/create","mode":"form","message":"Original","options":[{"value":"accept"}],"requestedSchema":{"properties":{"original":{"type":"array","minItems":1,"maxItems":1,"items":{"enum":["one","two"]}},"note":{"type":"string"}}}}`))
 			if tc.required {
-				objectOrEmpty(record["requestedSchema"])["required"] = []any{"original"}
+				jsondoc.Object(record["requestedSchema"])["required"] = []any{"original"}
 			}
 			projection := registeredNativeImplementation(t, "devin").projectInteraction(record)
 			selection, err := readNativeInteraction(record, projection, func(value any) error {
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				response := map[string]any{"note": "answered separately"}
-				for key := range objectOrEmpty(form.RequestedSchema["properties"]) {
+				for key := range jsondoc.Object(form.RequestedSchema["properties"]) {
 					if key != "note" && tc.explicit {
 						response[key] = tc.selected
 					}
@@ -183,7 +184,7 @@ func TestNativeElicitationArrayOmissionAndBounds(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.failure) {
 					t.Fatal("original choice constraints changed", answer, err)
 				}
-			} else if err != nil || !proofcodec.ValuesEqual(answer["answers"], map[string]any{"note": "answered separately"}) {
+			} else if err != nil || !jsondoc.ValuesEqual(answer["answers"], map[string]any{"note": "answered separately"}) {
 				t.Fatal("optional choice could not be omitted", answer, err)
 			}
 		})

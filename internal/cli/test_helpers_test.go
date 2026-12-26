@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"io"
 	"net/http"
 	"os"
@@ -18,7 +19,6 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/panel"
@@ -127,7 +127,7 @@ func withHostConfirmation(t *testing.T, arguments any, execute func(func(any) er
 	var displayed []byte
 	done := make(chan int, 1)
 	go func() {
-		served := harness.ServeToolsWithContext(context.Background(), in, out, &transportErrors, nil, func(_ context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		served := mcp.ServeToolsWithContext(context.Background(), in, out, &transportErrors, nil, func(_ context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			if name != "invoke" || !bytes.Equal(raw, expectedArguments) {
 				return nil, fmt.Errorf("confirmation fixture received a different command: %s %s", name, raw)
 			}
@@ -138,10 +138,10 @@ func withHostConfirmation(t *testing.T, arguments any, execute func(func(any) er
 					return err
 				}
 				// A native form is elicited as itself; the host action is recorded on it.
-				if original, ok := value.(*harness.Form); ok {
+				if original, ok := value.(*mcp.Form); ok {
 					return confirm(original)
 				}
-				form := harness.ConfirmationForm("Confirm original candidate")
+				form := mcp.ConfirmationForm("Confirm original candidate")
 				if err := confirm(&form); err != nil {
 					return err
 				}

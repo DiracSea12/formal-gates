@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"io"
 	"sync"
 	"testing"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestNativeEvidenceTransportPreservesOrdinaryQueue(t *testing.T) {
@@ -18,11 +20,11 @@ func TestNativeEvidenceTransportPreservesOrdinaryQueue(t *testing.T) {
 			started, release, recorded := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var releaseOnce sync.Once
 			unblock := func() { releaseOnce.Do(func() { close(release) }) }
-			var diagnostics panelWaitBuffer
+			var diagnostics testkit.OutputBuffer
 			done := make(chan int, 1)
 			go func() {
 				defer sink.Close()
-				done <- serveTools(ctx, input, sink, &diagnostics, nil, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+				done <- ServeTools(ctx, input, sink, &diagnostics, nil, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 					if name == "drive" {
 						close(started)
 						select {

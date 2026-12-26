@@ -9,8 +9,8 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -69,7 +69,7 @@ func (project selectedProject) call(t *testing.T, configuration, action string) 
 		if err != nil {
 			return "", err
 		}
-		return value.(harness.MCPToolResult).Text, nil
+		return value.(mcp.ToolResult).Text, nil
 	}
 	reply, err = invoke(noStartConfirmation(t))
 	if err != nil || quotedText(reply) == "" {
@@ -78,7 +78,7 @@ func (project selectedProject) call(t *testing.T, configuration, action string) 
 	body = quotedText(reply)
 	recordConfirmationProof(t, project.run, *project.streams.nativeCall, "select_intake", reply)
 	reply, err = invoke(func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = action, json.RawMessage(`{}`)
 		return nil
 	})

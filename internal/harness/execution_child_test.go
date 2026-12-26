@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"os/exec"
@@ -485,7 +486,7 @@ func testLocalChildStop(t *testing.T, provider string) {
 			}
 			stops <- op
 			if count == 1 {
-				var disconnected harness.HostChannel
+				var disconnected mcp.HostChannel
 				_, err := disconnected.NativeChild(callCtx, op)
 				return verify(op, harness.ExecutionOperationErrorFact(op, err), caller)
 			}

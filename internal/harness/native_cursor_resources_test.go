@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type cursorResourceInvocation struct {
@@ -37,7 +38,7 @@ func newCursorResourceInvocation(t *testing.T, outcome string, hold bool) cursor
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := resolveNativePath(textOf(getOf(request, "workspace")))
+	workspace := resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace")))
 	config := resolveNativePath(t.TempDir())
 	identity, err := host.NewSessionID()
 	if err != nil {
@@ -95,7 +96,7 @@ fs.writeFileSync(settings.ready,JSON.stringify({root,directory:settings.director
 		t.Fatal(err)
 	}
 	binding["environment"] = map[string]any{"CURSOR_CONFIG_DIR": config, "NODE_DISABLE_COMPILE_CACHE": "1"}
-	object := objectOrEmpty(request)
+	object := jsondoc.Object(request)
 	object["provider"], object["binding"], object["workspace"], object["prompt"] = "cursor", binding, workspace, "Submit "+identity
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), object); err != nil {
 		t.Fatal(err)
@@ -114,13 +115,13 @@ func TestCursorProbeDoesNotAllocateExecutionResources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		objectOrEmpty(request)["probe"] = true
-		objectOrEmpty(request)["selection_options"] = selection
+		jsondoc.Object(request)["probe"] = true
+		jsondoc.Object(request)["selection_options"] = selection
 		if err := writeAtomicJSON(filepath.Join(invocation.directory, "native-request.json"), request); err != nil {
 			t.Fatal(err)
 		}
 		result, err := runNativeJob(invocation.directory, ExecutionServices{})
-		if err != nil || getOf(result, "model_calls") != 0 {
+		if err != nil || jsondoc.Get(result, "model_calls") != 0 {
 			t.Fatalf("probe did not remain a zero-model observation: %v %v", result, err)
 		}
 		for _, path := range []string{invocation.ready, filepath.Join(invocation.directory, "native-source.json"), filepath.Join(invocation.directory, "native-process.json")} {
@@ -165,7 +166,7 @@ func TestCursorInvocationRetiresResourcesAfterEveryReturn(t *testing.T) {
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			root := textOf(getOf(source, "pluginRoot"))
+			root := jsondoc.Text(jsondoc.Get(source, "pluginRoot"))
 			if root == "" {
 				t.Fatal("allocated plugin root is missing from the original resource payload")
 			}
@@ -174,10 +175,10 @@ func TestCursorInvocationRetiresResourcesAfterEveryReturn(t *testing.T) {
 			}
 			if outcome != "launch-failure" {
 				ready, err := readJSONFile(invocation.ready)
-				if err != nil || getOf(ready, "root") != root || getOf(ready, "identity") != getOf(source, "sessionId") {
+				if err != nil || jsondoc.Get(ready, "root") != root || jsondoc.Get(ready, "identity") != jsondoc.Get(source, "sessionId") {
 					t.Fatalf("peer did not consume its actual resource binding: %v %v", ready, err)
 				}
-				t.Logf("actual native resource cwd=%s node=%s shell=%v", root, getOf(ready, "nodeVersion"), getOf(ready, "shellCwd"))
+				t.Logf("actual native resource cwd=%s node=%s shell=%v", root, jsondoc.Get(ready, "nodeVersion"), jsondoc.Get(ready, "shellCwd"))
 			}
 		})
 	}
@@ -209,8 +210,8 @@ func TestCursorConcurrentInvocationsOwnDistinctResources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		root := textOf(getOf(ready, "root"))
-		if roots[root] || getOf(ready, "directory") != invocation.directory {
+		root := jsondoc.Text(jsondoc.Get(ready, "root"))
+		if roots[root] || jsondoc.Get(ready, "directory") != invocation.directory {
 			t.Fatal("concurrent invocation resources were shared or crossed", ready)
 		}
 		roots[root] = true
@@ -234,7 +235,7 @@ func TestCursorConcurrentInvocationsOwnDistinctResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(textOf(getOf(secondReady, "root")), ".mcp.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(jsondoc.Text(jsondoc.Get(secondReady, "root")), ".mcp.json")); err != nil {
 		t.Fatalf("completed invocation retired another active invocation's assets: %v", err)
 	}
 	if err := os.WriteFile(second.release, nil, 0600); err != nil {

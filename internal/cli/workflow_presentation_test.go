@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,7 +15,6 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 func TestWorkflowPresentationContinuesOnlyPresentedInteractions(t *testing.T) {
@@ -100,11 +100,11 @@ func TestWorkflowMCPPresentationFieldsAreNotUserApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recordConfirmationProof(t, request.Run, *streams.nativeCall, "confirm_control", prepared.(harness.MCPToolResult).Text)
+	recordConfirmationProof(t, request.Run, *streams.nativeCall, "confirm_control", prepared.(mcp.ToolResult).Text)
 	forms := 0
 	_, err = callConfirmationTool("confirm_control", mustJSON(t, args), streams, func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.UnacceptedContent = "decline", mustJSON(t, map[string]string{"reason": "User chooses another correction."})
 		return errors.New("native confirmation decline")
 	}, root, "")

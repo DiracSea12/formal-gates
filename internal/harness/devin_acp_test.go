@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,7 +96,7 @@ func newDevinScenario(t *testing.T, stepsFor func(workspace, directory string) [
 		}
 		devinPeerServers(t, &script, directory, script.MCPCommand)
 	}
-	script.Workspace = textOf(request["workspace"])
+	script.Workspace = jsondoc.Text(request["workspace"])
 	script.Echo = echoPath
 	if err := writeAtomicJSON(filepath.Join(filepath.Dir(echoPath), "peer.json"), script); err != nil {
 		t.Fatal(err)
@@ -148,12 +149,12 @@ func devinSuccessSteps(t *testing.T) func(workspace, directory string) []peerSte
 func devinFrameByID(t *testing.T, echo string, id any) map[string]any {
 	t.Helper()
 	for _, line := range strings.Split(strings.TrimSpace(echo), "\n") {
-		frame, err := decodeNativeJSON([]byte(line))
+		frame, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			continue
 		}
-		if proofcodec.ValuesEqual(getOf(frame, "id"), id) {
-			return objectOrEmpty(frame)
+		if jsondoc.ValuesEqual(jsondoc.Get(frame, "id"), id) {
+			return jsondoc.Object(frame)
 		}
 	}
 	t.Fatalf("no frame for id %v in echo:\n%s", id, echo)
@@ -182,23 +183,23 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout)
 	}
 	value := decodeTestJSON(t, stdout)
-	if textOf(getOf(value, "provider")) != "devin" || textOf(getOf(value, "identity")) != "d-1" {
+	if jsondoc.Text(jsondoc.Get(value, "provider")) != "devin" || jsondoc.Text(jsondoc.Get(value, "identity")) != "d-1" {
 		t.Fatalf("receipt = %v", value)
 	}
-	if !proofcodec.ValuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
-		t.Fatalf("selection = %v", getOf(value, "selection"))
+	if !jsondoc.ValuesEqual(jsondoc.Get(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+		t.Fatalf("selection = %v", jsondoc.Get(value, "selection"))
 	}
-	result := objectOrEmpty(getOf(value, "native_result"))
-	if textOf(result["stopReason"]) != "end_turn" {
+	result := jsondoc.Object(jsondoc.Get(value, "native_result"))
+	if jsondoc.Text(result["stopReason"]) != "end_turn" {
 		t.Fatalf("native_result = %v", result)
 	}
-	usage := listOf(getOf(value, "usage_evidence"))
-	if len(usage) != 1 || !proofcodec.ValuesEqual(getOf(usage[0], "usage"), map[string]any{"totalTokens": 15, "inputTokens": 12, "outputTokens": 3}) {
+	usage := jsondoc.List(jsondoc.Get(value, "usage_evidence"))
+	if len(usage) != 1 || !jsondoc.ValuesEqual(jsondoc.Get(usage[0], "usage"), map[string]any{"totalTokens": 15, "inputTokens": 12, "outputTokens": 3}) {
 		t.Fatalf("usage_evidence = %v", usage)
 	}
-	if !proofcodec.ValuesEqual(getOf(value, "files"), proofsOf(t, scenario.directory,
+	if !jsondoc.ValuesEqual(jsondoc.Get(value, "files"), proofsOf(t, scenario.directory,
 		append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) {
-		t.Fatalf("files = %v", getOf(value, "files"))
+		t.Fatalf("files = %v", jsondoc.Get(value, "files"))
 	}
 
 	// identity.json binds the observed session to its own acknowledgement.
@@ -206,7 +207,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(identityRecord, map[string]any{
+	if !jsondoc.ValuesEqual(identityRecord, map[string]any{
 		"identity":  "d-1",
 		"workspace": scenario.workspace,
 		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
@@ -226,7 +227,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(sourceRecord, map[string]any{
+	if !jsondoc.ValuesEqual(sourceRecord, map[string]any{
 		"sessionId": "d-1", "workspace": scenario.workspace,
 		"selection": map[string]any{"model": "test-model", "reasoning_effort": "high"},
 	}) {
@@ -237,7 +238,7 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(receiptRecord, value) {
+	if !jsondoc.ValuesEqual(receiptRecord, value) {
 		t.Fatalf("source.json = %v, stdout = %v", receiptRecord, value)
 	}
 	if body := readTestFileBytes(t, filepath.Join(scenario.directory, "answer.json")); string(body) != devinTestAnswerJSON {
@@ -271,12 +272,12 @@ func TestDevinRunNativeSuccessTurn(t *testing.T) {
 		}
 	}
 	newFrame := devinFrameByID(t, echo, 2)
-	if !strings.Contains(textOf(getOf(newFrame, "method")), "session/new") {
+	if !strings.Contains(jsondoc.Text(jsondoc.Get(newFrame, "method")), "session/new") {
 		t.Fatalf("frame 2 = %v", newFrame)
 	}
 	// No interaction ran: the status log is either absent or an empty list.
 	if _, statErr := os.Stat(filepath.Join(scenario.directory, "interaction-status.json")); statErr == nil {
-		if records, err := readJSONFile(filepath.Join(scenario.directory, "interaction-status.json")); err != nil || len(listOf(records)) != 0 {
+		if records, err := readJSONFile(filepath.Join(scenario.directory, "interaction-status.json")); err != nil || len(jsondoc.List(records)) != 0 {
 			t.Fatalf("interaction-status must be empty: %v", records)
 		}
 	}
@@ -327,7 +328,7 @@ func TestDevinSessionModeIsIndependentOfWorkspacePolicy(t *testing.T) {
 					}
 					if mode != "" {
 						frame := devinFrameByID(t, echo, 3)
-						if getOf(frame, "method") != "session/set_mode" || getOf(getOf(frame, "params"), "modeId") != mode {
+						if jsondoc.Get(frame, "method") != "session/set_mode" || jsondoc.Get(jsondoc.Get(frame, "params"), "modeId") != mode {
 							t.Fatalf("explicit host mode changed: %v", frame)
 						}
 					}
@@ -364,18 +365,18 @@ func TestDevinRunNativeProbePath(t *testing.T) {
 		t.Fatalf("code = %d, stderr = %q", code, errout.String())
 	}
 	value := decodeTestJSON(t, stdout)
-	if textOf(getOf(value, "model_calls")) != "0" || textOf(getOf(value, "provider")) != "devin" {
+	if jsondoc.Text(jsondoc.Get(value, "model_calls")) != "0" || jsondoc.Text(jsondoc.Get(value, "provider")) != "devin" {
 		t.Fatalf("report = %v", value)
 	}
-	if !proofcodec.ValuesEqual(getOf(value, "selection"), map[string]any{"model": "probe-model"}) {
-		t.Fatalf("selection = %v", getOf(value, "selection"))
+	if !jsondoc.ValuesEqual(jsondoc.Get(value, "selection"), map[string]any{"model": "probe-model"}) {
+		t.Fatalf("selection = %v", jsondoc.Get(value, "selection"))
 	}
-	if !proofcodec.ValuesEqual(getOf(value, "capabilities"), map[string]any{"loadSession": true}) {
-		t.Fatalf("capabilities = %v", getOf(value, "capabilities"))
+	if !jsondoc.ValuesEqual(jsondoc.Get(value, "capabilities"), map[string]any{"loadSession": true}) {
+		t.Fatalf("capabilities = %v", jsondoc.Get(value, "capabilities"))
 	}
-	executable := textOf(getOf(getOf(getOf(scenario.request, "binding"), "launch"), "executable"))
-	if textOf(getOf(value, "executable")) != resolveNativePath(executable) {
-		t.Fatalf("executable = %v", getOf(value, "executable"))
+	executable := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(scenario.request, "binding"), "launch"), "executable"))
+	if jsondoc.Text(jsondoc.Get(value, "executable")) != resolveNativePath(executable) {
+		t.Fatalf("executable = %v", jsondoc.Get(value, "executable"))
 	}
 	echo := readTestFile(t, scenario.echoPath)
 	for _, absent := range []string{`"method":"session/prompt"`, `"method":"session/set_mode"`, `"method":"session/close"`} {
@@ -427,23 +428,23 @@ func TestDevinProbeClosesAdvertisedSession(t *testing.T) {
 				if code != 1 || !strings.Contains(stderr.String(), "requested model is not advertised") {
 					t.Fatalf("original configure result = exit %d, stderr %q", code, stderr.String())
 				}
-			} else if code != 0 || !proofcodec.ValuesEqual(getOf(decodeTestJSON(t, stdout), "model_calls"), 0) {
+			} else if code != 0 || !jsondoc.ValuesEqual(jsondoc.Get(decodeTestJSON(t, stdout), "model_calls"), 0) {
 				t.Fatalf("probe result = exit %d, stderr %q", code, stderr.String())
 			}
 			echo := readTestFile(t, scenario.echoPath)
 			if strings.Count(echo, `"method":"session/close"`) != 1 || strings.Contains(echo, `"method":"session/prompt"`) {
 				t.Fatalf("expected one close and no prompt:\n%s", echo)
 			}
-			if close := devinFrameByID(t, echo, 3); getOf(close, "method") != "session/close" || !proofcodec.ValuesEqual(close["params"], map[string]any{"sessionId": identity}) {
+			if close := devinFrameByID(t, echo, 3); jsondoc.Get(close, "method") != "session/close" || !jsondoc.ValuesEqual(close["params"], map[string]any{"sessionId": identity}) {
 				t.Fatalf("close did not carry the original session: %v", close)
 			}
 			frames := readTestFile(t, filepath.Join(scenario.directory, "native-events.jsonl"))
 			reply := devinFrameByID(t, frames, 3)
 			if test.closeFailure {
-				if !proofcodec.ValuesEqual(getOf(reply["error"], "code"), -32603) {
+				if !jsondoc.ValuesEqual(jsondoc.Get(reply["error"], "code"), -32603) {
 					t.Fatalf("native close error not retained: %v", reply)
 				}
-			} else if !proofcodec.ValuesEqual(reply["result"], map[string]any{}) {
+			} else if !jsondoc.ValuesEqual(reply["result"], map[string]any{}) {
 				t.Fatalf("native close acknowledgement not retained: %v", reply)
 			}
 		})
@@ -462,7 +463,7 @@ func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
 		if err := json.Unmarshal(readTestFileBytes(t, path), &script); err != nil {
 			t.Fatal(err)
 		}
-		answer := objectOrEmpty(decodeTestJSON(t, devinTestAnswerJSON))
+		answer := jsondoc.Object(decodeTestJSON(t, devinTestAnswerJSON))
 		answer["summary"] = strconv.Itoa(i)
 		script.Steps[2].Semantics = answer
 		if err := writeAtomicJSON(path, script); err != nil {
@@ -491,23 +492,23 @@ func TestDevinConcurrentCallsShareBusinessWorkspace(t *testing.T) {
 		}
 		scenario := scenarios[got.index]
 		answer, err := readJSONFile(filepath.Join(scenario.directory, "answer.json"))
-		if err != nil || getOf(answer, "summary") != strconv.Itoa(got.index) {
+		if err != nil || jsondoc.Get(answer, "summary") != strconv.Itoa(got.index) {
 			t.Fatalf("callback returned another invocation's answer: %v, %v", answer, err)
 		}
 		original, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json"))
-		if err != nil || !proofcodec.ValuesEqual(original, scenario.request) {
+		if err != nil || !jsondoc.ValuesEqual(original, scenario.request) {
 			t.Fatalf("issued request changed: %v, %v", original, err)
 		}
 		if cwd := readTestFile(t, scenario.echoPath+".cwd"); resolveNativePath(cwd) != first.workspace {
 			t.Fatalf("startup changed business workspace: %s", cwd)
 		}
 		frame := devinFrameByID(t, readTestFile(t, scenario.echoPath), 2)
-		server := listOf(getOf(getOf(frame, "params"), "mcpServers"))[0]
-		if !proofcodec.ValuesEqual(getOf(server, "args"), []any{"harness", "native-tools", scenario.directory}) {
+		server := jsondoc.List(jsondoc.Get(jsondoc.Get(frame, "params"), "mcpServers"))[0]
+		if !jsondoc.ValuesEqual(jsondoc.Get(server, "args"), []any{"harness", "native-tools", scenario.directory}) {
 			t.Fatalf("session tools belong to another invocation: %v", server)
 		}
 		source, err := readJSONFile(filepath.Join(scenario.directory, "native-source.json"))
-		if err != nil || getOf(source, "workspace") != first.workspace || getOf(got.source, "identity") != "d-1" {
+		if err != nil || jsondoc.Get(source, "workspace") != first.workspace || jsondoc.Get(got.source, "identity") != "d-1" {
 			t.Fatalf("source identity/workspace changed: %v, %v", source, err)
 		}
 	}
@@ -627,11 +628,11 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 					t.Fatalf("code = %d, stderr = %q", code, errout.String())
 				}
 				value := decodeTestJSON(t, stdout)
-				if getOf(value, "provider") != "devin" || !proofcodec.ValuesEqual(getOf(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+				if jsondoc.Get(value, "provider") != "devin" || !jsondoc.ValuesEqual(jsondoc.Get(value, "selection"), map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 					t.Fatalf("receipt = %v", value)
 				}
 				if entry == "probe" {
-					if !proofcodec.ValuesEqual(getOf(value, "model_calls"), 0) {
+					if !jsondoc.ValuesEqual(jsondoc.Get(value, "model_calls"), 0) {
 						t.Fatalf("probe report = %v", value)
 					}
 					for _, name := range []string{"source.json", "native-source.json", "answer.json"} {
@@ -640,10 +641,10 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 						}
 					}
 				} else {
-					if getOf(value, "identity") != "d-1" || getOf(getOf(value, "native_result"), "stopReason") != "end_turn" {
+					if jsondoc.Get(value, "identity") != "d-1" || jsondoc.Get(jsondoc.Get(value, "native_result"), "stopReason") != "end_turn" {
 						t.Fatalf("turn receipt = %v", value)
 					}
-					if source, err := NativeJobSource("devin", scenario.directory, ExecutionServices{}); err != nil || !proofcodec.ValuesEqual(source, value) {
+					if source, err := NativeJobSource("devin", scenario.directory, ExecutionServices{}); err != nil || !jsondoc.ValuesEqual(source, value) {
 						t.Fatalf("source differs from receipt: %v, %v", source, err)
 					}
 					if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != devinTestAnswerJSON {
@@ -654,7 +655,7 @@ func TestDevinRunNativeInheritsAccount(t *testing.T) {
 				if strings.Contains(echo, `"method":"authenticate"`) {
 					t.Fatalf("account inheritance must not send authenticate:\n%s", echo)
 				}
-				if frame := devinFrameByID(t, echo, 2); getOf(frame, "method") != "session/new" {
+				if frame := devinFrameByID(t, echo, 2); jsondoc.Get(frame, "method") != "session/new" {
 					t.Fatalf("frame 2 = %v", frame)
 				}
 				if credentials != "" && readTestFile(t, credentials) != credentialBody {
@@ -739,13 +740,13 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 				case <-time.After(10 * time.Millisecond):
 					records, _ := readNativePendings(scenario.directory)
 					for _, record := range records {
-						if getOf(record, "request_id") == "41" && getOf(record, "status") == "pending" {
-							pending = objectOrEmpty(record)
+						if jsondoc.Get(record, "request_id") == "41" && jsondoc.Get(record, "status") == "pending" {
+							pending = jsondoc.Object(record)
 						}
 					}
 				}
 			}
-			if !proofcodec.ValuesEqual(pending["options"], decodeTestJSON(t, options)) || getOf(pending["toolCall"], "toolCallId") != "call-9" {
+			if !jsondoc.ValuesEqual(pending["options"], decodeTestJSON(t, options)) || jsondoc.Get(pending["toolCall"], "toolCallId") != "call-9" {
 				t.Fatalf("original permission identity or options changed: %v", pending)
 			}
 			if _, err := os.Stat(filepath.Join(scenario.directory, "guarded-effect")); !os.IsNotExist(err) {
@@ -768,19 +769,19 @@ func TestDevinPermissionWaitsForOriginalHostDecision(t *testing.T) {
 				t.Fatal("original turn did not consume its host response")
 			}
 			reply := devinFrameByID(t, readTestFile(t, scenario.echoPath), 41)
-			outcome := objectOrEmpty(getOf(getOf(reply, "result"), "outcome"))
-			if !proofcodec.ValuesEqual(outcome["outcome"], wantOutcome) {
+			outcome := jsondoc.Object(jsondoc.Get(jsondoc.Get(reply, "result"), "outcome"))
+			if !jsondoc.ValuesEqual(outcome["outcome"], wantOutcome) {
 				t.Fatalf("reply outcome = %v, want %s", outcome, wantOutcome)
 			}
-			if wantOutcome == "selected" && !proofcodec.ValuesEqual(outcome["optionId"], wantOption) {
+			if wantOutcome == "selected" && !jsondoc.ValuesEqual(outcome["optionId"], wantOption) {
 				t.Fatalf("reply optionId = %v", outcome)
 			}
 			status, err := readJSONFile(filepath.Join(scenario.directory, "interaction-pending.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			records := listOf(status)
-			if len(records) != 1 || getOf(records[0], "request_id") != "41" || getOf(records[0], "method") != "session/request_permission" || getOf(records[0], "status") != "delivered" {
+			records := jsondoc.List(status)
+			if len(records) != 1 || jsondoc.Get(records[0], "request_id") != "41" || jsondoc.Get(records[0], "method") != "session/request_permission" || jsondoc.Get(records[0], "status") != "delivered" {
 				t.Fatalf("interaction-pending = %v", status)
 			}
 			_, effectErr := os.Stat(filepath.Join(scenario.directory, "guarded-effect"))
@@ -1010,7 +1011,7 @@ func TestDevinReconcileObservesTheOriginalTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(recovered, original) {
+	if !jsondoc.ValuesEqual(recovered, original) {
 		t.Fatalf("recovered = %v\noriginal = %v", recovered, original)
 	}
 	if readTestFile(t, requestPath) != issued || readTestFile(t, scenario.echoPath) != protocol {
@@ -1066,7 +1067,7 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt := readReceipt(t, scenario.directory)
-	if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+	if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 		t.Fatalf("cancel receipt: %v", receipt)
 	}
 	if _, err := settleNativeReceipt(scenario.directory, receipt); err == nil {
@@ -1076,7 +1077,7 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid, err := strconv.Atoi(textOf(getOf(process, "pid")))
+	pid, err := strconv.Atoi(jsondoc.Text(jsondoc.Get(process, "pid")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1087,7 +1088,7 @@ func TestDevinSupervisedCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPeerDead(t, peerPID)
-	if got, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json")); err != nil || !proofcodec.ValuesEqual(got, scenario.request) {
+	if got, err := readJSONFile(filepath.Join(scenario.directory, "native-request.json")); err != nil || !jsondoc.ValuesEqual(got, scenario.request) {
 		t.Fatalf("cancel rewrote request: %v %v", got, err)
 	}
 }

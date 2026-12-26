@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func workbuddyFormFrame(t *testing.T) map[string]any {
@@ -38,7 +40,7 @@ func TestWorkBuddyStructuredFormUsesOriginalRelayAndReply(t *testing.T) {
 	}
 	path := nativePendingPath(f.job)
 	original := readCLIFile(t, path)
-	request := objectOrEmpty(frame["request"])
+	request := jsondoc.Object(frame["request"])
 	pending := readAnswerReceiptRecords(t, f.job)[0]
 	for _, field := range []string{"_meta", "sessionId", "toolCallId", "mode", "message", "requestedSchema"} {
 		if got := pending[field]; mustCanonical(t, got) != mustCanonical(t, request[field]) {
@@ -51,8 +53,8 @@ func TestWorkBuddyStructuredFormUsesOriginalRelayAndReply(t *testing.T) {
 	}
 	var first string
 	changed, err := RelayNativeInteractions(f.run, "fixture-host", ordinaryPermission, func(value any) error {
-		form := value.(*Form)
-		if fields := objectOrEmpty(form.RequestedSchema["properties"]); len(fields) != 4 || fields["choice"] == nil || fields["confirmed"] == nil || fields["count"] == nil || fields["note"] == nil {
+		form := value.(*mcp.Form)
+		if fields := jsondoc.Object(form.RequestedSchema["properties"]); len(fields) != 4 || fields["choice"] == nil || fields["confirmed"] == nil || fields["count"] == nil || fields["note"] == nil {
 			t.Fatal("original WorkBuddy fields were split into separate requests", fields)
 		}
 		body, err := json.Marshal(form)
@@ -60,9 +62,9 @@ func TestWorkBuddyStructuredFormUsesOriginalRelayAndReply(t *testing.T) {
 			return err
 		}
 		first = string(body)
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"cancel"}`)}, form)
+		return answerForm(t, form, json.RawMessage(`{"action":"cancel"}`))
 	}, nil)
-	if changed || !errors.Is(err, formActionError("cancel")) || readCLIFile(t, path) != original || f.sent.Len() != 0 {
+	if changed || !errors.Is(err, mcp.FormActionError("cancel")) || readCLIFile(t, path) != original || f.sent.Len() != 0 {
 		t.Fatal("closing the host form changed the original request", changed, err)
 	}
 	if _, err := os.Stat(nativeAnswerPath(f.job)); !os.IsNotExist(err) {
@@ -85,7 +87,7 @@ func TestWorkBuddyStructuredFormUsesOriginalRelayAndReply(t *testing.T) {
 	calls := 0
 	changed, err = RelayNativeInteractions(f.run, "fixture-host-reconnected", ordinaryPermission, func(value any) error {
 		calls++
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		body, err := json.Marshal(form)
 		if err != nil {
 			t.Fatal(err)
@@ -93,7 +95,7 @@ func TestWorkBuddyStructuredFormUsesOriginalRelayAndReply(t *testing.T) {
 		if string(body) != first {
 			t.Fatal("reconnect changed the original form")
 		}
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{"choice":"2","confirmed":false,"count":7,"note":"line 1\nline 2"}}`)}, form)
+		return answerForm(t, form, json.RawMessage(`{"action":"accept","content":{"choice":"2","confirmed":false,"count":7,"note":"line 1\nline 2"}}`))
 	}, nil)
 	if !changed || err != nil || calls != 1 || !f.client.deliverOneAnswer() {
 		t.Fatal("original form was not delivered", changed, err, calls)
@@ -113,9 +115,9 @@ func TestWorkBuddyStructuredFormWithdrawalUsesOriginalSession(t *testing.T) {
 	for _, session := range []string{"original-session", "child-session"} {
 		frame := workbuddyFormFrame(t)
 		frame["request_id"] = "elic_transport_" + session
-		request := objectOrEmpty(frame["request"])
+		request := jsondoc.Object(frame["request"])
 		request["sessionId"] = session
-		objectOrEmpty(getOf(request["_meta"], "codebuddy.ai"))["sessionId"] = session
+		jsondoc.Object(jsondoc.Get(request["_meta"], "codebuddy.ai"))["sessionId"] = session
 		if err := workbuddyHoldInteraction(f.client, frame); err != nil {
 			t.Fatal(err)
 		}
@@ -152,8 +154,8 @@ func TestWorkBuddySpecialCardsDoNotBecomeOrdinaryForms(t *testing.T) {
 		t.Run(card, func(t *testing.T) {
 			f := newAnswerReceiptFixture(t, "workbuddy")
 			frame := workbuddyFormFrame(t)
-			request := objectOrEmpty(frame["request"])
-			objectOrEmpty(getOf(request["_meta"], "codebuddy.ai"))[card] = map[string]any{"native": "card data"}
+			request := jsondoc.Object(frame["request"])
+			jsondoc.Object(jsondoc.Get(request["_meta"], "codebuddy.ai"))[card] = map[string]any{"native": "card data"}
 			err := workbuddyHoldInteraction(f.client, frame)
 			if err == nil || !strings.Contains(err.Error(), "WORKBUDDY_INTERACTION_UNAVAILABLE") || f.sent.Len() != 0 {
 				t.Fatal("special card became ordinary form or sent an answer", err, f.sent.String())

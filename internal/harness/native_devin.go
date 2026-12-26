@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var devinNative = nativeImplementation{
@@ -77,7 +77,7 @@ var devinFormInteraction = nativeInteractionSpec{
 		}
 		return nativeSerializeID(frameID), nil
 	},
-	summary: func(params map[string]any) string { return textOf(params["message"]) },
+	summary: func(params map[string]any) string { return jsondoc.Text(params["message"]) },
 	options: func(map[string]any) any { return nativeDecisionOptions([]any{"accept", "decline", "cancel"}) },
 	body:    func(params map[string]any) map[string]any { return params },
 	reply:   nativeElicitationReply,
@@ -86,7 +86,7 @@ var devinFormInteraction = nativeInteractionSpec{
 // devinCapable is Devin's handshake gate over the host's initialize answer:
 // ACP protocol version 1.
 func devinCapable(initialize any) error {
-	if !proofcodec.ValuesEqual(getOf(initialize, "protocolVersion"), 1) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(initialize, "protocolVersion"), 1) {
 		return &blockedError{message: "DEVIN_CAPABILITY: ACP protocol version 1 required"}
 	}
 	return nil
@@ -97,7 +97,7 @@ func devinExecute(request any, directory string, probe bool, services ExecutionS
 	if err != nil {
 		return nil, err
 	}
-	if getOf(request, "selection_options") == true {
+	if jsondoc.Get(request, "selection_options") == true {
 		return devinSelectionOptions(dispatch.executable, dispatch.workspace, dispatch.environment)
 	}
 
@@ -106,7 +106,7 @@ func devinExecute(request any, directory string, probe bool, services ExecutionS
 		hooks.recordRequest = func(frame map[string]any) bool { return frame["method"] == "session/prompt" }
 	}
 	hooks.received = func(message any) error {
-		if getOf(message, "method") == "session/update" && getOf(getOf(getOf(message, "params"), "update"), "status") == "failed" {
+		if jsondoc.Get(message, "method") == "session/update" && jsondoc.Get(jsondoc.Get(jsondoc.Get(message, "params"), "update"), "status") == "failed" {
 			return verifyNativeInput(directory)
 		}
 		return nil
@@ -156,7 +156,7 @@ func devinExecute(request any, directory string, probe bool, services ExecutionS
 		return map[string]any{
 			"provider":     "devin",
 			"executable":   resolveNativePath(dispatch.executable),
-			"capabilities": getOf(session.initialize, "agentCapabilities"),
+			"capabilities": jsondoc.Get(session.initialize, "agentCapabilities"),
 			"selection":    session.configured,
 			"model_calls":  0,
 		}, nil
@@ -190,15 +190,15 @@ func devinObserve(directory string, services ExecutionServices) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	identity := getOf(acknowledged, "identity")
+	identity := jsondoc.Get(acknowledged, "identity")
 	source, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 	if err != nil {
 		return nil, err
 	}
-	if !proofcodec.ValuesEqual(getOf(source, "sessionId"), identity) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(source, "sessionId"), identity) {
 		return nil, &blockedError{message: "DEVIN_BINDING: native source does not match the session"}
 	}
-	if !proofcodec.ValuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(source, "workspace"), jsondoc.Get(request, "workspace")) {
 		return nil, &blockedError{message: "DEVIN_BINDING: workspace changed"}
 	}
 	var terminal map[string]any
@@ -207,14 +207,14 @@ func devinObserve(directory string, services ExecutionServices) (map[string]any,
 		if !ok {
 			return &blockedError{message: "DEVIN_NATIVE: native message is not an object"}
 		}
-		if session, _ := getOf(getOf(frame, "params"), "sessionId").(string); session != "" && !proofcodec.ValuesEqual(session, identity) {
+		if session, _ := jsondoc.Get(jsondoc.Get(frame, "params"), "sessionId").(string); session != "" && !jsondoc.ValuesEqual(session, identity) {
 			return &blockedError{message: "DEVIN_BINDING: mixed native session identities"}
 		}
 		if isLiveMethod(frame["method"]) {
 			return nil
 		}
-		result := objectOrEmpty(getOf(frame, "result"))
-		if _, hasStop := entryOf(result, "stopReason"); !hasStop {
+		result := jsondoc.Object(jsondoc.Get(frame, "result"))
+		if _, hasStop := jsondoc.Entry(result, "stopReason"); !hasStop {
 			return nil
 		}
 		if terminal != nil {
@@ -229,16 +229,16 @@ func devinObserve(directory string, services ExecutionServices) (map[string]any,
 	if terminal == nil {
 		return nil, &blockedError{message: "DEVIN_RESULT: terminal prompt result is missing"}
 	}
-	if !proofcodec.ValuesEqual(terminal["stopReason"], "end_turn") {
+	if !jsondoc.ValuesEqual(terminal["stopReason"], "end_turn") {
 		reason, _ := terminal["stopReason"].(string)
-		return nil, &blockedError{message: "DEVIN_RESULT: native turn was not completed: " + textOf(terminal["stopReason"]), model: reason != "" && reason != "cancelled"}
+		return nil, &blockedError{message: "DEVIN_RESULT: native turn was not completed: " + jsondoc.Text(terminal["stopReason"]), model: reason != "" && reason != "cancelled"}
 	}
-	selection := getOf(source, "selection")
+	selection := jsondoc.Get(source, "selection")
 	if err := checkACPSelection(request, selection, "DEVIN_BINDING: native model selection differs"); err != nil {
 		return nil, err
 	}
 	mode := requestOption(request, "permission_mode")
-	if mode != "" && getOf(selection, "mode") != mode {
+	if mode != "" && jsondoc.Get(selection, "mode") != mode {
 		return nil, &blockedError{message: "DEVIN_BINDING: native permission mode differs"}
 	}
 	submission, err := writeSubmittedAnswer(directory, "", services)
@@ -250,7 +250,7 @@ func devinObserve(directory string, services ExecutionServices) (map[string]any,
 		usage = []any{map[string]any{"event": "session/prompt", "usage": terminal["usage"]}}
 	}
 	return submission.evidenceSource(directory, "devin", identity, map[string]any{
-		"selection":      getOrOf(acknowledged, "selection", map[string]any{}),
+		"selection":      jsondoc.GetOr(acknowledged, "selection", map[string]any{}),
 		"native_result":  terminal,
 		"usage_evidence": usage,
 		"transcript":     filepath.Join(directory, "native-events.jsonl"),
@@ -270,7 +270,7 @@ func devinSelectionOptions(executable, workspace string, environment map[string]
 	if err != nil {
 		return nil, &blockedError{message: "DEVIN_MODELS: " + err.Error() + "\n" + nativeLogExcerpt(bytes.NewReader(stderr.Bytes()), int64(stderr.Len())), host: true}
 	}
-	value, err := decodeNativeJSON(out)
+	value, err := jsondoc.Decode(out)
 	if err != nil {
 		return nil, &blockedError{message: "DEVIN_MODELS: " + err.Error() + "\n" + nativeLogExcerpt(bytes.NewReader(out), int64(len(out))), host: true}
 	}
@@ -305,7 +305,7 @@ func devinListedModels(value any) []host.ModelOption {
 					label = uid
 				}
 				number := func(key string) int {
-					value, _ := strconv.Atoi(textOf(typed[key]))
+					value, _ := strconv.Atoi(jsondoc.Text(typed[key]))
 					return value
 				}
 				out = append(out, host.ModelOption{Value: uid, Label: label, Family: family, FamilyLabel: familyLabel, ContextTokens: number("max_context_tokens"), OutputTokens: number("max_output_tokens")})
@@ -408,11 +408,11 @@ func devinProgram(native map[string]string) (nativeFound, error) {
 
 func devinNativeCalls(directory, identity string) ([]host.InvocationToolCall, error) {
 	return acpNativeCalls(directory, identity, func(update any) (string, string) {
-		name, _ := getOf(update, "name").(string)
-		meta := getOf(update, "_meta")
-		if original, ok := getOf(meta, "cognition.ai/inferenceToolName").(string); ok {
+		name, _ := jsondoc.Get(update, "name").(string)
+		meta := jsondoc.Get(update, "_meta")
+		if original, ok := jsondoc.Get(meta, "cognition.ai/inferenceToolName").(string); ok {
 			name = original
-		} else if original, ok := getOf(meta, "cognition.ai/toolName").(string); ok {
+		} else if original, ok := jsondoc.Get(meta, "cognition.ai/toolName").(string); ok {
 			name = original
 		}
 		return "", name

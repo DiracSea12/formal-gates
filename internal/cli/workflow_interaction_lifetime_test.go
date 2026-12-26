@@ -7,8 +7,8 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/review"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestWorkflowInteractionWaitsForOriginalDecisionAdmission(t *testing.T) {
@@ -28,7 +28,7 @@ func TestWorkflowInteractionWaitsForOriginalDecisionAdmission(t *testing.T) {
 	streams.Context, streams.replyRoot, streams.consumerResponse = ctx, root, response
 	const note = "  原决定附说明。\n无需解释即可继续  "
 	streams.nativeForm = func(value any) error {
-		form, ok := value.(*harness.Form)
+		form, ok := value.(*mcp.Form)
 		if !ok {
 			t.Fatal("original review did not use its form")
 		}

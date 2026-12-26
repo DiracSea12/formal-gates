@@ -18,7 +18,7 @@ import (
 	"time"
 
 	developmentplan "formal-gates/internal/engine/plan"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func canaryStopPrivateBackend(t *testing.T, pidFile string) {
@@ -142,11 +142,11 @@ func TestPeerWrapperPreservesContentsAndMode(t *testing.T) {
 
 func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir string, answer map[string]any) error {
 	c := e.canary
-	workspace := resolveNativePath(textOf(request["workspace"]))
-	identity := codexPeerID(dir + workspace + textOf(request["prompt"]))
-	binding := maps.Clone(objectOrEmpty(request["binding"]))
-	environment := maps.Clone(objectOrEmpty(binding["environment"]))
-	launch := maps.Clone(objectOrEmpty(binding["launch"]))
+	workspace := resolveNativePath(jsondoc.Text(request["workspace"]))
+	identity := codexPeerID(dir + workspace + jsondoc.Text(request["prompt"]))
+	binding := maps.Clone(jsondoc.Object(request["binding"]))
+	environment := maps.Clone(jsondoc.Object(binding["environment"]))
+	launch := maps.Clone(jsondoc.Object(binding["launch"]))
 	script := filepath.Join(dir, "peer.json")
 	wrapper := filepath.Join(dir, "native-peer")
 	testName, key := "TestScriptedPeer", "FORMAL_GATES_NATIVE_PEER_SCRIPT"
@@ -161,7 +161,7 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 	wrapperBody := canaryPeerWrapper(testName, key, script)
 	if c.nativeName() == "zcode" {
 		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-		wrapperBody = "#!/bin/sh\ncase \"$1\" in\n*/zcode_credential.mjs) exec " + quote(textOf(launch["executable"])) +
+		wrapperBody = "#!/bin/sh\ncase \"$1\" in\n*/zcode_credential.mjs) exec " + quote(jsondoc.Text(launch["executable"])) +
 			" \"$@\" ;;\n*)\n" + strings.TrimPrefix(wrapperBody, "#!/bin/sh\n") + ";;\nesac\n"
 	}
 	if err := writePeerWrapper(wrapper, wrapperBody); err != nil {
@@ -175,7 +175,7 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 	}
 	binding["environment"] = environment
 	if c.nativeName() == "zcode" {
-		binding["cataloguePinned"] = getOf(request["binding"], "cataloguePinned")
+		binding["cataloguePinned"] = jsondoc.Get(request["binding"], "cataloguePinned")
 	}
 	request["binding"] = binding
 	paths := c.hostPaths()
@@ -184,7 +184,7 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 	case "claude":
 		peer := claudePeer{Semantics: answer, Workspace: workspace, Effort: "high", Calls: filepath.Join(dir, "peer-calls.jsonl"), Environment: map[string]string{"HOME": c.home, "CLAUDE_CONFIG_DIR": paths["config"]}, Events: []any{
 			map[string]any{"type": "system", "subtype": "init", "session_id": identity, "cwd": workspace, "model": "claude-fixture-model", "effort": "high", "uuid": "init-" + identity},
-			map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": identity, "uuid": "result-" + identity, "num_turns": 1, "structured_output": answer, "usage": map[string]any{"input_tokens": len(textOf(request["prompt"])), "output_tokens": len(answerJSON)}},
+			map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": identity, "uuid": "result-" + identity, "num_turns": 1, "structured_output": answer, "usage": map[string]any{"input_tokens": len(jsondoc.Text(request["prompt"])), "output_tokens": len(answerJSON)}},
 		}}
 		s := claudeScenario{request: request, directory: dir, workspace: workspace, script: script, peer: peer}
 		s.save(e.t)
@@ -200,7 +200,7 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 		sum := md5.Sum([]byte(workspace))
 		peer := cursorPeer{Semantics: answer, UUID: identity, Workspace: workspace, Environment: map[string]string{"HOME": c.home, "CURSOR_CONFIG_DIR": paths["config"], "CURSOR_DATA_DIR": paths["data"], "NODE_COMPILE_CACHE": paths["cache"]}, Calls: filepath.Join(dir, "peer-calls.jsonl"), Store: filepath.Join(paths["config"], "chats", hex.EncodeToString(sum[:]), identity, "store.db"),
 			Config: map[string]any{"model": map[string]any{"modelId": "model-a", "displayModelId": "model-a", "displayName": "model-a high"}, "selectedModel": map[string]any{"modelId": "model-a", "parameters": []any{map[string]any{"id": "effort", "value": "high"}}}},
-			Events: []any{map[string]any{"type": "system", "subtype": "init", "session_id": identity, "cwd": workspace, "model": "model-a high", "permissionMode": "default"}, map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": identity, "request_id": "request-" + identity, "result": answerJSON, "usage": map[string]any{"inputTokens": len(textOf(request["prompt"])), "outputTokens": len(answerJSON)}}}}
+			Events: []any{map[string]any{"type": "system", "subtype": "init", "session_id": identity, "cwd": workspace, "model": "model-a high", "permissionMode": "default"}, map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": identity, "request_id": "request-" + identity, "result": answerJSON, "usage": map[string]any{"inputTokens": len(jsondoc.Text(request["prompt"])), "outputTokens": len(answerJSON)}}}}
 		s := cursorScenario{request: request, directory: dir, workspace: workspace, script: script, peer: peer}
 		s.save(e.t)
 	case "dsh":
@@ -208,12 +208,12 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 		for _, key := range []string{"HOME", "DSH_HOME"} {
 			peerEnvironment[key] = environment[key].(string)
 		}
-		events := []string{peerEvent(identity, "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": len(textOf(request["prompt"])), "outputTokens": len(answerJSON)}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": answerJSON}}}}),
+		events := []string{peerEvent(identity, "assistant/message", map[string]any{"turn": 1, "step": 0, "usage": map[string]any{"inputTokens": len(jsondoc.Text(request["prompt"])), "outputTokens": len(answerJSON)}, "message": map[string]any{"content": []any{map[string]any{"type": "text", "text": answerJSON}}}}),
 			peerEvent(identity, "turn/end", map[string]any{"turn": 1, "reason": map[string]any{"kind": "completed"}})}
 		peer := peerScript{DSHDefault: map[string]any{"provider": "fixture-provider", "model": "test-model"}, Args: []string{"--profile", "acp", "--patch", filepath.Join(dir, "profile.json")}, Environment: peerEnvironment, Workspace: workspace, Echo: filepath.Join(dir, "peer-input.jsonl"), Steps: []peerStep{
 			{On: `"method":"initialize"`, Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}`},
 			{On: `"method":"session/new"`, Params: map[string]any{"cwd": workspace, "mcpServers": []any{}}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","configOptions":[{"id":"model","currentValue":"test-model","options":[{"value":"test-model"}]},{"id":"reasoning_effort","currentValue":"high","options":[{"value":"high"}]}]}}`},
-			{On: `"method":"session/prompt"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": textOf(request["prompt"])}}}, DSHClaim: "input-" + identity, DSHEvents: events, Send: `{"id":"@ID@","result":{"stopReason":"end_turn"}}`},
+			{On: `"method":"session/prompt"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "prompt": []any{map[string]any{"type": "text", "text": jsondoc.Text(request["prompt"])}}}, DSHClaim: "input-" + identity, DSHEvents: events, Send: `{"id":"@ID@","result":{"stopReason":"end_turn"}}`},
 			{On: `"method":"session/close"`, Params: map[string]any{"sessionId": identity}, Send: `{"id":"@ID@","result":{}}`},
 		}}
 		if err := writeAtomicJSON(script, peer); err != nil {
@@ -234,10 +234,10 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 			{On: `"method":"runtime/capabilities"`, Params: map[string]any{}, Send: `{"id":"@ID@","result":{}}`},
 			{On: `"method":"session/create"`, Params: create, Send: zcodeSnapshotFrame(identity, zcodeSettings)},
 			{On: `"method":"session/subscribe"`, Params: map[string]any{"sessionId": identity, "deliveryKind": "desktop-continuous", "includeSnapshot": false}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `"}}`},
-			{On: `"method":"session/send"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "inputId": input, "content": textOf(request["prompt"]), "toolDenylist": zcodeTestDeniedTools}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","accepted":true}}` + "\n" + zcodeEventLine(identity, 1, "turn.started", turn, zcodeTurnPayload(input, "")) + "\n" + zcodeEventLine(identity, 2, "turn.completed", turn, zcodeTurnPayload(input, `,"resultType":"success","response":`+mustCanonical(e.t, answerJSON)+`,"usage":{"inputTokens":`+strconv.Itoa(len(textOf(request["prompt"])))+`,"outputTokens":`+strconv.Itoa(len(answerJSON))+`}`))},
+			{On: `"method":"session/send"`, SemanticJob: dir, Semantics: answer, Params: map[string]any{"sessionId": identity, "inputId": input, "content": jsondoc.Text(request["prompt"]), "toolDenylist": zcodeTestDeniedTools}, Send: `{"id":"@ID@","result":{"sessionId":"` + identity + `","accepted":true}}` + "\n" + zcodeEventLine(identity, 1, "turn.started", turn, zcodeTurnPayload(input, "")) + "\n" + zcodeEventLine(identity, 2, "turn.completed", turn, zcodeTurnPayload(input, `,"resultType":"success","response":`+mustCanonical(e.t, answerJSON)+`,"usage":{"inputTokens":`+strconv.Itoa(len(jsondoc.Text(request["prompt"])))+`,"outputTokens":`+strconv.Itoa(len(answerJSON))+`}`))},
 			{On: `"method":"session/close"`, Params: map[string]any{"sessionId": identity}, Send: `{"id":"@ID@","result":{}}`},
 		}
-		if mode, _ := getOf(getOf(request, "options"), "permission_mode").(string); mode != "" {
+		if mode, _ := jsondoc.Get(jsondoc.Get(request, "options"), "permission_mode").(string); mode != "" {
 			steps = append(steps, peerStep{On: `"method":"session/setMode"`, Params: map[string]any{"sessionId": identity, "mode": mode}, Send: `{"id":"@ID@","result":{"settings":{"mode":{"current":` + strconv.Quote(mode) + `}}}}`})
 		}
 		delivered, err := zcodeAccountProviderConfiguration(paths["catalogue"], nil, zcodeTestAccountClient(e.t, c.home))
@@ -245,9 +245,9 @@ func (e *canaryLocalExecutor) prepareNativePeer(request map[string]any, dir stri
 			return err
 		}
 		if delivered != nil {
-			steps = append(steps, peerStep{On: `"method":"` + zcodeAccountConfigMethod + `"`, Params: delivered["configuration"], Send: `{"id":"@ID@","result":{"status":"received","providerCount":` + strconv.Itoa(len(listOf(delivered["providers"]))) + `}}`})
+			steps = append(steps, peerStep{On: `"method":"` + zcodeAccountConfigMethod + `"`, Params: delivered["configuration"], Send: `{"id":"@ID@","result":{"status":"received","providerCount":` + strconv.Itoa(len(jsondoc.List(delivered["providers"]))) + `}}`})
 		}
-		if err := writeAtomicJSON(script, peerScript{Args: []string{textOf(launch["script"]), "--cwd", workspace, "app-server"}, Environment: peerEnvironment, Workspace: workspace, Echo: filepath.Join(dir, "peer-input.jsonl"), Steps: steps}); err != nil {
+		if err := writeAtomicJSON(script, peerScript{Args: []string{jsondoc.Text(launch["script"]), "--cwd", workspace, "app-server"}, Environment: peerEnvironment, Workspace: workspace, Echo: filepath.Join(dir, "peer-input.jsonl"), Steps: steps}); err != nil {
 			return err
 		}
 	}
@@ -288,7 +288,7 @@ func TestCanaryACPAndAppServerCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt := readReceipt(t, dir)
-			if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+			if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 				t.Fatalf("cancel receipt: %v", receipt)
 			}
 			if _, err := settleNativeReceipt(dir, receipt); err == nil {
@@ -298,12 +298,12 @@ func TestCanaryACPAndAppServerCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pid, err := strconv.Atoi(textOf(getOf(process, "pid")))
+			pid, err := strconv.Atoi(jsondoc.Text(jsondoc.Get(process, "pid")))
 			if err != nil {
 				t.Fatal(err)
 			}
 			assertNativeProcessTerminated(t, pid)
-			if got, err := readJSONFile(filepath.Join(dir, "native-request.json")); err != nil || !proofcodec.ValuesEqual(got, request) {
+			if got, err := readJSONFile(filepath.Join(dir, "native-request.json")); err != nil || !jsondoc.ValuesEqual(got, request) {
 				t.Fatalf("cancel rewrote request: %v %v", got, err)
 			}
 		})
@@ -334,14 +334,14 @@ func TestCanaryNativePeersValidateLaunchInputs(t *testing.T) {
 						s := newZcodeScenario(t, zcodeSuccessSteps, nil)
 						request, dir, workspace, echo = s.request, s.directory, s.workspace, s.echoPath
 					}
-					binding := objectOrEmpty(request["binding"])
-					launch := objectOrEmpty(binding["launch"])
+					binding := jsondoc.Object(request["binding"])
+					launch := jsondoc.Object(binding["launch"])
 					expected := peerScript{Workspace: workspace, Environment: map[string]string{"HOME": home}}
 					if nativeHost == "dsh" {
 						expected.Args = []string{"--profile", "acp", "--patch", filepath.Join(dir, "profile.json")}
 						expected.Environment["DSH_HOME"] = filepath.Join(home, ".dsh")
 					} else {
-						expected.Args = []string{textOf(launch["script"]), "--cwd", workspace, "app-server"}
+						expected.Args = []string{jsondoc.Text(launch["script"]), "--cwd", workspace, "app-server"}
 						binding["environment"] = map[string]any{"HOME": home}
 					}
 					scriptPath := filepath.Join(filepath.Dir(echo), "peer.json")
@@ -354,7 +354,7 @@ func TestCanaryNativePeersValidateLaunchInputs(t *testing.T) {
 					if err := writeAtomicJSON(scriptPath, script); err != nil {
 						t.Fatal(err)
 					}
-					wrapper := textOf(launch["executable"])
+					wrapper := jsondoc.Text(launch["executable"])
 					wrapperBody := readTestFile(t, wrapper)
 					prefix, suffix, refusal := "", "", ""
 					switch dimension {
@@ -400,7 +400,7 @@ func TestCanaryNativePeersValidateLaunchInputs(t *testing.T) {
 							t.Fatal(err)
 						}
 						source, err := readJSONFile(filepath.Join(dir, "source.json"))
-						if err != nil || getOf(source, "provider") != nativeHost {
+						if err != nil || jsondoc.Get(source, "provider") != nativeHost {
 							t.Fatalf("valid launch source: %v %v", source, err)
 						}
 						if _, err := impl.verifySource(dir, source, ExecutionServices{}); err != nil {

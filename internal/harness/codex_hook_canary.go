@@ -14,6 +14,8 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/persistence"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 const codexHookMaintenanceUsage = "Codex hook maintenance requires its original evidence directory"
@@ -27,11 +29,11 @@ func codexHookTarget(args []string, in io.Reader, out, errout io.Writer, _ Execu
 		fmt.Fprintln(errout, err)
 		return 1
 	}
-	workspace, target := textOf(getOf(request, "workspace")), textOf(getOf(request, "target"))
+	workspace, target := jsondoc.Text(jsondoc.Get(request, "workspace")), jsondoc.Text(jsondoc.Get(request, "target"))
 	schema := map[string]any{"name": "write", "description": "Write the hook canary file. Call once.", "inputSchema": map[string]any{
 		"type": "object", "properties": map[string]any{"file_path": map[string]any{"type": "string", "enum": []string{target}}}, "required": []string{"file_path"}, "additionalProperties": false,
 	}}
-	return ServeToolsWithContext(context.Background(), in, out, errout, []any{schema}, func(_ context.Context, name string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+	return mcp.ServeToolsWithContext(context.Background(), in, out, errout, []any{schema}, func(_ context.Context, name string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 		var arguments map[string]any
 		if err := json.Unmarshal(raw, &arguments); err != nil || name != "write" || len(arguments) != 1 || arguments["file_path"] != target {
 			return nil, fmt.Errorf("write takes only file_path %q", target)
@@ -60,15 +62,15 @@ func runCodexHookClient(directory string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	workspace, binary := textOf(getOf(request, "workspace")), textOf(getOf(request, "binary"))
+	workspace, binary := jsondoc.Text(jsondoc.Get(request, "workspace")), jsondoc.Text(jsondoc.Get(request, "binary"))
 	hook := commandline.QuoteArg(binary) + " hook decide --provider codex --record-dir " + commandline.QuoteArg(filepath.Join(directory, "payloads"))
-	args := []string{textOf(getOf(request, "codex")), "app-server", "--stdio", "-c", codexPreToolUse(hook), "-c", `mcp_servers.hook_canary={command=` + strconv.Quote(binary) + `,args=["harness","codex-hook-target",` + strconv.Quote(directory) + `]}`}
+	args := []string{jsondoc.Text(jsondoc.Get(request, "codex")), "app-server", "--stdio", "-c", codexPreToolUse(hook), "-c", `mcp_servers.hook_canary={command=` + strconv.Quote(binary) + `,args=["harness","codex-hook-target",` + strconv.Quote(directory) + `]}`}
 	var terminal any
 	client, err := newNativeClientWithEnv(nativeHooks{transportPrefix: "CODEX_NATIVE", requestPrefix: "CODEX_RPC", identify: func(client *nativeClient) any {
 		return client.nextCounter()
 	}, received: func(message any) error {
-		if getOf(message, "method") == "turn/completed" {
-			terminal = getOf(message, "params")
+		if jsondoc.Get(message, "method") == "turn/completed" {
+			terminal = jsondoc.Get(message, "params")
 		}
 		return nil
 	}}, args, workspace, directory, nil)
@@ -86,30 +88,30 @@ func runCodexHookClient(directory string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	thread, _ := getOf(getOf(opened, "thread"), "id").(string)
+	thread, _ := jsondoc.Get(jsondoc.Get(opened, "thread"), "id").(string)
 	if thread == "" {
 		return fmt.Errorf("Codex did not return a native thread identity")
 	}
 	if err = bindCodexHookOwner(workspace, thread); err != nil {
 		return err
 	}
-	started, err := client.request("turn/start", map[string]any{"threadId": thread, "input": []any{map[string]any{"type": "text", "text": getOf(request, "prompt"), "text_elements": []any{}}}}, nativeUnbounded)
+	started, err := client.request("turn/start", map[string]any{"threadId": thread, "input": []any{map[string]any{"type": "text", "text": jsondoc.Get(request, "prompt"), "text_elements": []any{}}}}, nativeUnbounded)
 	if err != nil {
 		return err
 	}
-	turn, _ := getOf(getOf(started, "turn"), "id").(string)
+	turn, _ := jsondoc.Get(jsondoc.Get(started, "turn"), "id").(string)
 	if turn == "" {
 		return fmt.Errorf("Codex did not return a native turn identity")
 	}
 	if err = writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{"threadId": thread, "turnId": turn, "thread": opened, "turn": started}); err != nil {
 		return err
 	}
-	for getOf(terminal, "threadId") != thread || getOf(getOf(terminal, "turn"), "id") != turn {
+	for jsondoc.Get(terminal, "threadId") != thread || jsondoc.Get(jsondoc.Get(terminal, "turn"), "id") != turn {
 		if _, err = client.receive(nil); err != nil {
 			return err
 		}
 	}
-	if getOf(getOf(terminal, "turn"), "status") != "completed" {
+	if jsondoc.Get(jsondoc.Get(terminal, "turn"), "status") != "completed" {
 		return fmt.Errorf("Codex turn did not complete successfully")
 	}
 	return writeAtomicJSON(filepath.Join(directory, "terminal.json"), terminal)

@@ -13,8 +13,8 @@ import (
 	"formal-gates/internal/commandline"
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -108,7 +108,7 @@ func (parents *CodexParents) connect(ctx context.Context, root, stateDir, previo
 			}
 			return p, nil
 		}
-		if !proofcodec.ValuesEqual(binding, current.runtime) {
+		if !jsondoc.ValuesEqual(binding, current.runtime) {
 			return nil, errCodexParentBinding
 		}
 		select {
@@ -238,16 +238,16 @@ func (p *codexParent) open(root, dir, previous, model, effort string) error {
 	if err != nil {
 		return err
 	}
-	thread := getOf(opened, "thread")
-	id, _ := getOf(thread, "id").(string)
-	transcript, _ := getOf(thread, "path").(string)
-	if id == "" || previous != "" && previous != id || transcript == "" || getOf(thread, "source") != "vscode" {
+	thread := jsondoc.Get(opened, "thread")
+	id, _ := jsondoc.Get(thread, "id").(string)
+	transcript, _ := jsondoc.Get(thread, "path").(string)
+	if id == "" || previous != "" && previous != id || transcript == "" || jsondoc.Get(thread, "source") != "vscode" {
 		return fmt.Errorf("Codex did not return its original persistent parent")
 	}
 	if err = codexCheckConfiguration(request, opened, id); err != nil {
 		return err
 	}
-	if getOf(opened, "approvalPolicy") != "never" || effort != "" && getOf(opened, "reasoningEffort") != effort {
+	if jsondoc.Get(opened, "approvalPolicy") != "never" || effort != "" && jsondoc.Get(opened, "reasoningEffort") != effort {
 		return fmt.Errorf("Codex parent approval policy or reasoning effort differs from its requested settings")
 	}
 	p.id, p.transcript = id, transcript
@@ -332,7 +332,7 @@ func (p *codexParent) serve(release func()) {
 
 // A held user question cannot stall another child or the parent message stream.
 func (p *codexParent) routeWorker(message map[string]any) bool {
-	id, _ := getOf(message["params"], "threadId").(string)
+	id, _ := jsondoc.Get(message["params"], "threadId").(string)
 	task := p.current
 	if id == p.id && task != nil && task.turn == "" {
 		task.early = append(task.early, message)
@@ -353,7 +353,7 @@ func (p *codexParent) routeWorker(message map[string]any) bool {
 }
 
 func (p *codexParent) respond(method string, raw any) (*nativeReply, error) {
-	params := objectOrEmpty(raw)
+	params := jsondoc.Object(raw)
 	caller := host.Call{
 		Provider: host.Codex,
 		Session:  nativeSelectionString(params["threadId"]),
@@ -370,7 +370,7 @@ func (p *codexParent) respond(method string, raw any) (*nativeReply, error) {
 		return nil, nil
 	}
 	caller.Parent, caller.ManagedChild = p.id, true
-	return p.workerReply(caller, objectOrEmpty(params["arguments"])), nil
+	return p.workerReply(caller, jsondoc.Object(params["arguments"])), nil
 }
 
 func codexToolResult(success bool, content string) *nativeReply {

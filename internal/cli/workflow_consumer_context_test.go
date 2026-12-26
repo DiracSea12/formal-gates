@@ -18,6 +18,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestCancelledHostedCallLeavesOriginalRunnerUnclaimed(t *testing.T) {
@@ -71,12 +72,12 @@ func TestHostedConsumerRetainsOriginalNativeControlScope(t *testing.T) {
 			var output, diagnostics lockedTestBuffer
 			var consumers sync.WaitGroup
 			var consumerRuns sync.Map
-			channel := harness.HostChannel{WorkflowScope: (&toolCall{serveRoot: root, IO: IO{Application: testDependencies()}}).scope, Closed: stopService}
+			channel := mcp.HostChannel{WorkflowScope: (&toolCall{serveRoot: root, IO: IO{Application: testDependencies()}}).scope, Closed: stopService}
 			var calls atomic.Int32
 			finished, code := make(chan struct{}), make(chan int, 1)
 			go func() {
 				defer close(finished)
-				result := harness.ServeToolsWithContext(serviceCtx, in, &output, &diagnostics, nil, func(callCtx context.Context, _ string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+				result := mcp.ServeToolsWithContext(serviceCtx, in, &output, &diagnostics, nil, func(callCtx context.Context, _ string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 					var arguments struct{ Root string }
 					if err := json.Unmarshal(raw, &arguments); err != nil {
 						return nil, err

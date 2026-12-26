@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeDecisionOwnershipSkipsOtherExecutionTransactions(t *testing.T) {
@@ -114,7 +114,7 @@ func TestNativeQuestionFailedSendAndWithdrawalRetainOriginalState(t *testing.T) 
 		t.Fatal("failed answer was asked again or hid an independent question", questions, err)
 	}
 	records := readAnswerReceiptRecords(t, f.job)
-	if len(records) != 2 || !proofcodec.ValuesEqual(nativePendingBinding(records[0]), candidate.Pending) || records[0]["actualAnswerDigest"] != nil {
+	if len(records) != 2 || !jsondoc.ValuesEqual(nativePendingBinding(records[0]), candidate.Pending) || records[0]["actualAnswerDigest"] != nil {
 		t.Fatal("failed send changed the original pending body or claimed delivery", records)
 	}
 	body, err := os.ReadFile(consumedAnswerPath(t, candidate))
@@ -122,7 +122,7 @@ func TestNativeQuestionFailedSendAndWithdrawalRetainOriginalState(t *testing.T) 
 		t.Fatal(err)
 	}
 	actual, err := readNativeConsumedAnswer(f.job, candidate.Pending)
-	if err != nil || actual["option"] != "allow-once" || !proofcodec.ValuesEqual(actual["connection"], candidate.Pending["connection"]) {
+	if err != nil || actual["option"] != "allow-once" || !jsondoc.ValuesEqual(actual["connection"], candidate.Pending["connection"]) {
 		t.Fatal("the original submitted payload was lost", actual, err)
 	}
 	belongs, err := NativeAnswerBelongsToRun(f.run, candidate)

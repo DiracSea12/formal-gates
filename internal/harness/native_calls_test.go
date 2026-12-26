@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 func nativeCallSourceFixture(t *testing.T, provider, identity string, binding map[string]any, frames []any) workflow.WorkerSourceRef {
@@ -252,46 +253,46 @@ func TestOriginalRunnerToolSubjectsPreserveProtocolValues(t *testing.T) {
 			}
 			frames := []any{}
 			for _, line := range bytes.Split(bytes.TrimSpace(body), []byte{'\n'}) {
-				value, err := decodeNativeJSON(line)
+				value, err := jsondoc.Decode(line)
 				if err != nil {
 					t.Fatal(err)
 				}
 				frames = append(frames, value)
 			}
-			arguments, err := decodeNativeJSON([]byte(calls[0].Arguments))
+			arguments, err := jsondoc.Decode([]byte(calls[0].Arguments))
 			if err != nil {
 				t.Fatal(err)
 			}
-			output, err := decodeNativeJSON(calls[0].Output)
+			output, err := jsondoc.Decode(calls[0].Output)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var wantInput, wantResult, actualResult any
 			switch fixture.provider {
 			case "workbuddy":
-				wantInput = getOf(listOf(getOf(getOf(frames[0], "message"), "content"))[0], "input")
-				wantResult = listOf(getOf(getOf(frames[1], "message"), "content"))[0]
+				wantInput = jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.Get(frames[0], "message"), "content"))[0], "input")
+				wantResult = jsondoc.List(jsondoc.Get(jsondoc.Get(frames[1], "message"), "content"))[0]
 				actualResult = output
 			case "devin":
-				wantInput = getOf(getOf(getOf(frames[0], "params"), "update"), "rawInput")
-				wantResult = getOf(getOf(getOf(frames[3], "params"), "update"), "content")
-				updates := listOf(output)
+				wantInput = jsondoc.Get(jsondoc.Get(jsondoc.Get(frames[0], "params"), "update"), "rawInput")
+				wantResult = jsondoc.Get(jsondoc.Get(jsondoc.Get(frames[3], "params"), "update"), "content")
+				updates := jsondoc.List(output)
 				if len(updates) != 4 {
 					t.Fatal("partial ACP lifecycle updates were overwritten", updates)
 				}
-				actualResult = getOf(getOf(updates[3], "update"), "content")
+				actualResult = jsondoc.Get(jsondoc.Get(updates[3], "update"), "content")
 			case "cursor":
-				wantInput = getOf(getOf(getOf(frames[0], "tool_call"), "readToolCall"), "args")
-				wantResult = getOf(getOf(getOf(frames[1], "tool_call"), "readToolCall"), "result")
-				actualResult = getOf(getOf(getOf(listOf(output)[1], "tool_call"), "readToolCall"), "result")
+				wantInput = jsondoc.Get(jsondoc.Get(jsondoc.Get(frames[0], "tool_call"), "readToolCall"), "args")
+				wantResult = jsondoc.Get(jsondoc.Get(jsondoc.Get(frames[1], "tool_call"), "readToolCall"), "result")
+				actualResult = jsondoc.Get(jsondoc.Get(jsondoc.Get(jsondoc.List(output)[1], "tool_call"), "readToolCall"), "result")
 			case "zcode":
-				wantInput = getOf(getOf(getOf(frames[1], "params"), "payload"), "input")
-				wantResult = getOf(getOf(getOf(frames[4], "params"), "payload"), "result")
-				updates := listOf(output)
-				if len(updates) != 4 || getOf(getOf(updates[1], "payload"), "inputRef") != "model_stream" {
+				wantInput = jsondoc.Get(jsondoc.Get(jsondoc.Get(frames[1], "params"), "payload"), "input")
+				wantResult = jsondoc.Get(jsondoc.Get(jsondoc.Get(frames[4], "params"), "payload"), "result")
+				updates := jsondoc.List(output)
+				if len(updates) != 4 || jsondoc.Get(jsondoc.Get(updates[1], "payload"), "inputRef") != "model_stream" {
 					t.Fatal("original omitted-input reference or lifecycle changed", updates)
 				}
-				actualResult = getOf(getOf(updates[3], "payload"), "result")
+				actualResult = jsondoc.Get(jsondoc.Get(updates[3], "payload"), "result")
 			}
 			if !hostEvidenceEqual(arguments, wantInput) || !hostEvidenceEqual(actualResult, wantResult) {
 				t.Fatal("original input/result values changed", arguments, wantInput, actualResult, wantResult)

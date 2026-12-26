@@ -1,7 +1,8 @@
-package harness
+package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,10 +10,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/jsondoc"
 )
 
-// The peer answers only after reading the actual form request. EOF follows the
-// tool result, except when the case disconnects while the form is pending.
+// nativeFormPeer answers the form with the third frame of wire.
 func nativeFormPeer(t *testing.T, wire string, output, stderr *bytes.Buffer, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), beforeReply ...func(map[string]any)) int {
 	t.Helper()
 	frames := strings.SplitN(wire, "\n", 3)
@@ -29,66 +32,16 @@ func nativeFormPeer(t *testing.T, wire string, output, stderr *bytes.Buffer, cal
 
 func nativeFormRequestPeer(t *testing.T, initialize, request string, output, stderr *bytes.Buffer, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), respond func(map[string]any) string) int {
 	t.Helper()
-	input, feed := io.Pipe()
-	reader, writer := io.Pipe()
-	t.Cleanup(func() {
-		input.Close()
-		feed.Close()
-		reader.Close()
-		writer.Close()
-	})
-	done := make(chan int, 1)
-	go func() {
-		code := serveContextTools(input, io.MultiWriter(output, writer), stderr, nil, call, nil)
-		writer.Close()
-		done <- code
-	}()
-	write := func(frame string) {
-		t.Helper()
-		if _, err := io.WriteString(feed, frame+"\n"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	decoder := json.NewDecoder(reader)
-	read := func() map[string]any {
-		t.Helper()
-		var frame map[string]any
-		if err := decoder.Decode(&frame); err != nil {
-			t.Fatal(err)
-		}
-		return frame
-	}
-	write(initialize)
-	if frame := read(); frame["id"] != float64(1) || frame["result"] == nil {
-		t.Fatal("initialization response changed", frame)
-	}
-	write(request)
-	for {
-		frame := read()
-		if frame["method"] == nil {
-			if frame["id"] != float64(2) {
-				t.Fatal("result belongs to another original call", frame)
-			}
-			break
-		}
-		if frame["method"] == "notifications/cancelled" {
-			if getOf(frame["params"], "requestId") != "formal-gates-confirmation-1" {
-				t.Fatal("cancellation belongs to another form", frame)
-			}
-			continue
-		}
-		if (frame["method"] != "elicitation/create" && frame["method"] != "openai/elicitation/create") || frame["id"] != "formal-gates-confirmation-1" {
-			t.Fatal("unexpected form request", frame)
-		}
-		reply := respond(frame)
-		if strings.TrimSpace(reply) == "" {
-			feed.Close()
-		} else {
-			write(reply)
-		}
-	}
-	feed.Close()
-	return <-done
+	return testkit.FormPeer(t, initialize, request, func(in io.Reader, out io.Writer) int {
+		return serveContextTools(in, io.MultiWriter(output, out), stderr, nil, call, nil)
+	}, respond)
+}
+
+// serveContextTools adapts synchronous test peers to the context-aware server.
+func serveContextTools(in io.Reader, out, errout io.Writer, schemas []any, call func(string, json.RawMessage, func(any) error, json.RawMessage) (any, error), record func(json.RawMessage, any) error) int {
+	return ServeToolsWithContext(context.Background(), in, out, errout, schemas, func(_ context.Context, name string, args json.RawMessage, confirm func(any) error, meta json.RawMessage) (any, error) {
+		return call(name, args, confirm, meta)
+	}, record, nil)
 }
 
 func TestNativeFormReceivesOnlyItsHostResponseContent(t *testing.T) {
@@ -163,7 +116,7 @@ func TestNativeFormReceivesOnlyItsHostResponseContent(t *testing.T) {
 					continue
 				}
 				requests++
-				params := objectOrEmpty(frame["params"])
+				params := jsondoc.Object(frame["params"])
 				actualSchema, err := json.Marshal(params["requestedSchema"])
 				if err != nil {
 					t.Fatal(err)
@@ -306,11 +259,11 @@ func TestNativeChoiceTextUsesAdvertisedExtensionAndOriginalWaiter(t *testing.T) 
 				if frame["method"] != tc.method || frame["id"] != "formal-gates-confirmation-1" {
 					t.Fatal(frame)
 				}
-				params := objectOrEmpty(frame["params"])
-				properties := objectOrEmpty(objectOrEmpty(params["requestedSchema"])["properties"])
-				choice := objectOrEmpty(properties["choice"])
+				params := jsondoc.Object(frame["params"])
+				properties := jsondoc.Object(jsondoc.Object(params["requestedSchema"])["properties"])
+				choice := jsondoc.Object(properties["choice"])
 				if extended {
-					if len(properties) != 2 || choice["type"] != "array" || objectOrEmpty(choice["items"])["x-openai-suggestions"] == nil || choice["default"] != nil {
+					if len(properties) != 2 || choice["type"] != "array" || jsondoc.Object(choice["items"])["x-openai-suggestions"] == nil || choice["default"] != nil {
 						t.Fatal(properties)
 					}
 				} else {
@@ -389,6 +342,7 @@ func nativeChoiceTextSuggestion(t *testing.T, f *Form, index int) string {
 	suggestions := schema["properties"].(map[string]any)[f.Questions[0].Choice].(map[string]any)["items"].(map[string]any)["x-openai-suggestions"].([]map[string]any)
 	return suggestions[index]["const"].(string)
 }
+
 func nativeChoiceTextWire(t *testing.T, f *Form, raw string) string {
 	t.Helper()
 	for i := 0; i < 3; i++ {
@@ -479,7 +433,7 @@ func TestQuestionFieldErrorNamesTheFieldsToUse(t *testing.T) {
 			if err := json.Unmarshal([]byte(test.questions), &form.Questions); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := form.standardSchema(); err == nil || err.Error() != test.want {
+			if _, err := form.StandardSchema(); err == nil || err.Error() != test.want {
 				t.Fatalf("got %v\nwant %s", err, test.want)
 			}
 		})
@@ -499,7 +453,7 @@ func TestNativeChoiceTextKeepsMultipleSelectionWithOneOption(t *testing.T) {
 		t.Fatal(err)
 	}
 	field := schema["properties"].(map[string]any)["choice"].(map[string]any)
-	suggestions := getOf(field["items"], "x-openai-suggestions").([]map[string]any)
+	suggestions := jsondoc.Get(field["items"], "x-openai-suggestions").([]map[string]any)
 	if field["maxItems"] != 2 || field["description"] != "  Original note detail\n🙂  " || suggestions[0]["description"] != "  Original option detail  " {
 		t.Fatal("multiple selection inherited a single-selection instruction", field)
 	}
@@ -519,8 +473,8 @@ func TestNativeChoiceTextPreservesOptionDescriptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		options := getOf(getOf(getOf(schema["properties"], "choice"), "items"), "x-openai-suggestions").([]map[string]any)
-		if len(options) != 1 || getOf(options[0], "description") != "  原选项说明\n🙂  " || getOf(options[0], "title") != "原选项" || getOf(options[0], "const") != choiceTextOption(0) {
+		options := jsondoc.Get(jsondoc.Get(jsondoc.Get(schema["properties"], "choice"), "items"), "x-openai-suggestions").([]map[string]any)
+		if len(options) != 1 || jsondoc.Get(options[0], "description") != "  原选项说明\n🙂  " || jsondoc.Get(options[0], "title") != "原选项" || jsondoc.Get(options[0], "const") != choiceTextOption(0) {
 			t.Fatal("option description must remain with its original suggestion", schema)
 		}
 	}

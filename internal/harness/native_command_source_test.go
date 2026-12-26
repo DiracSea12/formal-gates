@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestControllerCommandRequiresCurrentImplementationDuty(t *testing.T) {
@@ -37,7 +38,7 @@ func TestControllerCommandRequiresCurrentImplementationDuty(t *testing.T) {
 	}
 	input := nativeSchemaRoleInputs()[string(qa.ReviewWhitebox)+"-design-affected"]
 	input.Pending.ActionID = tools.action
-	material := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	material := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	if err := writeAtomicJSON(material, worker.Material{Input: input}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,19 +81,19 @@ func TestCodexDynamicCommandEntersTheIssuedWorkerCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unboundResult := getOf(unbound.payload, "result")
-	unboundContent := listOf(getOf(unboundResult, "contentItems"))
-	if getOf(unboundResult, "success") != false || len(unboundContent) != 1 ||
-		!strings.Contains(textOf(getOf(unboundContent[0], "text")), "requires the original native worker call") {
+	unboundResult := jsondoc.Get(unbound.payload, "result")
+	unboundContent := jsondoc.List(jsondoc.Get(unboundResult, "contentItems"))
+	if jsondoc.Get(unboundResult, "success") != false || len(unboundContent) != 1 ||
+		!strings.Contains(jsondoc.Text(jsondoc.Get(unboundContent[0], "text")), "requires the original native worker call") {
 		t.Fatalf("a missing original turn did not reject the Codex command: %v %v", unbound, err)
 	}
 	params["turnId"] = "issued-turn"
 	result, err := codexWorkspaceReply(t.Context(), tools, params, "issued-worker", "issued-turn")
-	if err != nil || getOf(getOf(result.payload, "result"), "success") != true {
+	if err != nil || jsondoc.Get(jsondoc.Get(result.payload, "result"), "success") != true {
 		t.Fatalf("the exact native call did not return its source result: %v", err)
 	}
-	content := listOf(getOf(getOf(result.payload, "result"), "contentItems"))
-	if len(content) != 1 || getOf(content[0], "text") != original {
+	content := jsondoc.List(jsondoc.Get(jsondoc.Get(result.payload, "result"), "contentItems"))
+	if len(content) != 1 || jsondoc.Get(content[0], "text") != original {
 		t.Fatalf("the host callback changed the original source result: %+v", content)
 	}
 }
@@ -116,7 +117,7 @@ func TestDSHDelegatedCommandRequiresItsOriginalInboxClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"] = "dsh"
 	signTestHandoff(request, map[string]any{"provider": "codex", "parent": "original-controller"})
 	if err := writeAtomicJSON(requestPath, request); err != nil {
@@ -249,7 +250,7 @@ func TestNativeQAAuthorsCallsAndRetainsRequirementFragments(t *testing.T) {
 			} else if entrypoint == "revision" {
 				value = map[string]any{"cases": []any{map[string]any{"case": 1, "operations": operations}}}
 			}
-			if result := nativeSchemaSemanticRequest(t, directory, value); getOf(result, "isError") != false {
+			if result := nativeSchemaSemanticRequest(t, directory, value); jsondoc.Get(result, "isError") != false {
 				t.Fatalf("issued QA semantic submission failed: %v", result)
 			}
 			facts, err := nativeToolFacts(directory, readNativeRequest)
@@ -351,16 +352,16 @@ func TestNativeQAAuthorsCallsAndRetainsRequirementPayloads(t *testing.T) {
 				if code := NativeTools(directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 					t.Fatalf("original MCP: %d %s", code, &errout)
 				}
-				reply, err := decodeNativeJSON(out.Bytes())
-				if err != nil || getOf(getOf(reply, "result"), "isError") != false {
+				reply, err := jsondoc.Decode(out.Bytes())
+				if err != nil || jsondoc.Get(jsondoc.Get(reply, "result"), "isError") != false {
 					t.Fatalf("original tool rejected: %s %v", &out, err)
 				}
-				content := listOf(getOf(getOf(reply, "result"), "content"))
-				value, err := decodeNativeJSON([]byte(textOf(getOf(content[0], "text"))))
+				content := jsondoc.List(jsondoc.Get(jsondoc.Get(reply, "result"), "content"))
+				value, err := jsondoc.Decode([]byte(jsondoc.Text(jsondoc.Get(content[0], "text"))))
 				if err != nil {
 					t.Fatal(err)
 				}
-				return objectOrEmpty(value)
+				return jsondoc.Object(value)
 			}
 			read := call(nativeWorkspaceTool, map[string]any{"action": "requirement", "from": 2, "to": 4})
 			number := intOf(read["read"])
@@ -506,22 +507,22 @@ func main() {
 		if code := NativeTools(directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("original MCP: %d %s", code, &errout)
 		}
-		reply, err := decodeNativeJSON(out.Bytes())
-		if err != nil || getOf(getOf(reply, "result"), "isError") != false {
+		reply, err := jsondoc.Decode(out.Bytes())
+		if err != nil || jsondoc.Get(jsondoc.Get(reply, "result"), "isError") != false {
 			t.Fatalf("original tool rejected: %s %v", &out, err)
 		}
-		content := listOf(getOf(getOf(reply, "result"), "content"))
-		value, err := decodeNativeJSON([]byte(textOf(getOf(content[0], "text"))))
+		content := jsondoc.List(jsondoc.Get(jsondoc.Get(reply, "result"), "content"))
+		value, err := jsondoc.Decode([]byte(jsondoc.Text(jsondoc.Get(content[0], "text"))))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return objectOrEmpty(value)
+		return jsondoc.Object(value)
 	}
 	listing := call(nativeWorkspaceTool, map[string]any{"action": "list"})
 	entry := 0
-	for _, value := range listOf(listing["entries"]) {
-		if getOf(value, "name") == "README.md" {
-			entry = intOf(getOf(value, "entry"))
+	for _, value := range jsondoc.List(listing["entries"]) {
+		if jsondoc.Get(value, "name") == "README.md" {
+			entry = intOf(jsondoc.Get(value, "entry"))
 		}
 	}
 	if entry == 0 {

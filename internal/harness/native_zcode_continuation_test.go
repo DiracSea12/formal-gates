@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestZcodeDevelopmentContinuationUsesOriginalSessionAndCurrentEvidence(t *testing.T) {
@@ -16,8 +16,8 @@ func TestZcodeDevelopmentContinuationUsesOriginalSessionAndCurrentEvidence(t *te
 	workspace := resolveNativePath(t.TempDir())
 	location := map[string]any{"workspacePath": workspace, "workspaceKey": workspace}
 	selection := map[string]any{"model": `{"modelId":"m1","providerId":"p1"}`, "reasoning_effort": "low"}
-	snapshot := objectOrEmpty(decodeTestJSON(t, zcodeTestSnapshot))
-	objectOrEmpty(snapshot["session"])["workspace"] = location
+	snapshot := jsondoc.Object(decodeTestJSON(t, zcodeTestSnapshot))
+	jsondoc.Object(snapshot["session"])["workspace"] = location
 	first, next := filepath.Join(workspace, "original-job"), filepath.Join(workspace, "continuing-job")
 	firstInput, currentInput := "formal-gates-original-job", "formal-gates-continuing-job"
 	usage := func(output int) map[string]any {
@@ -80,18 +80,18 @@ func TestZcodeDevelopmentContinuationUsesOriginalSessionAndCurrentEvidence(t *te
 			t.Fatalf("job %s: %v %v", job, receipt, err)
 		}
 		answer, err := readJSONFile(filepath.Join(job, "answer.json"))
-		if err != nil || getOf(answer, "summary") != turn {
+		if err != nil || jsondoc.Get(answer, "summary") != turn {
 			t.Fatalf("job %s used another invocation's semantic tool result: %v %v", job, answer, err)
 		}
 		start, err := readJSONFile(filepath.Join(job, "identity.json"))
-		if err != nil || getOf(start, "workspace") != workspace || !proofcodec.ValuesEqual(getOf(start, "selection"), selection) ||
-			zcodeVerifyStart(issued, getOf(start, "acknowledgement"), identity) != nil {
+		if err != nil || jsondoc.Get(start, "workspace") != workspace || !jsondoc.ValuesEqual(jsondoc.Get(start, "selection"), selection) ||
+			zcodeVerifyStart(issued, jsondoc.Get(start, "acknowledgement"), identity) != nil {
 			t.Fatalf("job %s did not preserve the acknowledged workspace and selection: %v %v", job, start, err)
 		}
 		original := readTestFile(t, trace)
 		for range 2 {
 			recovered, err := zcodeNative.reconcile(job, map[string]any{"exit_code": 0}, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(receipt, recovered) {
+			if err != nil || !jsondoc.ValuesEqual(receipt, recovered) {
 				t.Fatalf("job %s changed on reread: %v %v", job, recovered, err)
 			}
 			path, err := zcodeUsageSource(job, identity, issued)
@@ -148,9 +148,9 @@ func TestZcodeContinuationRequiresIssuedIdentityAndWorkspace(t *testing.T) {
 		{"sessionId": "s-1", "workspace": map[string]any{"workspacePath": t.TempDir()}},
 		{"sessionId": "s-1"},
 	} {
-		acknowledgement := objectOrEmpty(decodeTestJSON(t, zcodeTestSnapshot))
+		acknowledgement := jsondoc.Object(decodeTestJSON(t, zcodeTestSnapshot))
 		acknowledgement["session"] = session
-		if err := zcodeVerifyStart(request, acknowledgement, textOf(session["sessionId"])); err == nil {
+		if err := zcodeVerifyStart(request, acknowledgement, jsondoc.Text(session["sessionId"])); err == nil {
 			t.Fatal("unconfirmed resume was accepted", session)
 		}
 	}

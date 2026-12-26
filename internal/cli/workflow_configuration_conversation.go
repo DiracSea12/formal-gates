@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	"formal-gates/internal/app"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -92,7 +92,7 @@ func confirmConfigurationChange(streams IO, choice workflowConfigurationChoice, 
 	if err != nil {
 		return "", err
 	}
-	form := harness.ConfirmationForm(message)
+	form := mcp.ConfirmationForm(message)
 	action, note, err := workflowConfirmationAnswer(&form, workflowInteractionConfirmation(streams, streams.nativeForm)(&form))
 	if err != nil {
 		return "", err

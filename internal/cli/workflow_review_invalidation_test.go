@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"strings"
 	"testing"
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
 )
 
 func TestReviewInvalidationUsesNativeConfirmationForBothSubmissionModes(t *testing.T) {
@@ -33,7 +33,7 @@ func TestReviewInvalidationUsesNativeConfirmationForBothSubmissionModes(t *testi
 				var output bytes.Buffer
 				streams := IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: &output, Stderr: &output, nativeForm: func(value any) error {
 					calls++
-					form := value.(*harness.Form)
+					form := value.(*mcp.Form)
 					if !strings.HasPrefix(form.Message, "重跑原审查\n\n") || strings.Contains(form.Message, candidate.Input.ReviewVerification.InvalidReason) {
 						t.Fatal("wrong native invalidation operation or window payload", form.Message)
 					}

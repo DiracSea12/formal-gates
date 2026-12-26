@@ -8,6 +8,7 @@ import (
 
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -127,7 +128,7 @@ func nativeImplementationFor(provider string) (nativeImplementation, error) {
 	return nativeImplementation{}, &blockedError{message: fmt.Sprintf("UNSUPPORTED_NATIVE_HOST: %s; execution adapters: %s", provider, strings.Join(names, ", "))}
 }
 func nativeInitAcknowledgement(_ any, acknowledgement any, identity string) error {
-	if getOf(acknowledgement, "type") != "system" || getOf(acknowledgement, "subtype") != "init" || getOf(acknowledgement, "session_id") != identity {
+	if jsondoc.Get(acknowledgement, "type") != "system" || jsondoc.Get(acknowledgement, "subtype") != "init" || jsondoc.Get(acknowledgement, "session_id") != identity {
 		return fmt.Errorf("native init acknowledgement differs")
 	}
 	return nil

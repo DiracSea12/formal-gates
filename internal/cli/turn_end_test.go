@@ -12,8 +12,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 const zcodeTurnSession = "sess_fea53bd1-e237-4ce8-a1bf-7dacdaafff2d"
@@ -96,7 +96,7 @@ func TestZCodeTurnContinuesWhileTheWorkflowNeedsNoUserMessage(t *testing.T) {
 		}
 		return showDriveView(t, root, caller, args, func(value any) error {
 			forms++
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			form.Action, form.Content = "cancel", mustJSON(t, map[string]string{"note": note})
 			return nil
 		})

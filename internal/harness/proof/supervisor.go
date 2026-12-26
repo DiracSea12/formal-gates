@@ -11,6 +11,7 @@ import (
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/coordination"
+	"formal-gates/internal/jsondoc"
 )
 
 // JobClaimed recognizes complete process records and owner-only claim files.
@@ -231,11 +232,11 @@ func stagedCheckReceipt(body []byte, record supervisorRecord) *SupervisorExit {
 		receipt.StartedAt < record.Started || receipt.FinishedAt < receipt.StartedAt {
 		return nil
 	}
-	value, err := decodeValue(body)
+	value, err := jsondoc.Decode(body)
 	if err != nil {
 		return nil
 	}
-	canonical, err := CanonicalJSON(value)
+	canonical, err := jsondoc.CanonicalJSON(value)
 	if err != nil || !bytes.Equal(canonical, body) {
 		return nil
 	}

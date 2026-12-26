@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // Hold the same read handle used by atomicfile.ReadFile across publication.
@@ -42,7 +44,7 @@ func TestAtomicJSONPublicationKeepsOpenReaderSnapshot(t *testing.T) {
 		t.Fatalf("open reader snapshot = %s, %v", old, err)
 	}
 	current, err := readJSONFile(path)
-	if err != nil || getOf(current, "status") != "delivered" {
+	if err != nil || jsondoc.Get(current, "status") != "delivered" {
 		t.Fatalf("published evidence = %v, %v", current, err)
 	}
 }

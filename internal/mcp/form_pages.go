@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // FormChecklist groups boolean fields the user decides together. A host that
@@ -72,12 +74,12 @@ func (p *formPages) askForm() error {
 		choice, err := p.choose(message, "请选择", []string{"接受", "拒绝"}, "reason", true)
 		if err == nil && choice == 1 {
 			f.Action, f.HostAction = "decline", "decline"
-			return formActionError("decline")
+			return FormActionError("decline")
 		}
 		return err
 	}
-	properties := objectOrEmpty(f.RequestedSchema["properties"])
-	required := nativeStringValues(f.RequestedSchema["required"], "")
+	properties := jsondoc.Object(f.RequestedSchema["properties"])
+	required := jsondoc.Strings(f.RequestedSchema["required"], "")
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
 		list := f.checklistOf(name)
 		var err error
@@ -159,23 +161,23 @@ func (p *formPages) askChecklist(list *FormChecklist) error {
 }
 
 func (f *Form) fieldTitle(name string) string {
-	return textOf(getOrOf(objectOrEmpty(f.RequestedSchema["properties"])[name], "title", name))
+	return jsondoc.Text(jsondoc.GetOr(jsondoc.Object(f.RequestedSchema["properties"])[name], "title", name))
 }
 
 func (p *formPages) askField(message, name string, required bool) error {
-	properties, note := objectOrEmpty(p.form.RequestedSchema["properties"]), p.form.noteOf(name)
-	property := objectOrEmpty(properties[name])
+	properties, note := jsondoc.Object(p.form.RequestedSchema["properties"]), p.form.noteOf(name)
+	property := jsondoc.Object(properties[name])
 	details := append([]string{message}, fieldDetails(property)...)
 	if len(FormOptions(property)) != 0 {
 		// The page of a choice also takes its note.
-		details = append(details, fieldDetails(objectOrEmpty(properties[note]))...)
+		details = append(details, fieldDetails(jsondoc.Object(properties[note]))...)
 	}
 	message = strings.Join(details, "\n\n")
 	title := p.form.fieldTitle(name)
 	var labels []string
 	var values []any
 	for _, option := range FormOptions(property) {
-		labels, values = append(labels, textOf(getOf(option, "label"))), append(values, getOf(option, "value"))
+		labels, values = append(labels, jsondoc.Text(jsondoc.Get(option, "label"))), append(values, jsondoc.Get(option, "value"))
 	}
 	if property["type"] == "boolean" {
 		labels, values, required = []string{"是", "否"}, []any{true, false}, true
@@ -206,7 +208,7 @@ func (p *formPages) write(message, title, name string, property map[string]any, 
 		}
 		switch {
 		case text != "":
-			value, invalid := nativeFormValue(property, text)
+			value, invalid := FormValue(property, text)
 			if invalid == nil {
 				p.answers[name] = value
 				return nil
@@ -284,7 +286,7 @@ func (p *formPages) page(message, title string, labels []string) (choice int, te
 // pageSchema leaves the choice as the only field: the host returns the chosen
 // value, or the text the user wrote, in its place.
 func (f *Form) pageSchema() map[string]any {
-	choice := objectOrEmpty(f.RequestedSchema["properties"])[pageChoice]
+	choice := jsondoc.Object(f.RequestedSchema["properties"])[pageChoice]
 	return map[string]any{"type": "object", "properties": map[string]any{pageChoice: choice}, "required": []string{pageChoice}}
 }
 
@@ -294,7 +296,7 @@ func (f *Form) decodePage() error {
 		return f.Reject(err.Error())
 	}
 	field := pageText
-	if slices.Contains(objectOrEmpty(objectOrEmpty(f.RequestedSchema["properties"])[pageChoice])["enum"].([]string), reply.Choice) {
+	if slices.Contains(jsondoc.Object(jsondoc.Object(f.RequestedSchema["properties"])[pageChoice])["enum"].([]string), reply.Choice) {
 		field = pageChoice
 	}
 	var err error
@@ -309,5 +311,5 @@ func (f *Form) singleQuestion() bool {
 		return true
 	}
 	schema, err := f.questionsSchema()
-	return err == nil && f.hasChoiceText() && len(objectOrEmpty(schema["properties"])) == 1
+	return err == nil && f.hasChoiceText() && len(jsondoc.Object(schema["properties"])) == 1
 }

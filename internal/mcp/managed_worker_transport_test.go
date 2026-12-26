@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestServeManagedWorkerSharesParentDriveConnection(t *testing.T) {
@@ -16,7 +18,7 @@ func TestServeManagedWorkerSharesParentDriveConnection(t *testing.T) {
 	in, feed := io.Pipe()
 	defer in.Close()
 	defer feed.Close()
-	var out, stderr panelWaitBuffer
+	var out, stderr testkit.OutputBuffer
 	driving := make(chan struct{})
 	claimed := make(chan struct{})
 	done := make(chan int, 1)
@@ -52,15 +54,15 @@ func TestServeManagedWorkerSharesParentDriveConnection(t *testing.T) {
 		t.Fatal("original parent drive did not begin")
 	}
 	fmt.Fprintln(feed, `{"id":"control","method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
-	waitPanelOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
+	testkit.WaitOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
 	fmt.Fprintln(feed, `{"id":"claim","method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"operation":"workspace","source":{"session":"original-parent","agent":"original-child"}},"_meta":{"claudecode/toolUseId":"toolu_claim"}}}`)
 	select {
 	case <-claimed:
 	case <-ctx.Done():
 		t.Fatalf("original worker was blocked by its waiting parent on the same pipe: %s", out.String())
 	}
-	waitPanelOutput(t, &out, `original-child-claimed`)
-	waitPanelOutput(t, &out, `original-drive-completed`)
+	testkit.WaitOutput(t, &out, `original-child-claimed`)
+	testkit.WaitOutput(t, &out, `original-drive-completed`)
 	feed.Close()
 	if code := <-done; code != 0 || stderr.String() != "" {
 		t.Fatalf("serve: %d %s", code, stderr.String())
@@ -88,7 +90,7 @@ func TestServeManagedWorkerCancellationKeepsOtherRequests(t *testing.T) {
 	in, feed := io.Pipe()
 	defer in.Close()
 	defer feed.Close()
-	var out, stderr panelWaitBuffer
+	var out, stderr testkit.OutputBuffer
 	started := make(chan string, 3)
 	finished := make(chan string, 3)
 	release := make(chan struct{})
@@ -134,15 +136,15 @@ func TestServeManagedWorkerCancellationKeepsOtherRequests(t *testing.T) {
 	if got := <-finished; got != "child-one" {
 		t.Fatal("cancellation reached another native call", got)
 	}
-	waitPanelOutput(t, &out, `cancelled-child-one`)
+	testkit.WaitOutput(t, &out, `cancelled-child-one`)
 	for _, request := range []string{
 		`{"id":"control","method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`,
 		`{"id":"missing-meta","method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"source":{"session":"parent","agent":"child"}}}}`,
 	} {
 		fmt.Fprintln(feed, request)
 	}
-	waitPanelOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
-	waitPanelOutput(t, &out, `"id":"missing-meta","jsonrpc":"2.0"`)
+	testkit.WaitOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
+	testkit.WaitOutput(t, &out, `"id":"missing-meta","jsonrpc":"2.0"`)
 	select {
 	case got := <-started:
 		t.Fatal("ordinary control or unqualified child bypassed the active drive", got)
@@ -154,12 +156,12 @@ func TestServeManagedWorkerCancellationKeepsOtherRequests(t *testing.T) {
 	if got := <-finished; got != "drive" {
 		t.Fatal("parent cancellation reached another native call", got)
 	}
-	waitPanelOutput(t, &out, `cancelled-drive`)
+	testkit.WaitOutput(t, &out, `cancelled-drive`)
 	close(release)
 	if got := <-finished; got != "child-two" {
 		t.Fatal(got)
 	}
-	waitPanelOutput(t, &out, `"text":"\"child-two\""`)
+	testkit.WaitOutput(t, &out, `"text":"\"child-two\""`)
 	feed.Close()
 	if code := <-done; code != 0 || stderr.String() != "" {
 		t.Fatal(code, stderr.String())
@@ -179,7 +181,7 @@ func TestManagedWorkerDoesNotClaimOrdinaryControlSlot(t *testing.T) {
 	f.send(`{"id":2,"method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"source":{"session":"parent","agent":"child"}},"_meta":{"claudecode/toolUseId":"toolu_claim"}}}`)
 	<-started
 	f.send(`{"id":3,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
-	waitPanelOutput(t, &f.out, `"id":3,`)
+	testkit.WaitOutput(t, &f.out, `"id":3,`)
 	if !strings.Contains(f.out.String(), "ordinary-completed") {
 		t.Fatal("managed worker occupied ordinary slot", f.out.String())
 	}
@@ -198,7 +200,7 @@ func TestOrdinaryWorkerRetainsControlSlot(t *testing.T) {
 	f.send(`{"id":2,"method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"source":{"session":"parent","agent":"child"}}}}`)
 	<-started
 	f.send(`{"id":3,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
-	waitPanelOutput(t, &f.out, `"id":3,`)
+	testkit.WaitOutput(t, &f.out, `"id":3,`)
 	if !strings.Contains(f.out.String(), `"message":"the previous worker call is still waiting for its result; retry this request after it returns"},"id":3,`) || strings.Contains(f.out.String(), "ordinary-completed") {
 		t.Fatal("ordinary worker lost its control slot", f.out.String())
 	}

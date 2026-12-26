@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 // The fixture records the actual formal tool result and its complete original assistant message.
@@ -140,9 +141,9 @@ func TestSavedValidationRetryWindowIdentifiesTheDecision(t *testing.T) {
 		}}},
 		Event: workflow.Event{Decide: &workflow.DecidePayload{Request: "retry-original", Choice: "approve"}},
 	}
-	var form *harness.Form
+	var form *mcp.Form
 	native := func(value any) error {
-		form = value.(*harness.Form)
+		form = value.(*mcp.Form)
 		return nil
 	}
 	streams := IO{Stderr: io.Discard, nativeForm: native, confirmation: native}
@@ -184,7 +185,7 @@ func TestValidationRepairWindowShowsTheCurrentExplanation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var messages []string
 			read := func(value any) error {
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				messages = append(messages, form.Message)
 				properties := form.RequestedSchema["properties"].(map[string]any)
 				if !form.IsConfirmation() || len(properties) != 1 || properties["reason"] == nil {
@@ -398,7 +399,7 @@ func TestWorkflowRecoveryCandidatePresentationBindsSelectedOperation(t *testing.
 	denied := errors.New("Actual host declined this selected operation")
 	confirm := func(value any) error {
 		calls++
-		form, ok := value.(*harness.Form)
+		form, ok := value.(*mcp.Form)
 		if !ok || !strings.HasPrefix(form.Message, freshLabel+"\n") || strings.Contains(form.Message, abortLabel) {
 			t.Fatal("actual permission did not identify fresh", value)
 		}

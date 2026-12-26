@@ -19,18 +19,18 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestNativeFormReplyDistinguishesConfirmationFromNoteInput(t *testing.T) {
 	for _, check := range []struct {
 		name   string
-		form   harness.Form
+		form   mcp.Form
 		choice string
 	}{
-		{name: "confirmation", form: harness.ConfirmationForm("确认当前操作"), choice: "accept"},
-		{name: "note input", form: harness.Form{RequestedSchema: map[string]any{
+		{name: "confirmation", form: mcp.ConfirmationForm("确认当前操作"), choice: "accept"},
+		{name: "note input", form: mcp.Form{RequestedSchema: map[string]any{
 			"type": "object", "properties": map[string]any{"reason": map[string]any{"type": "string"}},
 		}}},
 	} {
@@ -58,7 +58,7 @@ func TestNativeControlReturnsUnacceptedReplyWithoutReopeningForm(t *testing.T) {
 	calls := 0
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), userReply: &reply, nativeForm: func(value any) error {
 		calls++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", json.RawMessage(content)
 		return nil
 	}}
@@ -126,7 +126,7 @@ func TestNativeControlReplyRetainsCompleteFormContent(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action = "accept"
 		form.Content = json.RawMessage(content)
 		return nil
@@ -206,7 +206,7 @@ func TestNativeMaterialEvidenceReplyRetainsOriginalFile(t *testing.T) {
 	forms := 0
 	caller.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if form.RequestedSchema["properties"].(map[string]any)["file"] == nil {
 			t.Fatal("the real material restoration form omitted its file field")
 		}
@@ -337,7 +337,7 @@ func TestNativeMaterialInterruptionPreservesUnacceptedReply(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		value.(*harness.Form).Action, value.(*harness.Form).Content = "accept", mustJSON(t, map[string]string{"reason": text})
+		value.(*mcp.Form).Action, value.(*mcp.Form).Content = "accept", mustJSON(t, map[string]string{"reason": text})
 		cancel()
 		return nil
 	}
@@ -476,7 +476,7 @@ func TestAcceptedReplyDoesNotAnswerNextNativeControl(t *testing.T) {
 	caller.userReply = &workflowUserReply{}
 	const previous = "先前已接纳决定的说明"
 	caller.nativeForm = func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", mustJSON(t, map[string]string{"reason": previous})
 		return nil
 	}
@@ -518,7 +518,7 @@ func TestAcceptedReplyDoesNotAnswerNextNativeControl(t *testing.T) {
 	freshCaller.userReply = result.UserReply
 	const freshText = "  本次回答的新说明。\n必须保留原文。  "
 	freshCaller.nativeForm = func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", mustJSON(t, map[string]string{"reason": freshText})
 		return nil
 	}
@@ -555,7 +555,7 @@ func nativeExtendedFormCaller(t *testing.T, streams *IO, raw string, call func()
 	var callErr error
 	done := make(chan int, 1)
 	go func() {
-		done <- harness.ServeToolsWithContext(context.Background(), in, out, &stderr, nil, func(_ context.Context, name string, args json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		done <- mcp.ServeToolsWithContext(context.Background(), in, out, &stderr, nil, func(_ context.Context, name string, args json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			if name != "original" || string(args) != `{"identity":"original-caller"}` {
 				t.Error(name, string(args))
 			}
@@ -714,7 +714,7 @@ func TestAcceptedNativeReplyRecoversAfterLostOutput(t *testing.T) {
 	acceptedForms := 0
 	streams.nativeForm = func(value any) error {
 		acceptedForms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", mustJSON(t, map[string]string{"reason": text})
 		return nil
 	}
@@ -849,7 +849,7 @@ func TestContinueNodeRequestIsDecidedOnce(t *testing.T) {
 			forms := 0
 			streams := IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: io.Discard, Stderr: io.Discard, nativeForm: func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action, form.Content = "accept", json.RawMessage(`{}`)
 				return nil
 			}}
@@ -936,7 +936,7 @@ func TestContinueNodeNativeReplyResumesAfterInterruption(t *testing.T) {
 			windows := 0
 			initial.nativeForm = func(value any) error {
 				windows++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				if !form.IsConfirmation() {
 					t.Fatal("expected the original native confirmation", form)
 				}

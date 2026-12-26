@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeSelectionUsesAdmittedLauncherAndPackage(t *testing.T) {
@@ -44,7 +44,7 @@ func TestNativeSelectionUsesAdmittedLauncherAndPackage(t *testing.T) {
 			t.Fatal("selected launcher lost package or model", catalogue, err)
 		}
 		request, err := readJSONFile(trace)
-		if err != nil || !proofcodec.ValuesEqual(request, map[string]any{"provider": "codex", "native": map[string]any{"fixtureTrace": trace}, "workspace": workspace, "package_root": packageRoot, "read_only": true, "probe": true, "selection_options": true, "selection_model": model}) {
+		if err != nil || !jsondoc.ValuesEqual(request, map[string]any{"provider": "codex", "native": map[string]any{"fixtureTrace": trace}, "workspace": workspace, "package_root": packageRoot, "read_only": true, "probe": true, "selection_options": true, "selection_model": model}) {
 			t.Fatal("published selection request differs", request, err)
 		}
 		if _, err := os.Stat(filepath.Join(packageRoot, "bin")); !os.IsNotExist(err) {
@@ -91,7 +91,7 @@ func TestClaudeMetadataUsesSafeModeWithoutSettingsOverride(t *testing.T) {
 	}
 	for i, method := range []string{"initialize", "get_settings"} {
 		frame := decodeTestJSON(t, frames[i])
-		if getOf(frame, "type") != "control_request" || !proofcodec.ValuesEqual(getOf(frame, "request"), map[string]any{"subtype": method}) {
+		if jsondoc.Get(frame, "type") != "control_request" || !jsondoc.ValuesEqual(jsondoc.Get(frame, "request"), map[string]any{"subtype": method}) {
 			t.Fatalf("unexpected metadata frame: %s", frames[i])
 		}
 	}
@@ -122,7 +122,7 @@ func TestClaudeExecutionUsesJobMCPAndOriginalSettings(t *testing.T) {
 		body := []byte(readTestFile(t, filepath.Join(directory, "mcp-config.json")))
 		mcp := decodeTestJSON(t, string(body))
 		binary, err := os.Executable()
-		if err != nil || !proofcodec.ValuesEqual(mcp, map[string]any{"mcpServers": map[string]any{"gatetasks": map[string]any{"command": binary, "args": []any{"harness", "native-tools", directory}, "alwaysLoad": true}}}) {
+		if err != nil || !jsondoc.ValuesEqual(mcp, map[string]any{"mcpServers": map[string]any{"gatetasks": map[string]any{"command": binary, "args": []any{"harness", "native-tools", directory}, "alwaysLoad": true}}}) {
 			t.Fatalf("original managed server/job changed: %v %v", mcp, err)
 		}
 		if original != nil && string(body) != string(original) {
@@ -150,11 +150,11 @@ func TestClaudeFastModeRefusalPrecedesUserTurn(t *testing.T) {
 		t.Fatalf("native speed refusal was hidden: %v", err)
 	}
 	frames := strings.Split(strings.TrimSpace(readTestFile(t, echo)), "\n")
-	if len(frames) != 1 || !proofcodec.ValuesEqual(getOf(decodeTestJSON(t, frames[0]), "request"), map[string]any{"subtype": "initialize"}) {
+	if len(frames) != 1 || !jsondoc.ValuesEqual(jsondoc.Get(decodeTestJSON(t, frames[0]), "request"), map[string]any{"subtype": "initialize"}) {
 		t.Fatalf("refused speed admitted extra input: %v", frames)
 	}
 	if err := forEachNativeEvent(directory, func(value any) error {
-		if getOf(value, "type") == "user" {
+		if jsondoc.Get(value, "type") == "user" {
 			return fmt.Errorf("refused speed admitted a user turn")
 		}
 		return nil
@@ -200,12 +200,12 @@ func TestClaudeCompactionUsesOriginalNativeStateOnRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed, err := streamObserve(claudeStream, directory, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(getOf(getOf(observed, "selection"), "auto_compact_state"), state) {
+	if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(observed, "selection"), "auto_compact_state"), state) {
 		t.Fatalf("native consumed compaction state was lost: %v %v", observed, err)
 	}
 	for range 2 {
 		recovered, err := claudeNative.reconcile(directory, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-		if err != nil || !proofcodec.ValuesEqual(recovered, observed) {
+		if err != nil || !jsondoc.ValuesEqual(recovered, observed) {
 			t.Fatalf("recovery changed original selection: %v %v", recovered, err)
 		}
 	}

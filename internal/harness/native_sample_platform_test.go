@@ -14,8 +14,8 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -70,23 +70,23 @@ func sampleExecute(request any, directory string, probe bool, services Execution
 	}
 	defer client.close()
 	open, session := "session/create", map[string]any{}
-	if continued := getOf(getOf(request, "continuation"), "payload"); continued != nil {
-		open, session = "session/resume", objectOrEmpty(continued)
+	if continued := jsondoc.Get(jsondoc.Get(request, "continuation"), "payload"); continued != nil {
+		open, session = "session/resume", jsondoc.Object(continued)
 	}
 	acknowledgement, err := client.request(open, session)
 	if err != nil {
 		return nil, err
 	}
-	identity := getOf(acknowledgement, "sessionId")
+	identity := jsondoc.Get(acknowledgement, "sessionId")
 	for name, value := range map[string]any{
 		"identity.json":      map[string]any{"identity": identity, "workspace": dispatch.workspace, "acknowledgement": acknowledgement},
-		"native-source.json": map[string]any{"sessionId": identity, "scratch": getOf(acknowledgement, "scratch")},
+		"native-source.json": map[string]any{"sessionId": identity, "scratch": jsondoc.Get(acknowledgement, "scratch")},
 	} {
 		if err := writeAtomicJSON(filepath.Join(directory, name), value); err != nil {
 			return nil, err
 		}
 	}
-	_, err = client.request("session/turn", map[string]any{"sessionId": identity, "prompt": getOf(request, "prompt"), "tone": requestOption(request, "tone"), "job": directory})
+	_, err = client.request("session/turn", map[string]any{"sessionId": identity, "prompt": jsondoc.Get(request, "prompt"), "tone": requestOption(request, "tone"), "job": directory})
 	return nil, err
 }
 
@@ -97,7 +97,7 @@ func sampleObserve(directory string, services ExecutionServices) (map[string]any
 	}
 	var turn any
 	if err := forEachNativeEvent(directory, func(frame any) error {
-		if id := getOf(getOf(frame, "result"), "turnId"); id != nil {
+		if id := jsondoc.Get(jsondoc.Get(frame, "result"), "turnId"); id != nil {
 			turn = id
 		}
 		return nil
@@ -111,7 +111,7 @@ func sampleObserve(directory string, services ExecutionServices) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	return submission.evidenceSource(directory, "sample", getOf(source, "sessionId"), map[string]any{"native_turn": turn}, services)
+	return submission.evidenceSource(directory, "sample", jsondoc.Get(source, "sessionId"), map[string]any{"native_turn": turn}, services)
 }
 
 func sampleContinuation(_, identity string) (workflow.NativeHandle, error) {
@@ -124,7 +124,7 @@ func sampleCleanup(directory string) error {
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(textOf(getOf(source, "scratch")))
+	return os.RemoveAll(jsondoc.Text(jsondoc.Get(source, "scratch")))
 }
 
 // sampleRole names the part this test binary plays when it is started as one
@@ -153,14 +153,14 @@ func sampleHost() int {
 	sessions := os.Getenv("SAMPLE_SESSIONS")
 	input := bufio.NewScanner(os.Stdin)
 	for input.Scan() {
-		frame, err := decodeNativeJSON(input.Bytes())
+		frame, err := jsondoc.Decode(input.Bytes())
 		if err != nil {
 			panic(err)
 		}
-		params := getOf(frame, "params")
-		session := nativeSelectionString(getOf(params, "sessionId"))
+		params := jsondoc.Get(frame, "params")
+		session := nativeSelectionString(jsondoc.Get(params, "sessionId"))
 		result := map[string]any{"sessionId": session}
-		switch getOf(frame, "method") {
+		switch jsondoc.Get(frame, "method") {
 		case "session/create", "session/resume":
 			if session == "" {
 				file, err := os.CreateTemp(sessions, "session-")
@@ -180,15 +180,15 @@ func sampleHost() int {
 			if err != nil {
 				panic(err)
 			}
-			fmt.Fprintln(history, getOf(params, "tone"), getOf(params, "prompt"))
+			fmt.Fprintln(history, jsondoc.Get(params, "tone"), jsondoc.Get(params, "prompt"))
 			history.Close()
 			call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_semantics","arguments":{"findings":[]}}}`
-			if code := NativeTools(textOf(getOf(params, "job")), strings.NewReader(call), io.Discard, os.Stderr, sampleServices); code != 0 {
+			if code := NativeTools(jsondoc.Text(jsondoc.Get(params, "job")), strings.NewReader(call), io.Discard, os.Stderr, sampleServices); code != 0 {
 				return code
 			}
-			result["turnId"] = "turn-" + textOf(getOf(params, "prompt"))
+			result["turnId"] = "turn-" + jsondoc.Text(jsondoc.Get(params, "prompt"))
 		}
-		body, err := json.Marshal(map[string]any{"id": getOf(frame, "id"), "result": result})
+		body, err := json.Marshal(map[string]any{"id": jsondoc.Get(frame, "id"), "result": result})
 		if err != nil {
 			panic(err)
 		}
@@ -256,7 +256,7 @@ func TestSamplePlatform(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return directory, intOf(getOf(exit, "exit_code"))
+		return directory, intOf(jsondoc.Get(exit, "exit_code"))
 	}
 	source := func(directory string) map[string]any {
 		t.Helper()
@@ -268,7 +268,7 @@ func TestSamplePlatform(t *testing.T) {
 	}
 	history := func(session any) string {
 		t.Helper()
-		return readTestFile(t, filepath.Join(sessions, textOf(session)))
+		return readTestFile(t, filepath.Join(sessions, jsondoc.Text(session)))
 	}
 
 	first, code := dispatch("first", map[string]any{"tone": "formal"}, nil)
@@ -279,7 +279,7 @@ func TestSamplePlatform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scratch := textOf(getOf(native, "scratch"))
+	scratch := jsondoc.Text(jsondoc.Get(native, "scratch"))
 	if _, err := os.Stat(scratch); err != nil {
 		t.Fatal("the running job lost its scratch directory", err)
 	}
@@ -295,7 +295,7 @@ func TestSamplePlatform(t *testing.T) {
 	if err := os.Remove(filepath.Join(first, "source.json")); err != nil {
 		t.Fatal(err)
 	}
-	if recovered := source(first); !proofcodec.ValuesEqual(recovered, original) || history(identity) != "formal first\n" {
+	if recovered := source(first); !jsondoc.ValuesEqual(recovered, original) || history(identity) != "formal first\n" {
 		t.Fatal("recovery changed the result or ran the turn again", recovered)
 	}
 

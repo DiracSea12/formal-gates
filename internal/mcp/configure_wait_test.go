@@ -1,41 +1,15 @@
-package harness
+package mcp
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/testkit"
 )
-
-type panelWaitBuffer struct {
-	sync.Mutex
-	text strings.Builder
-}
-
-func (b *panelWaitBuffer) Write(p []byte) (int, error) {
-	b.Lock()
-	defer b.Unlock()
-	return b.text.Write(p)
-}
-func (b *panelWaitBuffer) String() string {
-	b.Lock()
-	defer b.Unlock()
-	return b.text.String()
-}
-func waitPanelOutput(t *testing.T, out *panelWaitBuffer, token string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(out.String(), token) {
-		if time.Now().After(deadline) {
-			t.Fatalf("missing %q in %s", token, out.String())
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
 
 func TestServeConfigureWaitDoesNotBlockNativeConfirmation(t *testing.T) {
 	for _, cancelPanel := range []bool{false, true} {
@@ -45,7 +19,7 @@ func TestServeConfigureWaitDoesNotBlockNativeConfirmation(t *testing.T) {
 			in, feed := io.Pipe()
 			defer in.Close()
 			defer feed.Close()
-			var out, stderr panelWaitBuffer
+			var out, stderr testkit.OutputBuffer
 			opened := make(chan struct{})
 			selected := make(chan struct{})
 			done := make(chan int, 1)
@@ -64,7 +38,7 @@ func TestServeConfigureWaitDoesNotBlockNativeConfirmation(t *testing.T) {
 						if !cancelPanel {
 							close(selected)
 						}
-						if err := confirm(NativeAnswerCandidate{Pending: map[string]any{"request_id": "41", "operation": "start"}}); err != nil {
+						if err := confirm(operationConfirmation("start")); err != nil {
 							return nil, err
 						}
 						return map[string]any{"approved": true}, nil
@@ -80,17 +54,17 @@ func TestServeConfigureWaitDoesNotBlockNativeConfirmation(t *testing.T) {
 				t.Fatal("configure did not begin")
 			}
 			fmt.Fprintln(feed, `{"id":3,"method":"tools/call","params":{"name":"select_intake","arguments":{}}}`)
-			waitPanelOutput(t, &out, `"method":"elicitation/create"`)
+			testkit.WaitOutput(t, &out, `"method":"elicitation/create"`)
 			if cancelPanel {
 				fmt.Fprintln(feed, `{"method":"notifications/cancelled","params":{"requestId":2}}`)
-				waitPanelOutput(t, &out, `cancelled`)
+				testkit.WaitOutput(t, &out, `cancelled`)
 			} else {
-				waitPanelOutput(t, &out, `selected`)
+				testkit.WaitOutput(t, &out, `selected`)
 			}
 			fmt.Fprintln(feed, `{"id":4,"method":"tools/call","params":{"name":"confirm_control","arguments":{}}}`)
-			waitPanelOutput(t, &out, `a native confirmation is pending`)
+			testkit.WaitOutput(t, &out, `a native confirmation is pending`)
 			fmt.Fprintln(feed, `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{}}}`)
-			waitPanelOutput(t, &out, `approved`)
+			testkit.WaitOutput(t, &out, `approved`)
 			feed.Close()
 			select {
 			case code := <-done:

@@ -17,6 +17,8 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // PerformExecution executes one issued runner operation. App owns issuance,
@@ -132,7 +134,7 @@ func startExecution(ctx context.Context, operation workflow.ExecutionOperation, 
 	if err != nil {
 		return workflow.ExecutionObservation{}, err
 	}
-	argv := extractArgs(getOf(supervised, "argv"))
+	argv := extractArgs(jsondoc.Get(supervised, "argv"))
 	if !nativeSupervisorCommand(argv, operation.Directory) {
 		return workflow.ExecutionObservation{}, fmt.Errorf("native start has no original supervisor command")
 	}
@@ -150,7 +152,7 @@ func startExecution(ctx context.Context, operation workflow.ExecutionOperation, 
 	err = cmd.Start()
 	journal.Close()
 	if err != nil {
-		digest, digestErr := proofcodec.CanonicalDigest(supervised)
+		digest, digestErr := jsondoc.CanonicalDigest(supervised)
 		if digestErr != nil {
 			return workflow.ExecutionObservation{}, digestErr
 		}
@@ -222,7 +224,7 @@ func stopUnstartedExecution(operation workflow.ExecutionOperation) error {
 	if err != nil {
 		return err
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		return err
 	}
@@ -266,7 +268,7 @@ func observeRunner(operation workflow.ExecutionOperation) (workflow.ExecutionObs
 	if err != nil {
 		return workflow.ExecutionObservation{}, err
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		return workflow.ExecutionObservation{}, err
 	}
@@ -274,11 +276,11 @@ func observeRunner(operation workflow.ExecutionOperation) (workflow.ExecutionObs
 	if err != nil {
 		return workflow.ExecutionObservation{}, err
 	}
-	value, err := decodeNativeJSON(body)
+	value, err := jsondoc.Decode(body)
 	if err != nil {
 		return workflow.ExecutionObservation{}, err
 	}
-	process := objectOrEmpty(value)
+	process := jsondoc.Object(value)
 	if process["stop_request_id"] != nil {
 		var stop unstartedRunnerStop
 		if err := json.Unmarshal(body, &stop); err != nil {
@@ -305,7 +307,7 @@ func observeRunner(operation workflow.ExecutionOperation) (workflow.ExecutionObs
 	}
 	observed := executionFact(operation, workflow.ExecutionRunning, path, body)
 	delete(process, "child_start_attempted")
-	identity, err := proofcodec.CanonicalBody(process)
+	identity, err := jsondoc.CanonicalBody(process)
 	if err != nil {
 		return workflow.ExecutionObservation{}, err
 	}
@@ -325,24 +327,24 @@ func observeRunner(operation workflow.ExecutionOperation) (workflow.ExecutionObs
 	} else if err != nil {
 		return workflow.ExecutionObservation{}, err
 	} else {
-		exit, err := decodeNativeJSON(body)
+		exit, err := jsondoc.Decode(body)
 		if err != nil {
 			return workflow.ExecutionObservation{}, err
 		}
-		if refusal := proofcodec.VerifyProcess(operation.Directory, objectOrEmpty(exit), objectOrEmpty(request)); refusal != "" {
+		if refusal := proofcodec.VerifyProcess(operation.Directory, jsondoc.Object(exit), jsondoc.Object(request)); refusal != "" {
 			return workflow.ExecutionObservation{}, fmt.Errorf("%s", refusal)
 		}
 		observed.Kind, observed.Source, observed.EventID = workflow.ExecutionEnded, path, definition.Digest(body)
 		observed.Cause = workflow.ExecutionCompleted
-		if intOf(getOf(exit, "exit_code")) != 0 {
+		if intOf(jsondoc.Get(exit, "exit_code")) != 0 {
 			observed.Cause = workflow.ExecutionFailed
-			observed.Reason = textOf(getOf(exit, "error"))
+			observed.Reason = jsondoc.Text(jsondoc.Get(exit, "error"))
 			failure, readErr := readJSONFile(filepath.Join(operation.Directory, "native-error.json"))
 			if readErr == nil {
-				observed.Reason = textOf(getOf(failure, "error"))
-				if getOf(failure, "invoked") == true {
-					observed.FailureClass = definition.FailureClass(textOf(getOf(failure, "failure_class")))
-					observed.TurnID, _ = getOf(failure, "turn_id").(string)
+				observed.Reason = jsondoc.Text(jsondoc.Get(failure, "error"))
+				if jsondoc.Get(failure, "invoked") == true {
+					observed.FailureClass = definition.FailureClass(jsondoc.Text(jsondoc.Get(failure, "failure_class")))
+					observed.TurnID, _ = jsondoc.Get(failure, "turn_id").(string)
 				}
 			} else if !os.IsNotExist(readErr) {
 				return workflow.ExecutionObservation{}, readErr
@@ -388,7 +390,7 @@ type executionOperationFailure struct {
 // ExecutionOperationErrorFact carries a transport failure's original text and
 // issued operation identity to native evidence verification.
 func ExecutionOperationErrorFact(operation workflow.ExecutionOperation, err error) workflow.ExecutionObservation {
-	var unsent nativeStopNotSentError
+	var unsent mcp.NativeStopNotSentError
 	fact := workflow.ExecutionObservation{Ref: operation.Ref, RequestDigest: operation.RequestDigest, Reference: operation.Reference,
 		Kind: operation.Kind.FailureObservationKind(), Operation: operation.Kind, MessageID: operation.MessageID, Reason: err.Error()}
 	if operation.Kind == workflow.ExecutionStop {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	proofcodec "formal-gates/internal/harness/proof"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestMain(m *testing.M) {
@@ -248,7 +248,7 @@ func TestSuperviseOwnerExists(t *testing.T) {
 
 // TestSuperviseReceiptShape asserts the receipt has exactly the six fields and the
 // streams map exactly the two keys, and that request_digest equals the canonical
-// digest of the request (reusing proofcodec.CanonicalDigest, no second hasher).
+// digest of the request (reusing jsondoc.CanonicalDigest, no second hasher).
 func TestSuperviseReceiptShape(t *testing.T) {
 	t.Parallel()
 	bin := supervisorBinary(t)
@@ -282,7 +282,7 @@ func TestSuperviseReceiptShape(t *testing.T) {
 			t.Fatalf("proof %s = %v", name, proof)
 		}
 	}
-	// request_digest must equal proofcodec.CanonicalDigest(request). The request is decoded
+	// request_digest must equal jsondoc.CanonicalDigest(request). The request is decoded
 	// exactly as the supervisor decodes it (JSON with number fidelity), so we
 	// round-trip through JSON+UseNumber before digesting.
 	want, err := digestOf(t, req)
@@ -347,7 +347,7 @@ func digestOf(t *testing.T, req map[string]any) (string, error) {
 	if err := dec.Decode(&m); err != nil {
 		return "", err
 	}
-	return proofcodec.CanonicalDigest(m)
+	return jsondoc.CanonicalDigest(m)
 }
 
 func keysOf(m map[string]any) []string {

@@ -12,8 +12,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestRequirementConversationPresentsProblemAndCorrection(t *testing.T) {
@@ -34,7 +34,7 @@ func TestRequirementConversationPresentsProblemAndCorrection(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipts := workflowInlineReceipts{}
-	published := receipts.publish(view, "confirm_control", json.RawMessage(`{"run":1,"candidate":1}`), streams.nativeMetadata, caller, harness.MCPToolResult{}, true)
+	published := receipts.publish(view, "confirm_control", json.RawMessage(`{"run":1,"candidate":1}`), streams.nativeMetadata, caller, mcp.ToolResult{}, true)
 	display := published.Metadata[workflowConfirmationMetadata].(map[string]string)
 	body := display["body"]
 	finding := candidate.Run.Review.Actions[0].Candidates[0].Findings[0].Evidence

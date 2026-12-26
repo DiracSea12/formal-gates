@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
@@ -28,10 +29,10 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref := getOf(getOf(request, "engine"), "workerMaterial")
-			materialPath := textOf(getOf(ref, "path"))
+			ref := jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial")
+			materialPath := jsondoc.Text(jsondoc.Get(ref, "path"))
 			material := worker.Material{Input: semanticAdmissionInput(definition.HandlerDevelopmentBatch)}
-			material.Input.Pending.ActionID = textOf(getOf(ref, "actionId"))
+			material.Input.Pending.ActionID = jsondoc.Text(jsondoc.Get(ref, "actionId"))
 			material.Input.Materials = []workflow.IntakeMaterial{
 				{Path: "requirements.md", Content: "# Frozen\nalpha\n", Revision: "req-source"},
 				{Path: "design.md", Content: "# Frozen design\nbeta\n", Revision: "design-source"},
@@ -53,25 +54,25 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 				if code := NativeTools(directory, bytes.NewReader(append(body, '\n')), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 					t.Fatal(errout.String())
 				}
-				reply, err := decodeNativeJSON(out.Bytes())
+				reply, err := jsondoc.Decode(out.Bytes())
 				if err != nil {
 					t.Fatal(err)
 				}
-				if failure := getOf(reply, "error"); failure != nil {
+				if failure := jsondoc.Get(reply, "error"); failure != nil {
 					t.Fatalf("%s failed: %v", method, failure)
 				}
-				return objectOrEmpty(getOf(reply, "result"))
+				return jsondoc.Object(jsondoc.Get(reply, "result"))
 			}
 			listing := rpc("tools/call", map[string]any{"action": "list"})
 			var roots map[string]any
-			if err = json.Unmarshal([]byte(textOf(getOf(listOf(listing["content"])[0], "text"))), &roots); err != nil {
+			if err = json.Unmarshal([]byte(jsondoc.Text(jsondoc.Get(jsondoc.List(listing["content"])[0], "text"))), &roots); err != nil {
 				t.Fatal(err)
 			}
-			entries := listOf(roots["entries"])
+			entries := jsondoc.List(roots["entries"])
 			selectEntry := func(name string) any {
 				for _, entry := range entries {
-					if getOf(entry, "name") == name {
-						return getOf(entry, "entry")
+					if jsondoc.Get(entry, "name") == name {
+						return jsondoc.Get(entry, "entry")
 					}
 				}
 				t.Fatal("original entry missing", name)
@@ -80,7 +81,7 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 			read := func(name string) any {
 				value := rpc("tools/call", map[string]any{"action": "read", "listing": roots["listing"], "entry": selectEntry(name)})
 				var answer map[string]any
-				if err = json.Unmarshal([]byte(textOf(getOf(listOf(value["content"])[0], "text"))), &answer); err != nil {
+				if err = json.Unmarshal([]byte(jsondoc.Text(jsondoc.Get(jsondoc.List(value["content"])[0], "text"))), &answer); err != nil {
 					t.Fatal(err)
 				}
 				return answer["read"]
@@ -130,9 +131,9 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 				args["executable"] = true
 			}
 			declared := rpc("tools/list", nil)
-			tools := listOf(declared["tools"])
-			schema := objectOrEmpty(getOf(tools[0], "inputSchema"))
-			properties := objectOrEmpty(schema["properties"])
+			tools := jsondoc.List(declared["tools"])
+			schema := jsondoc.Object(jsondoc.Get(tools[0], "inputSchema"))
+			properties := jsondoc.Object(schema["properties"])
 			if schema["additionalProperties"] != false || !slices.Contains(declaredWorkspaceActions(tools[0]), action) {
 				t.Fatal("original action is not declared", action)
 			}
@@ -159,7 +160,7 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 					t.Fatal("original edited bytes", string(body), err)
 				}
 			case "create", "copy", "move":
-				name := textOf(args["name"])
+				name := jsondoc.Text(args["name"])
 				body, err := os.ReadFile(filepath.Join(workspace, name))
 				expected := "alpha\nbeta\n"
 				if action == "create" {
@@ -182,7 +183,7 @@ func TestWorkspaceActionDeclarationsUseOriginalRPC(t *testing.T) {
 					t.Fatal("original executable bits", err)
 				}
 				var result map[string]any
-				if err := json.Unmarshal([]byte(textOf(getOf(listOf(applied["content"])[0], "text"))), &result); err != nil || result["executable"] != true {
+				if err := json.Unmarshal([]byte(jsondoc.Text(jsondoc.Get(jsondoc.List(applied["content"])[0], "text"))), &result); err != nil || result["executable"] != true {
 					t.Fatal("original executable declaration", result, err)
 				}
 				body, err := os.ReadFile(filepath.Join(workspace, "source.txt"))

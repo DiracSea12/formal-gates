@@ -16,6 +16,8 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func recordHeldClaudeReviewDisplay(t *testing.T, streams *IO, feedback workflowConsumption) map[string]any {
@@ -36,7 +38,7 @@ func recordHeldClaudeReviewDisplay(t *testing.T, streams *IO, feedback workflowC
 
 func consumeHeldClaudeReview(ctx context.Context, streams IO, f *app.Application, name string, raw json.RawMessage, confirm func(any) error) (any, error) {
 	var input struct{ Continuation string }
-	if name != "drive" || harness.StrictDecode(raw, &input) != nil || input.Continuation != f.RunID() {
+	if name != "drive" || jsondoc.StrictDecode(raw, &input) != nil || input.Continuation != f.RunID() {
 		return nil, fmt.Errorf("unexpected native request %s %s", name, raw)
 	}
 	streams.Context, streams.nativeForm = ctx, confirm
@@ -96,7 +98,7 @@ func TestClaudeWorkerRecordsBesideOriginalHeldForm(t *testing.T) {
 	workflowScope := (&toolCall{serveRoot: root, IO: streams}).scope
 	go func() {
 		defer sink.Close()
-		serverDone <- harness.ServeToolsWithContext(ctx, input, sink, io.Discard, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		serverDone <- mcp.ServeToolsWithContext(ctx, input, sink, io.Discard, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			if name == "worker" {
 				current := streams
 				body, source, owner, err := workflowRequestSource(callCtx, name, raw, nil)
@@ -104,12 +106,12 @@ func TestClaudeWorkerRecordsBesideOriginalHeldForm(t *testing.T) {
 					return nil, err
 				}
 				current.Context, current.nativeForm = callCtx, confirm
-				caller, _ := harness.NativeCall(callCtx)
+				caller, _ := mcp.NativeCall(callCtx)
 				current.nativeCall, current.nativeSource, current.owner = &caller, source, owner
 				return callConfirmationTool(name, body, current, confirm, root, "")
 			}
 			return consumeHeldClaudeReview(callCtx, streams, f, name, raw, confirm)
-		}, nil, &harness.HostChannel{WorkflowScope: workflowScope})
+		}, nil, &mcp.HostChannel{WorkflowScope: workflowScope})
 	}()
 	t.Cleanup(func() {
 		feed.Close()

@@ -9,7 +9,7 @@ export GOCACHE GOMODCACHE
 export GODEBUG="${GODEBUG:+$GODEBUG,}memprofilerate=0"
 gofmt -w <changed-go-files>
 go test -timeout=0 -tags=qastructure,e2e ./cmd/... ./internal/...
-go test -timeout=0 -race ./internal/installation ./internal/validate/... ./internal/cli ./internal/harness
+go test -timeout=0 -race ./internal/installation ./internal/validate/... ./internal/cli ./internal/harness ./internal/mcp
 go vet ./cmd/... ./internal/...
 go build -o bin/formal-gates ./cmd/formal-gates
 bin/formal-gates package validate --root .

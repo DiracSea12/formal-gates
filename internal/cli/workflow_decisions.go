@@ -15,7 +15,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 type workflowPendingDecision struct {
@@ -193,7 +193,7 @@ func confirmPreparedWorkflowDecisions(streams IO, f *app.Application, root strin
 	return acceptance, current, true, err
 }
 
-func prepareWorkflowDecisionResponse(f *app.Application, run app.Run, proposed *app.ControlCandidate, pending []workflowPendingDecision, form *harness.Form, userInput *workflow.ControlUserInput) (app.ControlCandidate, error) {
+func prepareWorkflowDecisionResponse(f *app.Application, run app.Run, proposed *app.ControlCandidate, pending []workflowPendingDecision, form *mcp.Form, userInput *workflow.ControlUserInput) (app.ControlCandidate, error) {
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(form.Content, &values); err != nil {
 		return app.ControlCandidate{}, form.Reject("整组回复必须包含每一项决定")
@@ -267,7 +267,7 @@ func prepareWorkflowDecisionResponse(f *app.Application, run app.Run, proposed *
 // checkbox that adopts it, set to its default disposition, and for every other
 // decision with its own choice, set to the option marked as its default. The
 // field names sort in the order the user reads them.
-func workflowDecisionForm(pending []workflowPendingDecision) (harness.Form, []string, error) {
+func workflowDecisionForm(pending []workflowPendingDecision) (mcp.Form, []string, error) {
 	var hasPlan, hasFinding, hasOther, hasDeclined, hasRevision bool
 	for _, item := range pending {
 		hasRevision = hasRevision || offersRequirementRevision(item.options)
@@ -285,7 +285,7 @@ func workflowDecisionForm(pending []workflowPendingDecision) (harness.Form, []st
 	note := workflowDecisionNote(pending)
 	properties := map[string]any{note: workflowNoteField(hasPlan, hasRevision)}
 	fields, required := make([]string, 0, len(pending)+1), []string{}
-	var checklists []harness.FormChecklist
+	var checklists []mcp.FormChecklist
 	for index, item := range pending {
 		field := workflowDecisionField(pending, index)
 		fields = append(fields, field)
@@ -295,7 +295,7 @@ func workflowDecisionForm(pending []workflowPendingDecision) (harness.Form, []st
 		}
 		title := "本次操作"
 		if !single {
-			title = harness.FormLabel(fmt.Sprintf("第 %d/%d 项：%s", index+1, len(pending), item.title))
+			title = mcp.FormLabel(fmt.Sprintf("第 %d/%d 项：%s", index+1, len(pending), item.title))
 		}
 		choices, labels := []string{}, []string{}
 		ask := workflowCandidateAsk(item.preview)
@@ -311,15 +311,15 @@ func workflowDecisionForm(pending []workflowPendingDecision) (harness.Form, []st
 			}
 			if len(targets) != 0 {
 				fields = append(fields, targets...)
-				checklists = append(checklists, harness.FormChecklist{
+				checklists = append(checklists, mcp.FormChecklist{
 					Overview: strings.Join(titles, "\n"), Message: option.Label, Fields: targets, Checked: "纳入", Unchecked: "不纳入",
-					Shortcuts: []harness.FormShortcut{{Label: fmt.Sprintf("全部纳入（%d 项）", len(targets)), Checked: targets}},
+					Shortcuts: []mcp.FormShortcut{{Label: fmt.Sprintf("全部纳入（%d 项）", len(targets)), Checked: targets}},
 					Choice:    field, Option: string(option.ID),
 				})
 			}
 		}
 		if len(choices) == 0 {
-			return harness.Form{}, nil, fmt.Errorf("当前待办没有可选择的原选项")
+			return mcp.Form{}, nil, fmt.Errorf("当前待办没有可选择的原选项")
 		}
 		choice := map[string]any{"type": "string", "title": title, "enum": choices, "enumNames": labels}
 		if normal := slices.IndexFunc(item.options, func(option workflow.AskOption) bool { return option.Default }); normal >= 0 {
@@ -360,19 +360,19 @@ func workflowDecisionForm(pending []workflowPendingDecision) (harness.Form, []st
 		}
 	}
 	if err != nil {
-		return harness.Form{}, nil, err
+		return mcp.Form{}, nil, err
 	}
-	form := harness.Form{Message: message, Checklists: checklists, Note: note, RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required}}
+	form := mcp.Form{Message: message, Checklists: checklists, Note: note, RequestedSchema: map[string]any{"type": "object", "properties": properties, "required": required}}
 	if len(required) != 0 {
-		form.Questions = []harness.FormChoiceText{{Choice: required[len(required)-1], Text: note}}
+		form.Questions = []mcp.FormChoiceText{{Choice: required[len(required)-1], Text: note}}
 	}
 	return form, append(fields, note), nil
 }
 
 // workflowReviewChecklist offers the default disposition of the review items
 // and adopting none of them as single choices.
-func workflowReviewChecklist(title string, pending []workflowPendingDecision) harness.FormChecklist {
-	list := harness.FormChecklist{Message: title, Checked: "采纳", Unchecked: "不采纳"}
+func workflowReviewChecklist(title string, pending []workflowPendingDecision) mcp.FormChecklist {
+	list := mcp.FormChecklist{Message: title, Checked: "采纳", Unchecked: "不采纳"}
 	var adopted, adoptedNumbers, declinedNumbers []string
 	lines := []string{title, ""}
 	for index, item := range pending {
@@ -391,7 +391,7 @@ func workflowReviewChecklist(title string, pending []workflowPendingDecision) ha
 	}
 	list.Overview = strings.Join(lines, "\n")
 	if len(list.Fields) == 1 {
-		list.Shortcuts = []harness.FormShortcut{{Label: list.Checked, Checked: list.Fields}, {Label: list.Unchecked}}
+		list.Shortcuts = []mcp.FormShortcut{{Label: list.Checked, Checked: list.Fields}, {Label: list.Unchecked}}
 		return list
 	}
 	if len(adopted) != 0 {
@@ -399,12 +399,12 @@ func workflowReviewChecklist(title string, pending []workflowPendingDecision) ha
 		if len(declinedNumbers) != 0 {
 			label += "，不采纳第 " + strings.Join(declinedNumbers, "、") + " 项"
 		}
-		if !harness.FormLabelFits(label) {
+		if !mcp.FormLabelFits(label) {
 			label = fmt.Sprintf("按默认处理：采纳 %d 项，不采纳 %d 项", len(adoptedNumbers), len(declinedNumbers))
 		}
-		list.Shortcuts = append(list.Shortcuts, harness.FormShortcut{Label: label, Checked: adopted})
+		list.Shortcuts = append(list.Shortcuts, mcp.FormShortcut{Label: label, Checked: adopted})
 	}
-	list.Shortcuts = append(list.Shortcuts, harness.FormShortcut{Label: "都不采纳"})
+	list.Shortcuts = append(list.Shortcuts, mcp.FormShortcut{Label: "都不采纳"})
 	return list
 }
 

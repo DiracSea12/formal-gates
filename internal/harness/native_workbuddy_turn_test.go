@@ -11,6 +11,7 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestWorkBuddyNativeTurnsBoundToOriginalInput(t *testing.T) {
@@ -92,9 +93,9 @@ func TestWorkBuddyNativeTurnsBoundToOriginalInput(t *testing.T) {
 	appendEvents(terminal(currentResult, current, 11), terminal(currentResult, current, 11))
 	count := 0
 	id, err := workbuddyReadFrames(directory, request, func(frame any) error {
-		if getOf(frame, "type") == "result" {
+		if jsondoc.Get(frame, "type") == "result" {
 			count++
-			if getOf(frame, "_requestId") != current {
+			if jsondoc.Get(frame, "_requestId") != current {
 				t.Fatal("stale result escaped the input boundary")
 			}
 		}
@@ -108,8 +109,8 @@ func TestWorkBuddyNativeTurnsBoundToOriginalInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	usage, err := journal.usage()
-	if err != nil || len(usage) != 2 || intOf(getOf(getOf(getOf(usage[0], "providerData"), "usage"), "outputTokens")) != 7 ||
-		intOf(getOf(getOf(getOf(usage[1], "providerData"), "usage"), "outputTokens")) != 11 {
+	if err != nil || len(usage) != 2 || intOf(jsondoc.Get(jsondoc.Get(jsondoc.Get(usage[0], "providerData"), "usage"), "outputTokens")) != 7 ||
+		intOf(jsondoc.Get(jsondoc.Get(jsondoc.Get(usage[1], "providerData"), "usage"), "outputTokens")) != 11 {
 		t.Fatalf("usage counted a stale or duplicate terminal: %#v %v", usage, err)
 	}
 	body, err := json.Marshal(usage)

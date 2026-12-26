@@ -10,7 +10,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func TestValidationReplyRestoresOnlyTheOriginalCandidateAndSession(t *testing.T) {
@@ -32,7 +32,7 @@ func TestValidationReplyRestoresOnlyTheOriginalCandidateAndSession(t *testing.T)
 		t.Fatal("recovering the recorded reply opened another form")
 		return nil
 	}}
-	form := harness.ConfirmationForm("回到用例设计")
+	form := mcp.ConfirmationForm("回到用例设计")
 	form.Action, form.Content = "accept", json.RawMessage(`{"reason":"原说明"}`)
 	if err := captureWorkflowFormResponse(caller, candidate, &form, nil); err != nil || capture.Control == nil {
 		t.Fatal("valid original reply was not bound", capture, err)

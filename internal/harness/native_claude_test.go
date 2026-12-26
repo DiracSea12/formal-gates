@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -117,8 +118,8 @@ func TestClaudeResolvePathsBindsExtensionBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := objectOrEmpty(getOf(binding, "launch"))
-	if textOf(getOf(launch, "executable")) != want {
+	launch := jsondoc.Object(jsondoc.Get(binding, "launch"))
+	if jsondoc.Text(jsondoc.Get(launch, "executable")) != want {
 		t.Fatalf("binding launch = %v, want the bundled binary", launch)
 	}
 	if _, present := launch["script"]; present {
@@ -157,8 +158,8 @@ func TestClaudeResolvePathsDerivesScriptFromExtensionCliJS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := objectOrEmpty(getOf(binding, "launch"))
-	if textOf(getOf(launch, "executable")) != node || textOf(getOf(launch, "script")) != script {
+	launch := jsondoc.Object(jsondoc.Get(binding, "launch"))
+	if jsondoc.Text(jsondoc.Get(launch, "executable")) != node || jsondoc.Text(jsondoc.Get(launch, "script")) != script {
 		t.Fatalf("binding launch = %v, want node + cli.js", launch)
 	}
 	settingsPath := filepath.Join(native["claudeConfigRoot"], "settings.json")
@@ -187,7 +188,7 @@ func TestClaudeResolvePathsDerivesScriptFromExtensionCliJS(t *testing.T) {
 		t.Fatalf("default configuration path was named to the child: %v", binding)
 	}
 	mcp, err := readJSONFile(options["--mcp-config"])
-	if err != nil || getOf(getOf(mcp, "mcpServers"), "gatetasks") == nil {
+	if err != nil || jsondoc.Get(jsondoc.Get(mcp, "mcpServers"), "gatetasks") == nil {
 		t.Fatalf("native MCP configuration file: %v %v", mcp, err)
 	}
 	if body, err := os.ReadFile(settingsPath); err != nil || string(body) != string(denyRule) {
@@ -272,7 +273,7 @@ func TestClaudeWriteCheckTravelsInASessionPlugin(t *testing.T) {
 		t.Fatalf("launch arguments = %q", argv)
 	}
 	manifest, err := readJSONFile(filepath.Join(plugin, ".claude-plugin", "plugin.json"))
-	if err != nil || nativeSelectionString(getOf(manifest, "name")) == "" {
+	if err != nil || nativeSelectionString(jsondoc.Get(manifest, "name")) == "" {
 		t.Fatalf("session plugin manifest = %v %v", manifest, err)
 	}
 	hooks, err := readJSONFile(filepath.Join(plugin, "hooks", "hooks.json"))

@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
 )
@@ -19,7 +20,7 @@ func TestCodexManagedMaterialAndSubmitShareWaitingDriveConnection(t *testing.T) 
 	in, feed := io.Pipe()
 	defer in.Close()
 	defer feed.Close()
-	var out, stderr panelWaitBuffer
+	var out, stderr testkit.OutputBuffer
 	driving, submitted := make(chan struct{}), make(chan struct{})
 	done := make(chan int, 1)
 	go func() {
@@ -64,12 +65,12 @@ func TestCodexManagedMaterialAndSubmitShareWaitingDriveConnection(t *testing.T) 
 		t.Fatal("parent drive did not start")
 	}
 	fmt.Fprintln(feed, `{"id":"control","method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
-	waitPanelOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
+	testkit.WaitOutput(t, &out, `"id":"control","jsonrpc":"2.0"`)
 	for _, operation := range []string{"workspace", "submit"} {
 		fmt.Fprintf(feed, `{"id":%q,"method":"tools/call","params":{"name":"worker","arguments":{"execution":{"runId":"run","task":"work/agent","generation":1,"attemptId":"attempt","executionId":"execution"},"operation":%q},"_meta":{"callId":%q,"x-codex-turn-metadata":{"thread_id":"11111111-1111-4111-8111-111111111111","turn_id":"native-turn","parent_thread_id":"22222222-2222-4222-8222-222222222222"}}}}`+"\n", operation, operation, "exec-"+operation)
-		waitPanelOutput(t, &out, "original-child-"+operation)
+		testkit.WaitOutput(t, &out, "original-child-"+operation)
 	}
-	waitPanelOutput(t, &out, "original-drive-completed")
+	testkit.WaitOutput(t, &out, "original-drive-completed")
 	feed.Close()
 	if code := <-done; code != 0 || stderr.String() != "" {
 		t.Fatal("serve failed", code, stderr.String())

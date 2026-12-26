@@ -14,17 +14,17 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func interruptionOnlyAnswer(value any) bool {
-	answer := objectOrEmpty(value)
+	answer := jsondoc.Object(value)
 	reason, _ := answer["interruptionReason"].(string)
 	return len(answer) == 1 && strings.TrimSpace(reason) != ""
 }
 
 func (t *nativeWorkspaceTools) observeSubmission(request json.RawMessage, result any) error {
-	value, err := decodeNativeJSON(request)
+	value, err := jsondoc.Decode(request)
 	if err != nil {
 		return err
 	}
@@ -70,12 +70,12 @@ func (t *nativeWorkspaceTools) submissionSource(count int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	contextValue, err := decodeNativeJSON(contextBody)
+	contextValue, err := jsondoc.Decode(contextBody)
 	if err != nil {
 		return "", err
 	}
 	source := map[string]any{"source": "submission", "provider": t.provider, "identity": identity, "context": contextValue}
-	key, err := proofcodec.CanonicalDigest(source)
+	key, err := jsondoc.CanonicalDigest(source)
 	if err != nil {
 		return "", err
 	}
@@ -88,7 +88,7 @@ func (t *nativeWorkspaceTools) submissionSource(count int) (string, error) {
 	if !t.readOnly {
 		source["effects"] = map[string]any{"paths": append([]string{}, t.facts[count-1].Paths...)}
 	}
-	body, err := proofcodec.CanonicalBody(source)
+	body, err := jsondoc.CanonicalBody(source)
 	if err != nil {
 		return "", err
 	}
@@ -161,44 +161,44 @@ func semanticFactDigest(fact nativeToolFact) (string, error) {
 }
 
 func nativeSemanticCall(request, result any) (arguments any, session string, submitted bool) {
-	params := getOf(request, "params")
-	name, success := getOf(params, "name"), getOf(result, "isError") == false
-	if getOf(request, "method") == "item/tool/call" {
-		name, success = getOf(params, "tool"), getOf(result, "success") == true
+	params := jsondoc.Get(request, "params")
+	name, success := jsondoc.Get(params, "name"), jsondoc.Get(result, "isError") == false
+	if jsondoc.Get(request, "method") == "item/tool/call" {
+		name, success = jsondoc.Get(params, "tool"), jsondoc.Get(result, "success") == true
 	}
-	if getOf(request, "method") == "workflow/worker" && getOf(params, "operation") == "submit" {
-		name, success = nativeSemanticTool, getOf(result, "isError") == false
-		session, _ = getOf(params, "session").(string)
+	if jsondoc.Get(request, "method") == "workflow/worker" && jsondoc.Get(params, "operation") == "submit" {
+		name, success = nativeSemanticTool, jsondoc.Get(result, "isError") == false
+		session, _ = jsondoc.Get(params, "session").(string)
 	}
-	return getOf(params, "arguments"), session, name == nativeSemanticTool && success
+	return jsondoc.Get(params, "arguments"), session, name == nativeSemanticTool && success
 }
 
 func nativeSemanticRejection(directory string, expected int, callKey func(any) string) (string, error) {
 	refused := make(map[string]bool)
 	var reason string
 	err := forEachEventLine(filepath.Join(directory, worker.ToolCallsFile), func(_, line string) error {
-		row, err := decodeUniqueKeys([]byte(line))
+		row, err := jsondoc.DecodeUnique([]byte(line))
 		if err != nil {
 			return err
 		}
-		request, result := getOf(row, "request"), getOf(row, "result")
-		params := getOf(request, "params")
-		if getOf(request, "method") != "tools/call" || getOf(params, "name") != nativeSemanticTool {
+		request, result := jsondoc.Get(row, "request"), jsondoc.Get(row, "result")
+		params := jsondoc.Get(request, "params")
+		if jsondoc.Get(request, "method") != "tools/call" || jsondoc.Get(params, "name") != nativeSemanticTool {
 			return nil
 		}
 		key := callKey(params)
 		if key == "" {
 			return nil
 		}
-		contract := getOf(result, "isError") == true && getOf(getOf(result, "structuredContent"), "requirementRejected") == true
+		contract := jsondoc.Get(result, "isError") == true && jsondoc.Get(jsondoc.Get(result, "structuredContent"), "requirementRejected") == true
 		if prior, exists := refused[key]; exists {
 			contract = contract && prior
 		}
 		refused[key] = contract
 		if contract {
-			for _, content := range listOf(getOf(result, "content")) {
-				if getOf(content, "type") == "text" {
-					reason = nativeSelectionString(getOf(content, "text"))
+			for _, content := range jsondoc.List(jsondoc.Get(result, "content")) {
+				if jsondoc.Get(content, "type") == "text" {
+					reason = nativeSelectionString(jsondoc.Get(content, "text"))
 					break
 				}
 			}

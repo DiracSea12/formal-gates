@@ -12,7 +12,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/jsondoc"
 )
 
 // Only semantic choices belong to the host tool. The CLI also accepts local
@@ -28,7 +28,7 @@ func (call *toolCall) nextCommand(raw json.RawMessage) (confirmationCommand, err
 			Value *string `json:"value"`
 		} `json:"fields"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)

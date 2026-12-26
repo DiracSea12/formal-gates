@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"path/filepath"
@@ -98,7 +100,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 	defer cancel()
 	// The liveness guard cancels the serve when the host is gone: a dead
 	// parent process or consecutive unanswered pings.
-	channel := &harness.HostChannel{WorkflowScope: (&toolCall{serveRoot: *root, IO: streams}).scope, Closed: cancel, App: workflowConfirmationApp()}
+	channel := &mcp.HostChannel{WorkflowScope: (&toolCall{serveRoot: *root, IO: streams}).scope, Closed: cancel, App: workflowConfirmationApp()}
 	var reportOwner func(string, uint64, bool)
 	if connectedProgram {
 		reportOwner = func(scope string, generation uint64, release bool) {
@@ -124,7 +126,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 	inlineReceipts := workflowInlineReceipts{owner: reportOwner}
 	programs := workflowPrograms{ctx: ctx, channel: channel, hostProcess: streams.Services.HostProcess, diagnostics: streams.Stderr, root: *root, target: *packageRoot,
 		current: make(map[string]*workflowProgram), live: make(map[*workflowProgram]bool)}
-	callProgram := func(callCtx context.Context, request workflowProgramCall) (harness.MCPToolResult, error) {
+	callProgram := func(callCtx context.Context, request workflowProgramCall) (mcp.ToolResult, error) {
 		if connectedProgram {
 			return workflowProgramReply(channel.Forward(callCtx, workflowProgramCallMethod, request))
 		}
@@ -160,8 +162,8 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 			<-livenessDone
 		}()
 	}
-	return harness.ServeToolsWithContext(ctx, streams.Stdin, streams.Stdout, streams.Stderr, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (value any, callErr error) {
-		caller, _ := harness.NativeCall(callCtx)
+	return mcp.ServeToolsWithContext(ctx, streams.Stdin, streams.Stdout, streams.Stderr, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (value any, callErr error) {
+		caller, _ := mcp.NativeCall(callCtx)
 		request := workflowProgramCall{Launcher: launcherAtStart, Tool: name, Arguments: raw, Metadata: metadata}
 		var inline *workflowInlineConfirmation
 		var originalArguments json.RawMessage
@@ -178,7 +180,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 			}
 		}()
 		if call := workflowAnsweredCall(name, raw); call != "" {
-			return harness.MCPToolResult{Program: responses.meet(call, nil)}, nil
+			return mcp.ToolResult{Program: responses.meet(call, nil)}, nil
 		}
 		if token := workflowInlineWaitToken(name, raw); token != "" {
 			if !workflowInlineController(caller) {
@@ -204,7 +206,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 				return nil, fmt.Errorf("当前连接没有本次桌面显示回执")
 			}
 			var input struct{ Receipt string }
-			if err := harness.StrictDecode(raw, &input); err != nil {
+			if err := jsondoc.StrictDecode(raw, &input); err != nil {
 				return nil, err
 			}
 			if !connectedProgram && input.Receipt != "" {
@@ -218,7 +220,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 				return nil, err
 			}
 			if receipt == nil {
-				return harness.MCPToolResult{Metadata: map[string]any{workflowConfirmationMetadata: map[string]string{"status": "inactive"}}}, nil
+				return mcp.ToolResult{Metadata: map[string]any{workflowConfirmationMetadata: map[string]string{"status": "inactive"}}}, nil
 			}
 			name, raw, metadata, caller = receipt.name, receipt.arguments, receipt.metadata, receipt.caller
 			inline = &workflowInlineConfirmation{receipt: receipt, callback: receipt}
@@ -297,17 +299,17 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 		current.consumerContext, current.consumerWaits, current.consumerRuns = ctx, &consumers, &consumerRuns
 		current.consumerOwner = reportOwner
 		current.nativeChild = func(ctx context.Context, request any) (json.RawMessage, error) {
-			return channel.NativeChild(harness.WithNativeChildStartCaller(ctx, callCtx), request)
+			return channel.NativeChild(mcp.WithNativeChildStartCaller(ctx, callCtx), request)
 		}
 		current.nativeChildAvailable = channel.SupportsNativeChild
-		current.nativeChildStart = func() bool { return harness.NativeChildStartReady(callCtx) }
+		current.nativeChildStart = func() bool { return mcp.NativeChildStartReady(callCtx) }
 		if caller.Agent == "" && !caller.ManagedChild && channel.SupportsNativeWake(caller.Provider) {
 			current.nativeWake = func(ctx context.Context, wake app.NativeStartRequirement) error {
 				delivery, cancel := context.WithTimeout(ctx, serveLivenessPingTimeout)
 				defer cancel()
-				_, err := channel.Forward(delivery, harness.NativeWakeMethod, wake)
+				_, err := channel.Forward(delivery, mcp.NativeWakeMethod, wake)
 				if err != nil && ctx.Err() == nil {
-					fmt.Fprintf(streams.Stderr, "%s for run %s: %v\n", harness.NativeWakeMethod, wake.RunID, err)
+					fmt.Fprintf(streams.Stderr, "%s for run %s: %v\n", mcp.NativeWakeMethod, wake.RunID, err)
 				}
 				return err
 			}
@@ -319,7 +321,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 				defer cancel()
 				stop := context.AfterFunc(ctx, cancel)
 				defer stop()
-				_, err := channel.Forward(delivery, harness.NativeCommandMethod, request)
+				_, err := channel.Forward(delivery, mcp.NativeCommandMethod, request)
 				return err
 			}
 		} else {
@@ -337,7 +339,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 			if run.generation != 0 {
 				arguments["generation"] = run.generation
 			}
-			var reply harness.MCPToolResult
+			var reply mcp.ToolResult
 			var resumeErr error
 			if sameWorkflowExecutable(executable, run.binary) {
 				arguments, _ := json.Marshal(arguments)
@@ -359,7 +361,7 @@ func runWorkflowServe(args []string, streams IO) (int, error) {
 			return resumed, resumeErr
 		}
 		value, callErr = callConfirmationTool(name, raw, current, confirm, *root, *packageRoot)
-		var unanswered *harness.FormUnanswered
+		var unanswered *mcp.FormUnanswered
 		if errors.As(callErr, &unanswered) {
 			callErr = errors.New(workflowUnansweredText(unanswered, workflowCallAgain))
 		}
@@ -405,13 +407,13 @@ func workflowConsumerOwnsScope(consumers *sync.Map, scope string, generation uin
 	return owned
 }
 
-func currentWorkflowScope(ctx context.Context, channel *harness.HostChannel, name string, raw json.RawMessage, caller host.Call) (string, uint64) {
+func currentWorkflowScope(ctx context.Context, channel *mcp.HostChannel, name string, raw json.RawMessage, caller host.Call) (string, uint64) {
 	switch name {
 	case "drive", "workflow_next", "confirm_control", "confirm_conversation", "confirm_native", host.WorkerTool:
 	default:
 		return "", 0
 	}
-	scope, resolved := harness.ResolvedWorkflowScope(ctx)
+	scope, resolved := mcp.ResolvedWorkflowScope(ctx)
 	if !resolved {
 		scope = channel.WorkflowScope(name, raw, caller)
 	}
@@ -630,7 +632,7 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 			Generation  uint64 `json:"generation"`
 			ObserveOnly bool   `json:"observeOnly"`
 		}
-		if err := harness.StrictDecode(raw, &input); err != nil {
+		if err := jsondoc.StrictDecode(raw, &input); err != nil {
 			return nil, err
 		}
 		root, err := call.root(input.Root)
@@ -643,7 +645,7 @@ func callConfirmationTool(name string, raw json.RawMessage, streams IO, confirm 
 		call.consumerObserveOnly = input.ObserveOnly
 		command = workflowResumeCommand(root, input.RunID, input.Generation)
 		command.args = append(command.args, "--machine")
-		reply := harness.MCPToolResult{}
+		reply := mcp.ToolResult{}
 		err = call.execute(command)
 		if call.output.Len() != 0 {
 			reply.Program = json.RawMessage(call.output.Bytes())
@@ -707,7 +709,7 @@ func newToolCall(name string, raw json.RawMessage, streams IO, confirm func(any)
 		return nil, nil, err
 	}
 	if declaration, exists := fields["presentation"]; exists {
-		if err := harness.StrictDecode(declaration, &call.presentation); err != nil {
+		if err := jsondoc.StrictDecode(declaration, &call.presentation); err != nil {
 			return nil, nil, err
 		}
 		delete(fields, "presentation")
@@ -729,7 +731,7 @@ func newToolCall(name string, raw json.RawMessage, streams IO, confirm func(any)
 	call.inlineConfirmation = streams.inlineConfirmation
 	if call.nativeConfirmation == nil && confirm != nil {
 		call.nativeConfirmation = func(ctx context.Context, _ string, value any) error {
-			return harness.ConfirmationWithContext(ctx, confirm)(value)
+			return mcp.ConfirmationWithContext(ctx, confirm)(value)
 		}
 	}
 
@@ -866,22 +868,22 @@ func (call *toolCall) scope(name string, raw json.RawMessage, caller host.Call) 
 	return root + "\x00" + id
 }
 
-func programSourceResult(raw json.RawMessage) (harness.MCPToolResult, error) {
+func programSourceResult(raw json.RawMessage) (mcp.ToolResult, error) {
 	var input struct{}
-	if err := harness.StrictDecode(raw, &input); err != nil {
-		return harness.MCPToolResult{}, err
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
+		return mcp.ToolResult{}, err
 	}
 	const inputPlaceholder = "<JSON string containing the input object>"
 	instruction := "For normal work call drive and run the complete cell it returns once, unchanged. " +
 		"To submit a saved candidate, run the code below as one Code Mode cell. Only replace " + inputPlaceholder + " with JSON.stringify(JSON.stringify(input)), where input holds the original root, run and candidate. The cell loads the source itself; do not paste or eval the source yourself. " +
 		"confirmationTool in input defaults to confirm_control; set it to confirm_conversation when the user has already decided in chat."
-	return harness.MCPToolResult{Text: instruction + "\n```js\n" + host.CodexWorkerCell(inputPlaceholder) + "\n```",
+	return mcp.ToolResult{Text: instruction + "\n```js\n" + host.CodexWorkerCell(inputPlaceholder) + "\n```",
 		Program: map[string]string{"source": validate.CodexWorkerProgram()}}, nil
 }
 
 func (call *toolCall) worker(raw json.RawMessage) (any, error) {
 	var input workflowWorkerInput
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return nil, err
 	}
 	if input.ObserveOnly || input.Operation != "operations" && input.Operation != "observe" {
@@ -904,7 +906,7 @@ func (call *toolCall) configure(raw json.RawMessage) (any, error) {
 		RunID  string `json:"runId"`
 		Force  bool   `json:"force"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return nil, err
 	}
 	intake := 0
@@ -933,16 +935,16 @@ func (call *toolCall) configure(raw json.RawMessage) (any, error) {
 	}
 	switch {
 	case intake != 0:
-		return harness.MCPToolResult{Text: intakePanelText(call.IO, result, intake)}, nil
+		return mcp.ToolResult{Text: intakePanelText(call.IO, result, intake)}, nil
 	case result.Status == "disabled", result.Status == "unavailable":
-		return harness.MCPToolResult{Text: "配置面板没有打开：" + result.Reason}, nil
+		return mcp.ToolResult{Text: "配置面板没有打开：" + result.Reason}, nil
 	}
-	return harness.MCPToolResult{Text: "配置面板已结束：" + result.Reason + "。用户在面板里保存过的修改已经生效，用 settings 查看。"}, nil
+	return mcp.ToolResult{Text: "配置面板已结束：" + result.Reason + "。用户在面板里保存过的修改已经生效，用 settings 查看。"}, nil
 }
 
 func (call *toolCall) configurationChoiceCommand(raw json.RawMessage) (confirmationCommand, error) {
 	var input workflowConfigurationChoice
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	var err error
@@ -961,7 +963,7 @@ func (call *toolCall) driveCommand(raw json.RawMessage) (confirmationCommand, er
 		Run          int             `json:"run"`
 		Continuation string          `json:"continuation"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)
@@ -993,7 +995,7 @@ func (call *toolCall) precheckIntakeCommand(raw json.RawMessage, packageRoot str
 		BaseSnapshot          string `json:"baseSnapshot"`
 		ClarificationComplete bool   `json:"clarificationComplete"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)
@@ -1031,7 +1033,7 @@ func (call *toolCall) selectIntakeCommand(raw json.RawMessage, packageRoot strin
 		Intake        int    `json:"intake"`
 		Configuration string `json:"configuration"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)
@@ -1064,7 +1066,7 @@ func (call *toolCall) controlCommand(raw json.RawMessage, conversation bool) (co
 		Candidate    int     `json:"candidate"`
 		Installation int     `json:"installation"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	if input.Installation != 0 {
@@ -1100,7 +1102,7 @@ func (call *toolCall) nativeMaterialCommand(raw json.RawMessage) (confirmationCo
 		Summary  string `json:"summary"`
 		Material string `json:"material"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)
@@ -1163,15 +1165,15 @@ func (call *toolCall) execute(command confirmationCommand) error {
 // run executes the command and answers with what it told the conversation and
 // the facts its host acts on. A question that needs its text shown first is an
 // answer too; a failure keeps the reply the user already gave.
-func (call *toolCall) run(command confirmationCommand) (harness.MCPToolResult, error) {
+func (call *toolCall) run(command confirmationCommand) (mcp.ToolResult, error) {
 	err := call.execute(command)
-	reply := harness.MCPToolResult{Text: strings.TrimSpace(call.output.String()), Program: *call.hostFacts}
+	reply := mcp.ToolResult{Text: strings.TrimSpace(call.output.String()), Program: *call.hostFacts}
 	if err == nil {
 		return reply, nil
 	}
 	answered := call.userReply.RunID != ""
 	var pending workflowConsumption
-	var replyRequired *harness.FormReplyRequired
+	var replyRequired *mcp.FormReplyRequired
 	var control *workflowControlFeedbackRequired
 	switch {
 	case answered && errors.As(err, &replyRequired):
@@ -1191,5 +1193,5 @@ func (call *toolCall) run(command confirmationCommand) (harness.MCPToolResult, e
 		return reply, err
 	}
 	told := pending.conversation(nil, "")
-	return harness.MCPToolResult{Text: told.text(), Program: workflowHostFacts{FeedbackDeliveries: told.deliveries, Answers: told.answers}}, nil
+	return mcp.ToolResult{Text: told.text(), Program: workflowHostFacts{FeedbackDeliveries: told.deliveries, Answers: told.answers}}, nil
 }

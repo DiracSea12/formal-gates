@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 )
 
 func registerWorkflowPeer(t *testing.T, root, runID string) {
@@ -183,7 +184,7 @@ func TestHostedDriveFollowsRunnerPermissionToRecovery(t *testing.T) {
 	go func() {
 		value, err := callConfirmationTool("drive", args, streams, streams.nativeForm, root, "")
 		if err == nil {
-			text := value.(harness.MCPToolResult).Text
+			text := value.(mcp.ToolResult).Text
 			if shown := quotedText(text); !strings.Contains(shown, "执行中断") || !strings.Contains(shown, "- 开始新执行：") {
 				err = errors.New("expected the original recovery presentation, got " + text)
 			}
@@ -321,7 +322,7 @@ func TestHostedParentWaitsForEveryOriginalChildInteraction(t *testing.T) {
 	var answers atomic.Int32
 	answering, stop := hosted(func(ctx context.Context, scope string, value any) error {
 		original := questions[scope]
-		form, ok := value.(*harness.Form)
+		form, ok := value.(*mcp.Form)
 		if original == nil || !ok {
 			return errors.New("form changed its original child scope")
 		}

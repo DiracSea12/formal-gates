@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func TestReviewFormUsesAcknowledgedSourcesWithoutReadingConversation(t *testing.T) {
@@ -26,7 +26,7 @@ func TestReviewFormUsesAcknowledgedSourcesWithoutReadingConversation(t *testing.
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		fields := form.RequestedSchema["properties"].(map[string]any)
 		if len(fields) != 3 || len(form.Questions) != 0 || len(form.RequestedSchema["required"].([]string)) != 0 {
 			t.Fatal("group must offer one item for each finding and a shared note", form)

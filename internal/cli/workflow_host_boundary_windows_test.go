@@ -27,8 +27,9 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
@@ -709,7 +710,7 @@ func workflowBoundaryPreservesProcess(t *testing.T, directory string, before, af
 	if err := decoder.Decode(&request); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil || identity.RequestDigest != digest {
 		t.Fatal("original process lost its request binding", identity, digest, err)
 	}
@@ -1401,7 +1402,7 @@ func TestWorkflowNativePermissionRequiresItsOwnHostResponse(t *testing.T) {
 	}
 	streams.nativeForm = func(value any) error {
 		forms++
-		if _, ok := value.(*harness.Form); !ok {
+		if _, ok := value.(*mcp.Form); !ok {
 			t.Fatal("permission fallback did not use original host form")
 		}
 		return refusal
@@ -1457,7 +1458,7 @@ func TestWorkflowNativeControlRejectionReachesWorker(t *testing.T) {
 			candidate.Pending["request_id"] != "peer-permission" || candidate.Selection.Choice != 1 {
 			t.Fatal("native control lost original worker identity or operation", args, candidate, err)
 		}
-		return nil, fmt.Errorf("original permission: %w", harness.ErrHostPermissionRejected)
+		return nil, fmt.Errorf("original permission: %w", mcp.ErrHostPermissionRejected)
 	}
 	changed, err := relayWorkflowNativeInteractions(streams, root, run)
 	if err != nil || !changed || calls != 1 {

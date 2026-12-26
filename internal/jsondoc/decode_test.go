@@ -1,4 +1,4 @@
-package harness
+package jsondoc
 
 import (
 	"encoding/json"

@@ -12,6 +12,7 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativePermissionHooksCarryOriginalWriteInput(t *testing.T) {
@@ -22,11 +23,11 @@ func TestNativePermissionHooksCarryOriginalWriteInput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			objectOrEmpty(request)["provider"] = provider
+			jsondoc.Object(request)["provider"] = provider
 			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 				t.Fatal(err)
 			}
-			materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+			materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 			body, err := os.ReadFile(materialPath)
 			if err != nil {
 				t.Fatal(err)
@@ -41,7 +42,7 @@ func TestNativePermissionHooksCarryOriginalWriteInput(t *testing.T) {
 			}
 			recorded := false
 			services := ExecutionServices{AdmitWorkspace: nativeToolAdmission, RecordToolWrite: func(job string, original, payload map[string]any) error {
-				if job != directory || original["provider"] != provider || payload["cwd"] != workspace || payload["tool_name"] != "Write" || getOf(payload["tool_input"], "file_path") != "guide.csv" {
+				if job != directory || original["provider"] != provider || payload["cwd"] != workspace || payload["tool_name"] != "Write" || jsondoc.Get(payload["tool_input"], "file_path") != "guide.csv" {
 					t.Fatal("native permission hook lost original write input", payload)
 				}
 				recorded = true
@@ -75,7 +76,7 @@ func TestNativeWriteRequiresAdmissionBeforeRecordingOriginalInput(t *testing.T) 
 			return worker.WorkspaceAccess{Release: func() { admitted = false }}, nil
 		},
 		RecordToolWrite: func(job string, request, value map[string]any) error {
-			if !admitted || job != directory || request["workspace"] != workspace || value["tool_name"] != "Write" || getOf(value["tool_input"], "file_path") != "guide.csv" {
+			if !admitted || job != directory || request["workspace"] != workspace || value["tool_name"] != "Write" || jsondoc.Get(value["tool_input"], "file_path") != "guide.csv" {
 				t.Fatal("write observer did not receive the admitted native input")
 			}
 			recorded = true

@@ -22,10 +22,10 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 )
@@ -398,7 +398,7 @@ func TestConfigurationConversationRequiresOriginalUserForm(t *testing.T) {
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), nativeForm: func(any) error { forms++; return fmt.Errorf("unexpected form") }}
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if !strings.Contains(form.Message, choice.Configuration) || strings.Contains(form.Message, root) || strings.Contains(form.Message, run.RunID) {
 			return fmt.Errorf("unexpected configuration form: %s", form.Message)
 		}
@@ -415,7 +415,7 @@ func TestConfigurationConversationRequiresOriginalUserForm(t *testing.T) {
 	}
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", []byte(`{}`)
 		return nil
 	}
@@ -463,7 +463,7 @@ func TestConfigurationConversationRejectsStaleForm(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", []byte(`{}`)
 		return nil
 	}}
@@ -541,7 +541,7 @@ func TestSettingsClosesClaimedReviewAfterItsOriginalResult(t *testing.T) {
 		if !bytes.Equal(before, readNativeConsumerFile(t, path)) {
 			t.Fatal("the library changed before the original response")
 		}
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		var schema map[string]any
 		if err := json.Unmarshal(mustJSON(t, form.RequestedSchema), &schema); err != nil {
 			t.Fatal(err)

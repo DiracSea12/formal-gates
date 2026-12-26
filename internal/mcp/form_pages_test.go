@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/testkit"
+	"formal-gates/internal/jsondoc"
 )
 
 var standardFormHost = map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}
@@ -117,7 +118,7 @@ func TestPagedChoiceTakesItsNoteOnTheSamePage(t *testing.T) {
 
 	form = decision()
 	err := zcodeForm(t, form, zcodeStep{"本次操作", labels, "先别动接口", ""}, zcodeStep{"说明已记下", labels, "", "cancel"})
-	var action formActionError
+	var action FormActionError
 	if !errors.As(err, &action) || action != "cancel" || form.Action != "cancel" || form.HostAction != "cancel" || form.Content != nil {
 		t.Fatal("a cancelled page did not cancel the form", err, form)
 	}
@@ -135,7 +136,7 @@ func TestPagedConfirmationNeedsAnExplicitAnswer(t *testing.T) {
 
 	form = ConfirmationForm(message)
 	err := zcodeForm(t, &form, zcodeStep{message, labels, "还不能跳", ""}, zcodeStep{"说明已记下", labels, "拒绝", ""})
-	var action formActionError
+	var action FormActionError
 	if !errors.As(err, &action) || action != "decline" || form.Action != "decline" || form.HostAction != "decline" {
 		t.Fatal("a refusal was not returned as the user's own", err, form)
 	}
@@ -185,12 +186,12 @@ func TestPagedFormTakesAChoiceAndTextTogether(t *testing.T) {
 	requests := 0
 	err := hostForm(t, "formal-gates-dsh", extended, &form, func(method string, params map[string]any) map[string]any {
 		requests++
-		field := objectOrEmpty(getOf(getOf(params["requestedSchema"], "properties"), pageChoice))
-		suggestions := listOf(getOf(field["items"], "x-openai-suggestions"))
-		if method != "openai/elicitation/create" || len(suggestions) != 3 || getOf(suggestions[1], "title") != "都不采纳" {
+		field := jsondoc.Object(jsondoc.Get(jsondoc.Get(params["requestedSchema"], "properties"), pageChoice))
+		suggestions := jsondoc.List(jsondoc.Get(field["items"], "x-openai-suggestions"))
+		if method != "openai/elicitation/create" || len(suggestions) != 3 || jsondoc.Get(suggestions[1], "title") != "都不采纳" {
 			t.Fatal("the page is not one grouped question", method, params)
 		}
-		return map[string]any{"action": "accept", "content": map[string]any{pageChoice: []any{getOf(suggestions[1], "const"), "下一轮再说"}}}
+		return map[string]any{"action": "accept", "content": map[string]any{pageChoice: []any{jsondoc.Get(suggestions[1], "const"), "下一轮再说"}}}
 	})
 	if err != nil || requests != 1 {
 		t.Fatal(requests, err)

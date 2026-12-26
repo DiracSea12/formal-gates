@@ -3,6 +3,8 @@ package harness
 import (
 	"fmt"
 	"maps"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func workbuddyInteractionSpec(method string, record map[string]any) *nativeInteractionSpec {
@@ -29,12 +31,12 @@ var workbuddyPermissionInteraction = nativeInteractionSpec{
 	project: nativeDecisionPermission,
 	requestID: func(params map[string]any, frameID any) (string, error) {
 		id, ok := frameID.(string)
-		if !ok || id == "" || textOf(params["tool_use_id"]) == "null" || textOf(params["tool_use_id"]) == "" {
+		if !ok || id == "" || jsondoc.Text(params["tool_use_id"]) == "null" || jsondoc.Text(params["tool_use_id"]) == "" {
 			return "", &bindingError{message: "WORKBUDDY_INTERACTION: original request and tool identities are required"}
 		}
 		return id, nil
 	},
-	summary: func(params map[string]any) string { return "Permission for " + textOf(params["tool_name"]) },
+	summary: func(params map[string]any) string { return "Permission for " + jsondoc.Text(params["tool_name"]) },
 	options: func(map[string]any) any {
 		return []any{
 			map[string]any{"value": "true", "label": "Allow once", "decision": "accept"},
@@ -91,19 +93,19 @@ var workbuddyElicitationInteraction = nativeInteractionSpec{
 		}
 		return id, nil
 	},
-	summary: func(params map[string]any) string { return textOf(params["message"]) },
+	summary: func(params map[string]any) string { return jsondoc.Text(params["message"]) },
 	options: func(map[string]any) any { return nativeDecisionOptions([]any{"accept", "decline", "cancel"}) },
 	body:    workbuddyPermissionInteraction.body,
 	reply:   nativeElicitationReply,
 }
 
 func workbuddyElicitationMetadata(params any) map[string]any {
-	return objectOrEmpty(getOf(getOf(params, "_meta"), "codebuddy.ai"))
+	return jsondoc.Object(jsondoc.Get(jsondoc.Get(params, "_meta"), "codebuddy.ai"))
 }
 
 func workbuddyOrdinaryElicitation(request map[string]any) bool {
 	schema := request["requestedSchema"]
-	if _, ok := getOf(schema, "properties").(map[string]any); !ok || request["mode"] != "form" || getOf(schema, "type") != "object" {
+	if _, ok := jsondoc.Get(schema, "properties").(map[string]any); !ok || request["mode"] != "form" || jsondoc.Get(schema, "type") != "object" {
 		return false
 	}
 	// Dedicated WorkBuddy cards carry display data in the vendor metadata.
@@ -134,13 +136,13 @@ func workbuddyWithdrawnRequest(client *nativeClient, channel, data any) string {
 	defer client.stateMu.Unlock()
 	switch channel {
 	case "permission":
-		id := nativeSelectionString(getOf(data, "requestId"))
+		id := nativeSelectionString(jsondoc.Get(data, "requestId"))
 		hold := client.holdByIDLocked(id)
-		if hold != nil && hold.method == workbuddyPermissionInteraction.method && getOf(data, "toolCallId") == hold.params["tool_use_id"] {
+		if hold != nil && hold.method == workbuddyPermissionInteraction.method && jsondoc.Get(data, "toolCallId") == hold.params["tool_use_id"] {
 			return id
 		}
 	case "elicitation":
-		id := nativeSelectionString(getOf(data, "elicitationId"))
+		id := nativeSelectionString(jsondoc.Get(data, "elicitationId"))
 		session := nativeSelectionString(workbuddyElicitationMetadata(data)["sessionId"])
 		if id != "" && session != "" {
 			for _, hold := range client.holdings {
@@ -155,16 +157,16 @@ func workbuddyWithdrawnRequest(client *nativeClient, channel, data any) string {
 }
 
 func workbuddyHoldInteraction(client *nativeClient, value any) error {
-	if getOf(value, "type") == "control_notification" {
-		if id := workbuddyWithdrawnRequest(client, getOf(value, "channel"), getOf(value, "data")); id != "" {
+	if jsondoc.Get(value, "type") == "control_notification" {
+		if id := workbuddyWithdrawnRequest(client, jsondoc.Get(value, "channel"), jsondoc.Get(value, "data")); id != "" {
 			client.invalidatePendings(id)
 		}
 		return nil
 	}
-	if getOf(value, "type") != "control_request" {
+	if jsondoc.Get(value, "type") != "control_request" {
 		return nil
 	}
-	request := objectOrEmpty(getOf(value, "request"))
+	request := jsondoc.Object(jsondoc.Get(value, "request"))
 	spec := workbuddyInteractionSpec(nativeSelectionString(request["subtype"]), request)
 	if spec == nil {
 		return &blockedError{message: "WORKBUDDY_INTERACTION_UNAVAILABLE: unsupported original control request"}
@@ -172,7 +174,7 @@ func workbuddyHoldInteraction(client *nativeClient, value any) error {
 	if spec == &workbuddyElicitationInteraction && !workbuddyOrdinaryElicitation(request) {
 		return &blockedError{message: "WORKBUDDY_INTERACTION_UNAVAILABLE: the original elicitation requires its WorkBuddy card interface"}
 	}
-	tool := textOf(request["tool_name"])
+	tool := jsondoc.Text(request["tool_name"])
 	if spec == &workbuddyPermissionInteraction {
 		allowed, err := nativeToolRelayed(client.directory, tool)
 		if err != nil {
@@ -183,10 +185,10 @@ func workbuddyHoldInteraction(client *nativeClient, value any) error {
 		}
 	}
 	params := maps.Clone(request)
-	if metadata, ok := entryOf(value, "_meta"); ok && spec != &workbuddyElicitationInteraction {
+	if metadata, ok := jsondoc.Entry(value, "_meta"); ok && spec != &workbuddyElicitationInteraction {
 		params["_meta"] = metadata
 	}
 	return client.holdInteraction(spec, map[string]any{
-		"id": getOf(value, "request_id"), "method": request["subtype"],
+		"id": jsondoc.Get(value, "request_id"), "method": request["subtype"],
 	}, params)
 }

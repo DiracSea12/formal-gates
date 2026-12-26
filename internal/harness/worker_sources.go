@@ -11,6 +11,8 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 
 	"formal-gates/internal/engine/worker"
 )
@@ -56,7 +58,7 @@ func workerSourceRecords(source workflow.WorkerSourceRef, section string, record
 	if isHostExecution(source.Directory, services) {
 		var observed hostWorkerRead
 		if saved, readErr := readJSONFile(filepath.Join(source.Directory, "source.json")); readErr == nil {
-			observed, err = hostWorkerSource(request.Provider, source.Directory, objectOrEmpty(saved), services)
+			observed, err = hostWorkerSource(request.Provider, source.Directory, jsondoc.Object(saved), services)
 		} else if os.IsNotExist(readErr) {
 			observed, err = readHostWorker(source.Directory, services)
 		} else {
@@ -68,10 +70,10 @@ func workerSourceRecords(source workflow.WorkerSourceRef, section string, record
 		identity, err = NativeStartEvidence(request.Provider, source.Directory, services)
 		if err == nil {
 			if saved, readErr := readJSONFile(filepath.Join(source.Directory, "source.json")); readErr == nil {
-				if getOf(saved, "provider") != request.Provider || textOf(getOf(saved, "identity")) != identity {
+				if jsondoc.Get(saved, "provider") != request.Provider || jsondoc.Text(jsondoc.Get(saved, "identity")) != identity {
 					err = fmt.Errorf("source identity differs from its original native start")
-				} else if getOf(saved, "source") == "managed" {
-					files := objectOrEmpty(getOf(saved, "files"))
+				} else if jsondoc.Get(saved, "source") == "managed" {
+					files := jsondoc.Object(jsondoc.Get(saved, "files"))
 					err = verifyNativeSourceProofs(source.Directory, files)
 					for _, name := range []string{"native-request.json", worker.ToolCallsFile, nativeToolContextFile} {
 						if files[name] == nil {
@@ -155,8 +157,8 @@ func workerManagedRecords(source workflow.WorkerSourceRef, selected int, inputs 
 			return call.Record, nil
 		}
 		var result struct {
-			IsError bool  `json:"isError"`
-			Form    *Form `json:"form"`
+			IsError bool      `json:"isError"`
+			Form    *mcp.Form `json:"form"`
 		}
 		if err := json.Unmarshal(call.Record["result"], &result); err != nil {
 			return nil, err
@@ -191,7 +193,7 @@ func workerNativeInputs(directory, provider string, selected int) (any, error) {
 	}
 	index := []any{}
 	for ordinal, raw := range records {
-		original := objectOrEmpty(raw)
+		original := jsondoc.Object(raw)
 		projection := implementation.projectInteraction(original)
 		if projection.permission {
 			continue
@@ -261,7 +263,7 @@ func privateWorkerOperation(operation string, arguments any) bool {
 	case hostWorkerSubmitOperation:
 		return true
 	case "workspace":
-		switch getOf(arguments, "action") {
+		switch jsondoc.Get(arguments, "action") {
 		case "context", "message", "payload", "requirement":
 			return true
 		}
@@ -281,12 +283,12 @@ func privatePublicCall(call host.InvocationToolCall) bool {
 	if name == nativeSemanticTool {
 		return true
 	}
-	arguments, err := decodeNativeJSON([]byte(call.Arguments))
+	arguments, err := jsondoc.Decode([]byte(call.Arguments))
 	if err != nil {
 		return false
 	}
 	if name == host.WorkerTool {
-		return privateWorkerOperation(textOf(getOf(arguments, "operation")), getOf(arguments, "arguments"))
+		return privateWorkerOperation(jsondoc.Text(jsondoc.Get(arguments, "operation")), jsondoc.Get(arguments, "arguments"))
 	}
 	if name == nativeWorkspaceTool {
 		return privateWorkerOperation("workspace", arguments)

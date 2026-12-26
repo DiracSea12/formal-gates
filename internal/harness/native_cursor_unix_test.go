@@ -25,7 +25,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -56,12 +56,12 @@ func TestCursorManagedToolsUseOriginalWorkspaceAndPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := getOf(getOf(mcp, "mcpServers"), "gatetasks")
+			server := jsondoc.Get(jsondoc.Get(mcp, "mcpServers"), "gatetasks")
 			nativeSource, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			registeredServer := "plugin-" + filepath.Base(textOf(getOf(nativeSource, "pluginRoot"))) + "-gatetasks"
+			registeredServer := "plugin-" + filepath.Base(jsondoc.Text(jsondoc.Get(nativeSource, "pluginRoot"))) + "-gatetasks"
 			invoke := func(entry string, input any) map[string]any {
 				t.Helper()
 				body, err := json.Marshal(input)
@@ -71,17 +71,17 @@ func TestCursorManagedToolsUseOriginalWorkspaceAndPolicy(t *testing.T) {
 				var command *exec.Cmd
 				if entry == "native-tools" {
 					args := []string{}
-					for _, arg := range listOf(getOf(server, "args")) {
-						args = append(args, textOf(arg))
+					for _, arg := range jsondoc.List(jsondoc.Get(server, "args")) {
+						args = append(args, jsondoc.Text(arg))
 					}
-					command = exec.Command(textOf(getOf(server, "command")), args...)
+					command = exec.Command(jsondoc.Text(jsondoc.Get(server, "command")), args...)
 				} else {
-					event := textOf(getOf(input, "hook_event_name"))
-					rows := listOf(getOf(getOf(hooks, "hooks"), event))
+					event := jsondoc.Text(jsondoc.Get(input, "hook_event_name"))
+					rows := jsondoc.List(jsondoc.Get(jsondoc.Get(hooks, "hooks"), event))
 					if len(rows) != 1 {
 						t.Fatalf("wrong registered hook: %#v", hooks)
 					}
-					command = exec.Command("sh", "-c", textOf(getOf(rows[0], "command")))
+					command = exec.Command("sh", "-c", jsondoc.Text(jsondoc.Get(rows[0], "command")))
 				}
 				command.Stdin = bytes.NewReader(body)
 				var stderr bytes.Buffer
@@ -135,7 +135,7 @@ func TestCursorManagedToolsUseOriginalWorkspaceAndPolicy(t *testing.T) {
 				if response["jsonrpc"] != "2.0" || response["id"] != float64(1) || response["error"] != nil {
 					t.Fatalf("wrong MCP response identity: %#v", response)
 				}
-				return objectOrEmpty(response["result"])
+				return jsondoc.Object(response["result"])
 			}
 			beforeDenied := readBytes(t, filepath.Join(directory, worker.ToolCallsFile))
 			if call("other-server", map[string]any{"action": "list"}) != nil {
@@ -149,30 +149,30 @@ func TestCursorManagedToolsUseOriginalWorkspaceAndPolicy(t *testing.T) {
 				if result["isError"] != false {
 					t.Fatalf("managed tool failed: %#v", result)
 				}
-				content := listOf(result["content"])
-				if len(content) != 1 || getOf(content[0], "type") != "text" {
+				content := jsondoc.List(result["content"])
+				if len(content) != 1 || jsondoc.Get(content[0], "type") != "text" {
 					t.Fatalf("invalid MCP content: %#v", result)
 				}
 				var value map[string]any
-				if err := json.Unmarshal([]byte(textOf(getOf(content[0], "text"))), &value); err != nil {
+				if err := json.Unmarshal([]byte(jsondoc.Text(jsondoc.Get(content[0], "text"))), &value); err != nil {
 					t.Fatal(err)
 				}
 				return value
 			}
 			listing := decode(call(registeredServer, map[string]any{"action": "list"}))
-			entries := listOf(listing["entries"])
-			if len(entries) != 1 || getOf(entries[0], "name") != "input.txt" {
+			entries := jsondoc.List(listing["entries"])
+			if len(entries) != 1 || jsondoc.Get(entries[0], "name") != "input.txt" {
 				t.Fatalf("wrong original listing: %#v", listing)
 			}
-			read := decode(call(registeredServer, map[string]any{"action": "read", "listing": listing["listing"], "entry": getOf(entries[0], "entry")}))
-			if !proofcodec.ValuesEqual(read["lines"], []any{"original\n", "keep\n"}) {
+			read := decode(call(registeredServer, map[string]any{"action": "read", "listing": listing["listing"], "entry": jsondoc.Get(entries[0], "entry")}))
+			if !jsondoc.ValuesEqual(read["lines"], []any{"original\n", "keep\n"}) {
 				t.Fatalf("wrong original read: %#v", read)
 			}
 			result := call(registeredServer, map[string]any{"action": "replace", "read": read["read"], "from": 1, "to": 1, "content": "changed\n"})
 			want := "changed\nkeep\n"
 			if readOnly {
 				want = "original\nkeep\n"
-				if result["isError"] != true || !strings.Contains(textOf(getOf(listOf(result["content"])[0], "text")), "action 从 list、read、search 中选一个") {
+				if result["isError"] != true || !strings.Contains(jsondoc.Text(jsondoc.Get(jsondoc.List(result["content"])[0], "text")), "action 从 list、read、search 中选一个") {
 					t.Fatalf("read-only policy did not reject the write: %#v", result)
 				}
 			} else {
@@ -282,7 +282,7 @@ func TestCursorCLI(t *testing.T) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(91)
 	}
-	plugin := textOf(getOf(source, "pluginRoot"))
+	plugin := jsondoc.Text(jsondoc.Get(source, "pluginRoot"))
 	if resolveNativePath(filepath.Dir(plugin)) != resolveNativePath(os.TempDir()) || !strings.HasPrefix(filepath.Base(plugin), "formal-gates-cursor-") {
 		fmt.Fprintln(os.Stderr, "wrong native plugin resource owner")
 		os.Exit(91)
@@ -312,14 +312,14 @@ func TestCursorCLI(t *testing.T) {
 	}
 	hooks := readPlugin("hooks/hooks.json")
 	for _, name := range []string{"preToolUse", "beforeMCPExecution"} {
-		rows := listOf(getOf(getOf(hooks, "hooks"), name))
-		if len(rows) != 1 || getOf(rows[0], "matcher") != "*" || getOf(rows[0], "failClosed") != true || getOf(rows[0], "timeout") != nil || !strings.Contains(textOf(getOf(rows[0], "command")), "harness cursor-tool-permission") {
+		rows := jsondoc.List(jsondoc.Get(jsondoc.Get(hooks, "hooks"), name))
+		if len(rows) != 1 || jsondoc.Get(rows[0], "matcher") != "*" || jsondoc.Get(rows[0], "failClosed") != true || jsondoc.Get(rows[0], "timeout") != nil || !strings.Contains(jsondoc.Text(jsondoc.Get(rows[0], "command")), "harness cursor-tool-permission") {
 			fmt.Fprintln(os.Stderr, "wrong native permission hook", name)
 			os.Exit(91)
 		}
 	}
-	server := getOf(getOf(readPlugin(".mcp.json"), "mcpServers"), "gatetasks")
-	if !proofcodec.ValuesEqual(getOf(server, "args"), []any{"harness", "native-tools", peer.Directory}) {
+	server := jsondoc.Get(jsondoc.Get(readPlugin(".mcp.json"), "mcpServers"), "gatetasks")
+	if !jsondoc.ValuesEqual(jsondoc.Get(server, "args"), []any{"harness", "native-tools", peer.Directory}) {
 		fmt.Fprintln(os.Stderr, "wrong native MCP owner")
 		os.Exit(91)
 	}
@@ -391,10 +391,10 @@ func TestCursorCLI(t *testing.T) {
 				os.Exit(91)
 			}
 		}
-		peerSubmitSemantics(textOf(listOf(getOf(server, "args"))[2]), peer.Semantics)
+		peerSubmitSemantics(jsondoc.Text(jsondoc.List(jsondoc.Get(server, "args"))[2]), peer.Semantics)
 	}
 	for _, event := range peer.Events {
-		if getOf(event, "type") == "result" {
+		if jsondoc.Get(event, "type") == "result" {
 			waitMarker(peer.BeforeTerminal)
 		}
 		line, _ := json.Marshal(event)
@@ -490,7 +490,7 @@ func (s *cursorScenario) save(t *testing.T) {
 	if model != "" {
 		s.peer.Args = append(s.peer.Args, "--model", model)
 	}
-	s.peer.Args = append(s.peer.Args, textOf(s.request["prompt"]))
+	s.peer.Args = append(s.peer.Args, jsondoc.Text(s.request["prompt"]))
 	body, _ := json.Marshal(s.peer)
 	if err := os.WriteFile(s.script, body, 0o644); err != nil {
 		t.Fatal(err)
@@ -540,7 +540,7 @@ func (s *cursorScenario) resume(t *testing.T) {
 		s.peer.Semantics = map[string]any{"interruptionReason": "The task needs a user decision"}
 	}
 	s.peer.ExpectedContext = s.peer.UUID + ":completed"
-	objectOrEmpty(s.peer.Events[len(s.peer.Events)-1])["request_id"] = "continued-" + s.peer.UUID
+	jsondoc.Object(s.peer.Events[len(s.peer.Events)-1])["request_id"] = "continued-" + s.peer.UUID
 	s.directory = filepath.Join(filepath.Dir(s.directory), "continued")
 	os.MkdirAll(s.directory, 0o755)
 	s.save(t)
@@ -548,7 +548,7 @@ func (s *cursorScenario) resume(t *testing.T) {
 
 func TestCursorCaptureProbeAndClosure(t *testing.T) {
 	s := newCursorScenario(t, "11111111-1111-4111-8111-111111111111", "model-a", "high", true)
-	executable := textOf(getOf(getOf(s.request["binding"], "launch"), "executable"))
+	executable := jsondoc.Text(jsondoc.Get(jsondoc.Get(s.request["binding"], "launch"), "executable"))
 	t.Setenv("PATH", filepath.Dir(executable)+":"+os.Getenv("PATH"))
 	for k, v := range s.peer.Environment {
 		t.Setenv(k, v)
@@ -557,13 +557,13 @@ func TestCursorCaptureProbeAndClosure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(binding["files"], getOf(s.request["binding"], "files")) {
+	if !jsondoc.ValuesEqual(binding["files"], jsondoc.Get(s.request["binding"], "files")) {
 		t.Fatal("wrong executable capture")
 	}
 	s.request["probe"] = true
 	s.save(t)
 	report, err := runNativeJob(s.directory, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(report["selection"], map[string]any{}) || !proofcodec.ValuesEqual(report["model_calls"], 0) {
+	if err != nil || !jsondoc.ValuesEqual(report["selection"], map[string]any{}) || !jsondoc.ValuesEqual(report["model_calls"], 0) {
 		t.Fatalf("probe %v %v", report, err)
 	}
 	if cursorCalls(t, s) != 0 {
@@ -573,7 +573,7 @@ func TestCursorCaptureProbeAndClosure(t *testing.T) {
 		os.WriteFile(filepath.Join(filepath.Dir(executable), name), []byte("native-"+name), 0o755)
 	}
 	bound, err := cursorPaths.capture()
-	if err != nil || len(objectOrEmpty(bound["files"])) != 3 {
+	if err != nil || len(jsondoc.Object(bound["files"])) != 3 {
 		t.Fatalf("wrapper closure %v %v", bound, err)
 	}
 	os.WriteFile(filepath.Join(filepath.Dir(executable), "index.js"), []byte("changed"), 0o755)
@@ -601,7 +601,7 @@ func TestCursorNewResumeAndOriginalObservation(t *testing.T) {
 				t.Fatal("native prompt did not persist the session context")
 			}
 			identity, err := readJSONFile(filepath.Join(s.directory, "identity.json"))
-			if err != nil || !proofcodec.ValuesEqual(identity, map[string]any{"provider": "cursor", "identity": uuid, "native_store": s.peer.Store, "workspace": s.workspace, "selection": source["selection"], "acknowledgement": s.peer.Events[0]}) {
+			if err != nil || !jsondoc.ValuesEqual(identity, map[string]any{"provider": "cursor", "identity": uuid, "native_store": s.peer.Store, "workspace": s.workspace, "selection": source["selection"], "acknowledgement": s.peer.Events[0]}) {
 				t.Fatalf("persisted identity %v %v", identity, err)
 			}
 			if _, err := cursorVerifySource(s.directory, source, ExecutionServices{}); err != nil {
@@ -609,7 +609,7 @@ func TestCursorNewResumeAndOriginalObservation(t *testing.T) {
 			}
 			before := proofsOf(t, s.directory, nativeSourceFiles)
 			observed, err := cursorObserve(s.directory, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(source, observed) || !proofcodec.ValuesEqual(before, proofsOf(t, s.directory, nativeSourceFiles)) {
+			if err != nil || !jsondoc.ValuesEqual(source, observed) || !jsondoc.ValuesEqual(before, proofsOf(t, s.directory, nativeSourceFiles)) {
 				t.Fatalf("observe %v %v", observed, err)
 			}
 			native := readBytes(t, filepath.Join(s.directory, "native-source.json"))
@@ -649,7 +649,7 @@ func TestCursorDefaultSelectionAndFreshIdentity(t *testing.T) {
 	first.request["model"] = ""
 	first.save(t)
 	source, err := runNativeJob(first.directory, ExecutionServices{})
-	if err != nil || getOf(source["selection"], "model") != "native-default" || getOf(source["selection"], "reasoning_effort") != "" {
+	if err != nil || jsondoc.Get(source["selection"], "model") != "native-default" || jsondoc.Get(source["selection"], "reasoning_effort") != "" {
 		t.Fatalf("default selection %v %v", source, err)
 	}
 	if strings.Contains(strings.Join(first.peer.Args, "\n"), "--model") {
@@ -663,10 +663,10 @@ func TestCursorDefaultSelectionAndFreshIdentity(t *testing.T) {
 	second.workspace = first.workspace
 	second.request["workspace"] = first.workspace
 	second.peer.Workspace = first.workspace
-	objectOrEmpty(second.peer.Events[0])["cwd"] = first.workspace
+	jsondoc.Object(second.peer.Events[0])["cwd"] = first.workspace
 	config := first.peer.Environment["CURSOR_CONFIG_DIR"]
 	second.peer.Environment["CURSOR_CONFIG_DIR"] = config
-	getOf(second.request["binding"], "environment").(map[string]any)["CURSOR_CONFIG_DIR"] = config
+	jsondoc.Get(second.request["binding"], "environment").(map[string]any)["CURSOR_CONFIG_DIR"] = config
 	second.peer.Store = cursorStore(config, first.workspace, second.peer.UUID)
 	second.save(t)
 	fresh, err := runNativeJob(second.directory, ExecutionServices{})
@@ -690,8 +690,8 @@ func TestCursorDirectEntryCarriesEveryCommand(t *testing.T) {
 	if err := os.WriteFile(entry, []byte("native entry"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	binding := objectOrEmpty(s.request["binding"])
-	executable := getOf(getOf(binding, "launch"), "executable")
+	binding := jsondoc.Object(s.request["binding"])
+	executable := jsondoc.Get(jsondoc.Get(binding, "launch"), "executable")
 	direct, err := buildCaptureBinding("cursor", map[string]any{"executable": executable, "script": entry})
 	if err != nil {
 		t.Fatal(err)
@@ -731,11 +731,11 @@ func TestCursorInitRequiresItsPersistedStore(t *testing.T) {
 		t.Fatalf("missing original store: code=%d stderr=%q", code, &stderr)
 	}
 	failure, err := readJSONFile(filepath.Join(s.directory, "native-error.json"))
-	if err != nil || !strings.Contains(textOf(getOf(failure, "error")), expected) {
+	if err != nil || !strings.Contains(jsondoc.Text(jsondoc.Get(failure, "error")), expected) {
 		t.Fatalf("missing store error was not retained: %v %v", failure, err)
 	}
 	native, err := readJSONFile(filepath.Join(s.directory, "native-source.json"))
-	if err != nil || getOf(native, "sessionId") != s.peer.UUID || getOf(native, "native_store") != s.peer.Store {
+	if err != nil || jsondoc.Get(native, "sessionId") != s.peer.UUID || jsondoc.Get(native, "native_store") != s.peer.Store {
 		t.Fatalf("missing store lost its allocated native identity: %v %v", native, err)
 	}
 	if _, err := NativeStartEvidence("cursor", s.directory, ExecutionServices{}); err == nil {
@@ -761,9 +761,9 @@ func TestCursorNativeRefusals(t *testing.T) {
 		{"create-not-uuid", "native UUID", func(s *cursorScenario) { s.peer.UUID = "not-a-uuid" }},
 		{"init-store-absent", "native init has no persisted store", func(s *cursorScenario) { s.peer.SkipStore = true }},
 		{"init-other-session", "native init", func(s *cursorScenario) {
-			objectOrEmpty(s.peer.Events[0])["session_id"] = "22222222-2222-4222-8222-222222222222"
+			jsondoc.Object(s.peer.Events[0])["session_id"] = "22222222-2222-4222-8222-222222222222"
 		}},
-		{"init-other-workspace", "native init", func(s *cursorScenario) { objectOrEmpty(s.peer.Events[0])["cwd"] = "/another/workspace" }},
+		{"init-other-workspace", "native init", func(s *cursorScenario) { jsondoc.Object(s.peer.Events[0])["cwd"] = "/another/workspace" }},
 		{"repeated-init", "native init", func(s *cursorScenario) {
 			s.peer.Events = []any{s.peer.Events[0], s.peer.Events[0], s.peer.Events[1]}
 		}},
@@ -773,12 +773,12 @@ func TestCursorNativeRefusals(t *testing.T) {
 			s.peer.Events = []any{map[string]any{"hook_event_name": "subagentStop", "conversation_id": s.peer.UUID, "subagent_id": "child", "summary": "PASS"}}
 		}},
 		{"foreign-terminal", "mixed native session", func(s *cursorScenario) {
-			objectOrEmpty(s.peer.Events[1])["session_id"] = "22222222-2222-4222-8222-222222222222"
+			jsondoc.Object(s.peer.Events[1])["session_id"] = "22222222-2222-4222-8222-222222222222"
 		}},
-		{"error-result", "native result failed", func(s *cursorScenario) { objectOrEmpty(s.peer.Events[1])["is_error"] = true }},
-		{"failure-subtype", "native result failed", func(s *cursorScenario) { objectOrEmpty(s.peer.Events[1])["subtype"] = "error" }},
-		{"request-missing", "request identity", func(s *cursorScenario) { delete(objectOrEmpty(s.peer.Events[1]), "request_id") }},
-		{"request-not-text", "request identity", func(s *cursorScenario) { objectOrEmpty(s.peer.Events[1])["request_id"] = true }},
+		{"error-result", "native result failed", func(s *cursorScenario) { jsondoc.Object(s.peer.Events[1])["is_error"] = true }},
+		{"failure-subtype", "native result failed", func(s *cursorScenario) { jsondoc.Object(s.peer.Events[1])["subtype"] = "error" }},
+		{"request-missing", "request identity", func(s *cursorScenario) { delete(jsondoc.Object(s.peer.Events[1]), "request_id") }},
+		{"request-not-text", "request identity", func(s *cursorScenario) { jsondoc.Object(s.peer.Events[1])["request_id"] = true }},
 		{"nonzero-after-success", "CURSOR_PROCESS", func(s *cursorScenario) { s.peer.Exit = 7 }},
 		{"native-error", "CURSOR_PROCESS", func(s *cursorScenario) {
 			s.peer.Exit = 1
@@ -787,20 +787,22 @@ func TestCursorNativeRefusals(t *testing.T) {
 		}},
 		{"after-terminal", "after terminal", func(s *cursorScenario) { s.peer.Events = append(s.peer.Events, s.peer.Events[0]) }},
 		{"wrong-model", "model selection was not applied", func(s *cursorScenario) {
-			getOf(s.peer.Config, "model").(map[string]any)["modelId"] = "other"
-			getOf(s.peer.Config, "model").(map[string]any)["displayModelId"] = "other"
-			getOf(s.peer.Config, "model").(map[string]any)["displayName"] = "other high"
-			getOf(s.peer.Config, "selectedModel").(map[string]any)["modelId"] = "other"
-			objectOrEmpty(s.peer.Events[0])["model"] = "other high"
+			jsondoc.Get(s.peer.Config, "model").(map[string]any)["modelId"] = "other"
+			jsondoc.Get(s.peer.Config, "model").(map[string]any)["displayModelId"] = "other"
+			jsondoc.Get(s.peer.Config, "model").(map[string]any)["displayName"] = "other high"
+			jsondoc.Get(s.peer.Config, "selectedModel").(map[string]any)["modelId"] = "other"
+			jsondoc.Object(s.peer.Events[0])["model"] = "other high"
 		}},
-		{"stale-config-display", "does not match init", func(s *cursorScenario) { getOf(s.peer.Config, "model").(map[string]any)["displayName"] = "other" }},
+		{"stale-config-display", "does not match init", func(s *cursorScenario) { jsondoc.Get(s.peer.Config, "model").(map[string]any)["displayName"] = "other" }},
 		{"wrong-effort", "parameter was not applied", func(s *cursorScenario) {
-			getOf(s.peer.Config, "selectedModel").(map[string]any)["parameters"] = []any{map[string]any{"id": "effort", "value": "low"}}
+			jsondoc.Get(s.peer.Config, "selectedModel").(map[string]any)["parameters"] = []any{map[string]any{"id": "effort", "value": "low"}}
 		}},
 		{"unsupported-effort", "parameter was not applied", func(s *cursorScenario) {
-			getOf(s.peer.Config, "selectedModel").(map[string]any)["parameters"] = []any{}
+			jsondoc.Get(s.peer.Config, "selectedModel").(map[string]any)["parameters"] = []any{}
 		}},
-		{"stale-parameter-model", "model and parameters differ", func(s *cursorScenario) { getOf(s.peer.Config, "selectedModel").(map[string]any)["modelId"] = "other" }},
+		{"stale-parameter-model", "model and parameters differ", func(s *cursorScenario) {
+			jsondoc.Get(s.peer.Config, "selectedModel").(map[string]any)["modelId"] = "other"
+		}},
 		{"conflicting-effort", "conflicting effort", func(s *cursorScenario) { s.request["model"] = "model-a[effort=low]" }},
 		{"effort-without-model", "requires an explicit model", func(s *cursorScenario) { s.request["model"] = "" }},
 		{"wrong-resume-store", "original session store differs", func(s *cursorScenario) {
@@ -832,7 +834,7 @@ func TestCursorNativeRefusals(t *testing.T) {
 				}
 				writeNativeError(s.directory, err, &bytes.Buffer{})
 				failure, err := readJSONFile(filepath.Join(s.directory, "native-error.json"))
-				if err != nil || getOf(failure, "error_kind") == "SESSION_UNAVAILABLE" {
+				if err != nil || jsondoc.Get(failure, "error_kind") == "SESSION_UNAVAILABLE" {
 					t.Fatal("native initialization failure became a lost saved session")
 				}
 			}
@@ -848,8 +850,8 @@ func TestCursorBracketParametersAndAlias(t *testing.T) {
 	t.Parallel()
 	s := newCursorScenario(t, "11111111-1111-4111-8111-111111111111", "model-a", "high", false)
 	s.request["model"] = "model-a[context=1m]"
-	selected := getOf(s.peer.Config, "selectedModel").(map[string]any)
-	selected["parameters"] = append(listOf(selected["parameters"]), map[string]any{"id": "context", "value": "1m"})
+	selected := jsondoc.Get(s.peer.Config, "selectedModel").(map[string]any)
+	selected["parameters"] = append(jsondoc.List(selected["parameters"]), map[string]any{"id": "context", "value": "1m"})
 	s.save(t)
 	if _, err := runNativeJob(s.directory, ExecutionServices{}); err != nil {
 		t.Fatal(err)
@@ -877,10 +879,10 @@ func TestCursorReconcileDoesNotReplayPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	source, err := cursorNative.reconcile(s.directory, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, original) {
+	if err != nil || !jsondoc.ValuesEqual(source, original) {
 		t.Fatalf("reconcile %v %v", source, err)
 	}
-	if !proofcodec.ValuesEqual(originalProofs, proofsOf(t, s.directory, names)) || cursorCalls(t, s) != 2 {
+	if !jsondoc.ValuesEqual(originalProofs, proofsOf(t, s.directory, names)) || cursorCalls(t, s) != 2 {
 		t.Fatal("reconciliation changed original facts or replayed")
 	}
 	for _, process := range []map[string]any{{"exit_code": 1, "error": ""}, {"exit_code": 0, "error": "interrupted"}} {
@@ -914,7 +916,7 @@ func TestCursorParallelSourcesRemainIndependent(t *testing.T) {
 	}
 	for _, s := range []*cursorScenario{first, second} {
 		source, err := cursorObserve(s.directory, ExecutionServices{})
-		if err != nil || source["identity"] != s.peer.UUID || source["native_store"] != s.peer.Store || getOf(source["selection"], "model") != getOf(s.peer.Config["model"], "modelId") {
+		if err != nil || source["identity"] != s.peer.UUID || source["native_store"] != s.peer.Store || jsondoc.Get(source["selection"], "model") != jsondoc.Get(s.peer.Config["model"], "modelId") {
 			t.Fatalf("crossed source %v %v", source, err)
 		}
 	}
@@ -930,7 +932,7 @@ func TestCursorSharedConfigSelectionAndConcurrentTurns(t *testing.T) {
 			second := newCursorScenario(t, "22222222-2222-4222-8222-222222222222", secondModel, "low", true)
 			shared := first.peer.Environment["CURSOR_CONFIG_DIR"]
 			second.peer.Environment["CURSOR_CONFIG_DIR"] = shared
-			getOf(second.request["binding"], "environment").(map[string]any)["CURSOR_CONFIG_DIR"] = shared
+			jsondoc.Get(second.request["binding"], "environment").(map[string]any)["CURSOR_CONFIG_DIR"] = shared
 			second.peer.Store = cursorStore(shared, second.workspace, second.peer.UUID)
 			first.peer.ConfigPublished = filepath.Join(shared, "first-selected")
 			first.peer.BeforeInit = filepath.Join(shared, "allow-init")
@@ -977,7 +979,7 @@ func TestCursorSharedConfigSelectionAndConcurrentTurns(t *testing.T) {
 			}
 			for _, s := range []*cursorScenario{first, second} {
 				source, err := cursorObserve(s.directory, ExecutionServices{})
-				if err != nil || source["identity"] != s.peer.UUID || source["native_store"] != s.peer.Store || getOf(source["selection"], "model") != getOf(s.peer.Config["model"], "modelId") || getOf(source["selection"], "reasoning_effort") != s.request["reasoning_effort"] {
+				if err != nil || source["identity"] != s.peer.UUID || source["native_store"] != s.peer.Store || jsondoc.Get(source["selection"], "model") != jsondoc.Get(s.peer.Config["model"], "modelId") || jsondoc.Get(source["selection"], "reasoning_effort") != s.request["reasoning_effort"] {
 					t.Fatalf("call selection or identity crossed: %v %v", source, err)
 				}
 				if _, err := cursorVerifySource(s.directory, source, ExecutionServices{}); err != nil {
@@ -1026,7 +1028,7 @@ func TestCursorOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 			}
 			receipt := readReceipt(t, s.directory)
 			if cancel != "completed" {
-				if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+				if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 					t.Fatalf("cancel %v", receipt)
 				}
 				if _, err := settleNativeReceipt(s.directory, receipt); err == nil {
@@ -1044,11 +1046,11 @@ func TestCursorOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 				}
 				if cancel == "initialized" {
 					identity, err := readJSONFile(filepath.Join(s.directory, "identity.json"))
-					if err != nil || getOf(identity, "identity") != s.peer.UUID || getOf(identity, "native_store") != s.peer.Store {
+					if err != nil || jsondoc.Get(identity, "identity") != s.peer.UUID || jsondoc.Get(identity, "native_store") != s.peer.Store {
 						t.Fatal("cancel recovery lost the initialized native identity")
 					}
 				}
-				if source, err := readJSONFile(filepath.Join(s.directory, "source.json")); err == nil && textOf(getOf(source, "identity")) != "" {
+				if source, err := readJSONFile(filepath.Join(s.directory, "source.json")); err == nil && jsondoc.Text(jsondoc.Get(source, "identity")) != "" {
 					t.Fatal("cancel recovery treated an unaccepted native identity as a completed turn")
 				}
 				if _, err := cursorNative.reconcile(s.directory, receipt, ExecutionServices{}); err == nil {
@@ -1073,7 +1075,7 @@ func TestCursorOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 					t.Fatal(err)
 				}
 				second, err := settleNativeReceipt(s.directory, readReceipt(t, s.directory))
-				if err != nil || !proofcodec.ValuesEqual(first, second) || cursorCalls(t, s) != 2 {
+				if err != nil || !jsondoc.ValuesEqual(first, second) || cursorCalls(t, s) != 2 {
 					t.Fatal("original receipt replayed prompt")
 				}
 			}
@@ -1089,12 +1091,12 @@ func TestCursorAbsentModelOptionsUseNativeSelection(t *testing.T) {
 	delete(s.request, "reasoning_effort")
 	s.save(t)
 	source, err := runNativeJob(s.directory, ExecutionServices{})
-	if err != nil || getOf(source["selection"], "model") != "native-default" || getOf(source["selection"], "reasoning_effort") != "" || strings.Contains(strings.Join(s.peer.Args, "\n"), "--model") {
+	if err != nil || jsondoc.Get(source["selection"], "model") != "native-default" || jsondoc.Get(source["selection"], "reasoning_effort") != "" || strings.Contains(strings.Join(s.peer.Args, "\n"), "--model") {
 		t.Fatalf("absent native overrides: %v %v argv=%q", source, err, s.peer.Args)
 	}
 	s.resume(t)
 	continued, err := s.execute()
-	if err != nil || continued["identity"] != source["identity"] || continued["native_store"] != source["native_store"] || getOf(continued["selection"], "model") != "native-default" || cursorCalls(t, s) != 3 {
+	if err != nil || continued["identity"] != source["identity"] || continued["native_store"] != source["native_store"] || jsondoc.Get(continued["selection"], "model") != "native-default" || cursorCalls(t, s) != 3 {
 		t.Fatalf("absent native continuation: %v %v", continued, err)
 	}
 	if _, err := cursorVerifySource(s.directory, continued, ExecutionServices{}); err != nil {
@@ -1134,8 +1136,8 @@ func TestCursorOriginalInvocationRetainsObservedStore(t *testing.T) {
 				t.Fatalf("original acknowledgement: identity=%q error=%v", identity, err)
 			}
 			raw, err := readJSONFile(filepath.Join(s.directory, "native-source.json"))
-			if err != nil || getOf(raw, "sessionId") != identity || getOf(raw, "native_store") != s.peer.Store ||
-				getOf(raw, "workspace") != s.workspace || getOf(raw, "native_config") != s.peer.Environment["CURSOR_CONFIG_DIR"] {
+			if err != nil || jsondoc.Get(raw, "sessionId") != identity || jsondoc.Get(raw, "native_store") != s.peer.Store ||
+				jsondoc.Get(raw, "workspace") != s.workspace || jsondoc.Get(raw, "native_config") != s.peer.Environment["CURSOR_CONFIG_DIR"] {
 				t.Fatalf("original resource binding: %v %v", raw, err)
 			}
 			operation := fixtureOperation(s.directory)
@@ -1147,13 +1149,13 @@ func TestCursorOriginalInvocationRetainsObservedStore(t *testing.T) {
 				savedContext, cause = identity+":completed", workflow.ExecutionCompleted
 				original, err := NativeJobSource("cursor", s.directory, ExecutionServices{})
 				if err != nil || original["identity"] != identity || original["native_store"] != s.peer.Store ||
-					original["native_request"] != "request-"+identity || getOf(original["selection"], "model") != "native-default" {
+					original["native_request"] != "request-"+identity || jsondoc.Get(original["selection"], "model") != "native-default" {
 					t.Fatalf("original result binding: %v %v", original, err)
 				}
 				if err := os.Remove(sourcePath); err != nil {
 					t.Fatal(err)
 				}
-				if n, err := NativeJobSource("cursor", s.directory, ExecutionServices{}); err != nil || !proofcodec.ValuesEqual(n, original) {
+				if n, err := NativeJobSource("cursor", s.directory, ExecutionServices{}); err != nil || !jsondoc.ValuesEqual(n, original) {
 					t.Fatalf("observing the original completed request changed its result: %v %v", n, err)
 				}
 				for key, wrong := range map[string]string{"identity": "11111111-1111-4111-8111-111111111111", "native_store": filepath.Join(s.workspace, "another.db")} {
@@ -1165,8 +1167,8 @@ func TestCursorOriginalInvocationRetainsObservedStore(t *testing.T) {
 				}
 			} else {
 				failure, err := readJSONFile(filepath.Join(s.directory, "native-error.json"))
-				if err != nil || !strings.Contains(textOf(getOf(failure, "error")), refusal) ||
-					!proofcodec.ValuesEqual(getOf(getOf(raw, "process"), "exit_code"), 7) {
+				if err != nil || !strings.Contains(jsondoc.Text(jsondoc.Get(failure, "error")), refusal) ||
+					!jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(raw, "process"), "exit_code"), 7) {
 					t.Fatalf("original native error was lost: %v %v", failure, err)
 				}
 				if result, err := NativeJobSource("cursor", s.directory, ExecutionServices{}); err == nil || result != nil {
@@ -1202,7 +1204,7 @@ func cursorInvocationServices(directory string) ExecutionServices {
 			if err != nil {
 				return worker.WorkspaceAccess{}, err
 			}
-			if owned != directory || !proofcodec.ValuesEqual(request["engine"], getOf(original, "engine")) {
+			if owned != directory || !jsondoc.ValuesEqual(request["engine"], jsondoc.Get(original, "engine")) {
 				return worker.WorkspaceAccess{}, fmt.Errorf("Cursor invocation admission differs from original action/attempt")
 			}
 			return worker.WorkspaceAccess{}, nil
@@ -1215,7 +1217,7 @@ func cursorInvocationServices(directory string) ExecutionServices {
 // ambient environment when a captured invocation is resumed.
 func TestCursorCredentialStoreRemainsBound(t *testing.T) {
 	s := newCursorScenario(t, "11111111-1111-4111-8111-111111111111", "model-a", "high", true)
-	executable := textOf(getOf(getOf(s.request["binding"], "launch"), "executable"))
+	executable := jsondoc.Text(jsondoc.Get(jsondoc.Get(s.request["binding"], "launch"), "executable"))
 	t.Setenv("PATH", filepath.Dir(executable)+":"+os.Getenv("PATH"))
 	s.peer.Environment["AGENT_CLI_CREDENTIAL_STORE"] = "file"
 	for key, value := range s.peer.Environment {
@@ -1233,7 +1235,7 @@ func TestCursorCredentialStoreRemainsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("captured native credential selection was lost: %v", err)
 	}
-	if getOf(getOf(binding, "environment"), "AGENT_CLI_CREDENTIAL_STORE") != "file" || !proofcodec.ValuesEqual(getOf(report, "model_calls"), 0) {
+	if jsondoc.Get(jsondoc.Get(binding, "environment"), "AGENT_CLI_CREDENTIAL_STORE") != "file" || !jsondoc.ValuesEqual(jsondoc.Get(report, "model_calls"), 0) {
 		t.Fatalf("captured credential store/probe changed: %v %v", binding, report)
 	}
 	if cursorCalls(t, s) != 0 {
@@ -1259,7 +1261,7 @@ func TestCursorFreshConfigPathIdentity(t *testing.T) {
 			}
 			requestedConfig := filepath.Join(prefix, "fresh", "config")
 			t.Setenv("CURSOR_CONFIG_DIR", requestedConfig)
-			t.Setenv("PATH", filepath.Dir(textOf(getOf(getOf(s.request["binding"], "launch"), "executable")))+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("PATH", filepath.Dir(jsondoc.Text(jsondoc.Get(jsondoc.Get(s.request["binding"], "launch"), "executable")))+string(os.PathListSeparator)+os.Getenv("PATH"))
 			for key, value := range s.peer.Environment {
 				if key != "CURSOR_CONFIG_DIR" && key != "CURSOR_PEER_SCRIPT" {
 					t.Setenv(key, value)
@@ -1271,7 +1273,7 @@ func TestCursorFreshConfigPathIdentity(t *testing.T) {
 			}
 			binding["environment"].(map[string]any)["CURSOR_PEER_SCRIPT"] = s.script
 			s.request["binding"] = binding
-			config := textOf(getOf(getOf(binding, "environment"), "CURSOR_CONFIG_DIR"))
+			config := jsondoc.Text(jsondoc.Get(jsondoc.Get(binding, "environment"), "CURSOR_CONFIG_DIR"))
 			t.Logf("original captured config=%s", config)
 			s.peer.Environment["CURSOR_CONFIG_DIR"] = config
 			s.request["binding"].(map[string]any)["environment"].(map[string]any)["CURSOR_CONFIG_DIR"] = config
@@ -1398,7 +1400,7 @@ func TestCursorPathFreezePreservesIndependentRootsAndSiblingProofs(t *testing.T)
 		t.Fatal("fresh freeze failed B negative control", fresh, err)
 	}
 	maintenance, err := cursorPaths.capture()
-	if err != nil || getOf(maintenance["launch"], "executable") != filepath.Join(bBin, "cursor-agent") || getOf(maintenance["environment"], "CURSOR_CONFIG_DIR") != bEnv["CURSOR_CONFIG_DIR"] {
+	if err != nil || jsondoc.Get(maintenance["launch"], "executable") != filepath.Join(bBin, "cursor-agent") || jsondoc.Get(maintenance["environment"], "CURSOR_CONFIG_DIR") != bEnv["CURSOR_CONFIG_DIR"] {
 		t.Fatal("maintenance did not use mapper", maintenance, err)
 	}
 	for key, value := range bEnv {
@@ -1463,7 +1465,7 @@ func TestCursorPathFreezePreservesHomeXDGAndCredentialPrecedence(t *testing.T) {
 
 func TestCursorPathFreezeProbeConsumesRestoredEnvironment(t *testing.T) {
 	s := newCursorScenario(t, "11111111-1111-4111-8111-111111111111", "model-a", "high", true)
-	executable := textOf(getOf(getOf(s.request["binding"], "launch"), "executable"))
+	executable := jsondoc.Text(jsondoc.Get(jsondoc.Get(s.request["binding"], "launch"), "executable"))
 	t.Setenv("PATH", filepath.Dir(executable))
 	s.peer.Environment["AGENT_CLI_CREDENTIAL_STORE"] = "file"
 	for key, value := range s.peer.Environment {

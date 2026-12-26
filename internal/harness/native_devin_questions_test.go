@@ -18,7 +18,8 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 type devinQuestionFixture struct {
@@ -48,7 +49,7 @@ func newDevinQuestionFixtureWithHooks(t *testing.T, handler string, readOnly boo
 		}
 	}
 	f.services.AdmitWorkspace = func(job string, request map[string]any) (worker.WorkspaceAccess, error) {
-		if job != f.job || request["provider"] != "devin" || getOf(request["options"], "permission_mode") != "bypass" {
+		if job != f.job || request["provider"] != "devin" || jsondoc.Get(request["options"], "permission_mode") != "bypass" {
 			return worker.WorkspaceAccess{}, fmt.Errorf("original invocation or bypass selection changed")
 		}
 		if f.withdrawn.Load() {
@@ -141,7 +142,7 @@ func (f *devinQuestionFixture) pending(toolID, status string) map[string]any {
 			f.t.Fatal(err)
 		}
 		for _, raw := range records {
-			record := objectOrEmpty(raw)
+			record := jsondoc.Object(raw)
 			if record["tool_use_id"] == toolID && record["status"] == status {
 				return record
 			}
@@ -168,7 +169,7 @@ func TestDevinHookQuestionUsesOriginalRelayAndReceipt(t *testing.T) {
 			done := f.start(input, nil)
 			record := f.pending("original-tool", "pending")
 			for key, value := range input {
-				if !proofcodec.ValuesEqual(record[key], value) {
+				if !jsondoc.ValuesEqual(record[key], value) {
 					t.Fatal("held question changed original envelope", key, record[key], value)
 				}
 			}
@@ -184,15 +185,15 @@ func TestDevinHookQuestionUsesOriginalRelayAndReceipt(t *testing.T) {
 					t.Fatal("question wait retained an execution write window")
 				}
 				forms++
-				form := value.(*Form)
-				properties := objectOrEmpty(form.RequestedSchema["properties"])
-				options := FormOptions(objectOrEmpty(properties["choice_1"]))
+				form := value.(*mcp.Form)
+				properties := jsondoc.Object(form.RequestedSchema["properties"])
+				options := mcp.FormOptions(jsondoc.Object(properties["choice_1"]))
 				if form.Message != "第1题：Original header\n\nOriginal demo?\n  detail\n\n第2题：Original note\n\nOptional note?" ||
-					getOf(properties["choice_1"], "title") != "第1题：Original header" || getOf(properties["choice_2"], "title") != "第2题：Original note" ||
-					len(options) != 2 || getOf(options[0], "description") != "Original first detail" || getOf(options[1], "description") != "Original second detail" {
+					jsondoc.Get(properties["choice_1"], "title") != "第1题：Original header" || jsondoc.Get(properties["choice_2"], "title") != "第2题：Original note" ||
+					len(options) != 2 || jsondoc.Get(options[0], "description") != "Original first detail" || jsondoc.Get(options[1], "description") != "Original second detail" {
 					t.Fatal("original questions or option details changed", form)
 				}
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{"choice_1":"1","choice_1-text_1":"North, dock","choice_2":"1","choice_2-text_2":""}}`)}, form)
+				return answerForm(t, form, json.RawMessage(`{"action":"accept","content":{"choice_1":"1","choice_1-text_1":"North, dock","choice_2":"1","choice_2-text_2":""}}`))
 			}, nil)
 			if err != nil || !changed || forms != 1 {
 				t.Fatal("original questions were not answered once", changed, forms, err)
@@ -203,7 +204,7 @@ func TestDevinHookQuestionUsesOriginalRelayAndReceipt(t *testing.T) {
 			}
 			result := awaitDevinHook(t, done)
 			want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"answers":{"Original demo?\n  detail":{"selected":["North, dock"],"custom_text":"North, dock"},"Optional note?":{"selected":["No note"]}}}}}`
-			if result.code != 0 || result.err != "" || !proofcodec.ValuesEqual(decodeTestJSON(t, result.out), decodeTestJSON(t, want)) || f.active.Load() != 0 || f.sent.Len() != 0 {
+			if result.code != 0 || result.err != "" || !jsondoc.ValuesEqual(decodeTestJSON(t, result.out), decodeTestJSON(t, want)) || f.active.Load() != 0 || f.sent.Len() != 0 {
 				t.Fatal("original hook reply changed or became an ACP frame", result, f.active.Load(), f.sent.String())
 			}
 			requireAnswerReceipt(t, candidate, "delivered")
@@ -244,7 +245,7 @@ func TestDevinHookDeclineAndCancelPreserveOriginalAction(t *testing.T) {
 				}
 			} else {
 				changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-					return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"decline"}`)}, value.(*Form))
+					return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"decline"}`))
 				}, nil)
 				if err != nil || !changed {
 					t.Fatal(changed, err)
@@ -254,7 +255,7 @@ func TestDevinHookDeclineAndCancelPreserveOriginalAction(t *testing.T) {
 				t.Fatal("original execution did not consume its terminal response")
 			}
 			result := awaitDevinHook(t, done)
-			if result.code != 2 || getOf(decodeTestJSON(t, result.out), "decision") != "block" || !strings.Contains(result.err, "Question "+action) {
+			if result.code != 2 || jsondoc.Get(decodeTestJSON(t, result.out), "decision") != "block" || !strings.Contains(result.err, "Question "+action) {
 				t.Fatal("original action did not block original tool", result)
 			}
 			requireAnswerReceipt(t, candidate, "delivered")
@@ -326,7 +327,7 @@ func TestDevinHookCompletionWaitsForOriginalActionReceipt(t *testing.T) {
 				t.Fatal("original action was not consumed")
 			}
 			result := awaitDevinHook(t, hook)
-			if result.code != 2 || getOf(decodeTestJSON(t, stdout.String()), "decision") != "block" {
+			if result.code != 2 || jsondoc.Get(decodeTestJSON(t, stdout.String()), "decision") != "block" {
 				t.Fatal("original declined or cancelled hook did not retain exit 2 and block", result, stdout.String())
 			}
 			requireAnswerReceipt(t, candidate, "delivered")
@@ -387,7 +388,7 @@ func TestDevinHookResponseRequiresCurrentAdmissionAndWrittenStdout(t *testing.T)
 			}
 			rejectAnswerReceipt(t, candidate, "original stdout or admission failed")
 			failures, err := readJSONFile(filepath.Join(f.job, "interaction-status.json"))
-			if err != nil || getOf(listOf(failures)[0], "status") != "answer-send-failed" {
+			if err != nil || jsondoc.Get(jsondoc.List(failures)[0], "status") != "answer-send-failed" {
 				t.Fatal("original delivery failure was not retained", failures, err)
 			}
 		})
@@ -398,7 +399,7 @@ func TestDevinQuestionWithoutOriginalChannelCannotSucceed(t *testing.T) {
 	directory, _, _ := devinPermissionFixture(t, definition.HandlerGate, true)
 	body, _ := json.Marshal(devinOriginalQuestion("original-tool", "Original?"))
 	var out, errout bytes.Buffer
-	if code := devinToolPermission([]string{directory, ""}, bytes.NewReader(body), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 2 || getOf(decodeTestJSON(t, out.String()), "decision") != "block" || !strings.Contains(errout.String(), "original invocation endpoint") {
+	if code := devinToolPermission([]string{directory, ""}, bytes.NewReader(body), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 2 || jsondoc.Get(decodeTestJSON(t, out.String()), "decision") != "block" || !strings.Contains(errout.String(), "original invocation endpoint") {
 		t.Fatal("missing original question channel returned empty success", code, out.String(), errout.String())
 	}
 	if _, err := os.Stat(nativePendingPath(directory)); !errors.Is(err, os.ErrNotExist) {
@@ -515,9 +516,9 @@ func TestDevinParallelHookQuestionsKeepOriginalAnswers(t *testing.T) {
 			t.Fatal("original parallel answer was not delivered", err)
 		}
 		result := awaitDevinHook(t, original.done)
-		answers := getOf(getOf(getOf(decodeTestJSON(t, result.out), "hookSpecificOutput"), "updatedInput"), "answers")
+		answers := jsondoc.Get(jsondoc.Get(jsondoc.Get(decodeTestJSON(t, result.out), "hookSpecificOutput"), "updatedInput"), "answers")
 		want := []any{"North, dock", "Blue box"}[original.choice-1]
-		if result.code != 0 || !proofcodec.ValuesEqual(getOf(getOf(answers, original.text), "selected"), []any{want}) || len(objectOrEmpty(answers)) != 2 {
+		if result.code != 0 || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(answers, original.text), "selected"), []any{want}) || len(jsondoc.Object(answers)) != 2 {
 			t.Fatal("parallel tool consumed a different original answer", result)
 		}
 		requireAnswerReceipt(t, candidate, "delivered")
@@ -527,24 +528,24 @@ func TestDevinParallelHookQuestionsKeepOriginalAnswers(t *testing.T) {
 func TestDevinMultiSelectKeepsOptionsAndCustomTextSeparate(t *testing.T) {
 	f := newDevinQuestionFixture(t, definition.HandlerGate, true)
 	input := devinOriginalQuestion("original-tool", "Choose several?")
-	questions := listOf(getOf(input["tool_input"], "questions"))
-	objectOrEmpty(questions[0])["multi_select"] = true
+	questions := jsondoc.List(jsondoc.Get(input["tool_input"], "questions"))
+	jsondoc.Object(questions[0])["multi_select"] = true
 	done := f.start(input, nil)
 	record := f.pending("original-tool", "pending")
 	changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		if !strings.Contains(form.Message, "Choose several?") {
 			t.Fatal("original multi-select question changed", form.Message)
 		}
 		const content = `{"option_1_1":true,"option_1_2":true,"option_1_2-text_1":"  note\ntext  ","choice_2":"1","choice_2-text_2":""}`
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":` + content + `}`)}, form)
+		return answerForm(t, form, json.RawMessage(`{"action":"accept","content":`+content+`}`))
 	}, nil)
 	if err != nil || !changed || !f.client.deliverOneAnswer() {
 		t.Fatal(changed, err)
 	}
 	result := awaitDevinHook(t, done)
-	answer := getOf(getOf(getOf(getOf(decodeTestJSON(t, result.out), "hookSpecificOutput"), "updatedInput"), "answers"), "Choose several?")
-	if result.code != 0 || !proofcodec.ValuesEqual(answer, map[string]any{"selected": []any{"North, dock", "Blue box"}, "custom_text": "  note\ntext  "}) || !proofcodec.ValuesEqual(getOf(getOf(record, "tool_input"), "questions"), questions) {
+	answer := jsondoc.Get(jsondoc.Get(jsondoc.Get(jsondoc.Get(decodeTestJSON(t, result.out), "hookSpecificOutput"), "updatedInput"), "answers"), "Choose several?")
+	if result.code != 0 || !jsondoc.ValuesEqual(answer, map[string]any{"selected": []any{"North, dock", "Blue box"}, "custom_text": "  note\ntext  "}) || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(record, "tool_input"), "questions"), questions) {
 		t.Fatal("original multi-select or custom text changed", result, record)
 	}
 }
@@ -553,7 +554,7 @@ func TestDevinEndedInvocationCannotHoldHookQuestion(t *testing.T) {
 	f := newDevinQuestionFixture(t, definition.HandlerDevelopmentBatch, false)
 	f.stop.Do(func() { close(f.client.answerStop) })
 	result := awaitDevinHook(t, f.start(devinOriginalQuestion("original-tool", "Original?"), nil))
-	if result.code != 2 || getOf(decodeTestJSON(t, result.out), "decision") != "block" {
+	if result.code != 2 || jsondoc.Get(decodeTestJSON(t, result.out), "decision") != "block" {
 		t.Fatal("ended invocation accepted another question", result)
 	}
 	if records, err := readNativePendings(f.job); err != nil || len(records) != 0 {
@@ -673,14 +674,14 @@ func TestNativeHookAndACPPermissionShareOneAnswerOwner(t *testing.T) {
 	if err != nil || len(records) != 2 {
 		t.Fatal("ACP and hook did not share original pending evidence", records, err)
 	}
-	permission, err := prepareNativeAnswerTest(t, nativeHeldQuestion{f.job, objectOrEmpty(records[0])}, nativeSelection{Choice: 1})
+	permission, err := prepareNativeAnswerTest(t, nativeHeldQuestion{f.job, jsondoc.Object(records[0])}, nativeSelection{Choice: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := submitNativeAnswer(permission, "original-host"); err != nil || !f.client.deliverOneAnswer() {
 		t.Fatal("original ACP permission was not delivered", err)
 	}
-	if getOf(decodeTestJSON(t, f.sent.String()), "id") != "original-acp-frame" {
+	if jsondoc.Get(decodeTestJSON(t, f.sent.String()), "id") != "original-acp-frame" {
 		t.Fatal("permission reached a different native connection", f.sent.String())
 	}
 	select {
@@ -708,7 +709,7 @@ func TestDevinQuestionCommandWritesOfficialHookReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(objectOrEmpty(request), "engine")
+	delete(jsondoc.Object(request), "engine")
 	if err := writeAtomicJSON(filepath.Join(f.job, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +737,7 @@ func TestDevinQuestionCommandWritesOfficialHookReply(t *testing.T) {
 		t.Fatal("original hook command did not finish")
 	}
 	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"answers":{"Original?":{"selected":["Blue box"]},"Optional note?":{"selected":["No note"]}}}}}`
-	if !proofcodec.ValuesEqual(decodeTestJSON(t, out.String()), decodeTestJSON(t, want)) || errout.Len() != 0 {
+	if !jsondoc.ValuesEqual(decodeTestJSON(t, out.String()), decodeTestJSON(t, want)) || errout.Len() != 0 {
 		t.Fatal("original command stdout differs from official hook contract", out.String(), errout.String())
 	}
 	requireAnswerReceipt(t, candidate, "delivered")
@@ -755,14 +756,14 @@ func TestDevinOptionalQuestionKeepsExplicitSkip(t *testing.T) {
 	}
 	changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
 		// The optional second question is explicitly left unanswered on the same form.
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{"choice_1":"1","choice_1-text_1":""}}`)}, value.(*Form))
+		return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"accept","content":{"choice_1":"1","choice_1-text_1":""}}`))
 	}, nil)
 	if err != nil || !changed || !f.client.deliverOneAnswer() {
 		t.Fatal("explicit optional skip lost the original answer", changed, err)
 	}
 	result := awaitDevinHook(t, done)
 	want := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"answers":{"Original demo?":{"selected":["North, dock"]}}}}}`
-	if result.code != 0 || !proofcodec.ValuesEqual(decodeTestJSON(t, result.out), decodeTestJSON(t, want)) {
+	if result.code != 0 || !jsondoc.ValuesEqual(decodeTestJSON(t, result.out), decodeTestJSON(t, want)) {
 		t.Fatal("skipped optional question acquired an inferred answer", result)
 	}
 	requireAnswerReceipt(t, candidate, "delivered")

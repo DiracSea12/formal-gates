@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,7 +19,6 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 func mixedDecisionFixture(t *testing.T) (string, *app.Application, app.Run, IO) {
@@ -65,7 +65,7 @@ func TestWorkflowAutomaticReviewLeavesCancellationInConversation(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		fields := form.RequestedSchema["properties"].(map[string]any)
 		required := form.RequestedSchema["required"].([]string)
 		if len(fields) != 3 || len(required) != 0 {
@@ -122,7 +122,7 @@ func TestWorkflowAutomaticReviewResumesRequestedResetWindow(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		fields := form.RequestedSchema["properties"].(map[string]any)
 		required := form.RequestedSchema["required"].([]string)
 		const resetChoice = "decision-000003-choice"
@@ -155,7 +155,7 @@ func TestWorkflowMixedDecisionsUseOneAtomicResponse(t *testing.T) {
 			forms := 0
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				properties := form.RequestedSchema["properties"].(map[string]any)
 				const abortChoice = "decision-000003-choice"
 				if len(properties) != 4 || len(form.Questions) != 1 || form.Questions[0].Choice != abortChoice ||
@@ -260,7 +260,7 @@ func TestWorkflowMixedDecisionUsesSelectedConfigurationEffects(t *testing.T) {
 						t.Fatal("the changed configuration was not applied", before.Revision, err)
 					}
 				}
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action, form.Content = "accept", mustJSON(t, map[string]any{workflowReviewField(0): false, workflowReviewField(1): false, "decision-000003-choice": scenario.choice})
 				return nil
 			}
@@ -401,7 +401,7 @@ func TestWorkflowRecoveryAndRequestedContinuationShareResponse(t *testing.T) {
 	forms := 0
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stderr: io.Discard, nativeForm: func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -447,7 +447,7 @@ func TestWorkflowRequirementCandidateIncludesOtherPendingDecisions(t *testing.T)
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stderr: io.Discard, replyRoot: root, userReply: &workflowUserReply{}, owner: &app.OwnerBinding{Session: "requirement-decisions"}}
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{"note": "本次一次决定"}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -500,7 +500,7 @@ func TestWorkflowProposedContinuationIncludesRecoveryAndReplaysOriginal(t *testi
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stderr: io.Discard, replyRoot: root, userReply: &workflowUserReply{}, owner: &app.OwnerBinding{Session: "continuation-decisions"}}
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{"note": "一次决定继续与恢复"}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -547,7 +547,7 @@ func TestWorkflowSelectedControlIncludesOtherPendingKinds(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -596,7 +596,7 @@ func TestWorkflowMixedDecisionRejectsChangedOriginalOption(t *testing.T) {
 		if _, _, err := f.SubmitConversationControl(host.Call{}, selected); err != nil {
 			t.Fatal(err)
 		}
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", mustJSON(t, map[string]any{workflowReviewField(0): false, workflowReviewField(1): false, "decision-000003-choice": "decline"})
 		return nil
 	}
@@ -658,7 +658,7 @@ func TestWorkflowPlanDecisionIncludesIndependentControl(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -766,7 +766,7 @@ func TestWorkflowDeclinedBoundRevisionSettlesWithOtherDecisions(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{"note": "本次保留当前需求"}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -808,7 +808,7 @@ func TestWorkflowAdoptedFindingRevisionOffersOnlyItsAdoption(t *testing.T) {
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: context.Background(), Stderr: io.Discard, replyRoot: root, userReply: &workflowUserReply{}, owner: &app.OwnerBinding{Session: "adopted-revision"}}
 	var offered [][]string
 	streams.nativeForm = func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field != "note" {
 				offered = append(offered, raw.(map[string]any)["enumNames"].([]string))
@@ -873,7 +873,7 @@ func TestWorkflowRevisionAndPendingContinuationUseOriginalFacts(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{"note": "采用修订并继续产品审"}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {
@@ -920,7 +920,7 @@ func TestWorkflowProposedContinuationIncludesBoundRequirementMaterials(t *testin
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]string{"note": "使用已展示材料并继续产品审"}
 		for field, raw := range form.RequestedSchema["properties"].(map[string]any) {
 			if field == "note" {

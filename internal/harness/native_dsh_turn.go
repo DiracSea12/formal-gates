@@ -10,7 +10,7 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 const nativeSessionEventsFile = "session-events.jsonl"
@@ -28,17 +28,17 @@ type dshTurn struct {
 	usage    []any
 }
 
-func (t dshTurn) id() string { return textOf(t.number) }
+func (t dshTurn) id() string { return jsondoc.Text(t.number) }
 
 func (t dshTurn) failure() *nativeTurnError {
-	logged := getOf(t.end, "error")
-	message, _ := getOf(logged, "message").(string)
-	if getOf(t.end, "kind") != "error" || message == "" || !proofcodec.ValuesEqual(getOf(t.reply, "code"), -32603) || getOf(t.reply, "message") != "Internal error: turn failed: "+message {
+	logged := jsondoc.Get(t.end, "error")
+	message, _ := jsondoc.Get(logged, "message").(string)
+	if jsondoc.Get(t.end, "kind") != "error" || message == "" || !jsondoc.ValuesEqual(jsondoc.Get(t.reply, "code"), -32603) || jsondoc.Get(t.reply, "message") != "Internal error: turn failed: "+message {
 		return nil
 	}
 	var class definition.FailureClass
 	var err error
-	switch getOf(logged, "code") {
+	switch jsondoc.Get(logged, "code") {
 	case "MALFORMED_RESPONSE":
 		class = definition.FailureAgentRecoverable
 		err = &modelOutputError{prefix: "DSH", output: message}
@@ -65,40 +65,40 @@ func dshCommittedTurns(directory, session string) ([]dshTurn, error) {
 		if err != nil {
 			return err
 		}
-		data := getOf(event, "data")
+		data := jsondoc.Get(event, "data")
 		if kind == dshClaimEvent {
-			number := getOf(data, "turn")
-			input, _ := getOf(data, "inputId").(string)
-			content, ok := getOf(data, "content").([]any)
-			if !ok || !isIntegerLiteral(number) || input == "" || inputs[input] || turnIDs[textOf(number)] ||
+			number := jsondoc.Get(data, "turn")
+			input, _ := jsondoc.Get(data, "inputId").(string)
+			content, ok := jsondoc.Get(data, "content").([]any)
+			if !ok || !isIntegerLiteral(number) || input == "" || inputs[input] || turnIDs[jsondoc.Text(number)] ||
 				len(turns) != 0 && turns[len(turns)-1].end == nil {
 				return fmt.Errorf("DSH_BINDING: native inbox claims do not match their original turns")
 			}
 			inputs[input] = true
-			turnIDs[textOf(number)] = true
+			turnIDs[jsondoc.Text(number)] = true
 			if len(turns) != 0 {
 				turns[len(turns)-1].usage = nil
 			}
 			turns = append(turns, dshTurn{number: number, inputID: input, content: content})
 			return nil
 		}
-		if len(turns) == 0 || !proofcodec.ValuesEqual(turns[len(turns)-1].number, getOf(data, "turn")) {
+		if len(turns) == 0 || !jsondoc.ValuesEqual(turns[len(turns)-1].number, jsondoc.Get(data, "turn")) {
 			return nil
 		}
 		current := &turns[len(turns)-1]
 		switch kind {
 		case "turn/end":
-			reason := getOf(data, "reason")
+			reason := jsondoc.Get(data, "reason")
 			if current.end != nil {
-				return &blockedError{message: "DSH_RESULT: turn was not completed: " + textOf(reason)}
+				return &blockedError{message: "DSH_RESULT: turn was not completed: " + jsondoc.Text(reason)}
 			}
 			current.end = reason
 		case "assistant/message", "assistant/attempt":
 			if kind == "assistant/message" && current.end != nil {
 				return fmt.Errorf("DSH_RESULT: message after turn ended")
 			}
-			if usage, ok := getOf(data, "usage").(map[string]any); ok && (kind == "assistant/message" || len(usage) != 0) {
-				current.usage = append(current.usage, map[string]any{"turn": current.number, "step": getOf(data, "step"), "event": kind, "usage": usage})
+			if usage, ok := jsondoc.Get(data, "usage").(map[string]any); ok && (kind == "assistant/message" || len(usage) != 0) {
+				current.usage = append(current.usage, map[string]any{"turn": current.number, "step": jsondoc.Get(data, "step"), "event": kind, "usage": usage})
 			}
 		}
 		return nil
@@ -126,28 +126,28 @@ func dshTurns(directory, session string, request, acknowledgement any) ([]dshTur
 	if err != nil {
 		return nil, err
 	}
-	prompt, _ := getOf(request, "prompt").(string)
+	prompt, _ := jsondoc.Get(request, "prompt").(string)
 	var pending any
 	var pendingClaim *dshTurn
 	var opened bool
 	var resumeID any
 	matched := 0
 	if err := forEachNativeEvent(directory, func(frame any) error {
-		outgoing := getOf(frame, "request")
-		switch getOf(outgoing, "method") {
+		outgoing := jsondoc.Get(frame, "request")
+		switch jsondoc.Get(outgoing, "method") {
 		case acpResumeMethod:
-			params := acpResumeParams(session, resolveNativePath(nativeSelectionString(getOf(request, "workspace"))), []any{})
+			params := acpResumeParams(session, resolveNativePath(nativeSelectionString(jsondoc.Get(request, "workspace"))), []any{})
 			if continuation == nil || resumeID != nil || opened ||
-				getOf(outgoing, "id") == nil || !proofcodec.ValuesEqual(getOf(outgoing, "params"), params) {
+				jsondoc.Get(outgoing, "id") == nil || !jsondoc.ValuesEqual(jsondoc.Get(outgoing, "params"), params) {
 				return fmt.Errorf("DSH_BINDING: original ACP resume differs from its issued continuation")
 			}
-			resumeID = getOf(outgoing, "id")
+			resumeID = jsondoc.Get(outgoing, "id")
 			return nil
 		case "session/prompt":
-			if pending != nil || getOf(outgoing, "id") == nil || !opened {
+			if pending != nil || jsondoc.Get(outgoing, "id") == nil || !opened {
 				return fmt.Errorf("DSH_BINDING: original ACP prompt has no available acknowledged session")
 			}
-			pending = getOf(outgoing, "id")
+			pending = jsondoc.Get(outgoing, "id")
 			if matched != 0 {
 				previous := turns[matched-1]
 				failure := previous.failure()
@@ -157,7 +157,7 @@ func dshTurns(directory, session string, request, acknowledgement any) ([]dshTur
 				prompt = nativeRetryPrompt("DSH", previous.id(), failure.Error())
 			}
 			params := acpPromptParams(session, prompt)
-			if !proofcodec.ValuesEqual(getOf(outgoing, "params"), params) {
+			if !jsondoc.ValuesEqual(jsondoc.Get(outgoing, "params"), params) {
 				return fmt.Errorf("DSH_BINDING: original ACP input differs from the issued prompt")
 			}
 			if matched == len(turns) {
@@ -170,7 +170,7 @@ func dshTurns(directory, session string, request, acknowledgement any) ([]dshTur
 					return err
 				}
 			}
-			if !proofcodec.ValuesEqual(current.content, params["prompt"]) && !(prompt == "" && len(listOf(current.content)) == 0) {
+			if !jsondoc.ValuesEqual(current.content, params["prompt"]) && !(prompt == "" && len(jsondoc.List(current.content)) == 0) {
 				return fmt.Errorf("DSH_BINDING: original claimed input differs from the ACP request")
 			}
 			if matched != 0 {
@@ -180,23 +180,23 @@ func dshTurns(directory, session string, request, acknowledgement any) ([]dshTur
 			matched++
 			return nil
 		}
-		if isLiveMethod(getOf(frame, "method")) {
+		if isLiveMethod(jsondoc.Get(frame, "method")) {
 			return nil
 		}
-		if !opened && getOf(frame, "error") == nil && acknowledgement != nil && proofcodec.ValuesEqual(acknowledgement, getOf(frame, "result")) {
-			opened = continuation == nil || resumeID != nil && proofcodec.ValuesEqual(resumeID, getOf(frame, "id"))
+		if !opened && jsondoc.Get(frame, "error") == nil && acknowledgement != nil && jsondoc.ValuesEqual(acknowledgement, jsondoc.Get(frame, "result")) {
+			opened = continuation == nil || resumeID != nil && jsondoc.ValuesEqual(resumeID, jsondoc.Get(frame, "id"))
 		}
-		if pending == nil || !proofcodec.ValuesEqual(pending, getOf(frame, "id")) {
+		if pending == nil || !jsondoc.ValuesEqual(pending, jsondoc.Get(frame, "id")) {
 			return nil
 		}
 		pending = nil
 		if pendingClaim == nil {
 			return nil
 		}
-		if failure := getOf(frame, "error"); failure != nil {
+		if failure := jsondoc.Get(frame, "error"); failure != nil {
 			pendingClaim.reply = failure
 		} else {
-			pendingClaim.reply = getOf(frame, "result")
+			pendingClaim.reply = jsondoc.Get(frame, "result")
 		}
 		pendingClaim = nil
 		return nil
@@ -214,17 +214,17 @@ func dshAcknowledgedTurns(directory, session string, source any) ([]dshTurn, map
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	turns, err := dshTurns(directory, session, request, getOf(start, "acknowledgement"))
+	turns, err := dshTurns(directory, session, request, jsondoc.Get(start, "acknowledgement"))
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	last := turns[len(turns)-1]
-	if getOf(start, "identity") != session || getOf(source, "sessionId") != session ||
-		getOf(source, "inputId") != last.inputID || !proofcodec.ValuesEqual(getOf(source, "turn"), last.number) ||
-		getOf(last.reply, "stopReason") != "end_turn" {
+	if jsondoc.Get(start, "identity") != session || jsondoc.Get(source, "sessionId") != session ||
+		jsondoc.Get(source, "inputId") != last.inputID || !jsondoc.ValuesEqual(jsondoc.Get(source, "turn"), last.number) ||
+		jsondoc.Get(last.reply, "stopReason") != "end_turn" {
 		return nil, nil, nil, &blockedError{message: "DSH_BINDING: committed result does not match its original ACP prompt"}
 	}
-	return turns, objectOrEmpty(getOf(start, "selection")), request, nil
+	return turns, jsondoc.Object(jsondoc.Get(start, "selection")), request, nil
 }
 
 func dshReadTurn(operation workflow.ExecutionOperation, fact workflow.ExecutionObservation, _ ExecutionServices) (workflow.ExecutionObservation, error) {
@@ -232,14 +232,14 @@ func dshReadTurn(operation workflow.ExecutionOperation, fact workflow.ExecutionO
 	if err != nil {
 		return fact, err
 	}
-	session, _ := getOf(identity, "identity").(string)
+	session, _ := jsondoc.Get(identity, "identity").(string)
 	if session == "" {
 		return fact, fmt.Errorf("DSH_BINDING: native session acknowledgement differs")
 	}
-	if err := checkACPSelection(request, getOf(identity, "selection"), "DSH_BINDING: original model selection differs"); err != nil {
+	if err := checkACPSelection(request, jsondoc.Get(identity, "selection"), "DSH_BINDING: original model selection differs"); err != nil {
 		return fact, err
 	}
-	turns, err := dshTurns(operation.Directory, session, request, getOf(identity, "acknowledgement"))
+	turns, err := dshTurns(operation.Directory, session, request, jsondoc.Get(identity, "acknowledgement"))
 	if err != nil {
 		return fact, err
 	}
@@ -263,13 +263,13 @@ func dshReadTurn(operation workflow.ExecutionOperation, fact workflow.ExecutionO
 }
 
 func dshToolTurn(directory string, metadata json.RawMessage, expectedTurn string) (string, error) {
-	value, decodeErr := decodeNativeJSON(metadata)
+	value, decodeErr := jsondoc.Decode(metadata)
 	if expectedTurn != "" {
 		if decodeErr != nil {
 			return "", decodeErr
 		}
-		turn := getOf(getOf(value, nativeToolTurnMetadata), "turn")
-		if turn == nil || textOf(turn) != expectedTurn {
+		turn := jsondoc.Get(jsondoc.Get(value, nativeToolTurnMetadata), "turn")
+		if turn == nil || jsondoc.Text(turn) != expectedTurn {
 			return "", nil
 		}
 		return expectedTurn, nil
@@ -284,9 +284,9 @@ func dshToolTurn(directory string, metadata json.RawMessage, expectedTurn string
 	if decodeErr != nil {
 		return "", decodeErr
 	}
-	claim := getOf(value, nativeToolTurnMetadata)
+	claim := jsondoc.Get(value, nativeToolTurnMetadata)
 	for _, key := range []string{"sessionId", "inputId", "turn"} {
-		if getOf(claim, key) == nil || !proofcodec.ValuesEqual(getOf(claim, key), getOf(source, key)) {
+		if jsondoc.Get(claim, key) == nil || !jsondoc.ValuesEqual(jsondoc.Get(claim, key), jsondoc.Get(source, key)) {
 			return "", fmt.Errorf("DSH_BINDING: semantic tool call differs from its original inbox claim")
 		}
 	}
@@ -299,18 +299,18 @@ func dshToolTurn(directory string, metadata json.RawMessage, expectedTurn string
 		return "", err
 	}
 	if continuation != nil {
-		current := dshTurn{number: getOf(source, "turn"), inputID: nativeSelectionString(getOf(source, "inputId"))}
+		current := dshTurn{number: jsondoc.Get(source, "turn"), inputID: nativeSelectionString(jsondoc.Get(source, "inputId"))}
 		if err := dshFollowingClaim(continuation, current); err != nil {
 			return "", err
 		}
 	}
-	return textOf(getOf(source, "turn")), nil
+	return jsondoc.Text(jsondoc.Get(source, "turn")), nil
 }
 
 func (s *acpSession) dshTurn(services ExecutionServices) error {
 	response, err := s.turn()
 	ctx := context.Background()
-	canContinue := services.TurnBoundary != nil && getOf(s.dispatch.request, "engine") != nil
+	canContinue := services.TurnBoundary != nil && jsondoc.Get(s.dispatch.request, "engine") != nil
 	var prior string
 	for err != nil {
 		directory := s.dispatch.directory
@@ -342,10 +342,10 @@ func (s *acpSession) dshTurn(services ExecutionServices) error {
 				return nil
 			}
 			claim, err := readJSONFile(filepath.Join(directory, "native-source.json"))
-			if err != nil || getOf(claim, "sessionId") != s.identity || !isIntegerLiteral(getOf(claim, "turn")) {
+			if err != nil || jsondoc.Get(claim, "sessionId") != s.identity || !isIntegerLiteral(jsondoc.Get(claim, "turn")) {
 				return err
 			}
-			next := textOf(getOf(claim, "turn"))
+			next := jsondoc.Text(jsondoc.Get(claim, "turn"))
 			if next == prior {
 				return nil
 			}
@@ -379,7 +379,7 @@ func dshUnverifiedPromptError(err error) error {
 // of megabytes on a long turn, and the whole turn is never held in memory.
 func forEachSessionEvent(directory string, identity any, handle func(record map[string]any) error) error {
 	return forEachEventLine(filepath.Join(directory, nativeSessionEventsFile), func(path, line string) error {
-		value, err := decodeNativeJSON([]byte(line))
+		value, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			return fmt.Errorf("invalid JSON in %s: %w", path, err)
 		}
@@ -387,7 +387,7 @@ func forEachSessionEvent(directory string, identity any, handle func(record map[
 		if !ok {
 			return fmt.Errorf("invalid event record in %s: not a JSON object", path)
 		}
-		if !proofcodec.ValuesEqual(record["sessionId"], identity) {
+		if !jsondoc.ValuesEqual(record["sessionId"], identity) {
 			return &blockedError{message: "BINDING: mixed session evidence"}
 		}
 		return handle(record)

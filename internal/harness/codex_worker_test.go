@@ -18,6 +18,8 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestCodexParentDeclaresTheWorkerInCanonicalToolFormat(t *testing.T) {
@@ -25,8 +27,8 @@ func TestCodexParentDeclaresTheWorkerInCanonicalToolFormat(t *testing.T) {
 	if parent["type"] != "namespace" || child["type"] != "function" || child["name"] != "worker" {
 		t.Fatal("the native parent requires consistent canonical tool declarations")
 	}
-	fields := getOf(child["inputSchema"], "properties")
-	if getOf(getOf(fields, "arguments"), "type") != "object" || !hostEvidenceEqual(getOf(getOf(fields, "operation"), "enum"), []string{"workspace", "submit", "input", "run_command"}) {
+	fields := jsondoc.Get(child["inputSchema"], "properties")
+	if jsondoc.Get(jsondoc.Get(fields, "arguments"), "type") != "object" || !hostEvidenceEqual(jsondoc.Get(jsondoc.Get(fields, "operation"), "enum"), []string{"workspace", "submit", "input", "run_command"}) {
 		t.Fatal("the registered worker declaration lost the original tool operations")
 	}
 }
@@ -46,12 +48,12 @@ func codexWorkerFixture(t *testing.T, handler string, grant *host.ExecutionGrant
 	if err != nil {
 		t.Fatal(err)
 	}
-	operation.Workspace = textOf(getOf(request, "workspace"))
+	operation.Workspace = jsondoc.Text(jsondoc.Get(request, "workspace"))
 	operation.ReadOnly, err = worker.ReadOnly(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := objectOrEmpty(getOf(request, "engine"))
+	engine := jsondoc.Object(jsondoc.Get(request, "engine"))
 	if err := decodeValue(engine["workerMaterial"], &operation.Material); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +63,7 @@ func codexWorkerFixture(t *testing.T, handler string, grant *host.ExecutionGrant
 	}
 	operation.Material.ReadOnly, operation.Material.Digest = operation.ReadOnly, definition.Digest(material)
 	engine["execution"], engine["workerMaterial"] = operation.Ref, operation.Material
-	signed := objectOrEmpty(request)
+	signed := jsondoc.Object(request)
 	signed["model"], signed["reasoning_effort"], signed["read_only"] = operation.Choice.Model, operation.Choice.ReasoningEffort, operation.ReadOnly
 	signed["prompt"] = "Perform the issued duty."
 	if grant != nil {
@@ -110,11 +112,11 @@ func workerReplyContent(t *testing.T, reply *nativeReply, err error, success boo
 		t.Fatal("worker lost its native reply", err)
 	}
 	result := reply.payload["result"]
-	items := listOf(getOf(result, "contentItems"))
-	if getOf(result, "success") != success || len(items) != 1 || getOf(items[0], "type") != "inputText" {
+	items := jsondoc.List(jsondoc.Get(result, "contentItems"))
+	if jsondoc.Get(result, "success") != success || len(items) != 1 || jsondoc.Get(items[0], "type") != "inputText" {
 		t.Fatal("unexpected original dynamic tool response", result)
 	}
-	return textOf(getOf(items[0], "text"))
+	return jsondoc.Text(jsondoc.Get(items[0], "text"))
 }
 
 func registeredWorkerParent(ctx context.Context, op workflow.ExecutionOperation, child host.Invocation, services ExecutionServices) *codexParent {
@@ -145,8 +147,8 @@ func TestCodexWorkerRejectsMissingToolIdentityAtTheProtocol(t *testing.T) {
 			t.Fatal(err)
 		}
 		response := decodeTestJSON(t, wire.String())
-		if getOf(response, "id") != field || getOf(response, "result") != nil ||
-			intOf(getOf(getOf(response, "error"), "code")) != nativeUnsupportedMethod || reads.Load() != 0 {
+		if jsondoc.Get(response, "id") != field || jsondoc.Get(response, "result") != nil ||
+			intOf(jsondoc.Get(jsondoc.Get(response, "error"), "code")) != nativeUnsupportedMethod || reads.Load() != 0 {
 			t.Fatal("incomplete identity reached a worker", field, wire.String(), reads.Load())
 		}
 	}
@@ -207,7 +209,7 @@ func TestCodexWorkerBindsTheRegisteredChildAndRecoversItsSubmission(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, err := NativeWorkerResultEvidence(host.Codex, operation.Directory, objectOrEmpty(captured), services)
+	evidence, err := NativeWorkerResultEvidence(host.Codex, operation.Directory, jsondoc.Object(captured), services)
 	if err != nil || evidence.Identity != ref.Session || string(evidence.Answer) != `{"findings":[]}` || len(semanticAdmissionFacts(t, operation.Directory)) != 1 {
 		t.Fatal("original child submission could not be recovered", err)
 	}
@@ -298,12 +300,12 @@ func TestCodexWorkerRejectsNonObjectFieldBeforeHoldingInput(t *testing.T) {
 		t.Fatal("invalid input produced an answer", err)
 	}
 	response := decodeTestJSON(t, wire.String())
-	result := getOf(response, "result")
-	items := listOf(getOf(result, "contentItems"))
-	if getOf(response, "id") != "question-frame" || getOf(result, "success") != false || len(items) != 1 || getOf(items[0], "type") != "inputText" {
+	result := jsondoc.Get(response, "result")
+	items := jsondoc.List(jsondoc.Get(result, "contentItems"))
+	if jsondoc.Get(response, "id") != "question-frame" || jsondoc.Get(result, "success") != false || len(items) != 1 || jsondoc.Get(items[0], "type") != "inputText" {
 		t.Fatal("missing error on the original child call", response)
 	}
-	if message := textOf(getOf(items[0], "text")); !strings.Contains(message, "path") || !strings.Contains(message, "object") {
+	if message := jsondoc.Text(jsondoc.Get(items[0], "text")); !strings.Contains(message, "path") || !strings.Contains(message, "object") {
 		t.Fatal("missing field and expected format", message)
 	}
 }
@@ -416,7 +418,7 @@ func testCodexWorkerInput(t *testing.T, advancing host.Call, writeErr error) {
 		if n := reads.Load(); n != 1 {
 			t.Errorf("before the main conversation answered, got %d worker reads, want one", n)
 		}
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		if form.Message != "Select the original input" {
 			return fmt.Errorf("worker form changed")
 		}
@@ -439,9 +441,9 @@ func testCodexWorkerInput(t *testing.T, advancing host.Call, writeErr error) {
 			wantStatus = "invalidated"
 			break
 		}
-		response, decodeErr := decodeNativeJSON(wire.Bytes())
-		if err != nil || decodeErr != nil || getOf(response, "id") != "question-frame" ||
-			getOf(getOf(response, "result"), "success") != true || !strings.Contains(wire.String(), "two") {
+		response, decodeErr := jsondoc.Decode(wire.Bytes())
+		if err != nil || decodeErr != nil || jsondoc.Get(response, "id") != "question-frame" ||
+			jsondoc.Get(jsondoc.Get(response, "result"), "success") != true || !strings.Contains(wire.String(), "two") {
 			t.Fatal("missing original child answer", wire.String(), err, decodeErr)
 		}
 	case <-ctx.Done():
@@ -452,7 +454,7 @@ func testCodexWorkerInput(t *testing.T, advancing host.Call, writeErr error) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pending) == 1 && getOf(pending[0], "status") == wantStatus {
+		if len(pending) == 1 && jsondoc.Get(pending[0], "status") == wantStatus {
 			break
 		}
 		if ctx.Err() != nil {
@@ -475,7 +477,7 @@ func TestHostWorkerInputRejectsTurnCompletedWhileWaiting(t *testing.T) {
 			return err
 		}
 		_, err = file.WriteString(creationRecord("event_msg", map[string]string{"type": "task_complete", "turn_id": ref.Turn}))
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", json.RawMessage(`{"choice":"one"}`)
 		return errors.Join(err, file.Close())
 	}

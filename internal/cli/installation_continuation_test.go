@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -19,7 +20,6 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func TestInstalledRunContinuesAfterRejectedReinstallUntilCancellation(t *testing.T) {
@@ -64,7 +64,7 @@ func TestInstalledRunContinuesAfterRejectedReinstallUntilCancellation(t *testing
 	if err := json.Unmarshal(supervisorBytes, &recorded); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(recorded)
+	digest, err := jsondoc.CanonicalDigest(recorded)
 	if err != nil {
 		t.Fatal(err)
 	}

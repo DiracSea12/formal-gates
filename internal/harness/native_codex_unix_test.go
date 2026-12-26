@@ -35,7 +35,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	engineWorkflow "formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -116,11 +116,11 @@ func TestCodexRPCPeer(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
-		if resolveNativePath(textOf(getOf(request, "workspace"))) != resolveNativePath(cwd) {
+		if resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace"))) != resolveNativePath(cwd) {
 			panic("native hook directory belongs to another workspace")
 		}
-		peer.WorkerMaterial = textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
-		workflowRequest = objectOrEmpty(request)
+		peer.WorkerMaterial = jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
+		workflowRequest = jsondoc.Object(request)
 	} else if args[3] != peer.ToolArgument {
 		panic(fmt.Sprintf("native hook argument differs: %s != %s", args[3], peer.ToolArgument))
 	}
@@ -140,7 +140,7 @@ func TestCodexRPCPeer(t *testing.T) {
 		os.Stdout.Write(append(line, '\n'))
 	}
 	reply := func(frame any, result any) {
-		emit(map[string]any{"id": getOf(frame, "id"), "result": result})
+		emit(map[string]any{"id": jsondoc.Get(frame, "id"), "result": result})
 	}
 	reader := bufio.NewReader(os.Stdin)
 	readMessage := func() (any, error) {
@@ -152,7 +152,7 @@ func TestCodexRPCPeer(t *testing.T) {
 			return nil, err
 		}
 		log.Write(line)
-		return decodeNativeJSON(line)
+		return jsondoc.Decode(line)
 	}
 	read := func() any {
 		value, err := readMessage()
@@ -162,13 +162,13 @@ func TestCodexRPCPeer(t *testing.T) {
 		return value
 	}
 	check := func(got, want any) {
-		if !proofcodec.ValuesEqual(got, want) {
-			panic(fmt.Sprintf("native input differs: %s != %s", textOf(got), textOf(want)))
+		if !jsondoc.ValuesEqual(got, want) {
+			panic(fmt.Sprintf("native input differs: %s != %s", jsondoc.Text(got), jsondoc.Text(want)))
 		}
 	}
 	frame := read()
-	check(getOf(frame, "method"), "initialize")
-	check(getOf(frame, "params"), map[string]any{"clientInfo": map[string]any{"name": "formal-gates", "title": "Formal Gates", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}})
+	check(jsondoc.Get(frame, "method"), "initialize")
+	check(jsondoc.Get(frame, "params"), map[string]any{"clientInfo": map[string]any{"name": "formal-gates", "title": "Formal Gates", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}})
 	reply(frame, map[string]any{"userAgent": "codex-cli/0.154.0", "codexHome": os.Getenv("CODEX_HOME"), "platformFamily": "unix", "platformOs": "macos"})
 	frame = read()
 	check(frame, map[string]any{"method": "initialized", "params": map[string]any{}})
@@ -183,17 +183,17 @@ func TestCodexRPCPeer(t *testing.T) {
 		os.Exit(0)
 	}
 	frame = read()
-	method := getOf(frame, "method")
+	method := jsondoc.Get(frame, "method")
 	if workflow {
-		params := objectOrEmpty(getOf(frame, "params"))
+		params := jsondoc.Object(jsondoc.Get(frame, "params"))
 		check(params["cwd"], cwd)
 		peer.ThreadParams = params
 	} else {
-		check(getOf(frame, "params"), peer.ThreadParams)
+		check(jsondoc.Get(frame, "params"), peer.ThreadParams)
 	}
-	thread := codexPeerID(peer.Workspace + textOf(peer.TurnParams))
+	thread := codexPeerID(peer.Workspace + jsondoc.Text(peer.TurnParams))
 	if workflow {
-		thread = codexPeerID(cwd + fmt.Sprint(os.Getpid()) + textOf(peer.ThreadParams))
+		thread = codexPeerID(cwd + fmt.Sprint(os.Getpid()) + jsondoc.Text(peer.ThreadParams))
 	}
 	historyPath := func(id string) string {
 		return filepath.Join(os.Getenv("CODEX_HOME"), id+".json")
@@ -203,19 +203,19 @@ func TestCodexRPCPeer(t *testing.T) {
 	}
 	var declaredTools []any
 	var history []string
-	if proofcodec.ValuesEqual(method, "thread/resume") {
-		thread = textOf(peer.ThreadParams["threadId"])
+	if jsondoc.ValuesEqual(method, "thread/resume") {
+		thread = jsondoc.Text(peer.ThreadParams["threadId"])
 		historyRaw, err := os.ReadFile(historyPath(thread))
 		if err != nil || peer.Mode == "auth" {
 			message := "peer reports stored thread missing"
 			if peer.Mode == "auth" {
 				message = "authentication required"
 			}
-			emit(map[string]any{"id": getOf(frame, "id"), "error": map[string]any{"code": -32000, "message": message, "data": map[string]any{"threadId": thread}}})
+			emit(map[string]any{"id": jsondoc.Get(frame, "id"), "error": map[string]any{"code": -32000, "message": message, "data": map[string]any{"threadId": thread}}})
 			os.Exit(0)
 		}
 		json.Unmarshal(historyRaw, &history)
-		if getOf(frame, "params").(map[string]any)["dynamicTools"] != nil {
+		if jsondoc.Get(frame, "params").(map[string]any)["dynamicTools"] != nil {
 			panic("resume cannot replace native tool declarations")
 		}
 		body, err := os.ReadFile(toolPath(thread))
@@ -232,10 +232,10 @@ func TestCodexRPCPeer(t *testing.T) {
 			if peer.Mode == "auth" {
 				message = "authentication required"
 			}
-			emit(map[string]any{"id": getOf(frame, "id"), "error": map[string]any{"code": -32000, "message": message, "data": map[string]any{"cwd": cwd}}})
+			emit(map[string]any{"id": jsondoc.Get(frame, "id"), "error": map[string]any{"code": -32000, "message": message, "data": map[string]any{"cwd": cwd}}})
 			os.Exit(0)
 		}
-		declaredTools = listOf(getOf(getOf(frame, "params"), "dynamicTools"))
+		declaredTools = jsondoc.List(jsondoc.Get(jsondoc.Get(frame, "params"), "dynamicTools"))
 		body, err := json.Marshal(declaredTools)
 		if err != nil {
 			panic(err)
@@ -271,10 +271,10 @@ func TestCodexRPCPeer(t *testing.T) {
 	for key, value := range peer.Configuration {
 		configuration[key] = value
 	}
-	if proofcodec.ValuesEqual(peer.ThreadParams["sandbox"], "read-only") && peer.Mode != "writable_review" {
+	if jsondoc.ValuesEqual(peer.ThreadParams["sandbox"], "read-only") && peer.Mode != "writable_review" {
 		configuration["sandbox"] = map[string]any{"type": "readOnly"}
 	}
-	configuration["model"] = getOrOf(peer.ThreadParams, "model", peer.Configuration["model"])
+	configuration["model"] = jsondoc.GetOr(peer.ThreadParams, "model", peer.Configuration["model"])
 	if peer.Mode == "selection" {
 		configuration["model"] = "wrong-model"
 	}
@@ -289,39 +289,39 @@ func TestCodexRPCPeer(t *testing.T) {
 		os.Exit(0)
 	}
 	frame = read()
-	check(getOf(frame, "method"), "turn/start")
+	check(jsondoc.Get(frame, "method"), "turn/start")
 	expected := map[string]any{}
 	for k, v := range peer.TurnParams {
 		expected[k] = v
 	}
 	expected["threadId"] = thread
 	if workflow {
-		expected = objectOrEmpty(getOf(frame, "params"))
+		expected = jsondoc.Object(jsondoc.Get(frame, "params"))
 		check(expected["threadId"], thread)
 	} else {
-		check(getOf(frame, "params"), expected)
+		check(jsondoc.Get(frame, "params"), expected)
 	}
-	if getOf(getOf(frame, "params"), "outputSchema") != nil {
+	if jsondoc.Get(jsondoc.Get(frame, "params"), "outputSchema") != nil {
 		panic("native worker must submit via its declared semantic tool")
 	}
-	turn := codexPeerID(thread + textOf(expected) + fmt.Sprint(len(history)))
+	turn := codexPeerID(thread + jsondoc.Text(expected) + fmt.Sprint(len(history)))
 	reply(frame, map[string]any{"turn": map[string]any{"id": turn, "items": []any{}, "status": "inProgress"}})
 	// Persist the original prompt immediately: interrupt/transport close leaves
 	// this context available to the next native thread/resume process.
-	prompt := textOf(getOf(listOf(expected["input"])[0], "text"))
+	prompt := jsondoc.Text(jsondoc.Get(jsondoc.List(expected["input"])[0], "text"))
 	history = append(history, prompt)
 	historyRaw, _ := json.Marshal(history)
 	os.WriteFile(historyPath(originalThread), historyRaw, 0o644)
 	for i, reverse := range peer.Reverse {
-		params := objectOrEmpty(getOf(reverse, "params"))
+		params := jsondoc.Object(jsondoc.Get(reverse, "params"))
 		params["threadId"] = thread
 		params["turnId"] = turn
 		ident := fmt.Sprintf("question-%d", i)
-		emit(map[string]any{"id": ident, "method": getOf(reverse, "method"), "params": params})
+		emit(map[string]any{"id": ident, "method": jsondoc.Get(reverse, "method"), "params": params})
 		answered := read()
-		check(getOf(answered, "id"), ident)
-		check(getOf(answered, "result"), peer.Replies[i])
-		emit(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": thread, "turnId": turn, "item": map[string]any{"type": "commandExecution", "id": getOf(params, "itemId"), "command": "echo", "cwd": cwd, "status": "completed", "commandActions": []any{}}, "completedAtMs": 1}})
+		check(jsondoc.Get(answered, "id"), ident)
+		check(jsondoc.Get(answered, "result"), peer.Replies[i])
+		emit(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": thread, "turnId": turn, "item": map[string]any{"type": "commandExecution", "id": jsondoc.Get(params, "itemId"), "command": "echo", "cwd": cwd, "status": "completed", "commandActions": []any{}}, "completedAtMs": 1}})
 	}
 	holdTurn := func() {
 		if err := os.WriteFile(filepath.Join(peer.Config, "held-turn"), []byte(thread+"\n"+turn), 0600); err != nil {
@@ -337,8 +337,8 @@ func TestCodexRPCPeer(t *testing.T) {
 		}
 	}
 	closeThread := func(request any) {
-		check(getOf(request, "method"), "thread/unsubscribe")
-		check(getOf(request, "params"), map[string]any{"threadId": thread})
+		check(jsondoc.Get(request, "method"), "thread/unsubscribe")
+		check(jsondoc.Get(request, "params"), map[string]any{"threadId": thread})
 		reply(request, map[string]any{})
 		line, err := reader.ReadBytes('\n')
 		if len(line) != 0 {
@@ -349,8 +349,8 @@ func TestCodexRPCPeer(t *testing.T) {
 		}
 	}
 	interruptTurn := func(request any) {
-		check(getOf(request, "method"), "turn/interrupt")
-		check(getOf(request, "params"), map[string]any{"threadId": thread, "turnId": turn})
+		check(jsondoc.Get(request, "method"), "turn/interrupt")
+		check(jsondoc.Get(request, "params"), map[string]any{"threadId": thread, "turnId": turn})
 		reply(request, map[string]any{})
 	}
 	if peer.Mode == "workflow-disconnected" || peer.Mode == "workflow-held" {
@@ -361,8 +361,8 @@ func TestCodexRPCPeer(t *testing.T) {
 	}
 	if peer.Mode == "steer" || peer.Mode == "steer-unacknowledged" || workflowRetry && peer.MessageText != "" {
 		frame = read()
-		check(getOf(frame, "method"), "turn/steer")
-		check(getOf(frame, "params"), map[string]any{"threadId": thread, "expectedTurnId": turn, "input": []any{map[string]any{"type": "text", "text": peer.MessageText, "text_elements": []any{}}}})
+		check(jsondoc.Get(frame, "method"), "turn/steer")
+		check(jsondoc.Get(frame, "params"), map[string]any{"threadId": thread, "expectedTurnId": turn, "input": []any{map[string]any{"type": "text", "text": peer.MessageText, "text_elements": []any{}}}})
 		if peer.Mode != "steer-unacknowledged" {
 			reply(frame, map[string]any{"turnId": turn})
 		}
@@ -393,10 +393,10 @@ func TestCodexRPCPeer(t *testing.T) {
 			panic("native continuation repeated the original task from its start")
 		}
 		check(material.ReadOnly, workflowRequest["read_only"])
-		ref := getOf(getOf(workflowRequest, "engine"), "workerMaterial")
-		check(input.Pending.ActionID, getOf(ref, "actionId"))
-		check(input.Pending.AttemptID, getOf(ref, "attemptId"))
-		check(material.ReadOnly, getOf(ref, "readOnly"))
+		ref := jsondoc.Get(jsondoc.Get(workflowRequest, "engine"), "workerMaterial")
+		check(input.Pending.ActionID, jsondoc.Get(ref, "actionId"))
+		check(input.Pending.AttemptID, jsondoc.Get(ref, "attemptId"))
+		check(material.ReadOnly, jsondoc.Get(ref, "readOnly"))
 		var sandbox any
 		if material.ReadOnly {
 			sandbox = "read-only"
@@ -433,7 +433,7 @@ func TestCodexRPCPeer(t *testing.T) {
 				emit(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": thread, "turn": failure}})
 				frame = read()
 				if index == definition.BusinessAttemptLimit {
-					if getOf(frame, "method") == "turn/interrupt" {
+					if jsondoc.Get(frame, "method") == "turn/interrupt" {
 						interruptTurn(frame)
 						var err error
 						frame, err = readMessage()
@@ -446,16 +446,16 @@ func TestCodexRPCPeer(t *testing.T) {
 						closeThread(frame)
 						return
 					}
-					if getOf(frame, "method") == "thread/unsubscribe" {
+					if jsondoc.Get(frame, "method") == "thread/unsubscribe" {
 						closeThread(frame)
 						return
 					}
 				}
-				check(getOf(frame, "method"), "turn/start")
-				prompt = "Continue the original task from its current progress. If its context has a ruling section, follow it. Codex turn " + turn + " failed with this original error:\nModelOutput: CODEX_OUTPUT: " + textOf(diagnostic)
+				check(jsondoc.Get(frame, "method"), "turn/start")
+				prompt = "Continue the original task from its current progress. If its context has a ruling section, follow it. Codex turn " + turn + " failed with this original error:\nModelOutput: CODEX_OUTPUT: " + jsondoc.Text(diagnostic)
 				next := maps.Clone(expected)
 				next["input"] = []any{map[string]any{"type": "text", "text": prompt}}
-				check(getOf(frame, "params"), next)
+				check(jsondoc.Get(frame, "params"), next)
 				turn = codexPeerID(thread + prompt)
 				history = append(history, prompt)
 				recordRollout("event_msg", map[string]any{"type": "task_started", "turn_id": turn})
@@ -521,18 +521,18 @@ func TestCodexRPCPeer(t *testing.T) {
 	if status == "completed" && peer.Mode != "bad_json" && peer.Mode != "commentary" {
 		var semanticSchema any
 		for _, tool := range declaredTools {
-			if getOf(tool, "name") == nativeSemanticTool {
-				semanticSchema = getOf(tool, "inputSchema")
+			if jsondoc.Get(tool, "name") == nativeSemanticTool {
+				semanticSchema = jsondoc.Get(tool, "inputSchema")
 			}
 		}
-		if getOf(semanticSchema, "type") != "object" {
+		if jsondoc.Get(semanticSchema, "type") != "object" {
 			panic("semantic tool was not declared")
 		}
 		emit(map[string]any{"id": "semantic-submit", "method": "item/tool/call", "params": map[string]any{"threadId": thread, "turnId": turn, "callId": "semantic-submit", "tool": nativeSemanticTool, "arguments": answer}})
 		accepted := read()
-		check(getOf(accepted, "id"), "semantic-submit")
-		if getOf(getOf(accepted, "result"), "success") != true {
-			panic("semantic submission rejected: " + textOf(accepted))
+		check(jsondoc.Get(accepted, "id"), "semantic-submit")
+		if jsondoc.Get(jsondoc.Get(accepted, "result"), "success") != true {
+			panic("semantic submission rejected: " + jsondoc.Text(accepted))
 		}
 	}
 	text := []byte("Completed the semantic tool submission.")
@@ -565,11 +565,11 @@ func TestCodexRPCPeer(t *testing.T) {
 		recordRollout("event_msg", map[string]any{"type": "task_complete", "turn_id": turn})
 		cumulativeOutput := len(text)
 		for _, line := range bytes.Split(bytes.TrimSpace(body), []byte{'\n'}) {
-			record, err := decodeNativeJSON(line)
+			record, err := jsondoc.Decode(line)
 			if err != nil {
 				panic(err)
 			}
-			cumulativeOutput += intOf(getOf(getOf(getOf(record, "payload"), "usage"), "output_tokens"))
+			cumulativeOutput += intOf(jsondoc.Get(jsondoc.Get(jsondoc.Get(record, "payload"), "usage"), "output_tokens"))
 		}
 		usage["total"] = map[string]any{"inputTokens": len(strings.Join(history, "")), "cachedInputTokens": 0, "outputTokens": cumulativeOutput, "reasoningOutputTokens": 0, "totalTokens": len(strings.Join(history, "")) + cumulativeOutput}
 	}
@@ -603,11 +603,11 @@ func (s *codexScenario) useIssuedExecution(t *testing.T, operation engineWorkflo
 	if err != nil || !bytes.Equal(original, operation.Request) || definition.Digest(original) != operation.RequestDigest {
 		t.Fatal("fixture runner request differs from its issued operation", err)
 	}
-	request, err := decodeNativeJSON(original)
+	request, err := jsondoc.Decode(original)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.issued, s.request, s.directory = operation, objectOrEmpty(request), operation.Directory
+	s.issued, s.request, s.directory = operation, jsondoc.Object(request), operation.Directory
 }
 
 func (s *codexScenario) environment() []string {
@@ -692,7 +692,7 @@ func (s *codexScenario) configurePeerInputs(t *testing.T) {
 	s.peer.Config = s.config
 	commands := nativeCommands(s.request)
 	var material *worker.Material
-	if path := nativeSelectionString(getOf(getOf(getOf(codexPlain(t, s.request), "engine"), "workerMaterial"), "path")); path != "" {
+	if path := nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(codexPlain(t, s.request), "engine"), "workerMaterial"), "path")); path != "" {
 		if body, err := os.ReadFile(path); err == nil {
 			var original worker.Material
 			if json.Unmarshal(body, &original) == nil {
@@ -787,22 +787,22 @@ func TestCodexNativeLargeFramePreservesExactParameters(t *testing.T) {
 	}
 	var turnFrame []byte
 	for _, line := range bytes.Split(bytes.TrimSpace(rpc), []byte{'\n'}) {
-		frame, err := decodeNativeJSON(line)
+		frame, err := jsondoc.Decode(line)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if getOf(frame, "method") != "turn/start" {
+		if jsondoc.Get(frame, "method") != "turn/start" {
 			continue
 		}
 		if turnFrame != nil {
 			t.Fatal("native work was duplicated")
 		}
 		turnFrame = line
-		params, err := codexTurnParameters(s.request, textOf(source["identity"]))
+		params, err := codexTurnParameters(s.request, jsondoc.Text(source["identity"]))
 		if err != nil {
 			t.Fatal(err)
 		}
-		expected, err := json.Marshal(map[string]any{"id": getOf(frame, "id"), "method": "turn/start", "params": params})
+		expected, err := json.Marshal(map[string]any{"id": jsondoc.Get(frame, "id"), "method": "turn/start", "params": params})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -814,11 +814,11 @@ func TestCodexNativeLargeFramePreservesExactParameters(t *testing.T) {
 		t.Fatalf("fixture frame is not large: %d", len(turnFrame))
 	}
 	answer, err := readJSONFile(filepath.Join(s.directory, "answer.json"))
-	if err != nil || !proofcodec.ValuesEqual(answer, domain) {
+	if err != nil || !jsondoc.ValuesEqual(answer, domain) {
 		t.Fatalf("large input changed semantic answer: %v %v", answer, err)
 	}
 	observed, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, observed) {
+	if err != nil || !jsondoc.ValuesEqual(source, observed) {
 		t.Fatalf("large input recovery lost original source: %v %v", observed, err)
 	}
 	repeated, err := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
@@ -939,15 +939,15 @@ func TestCodexManagedToolsRetainIssuedFactsAfterProcessLoss(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		threadRequest := getOf(value, "thread_request")
-		registered := listOf(getOf(threadRequest, "dynamicTools"))
-		if getOf(getOf(threadRequest, "config"), "bypass_hook_trust") != true || getOf(threadRequest, "sandbox") != "read-only" ||
-			len(registered) != 2 || getOf(registered[0], "name") != nativeWorkspaceTool || getOf(registered[1], "name") != nativeSemanticTool ||
-			len(objectOrEmpty(getOf(registered[1], "inputSchema"))) <= 1 {
+		threadRequest := jsondoc.Get(value, "thread_request")
+		registered := jsondoc.List(jsondoc.Get(threadRequest, "dynamicTools"))
+		if jsondoc.Get(jsondoc.Get(threadRequest, "config"), "bypass_hook_trust") != true || jsondoc.Get(threadRequest, "sandbox") != "read-only" ||
+			len(registered) != 2 || jsondoc.Get(registered[0], "name") != nativeWorkspaceTool || jsondoc.Get(registered[1], "name") != nativeSemanticTool ||
+			len(jsondoc.Object(jsondoc.Get(registered[1], "inputSchema"))) <= 1 {
 			t.Fatalf("issued read-only execution lost its native tool registration: %v", value)
 		}
-		thread, _ := getOf(value, "threadId").(string)
-		turn, _ := getOf(value, "turnId").(string)
+		thread, _ := jsondoc.Get(value, "threadId").(string)
+		turn, _ := jsondoc.Get(value, "turnId").(string)
 		if thread == "" || turn == "" {
 			t.Fatalf("native registration does not identify an acknowledged turn: %v", value)
 		}
@@ -1024,7 +1024,7 @@ func TestCodexManagedToolsRetainIssuedFactsAfterProcessLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := intOf(getOf(process, "pid"))
+	pid := intOf(jsondoc.Get(process, "pid"))
 	if pid <= 0 || pid == os.Getpid() {
 		t.Fatalf("invalid supervisor identity: %v", process)
 	}
@@ -1092,7 +1092,7 @@ func TestCodexManagedToolsRetainIssuedFactsAfterProcessLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	available := declaredWorkspaceActions(listOf(getOf(getOf(registration, "thread_request"), "dynamicTools"))[0])
+	available := declaredWorkspaceActions(jsondoc.List(jsondoc.Get(jsondoc.Get(registration, "thread_request"), "dynamicTools"))[0])
 	s.peer.Replies = []any{reply(string(read), true), reply("action 从 "+strings.Join(available, "、")+" 中选一个", false)}
 	s.save(t)
 	running := observe(replacement)
@@ -1147,19 +1147,19 @@ func TestCodexNativeEvidenceRecoveryAndIndependentExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source["provider"] != "codex" || getOf(source, "identity") == "" || proofcodec.ValuesEqual(source["identity"], getOf(getOf(source, "native_result"), "id")) {
+	if source["provider"] != "codex" || jsondoc.Get(source, "identity") == "" || jsondoc.ValuesEqual(source["identity"], jsondoc.Get(jsondoc.Get(source, "native_result"), "id")) {
 		t.Fatalf("source: %v", source)
 	}
 	if _, err := codexVerifySource(s.directory, source, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	if proofcodec.ValuesEqual(getOf(getOf(source, "usage_evidence"), "last"), nil) || !proofcodec.ValuesEqual(getOf(source, "selection"), map[string]any{"model": "peer-model", "reasoning_effort": "high"}) {
+	if jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(source, "usage_evidence"), "last"), nil) || !jsondoc.ValuesEqual(jsondoc.Get(source, "selection"), map[string]any{"model": "peer-model", "reasoning_effort": "high"}) {
 		t.Fatalf("usage/selection: %v", source)
 	}
 	logPath := filepath.Join(s.config, "rpc.jsonl")
 	firstLog := readBytes(t, logPath)
 	recovered, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+	if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 		t.Fatalf("recovery %v: %v", err, recovered)
 	}
 	secondLog := readBytes(t, logPath)
@@ -1170,7 +1170,7 @@ func TestCodexNativeEvidenceRecoveryAndIndependentExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstPrompt := textOf(getOf(listOf(getOf(getOf(firstSource, "turn_request"), "input"))[0], "text"))
+	firstPrompt := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.Get(firstSource, "turn_request"), "input"))[0], "text"))
 	if firstPrompt != "original prompt" {
 		t.Fatal("the original turn did not receive exactly the original prompt")
 	}
@@ -1186,33 +1186,33 @@ func TestCodexNativeEvidenceRecoveryAndIndependentExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if independent["identity"] == source["identity"] || proofcodec.ValuesEqual(independent["native_turn"], source["native_turn"]) {
+	if independent["identity"] == source["identity"] || jsondoc.ValuesEqual(independent["native_turn"], source["native_turn"]) {
 		t.Fatalf("independent execution reused original identity: %v", independent)
 	}
 	if _, err := codexVerifySource(s.directory, independent, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(independent["selection"], map[string]any{"model": "another-model", "reasoning_effort": "low"}) {
+	if !jsondoc.ValuesEqual(independent["selection"], map[string]any{"model": "another-model", "reasoning_effort": "low"}) {
 		t.Fatalf("independent selection: %v", independent["selection"])
 	}
 	independentSource, err := readJSONFile(filepath.Join(s.directory, "native-source.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	independentPrompt := textOf(getOf(listOf(getOf(getOf(independentSource, "turn_request"), "input"))[0], "text"))
+	independentPrompt := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.Get(independentSource, "turn_request"), "input"))[0], "text"))
 	if independentPrompt != "independent prompt" {
 		t.Fatal("the independent execution did not receive exactly its prompt")
 	}
 	answer, err := readJSONFile(filepath.Join(s.directory, "answer.json"))
-	if err != nil || getOf(answer, "summary") != independentPrompt {
+	if err != nil || jsondoc.Get(answer, "summary") != independentPrompt {
 		t.Fatalf("independent execution saw another prompt: %v %v", answer, err)
 	}
-	if proofcodec.ValuesEqual(source["usage_evidence"], independent["usage_evidence"]) {
+	if jsondoc.ValuesEqual(source["usage_evidence"], independent["usage_evidence"]) {
 		t.Fatal("usage did not follow original input")
 	}
 	secondExecutionLog := readBytes(t, logPath)
 	recovered, err = codexNative.reconcile(originalDirectory, map[string]any{"exit_code": 0}, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, recovered) || !bytes.Equal(secondExecutionLog, readBytes(t, logPath)) {
+	if err != nil || !jsondoc.ValuesEqual(source, recovered) || !bytes.Equal(secondExecutionLog, readBytes(t, logPath)) {
 		t.Fatal("new execution changed or replayed the original result", err)
 	}
 }
@@ -1236,15 +1236,15 @@ func TestCodexNativePermissionAndDefaultSelection(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					configuration := getOf(getOf(source, "selection_evidence"), "configuration")
+					configuration := jsondoc.Get(jsondoc.Get(source, "selection_evidence"), "configuration")
 					wantSandbox := policy.sandbox
 					if role == "review" {
 						wantSandbox = "readOnly"
 					}
-					if !proofcodec.ValuesEqual(getOf(getOf(configuration, "sandbox"), "type"), wantSandbox) || !proofcodec.ValuesEqual(getOf(configuration, "approvalPolicy"), policy.approval) || !proofcodec.ValuesEqual(getOf(configuration, "approvalsReviewer"), policy.reviewer) {
+					if !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(configuration, "sandbox"), "type"), wantSandbox) || !jsondoc.ValuesEqual(jsondoc.Get(configuration, "approvalPolicy"), policy.approval) || !jsondoc.ValuesEqual(jsondoc.Get(configuration, "approvalsReviewer"), policy.reviewer) {
 						t.Fatalf("native permissions differ: %v", configuration)
 					}
-					if !proofcodec.ValuesEqual(source["selection"], map[string]any{"model": "peer-default", "reasoning_effort": "medium"}) {
+					if !jsondoc.ValuesEqual(source["selection"], map[string]any{"model": "peer-default", "reasoning_effort": "medium"}) {
 						t.Fatalf("native defaults differ: %v", source["selection"])
 					}
 					log, err := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
@@ -1252,17 +1252,17 @@ func TestCodexNativePermissionAndDefaultSelection(t *testing.T) {
 						t.Fatal(err)
 					}
 					for _, line := range bytes.Split(bytes.TrimSpace(log), []byte{'\n'}) {
-						frame, err := decodeNativeJSON(line)
+						frame, err := jsondoc.Decode(line)
 						if err != nil {
 							t.Fatal(err)
 						}
-						params := getOf(frame, "params")
-						if getOf(params, "approvalPolicy") != nil || getOf(params, "approvalsReviewer") != nil || getOf(params, "model") != nil || getOf(params, "effort") != nil || proofcodec.ValuesEqual(getOf(params, "sandbox"), "workspace-write") {
+						params := jsondoc.Get(frame, "params")
+						if jsondoc.Get(params, "approvalPolicy") != nil || jsondoc.Get(params, "approvalsReviewer") != nil || jsondoc.Get(params, "model") != nil || jsondoc.Get(params, "effort") != nil || jsondoc.ValuesEqual(jsondoc.Get(params, "sandbox"), "workspace-write") {
 							t.Fatalf("unrequested override: %v", frame)
 						}
 					}
 					observed, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(source, observed) {
+					if err != nil || !jsondoc.ValuesEqual(source, observed) {
 						t.Fatalf("permission/default recovery: %v %v", observed, err)
 					}
 					after, err := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
@@ -1324,7 +1324,7 @@ func TestCodexNativeProbeAndNativeErrors(t *testing.T) {
 		s := newCodexScenario(t)
 		s.peer.Mode = "probe"
 		source, err := s.execute(t)
-		if err != nil || getOf(source["initialize"], "userAgent") != "codex-cli/0.154.0" || len(objectOrEmpty(source["selection"])) != 0 || !proofcodec.ValuesEqual(source["model_calls"], 0) || nativePeerTurns(t, s) != 0 {
+		if err != nil || jsondoc.Get(source["initialize"], "userAgent") != "codex-cli/0.154.0" || len(jsondoc.Object(source["selection"])) != 0 || !jsondoc.ValuesEqual(source["model_calls"], 0) || nativePeerTurns(t, s) != 0 {
 			t.Fatalf("probe %v %v", source, err)
 		}
 	})
@@ -1342,7 +1342,7 @@ func TestCodexNativeProbeAndNativeErrors(t *testing.T) {
 			want := map[string]any{"code": -32000, "message": test.message, "data": map[string]any{"cwd": s.workspace}}
 			found := false
 			if err := forEachNativeEvent(s.directory, func(event any) error {
-				if proofcodec.ValuesEqual(getOf(event, "error"), want) {
+				if jsondoc.ValuesEqual(jsondoc.Get(event, "error"), want) {
 					found = true
 				}
 				return nil
@@ -1388,16 +1388,16 @@ func TestCodexNativeParallelIsolation(t *testing.T) {
 			t.Fatalf("%d: %v", i, err)
 		}
 	}
-	if proofcodec.ValuesEqual(sources[0]["identity"], sources[1]["identity"]) || proofcodec.ValuesEqual(sources[0]["native_turn"], sources[1]["native_turn"]) {
+	if jsondoc.ValuesEqual(sources[0]["identity"], sources[1]["identity"]) || jsondoc.ValuesEqual(sources[0]["native_turn"], sources[1]["native_turn"]) {
 		t.Fatal("parallel invocations shared native identity")
 	}
 	for i, s := range scenarios {
 		source, err := codexObserve(s.directory, ExecutionServices{})
-		if err != nil || !proofcodec.ValuesEqual(source, sources[i]) {
+		if err != nil || !jsondoc.ValuesEqual(source, sources[i]) {
 			t.Fatalf("parallel recovery %d: %v", i, err)
 		}
-		configuration := getOf(getOf(source, "selection_evidence"), "configuration")
-		if !proofcodec.ValuesEqual(getOf(configuration, "approvalPolicy"), s.peer.Configuration["approvalPolicy"]) || !proofcodec.ValuesEqual(getOf(configuration, "approvalsReviewer"), s.peer.Configuration["approvalsReviewer"]) || !proofcodec.ValuesEqual(getOf(getOf(configuration, "sandbox"), "type"), "readOnly") {
+		configuration := jsondoc.Get(jsondoc.Get(source, "selection_evidence"), "configuration")
+		if !jsondoc.ValuesEqual(jsondoc.Get(configuration, "approvalPolicy"), s.peer.Configuration["approvalPolicy"]) || !jsondoc.ValuesEqual(jsondoc.Get(configuration, "approvalsReviewer"), s.peer.Configuration["approvalsReviewer"]) || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(configuration, "sandbox"), "type"), "readOnly") {
 			t.Fatalf("parallel permissions %d: %v", i, configuration)
 		}
 	}
@@ -1410,8 +1410,8 @@ func waitCodexPending(t *testing.T, directory, id string) map[string]any {
 		records, err := readNativePendings(directory)
 		if err == nil {
 			for _, record := range records {
-				if proofcodec.ValuesEqual(getOf(record, "request_id"), id) && proofcodec.ValuesEqual(getOf(record, "status"), "pending") {
-					return objectOrEmpty(record)
+				if jsondoc.ValuesEqual(jsondoc.Get(record, "request_id"), id) && jsondoc.ValuesEqual(jsondoc.Get(record, "status"), "pending") {
+					return jsondoc.Object(record)
 				}
 			}
 		}
@@ -1445,7 +1445,7 @@ func TestCodexNativeInteractionReplies(t *testing.T) {
 		id := fmt.Sprintf("question-%d", i)
 		pending := waitCodexPending(t, s.directory, id)
 
-		if proofcodec.ValuesEqual(getOf(pending, "method"), "item/tool/requestUserInput") && !proofcodec.ValuesEqual(pending["questions"], getOf(s.peer.Reverse[i], "params").(map[string]any)["questions"]) {
+		if jsondoc.ValuesEqual(jsondoc.Get(pending, "method"), "item/tool/requestUserInput") && !jsondoc.ValuesEqual(pending["questions"], jsondoc.Get(s.peer.Reverse[i], "params").(map[string]any)["questions"]) {
 			t.Fatal("original questions were changed")
 		}
 		var errout bytes.Buffer
@@ -1461,7 +1461,7 @@ func TestCodexNativeInteractionReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, record := range records {
-		if getOf(record, "status") != "delivered" {
+		if jsondoc.Get(record, "status") != "delivered" {
 			t.Fatalf("not delivered: %v", record)
 		}
 	}
@@ -1502,8 +1502,8 @@ func TestCodexNativeSupervisorAndInterrupt(t *testing.T) {
 				ready := false
 				for time.Now().Before(deadline) {
 					source, err := readJSONFile(filepath.Join(s.directory, "native-source.json"))
-					if err == nil && getOf(source, "turnId") != nil {
-						if _, err = os.Stat(textOf(getOf(getOf(source, "thread"), "path"))); err == nil {
+					if err == nil && jsondoc.Get(source, "turnId") != nil {
+						if _, err = os.Stat(jsondoc.Text(jsondoc.Get(jsondoc.Get(source, "thread"), "path"))); err == nil {
 							ready = true
 							break
 						}
@@ -1530,10 +1530,10 @@ func TestCodexNativeSupervisorAndInterrupt(t *testing.T) {
 					t.Fatal("interrupted turn succeeded")
 				}
 				detail, err := readJSONFile(filepath.Join(s.directory, "native-error.json"))
-				if err != nil || !strings.Contains(textOf(getOf(detail, "error")), "interrupted") {
+				if err != nil || !strings.Contains(jsondoc.Text(jsondoc.Get(detail, "error")), "interrupted") {
 					t.Fatalf("interrupt: %v %v %s", detail, err, errout.String())
 				}
-				receipt = map[string]any{"exit_code": command.ProcessState.ExitCode(), "error": getOf(detail, "error")}
+				receipt = map[string]any{"exit_code": command.ProcessState.ExitCode(), "error": jsondoc.Get(detail, "error")}
 				log, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
 				if !bytes.Contains(log, []byte(`"method":"turn/interrupt"`)) {
 					t.Fatal("original native turn was not interrupted")
@@ -1544,15 +1544,15 @@ func TestCodexNativeSupervisorAndInterrupt(t *testing.T) {
 				}
 				receipt = readReceipt(t, s.directory)
 				if mode == "complete" {
-					if !proofcodec.ValuesEqual(receipt["exit_code"], 0) {
+					if !jsondoc.ValuesEqual(receipt["exit_code"], 0) {
 						t.Fatalf("receipt: %v", receipt)
 					}
 					source, err := settleNativeReceipt(s.directory, receipt)
-					if err != nil || getOf(source, "status") != "PASS" {
+					if err != nil || jsondoc.Get(source, "status") != "PASS" {
 						t.Fatalf("receipt source %v %v", source, err)
 					}
 				} else {
-					if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+					if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 						t.Fatalf("cancel receipt: %v", receipt)
 					}
 					if _, err := settleNativeReceipt(s.directory, receipt); err == nil {
@@ -1565,9 +1565,9 @@ func TestCodexNativeSupervisorAndInterrupt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				prompt := textOf(getOf(listOf(getOf(getOf(source, "turn_request"), "input"))[0], "text"))
-				history, err := readJSONFile(textOf(getOf(getOf(source, "thread"), "path")))
-				if err != nil || !proofcodec.ValuesEqual(history, []any{prompt}) {
+				prompt := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.Get(source, "turn_request"), "input"))[0], "text"))
+				history, err := readJSONFile(jsondoc.Text(jsondoc.Get(jsondoc.Get(source, "thread"), "path")))
+				if err != nil || !jsondoc.ValuesEqual(history, []any{prompt}) {
 					t.Fatalf("interruption lost the original native input: %v, %v", history, err)
 				}
 				logPath := filepath.Join(s.config, "rpc.jsonl")
@@ -1586,14 +1586,14 @@ func TestCodexNativeSupervisorAndInterrupt(t *testing.T) {
 func TestCodexNativeCaptureAndEvidence(t *testing.T) {
 	s := newCodexScenario(t)
 	t.Setenv("CODEX_PERMISSION_PROFILE", "")
-	t.Setenv("PATH", filepath.Dir(textOf(getOf(getOf(getOf(s.request, "binding"), "launch"), "executable"))))
+	t.Setenv("PATH", filepath.Dir(jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(s.request, "binding"), "launch"), "executable"))))
 	t.Setenv("HOME", s.home)
 	t.Setenv("CODEX_HOME", s.config)
 	binding, err := codexPaths.capture()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(binding, s.request["binding"]) {
+	if !jsondoc.ValuesEqual(binding, s.request["binding"]) {
 		t.Fatalf("candidate capture differs: %v", binding)
 	}
 	source, err := s.execute(t)
@@ -1619,9 +1619,9 @@ func TestCodexNativePeerRejectsWrongLaunchInputs(t *testing.T) {
 			s := newCodexScenario(t)
 			s.runtime = binary
 			s.save(t)
-			binding := objectOrEmpty(s.request["binding"])
-			launch := objectOrEmpty(binding["launch"])
-			wrapper := textOf(launch["executable"])
+			binding := jsondoc.Object(s.request["binding"])
+			launch := jsondoc.Object(binding["launch"])
+			wrapper := jsondoc.Text(launch["executable"])
 			quote := func(value string) string {
 				return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 			}
@@ -1668,7 +1668,7 @@ func TestCodexNativePeerRejectsWrongLaunchInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 				source, err := readJSONFile(filepath.Join(s.directory, "source.json"))
-				if err != nil || getOf(source, "provider") != "codex" {
+				if err != nil || jsondoc.Get(source, "provider") != "codex" {
 					t.Fatalf("valid native source: %v %v", source, err)
 				}
 				if _, err := codexVerifySource(s.directory, source, ExecutionServices{}); err != nil {
@@ -1718,7 +1718,7 @@ func TestCodexSupplementaryMessageSteersOriginalTurnAndRetainsUnacknowledgedOutc
 			var claimedThread string
 			var receipts []engineWorkflow.TaskMessageDelivery
 			services := ExecutionServices{AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
-				if directory != scenario.directory || !proofcodec.ValuesEqual(request, codexPlain(t, scenario.request)) {
+				if directory != scenario.directory || !jsondoc.ValuesEqual(request, codexPlain(t, scenario.request)) {
 					t.Errorf("admission differs from original request: %s %v", directory, request)
 				}
 				return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -1743,7 +1743,7 @@ func TestCodexSupplementaryMessageSteersOriginalTurnAndRetainsUnacknowledgedOutc
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(receipts) != 1 || getOf(source, "identity") != claimedThread {
+			if len(receipts) != 1 || jsondoc.Get(source, "identity") != claimedThread {
 				t.Fatalf("delivery facts=%+v source=%v", receipts, source)
 			}
 			expected := "ACCEPTED"
@@ -1770,7 +1770,7 @@ func codexPlain(t *testing.T, value any) any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := decodeNativeJSON(body)
+	plain, err := jsondoc.Decode(body)
 	if err != nil {
 		t.Fatal(err)
 	}

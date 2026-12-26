@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // The print-mode peer omits effort from init and reports the current setting
@@ -89,7 +89,7 @@ read.on('line',line=>{
 				}
 				return
 			}
-			if err != nil || nativeSelectionString(getOf(getOf(source, "selection"), "reasoning_effort")) != test.applied {
+			if err != nil || nativeSelectionString(jsondoc.Get(jsondoc.Get(source, "selection"), "reasoning_effort")) != test.applied {
 				t.Fatalf("applied effort was not admitted: %v, %v", source, err)
 			}
 			if strings.Count(wire, `"type":"user"`) != 1 || strings.Contains(wire, `"subtype":"get_settings"`) != (test.requested != "") {
@@ -106,7 +106,7 @@ read.on('line',line=>{
 				t.Fatal(err)
 			}
 			recovered, err := claudeNative.reconcile(dir, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(source, recovered) || readTestFile(t, frames) != wire {
+			if err != nil || !jsondoc.ValuesEqual(source, recovered) || readTestFile(t, frames) != wire {
 				t.Fatalf("recovery changed or repeated the native selection: %v, %v", recovered, err)
 			}
 		})

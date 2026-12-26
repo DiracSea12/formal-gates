@@ -30,6 +30,7 @@ import (
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -127,7 +128,7 @@ func TestEveryPlatformShowsTheBodyBeforeTheSameShortForm(t *testing.T) {
 		opened := 0
 		streams := IO{Application: testDependencies(), Services: testExecutionServices(), nativeCall: &host.Call{Provider: platform.ID, Session: feedbackParent}, nativeForm: func(value any) error {
 			opened++
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			forms = append(forms, string(mustJSON(t, map[string]any{"message": form.Message, "schema": form.RequestedSchema})))
 			form.Action, form.Content = "accept", json.RawMessage(`{"choice":"2"}`)
 			return nil
@@ -190,7 +191,7 @@ func TestWorkflowNativeFormRequiresOriginalDisplay(t *testing.T) {
 	answered := make(chan struct{})
 	streams.nativeForm = func(value any) error {
 		opened++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if form.Message != workerInputFormMessage || strings.Contains(string(mustJSON(t, form.RequestedSchema)), "原渡口") || len(form.Questions) != 2 {
 			t.Fatal("original questions changed", form)
 		}
@@ -363,7 +364,7 @@ func TestNativeQuestionUsesBoundSliceWithoutDevelopmentPlan(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"runId":"child","masterRunId":"parent","sliceId":"core"}`), &child); err != nil {
 		t.Fatal(err)
 	}
-	form := &harness.Form{RequestMaterial: "original", Message: "从哪个码头出发？", RequestedSchema: map[string]any{
+	form := &mcp.Form{RequestMaterial: "original", Message: "从哪个码头出发？", RequestedSchema: map[string]any{
 		"type": "object", "properties": map[string]any{"dock": map[string]any{"type": "string"}},
 	}}
 	item := workflowNativeQuestion(child, form)
@@ -744,7 +745,7 @@ func TestReopenedNativeFormRequiresItsOwnDisplay(t *testing.T) {
 	writeLiveNativePendingCLI(t, host.WorkBuddy, filepath.Join(directory, "jobs", "forms", "interaction-pending.json"), string(mustJSON(t, pending)))
 	var closed []string
 	dismiss := func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		closed = append(closed, form.Message)
 		form.Action = "cancel"
 		return nil
@@ -787,7 +788,7 @@ func TestReopenedNativeFormRequiresItsOwnDisplay(t *testing.T) {
 func TestNativeQuestionNamesParallelTasksOfTheSameStep(t *testing.T) {
 	root := t.TempDir()
 	run := app.Run{RunID: "original", Attempts: map[workflow.TaskKey]workflow.Attempt{}, DutyNames: map[workflow.TaskKey]string{}}
-	question := func(scope, duty string) (workflow.TaskKey, *harness.Form) {
+	question := func(scope, duty string) (workflow.TaskKey, *mcp.Form) {
 		t.Helper()
 		task := workflow.TaskKey{Node: "validation", Step: "qa.design", Scope: scope}
 		material := workflow.WorkerMaterial{Path: filepath.Join(root, "materials", "input.json"), ActionID: "act:" + task.String()}
@@ -798,7 +799,7 @@ func TestNativeQuestionNamesParallelTasksOfTheSameStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return task, &harness.Form{RequestMaterial: request, Message: "选哪个码头？", RequestedSchema: map[string]any{
+		return task, &mcp.Form{RequestMaterial: request, Message: "选哪个码头？", RequestedSchema: map[string]any{
 			"type": "object", "properties": map[string]any{"answer": map[string]any{"type": "string"}},
 		}}
 	}
@@ -816,7 +817,7 @@ func TestNativeQuestionNamesParallelTasksOfTheSameStep(t *testing.T) {
 
 func TestNativeFormDisplayIncludesSchemaDescription(t *testing.T) {
 	const condition = "北码头周末关闭。\n周末请从南码头出发。"
-	form := &harness.Form{
+	form := &mcp.Form{
 		RequestMaterial: "original", Message: "从哪个码头出发？",
 		RequestedSchema: map[string]any{
 			"type": "object", "title": "出发地", "description": condition,
@@ -833,7 +834,7 @@ func TestNativeFormDisplayIncludesSchemaDescription(t *testing.T) {
 
 func TestNativeFormDisplayBindsOptionValues(t *testing.T) {
 	option := map[string]any{"title": "东岸", "const": "pier-1"}
-	form := &harness.Form{
+	form := &mcp.Form{
 		RequestMaterial: "original", Message: "从哪个码头出发？",
 		RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"choice": map[string]any{"type": "string", "oneOf": []any{option}},
@@ -1186,7 +1187,7 @@ func TestClaudeDriveShowsAndOpensAQuestionBesideItsObservedWorker(t *testing.T) 
 	streams.nativeTool = "drive"
 	streams.nativeConfirmation = func(_ context.Context, _ string, value any) error {
 		forms++
-		value.(*harness.Form).Action = "cancel"
+		value.(*mcp.Form).Action = "cancel"
 		return nil
 	}
 	hook := streams
@@ -1427,7 +1428,7 @@ func TestQAMaterialRepairShowsItsFixAndBindsTheOneNativeAnswer(t *testing.T) {
 	forms := 0
 	streams := IO{userReply: &workflowUserReply{}, nativeForm: func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		title, summary, ok := strings.Cut(form.Message, "\n\n")
 		if !ok || title != "修订测试材料" || utf8.RuneCountInString(summary) > 48 || !strings.Contains(summary, "受影响的 4 条用例") || strings.Contains(form.Message, fix) {
 			t.Fatal("short card lost the decision, problem or actual scope", form.Message)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -421,7 +422,7 @@ func (c *engineCanary) hostEnvironment() map[string]string {
 		}
 		return environment
 	}
-	script, _ := getOf(getOf(c.binding, "launch"), "script").(string)
+	script, _ := jsondoc.Get(jsondoc.Get(c.binding, "launch"), "script").(string)
 	if c.binding == nil {
 		script = os.Getenv("FORMAL_GATES_ZCODE_SCRIPT")
 	}
@@ -483,7 +484,7 @@ func (c *engineCanary) captureBinding() error {
 	if err != nil {
 		return err
 	}
-	environment := objectOrEmpty(binding["environment"])
+	environment := jsondoc.Object(binding["environment"])
 	for key, value := range c.hostEnvironment() {
 		environment[key] = value
 	}

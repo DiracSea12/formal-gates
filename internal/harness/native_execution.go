@@ -18,13 +18,14 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 	"formal-gates/internal/settings"
 )
 
 // nativeExecutionBinding uses a captured binding with entries as issued.
 func nativeExecutionBinding(request any, capture func() (map[string]any, error)) (map[string]any, error) {
-	binding := objectOrEmpty(getOf(request, "binding"))
+	binding := jsondoc.Object(jsondoc.Get(request, "binding"))
 	if len(binding) == 0 {
 		return capture()
 	}
@@ -33,8 +34,8 @@ func nativeExecutionBinding(request any, capture func() (map[string]any, error))
 
 func nativeBindingEnvironment(binding any) map[string]string {
 	environment := map[string]string{}
-	for key, value := range objectOrEmpty(getOf(binding, "environment")) {
-		environment[key] = textOf(value)
+	for key, value := range jsondoc.Object(jsondoc.Get(binding, "environment")) {
+		environment[key] = jsondoc.Text(value)
 	}
 	return environment
 }
@@ -87,8 +88,8 @@ func newNativeDispatch(request any, directory string, capture func() (map[string
 		request:     request,
 		directory:   directory,
 		binding:     binding,
-		executable:  textOf(executableValue),
-		workspace:   resolveNativePath(textOf(workspaceValue)),
+		executable:  jsondoc.Text(executableValue),
+		workspace:   resolveNativePath(jsondoc.Text(workspaceValue)),
 		readOnly:    readOnly,
 		environment: nativeBindingEnvironment(binding),
 	}, nil
@@ -100,7 +101,7 @@ func StopNativeJob(directory string) error {
 	if err != nil {
 		return err
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func StopNativeJob(directory string) error {
 		return fmt.Errorf("native cancellation: %w", err)
 	}
 	if request, err := readJSONFile(filepath.Join(directory, "native-request.json")); err == nil && NativeJobStopped(directory) {
-		if impl, err := nativeImplementationFor(textOf(getOf(request, "provider"))); err == nil && impl.cleanup != nil {
+		if impl, err := nativeImplementationFor(jsondoc.Text(jsondoc.Get(request, "provider"))); err == nil && impl.cleanup != nil {
 			return impl.cleanup(directory)
 		}
 	}
@@ -134,10 +135,10 @@ func NativeJobSource(provider, directory string, services ExecutionServices) (re
 	source, err := readJSONFile(filepath.Join(directory, "source.json"))
 	if err != nil && os.IsNotExist(err) {
 		process, processErr := readJSONFile(filepath.Join(directory, "exit.json"))
-		if os.IsNotExist(processErr) || processErr == nil && intOf(getOf(process, "exit_code")) != 0 {
+		if os.IsNotExist(processErr) || processErr == nil && intOf(jsondoc.Get(process, "exit_code")) != 0 {
 			source, _, err = managedResultSource(provider, directory, true, services)
 			if err == nil {
-				body, encodeErr := proofcodec.CanonicalBody(source)
+				body, encodeErr := jsondoc.CanonicalBody(source)
 				if encodeErr != nil {
 					return nil, encodeErr
 				}
@@ -152,7 +153,7 @@ func NativeJobSource(provider, directory string, services ExecutionServices) (re
 	if err != nil {
 		return nil, err
 	}
-	if getOf(source, "source") == "managed" {
+	if jsondoc.Get(source, "source") == "managed" {
 		if _, _, _, err := NativeResultEvidence(provider, directory, source.(map[string]any), services); err != nil {
 			return nil, err
 		}
@@ -193,8 +194,8 @@ func NativeJobStopped(directory string) bool {
 	if err != nil {
 		return false
 	}
-	pid, pgid := intOf(getOf(process, "pid")), intOf(getOf(process, "pgid"))
-	started := floatOf(getOf(process, "started_at"))
+	pid, pgid := intOf(jsondoc.Get(process, "pid")), intOf(jsondoc.Get(process, "pgid"))
+	started := floatOf(jsondoc.Get(process, "started_at"))
 	if pid <= 0 || pgid <= 0 || started <= 0 {
 		return false
 	}
@@ -202,8 +203,8 @@ func NativeJobStopped(directory string) bool {
 	if err != nil {
 		return false
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
-	if err != nil || digest != textOf(getOf(process, "request_digest")) {
+	digest, err := jsondoc.CanonicalDigest(request)
+	if err != nil || digest != jsondoc.Text(jsondoc.Get(process, "request_digest")) {
 		return false
 	}
 	if coordination.ProcessAlive(pid) {
@@ -219,15 +220,15 @@ func NativeJobStopped(directory string) bool {
 	// Read the invocation boundary after confirming the original owner stopped;
 	// a snapshot taken while it was live may precede its child creation.
 	current, err := readJSONFile(filepath.Join(directory, "process.json"))
-	if err != nil || intOf(getOf(current, "pid")) != pid || floatOf(getOf(current, "started_at")) != started || textOf(getOf(current, "request_digest")) != digest {
+	if err != nil || intOf(jsondoc.Get(current, "pid")) != pid || floatOf(jsondoc.Get(current, "started_at")) != started || jsondoc.Text(jsondoc.Get(current, "request_digest")) != digest {
 		return false
 	}
 	if receipt, err := readJSONFile(filepath.Join(directory, "exit.json")); err == nil {
-		return proofcodec.VerifyProcess(directory, objectOrEmpty(receipt), objectOrEmpty(request)) == ""
+		return proofcodec.VerifyProcess(directory, jsondoc.Object(receipt), jsondoc.Object(request)) == ""
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	if getOf(current, "child_start_attempted") == false {
+	if jsondoc.Get(current, "child_start_attempted") == false {
 		return true
 	}
 	return nativeProcessTreeStopped(directory, pgid)
@@ -266,7 +267,7 @@ func runnerStartEvidence(provider, directory string) (string, error) {
 // VerifyNativeStart checks the native source against the handle and request
 // already bound to the same execution by the caller.
 func VerifyNativeStart(provider, directory string, handle workflow.NativeHandle, body []byte) (string, error) {
-	request, err := decodeNativeJSON(body)
+	request, err := jsondoc.Decode(body)
 	if err != nil {
 		return "", fmt.Errorf("invalid JSON in %s: %w", filepath.Join(directory, "native-request.json"), err)
 	}
@@ -278,7 +279,7 @@ func nativeStartIdentity(provider, directory string, handle workflow.NativeHandl
 	if err != nil {
 		return "", err
 	}
-	if getOf(request, "provider") != provider {
+	if jsondoc.Get(request, "provider") != provider {
 		return "", fmt.Errorf("native start provider differs from original request")
 	}
 	if read != nil {
@@ -292,18 +293,18 @@ func nativeStartIdentity(provider, directory string, handle workflow.NativeHandl
 }
 
 func (impl nativeImplementation) runnerStartIdentity(directory string, request any) (string, error) {
-	if err := impl.validateBinding(getOf(request, "binding")); err != nil {
+	if err := impl.validateBinding(jsondoc.Get(request, "binding")); err != nil {
 		return "", err
 	}
 	start, err := readJSONFile(filepath.Join(directory, "identity.json"))
 	if err != nil {
 		return "", err
 	}
-	identity, _ := getOf(start, "identity").(string)
-	if identity == "" || resolveNativePath(textOf(getOf(start, "workspace"))) != resolveNativePath(textOf(getOf(request, "workspace"))) {
+	identity, _ := jsondoc.Get(start, "identity").(string)
+	if identity == "" || resolveNativePath(jsondoc.Text(jsondoc.Get(start, "workspace"))) != resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace"))) {
 		return "", fmt.Errorf("native start identity/workspace proof is missing or different")
 	}
-	if err := impl.verifyStart(request, getOf(start, "acknowledgement"), identity); err != nil {
+	if err := impl.verifyStart(request, jsondoc.Get(start, "acknowledgement"), identity); err != nil {
 		return "", err
 	}
 	return identity, nil
@@ -322,7 +323,7 @@ func prepareNativeInvocation(directory string, request map[string]any) (bool, er
 		if err != nil {
 			return false, fmt.Errorf("native invocation requires its original supervisor: %w", err)
 		}
-		digest, err := proofcodec.CanonicalDigest(outer)
+		digest, err := jsondoc.CanonicalDigest(outer)
 		if err != nil {
 			return false, err
 		}
@@ -330,8 +331,8 @@ func prepareNativeInvocation(directory string, request map[string]any) (bool, er
 		if err != nil {
 			return false, err
 		}
-		argv := extractArgs(getOf(outer, "argv"))
-		if intOf(getOf(process, "pid")) == os.Getppid() && alive && nativeSupervisorCommand(argv, directory) {
+		argv := extractArgs(jsondoc.Get(outer, "argv"))
+		if intOf(jsondoc.Get(process, "pid")) == os.Getppid() && alive && nativeSupervisorCommand(argv, directory) {
 			return false, nil
 		}
 		return false, &blockedError{message: "native invocation requires its original supervisor child; observe its original result or UNKNOWN effect"}
@@ -366,7 +367,7 @@ func RunNative(directory string, errout io.Writer, services ExecutionServices) i
 		writeNativeError(resolved, err, errout)
 		return 1
 	}
-	encoded, err := proofcodec.CanonicalBody(result)
+	encoded, err := jsondoc.CanonicalBody(result)
 	if err != nil {
 		writeNativeError(resolved, err, errout)
 		return 1
@@ -397,7 +398,7 @@ func runNativeJob(directory string, services ExecutionServices) (result map[stri
 	if _, managed := object["engine"]; managed {
 		recordFailure = false
 		if source, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
-			provider, ok := getOf(source, "provider").(string)
+			provider, ok := jsondoc.Get(source, "provider").(string)
 			if !ok {
 				return nil, fmt.Errorf("native source provider is missing")
 			}
@@ -422,7 +423,7 @@ func runNativeJob(directory string, services ExecutionServices) (result map[stri
 	}
 	recordFailure = true
 	var release func()
-	if getOf(request, "probe") != true {
+	if jsondoc.Get(request, "probe") != true {
 		release, err = admitExecution(directory, object, services)
 		if err != nil {
 			return nil, err
@@ -440,7 +441,7 @@ func runNativeJob(directory string, services ExecutionServices) (result map[stri
 			return nil, err
 		}
 	}
-	providerValue, present := entryOf(request, "provider")
+	providerValue, present := jsondoc.Entry(request, "provider")
 	if !present {
 		return nil, fmt.Errorf("missing JSON field %q", "provider")
 	}
@@ -453,7 +454,7 @@ func runNativeJob(directory string, services ExecutionServices) (result map[stri
 		return nil, err
 	}
 	// Selection candidates resolve and bind inside the owned runtime.
-	if getOf(request, "probe") == true && getOf(request, "selection_options") == true && object["native"] != nil {
+	if jsondoc.Get(request, "probe") == true && jsondoc.Get(request, "selection_options") == true && object["native"] != nil {
 		encoded, err := json.Marshal(object["native"])
 		if err != nil {
 			return nil, err
@@ -477,7 +478,7 @@ func runNativeJob(directory string, services ExecutionServices) (result map[stri
 	// The registry's execute wrapper: a captured binding is validated before
 	// the implementation runs (NativeAdapter.execute). An empty binding
 	// object is nothing captured, so there is nothing to validate.
-	if binding := getOf(request, "binding"); binding != nil {
+	if binding := jsondoc.Get(request, "binding"); binding != nil {
 		object, isObject := binding.(map[string]any)
 		if !isObject {
 			return nil, fmt.Errorf("binding must be a JSON object")
@@ -492,12 +493,12 @@ func runNativeJob(directory string, services ExecutionServices) (result map[stri
 		release()
 		release = nil
 	}
-	source, err := executeNative(impl, object, directory, getOf(request, "probe") == true, services)
-	if err == nil && object["native"] != nil && getOf(request, "probe") == true && getOf(request, "selection_options") == true {
+	source, err := executeNative(impl, object, directory, jsondoc.Get(request, "probe") == true, services)
+	if err == nil && object["native"] != nil && jsondoc.Get(request, "probe") == true && jsondoc.Get(request, "selection_options") == true {
 		source["selection_native"] = object["native"]
 	}
 
-	if _, managed := object["engine"]; managed && getOf(request, "probe") != true && err != nil {
+	if _, managed := object["engine"]; managed && jsondoc.Get(request, "probe") != true && err != nil {
 		return nil, &nativeInvocationError{err}
 	}
 	return source, err
@@ -571,7 +572,7 @@ func (implementation nativeImplementation) run(request any, directory string, se
 // reconcile publishes the result of a completed execution that never did. It
 // reads the original evidence and never starts the host again.
 func (implementation nativeImplementation) reconcile(directory string, process any, services ExecutionServices) (map[string]any, error) {
-	if !proofcodec.ValuesEqual(getOf(process, "exit_code"), 0) || textOf(getOrOf(process, "error", "")) != "" {
+	if !jsondoc.ValuesEqual(jsondoc.Get(process, "exit_code"), 0) || jsondoc.Text(jsondoc.GetOr(process, "error", "")) != "" {
 		return nil, &blockedError{message: implementation.prefix() + "_RECONCILE: original native process did not complete successfully"}
 	}
 	return implementation.publish(directory, services)

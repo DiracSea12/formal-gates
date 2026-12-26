@@ -18,6 +18,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func materialEditChecks(material *worker.Material) ([]plan.DevelopmentCheck, error) {
@@ -64,7 +65,7 @@ func (t *nativeWorkspaceTools) edit(ctx context.Context, raw json.RawMessage, pa
 		if err != nil {
 			return nil, err
 		}
-		if err := t.services.RecordWrites(t.directory, objectOrEmpty(request), paths); err != nil {
+		if err := t.services.RecordWrites(t.directory, jsondoc.Object(request), paths); err != nil {
 			return nil, recordFrozenWrite(t, err)
 		}
 	}
@@ -118,7 +119,7 @@ func editFactChecks(fact nativeToolFact) ([]plan.DevelopmentCheck, map[string]an
 	if len(fact.Checks) == 0 {
 		return nil, nil, fmt.Errorf("original edit fact has no issued verification calls")
 	}
-	return fact.Checks, objectOrEmpty(request), nil
+	return fact.Checks, jsondoc.Object(request), nil
 }
 
 func editCheckRequest(fact nativeToolFact, check plan.DevelopmentCheck, original map[string]any) (map[string]any, error) {
@@ -133,12 +134,12 @@ func editCheckRequest(fact nativeToolFact, check plan.DevelopmentCheck, original
 	if confinement := signedGrant(original).Confinement; confinement != nil {
 		request["confinement"] = confinement
 	}
-	body, err := proofcodec.CanonicalBody(request)
+	body, err := jsondoc.CanonicalBody(request)
 	if err != nil {
 		return nil, err
 	}
-	value, err := decodeNativeJSON(body)
-	return objectOrEmpty(value), err
+	value, err := jsondoc.Decode(body)
+	return jsondoc.Object(value), err
 }
 
 func editCheckDirectory(fact nativeToolFact, number, check int) string {
@@ -150,28 +151,28 @@ func editCheckReceipt(directory string, request map[string]any) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	receipt := objectOrEmpty(value)
+	receipt := jsondoc.Object(value)
 	if request["native_call_id"] != nil && receipt["mutation_error"] == nil {
-		return verifyEditCheckReceipt(directory, request, objectOrEmpty(receipt["result"]), true)
+		return verifyEditCheckReceipt(directory, request, jsondoc.Object(receipt["result"]), true)
 	}
 	return verifyEditCheckReceipt(directory, request, receipt, false)
 }
 
 func verifyEditCheckReceipt(directory string, request, receipt map[string]any, delegated bool) (map[string]any, error) {
 	if delegated {
-		if textOf(receipt["environment_digest"]) == "" || receipt["source_digest"] != request["source_digest"] {
+		if jsondoc.Text(receipt["environment_digest"]) == "" || receipt["source_digest"] != request["source_digest"] {
 			return nil, fmt.Errorf("native edit check lacks its original source or environment evidence")
 		}
 		if receipt["dispatched"] == true {
 			body, err := atomicfile.ReadFile(filepath.Join(directory, "process.json"))
-			if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != textOf(receipt["native_process_digest"]) {
+			if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != jsondoc.Text(receipt["native_process_digest"]) {
 				return nil, fmt.Errorf("native edit check physical result differs from its accepted receipt")
 			}
-			physical, err := decodeNativeJSON(body)
-			if err != nil || getOf(physical, "environment_digest") != receipt["environment_digest"] {
+			physical, err := jsondoc.Decode(body)
+			if err != nil || jsondoc.Get(physical, "environment_digest") != receipt["environment_digest"] {
 				return nil, fmt.Errorf("native edit check environment differs from its actual execution")
 			}
-			receipt["streams"] = getOf(physical, "streams")
+			receipt["streams"] = jsondoc.Get(physical, "streams")
 		}
 	}
 	if refusal := proofcodec.VerifyProcess(directory, receipt, request); refusal != "" {
@@ -206,7 +207,7 @@ func (t *nativeWorkspaceTools) completeEditChecks(ctx context.Context, number in
 			return nil, err
 		}
 		value, err := readJSONFile(filepath.Join(directory, "request.json"))
-		request := objectOrEmpty(value)
+		request := jsondoc.Object(value)
 		if os.IsNotExist(err) {
 			source, err := t.workspaceDigest()
 			if err != nil {
@@ -272,17 +273,17 @@ func (t *nativeWorkspaceTools) completeEditChecks(ctx context.Context, number in
 				if err != nil {
 					return nil, err
 				}
-				if environment != textOf(request["environment_digest"]) {
+				if environment != jsondoc.Text(request["environment_digest"]) {
 					return nil, fmt.Errorf("unfinished edit check environment differs from the original request")
 				}
 			}
-			if source != textOf(request["source_digest"]) {
+			if source != jsondoc.Text(request["source_digest"]) {
 				return nil, fmt.Errorf("unfinished edit check inputs differ from the original request")
 			}
 			if mutationError != "" {
 				ensureEmptyStream(filepath.Join(directory, "stdout.log"))
 				ensureEmptyStream(filepath.Join(directory, "stderr.log"))
-				digest, err := proofcodec.CanonicalDigest(request)
+				digest, err := jsondoc.CanonicalDigest(request)
 				if err != nil {
 					return nil, err
 				}
@@ -328,8 +329,8 @@ func (t *nativeWorkspaceTools) completeEditChecks(ctx context.Context, number in
 func (t *nativeWorkspaceTools) relayEditCheck(ctx context.Context, fact nativeToolFact, edit, index int, directory string, request map[string]any) (map[string]any, error) {
 	// A failed mutation never reached the source command, even when confirmed on disk.
 	recorded, err := readJSONFile(filepath.Join(directory, "exit.json"))
-	if err == nil && getOf(recorded, "mutation_error") == true {
-		return verifyEditCheckReceipt(directory, request, objectOrEmpty(recorded), false)
+	if err == nil && jsondoc.Get(recorded, "mutation_error") == true {
+		return verifyEditCheckReceipt(directory, request, jsondoc.Object(recorded), false)
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -337,27 +338,27 @@ func (t *nativeWorkspaceTools) relayEditCheck(ctx context.Context, fact nativeTo
 	if t.access.NativeEditCheck == nil {
 		return nil, fmt.Errorf("native edit check requires the original source host")
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		return nil, err
 	}
 	environment := make(map[string]string)
-	for name, value := range objectOrEmpty(request["environment"]) {
-		environment[name] = textOf(value)
+	for name, value := range jsondoc.Object(request["environment"]) {
+		environment[name] = jsondoc.Text(value)
 	}
-	check := workflow.NativeEditCheck{Edit: edit, Check: index + 1, Argv: extractArgs(request["argv"]), Stdin: textOf(request["stdin"]),
-		Environment: environment, SourceDigest: textOf(request["source_digest"]), RequestDigest: digest}
+	check := workflow.NativeEditCheck{Edit: edit, Check: index + 1, Argv: extractArgs(request["argv"]), Stdin: jsondoc.Text(request["stdin"]),
+		Environment: environment, SourceDigest: jsondoc.Text(request["source_digest"]), RequestDigest: digest}
 	result, issueErr := t.access.NativeEditCheck(fmt.Sprintf("%s:edit:%d:%d", fact.CallID, edit, check.Check), check)
 	t.leaveExecutionWindow()
 	body, err := waitNativeCommand(ctx, result, issueErr)
 	if err != nil {
 		return nil, err
 	}
-	value, err := decodeNativeJSON(body)
+	value, err := jsondoc.Decode(body)
 	if err != nil {
 		return nil, err
 	}
-	return verifyEditCheckReceipt(directory, request, objectOrEmpty(value), true)
+	return verifyEditCheckReceipt(directory, request, jsondoc.Object(value), true)
 }
 
 func editCheckResult(index int, directory string, receipt map[string]any) (map[string]any, error) {
@@ -387,7 +388,7 @@ func verifyEditCheckFacts(facts []nativeToolFact) error {
 			if err != nil {
 				return err
 			}
-			request := objectOrEmpty(value)
+			request := jsondoc.Object(value)
 			expected, err := editCheckRequest(fact, check, original)
 			if err != nil {
 				return err
@@ -395,14 +396,14 @@ func verifyEditCheckFacts(facts []nativeToolFact) error {
 			if err := verifyEditCheckRequest(request, expected); err != nil {
 				return err
 			}
-			if textOf(request["source_digest"]) == "" || fact.CallID == "" && textOf(request["environment_digest"]) == "" {
+			if jsondoc.Text(request["source_digest"]) == "" || fact.CallID == "" && jsondoc.Text(request["environment_digest"]) == "" {
 				return fmt.Errorf("edit check lacks original workspace/environment inputs")
 			}
 			receipt, err := editCheckReceipt(directory, request)
 			if err != nil {
 				return err
 			}
-			if fact.CallID == "" && getOf(receipt, "environment_identity") != nil && !proofcodec.ValuesEqual(receipt["environment_identity"], request["environment_digest"]) {
+			if fact.CallID == "" && jsondoc.Get(receipt, "environment_identity") != nil && !jsondoc.ValuesEqual(receipt["environment_identity"], request["environment_digest"]) {
 				return fmt.Errorf("edit check environment differs from its actual execution")
 			}
 		}
@@ -412,7 +413,7 @@ func verifyEditCheckFacts(facts []nativeToolFact) error {
 
 func verifyEditCheckRequest(request, expected map[string]any) error {
 	for field, value := range expected {
-		if !proofcodec.ValuesEqual(request[field], value) {
+		if !jsondoc.ValuesEqual(request[field], value) {
 			return fmt.Errorf("edit check %s differs from its original issued mutation", field)
 		}
 	}

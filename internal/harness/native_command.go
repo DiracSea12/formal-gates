@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // confinedCommandKind is the job kind of a run_command call that runs in the
@@ -21,7 +23,7 @@ func (t *nativeWorkspaceTools) invokeNativeCommand(ctx context.Context, original
 	var args struct {
 		Command string `json:"command"`
 	}
-	if err := StrictDecode(raw, &args); err != nil {
+	if err := jsondoc.StrictDecode(raw, &args); err != nil {
 		return nil, err
 	}
 	if err := t.enterExecutionWindow(); err != nil {
@@ -76,7 +78,7 @@ func (t *nativeWorkspaceTools) prepareConfinedCommand(command string) (string, m
 	if t.callID != "" {
 		payload["tool_use_id"] = t.callID
 	}
-	if err := recordNativeToolWrite(t.directory, objectOrEmpty(request), payload, t.services); err != nil {
+	if err := recordNativeToolWrite(t.directory, jsondoc.Object(request), payload, t.services); err != nil {
 		return "", nil, err
 	}
 	parent := filepath.Join(t.directory, "commands")

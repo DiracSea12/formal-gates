@@ -17,8 +17,11 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	developmentplan "formal-gates/internal/engine/plan"
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // controllerSandboxState is a Codex codex/sandbox-state value as the host
@@ -99,11 +102,11 @@ func launcherInvocations(t *testing.T, log string) [][]string {
 func runTestJob(t *testing.T, request map[string]any) *workflowTestExit {
 	t.Helper()
 	directory := t.TempDir()
-	value, err := decodeNativeJSON(mustJSON(t, request))
+	value, err := jsondoc.Decode(mustJSON(t, request))
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := objectOrEmpty(value)
+	job := jsondoc.Object(value)
 	if err := claimJob(directory, job); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +237,7 @@ func confinedToolFixture(t *testing.T, provider, launcher string) (string, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"] = provider
 	signTestGrant(request, map[string]any{"method": "confinement", "confinement": map[string]any{"argv": codexShell(launcher)}})
 	if err := writeAtomicJSON(path, request); err != nil {
@@ -260,11 +263,11 @@ func TestConfinedRunnerOffersOnlyManagedToolsAndItsOwnCommand(t *testing.T) {
 		t.Fatal("a confined runner hands its commands to the controller session")
 	}
 	schemas, err := tools.projectedSchemas(nil)
-	if err != nil || len(schemas) != 3 || getOf(schemas[2], "name") != nativeCommandTool || !strings.Contains(textOf(getOf(schemas[2], "description")), "sandbox") {
+	if err != nil || len(schemas) != 3 || jsondoc.Get(schemas[2], "name") != nativeCommandTool || !strings.Contains(jsondoc.Text(jsondoc.Get(schemas[2], "description")), "sandbox") {
 		t.Fatalf("a confined runner lost run_command: %v", schemas)
 	}
 	for _, schema := range schemas {
-		if getOf(getOf(getOf(schema, "inputSchema"), "properties"), workbuddyHookRequestField) != nil {
+		if jsondoc.Get(jsondoc.Get(jsondoc.Get(schema, "inputSchema"), "properties"), workbuddyHookRequestField) != nil {
 			t.Fatalf("a confined command declares the controller hook binding: %v", schema)
 		}
 	}
@@ -296,7 +299,7 @@ func TestConfinedRunCommandRunsInTheControllerSandbox(t *testing.T) {
 	if !strings.Contains(reply, `\"exitCode\":3`) || !strings.Contains(reply, "confined output") {
 		t.Fatalf("run_command did not return the confined result: %s", reply)
 	}
-	if len(recorded) != 1 || getOf(getOf(recorded[0], "tool_input"), "command") != command || recorded[0]["cwd"] != workspace || recorded[0]["tool_use_id"] != "original-call" {
+	if len(recorded) != 1 || jsondoc.Get(jsondoc.Get(recorded[0], "tool_input"), "command") != command || recorded[0]["cwd"] != workspace || recorded[0]["tool_use_id"] != "original-call" {
 		t.Fatalf("the write guard did not see the original command: %v", recorded)
 	}
 	invocations := launcherInvocations(t, log)
@@ -389,17 +392,17 @@ func TestCancelledConfinedRunCommandReapsItsProcessTree(t *testing.T) {
 func TestWorkflowServeAsksCodexForTheControllerSandbox(t *testing.T) {
 	for _, scenario := range []struct {
 		name    string
-		channel *HostChannel
-	}{{"workflow serve", &HostChannel{}}, {"runner tools", nil}} {
+		channel *mcp.HostChannel
+	}{{"workflow serve", &mcp.HostChannel{}}, {"runner tools", nil}} {
 		t.Run(scenario.name, func(t *testing.T) {
 			input, feed := io.Pipe()
-			var output, diagnostics panelWaitBuffer
+			var output, diagnostics testkit.OutputBuffer
 			callers := make(chan host.Call, 1)
 			ctx, stop := context.WithCancel(context.Background())
 			served := make(chan int, 1)
 			go func() {
-				served <- ServeToolsWithContext(ctx, input, &output, &diagnostics, nil, func(callCtx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
-					caller, _ := NativeCall(callCtx)
+				served <- mcp.ServeToolsWithContext(ctx, input, &output, &diagnostics, nil, func(callCtx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+					caller, _ := mcp.NativeCall(callCtx)
 					callers <- caller
 					return map[string]any{}, nil
 				}, nil, scenario.channel)
@@ -415,7 +418,7 @@ func TestWorkflowServeAsksCodexForTheControllerSandbox(t *testing.T) {
 				}
 			})
 			fmt.Fprintln(feed, `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"codex-mcp-client"},"capabilities":{}}}`)
-			waitPanelOutput(t, &output, `"id":1`)
+			testkit.WaitOutput(t, &output, `"id":1`)
 			declared := strings.Contains(output.String(), `"experimental":{"codex/sandbox-state":{}}`)
 			if declared != (scenario.channel != nil) {
 				t.Fatalf("sandbox capability declared=%v: %s", declared, output.String())

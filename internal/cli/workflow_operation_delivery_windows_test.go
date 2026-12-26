@@ -16,8 +16,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -300,7 +300,7 @@ func TestOperationPullPreservesIndependentConsumersAndCancelledDiagnosis(t *test
 	var output, diagnostics lockedTestBuffer
 	finished := make(chan int, 1)
 	go func() {
-		finished <- harness.ServeToolsWithContext(streams.Context, in, &output, &diagnostics, nil,
+		finished <- mcp.ServeToolsWithContext(streams.Context, in, &output, &diagnostics, nil,
 			func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 				var input workflowWorkerInput
 				if err := json.Unmarshal(raw, &input); err != nil {

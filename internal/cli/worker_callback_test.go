@@ -16,6 +16,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 
@@ -291,7 +292,7 @@ func TestDSHConnectionDisplaysLateNativeQuestionWithoutDrive(t *testing.T) {
 	drive := map[string]any{"root": root, "run": 1}
 	request(3, "tools/call", nativeConfirmationCall(root, "drive", feedbackParent, drive, 3))
 	frame := read()
-	if frame["method"] == harness.NativeConfirmationDisplay {
+	if frame["method"] == mcp.NativeConfirmationDisplay {
 		send(map[string]any{"id": frame["id"], "result": map[string]any{"ok": true}})
 		nativeConfirmationReply(t, read(), 3, false)
 		t.Fatal("drive repeated the late question before reporting its delivery failure")
@@ -396,7 +397,7 @@ func claimWorkerQuestionDisplay(t *testing.T, drive IO, run workflowInlineRun) *
 		t.Fatal("original question did not wait for its display", display, reply, err)
 	}
 	receipts := workflowInlineReceipts{}
-	card := receipts.publish(display, "drive", arguments, nil, *drive.nativeCall, reply.(harness.MCPToolResult), true)
+	card := receipts.publish(display, "drive", arguments, nil, *drive.nativeCall, reply.(mcp.ToolResult), true)
 	token := card.Metadata[workflowConfirmationMetadata].(map[string]string)["receipt"]
 	receipt, err := receipts.claim(token, drive.nativeCall.Session, false, drive.Application)
 	if err != nil || receipt == nil {
@@ -447,7 +448,7 @@ func workerCallbackScenario(t *testing.T, questionAfterReply, parentHook bool) {
 	streams := IO{Application: dependencies, Context: ctx, consumerContext: ctx, consumerWaits: &waits, consumerRuns: &sync.Map{}, Stdout: io.Discard, Stderr: io.Discard, nativeCall: &host.Call{Provider: host.Codex, Session: session.Parent}, nativeSource: &workflowNativeSource{Session: session.Parent, Transport: codexCodeModeTransport}, confirmationChannel: host.ConfirmationHostPermission}
 	observe := workflowWorkerInput{Root: f.Root(), RunID: operation.Ref.RunID, Operation: "observe", Execution: operation.Ref, Observation: fact}
 	streams.nativeConfirmation = func(wait context.Context, owner string, value any) error {
-		if owner != scope || value.(*harness.Form).Message != workerInputFormMessage {
+		if owner != scope || value.(*mcp.Form).Message != workerInputFormMessage {
 			t.Error("connection received a different question", owner, value)
 		}
 		forms.Add(1)

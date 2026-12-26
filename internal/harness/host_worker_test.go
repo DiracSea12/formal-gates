@@ -17,6 +17,8 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func fixtureWorkerRead(directory string, caller host.Call, services ExecutionServices) (*hostWorkerRead, error) {
@@ -45,10 +47,10 @@ func InvokeHostWorkerInput(ctx context.Context, directory string, caller host.Ca
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() { answered <- answerHeldWorkerForm(ctx, directory, confirm, read.reference) }()
-	invocation := &toolCall{connectionDone: ctx.Done()}
-	value, err := read.InvokeInput(context.WithValue(ctx, dutyKey{}, invocation), arguments, testkit.ReloadWorkerAfterInput(directory, services.Reference, verify), services)
-	if invocation.afterReply != nil {
-		invocation.afterReply(err, nil)
+	invocation := &mcp.ToolCall{ConnectionDone: ctx.Done()}
+	value, err := read.InvokeInput(context.WithValue(ctx, mcp.ToolCallKey{}, invocation), arguments, testkit.ReloadWorkerAfterInput(directory, services.Reference, verify), services)
+	if invocation.AfterReply != nil {
+		invocation.AfterReply(err, nil)
 	}
 	cancel()
 	if answerErr := <-answered; !errors.Is(answerErr, context.Canceled) {
@@ -65,7 +67,7 @@ func answerHeldWorkerForm(ctx context.Context, directory string, confirm func(an
 			return err
 		}
 		for _, raw := range records {
-			held := nativeHeldQuestion{directory, objectOrEmpty(raw)}
+			held := nativeHeldQuestion{directory, jsondoc.Object(raw)}
 			projection, err := readNativeInteractionProjection(directory, held.Record)
 			if err != nil {
 				return err
@@ -141,7 +143,7 @@ func testHostWorkerManagedCompletion(t *testing.T, terminal string, completionBe
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(requestValue)
+	request := jsondoc.Object(requestValue)
 	profile := map[string]any{"type": "disabled"}
 	activeProfile := map[string]any{"id": ":danger-full-access"}
 	filesystem := map[string]any{"kind": "restricted", "entries": []any{}}
@@ -216,7 +218,7 @@ func testHostWorkerManagedCompletion(t *testing.T, terminal string, completionBe
 		"ActivePermissionProfile": activeProfile, "FileSystemSandboxPolicy": filesystem,
 	}
 	for field, want := range permissionFacts {
-		if got := getOf(source["turn"], field); !hostEvidenceEqual(got, want) {
+		if got := jsondoc.Get(source["turn"], field); !hostEvidenceEqual(got, want) {
 			t.Fatalf("source turn %s: got %v, want %v", field, got, want)
 		}
 	}
@@ -347,7 +349,7 @@ func TestHostWorkerNativeFailureRetainsTerminalCause(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := objectOrEmpty(value)
+			request := jsondoc.Object(value)
 			prompt := "original managed action"
 			ref := host.Invocation{Provider: host.DeepSeek, Session: "child", Parent: "parent", Turn: "0", Transcript: filepath.Join(directory, "native-session.jsonl")}
 			var rows []any
@@ -445,7 +447,7 @@ func TestHostWorkerMissingSemanticsFailurePreservesSourceErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"] = "codex"
 	services := referenceServices(host.Invocation{Provider: host.Codex, Transcript: path, Session: child, Parent: parent, Turn: turn})
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {

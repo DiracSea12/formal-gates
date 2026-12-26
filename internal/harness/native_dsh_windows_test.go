@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -66,15 +66,15 @@ func TestDSHConfiguredDesktopProofRejectsChangedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := objectOrEmpty(binding["launch"])
+	launch := jsondoc.Object(binding["launch"])
 	if launch["executable"] != fixtureExecutable || launch["archive"] != fixtureArchive {
 		t.Fatal("configured launch escaped its fixture", launch)
 	}
-	if getOf(binding["environment"], "ELECTRON_RUN_AS_NODE") != "1" {
+	if jsondoc.Get(binding["environment"], "ELECTRON_RUN_AS_NODE") != "1" {
 		t.Fatal(binding["environment"])
 	}
 	proof, err := fileProofOf(fixtureArchive)
-	if err != nil || !proofcodec.ValuesEqual(getOf(binding["files"], fixtureArchive), proof) {
+	if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(binding["files"], fixtureArchive), proof) {
 		t.Fatal("configured archive proof differs", err)
 	}
 	argv := dshArgv(launch, "patch.json")
@@ -182,20 +182,20 @@ func TestDSHPreferCLIAndRespectExplicitProfile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if nativeSelectionString(binding["profilePatch"]) != tc.wantPatch || getOf(binding["environment"], "DSH_HOME") != resolveNativePath(tc.wantHome) {
+			if nativeSelectionString(binding["profilePatch"]) != tc.wantPatch || jsondoc.Get(binding["environment"], "DSH_HOME") != resolveNativePath(tc.wantHome) {
 				t.Fatalf("profile origin was not carried: %#v", binding)
 			}
-			if tc.wantExecutable == cli && (values["dshArchive"] != "" || getOf(binding["environment"], "ELECTRON_RUN_AS_NODE") != nil) {
+			if tc.wantExecutable == cli && (values["dshArchive"] != "" || jsondoc.Get(binding["environment"], "ELECTRON_RUN_AS_NODE") != nil) {
 				t.Fatalf("CLI launch uses desktop shell: %v", binding)
 			}
-			if tc.unavailableCLI && (values["dshArchive"] == "" || getOf(binding["environment"], "ELECTRON_RUN_AS_NODE") != "1") {
+			if tc.unavailableCLI && (values["dshArchive"] == "" || jsondoc.Get(binding["environment"], "ELECTRON_RUN_AS_NODE") != "1") {
 				t.Fatalf("desktop fallback lost its archive: %v", binding)
 			}
 			if tc.unavailableCLI && tc.explicitHome == "" && sources["dshConfigRoot"] != "desktop profile" {
 				t.Fatalf("desktop profile source: %v", sources)
 			}
 			if tc.wantPatch != "" {
-				argv := dshArgv(objectOrEmpty(binding["launch"]), "issued-profile.json", tc.wantPatch)
+				argv := dshArgv(jsondoc.Object(binding["launch"]), "issued-profile.json", tc.wantPatch)
 				if !slices.Equal(argv[len(argv)-4:], []string{"--patch", patch, "--patch", "issued-profile.json"}) {
 					t.Fatalf("native user patch order: %v", argv)
 				}

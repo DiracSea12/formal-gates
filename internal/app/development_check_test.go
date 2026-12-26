@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +81,7 @@ func developmentCheckFixture(t *testing.T, checks ...developmentplan.Development
 				t.Error(err)
 				continue
 			}
-			digest, err := proofcodec.CanonicalDigest(request)
+			digest, err := jsondoc.CanonicalDigest(request)
 			if err != nil {
 				t.Error(err)
 				continue
@@ -477,7 +478,7 @@ func TestDevelopmentCheckRecoversCompleteStagedExit(t *testing.T) {
 	}
 	startedAt := extended["started_at"]
 	extended["started_at"] = 1
-	tooEarly, err := proofcodec.CanonicalJSON(extended)
+	tooEarly, err := jsondoc.CanonicalJSON(extended)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +497,7 @@ func TestDevelopmentCheckRecoversCompleteStagedExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	extended["execution_note"] = "preserve additional exit evidence"
-	recoverable, err := proofcodec.CanonicalJSON(extended)
+	recoverable, err := jsondoc.CanonicalJSON(extended)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1060,7 +1061,7 @@ func TestCheckExecutionRequestPreservesCanonicalDocument(t *testing.T) {
 	request := &checkExecutionRequest{Kind: "approved-development-check", Argv: []string{"tool", "<中文>"}, Cwd: "workspace", Environment: map[string]string{"PATH": "tools"}, ParametersDigest: "approved", Engine: checkEngine{Root: "root", RunID: "run", ActionID: "action"}}
 	for _, input := range []string{"", "sha256:input"} {
 		request.QAPreparationInput = input
-		body, err := proofcodec.CanonicalBody(request)
+		body, err := jsondoc.CanonicalBody(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1068,7 +1069,7 @@ func TestCheckExecutionRequestPreservesCanonicalDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, err := proofcodec.CanonicalJSON(document)
+		projected, err := jsondoc.CanonicalJSON(document)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -9,9 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
-
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestACPRecoveryInputFailureOrder(t *testing.T) {
@@ -133,7 +132,7 @@ func TestACPRecoveryRetainsOriginalEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 				original, err := NativeJobSource(provider, directory, ExecutionServices{})
-				if err != nil || original["identity"] != "s-1" || original["provider"] != provider || !proofcodec.ValuesEqual(original["selection"], getOrOf(identity, "selection", map[string]any{})) {
+				if err != nil || original["identity"] != "s-1" || original["provider"] != provider || !jsondoc.ValuesEqual(original["selection"], jsondoc.GetOr(identity, "selection", map[string]any{})) {
 					t.Fatalf("recovery changed its original identity/selection: %v %v", original, err)
 				}
 				body := readTestFileBytes(t, filepath.Join(directory, "source.json"))
@@ -145,7 +144,7 @@ func TestACPRecoveryRetainsOriginalEvidence(t *testing.T) {
 						}
 					}
 					repeated, err := NativeJobSource(provider, directory, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(original, repeated) || !bytes.Equal(body, readTestFileBytes(t, filepath.Join(directory, "source.json"))) || !proofcodec.ValuesEqual(proofs, proofsOf(t, directory, names)) {
+					if err != nil || !jsondoc.ValuesEqual(original, repeated) || !bytes.Equal(body, readTestFileBytes(t, filepath.Join(directory, "source.json"))) || !jsondoc.ValuesEqual(proofs, proofsOf(t, directory, names)) {
 						t.Fatalf("%s changed original source/evidence: %v", replay, err)
 					}
 				}

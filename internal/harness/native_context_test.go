@@ -16,7 +16,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
@@ -36,12 +36,12 @@ func issueNativeToolMaterial(t *testing.T, directory, workspace string, input wo
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(requestValue)
+	request := jsondoc.Object(requestValue)
 	input.Pending.ActionID = "issued-action"
 	if input.Validation != nil {
 		input.Validation.Workspace = &workflow.NativeResource{Path: workspace}
 	}
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	if err := writeAtomicJSON(path, worker.Material{Input: input}); err != nil {
 		t.Fatal(err)
 	}
@@ -57,19 +57,19 @@ func nativeContextRPC(t *testing.T, directory string, arguments map[string]any) 
 	if code := NativeTools(directory, bytes.NewReader(frame), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 		t.Fatal(errout.String())
 	}
-	reply, err := decodeNativeJSON(out.Bytes())
+	reply, err := jsondoc.Decode(out.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := getOf(reply, "result")
-	if getOf(result, "isError") != false {
+	result := jsondoc.Get(reply, "result")
+	if jsondoc.Get(result, "isError") != false {
 		t.Fatal("issued context read failed", result)
 	}
-	value, err := decodeNativeJSON([]byte(textOf(getOf(listOf(getOf(result, "content"))[0], "text"))))
+	value, err := jsondoc.Decode([]byte(jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(result, "content"))[0], "text"))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return objectOrEmpty(value)
+	return jsondoc.Object(value)
 }
 
 // nativeContextText joins the lines of a result.
@@ -78,8 +78,8 @@ func nativeContextText(page map[string]any) string {
 		return strings.Join(lines, "")
 	}
 	var text strings.Builder
-	for _, line := range listOf(page["lines"]) {
-		text.WriteString(textOf(line))
+	for _, line := range jsondoc.List(page["lines"]) {
+		text.WriteString(jsondoc.Text(line))
 	}
 	return text.String()
 }
@@ -98,7 +98,7 @@ func nativeContextBody(t *testing.T, page map[string]any, section string, entry 
 func nativeContextEntry(t *testing.T, directory, section string, entry int) any {
 	t.Helper()
 	page := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": section, "entry": entry})
-	value, err := decodeNativeJSON([]byte(nativeContextBody(t, page, section, entry)))
+	value, err := jsondoc.Decode([]byte(nativeContextBody(t, page, section, entry)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,12 +122,12 @@ func TestNativeContextKeepsOriginalCaseSelectionsAndPublishedBytes(t *testing.T)
 		t.Fatal("current execution lost its original sparse selection", body)
 	}
 	prepared := nativeContextEntry(t, directory, "sharedSteps", 2)
-	if getOf(prepared, "procedure") != "original shared preparation" {
+	if jsondoc.Get(prepared, "procedure") != "original shared preparation" {
 		t.Fatal("shared preparation original text changed", prepared)
 	}
-	operation := listOf(getOf(prepared, "operations"))[0]
-	stdin := objectOrEmpty(getOf(operation, "stdin"))
-	if !proofcodec.ValuesEqual(getOf(operation, "argv"), []any{"sample", "", "two words"}) || stdin["section"] != "sharedStdin" || intOf(stdin["entry"]) != 2 || intOf(stdin["record"]) != 1 {
+	operation := jsondoc.List(jsondoc.Get(prepared, "operations"))[0]
+	stdin := jsondoc.Object(jsondoc.Get(operation, "stdin"))
+	if !jsondoc.ValuesEqual(jsondoc.Get(operation, "argv"), []any{"sample", "", "two words"}) || stdin["section"] != "sharedStdin" || intOf(stdin["entry"]) != 2 || intOf(stdin["record"]) != 1 {
 		t.Fatal("approved shared invocation lost literal arguments or input", operation)
 	}
 	for _, text := range []string{"原始 oracle: 空参数保持为空", "sample --empty", "pass an empty argument"} {
@@ -144,7 +144,7 @@ func TestNativeContextKeepsOriginalCaseSelectionsAndPublishedBytes(t *testing.T)
 		t.Fatal(err)
 	}
 	repeated := nativeContextRPC(t, directory, map[string]any{"action": "context", "from": 2, "to": 2})
-	if !proofcodec.ValuesEqual(repeated["lines"], []any{listOf(required["lines"])[1]}) {
+	if !jsondoc.ValuesEqual(repeated["lines"], []any{jsondoc.List(required["lines"])[1]}) {
 		t.Fatal("reopened context did not return original line bytes", repeated)
 	}
 	if facts, err := nativeToolFacts(directory, readNativeRequest); err != nil || len(facts) != 0 {
@@ -167,7 +167,7 @@ func TestNativeContextKeepsOriginalCaseSelectionsAndPublishedBytes(t *testing.T)
 		}
 	}
 	page := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": stdin["section"], "entry": stdin["entry"], "record": stdin["record"]})
-	if !proofcodec.ValuesEqual(page["lines"], []any{"原始输入\r\n"}) || intOf(getOf(page["stdin"], "read")) != 1 {
+	if !jsondoc.ValuesEqual(page["lines"], []any{"原始输入\r\n"}) || intOf(jsondoc.Get(page["stdin"], "read")) != 1 {
 		t.Fatal("approved shared invocation lost the original input bytes", page)
 	}
 	facts, err := nativeToolFacts(directory, readNativeRequest)
@@ -189,7 +189,7 @@ func readRequiredContext(t *testing.T, directory string) (string, []map[string]a
 		page := nativeContextRPC(t, directory, arguments)
 		pages = append(pages, page)
 		text.WriteString(nativeContextText(page))
-		next := objectOrEmpty(page["next"])
+		next := jsondoc.Object(page["next"])
 		if len(next) == 0 {
 			return text.String(), pages
 		}
@@ -229,7 +229,7 @@ func TestNativeContextReadsTheWholeRequiredMaterialInOrder(t *testing.T) {
 	if fewest := (total + pageContentLimit - 1) / pageContentLimit; len(pages) < 2 || len(pages) > fewest+1 {
 		t.Fatal("pages are not filled", len(pages), fewest)
 	}
-	if !proofcodec.ValuesEqual(pages[len(pages)-1]["onDemand"], []any{"inputs", "nativeCalls", "toolCalls"}) {
+	if !jsondoc.ValuesEqual(pages[len(pages)-1]["onDemand"], []any{"inputs", "nativeCalls", "toolCalls"}) {
 		t.Fatal("on-demand sections differ", pages[len(pages)-1]["onDemand"])
 	}
 }
@@ -279,7 +279,7 @@ func TestNativeContextPreservesRoleBoundariesAndStructuredRevision(t *testing.T)
 				}
 			}
 			value := nativeContextEntry(t, directory, "revision", 1)
-			if getOf(value, "reason") != nil || getOf(value, "choice") != "approve" || getOf(value, "remedy") != "revise" || getOf(value, "category") != "ORACLE" || !proofcodec.ValuesEqual(getOf(value, "affectedCases"), []any{json.Number("2")}) {
+			if jsondoc.Get(value, "reason") != nil || jsondoc.Get(value, "choice") != "approve" || jsondoc.Get(value, "remedy") != "revise" || jsondoc.Get(value, "category") != "ORACLE" || !jsondoc.ValuesEqual(jsondoc.Get(value, "affectedCases"), []any{json.Number("2")}) {
 				t.Fatal("current original revision meaning or scope changed", value)
 			}
 		})
@@ -288,7 +288,7 @@ func TestNativeContextPreservesRoleBoundariesAndStructuredRevision(t *testing.T)
 
 // comparedText joins the lines that a comparison shows for one version.
 func comparedText(change any, version string) string {
-	return nativeContextText(map[string]any{"lines": getOf(getOf(change, version), "lines")})
+	return nativeContextText(map[string]any{"lines": jsondoc.Get(jsondoc.Get(change, version), "lines")})
 }
 
 func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
@@ -320,8 +320,8 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
-	ref := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
+	request := jsondoc.Object(value)
+	ref := jsondoc.Object(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"))
 	ref["actionId"] = "issued-observation"
 	material := worker.Material{Input: workflow.WorkerInput{VCS: "git", Handler: "engine.validation.observation.v3", Pending: workflow.PendingAction{ActionID: "issued-observation"}, Validation: &workflow.ValidationInput{
 		Workspace: &workflow.NativeResource{Path: workspace}, Observation: &workflow.ObservationInput{GateImpacts: []workflow.ObservationGateImpact{
@@ -329,7 +329,7 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 			{Gate: "quality", Previous: qa.ValidationCandidate{Identity: previous}, Range: &workflow.GateInput{Gate: "quality", BaseSnapshot: base, Candidate: qa.ValidationCandidate{Identity: current}, TestOwnedPaths: []string{"qa-owned.md"}, Slices: []workflow.SliceComparison{{SliceID: "child", BaseSnapshot: previous, Snapshot: current}}}},
 		}},
 	}}}
-	if err := writeAtomicJSON(textOf(ref["path"]), material); err != nil {
+	if err := writeAtomicJSON(jsondoc.Text(ref["path"]), material); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
@@ -340,22 +340,22 @@ func TestNativeObservationComparisonUsesOriginalGateRanges(t *testing.T) {
 		changes []any
 		before  string
 	}{
-		{listOf(comparison["changes"]), "original base"},
-		{listOf(comparison["changesSincePrevious"]), "approved candidate"},
-		{listOf(getOf(listOf(comparison["slices"])[0], "changes")), "approved candidate"},
+		{jsondoc.List(comparison["changes"]), "original base"},
+		{jsondoc.List(comparison["changesSincePrevious"]), "approved candidate"},
+		{jsondoc.List(jsondoc.Get(jsondoc.List(comparison["slices"])[0], "changes")), "approved candidate"},
 	} {
 		if len(selected.changes) != 3 {
 			t.Fatal("original comparison omitted a path", selected.changes)
 		}
 		for _, change := range selected.changes {
-			path := textOf(getOf(change, "path"))
+			path := jsondoc.Text(jsondoc.Get(change, "path"))
 			if path == "qa-owned.md" {
-				if getOf(change, "testOwned") != true || getOf(change, "before") != nil || getOf(change, "after") != nil {
+				if jsondoc.Get(change, "testOwned") != true || jsondoc.Get(change, "before") != nil || jsondoc.Get(change, "after") != nil {
 					t.Fatal("comparison exposed QA-owned original content", change)
 				}
 				continue
 			}
-			if comparedText(change, "before") != path+": "+selected.before+"\n" || comparedText(change, "after") != path+": current candidate\n" || intOf(getOf(getOf(change, "before"), "read")) < 1 || intOf(getOf(getOf(change, "after"), "read")) < 1 {
+			if comparedText(change, "before") != path+": "+selected.before+"\n" || comparedText(change, "after") != path+": current candidate\n" || intOf(jsondoc.Get(jsondoc.Get(change, "before"), "read")) < 1 || intOf(jsondoc.Get(jsondoc.Get(change, "after"), "read")) < 1 {
 				t.Fatal("comparison lost original candidate bytes or their published reads", change)
 			}
 		}
@@ -418,8 +418,8 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(requestValue)
-	ref := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
+	request := jsondoc.Object(requestValue)
+	ref := jsondoc.Object(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"))
 	ref["actionId"] = "issued-scope"
 	input := workflow.WorkerInput{VCS: "git", Handler: "engine.validation.observation.v3", Pending: workflow.PendingAction{ActionID: "issued-scope"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}, Observation: &workflow.ObservationInput{Candidate: qa.ValidationCandidate{Identity: current}, Scopes: []workflow.ObservationScope{
 		{Mode: qa.ReviewWhitebox},
@@ -432,7 +432,7 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	request["read_only"] = material.ReadOnly
-	if err := writeAtomicJSON(textOf(ref["path"]), material); err != nil {
+	if err := writeAtomicJSON(jsondoc.Text(ref["path"]), material); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
@@ -450,18 +450,18 @@ func TestNativeObservationScopeComparisonUsesApprovedCandidate(t *testing.T) {
 	if bytes.Contains(raw, []byte(previous)) || bytes.Contains(raw, []byte(current)) {
 		t.Fatal("schema hides candidate payload")
 	}
-	scopeValue := objectOrEmpty(nativeContextEntry(t, directory, "scopes", 2))
-	if scopeValue["hasNativeComparison"] != true || getOf(scopeValue["comparison"], "section") != "scopes" || intOf(getOf(scopeValue["comparison"], "entry")) != 2 {
+	scopeValue := jsondoc.Object(nativeContextEntry(t, directory, "scopes", 2))
+	if scopeValue["hasNativeComparison"] != true || jsondoc.Get(scopeValue["comparison"], "section") != "scopes" || intOf(jsondoc.Get(scopeValue["comparison"], "entry")) != 2 {
 		t.Fatal("scope lost original comparison selection")
 	}
 	comparison := nativeContextRPC(t, directory, map[string]any{"action": "comparison", "section": "scopes", "entry": 2})
-	changes := listOf(comparison["changes"])
+	changes := jsondoc.List(comparison["changes"])
 	if len(changes) != 2 || comparison["changesSincePrevious"] != nil || comparison["slices"] != nil {
 		t.Fatal("scope comparison used a gate range or omitted an original path", comparison)
 	}
 	for _, change := range changes {
-		path := textOf(getOf(change, "path"))
-		if comparedText(change, "before") != path+": approved QA candidate\n" || comparedText(change, "after") != path+": current QA candidate\n" || intOf(getOf(getOf(change, "before"), "read")) < 1 || intOf(getOf(getOf(change, "after"), "read")) < 1 {
+		path := jsondoc.Text(jsondoc.Get(change, "path"))
+		if comparedText(change, "before") != path+": approved QA candidate\n" || comparedText(change, "after") != path+": current QA candidate\n" || intOf(jsondoc.Get(jsondoc.Get(change, "before"), "read")) < 1 || intOf(jsondoc.Get(jsondoc.Get(change, "after"), "read")) < 1 {
 			t.Fatal("scope lost original approved-to-current bytes or physical source", change)
 		}
 	}

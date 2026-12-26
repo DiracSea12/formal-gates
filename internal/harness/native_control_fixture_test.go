@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"io"
 	"os"
 	"os/exec"
@@ -34,7 +35,7 @@ func exchangeConfirmationFixture(t *testing.T, input io.Reader, output io.Writer
 	if err := decoder.Decode(&initialized); err != nil {
 		return nil, err
 	}
-	if initialized["id"] != float64(1) || getOf(getOf(initialized, "result"), "serverInfo") == nil {
+	if initialized["id"] != float64(1) || jsondoc.Get(jsondoc.Get(initialized, "result"), "serverInfo") == nil {
 		return nil, fmt.Errorf("unexpected service initialization: %v", initialized)
 	}
 	if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}); err != nil {
@@ -52,12 +53,12 @@ func exchangeConfirmationFixture(t *testing.T, input io.Reader, output io.Writer
 			if name == "select_intake" {
 				return nil, fmt.Errorf("conversation-authorized startup unexpectedly requested a native form")
 			}
-			params := objectOrEmpty(frame["params"])
-			schema := objectOrEmpty(params["requestedSchema"])
+			params := jsondoc.Object(frame["params"])
+			schema := jsondoc.Object(params["requestedSchema"])
 			if params["mode"] != "form" || len(schema["properties"].(map[string]any)) != 0 || schema["required"] != nil {
 				return nil, fmt.Errorf("service omitted its original confirmation-only schema: %v", frame)
 			}
-			message := textOf(params["message"])
+			message := jsondoc.Text(params["message"])
 			if utf8.RuneCountInString(message) > 800 || strings.Count(message, "\n")+1 > 12 {
 				return nil, fmt.Errorf("native confirmation exceeded its display budget")
 			}
@@ -78,11 +79,11 @@ func exchangeConfirmationFixture(t *testing.T, input io.Reader, output io.Writer
 		if frame["error"] != nil {
 			return nil, fmt.Errorf("%v", frame["error"])
 		}
-		result := objectOrEmpty(frame["result"])
+		result := jsondoc.Object(frame["result"])
 		var body []byte
-		for _, content := range listOf(result["content"]) {
-			if getOf(content, "type") == "text" {
-				body = append(body, []byte(textOf(getOf(content, "text")))...)
+		for _, content := range jsondoc.List(result["content"]) {
+			if jsondoc.Get(content, "type") == "text" {
+				body = append(body, []byte(jsondoc.Text(jsondoc.Get(content, "text")))...)
 			}
 		}
 		if result["isError"] == true {

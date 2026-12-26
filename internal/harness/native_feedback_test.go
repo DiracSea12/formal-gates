@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeNotificationFailureReachesWaitingCaller(t *testing.T) {
@@ -39,7 +41,7 @@ func TestNativeNotificationFailureReachesWaitingCaller(t *testing.T) {
 			}
 			writeNativeError(directory, &nativeInvocationError{err}, &bytes.Buffer{})
 			failure, readErr := readJSONFile(filepath.Join(directory, "native-error.json"))
-			if readErr != nil || getOf(failure, "failure_class") != "USER_ACTION_REQUIRED" || !strings.Contains(textOf(getOf(failure, "error")), "Account unavailable: subscription expired") {
+			if readErr != nil || jsondoc.Get(failure, "failure_class") != "USER_ACTION_REQUIRED" || !strings.Contains(jsondoc.Text(jsondoc.Get(failure, "error")), "Account unavailable: subscription expired") {
 				t.Fatalf("persisted failure=%v, error=%v", failure, readErr)
 			}
 			if !strings.Contains(readTestFile(t, filepath.Join(directory, "native-events.jsonl")), "Account unavailable: subscription expired") {
@@ -64,7 +66,7 @@ func TestNativeNotificationFailureClassification(t *testing.T) {
 			specific := &blockedError{message: "specific native failure", host: true}
 			if tc.specific {
 				client.hooks.classify = func(method string, value any, params map[string]any) error {
-					if method != "error" || getOf(value, "code") != tc.code || getOf(params, "error") == nil {
+					if method != "error" || jsondoc.Get(value, "code") != tc.code || jsondoc.Get(params, "error") == nil {
 						t.Fatal("classifier lost notification context")
 					}
 					return specific

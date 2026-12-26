@@ -22,6 +22,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -99,7 +100,7 @@ func TestNativeTerminalPathsPreserveSharedWorkspaceAndOriginalSource(t *testing.
 		if _, err := verifyNativeSource(directory, source, "fixture", ExecutionServices{}); err != nil {
 			t.Fatal(err)
 		}
-		if !proofcodec.ValuesEqual(getOf(getOf(source, "effects"), "paths"), []any{"left.txt", "right.txt"}) {
+		if !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(source, "effects"), "paths"), []any{"left.txt", "right.txt"}) {
 			t.Fatal("workspace diff was filtered by an individual batch", source)
 		}
 		if err := writeAtomicJSON(filepath.Join(directory, "exit.json"), map[string]any{"exit_code": 0}); err != nil {
@@ -109,10 +110,10 @@ func TestNativeTerminalPathsPreserveSharedWorkspaceAndOriginalSource(t *testing.
 			t.Fatal(err)
 		}
 		recovered, err := evidenceSource(directory, "fixture", "session", nil)
-		if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+		if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 			t.Fatal("lost response absorbed later workspace changes", err)
 		}
-		effects := objectOrEmpty(recovered["effects"])
+		effects := jsondoc.Object(recovered["effects"])
 		effects["workspace"] = filepath.Join(workspace, "other")
 		if _, err := verifyNativeSource(directory, recovered, "fixture", ExecutionServices{}); err == nil {
 			t.Fatal("source ignored the captured workspace binding")
@@ -217,7 +218,7 @@ func TestBorrowedNativeTerminalPathsUseOriginalWriterFactsOnRecovery(t *testing.
 	calls := 0
 	query := func(request map[string]any) ([]string, error) {
 		calls++
-		if textOf(request["workspace"]) != workspace || textOf(getOf(request["engine"], "runId")) != "writers" {
+		if jsondoc.Text(request["workspace"]) != workspace || jsondoc.Text(jsondoc.Get(request["engine"], "runId")) != "writers" {
 			t.Fatal("path query lost original execution identity", request)
 		}
 		return vcs.NewNative(workspace, "git", nil).WithRecords("notes.csv").ChangedPaths()
@@ -375,11 +376,11 @@ func submitTerminalPathAnswer(t *testing.T, directory string, answer map[string]
 		return err
 	}
 	response := readNativeToolReplies(t, directory, string(body)+"\n", 1)
-	reply, err := decodeNativeJSON([]byte(response))
+	reply, err := jsondoc.Decode([]byte(response))
 	if err != nil {
 		return err
 	}
-	if _, _, submitted := nativeSemanticCall(request, getOf(reply, "result")); intOf(getOf(reply, "id")) != 1 || !submitted {
+	if _, _, submitted := nativeSemanticCall(request, jsondoc.Get(reply, "result")); intOf(jsondoc.Get(reply, "id")) != 1 || !submitted {
 		return fmt.Errorf("test semantic submission was rejected: %s", response)
 	}
 	_, err = writeSubmittedAnswer(directory, "", services)
@@ -435,7 +436,7 @@ func TestNativePathFreezePreservesSelectedPathsAndCurrentProof(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if getOf(binding["launch"], "executable") != resolveNativePath(filepath.Join(aBin, provider)) || !reflect.DeepEqual(binding["environment"], map[string]any{"HOME": resolveNativePath(aHome), envKey: resolveNativePath(aRoot)}) {
+				if jsondoc.Get(binding["launch"], "executable") != resolveNativePath(filepath.Join(aBin, provider)) || !reflect.DeepEqual(binding["environment"], map[string]any{"HOME": resolveNativePath(aHome), envKey: resolveNativePath(aRoot)}) {
 					t.Fatalf("binding followed changed environment: %#v", binding)
 				}
 				if original != nil && !reflect.DeepEqual(original, binding) {
@@ -465,7 +466,7 @@ func TestNativePathFreezePreservesSelectedPathsAndCurrentProof(t *testing.T) {
 				t.Fatal("fresh run did not resolve B", fresh, err)
 			}
 			maintenance, err := impl.binding(fresh.Values)
-			if err != nil || getOf(maintenance["launch"], "executable") != resolveNativePath(filepath.Join(bBin, provider)) || !reflect.DeepEqual(maintenance["environment"], map[string]any{"HOME": resolveNativePath(bHome), envKey: resolveNativePath(bRoot)}) {
+			if err != nil || jsondoc.Get(maintenance["launch"], "executable") != resolveNativePath(filepath.Join(bBin, provider)) || !reflect.DeepEqual(maintenance["environment"], map[string]any{"HOME": resolveNativePath(bHome), envKey: resolveNativePath(bRoot)}) {
 				t.Fatal("maintenance capture did not use current mapper", maintenance, err)
 			}
 			if os.Getenv("HOME") != bHome || os.Getenv(envKey) != bRoot {
@@ -595,7 +596,7 @@ func TestClaudeArgumentsRequireFrozenConfigRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, environment := objectOrEmpty(getOf(frozen, "launch")), nativeBindingEnvironment(frozen)
+	launch, environment := jsondoc.Object(jsondoc.Get(frozen, "launch")), nativeBindingEnvironment(frozen)
 	args, cwd, err := claudeArguments(saved, directory, launch, root, environment, "exact prompt")
 	mcpPath := filepath.Join(directory, "mcp-config.json")
 	want := []string{executable, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -609,9 +610,9 @@ func TestClaudeArgumentsRequireFrozenConfigRoot(t *testing.T) {
 		t.Fatalf("native execution did not use its frozen configuration: %v", environment)
 	}
 	mcp, err := readJSONFile(mcpPath)
-	server := getOf(getOf(mcp, "mcpServers"), "gatetasks")
-	if err != nil || getOf(server, "command") != executable || getOf(server, "alwaysLoad") != true ||
-		!slices.Equal(extractArgs(getOf(server, "args")), []string{"harness", "native-tools", directory}) {
+	server := jsondoc.Get(jsondoc.Get(mcp, "mcpServers"), "gatetasks")
+	if err != nil || jsondoc.Get(server, "command") != executable || jsondoc.Get(server, "alwaysLoad") != true ||
+		!slices.Equal(extractArgs(jsondoc.Get(server, "args")), []string{"harness", "native-tools", directory}) {
 		t.Fatalf("new invocation lost its original job bridge: %v, %v", mcp, err)
 	}
 	if !bytes.Equal(original, readBytes(t, requestPath)) || !bytes.Equal(materialBytes, readBytes(t, material)) ||
@@ -718,7 +719,7 @@ for line in sys.stdin:
 			t.Fatal("native probe", result, err)
 		}
 		persisted, err := readJSONFile(filepath.Join(directory, "identity.json"))
-		if err != nil || getOf(persisted, "identity") != identity || getOf(persisted, "workspace") != resolveNativePath(workspace) {
+		if err != nil || jsondoc.Get(persisted, "identity") != identity || jsondoc.Get(persisted, "workspace") != resolveNativePath(workspace) {
 			t.Fatal("native identity facts differ", persisted, err)
 		}
 	}
@@ -783,7 +784,7 @@ func TestNativeBindingRejectsIncompleteFrozenPaths(t *testing.T) {
 }
 
 func fixtureWorkspacePaths(request map[string]any) ([]string, error) {
-	materialPath := textOf(getOf(getOf(request["engine"], "workerMaterial"), "path"))
+	materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(request["engine"], "workerMaterial"), "path"))
 	body, err := os.ReadFile(materialPath)
 	if err != nil {
 		return nil, err

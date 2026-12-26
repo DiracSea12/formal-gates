@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 type programFacts struct {
@@ -24,27 +26,27 @@ func TestServedReplySeparatesItsTextFromProgramFacts(t *testing.T) {
 			input, feed := io.Pipe()
 			defer input.Close()
 			defer feed.Close()
-			var output, diagnostics panelWaitBuffer
+			var output, diagnostics testkit.OutputBuffer
 			done := make(chan int, 1)
 			facts := programFacts{Marker: "就这一次\r\n保留原文字  "}
 			go func() {
 				done <- ServeToolsWithContext(ctx, input, &output, &diagnostics, nil, func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error) {
 					switch scenario {
 					case "success":
-						return MCPToolResult{Text: text, Program: facts}, nil
+						return ToolResult{Text: text, Program: facts}, nil
 					case "failure with a reply":
-						return MCPToolResult{Text: text, Program: facts}, errors.New("actual cancellation")
+						return ToolResult{Text: text, Program: facts}, errors.New("actual cancellation")
 					case "failure alone":
 						return map[string]string{"ignored": "ordinary value"}, errors.New("ordinary failure")
 					case "text alone":
-						return MCPToolResult{Text: text}, nil
+						return ToolResult{Text: text}, nil
 					default:
-						return MCPToolResult{Program: make(chan int)}, errors.New("actual cancellation")
+						return ToolResult{Program: make(chan int)}, errors.New("actual cancellation")
 					}
 				}, nil, nil)
 			}()
 			fmt.Fprintln(feed, `{"id":"original","method":"tools/call","params":{"name":"reply","arguments":{}}}`)
-			waitPanelOutput(t, &output, `"id":"original","jsonrpc":"2.0"`)
+			testkit.WaitOutput(t, &output, `"id":"original","jsonrpc":"2.0"`)
 			feed.Close()
 			if code := <-done; code != 0 || diagnostics.String() != "" {
 				t.Fatal("actual MCP response failed", code, diagnostics.String())

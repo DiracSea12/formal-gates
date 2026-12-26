@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func readNativeConsumerFile(t *testing.T, path string) []byte {
@@ -131,7 +132,7 @@ func hostAnswer(t *testing.T, value any, err error) hostReply {
 	if err != nil {
 		t.Fatal("the host script's call was rejected", err)
 	}
-	result := value.(harness.MCPToolResult)
+	result := value.(mcp.ToolResult)
 	return hostReply{result.Program.(workflowHostFacts), result.Text}
 }
 

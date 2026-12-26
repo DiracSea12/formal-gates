@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 	"golang.org/x/sys/windows"
 )
@@ -102,7 +103,7 @@ func assertStopNativeJobWithoutConsole(t *testing.T, detachedCaller bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafPID := intOf(getOf(native, "pid"))
+	leafPID := intOf(jsondoc.Get(native, "pid"))
 	handles := []windows.Handle{}
 	for _, pid := range []int{command.Process.Pid, rootPID, leafPID, outside.Process.Pid} {
 		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
@@ -116,7 +117,7 @@ func assertStopNativeJobWithoutConsole(t *testing.T, detachedCaller bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim := objectOrEmpty(process)
+	claim := jsondoc.Object(process)
 	for _, field := range []string{"request_digest", "started_at", "pgid"} {
 		original := claim[field]
 		if field == "request_digest" {

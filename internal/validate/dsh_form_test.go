@@ -4,12 +4,13 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"formal-gates/internal/harness"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"formal-gates/internal/mcp"
 )
 
 func init() {
@@ -139,7 +140,7 @@ func dshFormPeer() {
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required}
 	}
-	confirmation := harness.ConfirmationForm("Original native form").RequestedSchema
+	confirmation := mcp.ConfirmationForm("Original native form").RequestedSchema
 	confirmation["properties"].(map[string]any)["reason"].(map[string]any)["description"] = "原来只检查命令的语法。改为检查命令、原测试和新增测试的语法。"
 	var call json.RawMessage
 	scanner := bufio.NewScanner(os.Stdin)

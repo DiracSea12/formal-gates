@@ -12,8 +12,9 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 const hostWorkerSubmitOperation = worker.HostWorkerSubmitOperation
@@ -109,7 +110,7 @@ func observeHostWorker(handle workflow.NativeHandle, ref host.Invocation, reques
 		thread, turn, err = ref.Observe()
 	}
 	if err == nil {
-		err = checkNativeChildConfiguration(thread, turn, descriptor.ID, textOf(getOf(request, "workspace")), nativeSelectionString(getOf(request, "model")), nativeSelectionString(getOf(request, "reasoning_effort")))
+		err = checkNativeChildConfiguration(thread, turn, descriptor.ID, jsondoc.Text(jsondoc.Get(request, "workspace")), nativeSelectionString(jsondoc.Get(request, "model")), nativeSelectionString(jsondoc.Get(request, "reasoning_effort")))
 	}
 	return thread, turn, err
 }
@@ -137,7 +138,7 @@ func OpenHostWorker(operation workflow.ExecutionOperation, caller host.Call) (*h
 	if err != nil {
 		return nil, err
 	}
-	request, err := decodeNativeJSON(operation.Request)
+	request, err := jsondoc.Decode(operation.Request)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +205,7 @@ func (read *hostWorkerRead) InvokeTool(ctx context.Context, operation string, ar
 	return value, recordHostWorkerCall(tools, operation, caller, arguments, value, callErr, nil)
 }
 
-func recordHostWorkerCall(tools *nativeWorkspaceTools, operation string, caller host.Call, arguments json.RawMessage, value any, callErr error, form *Form) error {
+func recordHostWorkerCall(tools *nativeWorkspaceTools, operation string, caller host.Call, arguments json.RawMessage, value any, callErr error, form *mcp.Form) error {
 	request, err := json.Marshal(map[string]any{"method": "workflow/worker", "params": map[string]any{"operation": operation, "session": caller.Session, "caller": caller, "execution": tools.execution, "arguments": arguments}})
 	if err != nil {
 		return err
@@ -250,7 +251,7 @@ func HostWorkerResultSource(directory string, services ExecutionServices) (map[s
 	provider := descriptor.InstallName
 	services = withHostWorkerRead(read, services)
 	if value, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
-		source := objectOrEmpty(value)
+		source := jsondoc.Object(value)
 		_, err := hostWorkerSubmission(provider, directory, source, services)
 		return source, err
 	} else if !os.IsNotExist(err) {
@@ -280,15 +281,15 @@ func HostWorkerResultSource(directory string, services ExecutionServices) (map[s
 	if facts != nil {
 		source["effects"] = facts
 	}
-	body, err := proofcodec.CanonicalBody(source)
+	body, err := jsondoc.CanonicalBody(source)
 	if err != nil {
 		return nil, err
 	}
-	plain, err := decodeNativeJSON(body)
+	plain, err := jsondoc.Decode(body)
 	if err != nil {
 		return nil, err
 	}
-	source = objectOrEmpty(plain)
+	source = jsondoc.Object(plain)
 	if err := atomicfile.Publish(filepath.Join(directory, "source.json"), body, 0600, false); err != nil {
 		return nil, err
 	}
@@ -329,14 +330,14 @@ func hostWorkerSource(provider, directory string, source map[string]any, service
 	if err != nil || descriptor.ID != ref.Platform() || source["provider"] != provider || source["source"] != "host" || source["identity"] != ref.Session || !hostStoppedTurn(turn) || !hostEvidenceEqual(source["host"], ref) || !hostEvidenceEqual(source["turn"], observed) {
 		return hostWorkerRead{}, fmt.Errorf("host result differs from original native child facts")
 	}
-	for name, expected := range objectOrEmpty(source["files"]) {
+	for name, expected := range jsondoc.Object(source["files"]) {
 		proof, err := fileProofOf(filepath.Join(directory, name))
-		if err != nil || !proofcodec.ValuesEqual(proof, expected) {
+		if err != nil || !jsondoc.ValuesEqual(proof, expected) {
 			return hostWorkerRead{}, fmt.Errorf("host worker original %s evidence differs", name)
 		}
 	}
 	for _, name := range append(hostWorkerEvidence(descriptor.Children), nativeToolRecords...) {
-		if getOf(source["files"], name) == nil {
+		if jsondoc.Get(source["files"], name) == nil {
 			return hostWorkerRead{}, fmt.Errorf("host worker original %s proof is missing", name)
 		}
 	}
@@ -360,18 +361,18 @@ func hostWorkerSubmission(provider, directory string, source map[string]any, ser
 	if paths != nil && !hostEvidenceEqual(source["effects"], paths) {
 		return nil, fmt.Errorf("host worker original terminal paths differ")
 	}
-	if paths != nil && getOf(source["files"], nativePathsFile) == nil {
+	if paths != nil && jsondoc.Get(source["files"], nativePathsFile) == nil {
 		return nil, fmt.Errorf("host worker original terminal paths proof is missing")
 	}
 	return submission, nil
 }
 
 func hostEvidenceEqual(a, b any) bool {
-	left, err := proofcodec.CanonicalBody(a)
+	left, err := jsondoc.CanonicalBody(a)
 	if err != nil {
 		return false
 	}
-	right, err := proofcodec.CanonicalBody(b)
+	right, err := jsondoc.CanonicalBody(b)
 	return err == nil && bytes.Equal(left, right)
 }
 

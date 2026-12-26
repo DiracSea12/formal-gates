@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestWorkBuddyContextCatalogueKeepsEachNativeBudget(t *testing.T) {
@@ -26,7 +26,7 @@ func TestWorkBuddyContextCatalogueKeepsEachNativeBudget(t *testing.T) {
 	if option.ID != "context_window" || option.Kind != "select" || option.Current != "765000" || !reflect.DeepEqual(option.Choices, []host.SelectionOptionValue{{Value: "456000", Label: "456000"}, {Value: "765000", Label: "765000"}}) {
 		t.Fatalf("native budgets: %+v", option)
 	}
-	if !reflect.DeepEqual(workbuddyContextLengths(listOf(getOf(raw, "rawModels"))[0]), []string{"321000", "654000"}) {
+	if !reflect.DeepEqual(workbuddyContextLengths(jsondoc.List(jsondoc.Get(raw, "rawModels"))[0]), []string{"321000", "654000"}) {
 		t.Fatal("native integer filtering, max constraint or ordering changed")
 	}
 	if len(catalogue.Options) != 1 || catalogue.Options[0].ID != "autoCompactWindow" || catalogue.Options[0].Kind != "integer" {
@@ -36,7 +36,7 @@ func TestWorkBuddyContextCatalogueKeepsEachNativeBudget(t *testing.T) {
 
 func TestWorkBuddyTokenOptionsUseTheCLINames(t *testing.T) {
 	config := workbuddyOptionConfig(map[string]any{"options": map[string]any{"context_window": "654000", "autoCompactWindow": "432123"}})
-	if !proofcodec.ValuesEqual(config, map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
+	if !jsondoc.ValuesEqual(config, map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
 		t.Fatalf("native config: %v", config)
 	}
 }
@@ -111,14 +111,14 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 			original := readTestFile(t, filepath.Join(directory, "native-events.jsonl"))
 			var ack map[string]any
 			if err := forEachNativeEvent(directory, func(value any) error {
-				if getOf(value, "type") == "control_response" {
-					ack = objectOrEmpty(value)
+				if jsondoc.Get(value, "type") == "control_response" {
+					ack = jsondoc.Object(value)
 				}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if getOf(getOf(getOf(ack, "response"), "response"), "session_id") != "native-session" || !proofcodec.ValuesEqual(getOf(getOf(getOf(ack, "response"), "response"), "updated"), map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
+			if jsondoc.Get(jsondoc.Get(jsondoc.Get(ack, "response"), "response"), "session_id") != "native-session" || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(jsondoc.Get(ack, "response"), "response"), "updated"), map[string]any{"contextWindow": 654000, "autoCompactWindow": 432123}) {
 				t.Fatalf("original acknowledgement evidence missing: %s", original)
 			}
 			// Recovery consumes the same original acknowledgement and never reissues input.
@@ -131,8 +131,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 			var changed bytes.Buffer
 			mutations := 0
 			if err := forEachNativeEvent(directory, func(value any) error {
-				if getOf(value, "type") == "control_response" && getOf(getOf(value, "response"), "request_id") == "workbuddy-options" {
-					objectOrEmpty(getOf(getOf(getOf(value, "response"), "response"), "updated"))["contextWindow"] = 333000
+				if jsondoc.Get(value, "type") == "control_response" && jsondoc.Get(jsondoc.Get(value, "response"), "request_id") == "workbuddy-options" {
+					jsondoc.Object(jsondoc.Get(jsondoc.Get(jsondoc.Get(value, "response"), "response"), "updated"))["contextWindow"] = 333000
 					mutations++
 				}
 				return json.NewEncoder(&changed).Encode(value)

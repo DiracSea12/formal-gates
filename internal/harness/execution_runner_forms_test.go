@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,7 +99,7 @@ func TestPublicDriveRelaysAndSettlesOriginalRunnerForms(t *testing.T) {
 		readExecutionJSON(t, path, &reply)
 		digest, err := proofcodec.NativeAnswerDigest(reply)
 		if err != nil || reply["request_id"] != id || reply["connection"] != record["connection"] || reply["option"] != "accept" ||
-			!proofcodec.ValuesEqual(reply["answers"], map[string]any{field: answers[field]}) || digest != record["actualAnswerDigest"] {
+			!jsondoc.ValuesEqual(reply["answers"], map[string]any{field: answers[field]}) || digest != record["actualAnswerDigest"] {
 			t.Fatalf("answer receipt differs from original request %s: %+v %v", id, reply, err)
 		}
 		t.Logf("original request=%s connection=%v answer=%q receipt=%s", id, record["connection"], answers[field], digest)
@@ -240,7 +241,7 @@ func driveRunnerForms(t *testing.T, application *app.Application, controller hos
 			want := map[string]any{"type": "object", "properties": map[string]any{
 				field: map[string]any{"type": "string", "title": field},
 			}, "required": []any{field}}
-			if reply.Params.Mode != "form" || reply.Params.Message != "执行者提问\n\n题面与选项说明见对话，请在此作答。" || shown != field || !proofcodec.ValuesEqual(reply.Params.RequestedSchema, want) {
+			if reply.Params.Mode != "form" || reply.Params.Message != "执行者提问\n\n题面与选项说明见对话，请在此作答。" || shown != field || !jsondoc.ValuesEqual(reply.Params.RequestedSchema, want) {
 				t.Fatalf("original %s form changed: %+v", field, reply.Params)
 			}
 			send(map[string]any{"jsonrpc": "2.0", "id": reply.ID, "result": map[string]any{

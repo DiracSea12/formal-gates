@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/app"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 	"os"
 	"path/filepath"
@@ -37,7 +37,7 @@ func TestIntakeSelectionPublicEntryRequiresUserInteraction(t *testing.T) {
 				var confirm func(any) error
 				if response != "unavailable" {
 					confirm = func(value any) error {
-						form, ok := value.(*harness.Form)
+						form, ok := value.(*mcp.Form)
 						if !ok {
 							return fmt.Errorf("selection used ordinary permission approval: %T", value)
 						}

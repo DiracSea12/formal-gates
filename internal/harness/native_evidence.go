@@ -15,12 +15,13 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 // NativeUsageSource identifies the metering stream from the issued request and
 // its registered handle. Failed and interrupted writers retain measured usage.
 func NativeUsageSource(provider, directory string, handle workflow.NativeHandle, requestBody []byte) (string, error) {
-	request, err := decodeNativeJSON(requestBody)
+	request, err := jsondoc.Decode(requestBody)
 	if err != nil {
 		return "", fmt.Errorf("invalid JSON in %s: %w", filepath.Join(directory, "native-request.json"), err)
 	}
@@ -39,7 +40,7 @@ func NativeUsageSource(provider, directory string, handle workflow.NativeHandle,
 	if err != nil {
 		return "", err
 	}
-	if getOf(request, "provider") != provider {
+	if jsondoc.Get(request, "provider") != provider {
 		return "", fmt.Errorf("native start provider differs from original request")
 	}
 	identity, err := impl.runnerStartIdentity(directory, request)
@@ -74,11 +75,11 @@ func NativeResultEvidence(provider, directory string, source map[string]any, ser
 	if err != nil {
 		return nil, "", "", err
 	}
-	digest := textOf(getOf(getOf(source["files"], worker.ToolCallsFile), "sha256"))
+	digest := jsondoc.Text(jsondoc.Get(jsondoc.Get(source["files"], worker.ToolCallsFile), "sha256"))
 	if source["source"] == "host" || source["source"] == "managed" {
-		digest, err = proofcodec.CanonicalDigest(source)
+		digest, err = jsondoc.CanonicalDigest(source)
 	}
-	return submission.answer(), "sha256:" + digest, textOf(source["identity"]), err
+	return submission.answer(), "sha256:" + digest, jsondoc.Text(source["identity"]), err
 }
 
 func nativeResultSubmission(provider, directory string, source map[string]any, services ExecutionServices) (*nativeSubmission, error) {
@@ -90,7 +91,7 @@ func nativeResultSubmission(provider, directory string, source map[string]any, s
 		if err != nil {
 			return nil, err
 		}
-		if !proofcodec.ValuesEqual(source, expected) {
+		if !jsondoc.ValuesEqual(source, expected) {
 			return nil, fmt.Errorf("stopped worker result differs from its original submitted evidence")
 		}
 		return submission, nil
@@ -103,7 +104,7 @@ func nativeResultSubmission(provider, directory string, source map[string]any, s
 	if err != nil {
 		return nil, err
 	}
-	proof := getOf(getOf(source["files"], worker.ToolCallsFile), "sha256")
+	proof := jsondoc.Get(jsondoc.Get(source["files"], worker.ToolCallsFile), "sha256")
 	digest, ok := proof.(string)
 	if !ok || digest == "" {
 		return nil, fmt.Errorf("native result original output proof is missing")
@@ -121,7 +122,7 @@ func managedResultSource(provider, directory string, capture bool, services Exec
 		if err != nil {
 			return nil, nil, err
 		}
-		if refusal := proofcodec.VerifyProcess(directory, objectOrEmpty(process), objectOrEmpty(request)); refusal != "" {
+		if refusal := proofcodec.VerifyProcess(directory, jsondoc.Object(process), jsondoc.Object(request)); refusal != "" {
 			return nil, nil, fmt.Errorf("%s", refusal)
 		}
 	} else if !os.IsNotExist(processErr) {
@@ -160,12 +161,12 @@ func managedResultSource(provider, directory string, capture bool, services Exec
 	if paths != nil {
 		source["effects"] = paths
 	}
-	body, err := proofcodec.CanonicalBody(source)
+	body, err := jsondoc.CanonicalBody(source)
 	if err != nil {
 		return nil, nil, err
 	}
-	plain, err := decodeNativeJSON(body)
-	return objectOrEmpty(plain), submission, err
+	plain, err := jsondoc.Decode(body)
+	return jsondoc.Object(plain), submission, err
 }
 
 // NativeWorkerResultEvidence carries only facts covered by the original source.
@@ -173,7 +174,7 @@ func NativeWorkerResultEvidence(provider, directory string, source map[string]an
 	if source["source"] == "submission" {
 		return nativeSubmissionEvidence(provider, directory, source, services)
 	}
-	identity := textOf(source["identity"])
+	identity := jsondoc.Text(source["identity"])
 	submission, err := nativeResultSubmission(provider, directory, source, services)
 	if err != nil {
 		return worker.ResultSource{}, err
@@ -225,10 +226,10 @@ func nativeToolFacts(directory string, requestOf func(string) (any, string, erro
 }
 
 func nativeToolFactsAt(directory string, context nativeToolContext, request any, requestDigest string) ([]nativeToolFact, error) {
-	if resolveNativePath(textOf(getOf(request, "workspace"))) != context.Workspace {
+	if resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace"))) != context.Workspace {
 		return nil, fmt.Errorf("native tool context differs from original workspace")
 	}
-	if context.Action != "" && textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "actionId")) != context.Action {
+	if context.Action != "" && jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "actionId")) != context.Action {
 		return nil, fmt.Errorf("native tool context differs from original action")
 	}
 	path := filepath.Join(directory, "tool-facts.jsonl")

@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"os/exec"
 	"strconv"
 	"strings"
 
 	"formal-gates/internal/app"
-	"formal-gates/internal/harness"
 )
 
 func receiveRepairedWorkflow(ctx context.Context, streams IO, f *app.Application, binding *app.RepairBinding, result app.AdvanceResult) (bool, error) {
@@ -143,7 +143,7 @@ func (call *toolCall) repairCommand(raw json.RawMessage, packageRoot string) (co
 		Sources  []app.RepairSource `json:"sources"`
 		Previous string             `json:"previous"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)

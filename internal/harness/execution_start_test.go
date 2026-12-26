@@ -18,6 +18,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func readRequest(t *testing.T, directory string) any {
@@ -40,14 +41,14 @@ func TestExecutionStartRefusalSurvivesLostReplyAndReplay(t *testing.T) {
 	}
 	request := map[string]any{"kind": "native", "argv": []string{filepath.Join(directory, "missing-launcher"), "harness", "native", directory}, "cwd": directory}
 	writeRequest(t, directory, request)
-	request = objectOrEmpty(readRequest(t, directory))
+	request = jsondoc.Object(readRequest(t, directory))
 	fact, err := PerformExecution(context.Background(), op, ExecutionServices{})
 	if err != nil || fact.Kind != workflow.ExecutionStartFailed || fact.Reference.Provider != "" {
 		t.Fatal("uninvoked start lost its original refusal", fact, err)
 	}
 	process, err := readJSONFile(fact.Source)
-	digest, _ := proofcodec.CanonicalDigest(request)
-	if err != nil || getOf(process, "request_digest") != digest || getOf(process, "start_error") != fact.Reason || getOf(process, "pid") != nil {
+	digest, _ := jsondoc.CanonicalDigest(request)
+	if err != nil || jsondoc.Get(process, "request_digest") != digest || jsondoc.Get(process, "start_error") != fact.Reason || jsondoc.Get(process, "pid") != nil {
 		t.Fatal("durable refusal does not contain the original request and OS error", process, err)
 	}
 	original := readBytes(t, fact.Source)
@@ -68,12 +69,12 @@ func TestSupervisorClaimPublishesOneCompleteOriginal(t *testing.T) {
 	directory := t.TempDir()
 	request := map[string]any{"kind": "native", "argv": []string{os.Args[0], "-test.run=^TestExecutionProcessPeer$"}, "cwd": directory, "engine": map[string]any{"execution": fixtureOperation(directory).Ref}}
 	writeRequest(t, directory, request)
-	request = objectOrEmpty(readRequest(t, directory))
+	request = jsondoc.Object(readRequest(t, directory))
 	var admitted atomic.Int32
 	services := ExecutionServices{AdmitWorkspace: func(string, map[string]any) (worker.WorkspaceAccess, error) {
 		admitted.Add(1)
 		process, err := readJSONFile(filepath.Join(directory, "process.json"))
-		if err != nil || getOf(process, "child_start_attempted") != false || intOf(getOf(process, "pid")) != os.Getpid() {
+		if err != nil || jsondoc.Get(process, "child_start_attempted") != false || intOf(jsondoc.Get(process, "pid")) != os.Getpid() {
 			t.Error("admission began without the original unentered process", process, err)
 		}
 		return worker.WorkspaceAccess{}, nil
@@ -98,12 +99,12 @@ func TestSupervisorClaimPublishesOneCompleteOriginal(t *testing.T) {
 		}
 	}
 	process, err := readJSONFile(filepath.Join(directory, "process.json"))
-	digest, _ := proofcodec.CanonicalDigest(request)
-	if winners != 1 || admitted.Load() != 1 || err != nil || intOf(getOf(process, "pid")) != os.Getpid() || getOf(process, "request_digest") != digest || getOf(process, "child_start_attempted") != true || floatOf(getOf(process, "started_at")) <= 0 {
+	digest, _ := jsondoc.CanonicalDigest(request)
+	if winners != 1 || admitted.Load() != 1 || err != nil || intOf(jsondoc.Get(process, "pid")) != os.Getpid() || jsondoc.Get(process, "request_digest") != digest || jsondoc.Get(process, "child_start_attempted") != true || floatOf(jsondoc.Get(process, "started_at")) <= 0 {
 		t.Fatal("claim did not exclusively publish the complete original identity", winners, process, err)
 	}
 	receipt, err := readJSONFile(filepath.Join(directory, "exit.json"))
-	if err != nil || proofcodec.VerifyProcess(directory, objectOrEmpty(receipt), request) != "" || intOf(getOf(receipt, "exit_code")) != 0 {
+	if err != nil || proofcodec.VerifyProcess(directory, jsondoc.Object(receipt), request) != "" || intOf(jsondoc.Get(receipt, "exit_code")) != 0 {
 		t.Fatal("winning supervisor did not retain its original completion", receipt, err)
 	}
 	original := readBytes(t, filepath.Join(directory, "process.json"))
@@ -119,13 +120,13 @@ func TestSupervisorAdmissionFailurePreservesOriginalFacts(t *testing.T) {
 	directory := t.TempDir()
 	request := map[string]any{"kind": "native", "argv": []string{"must-not-start"}, "engine": map[string]any{"execution": fixtureOperation(directory).Ref}}
 	writeRequest(t, directory, request)
-	request = objectOrEmpty(readRequest(t, directory))
+	request = jsondoc.Object(readRequest(t, directory))
 	services := ExecutionServices{AdmitWorkspace: func(actual string, given map[string]any) (worker.WorkspaceAccess, error) {
 		if actual != directory || !hostEvidenceEqual(given, request) {
 			t.Fatal("admission changed original request")
 		}
 		process, err := readJSONFile(filepath.Join(directory, "process.json"))
-		if err != nil || intOf(getOf(process, "pid")) != os.Getpid() || getOf(process, "child_start_attempted") != false {
+		if err != nil || intOf(jsondoc.Get(process, "pid")) != os.Getpid() || jsondoc.Get(process, "child_start_attempted") != false {
 			t.Fatal("admission began without the complete original claim", process, err)
 		}
 		return worker.WorkspaceAccess{}, errors.New("original execution no longer has workspace admission")
@@ -138,7 +139,7 @@ func TestSupervisorAdmissionFailurePreservesOriginalFacts(t *testing.T) {
 		t.Fatal("admission refusal lost its original terminal fact", fact, err)
 	}
 	exit, err := readJSONFile(filepath.Join(directory, "exit.json"))
-	if err != nil || proofcodec.VerifyProcess(directory, objectOrEmpty(exit), request) != "" || getOf(exit, "error") != "original execution no longer has workspace admission" {
+	if err != nil || proofcodec.VerifyProcess(directory, jsondoc.Object(exit), request) != "" || jsondoc.Get(exit, "error") != "original execution no longer has workspace admission" {
 		t.Fatal("admission failure did not retain original receipt contents", exit, err)
 	}
 	verified, err := VerifyExecutionObservation(fixtureOperation(directory), workflow.ExecutionObservation{}, host.Call{}, ExecutionServices{})
@@ -172,7 +173,7 @@ func TestStoppedRunnerDistinguishesUnenteredChildFromMissingTree(t *testing.T) {
 	}
 	request := map[string]any{"kind": "native", "engine": map[string]any{"execution": fixtureOperation(directory).Ref}}
 	writeRequest(t, directory, request)
-	digest, err := proofcodec.CanonicalDigest(readRequest(t, directory))
+	digest, err := jsondoc.CanonicalDigest(readRequest(t, directory))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +236,8 @@ func TestDirectNativeClaimPrecedesWorkspaceAdmission(t *testing.T) {
 			t.Fatal("direct admission changed request")
 		}
 		process, err := readJSONFile(filepath.Join(directory, "process.json"))
-		digest, digestErr := proofcodec.CanonicalDigest(given)
-		if err != nil || digestErr != nil || intOf(getOf(process, "pid")) != os.Getpid() || getOf(process, "request_digest") != digest || getOf(process, "child_start_attempted") != false {
+		digest, digestErr := jsondoc.CanonicalDigest(given)
+		if err != nil || digestErr != nil || intOf(jsondoc.Get(process, "pid")) != os.Getpid() || jsondoc.Get(process, "request_digest") != digest || jsondoc.Get(process, "child_start_attempted") != false {
 			t.Fatal("direct native process entered admission without its original identity", process, err, digestErr)
 		}
 		return worker.WorkspaceAccess{}, errors.New("original direct admission refused")
@@ -257,7 +258,7 @@ func TestNativeCommandLeavesOriginalChecksExecutable(t *testing.T) {
 			directory := t.TempDir()
 			request := map[string]any{"kind": kind, "argv": []string{os.Args[0], "-test.run=^TestExecutionProcessPeer$"}, "cwd": directory, "engine": map[string]any{"actionId": "original-check"}}
 			writeRequest(t, directory, request)
-			request = objectOrEmpty(readRequest(t, directory))
+			request = jsondoc.Object(readRequest(t, directory))
 			original := readBytes(t, filepath.Join(directory, "request.json"))
 			var diagnostics bytes.Buffer
 			if code := RunNative(directory, &diagnostics, ExecutionServices{}); code != 1 || diagnostics.Len() == 0 {
@@ -278,14 +279,14 @@ func TestNativeCommandLeavesOriginalChecksExecutable(t *testing.T) {
 				t.Fatal("rejected native command blocked the original check", code)
 			}
 			receipt, err := readJSONFile(filepath.Join(directory, "exit.json"))
-			if err != nil || proofcodec.VerifyProcess(directory, objectOrEmpty(receipt), request) != "" || intOf(getOf(receipt, "exit_code")) != 0 || !bytes.Equal(original, readBytes(t, filepath.Join(directory, "request.json"))) {
+			if err != nil || proofcodec.VerifyProcess(directory, jsondoc.Object(receipt), request) != "" || intOf(jsondoc.Get(receipt, "exit_code")) != 0 || !bytes.Equal(original, readBytes(t, filepath.Join(directory, "request.json"))) {
 				t.Fatal("check completion lost its original inputs or result", receipt, err)
 			}
 			fields := 8
 			if kind == "check" {
 				fields = 6
 			}
-			if len(objectOrEmpty(receipt)) != fields || (getOf(receipt, "tool_identity") != nil) != (fields == 8) || (getOf(receipt, "environment_identity") != nil) != (fields == 8) {
+			if len(jsondoc.Object(receipt)) != fields || (jsondoc.Get(receipt, "tool_identity") != nil) != (fields == 8) || (jsondoc.Get(receipt, "environment_identity") != nil) != (fields == 8) {
 				t.Fatal("supervisor changed the original receipt fields", kind, receipt)
 			}
 		})

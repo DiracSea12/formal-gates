@@ -21,9 +21,9 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 )
 
 func recordedUserDecision(f *app.Application, request string) (*workflow.RecordedDecision, error) {
@@ -88,7 +88,7 @@ func TestCompletedRunListsTheAnswersToItsWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	const question = "标签超过长度时怎么处理？"
-	form := &harness.Form{Message: question, RequestMaterial: "length-question", Action: "accept", HostAction: "accept",
+	form := &mcp.Form{Message: question, RequestMaterial: "length-question", Action: "accept", HostAction: "accept",
 		Content: json.RawMessage(`{"length":"cut"}`),
 		RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"length": map[string]any{"type": "string", "title": "超长标签", "enum": []string{"cut", "reject"}, "enumNames": []string{"截断", "拒绝"}},
@@ -358,7 +358,7 @@ func TestHostedDriveAcknowledgesCancelledReviewReply(t *testing.T) {
 			var forms atomic.Int32
 			confirm := func(value any) error {
 				forms.Add(1)
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action, form.Content = action, mustJSON(t, map[string]string{"note": note})
 				return nil
 			}
@@ -375,7 +375,7 @@ func TestHostedDriveAcknowledgesCancelledReviewReply(t *testing.T) {
 					args["reply"] = map[string]any{"item": item}
 				}
 				value, err := callConfirmationTool("drive", mustJSON(t, args), streams, confirm, root, "")
-				reply, _ := value.(harness.MCPToolResult)
+				reply, _ := value.(mcp.ToolResult)
 				t.Logf("drive: forms=%d reply=%s err=%v", forms.Load(), reply.Text, err)
 				return reply.Text, err
 			}

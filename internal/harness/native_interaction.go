@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // A projection contains only the original protocol's question semantics.
@@ -31,7 +33,7 @@ func (p nativeInteractionProjection) multiple(question any) bool {
 	if key == "" {
 		key = "multiSelect"
 	}
-	return getOf(question, key) == true
+	return jsondoc.Get(question, key) == true
 }
 
 func readNativeInteractionImplementation(directory string) (nativeImplementation, error) {
@@ -39,7 +41,7 @@ func readNativeInteractionImplementation(directory string) (nativeImplementation
 	if err != nil {
 		return nativeImplementation{}, err
 	}
-	return nativeImplementationFor(nativeSelectionString(getOf(request, "provider")))
+	return nativeImplementationFor(nativeSelectionString(jsondoc.Get(request, "provider")))
 }
 
 func readNativeInteractionProjection(directory string, record map[string]any) (nativeInteractionProjection, error) {
@@ -81,8 +83,8 @@ func (implementation nativeImplementation) projectInteraction(record map[string]
 
 func nativeDecisionPermission(record map[string]any) nativeInteractionProjection {
 	projection := nativeInteractionProjection{permission: true}
-	for i, option := range listOf(record["options"]) {
-		switch decision := getOf(option, "decision"); {
+	for i, option := range jsondoc.List(record["options"]) {
+		switch decision := jsondoc.Get(option, "decision"); {
 		case decision == "accept" && projection.allowOnce == 0:
 			projection.allowOnce = i + 1
 		case decision == "decline" && projection.rejectOnce == 0:
@@ -93,7 +95,7 @@ func nativeDecisionPermission(record map[string]any) nativeInteractionProjection
 }
 
 func nativeToolQuestion(record map[string]any) nativeInteractionProjection {
-	questions := listOf(getOf(record["input"], "questions"))
+	questions := jsondoc.List(jsondoc.Get(record["input"], "questions"))
 	return nativeInteractionProjection{
 		questions: questions, optionKey: "label", multiSelectKey: "multiSelect", decline: true,
 		freeText: func(any) bool { return true },
@@ -103,9 +105,9 @@ func nativeToolQuestion(record map[string]any) nativeInteractionProjection {
 				values := responses[i].values()
 				texts := make([]string, len(values))
 				for j, value := range values {
-					texts[j] = textOf(value)
+					texts[j] = jsondoc.Text(value)
 				}
-				answers[textOf(getOf(question, "question"))] = strings.Join(texts, ", ")
+				answers[jsondoc.Text(jsondoc.Get(question, "question"))] = strings.Join(texts, ", ")
 			}
 			return answers
 		},
@@ -120,8 +122,8 @@ func nativeFormActionSelection(record map[string]any, projection nativeInteracti
 		return nativeSelection{Decline: true}, nil
 	}
 	if projection.form {
-		for i, option := range listOf(record["options"]) {
-			if getOf(option, "decision") == action || getOf(option, "value") == action {
+		for i, option := range jsondoc.List(record["options"]) {
+			if jsondoc.Get(option, "decision") == action || jsondoc.Get(option, "value") == action {
 				return nativeSelection{Choice: i + 1}, nil
 			}
 		}

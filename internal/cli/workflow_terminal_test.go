@@ -13,15 +13,16 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/harness"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	readline "github.com/nyaosorg/go-readline-ny"
 	"github.com/nyaosorg/go-readline-ny/keys"
+
+	"formal-gates/internal/mcp"
 )
 
 // Acquire the actual console before observing writes to the admitted form.
-func observeTerminalForm(streams IO, form *harness.Form, order []string, observer io.Writer) (err error) {
+func observeTerminalForm(streams IO, form *mcp.Form, order []string, observer io.Writer) (err error) {
 	reader, finish, err := workflowTerminalReader(streams)
 	if err != nil {
 		return err
@@ -66,8 +67,8 @@ func TestWorkflowTerminalInputSerializesCompleteChildForms(t *testing.T) {
 			return written, err
 		})
 		streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, terminal: newWorkflowTerminal(ctx, cancel, os.Stdin)}
-		form := func(message, choice string) *harness.Form {
-			return &harness.Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+		form := func(message, choice string) *mcp.Form {
+			return &mcp.Form{Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"choice": map[string]any{"type": "string", "title": "Choice", "enum": []string{choice}, "enumNames": []string{"Original " + choice}},
 				"text":   map[string]any{"type": "string", "title": "Text " + choice},
 			}, "required": []string{"choice", "text"}}}
@@ -98,7 +99,7 @@ func TestWorkflowTerminalInputSerializesCompleteChildForms(t *testing.T) {
 			t.Fatal(errFirst, errSecond)
 		}
 		for _, item := range []struct {
-			form         *harness.Form
+			form         *mcp.Form
 			choice, text string
 		}{{first, "one", "  exact one  "}, {second, "two", "  exact two  "}} {
 			var answer struct{ Choice, Text string }
@@ -131,7 +132,7 @@ func TestWorkflowTerminalCancelledReadRejectsLateAnswer(t *testing.T) {
 	})
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stdin: os.Stdin, Stderr: os.Stderr, terminal: newWorkflowTerminal(ctx, cancel, os.Stdin)}
 	defer streams.terminal.Close()
-	form := harness.Form{Message: "Isolated terminal cancellation", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+	form := mcp.Form{Message: "Isolated terminal cancellation", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"choice": map[string]any{"type": "string", "title": "Choice", "enum": []string{"approve"}},
 	}, "required": []string{"choice"}}}
 	done := make(chan error, 1)
@@ -191,7 +192,7 @@ func TestWorkflowTerminalCancelledChildPreservesNextInput(t *testing.T) {
 		return len(body), nil
 	})
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: child, Stdin: os.Stdin, Stderr: os.Stderr, terminal: session}
-	form := harness.Form{Message: "Child cancels automatically; do not type yet.", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"choice": map[string]any{"type": "string", "title": "Cancelled child choice", "enum": []string{"approve"}}}, "required": []string{"choice"}}}
+	form := mcp.Form{Message: "Child cancels automatically; do not type yet.", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"choice": map[string]any{"type": "string", "title": "Cancelled child choice", "enum": []string{"approve"}}}, "required": []string{"choice"}}}
 	done := make(chan error, 1)
 	go func() { done <- observeTerminalForm(streams, &form, []string{"choice"}, out) }()
 	waitForTerminalPrompt(t, ready)
@@ -211,7 +212,7 @@ func TestWorkflowTerminalCancelledChildPreservesNextInput(t *testing.T) {
 	}
 	streams.Context = root
 	for _, want := range []string{"  中文😀abc  ", "one", "two"} {
-		form := harness.Form{Message: "Next original input: " + want, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "title": "Text"}}, "required": []string{"text"}}}
+		form := mcp.Form{Message: "Next original input: " + want, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "title": "Text"}}, "required": []string{"text"}}}
 		if err := readTerminalWorkflowForm(streams, &form, []string{"text"}); err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +228,7 @@ func TestWorkflowTerminalCancelledChildPreservesNextInput(t *testing.T) {
 	root, stop = context.WithCancel(context.Background())
 	session = newWorkflowTerminal(root, stop, os.Stdin)
 	streams.Context, streams.terminal = root, session
-	next := harness.Form{Message: "New terminal owner; type first-next-line.", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "title": "Text"}}, "required": []string{"text"}}}
+	next := mcp.Form{Message: "New terminal owner; type first-next-line.", RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string", "title": "Text"}}, "required": []string{"text"}}}
 	if err := readTerminalWorkflowForm(streams, &next, []string{"text"}); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestWorkflowTerminalConfirmationUsesAcceptDeclineAndOptionalNote(t *testing
 			ctx := context.Background()
 			var out bytes.Buffer
 			reader := interactionKeyboard(tc.keys)
-			form := harness.ConfirmationForm("当前操作")
+			form := mcp.ConfirmationForm("当前操作")
 			err := readWorkflowTerminalFields(IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, Stderr: &out}, reader, &form, []string{"reason"})
 			if tc.action == "cancel" {
 				if !errors.Is(err, errUserControlCancelled) {
@@ -272,8 +273,8 @@ func TestNativeQuestionTerminalCancelKeepsSharedInput(t *testing.T) {
 	terminal := newWorkflowTerminal(root, stop, os.Stdin)
 	defer func() { stop(); _ = terminal.Close() }()
 	streams := IO{Context: root, Stdin: os.Stdin, Stderr: os.Stderr, terminal: terminal}
-	form := func() *harness.Form {
-		return &harness.Form{Message: "Original native choice", RequestedSchema: map[string]any{
+	form := func() *mcp.Form {
+		return &mcp.Form{Message: "Original native choice", RequestedSchema: map[string]any{
 			"properties": map[string]any{"choice": map[string]any{"type": "string", "enum": []string{"original"}}},
 			"required":   []string{"choice"},
 		}}
@@ -307,7 +308,7 @@ func TestNativeQuestionTerminalInterruptedReadLeavesOriginalDecisionOpen(t *test
 			disconnected := make(chan struct{})
 			close(disconnected)
 			keyboard := &workflowTerminal{ctx: context.Background(), output: os.Stdout, done: disconnected, pending: tc.events}
-			form := harness.Form{Message: "Original native choice", RequestedSchema: map[string]any{
+			form := mcp.Form{Message: "Original native choice", RequestedSchema: map[string]any{
 				"properties": map[string]any{"choice": map[string]any{"type": "string", "enum": []string{"original"}}},
 				"required":   []string{"choice"},
 			}}
@@ -323,7 +324,7 @@ func TestWorkflowTerminalOptionalReasonRequiresExplicitConfirmationMarker(t *tes
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, marked := range []bool{false, true} {
-		form := harness.ConfirmationForm("当前操作")
+		form := mcp.ConfirmationForm("当前操作")
 		if !marked {
 			delete(form.RequestedSchema, "x-formal-gates-confirmation")
 		}

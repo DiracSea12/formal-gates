@@ -18,6 +18,8 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func semanticAdmissionInput(handler string) workflow.WorkerInput {
@@ -52,7 +54,7 @@ func TestNativeSemanticSubmissionRejectsIncompleteEvidence(t *testing.T) {
 			corrected := `{"summary":"Implemented the command","completion":{"dod":["The public command returned its required output"],"handoff":"Ready for the program's approved checks"}}`
 			for range 2 {
 				reply := semanticAdmissionCall(t, directory, incomplete)
-				if getOf(reply, "isError") != true || getOf(getOf(reply, "structuredContent"), "requirementRejected") != true {
+				if jsondoc.Get(reply, "isError") != true || jsondoc.Get(jsondoc.Get(reply, "structuredContent"), "requirementRejected") != true {
 					t.Errorf("original role must reject incomplete evidence: %v", reply)
 				}
 			}
@@ -67,7 +69,7 @@ func TestNativeSemanticSubmissionRejectsIncompleteEvidence(t *testing.T) {
 			}
 			for range 2 {
 				reply := semanticAdmissionCall(t, directory, corrected)
-				if getOf(reply, "isError") != false {
+				if jsondoc.Get(reply, "isError") != false {
 					t.Error("same original invocation must allow correcting rejected semantics")
 				}
 			}
@@ -140,17 +142,17 @@ func TestCaseReviewCorrectsIncompleteDecisionsBeforePublication(t *testing.T) {
 				t.Helper()
 				if provider == "host" {
 					reply, err := InvokeHostWorkerTool(directory, "submit", creationChild, json.RawMessage(raw), services)
-					fault, _ := reply.(semanticContractRejection)
+					fault, _ := reply.(mcp.SemanticContractRejection)
 					if (err != nil) != rejected || fault.RequirementRejected != rejected {
 						t.Fatalf("unexpected host submission: %v %v", reply, err)
 					}
 					return fmt.Sprint(err)
 				}
 				reply := semanticAdmissionCall(t, directory, raw)
-				if getOf(reply, "isError") != rejected || (getOf(getOf(reply, "structuredContent"), "requirementRejected") == true) != rejected {
+				if jsondoc.Get(reply, "isError") != rejected || (jsondoc.Get(jsondoc.Get(reply, "structuredContent"), "requirementRejected") == true) != rejected {
 					t.Fatalf("unexpected semantic submission: %v", reply)
 				}
-				return textOf(getOf(listOf(getOf(reply, "content"))[0], "text"))
+				return jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text"))
 			}
 			for _, item := range defects {
 				var review map[string][]map[string]any
@@ -191,7 +193,7 @@ func TestNativeSemanticSubmissionPreservesExplicitContinuation(t *testing.T) {
 			directory := nativeSchemaToolFixture(t, "", "codex", input)
 			partial := `{"summary":"Mapped the existing command behavior","remainingWork":"Implement the confirmed output"}`
 			for range 2 {
-				if getOf(semanticAdmissionCall(t, directory, partial), "isError") != false {
+				if jsondoc.Get(semanticAdmissionCall(t, directory, partial), "isError") != false {
 					t.Fatal("valid continuation rejected")
 				}
 			}
@@ -215,7 +217,7 @@ func TestNativeSemanticSubmissionPreservesExplicitContinuation(t *testing.T) {
 			continued := nativeSchemaToolFixture(t, filepath.Join(filepath.Dir(directory), "successor"), "codex", input)
 			final := `{"summary":"Implemented the confirmed command","completion":{"dod":["Public command produced the confirmed output"],"handoff":"Ready for the program's approved checks"}}`
 			for range 2 {
-				if getOf(semanticAdmissionCall(t, continued, final), "isError") != false {
+				if jsondoc.Get(semanticAdmissionCall(t, continued, final), "isError") != false {
 					t.Fatal("successor completion rejected")
 				}
 			}
@@ -256,7 +258,7 @@ func TestNativeSemanticSubmissionRejectsMalformedEvidence(t *testing.T) {
 			input := semanticAdmissionInput("engine.development.batch.v6")
 			directory := nativeSchemaToolFixture(t, "", "codex", input)
 			reply := semanticAdmissionCall(t, directory, raw)
-			if getOf(reply, "isError") != true {
+			if jsondoc.Get(reply, "isError") != true {
 				t.Error("malformed completion must reject before immutable publication")
 			}
 			for _, fact := range semanticAdmissionFacts(t, directory) {
@@ -330,7 +332,7 @@ func TestHostWorkerGateCorrectsManagedToolRefusalBeforePublication(t *testing.T)
 			t.Fatal(err)
 		}
 		value, err := submit(directory, denied, services)
-		rejection, ok := value.(semanticContractRejection)
+		rejection, ok := value.(mcp.SemanticContractRejection)
 		if err == nil || !ok || !rejection.RequirementRejected || !strings.Contains(err.Error(), "action=context") {
 			t.Fatalf("managed tool refusal was not correctable: %v %v", value, err)
 		}

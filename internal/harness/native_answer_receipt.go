@@ -7,6 +7,7 @@ import (
 
 	"formal-gates/internal/atomicfile"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // NativeAnswerReceipt distinguishes a queued answer from the sender's delivered
@@ -26,8 +27,8 @@ func readNativeConsumedAnswer(directory string, record map[string]any) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	answer := objectOrEmpty(value)
-	if !proofcodec.ValuesEqual(answer["connection"], record["connection"]) || !proofcodec.ValuesEqual(answer["request_id"], record["request_id"]) {
+	answer := jsondoc.Object(value)
+	if !jsondoc.ValuesEqual(answer["connection"], record["connection"]) || !jsondoc.ValuesEqual(answer["request_id"], record["request_id"]) {
 		return nil, fmt.Errorf("native answer differs from its original request binding")
 	}
 	if record["status"] == "delivered" {
@@ -46,20 +47,16 @@ func nativeAnswerSendFailure(directory string, record map[string]any, digest str
 		return err
 	}
 	for _, raw := range failures {
-		failure := objectOrEmpty(raw)
-		if failure["status"] == "answer-send-failed" && proofcodec.ValuesEqual(failure["connection"], record["connection"]) && proofcodec.ValuesEqual(failure["request_id"], record["request_id"]) && proofcodec.ValuesEqual(failure["method"], record["method"]) && (digest == "" || failure["attemptedAnswerDigest"] == digest) {
+		failure := jsondoc.Object(raw)
+		if failure["status"] == "answer-send-failed" && jsondoc.ValuesEqual(failure["connection"], record["connection"]) && jsondoc.ValuesEqual(failure["request_id"], record["request_id"]) && jsondoc.ValuesEqual(failure["method"], record["method"]) && (digest == "" || failure["attemptedAnswerDigest"] == digest) {
 			payload, err := proofcodec.NativeConsumedAnswerPath(directory, record)
 			if err != nil {
 				return err
 			}
-			return fmt.Errorf("NATIVE_ANSWER_SEND_FAILED: original request %v on connection %v (%v): %v; original answer: %s; diagnosis: %s; restore the original execution through its supported recovery entry before continuing this request", record["request_id"], record["connection"], record["method"], getOrOf(failure, "error", "the original answer could not reach its native connection"), payload, path)
+			return fmt.Errorf("NATIVE_ANSWER_SEND_FAILED: original request %v on connection %v (%v): %v; original answer: %s; diagnosis: %s; restore the original execution through its supported recovery entry before continuing this request", record["request_id"], record["connection"], record["method"], jsondoc.GetOr(failure, "error", "the original answer could not reach its native connection"), payload, path)
 		}
 	}
 	return nil
-}
-
-func NativeAnswerConfirmationMessage(candidate NativeAnswerCandidate) string {
-	return confirmationMessage(candidate)
 }
 
 // Ownership includes a pending request whose answer is queued or claimed by the sender.
@@ -91,7 +88,7 @@ func readNativeDecisionFile(path string) (*NativeDecisionFile, error) {
 		return nil, err
 	}
 	file := &NativeDecisionFile{path: path, body: body}
-	if err := StrictDecode(body, &file.NativeAnswerCandidate); err != nil {
+	if err := jsondoc.StrictDecode(body, &file.NativeAnswerCandidate); err != nil {
 		return nil, err
 	}
 	return file, nil
@@ -139,13 +136,13 @@ func RecordedNativeAnswer(candidate NativeAnswerCandidate) (NativeAnswerReceipt,
 		return NativeAnswerReceipt{}, false, err
 	}
 	for _, raw := range records {
-		record := objectOrEmpty(raw)
-		if !proofcodec.ValuesEqual(nativeAnswerRequestBinding(record), nativeAnswerRequestBinding(candidate.Pending)) {
+		record := jsondoc.Object(raw)
+		if !jsondoc.ValuesEqual(nativeAnswerRequestBinding(record), nativeAnswerRequestBinding(candidate.Pending)) {
 			continue
 		}
-		status := textOf(record["status"])
+		status := jsondoc.Text(record["status"])
 		if status == "delivered" {
-			digest := textOf(getOrOf(record, "actualAnswerDigest", ""))
+			digest := jsondoc.Text(jsondoc.GetOr(record, "actualAnswerDigest", ""))
 			if digest != want {
 				return NativeAnswerReceipt{}, false, fmt.Errorf("native request was delivered a different original answer")
 			}
@@ -162,11 +159,11 @@ func RecordedNativeAnswer(candidate NativeAnswerCandidate) (NativeAnswerReceipt,
 		}
 		queued, err := readJSONFile(nativeAnswerPath(candidate.Directory))
 		if err == nil {
-			digest, err := nativeAnswerDigest(objectOrEmpty(queued))
+			digest, err := nativeAnswerDigest(jsondoc.Object(queued))
 			if err != nil {
 				return NativeAnswerReceipt{}, false, err
 			}
-			if digest == want && proofcodec.ValuesEqual(getOf(queued, "connection"), candidate.Pending["connection"]) {
+			if digest == want && jsondoc.ValuesEqual(jsondoc.Get(queued, "connection"), candidate.Pending["connection"]) {
 				return NativeAnswerReceipt{Status: "queued"}, true, nil
 			}
 		} else if !os.IsNotExist(err) {
@@ -174,11 +171,11 @@ func RecordedNativeAnswer(candidate NativeAnswerCandidate) (NativeAnswerReceipt,
 		}
 		consumed, err := readNativeConsumedAnswer(candidate.Directory, record)
 		if err == nil {
-			digest, err := nativeAnswerDigest(objectOrEmpty(consumed))
+			digest, err := nativeAnswerDigest(jsondoc.Object(consumed))
 			if err != nil {
 				return NativeAnswerReceipt{}, false, err
 			}
-			if digest == want && proofcodec.ValuesEqual(getOf(consumed, "connection"), candidate.Pending["connection"]) {
+			if digest == want && jsondoc.ValuesEqual(jsondoc.Get(consumed, "connection"), candidate.Pending["connection"]) {
 				return NativeAnswerReceipt{Status: "awaiting-delivery"}, false, nil
 			}
 		} else if !os.IsNotExist(err) {

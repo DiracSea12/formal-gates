@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 type workflowNativeResult struct {
@@ -109,18 +110,18 @@ func (responses *workflowNativeResponses) close() error {
 }
 
 // workflowTypedReply gives a value without its own text to both readers.
-func workflowTypedReply(value any, callErr error) (harness.MCPToolResult, error) {
-	reply, typed := value.(harness.MCPToolResult)
+func workflowTypedReply(value any, callErr error) (mcp.ToolResult, error) {
+	reply, typed := value.(mcp.ToolResult)
 	if typed || callErr != nil {
 		return reply, callErr
 	}
 	body, err := json.Marshal(value)
-	return harness.MCPToolResult{Text: string(body), Program: json.RawMessage(body)}, err
+	return mcp.ToolResult{Text: string(body), Program: json.RawMessage(body)}, err
 }
 
 // present gives every reply to its reader. The conversation reads the text
 // alone; a host script or host program reads the facts it acts on.
-func (responses *workflowNativeResponses) present(reply harness.MCPToolResult, callErr error, request workflowProgramCall, caller host.Call) (any, error) {
+func (responses *workflowNativeResponses) present(reply mcp.ToolResult, callErr error, request workflowProgramCall, caller host.Call) (any, error) {
 	limit := 0
 	if caller.Source.Session != "" && caller.Source.Agent == "" {
 		if descriptor, err := host.Lookup(caller.Provider); err == nil && descriptor.CallSource != nil {
@@ -184,7 +185,7 @@ func (responses *workflowNativeResponses) meet(call string, facts any) any {
 	return nil
 }
 
-func (responses *workflowNativeResponses) save(reply harness.MCPToolResult, callErr error, limit int) (any, error) {
+func (responses *workflowNativeResponses) save(reply mcp.ToolResult, callErr error, limit int) (any, error) {
 	payload := workflowNativePayload{Text: reply.Text}
 	if callErr != nil {
 		payload.Error = callErr.Error()

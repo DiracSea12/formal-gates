@@ -17,7 +17,7 @@ import (
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 // workflowUserReply is the user's own answer to a native form. Native answers
@@ -145,7 +145,7 @@ func captureWorkflowUserReply(streams IO, candidate app.ControlCandidate, reply 
 // saveWorkflowWorkerReply saves the user's answer to a worker's question. The
 // main conversation receives what the user wrote with every other native reply,
 // and every answer once the run completes.
-func saveWorkflowWorkerReply(streams IO, root string, run app.Run, form *harness.Form) error {
+func saveWorkflowWorkerReply(streams IO, root string, run app.Run, form *mcp.Form) error {
 	if form.Action != "accept" {
 		return nil
 	}
@@ -170,7 +170,7 @@ func saveWorkflowWorkerReply(streams IO, root string, run app.Run, form *harness
 
 // workflowFormAnswer states what the user answered in the form's own words. A
 // decision's note is left out: it travels as the reason.
-func workflowFormAnswer(form *harness.Form, note string) string {
+func workflowFormAnswer(form *mcp.Form, note string) string {
 	if form.IsConfirmation() {
 		choice := map[string]string{"accept": "同意", "decline": "不同意"}[form.Action]
 		if choice == "" {
@@ -188,7 +188,7 @@ func workflowFormAnswer(form *harness.Form, note string) string {
 // workflowFieldAnswers lists the user's answer to each field but the note by the
 // field's title, and whether any of it was written instead of chosen. An
 // unanswered field keeps the default the user was shown.
-func workflowFieldAnswers(form *harness.Form, note string) (lines []string, written bool) {
+func workflowFieldAnswers(form *mcp.Form, note string) (lines []string, written bool) {
 	var answers map[string]any
 	if workflowFormHostAction(form) != "accept" || json.Unmarshal(workflowFormValues(form), &answers) != nil {
 		return nil, false
@@ -231,7 +231,7 @@ func workflowWorkerAnswers(root string, run app.Run) ([]string, error) {
 }
 
 func workflowAnswerLabel(field map[string]any, value any) (text string, written bool) {
-	for _, option := range harness.FormOptions(field) {
+	for _, option := range mcp.FormOptions(field) {
 		choice := option.(map[string]any)
 		if choice["value"] == value {
 			return fmt.Sprint(choice["label"]), false
@@ -270,7 +270,7 @@ func (reply workflowControlReply) candidateAt(root string, position int) (candid
 	return candidate, err
 }
 
-func workflowFormReplyContent(form *harness.Form) json.RawMessage {
+func workflowFormReplyContent(form *mcp.Form) json.RawMessage {
 	if len(form.RawContent) != 0 {
 		return form.RawContent
 	}
@@ -281,21 +281,21 @@ func workflowFormReplyContent(form *harness.Form) json.RawMessage {
 }
 
 // workflowFormValues is what the form received by field, accepted or not.
-func workflowFormValues(form *harness.Form) json.RawMessage {
+func workflowFormValues(form *mcp.Form) json.RawMessage {
 	if len(form.UnacceptedContent) != 0 {
 		return form.UnacceptedContent
 	}
 	return form.Content
 }
 
-func workflowFormHostAction(form *harness.Form) string {
+func workflowFormHostAction(form *mcp.Form) string {
 	if form.HostAction != "" {
 		return form.HostAction
 	}
 	return form.Action
 }
 
-func captureWorkflowFormResponse(streams IO, candidate app.ControlCandidate, form *harness.Form, responseErr error) error {
+func captureWorkflowFormResponse(streams IO, candidate app.ControlCandidate, form *mcp.Form, responseErr error) error {
 	content := workflowFormValues(form)
 	action := workflowFormHostAction(form)
 	completed := action == "accept" || action == "cancel" || action == "decline"
@@ -373,7 +373,7 @@ func (reply *workflowUserReply) hasPendingControl() bool {
 }
 
 func (reply *workflowUserReply) recordInvalidInput(err error) {
-	var invalid *harness.FormReplyRequired
+	var invalid *mcp.FormReplyRequired
 	if reply.Action == "accept" && errors.As(err, &invalid) {
 		reply.SubmissionError = invalid.Error()
 	}

@@ -10,8 +10,8 @@ import (
 	"slices"
 
 	"formal-gates/internal/engine/definition"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 // streamAdapter supplies platform differences to the shared print-mode lifecycle.
@@ -42,24 +42,24 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 	if err != nil {
 		return nil, err
 	}
-	launch := objectOrEmpty(getOf(binding, "launch"))
-	if executable, _ := getOf(launch, "executable").(string); executable == "" {
+	launch := jsondoc.Object(jsondoc.Get(binding, "launch"))
+	if executable, _ := jsondoc.Get(launch, "executable").(string); executable == "" {
 		return nil, &bindingError{message: adapter.prefix + "_BINDING: missing executable"}
 	}
 	environment := nativeBindingEnvironment(binding)
-	workspace, _ := getOf(request, "workspace").(string)
+	workspace, _ := jsondoc.Get(request, "workspace").(string)
 	if probe {
-		if getOf(request, "selection_options") == true && adapter.selectionOptions != nil {
+		if jsondoc.Get(request, "selection_options") == true && adapter.selectionOptions != nil {
 			catalogue, err := adapter.selectionOptions(launch, workspace, directory, environment)
 			return map[string]any{"selection_options": catalogue, "model_calls": 0}, err
 		}
 		return adapter.probe(launch, workspace, environment)
 	}
-	prompt, ok := getOf(request, "prompt").(string)
+	prompt, ok := jsondoc.Get(request, "prompt").(string)
 	if !ok {
 		return nil, fmt.Errorf("prompt must be a string")
 	}
-	_, ok = getOf(request, "read_only").(bool)
+	_, ok = jsondoc.Get(request, "read_only").(bool)
 	if !ok {
 		return nil, fmt.Errorf("read_only must be a boolean")
 	}
@@ -128,7 +128,7 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 		if streamSubagent(message) {
 			continue
 		}
-		if observed, _ := getOf(message, "session_id").(string); observed != "" {
+		if observed, _ := jsondoc.Get(message, "session_id").(string); observed != "" {
 			changed := identity == ""
 			if identity == "" {
 				identity = observed
@@ -138,7 +138,7 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 				streamErr = &blockedError{message: adapter.prefix + "_BINDING: mixed native session identities"}
 				break
 			}
-			if !initialized && proofcodec.ValuesEqual(getOf(message, "type"), "system") && proofcodec.ValuesEqual(getOf(message, "subtype"), "init") {
+			if !initialized && jsondoc.ValuesEqual(jsondoc.Get(message, "type"), "system") && jsondoc.ValuesEqual(jsondoc.Get(message, "subtype"), "init") {
 				initialized = true
 				changed = true
 			}
@@ -160,7 +160,7 @@ func streamExecute(adapter streamAdapter, request any, directory string, probe b
 
 			}
 		}
-		if adapter.interaction != nil && getOf(message, "type") == "result" {
+		if adapter.interaction != nil && jsondoc.Get(message, "type") == "result" {
 			if adapter.continueTurn != nil {
 				more, err := adapter.continueTurn(client)
 				if err != nil {
@@ -204,10 +204,10 @@ func streamSubmission(adapter streamAdapter, directory string, services Executio
 	if err != nil {
 		return nil, nil, err
 	}
-	identity, _ := getOf(source, "sessionId").(string)
-	process := getOf(source, "process")
-	processFailed := !proofcodec.ValuesEqual(getOf(process, "exit_code"), 0) || !proofcodec.ValuesEqual(getOf(process, "error"), "")
-	processFailure := adapter.prefix + "_PROCESS: native process did not exit successfully: " + textOf(process)
+	identity, _ := jsondoc.Get(source, "sessionId").(string)
+	process := jsondoc.Get(source, "process")
+	processFailed := !jsondoc.ValuesEqual(jsondoc.Get(process, "exit_code"), 0) || !jsondoc.ValuesEqual(jsondoc.Get(process, "error"), "")
+	processFailure := adapter.prefix + "_PROCESS: native process did not exit successfully: " + jsondoc.Text(process)
 	if identity == "" {
 		if processFailed {
 			return nil, nil, &blockedError{message: processFailure, host: true}
@@ -218,7 +218,7 @@ func streamSubmission(adapter streamAdapter, directory string, services Executio
 	if err != nil {
 		return nil, nil, err
 	}
-	if !proofcodec.ValuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(source, "workspace"), jsondoc.Get(request, "workspace")) {
 		return nil, nil, &blockedError{message: adapter.prefix + "_BINDING: workspace changed"}
 	}
 	var terminal map[string]any
@@ -241,26 +241,26 @@ func streamSubmission(adapter streamAdapter, directory string, services Executio
 				return &blockedError{message: adapter.prefix + "_BINDING: mixed native session identities"}
 			}
 			maps.Copy(selection, adapter.selection(request, event))
-			if proofcodec.ValuesEqual(event["type"], "system") && proofcodec.ValuesEqual(event["subtype"], "init") {
-				if !proofcodec.ValuesEqual(event["session_id"], identity) || !proofcodec.ValuesEqual(resolveNativePath(textOf(event["cwd"])), resolveNativePath(textOf(getOrOf(source, "nativeWorkspace", getOf(source, "workspace"))))) {
+			if jsondoc.ValuesEqual(event["type"], "system") && jsondoc.ValuesEqual(event["subtype"], "init") {
+				if !jsondoc.ValuesEqual(event["session_id"], identity) || !jsondoc.ValuesEqual(resolveNativePath(jsondoc.Text(event["cwd"])), resolveNativePath(jsondoc.Text(jsondoc.GetOr(source, "nativeWorkspace", jsondoc.Get(source, "workspace"))))) {
 					return &blockedError{message: adapter.prefix + "_BINDING: native init does not match the session workspace"}
 				}
 				if initialization == nil {
 					initialization = event
 				}
 			}
-			if adapter.usageTranscript != nil && proofcodec.ValuesEqual(event["type"], "assistant") {
-				assistantIDs = append(assistantIDs, textOf(event["uuid"]))
+			if adapter.usageTranscript != nil && jsondoc.ValuesEqual(event["type"], "assistant") {
+				assistantIDs = append(assistantIDs, jsondoc.Text(event["uuid"]))
 			}
-			if proofcodec.ValuesEqual(event["type"], "result") {
-				if !proofcodec.ValuesEqual(event["session_id"], identity) {
+			if jsondoc.ValuesEqual(event["type"], "result") {
+				if !jsondoc.ValuesEqual(event["session_id"], identity) {
 					return &blockedError{message: adapter.prefix + "_BINDING: native result session differs"}
 				}
-				if !proofcodec.ValuesEqual(event["is_error"], false) {
+				if !jsondoc.ValuesEqual(event["is_error"], false) {
 					if malformed := nativeModelOutputFailure(adapter.prefix, event); malformed != nil {
 						return malformed
 					}
-					return &blockedError{message: adapter.prefix + "_RESULT: native result failed: " + textOf(event)}
+					return &blockedError{message: adapter.prefix + "_RESULT: native result failed: " + jsondoc.Text(event)}
 				}
 				terminal = event
 			}
@@ -290,7 +290,7 @@ func streamSubmission(adapter streamAdapter, directory string, services Executio
 	if err := adapter.checkSelection(request, selection); err != nil {
 		return nil, nil, err
 	}
-	if !proofcodec.ValuesEqual(selection, getOf(source, "selection")) {
+	if !jsondoc.ValuesEqual(selection, jsondoc.Get(source, "selection")) {
 		return nil, nil, &blockedError{message: adapter.prefix + "_BINDING: native selection differs from recorded identity"}
 	}
 	submission, err := writeSubmittedAnswer(directory, turn, services)
@@ -303,7 +303,7 @@ func streamSubmission(adapter streamAdapter, directory string, services Executio
 	}
 	extra := map[string]any{"selection": selection, "native_result": terminal, "usage_evidence": usage, "transcript": filepath.Join(directory, "native-events.jsonl")}
 	if adapter.usageTranscript != nil {
-		path, err := adapter.usageTranscript(directory, objectOrEmpty(request), identity, assistantIDs)
+		path, err := adapter.usageTranscript(directory, jsondoc.Object(request), identity, assistantIDs)
 		if err != nil {
 			delete(extra, "transcript")
 			extra["usage_evidence"] = map[string]any{"native": usage, "unavailableReason": err.Error()}
@@ -333,16 +333,16 @@ func streamContinueTurn(client *nativeClient, services ExecutionServices, termin
 }
 
 func streamSemanticOmission(prefix, turnID string, initialization any) error {
-	for _, server := range listOf(getOf(initialization, "mcp_servers")) {
-		if getOf(server, "name") != taskToolServer {
+	for _, server := range jsondoc.List(jsondoc.Get(initialization, "mcp_servers")) {
+		if jsondoc.Get(server, "name") != taskToolServer {
 			continue
 		}
-		status := nativeSelectionString(getOf(server, "status"))
+		status := nativeSelectionString(jsondoc.Get(server, "status"))
 		if status == "" {
 			break
 		}
 		if status == "connected" {
-			tools, ok := getOf(initialization, "tools").([]any)
+			tools, ok := jsondoc.Get(initialization, "tools").([]any)
 			if !ok {
 				break
 			}
@@ -351,18 +351,18 @@ func streamSemanticOmission(prefix, turnID string, initialization any) error {
 			}
 		}
 		return &nativeTurnError{turnID: turnID, failureClass: definition.FailureTransientEngine,
-			err: &blockedError{message: prefix + "_MCP: original semantic tool is unavailable: " + textOf(server), host: true}}
+			err: &blockedError{message: prefix + "_MCP: original semantic tool is unavailable: " + jsondoc.Text(server), host: true}}
 	}
 	return ErrSemanticSubmissionMissing
 }
 
 // A subagent's messages are native evidence, but never the root session's
 // identity or final answer. Claude identifies them with parent_tool_use_id.
-func streamSubagent(event any) bool { return getOf(event, "parent_tool_use_id") != nil }
+func streamSubagent(event any) bool { return jsondoc.Get(event, "parent_tool_use_id") != nil }
 
 func streamSelection(_ any, event any) map[string]any {
-	if getOf(event, "type") != "system" || getOf(event, "subtype") != "init" {
+	if jsondoc.Get(event, "type") != "system" || jsondoc.Get(event, "subtype") != "init" {
 		return nil
 	}
-	return map[string]any{"model": getOf(event, "model"), "reasoning_effort": getOf(event, "effort")}
+	return map[string]any{"model": jsondoc.Get(event, "model"), "reasoning_effort": jsondoc.Get(event, "effort")}
 }

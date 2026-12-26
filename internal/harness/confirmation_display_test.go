@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestNativePermissionConfirmationShowsSubmittedDecision(t *testing.T) {
@@ -39,7 +40,7 @@ func TestNativePermissionConfirmationShowsSubmittedDecision(t *testing.T) {
 				t.Errorf("permission window = %q, want %q", message, want)
 			}
 			want := `{"jsonrpc":"2.0","id":41,"result":{"outcome":` + test.outcome + `}}`
-			if !proofcodec.ValuesEqual(decodeTestJSON(t, f.sent.String()), decodeTestJSON(t, want)) {
+			if !jsondoc.ValuesEqual(decodeTestJSON(t, f.sent.String()), decodeTestJSON(t, want)) {
 				t.Fatalf("permission reply = %s, want %s", f.sent.String(), want)
 			}
 		})
@@ -81,13 +82,13 @@ func TestNativePermissionConfirmationUsesOriginalOperation(t *testing.T) {
 				}
 			}
 			path, candidate := f.prepare(1, 2, 1)
-			if !proofcodec.ValuesEqual(candidate.Pending["toolCall"], decodeTestJSON(t, test.tool)) ||
-				!proofcodec.ValuesEqual(candidate.Pending["options"], decodeTestJSON(t, options)) {
+			if !jsondoc.ValuesEqual(candidate.Pending["toolCall"], decodeTestJSON(t, test.tool)) ||
+				!jsondoc.ValuesEqual(candidate.Pending["options"], decodeTestJSON(t, options)) {
 				t.Fatal("original request body or options changed", candidate.Pending)
 			}
 			if test.name == "prior tool update" {
 				changed, err := RelayNativeInteractions(f.run, TerminalConfirmationSource, nil, func(value any) error {
-					message := value.(*Form).Message
+					message := value.(*mcp.Form).Message
 					if !strings.Contains(message, "pwsh") || !strings.Contains(message, "node --check label.mjs") ||
 						strings.Contains(message, "after-request") {
 						t.Errorf("terminal permission lost the original operation: %s", message)
@@ -105,7 +106,7 @@ func TestNativePermissionConfirmationUsesOriginalOperation(t *testing.T) {
 					t.Errorf("permission window = %q, want original operation %q", message, test.want)
 				}
 			}
-			check(NativeAnswerConfirmationMessage(candidate))
+			check(candidate.ConfirmationMessage())
 			code, stderr := respondWithHostDisplay(t, check, "--decision-file", path)
 			if code != 0 {
 				t.Fatal(code, stderr)
@@ -114,8 +115,8 @@ func TestNativePermissionConfirmationUsesOriginalOperation(t *testing.T) {
 				t.Fatal("the original transport did not deliver the selected option")
 			}
 			reply := decodeTestJSON(t, f.sent.String())
-			if !proofcodec.ValuesEqual(getOf(reply, "id"), 41) || getOf(reply, "jsonrpc") != "2.0" ||
-				getOf(getOf(getOf(reply, "result"), "outcome"), "optionId") != "allow-original" {
+			if !jsondoc.ValuesEqual(jsondoc.Get(reply, "id"), 41) || jsondoc.Get(reply, "jsonrpc") != "2.0" ||
+				jsondoc.Get(jsondoc.Get(jsondoc.Get(reply, "result"), "outcome"), "optionId") != "allow-original" {
 				t.Fatal("permission reply changed its native identity or option", reply)
 			}
 			receipt, recorded, err := RecordedNativeAnswer(candidate)
@@ -129,13 +130,13 @@ func TestNativePermissionConfirmationUsesOriginalOperation(t *testing.T) {
 func TestNativePermissionConfirmationBoundsLongCommand(t *testing.T) {
 	directory := t.TempDir()
 	writeNativeTestRequest(t, directory, "dsh")
-	record := objectOrEmpty(decodeTestJSON(t, cliPendingPermission))
+	record := jsondoc.Object(decodeTestJSON(t, cliPendingPermission))
 	record["toolCall"] = map[string]any{"toolCallId": "call-9", "title": "pwsh", "rawInput": map[string]any{"command": "node --check " + strings.Repeat("文件", 200) + " label.mjs"}}
 	candidate, err := prepareNativeAnswerTest(t, nativeHeldQuestion{directory, record}, nativeSelection{Choice: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := NativeAnswerConfirmationMessage(candidate)
+	message := candidate.ConfirmationMessage()
 	if !strings.HasPrefix(message, "提交权限决定「Allow once」（请求 41） · pwsh · node --check ") ||
 		!strings.Contains(message, " … ") || !strings.HasSuffix(message, " label.mjs") || len([]rune(message)) > 200 {
 		t.Errorf("long command is not shown as a bounded excerpt: %q", message)
@@ -156,7 +157,7 @@ func TestCodexNativePermissionShowsOriginalReasonWithoutCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, candidate := f.prepare(1, 1, 1)
-			if got := NativeAnswerConfirmationMessage(candidate); got != "提交权限决定「accept」（请求 41） · "+test.want {
+			if got := candidate.ConfirmationMessage(); got != "提交权限决定「accept」（请求 41） · "+test.want {
 				t.Errorf("permission window = %q, want original reason %q", got, test.want)
 			}
 		})

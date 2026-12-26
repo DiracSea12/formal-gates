@@ -16,7 +16,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 const (
@@ -125,7 +125,7 @@ func assertOriginalSupplementaryACK(t *testing.T, directory, id string, receipt 
 		t.Fatalf("acceptance does not represent the original native acknowledgement: %+v", receipt)
 	}
 	raw, err := readJSONFile(receipt.Source)
-	if err != nil || getOf(raw, "id") != receipt.DeliveryID || getOf(getOf(raw, "result"), "turnId") != supplementaryTurn {
+	if err != nil || jsondoc.Get(raw, "id") != receipt.DeliveryID || jsondoc.Get(jsondoc.Get(raw, "result"), "turnId") != supplementaryTurn {
 		t.Fatalf("original acknowledgement differs: %v %v", raw, err)
 	}
 }
@@ -207,7 +207,7 @@ func TestStandaloneNativeTurnDoesNotAcknowledgeAnUnsentSupplement(t *testing.T) 
 			}
 			log := readTestFile(t, frames)
 			frame := frameByMethod(t, log, method)
-			if strings.Count(log, `"method":"`+method+`"`) != 1 || !proofcodec.ValuesEqual(getOf(frame, "params"), params) {
+			if strings.Count(log, `"method":"`+method+`"`) != 1 || !jsondoc.ValuesEqual(jsondoc.Get(frame, "params"), params) {
 				t.Fatalf("unavailable supplement changed the original native input: %s", log)
 			}
 			for _, name := range []string{"source.json", "answer.json"} {
@@ -242,7 +242,7 @@ func TestCodexSupplementaryRecoveryProcess(t *testing.T) {
 		return nil
 	})
 	services.AdmitWorkspace = func(actual string, given map[string]any) (worker.WorkspaceAccess, error) {
-		if actual != directory || !proofcodec.ValuesEqual(given, request) {
+		if actual != directory || !jsondoc.ValuesEqual(given, request) {
 			t.Fatal("semantic tool uses another issued request")
 		}
 		return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil

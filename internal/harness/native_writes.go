@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 // NativeWrite records a tool's targets inside its original admission window.
@@ -28,7 +29,7 @@ func NativeWrite(directory string, in io.Reader, out, errout io.Writer, services
 		fmt.Fprintln(errout, err)
 		return 2
 	}
-	release, err := admitExecution(directory, objectOrEmpty(request), services)
+	release, err := admitExecution(directory, jsondoc.Object(request), services)
 	if err != nil {
 		fmt.Fprintln(errout, err)
 		return 2
@@ -36,7 +37,7 @@ func NativeWrite(directory string, in io.Reader, out, errout io.Writer, services
 	if release != nil {
 		defer release()
 	}
-	if err := recordNativeToolWrite(directory, objectOrEmpty(request), payload, services); err != nil {
+	if err := recordNativeToolWrite(directory, jsondoc.Object(request), payload, services); err != nil {
 		fmt.Fprintln(errout, err)
 		return 2
 	}
@@ -45,7 +46,7 @@ func NativeWrite(directory string, in io.Reader, out, errout io.Writer, services
 }
 
 func recordNativeToolWrite(directory string, request, payload map[string]any, services ExecutionServices) error {
-	if getOf(request, "engine") == nil {
+	if jsondoc.Get(request, "engine") == nil {
 		return nil
 	}
 	if services.RecordToolWrite == nil {
@@ -123,7 +124,7 @@ func observeFrozenWrite(observed *workflow.ExecutionObservation, operation workf
 		if services.WorkspacePaths == nil {
 			return
 		}
-		paths, err = services.WorkspacePaths(objectOrEmpty(request))
+		paths, err = services.WorkspacePaths(jsondoc.Object(request))
 		if err != nil {
 			return
 		}
@@ -132,16 +133,16 @@ func observeFrozenWrite(observed *workflow.ExecutionObservation, operation workf
 		if err != nil {
 			return
 		}
-		answer, err := decodeNativeJSON(body)
+		answer, err := jsondoc.Decode(body)
 		if err != nil || !interruptionOnlyAnswer(answer) {
 			return
 		}
-		changed, ok := getOf(getOf(source, "effects"), "paths").([]any)
+		changed, ok := jsondoc.Get(jsondoc.Get(source, "effects"), "paths").([]any)
 		if !ok {
 			return
 		}
 		for _, path := range changed {
-			paths = append(paths, textOf(path))
+			paths = append(paths, jsondoc.Text(path))
 		}
 	}
 	if !slices.ContainsFunc(paths, func(path string) bool { return vcs.SamePath(filepath.Join(operation.Workspace, path), blocked.Target) }) {
@@ -167,7 +168,7 @@ func nativeWriteSettings(directory string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	command := commandline.QuoteArg(textOf(server["command"])) + " harness native-write " + commandline.QuoteArg(directory)
+	command := commandline.QuoteArg(jsondoc.Text(server["command"])) + " harness native-write " + commandline.QuoteArg(directory)
 	body, err := json.Marshal(map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{"type": "command", "command": command}}}}}})
 	return string(body), err
 }

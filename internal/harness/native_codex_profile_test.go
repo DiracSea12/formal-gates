@@ -14,7 +14,7 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -48,31 +48,31 @@ func codexProfilePeer(path string) {
 				return
 			}
 			params := message["params"]
-			parent := getOf(params, "approvalPolicy") == "never"
+			parent := jsondoc.Get(params, "approvalPolicy") == "never"
 			threadID := "profile-thread"
 			if parent {
 				threadID = filepath.Base(filepath.Dir(path))
 			}
-			if message["method"] == "thread/resume" && (getOf(params, "threadId") != threadID || getOf(params, "excludeTurns") != true || getOf(params, "dynamicTools") != nil) {
+			if message["method"] == "thread/resume" && (jsondoc.Get(params, "threadId") != threadID || jsondoc.Get(params, "excludeTurns") != true || jsondoc.Get(params, "dynamicTools") != nil) {
 				panic("resume must select the original thread and declarations")
 			}
 			profile, sandbox := "native-default", "readOnly"
-			if permissions, ok := getOf(params, "permissions").(string); ok {
-				if getOf(params, "sandbox") != nil {
+			if permissions, ok := jsondoc.Get(params, "permissions").(string); ok {
+				if jsondoc.Get(params, "sandbox") != nil {
 					panic("permissions and sandbox must be exclusive")
 				}
 				profile, sandbox = permissions, "workspaceWrite"
 			}
-			if getOf(params, "sandbox") == "read-only" {
+			if jsondoc.Get(params, "sandbox") == "read-only" {
 				profile = "native-readonly"
 			}
-			configuration := map[string]any{"thread": map[string]any{"id": threadID, "ephemeral": false}, "cwd": getOf(params, "cwd"), "model": getOf(params, "model"), "sandbox": map[string]any{"type": sandbox}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}
-			configuration["serviceTier"] = getOf(params, "serviceTier")
+			configuration := map[string]any{"thread": map[string]any{"id": threadID, "ephemeral": false}, "cwd": jsondoc.Get(params, "cwd"), "model": jsondoc.Get(params, "model"), "sandbox": map[string]any{"type": sandbox}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}
+			configuration["serviceTier"] = jsondoc.Get(params, "serviceTier")
 			if parent {
-				thread := objectOrEmpty(configuration["thread"])
+				thread := jsondoc.Object(configuration["thread"])
 				thread["source"], thread["path"] = "vscode", path
 				configuration["approvalPolicy"] = "never"
-				configuration["reasoningEffort"] = getOf(getOf(params, "config"), "model_reasoning_effort")
+				configuration["reasoningEffort"] = jsondoc.Get(jsondoc.Get(params, "config"), "model_reasoning_effort")
 			}
 			if os.Getenv("FORMAL_GATES_CODEX_PROFILE_ACK") != "missing" {
 				if os.Getenv("FORMAL_GATES_CODEX_PROFILE_ACK") == "different" {
@@ -104,7 +104,7 @@ func TestCodexOptionsReachNativeThreadAndPersistForRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := filepath.Join(root, "peer.jsonl")
-	objectOrEmpty(binding["environment"])["FORMAL_GATES_CODEX_PROFILE_PEER"] = log
+	jsondoc.Object(binding["environment"])["FORMAL_GATES_CODEX_PROFILE_PEER"] = log
 	request := map[string]any{"provider": "codex", "binding": binding, "workspace": root, "prompt": "metadata peer", "read_only": false, "model": "profile-model", "options": map[string]any{"service_tier": "native-fast", "model_context_window": "262000"}}
 	if err := writeAtomicJSON(filepath.Join(root, "native-request.json"), request); err != nil {
 		t.Fatal(err)
@@ -131,14 +131,14 @@ func TestCodexOptionsReachNativeThreadAndPersistForRecovery(t *testing.T) {
 			nativeThreadRequest = frame["params"]
 		}
 	}
-	sent := getOf(source, "thread_request")
-	if !proofcodec.ValuesEqual(sent, nativeThreadRequest) || getOf(sent, "serviceTier") != "native-fast" || textOf(getOf(getOf(sent, "config"), "model_context_window")) != "262000" {
+	sent := jsondoc.Get(source, "thread_request")
+	if !jsondoc.ValuesEqual(sent, nativeThreadRequest) || jsondoc.Get(sent, "serviceTier") != "native-fast" || jsondoc.Text(jsondoc.Get(jsondoc.Get(sent, "config"), "model_context_window")) != "262000" {
 		t.Fatalf("persisted options differ from native input: %v / %v", sent, nativeThreadRequest)
 	}
 	if err := codexVerifyOptions(request, sent); err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(getOf(sent, "config"))["model_context_window"] = 1
+	jsondoc.Object(jsondoc.Get(sent, "config"))["model_context_window"] = 1
 	if err := codexVerifyOptions(request, sent); err == nil {
 		t.Fatal("changed recovery context accepted")
 	}
@@ -180,7 +180,7 @@ func TestCodexPermissionProfileUsesIssuedBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			environment := objectOrEmpty(binding["environment"])
+			environment := jsondoc.Object(binding["environment"])
 			if got, present := environment["CODEX_PERMISSION_PROFILE"]; (test.profile != "" && got != test.profile) || (test.profile == "" && present) {
 				t.Fatalf("captured profile = %v (present %v), want %q", got, present, test.profile)
 			}
@@ -251,7 +251,7 @@ func TestCodexPermissionProfileUsesIssuedBinding(t *testing.T) {
 				if err := decoder.Decode(&message); err != nil {
 					t.Fatal(err)
 				}
-				method := textOf(message["method"])
+				method := jsondoc.Text(message["method"])
 				if strings.HasPrefix(method, "thread/") {
 					want := "thread/start"
 					if test.resume {
@@ -263,7 +263,7 @@ func TestCodexPermissionProfileUsesIssuedBinding(t *testing.T) {
 					if threadRequest != nil {
 						t.Fatal("duplicate native thread request")
 					}
-					threadRequest = objectOrEmpty(message["params"])
+					threadRequest = jsondoc.Object(message["params"])
 				}
 				if method == "turn/start" {
 					turns++
@@ -273,7 +273,7 @@ func TestCodexPermissionProfileUsesIssuedBinding(t *testing.T) {
 			if !test.readOnly && test.profile != "" {
 				wantPermissions = test.profile
 			}
-			if threadRequest == nil || !proofcodec.ValuesEqual(threadRequest["permissions"], wantPermissions) || (test.readOnly && threadRequest["sandbox"] != "read-only") || (!test.readOnly && threadRequest["sandbox"] != nil) {
+			if threadRequest == nil || !jsondoc.ValuesEqual(threadRequest["permissions"], wantPermissions) || (test.readOnly && threadRequest["sandbox"] != "read-only") || (!test.readOnly && threadRequest["sandbox"] != nil) {
 				t.Fatalf("issued thread permissions = %v, profile %q readonly %v", threadRequest, test.profile, test.readOnly)
 			}
 			if threadRequest["approvalPolicy"] != nil || threadRequest["approvalsReviewer"] != nil {
@@ -283,7 +283,7 @@ func TestCodexPermissionProfileUsesIssuedBinding(t *testing.T) {
 			if test.capability == "USER_INTERACTION" {
 				wantInput = true
 			}
-			if got := getOf(threadRequest["config"], "features.default_mode_request_user_input"); got != wantInput {
+			if got := jsondoc.Get(threadRequest["config"], "features.default_mode_request_user_input"); got != wantInput {
 				t.Fatalf("native request_user_input setting = %v, want %v", got, wantInput)
 			}
 			var directNamespaces any
@@ -291,16 +291,16 @@ func TestCodexPermissionProfileUsesIssuedBinding(t *testing.T) {
 				directNamespaces = []any{"functions"}
 			}
 			config := threadRequest["config"]
-			if got := getOf(config, "features.code_mode.direct_only_tool_namespaces"); !proofcodec.ValuesEqual(got, directNamespaces) {
+			if got := jsondoc.Get(config, "features.code_mode.direct_only_tool_namespaces"); !jsondoc.ValuesEqual(got, directNamespaces) {
 				t.Fatalf("thread direct tool namespaces = %v, want %v", got, directNamespaces)
 			}
-			if getOf(config, "features.shell_tool") != !test.readOnly || getOf(config, "features.unified_exec") != !test.readOnly {
+			if jsondoc.Get(config, "features.shell_tool") != !test.readOnly || jsondoc.Get(config, "features.unified_exec") != !test.readOnly {
 				t.Fatal("thread changed its native command permission", config)
 			}
 			if test.managedQA && !test.resume {
-				declarations := listOf(threadRequest["dynamicTools"])
-				if len(declarations) != 2 || getOf(declarations[0], "name") != nativeWorkspaceTool || getOf(declarations[1], "name") != nativeSemanticTool ||
-					getOf(declarations[0], "namespace") != nil || getOf(declarations[1], "namespace") != nil {
+				declarations := jsondoc.List(threadRequest["dynamicTools"])
+				if len(declarations) != 2 || jsondoc.Get(declarations[0], "name") != nativeWorkspaceTool || jsondoc.Get(declarations[1], "name") != nativeSemanticTool ||
+					jsondoc.Get(declarations[0], "namespace") != nil || jsondoc.Get(declarations[1], "namespace") != nil {
 					t.Fatal("thread changed its original managed declarations", declarations)
 				}
 			}

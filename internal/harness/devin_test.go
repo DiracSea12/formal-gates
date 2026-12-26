@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -86,7 +86,7 @@ func TestDevinDesktopDiscoveryPreservesExecutableOwnership(t *testing.T) {
 		}
 		t.Setenv("PATH", bin)
 		binding, err := NativeBinding("devin", frozen.Values)
-		if err != nil || getOf(getOf(binding, "launch"), "executable") != standalone {
+		if err != nil || jsondoc.Get(jsondoc.Get(binding, "launch"), "executable") != standalone {
 			t.Fatalf("frozen independent CLI: %v, %v", binding, err)
 		}
 	}
@@ -111,7 +111,7 @@ func TestDevinDesktopDiscoveryPreservesExecutableOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding, err := NativeBinding("devin", effective.Values)
-	if err != nil || getOf(getOf(binding, "launch"), "executable") != standalone || effective.Sources["devinExecutable"] != "configured" {
+	if err != nil || jsondoc.Get(jsondoc.Get(binding, "launch"), "executable") != standalone || effective.Sources["devinExecutable"] != "configured" {
 		t.Fatalf("explicit independent CLI was not frozen: %v, %v, %v", binding, effective.Sources, err)
 	}
 	if runtime.GOOS == "windows" {
@@ -231,12 +231,12 @@ func TestDevinPermissionReplyShape(t *testing.T) {
 	}
 	for _, id := range []string{"allow-1", "reject-1"} {
 		reply, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{OptionID: id})
-		if err != nil || !proofcodec.ValuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}}) {
+		if err != nil || !jsondoc.ValuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}}) {
 			t.Fatalf("original option %s: %v %v", id, reply, err)
 		}
 	}
 	reply, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{Cancel: true})
-	if err != nil || !proofcodec.ValuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}) {
+	if err != nil || !jsondoc.ValuesEqual(reply, map[string]any{"result": map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}}) {
 		t.Fatalf("explicit cancellation: %v %v", reply, err)
 	}
 	if _, err := acpPermissionInteraction.reply(params, nativeAnswerChoice{OptionID: "unoffered"}); err == nil {
@@ -256,10 +256,10 @@ func TestDevinConfiguredBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if textOf(getOf(getOf(binding, "launch"), "executable")) != executable {
-		t.Fatalf("launch = %v", getOf(binding, "launch"))
+	if jsondoc.Text(jsondoc.Get(jsondoc.Get(binding, "launch"), "executable")) != executable {
+		t.Fatalf("launch = %v", jsondoc.Get(binding, "launch"))
 	}
-	environment := objectOrEmpty(getOf(binding, "environment"))
+	environment := jsondoc.Object(jsondoc.Get(binding, "environment"))
 	if environment["HOME"] != filepath.Dir(executable) {
 		t.Fatalf("environment = %v", environment)
 	}

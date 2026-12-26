@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -9,13 +9,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestConnectionFormUsesOriginalRequestWithoutToolCall(t *testing.T) {
 	for _, ending := range []string{"accept", "client-cancel", "server-cancel", "eof", "multiple-choice"} {
 		t.Run(ending, func(t *testing.T) {
 			input, feed := io.Pipe()
-			var output, diagnostics panelWaitBuffer
+			var output, diagnostics testkit.OutputBuffer
 			var calls atomic.Int32
 			channel := &HostChannel{}
 			ctx, stop := context.WithCancel(context.Background())
@@ -43,7 +45,7 @@ func TestConnectionFormUsesOriginalRequestWithoutToolCall(t *testing.T) {
 				method = "openai/elicitation/create"
 			}
 			fmt.Fprintln(feed, `{"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":`+capabilities+`}}`)
-			waitPanelOutput(t, &output, `"id":1`)
+			testkit.WaitOutput(t, &output, `"id":1`)
 			form := Form{Message: "Original decision", RequestedSchema: map[string]any{
 				"type": "object", "properties": map[string]any{"choice": map[string]any{"type": "string", "enum": []string{"first", "second"}}},
 				"required": []string{"choice"}, "additionalProperties": false,
@@ -53,7 +55,7 @@ func TestConnectionFormUsesOriginalRequestWithoutToolCall(t *testing.T) {
 			}
 			waiting := make(chan error, 1)
 			go func() { waiting <- channel.Confirm(ctx, "original-run", &form) }()
-			waitPanelOutput(t, &output, `"id":"formal-gates-confirmation-1","jsonrpc":"2.0","method":"`+method+`"`)
+			testkit.WaitOutput(t, &output, `"id":"formal-gates-confirmation-1","jsonrpc":"2.0","method":"`+method+`"`)
 			switch ending {
 			case "accept":
 				fmt.Fprintln(feed, `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{"choice":"second"}}}`)
@@ -85,7 +87,7 @@ func TestConnectionFormUsesOriginalRequestWithoutToolCall(t *testing.T) {
 			if ending == "client-cancel" {
 				form.Content, form.Action = nil, ""
 				go func() { waiting <- channel.Confirm(ctx, "original-run", &form) }()
-				waitPanelOutput(t, &output, `"id":"formal-gates-confirmation-2"`)
+				testkit.WaitOutput(t, &output, `"id":"formal-gates-confirmation-2"`)
 				fmt.Fprintln(feed, `{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{"choice":"first"}}}`)
 				fmt.Fprintln(feed, `{"id":"formal-gates-confirmation-2","result":{"action":"accept","content":{"choice":"second"}}}`)
 				select {

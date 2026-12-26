@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/definition"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeInputFeedbackOrdersReceiptAndOriginalFailure(t *testing.T) {
@@ -41,7 +42,7 @@ func TestNativeInputFeedbackOrdersReceiptAndOriginalFailure(t *testing.T) {
 			f.client.eventsFile = events
 			admitted := make(chan struct{})
 			f.client.hooks.received = func(message any) error {
-				if getOf(message, "method") == "session/update" && getOf(getOf(getOf(message, "params"), "update"), "status") == "failed" {
+				if jsondoc.Get(message, "method") == "session/update" && jsondoc.Get(jsondoc.Get(jsondoc.Get(message, "params"), "update"), "status") == "failed" {
 					close(admitted)
 					return verifyNativeInput(f.job)
 				}
@@ -59,7 +60,7 @@ func TestNativeInputFeedbackOrdersReceiptAndOriginalFailure(t *testing.T) {
 			if err != nil || len(records) != 1 {
 				t.Fatal(records, err)
 			}
-			pending := objectOrEmpty(records[0])
+			pending := jsondoc.Object(records[0])
 			selection := nativeSelection{Choice: 1, Values: []any{"original-value"}}
 			if scenario.action != "accept" {
 				selection, err = nativeFormActionSelection(pending, nativeTestProjection(t, f.job, pending), scenario.action)
@@ -96,7 +97,7 @@ func TestNativeInputFeedbackOrdersReceiptAndOriginalFailure(t *testing.T) {
 			<-writing
 			if scenario.written {
 				reply := decodeTestJSON(t, f.sent.String())
-				if getOf(reply, "id") != "original-frame" || getOf(getOf(reply, "result"), "action") != scenario.action {
+				if jsondoc.Get(reply, "id") != "original-frame" || jsondoc.Get(jsondoc.Get(reply, "result"), "action") != scenario.action {
 					t.Fatal("the original ACP frame or action changed", reply)
 				}
 			}
@@ -137,7 +138,7 @@ func TestNativeInputFeedbackOrdersReceiptAndOriginalFailure(t *testing.T) {
 				}
 				select {
 				case actual := <-notifications:
-					if getOf(getOf(getOf(actual, "params"), "update"), "toolCallId") != scenario.failedCall {
+					if jsondoc.Get(jsondoc.Get(jsondoc.Get(actual, "params"), "update"), "toolCallId") != scenario.failedCall {
 						t.Fatal("the original notification identity changed", actual)
 					}
 				default:

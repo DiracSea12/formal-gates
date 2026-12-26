@@ -19,9 +19,8 @@ import (
 	"testing"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
-
 	"formal-gates/internal/engine/worker"
+	"formal-gates/internal/jsondoc"
 )
 
 type immediateReplyWriter struct {
@@ -34,7 +33,7 @@ func (immediateReplyWriter) Close() error                     { return nil }
 // mustCanonical is the canonical JSON text of value, for byte-shape asserts.
 func mustCanonical(t *testing.T, value any) string {
 	t.Helper()
-	encoded, err := proofcodec.CanonicalJSON(value)
+	encoded, err := jsondoc.CanonicalJSON(value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +43,7 @@ func mustCanonical(t *testing.T, value any) string {
 // decodeTestJSON decodes one JSON document or fails the test.
 func decodeTestJSON(t *testing.T, raw string) any {
 	t.Helper()
-	value, err := decodeNativeJSON([]byte(raw))
+	value, err := jsondoc.Decode([]byte(raw))
 	if err != nil {
 		t.Fatalf("decode %s: %v", raw, err)
 	}
@@ -76,11 +75,11 @@ func TestNativeValueSemantics(t *testing.T) {
 		{"s", "s", true},
 	}
 	for _, tc := range equals {
-		if got := proofcodec.ValuesEqual(tc.a, tc.b); got != tc.want {
-			t.Fatalf("proofcodec.ValuesEqual(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
+		if got := jsondoc.ValuesEqual(tc.a, tc.b); got != tc.want {
+			t.Fatalf("ValuesEqual(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
-		if got := proofcodec.ValuesEqual(tc.b, tc.a); got != tc.want {
-			t.Fatalf("proofcodec.ValuesEqual(%v, %v) = %v, want %v (symmetry)", tc.b, tc.a, got, tc.want)
+		if got := jsondoc.ValuesEqual(tc.b, tc.a); got != tc.want {
+			t.Fatalf("ValuesEqual(%v, %v) = %v, want %v (symmetry)", tc.b, tc.a, got, tc.want)
 		}
 	}
 
@@ -93,28 +92,6 @@ func TestNativeValueSemantics(t *testing.T) {
 	for v, want := range integers {
 		if got := isIntegerLiteral(v); got != want {
 			t.Fatalf("isIntegerLiteral(%v) = %v, want %v", v, got, want)
-		}
-	}
-}
-
-// TestTextOf pins how a host-controlled value is rendered inside an error
-// text: strings verbatim, every other value as canonical JSON.
-func TestTextOf(t *testing.T) {
-	cases := []struct {
-		v    any
-		want string
-	}{
-		{nil, "null"},
-		{true, "true"},
-		{"raw", "raw"},
-		{json.Number("5"), "5"},
-		{json.Number("1e2"), "100.0"},
-		{map[string]any{"kind": "errored"}, `{"kind":"errored"}`},
-		{[]any{nil, "s"}, `[null,"s"]`},
-	}
-	for _, tc := range cases {
-		if got := textOf(tc.v); got != tc.want {
-			t.Fatalf("textOf(%v) = %q, want %q", tc.v, got, tc.want)
 		}
 	}
 }
@@ -248,12 +225,12 @@ func TestNativeHeldAnswerDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		records := listOf(pending)
+		records := jsondoc.List(pending)
 		if len(records) != 1 {
 			t.Fatalf("pending records = %v, want one", pending)
 		}
-		record := objectOrEmpty(records[0])
-		if textOf(record["request_id"]) != "reply-1" || textOf(record["status"]) != "delivered" {
+		record := jsondoc.Object(records[0])
+		if jsondoc.Text(record["request_id"]) != "reply-1" || jsondoc.Text(record["status"]) != "delivered" {
 			t.Fatalf("pending record = %v, want reply-1 delivered", record)
 		}
 	})
@@ -326,13 +303,13 @@ func TestTransportPerMessageWaitHasNoTotalDeadline(t *testing.T) {
 			}
 			client.stdin = immediateReplyWriter{write: func(body []byte) (int, error) {
 				frame := decodeTestJSON(t, string(body))
-				if getOf(frame, "method") != "initialize" || !proofcodec.ValuesEqual(getOf(frame, "params"), map[string]any{}) {
+				if jsondoc.Get(frame, "method") != "initialize" || !jsondoc.ValuesEqual(jsondoc.Get(frame, "params"), map[string]any{}) {
 					t.Fatalf("request frame = %s", body)
 				}
 				for i := 0; i < 12; i++ {
 					client.messages.put(map[string]any{"method": "session/event"})
 				}
-				client.messages.put(map[string]any{"id": getOf(frame, "id"), "result": map[string]any{"ok": true}})
+				client.messages.put(map[string]any{"id": jsondoc.Get(frame, "id"), "result": map[string]any{"ok": true}})
 				return len(body), nil
 			}}
 
@@ -346,7 +323,7 @@ func TestTransportPerMessageWaitHasNoTotalDeadline(t *testing.T) {
 				if !ok || blocked.message != "DSH_NATIVE_TIMEOUT: initialize" || len(received) != 1 {
 					t.Fatalf("bounded request: result=%v err=%v received=%v", result, err, received)
 				}
-			} else if err != nil || objectOrEmpty(result)["ok"] != true || len(received) != 13 {
+			} else if err != nil || jsondoc.Object(result)["ok"] != true || len(received) != 13 {
 				t.Fatalf("per-message request must accept the late response: result=%v err=%v received=%v", result, err, received)
 			}
 		})
@@ -385,7 +362,7 @@ func TestReadJSONFileSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(value, map[string]any{"z": json.Number("1"), "a": json.Number("2")}) {
+	if !jsondoc.ValuesEqual(value, map[string]any{"z": json.Number("1"), "a": json.Number("2")}) {
 		t.Fatalf("value = %v", value)
 	}
 	if id, ok := value.(map[string]any); !ok {
@@ -499,7 +476,7 @@ func TestNativeEventStreamPreservesProtocolFrames(t *testing.T) {
 		map[string]any{"id": json.Number("4"), "result": map[string]any{"threadId": "rpc"}},
 		map[string]any{"sessionId": "acp"}, long, nil,
 	}
-	if !proofcodec.ValuesEqual(seen, want) {
+	if !jsondoc.ValuesEqual(seen, want) {
 		t.Fatal("event order, JSON values or native protocol fields changed")
 	}
 }
@@ -540,7 +517,7 @@ func TestNativeTransportPreservesTypedDiagnosticsUntilTerminalResult(t *testing.
 		expected := decodeTestJSON(t, frame)
 		want = append(want, expected)
 		got, err := client.receive(nil)
-		if err != nil || !proofcodec.ValuesEqual(got, expected) {
+		if err != nil || !jsondoc.ValuesEqual(got, expected) {
 			t.Fatalf("native frame changed: got %v, error %v, want %s", got, err, frame)
 		}
 	}
@@ -559,7 +536,7 @@ func TestNativeTransportPreservesTypedDiagnosticsUntilTerminalResult(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(saved, want) {
+	if !jsondoc.ValuesEqual(saved, want) {
 		t.Fatalf("native evidence lost original diagnostics or terminal order: %v", saved)
 	}
 	if body, err := os.ReadFile(filepath.Join(directory, "host.stderr")); err != nil || string(body) != diagnostics {
@@ -590,7 +567,7 @@ func TestNativeTransportRoutesProtocolErrors(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !proofcodec.ValuesEqual(got, frame) {
+			if err != nil || !jsondoc.ValuesEqual(got, frame) {
 				t.Fatalf("receive = %v, %v, want original frame %s", got, err, tc.frame)
 			}
 		})
@@ -635,7 +612,7 @@ func TestEvidenceSourceShape(t *testing.T) {
 		"usage_evidence": nil,
 		"files":          proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile)),
 	}
-	if !proofcodec.ValuesEqual(receipt, want) {
+	if !jsondoc.ValuesEqual(receipt, want) {
 		t.Fatalf("receipt = %s", mustCanonical(t, receipt))
 	}
 }
@@ -656,7 +633,7 @@ func TestNativeSourceRejectsToolWorkspaceMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(context)["workspace"] = t.TempDir()
+	jsondoc.Object(context)["workspace"] = t.TempDir()
 	if err := writeAtomicJSON(contextPath, context); err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +645,7 @@ func TestNativeSourceRejectsToolWorkspaceMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(source["files"])[nativeToolContextFile] = proof
+	jsondoc.Object(source["files"])[nativeToolContextFile] = proof
 	if _, err := verifyNativeSource(directory, source, "dsh", ExecutionServices{}); err == nil || err.Error() != "native tool context differs from original workspace" {
 		t.Fatalf("source verification accepted different tool workspace: %v", err)
 	}

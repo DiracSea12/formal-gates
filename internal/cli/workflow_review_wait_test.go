@@ -14,8 +14,8 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestDriveWaitsForReplacementReview(t *testing.T) {
@@ -93,7 +93,7 @@ func submitReviewReport(t *testing.T, f *app.Application, op workflow.ExecutionO
 func startReplacementReview(t *testing.T, streams IO, f *app.Application, source string) workflow.ExecutionOperation {
 	t.Helper()
 	confirm := func(value any) error {
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		form.Action, form.Content = "accept", json.RawMessage(`{}`)
 		return nil
 	}
@@ -157,7 +157,7 @@ func startReplacementReview(t *testing.T, streams IO, f *app.Application, source
 
 func waitForReplacementReview(t *testing.T, streams IO, f *app.Application, op workflow.ExecutionOperation) {
 	t.Helper()
-	reply := driveWhileReviewRuns(t, streams, f, op).(harness.MCPToolResult)
+	reply := driveWhileReviewRuns(t, streams, f, op).(mcp.ToolResult)
 	work := replyWork(reply.Text)
 	if len(work) != 1 || work[0].kind != "VERIFY" || !strings.Contains(work[0].text, "Product review "+op.Material.ActionID) ||
 		len(reply.Program.(workflowHostFacts).Answers) != 0 {

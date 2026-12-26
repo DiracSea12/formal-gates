@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestACPToolSubjectsPreservePartialAndMissingResults(t *testing.T) {
@@ -69,8 +70,8 @@ func TestDSHNativeCallVisibilityUsesRegisteredToolTitles(t *testing.T) {
 	}
 	source := nativeCallSourceFixture(t, "dsh", session, map[string]any{"sessionId": session}, frames)
 	index, err := workerSourceRecords(source, "nativeCalls", 0, false)
-	records := listOf(getOf(index, "records"))
-	if err != nil || len(records) != 2 || getOf(records[0], "record") != 2 || getOf(records[1], "record") != 6 {
+	records := jsondoc.List(jsondoc.Get(index, "records"))
+	if err != nil || len(records) != 2 || jsondoc.Get(records[0], "record") != 2 || jsondoc.Get(records[1], "record") != 6 {
 		t.Errorf("DSH index exposed private calls or renumbered public evidence: %v %v", index, err)
 	}
 	for _, ordinal := range []int{1, 3, 4, 5, 7} {
@@ -192,19 +193,19 @@ func TestFrozenWriteObservationUsesProgramAndNativeReceiptsWithoutSubmission(t *
 	}
 	services := ExecutionServices{
 		AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
-			if directory != operation.Directory || getOf(request, "workspace") != workspace {
+			if directory != operation.Directory || jsondoc.Get(request, "workspace") != workspace {
 				t.Fatal("write reached a different issued execution")
 			}
 			return worker.WorkspaceAccess{Release: func() {}}, nil
 		},
 		RecordToolWrite: func(directory string, request, payload map[string]any) error {
-			if directory != operation.Directory || getOf(payload, "tool_use_id") != callID || getOf(getOf(payload, "tool_input"), "file_path") != block.Target {
+			if directory != operation.Directory || jsondoc.Get(payload, "tool_use_id") != callID || jsondoc.Get(jsondoc.Get(payload, "tool_input"), "file_path") != block.Target {
 				t.Fatal("wrong original write")
 			}
 			return block
 		},
 		WorkspacePaths: func(request map[string]any) ([]string, error) {
-			if getOf(request, "workspace") != workspace {
+			if jsondoc.Get(request, "workspace") != workspace {
 				t.Fatal("workspace check used different original input")
 			}
 			return []string{}, nil
@@ -297,7 +298,7 @@ func TestCursorToolUpdatesRetainOriginalArgumentsAndPrivateIdentity(t *testing.T
 	if !strings.Contains(string(calls[1].Output), "CURSOR original output") {
 		t.Fatal("original public completion was lost", calls[1])
 	}
-	tool := objectOrEmpty(getOf(frames[0], "tool_call"))
+	tool := jsondoc.Object(jsondoc.Get(frames[0], "tool_call"))
 	tool["toolCallId"] = "other-original-call"
 	wrong := nativeCallSourceFixture(t, "cursor", identity, map[string]any{"sessionId": identity, "pluginRoot": filepath.Join(t.TempDir(), "owned")}, frames)
 	if _, err := implementation.toolCalls(wrong.Directory, identity); err == nil {
@@ -363,7 +364,7 @@ func TestZcodeNativeCallsKeepOriginalInputAndTurnBoundaries(t *testing.T) {
 		map[string]any{"kind": "tool_call", "toolCallId": "wrong-turn", "toolName": "Bash", "input": map[string]any{"command": "private turn"}},
 	} {
 		turn, kind := "turn_bb71fa82-8754-4195-ac51-bb728aaeaaf4", "tool.updated"
-		if getOf(payload, "toolCallId") == "wrong-turn" {
+		if jsondoc.Get(payload, "toolCallId") == "wrong-turn" {
 			turn, kind = "other", "model.streaming"
 		}
 		line, _ := json.Marshal(map[string]any{"method": "session/event", "params": map[string]any{"sessionId": identity, "turnId": turn, "seq": 80 + len(body), "type": kind, "payload": payload}})

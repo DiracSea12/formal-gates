@@ -14,6 +14,8 @@ import (
 
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // The peer reports a native mode and checks the original question's wire reply.
@@ -77,7 +79,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				finished := false
 				cleanupNativePermissionPeer(t, job, done, &finished)
 				pending := awaitRunnerQuestion(t, job, done, &finished)
-				if getOf(pending["_meta"], "original") != "trace" || pending["session_id"] != "original-session" || pending["agent_id"] != "original-agent" || pending["tool_use_id"] != "original-tool" || pending["requires_user_interaction"] != true {
+				if jsondoc.Get(pending["_meta"], "original") != "trace" || pending["session_id"] != "original-session" || pending["agent_id"] != "original-agent" || pending["tool_use_id"] != "original-tool" || pending["requires_user_interaction"] != true {
 					t.Fatal("original question context changed", pending)
 				}
 				input := pending["input"]
@@ -96,8 +98,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				replyToForm := func(formAction string) func(any) error {
 					return func(value any) error {
 						forms++
-						form := value.(*Form)
-						wantGroups := []FormChoiceText{
+						form := value.(*mcp.Form)
+						wantGroups := []mcp.FormChoiceText{
 							{Choice: "choice_1", Text: "text_1", OptionFields: []string{"option_1_1", "option_1_2"}},
 							{Choice: "choice_2", Text: "text_2"},
 						}
@@ -105,7 +107,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 							t.Fatal("original questions or headings changed", form)
 						}
 						const content = `{"option_1_1":true,"option_1_2":true,"option_1_2-text_1":"  note  ","choice_2-text_2":"  another\nanswer  "}`
-						return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + formAction + `","content":` + content + `}`)}, form)
+						return answerForm(t, form, json.RawMessage(`{"action":"`+formAction+`","content":`+content+`}`))
 					}
 				}
 				// The runner holds the answer lock while it publishes a question and
@@ -164,7 +166,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 					t.Fatal("original question response was not consumed")
 				}
 				records, err := readNativePendings(job)
-				if err != nil || len(records) != 1 || !reflect.DeepEqual(getOf(records[0], "input"), input) || getOf(records[0], "status") != "delivered" || getOf(records[0], "actualAnswerDigest") == nil {
+				if err != nil || len(records) != 1 || !reflect.DeepEqual(jsondoc.Get(records[0], "input"), input) || jsondoc.Get(records[0], "status") != "delivered" || jsondoc.Get(records[0], "actualAnswerDigest") == nil {
 					t.Fatal("original input/actual answer receipt changed", records, err)
 				}
 				wire := readTestFile(t, echo)
@@ -186,7 +188,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				}
 				for range 2 {
 					recovered, err := claudeNative.reconcile(job, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+					if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 						t.Fatal("recovery changed original question source", recovered, err)
 					}
 				}

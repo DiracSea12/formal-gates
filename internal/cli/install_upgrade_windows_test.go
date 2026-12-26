@@ -26,6 +26,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 )
 
 func TestInstallUpgradeContinuesBothRunningWorkflows(t *testing.T) {
@@ -304,7 +305,7 @@ func TestWorkflowProgramReplacementDrainsTheOriginalConsumer(t *testing.T) {
 	if err := os.WriteFile(launcher, image, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	programs := workflowPrograms{ctx: ctx, channel: &harness.HostChannel{}, root: root, diagnostics: io.Discard,
+	programs := workflowPrograms{ctx: ctx, channel: &mcp.HostChannel{}, root: root, diagnostics: io.Discard,
 		current: map[string]*workflowProgram{}, live: map[*workflowProgram]bool{}}
 	t.Cleanup(func() { cancel(); programs.close() })
 	program, err := programs.latest(ctx, launcher)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	proofcodec "formal-gates/internal/harness/proof"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -155,7 +155,7 @@ func TestObservedWorkerDeathPreservesContinuedObligation(t *testing.T) {
 				_ = process.Wait()
 			})
 			write("owner", nil)
-			digest, err := proofcodec.CanonicalDigest(supervised)
+			digest, err := jsondoc.CanonicalDigest(supervised)
 			if err != nil {
 				release()
 				t.Fatal(err)

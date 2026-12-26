@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestManagedWorkerInputKeepsSiblingAndParentIndependent(t *testing.T) {
@@ -58,21 +60,21 @@ func testManagedWorkerInputIndependence(t *testing.T, parentCancelled bool) {
 	child("first", "input")
 	<-asked
 	child("sibling", "workspace")
-	waitPanelOutput(t, &f.out, `completed-sibling`)
+	testkit.WaitOutput(t, &f.out, `completed-sibling`)
 	child("second", "input")
 	<-asked
 	f.send(`{"id":"ping","method":"ping"}`)
-	waitPanelOutput(t, &f.out, `"id":"ping",`)
+	testkit.WaitOutput(t, &f.out, `"id":"ping",`)
 	if parentCancelled {
 		f.send(`{"method":"notifications/cancelled","params":{"requestId":"parent"}}`)
 	} else {
 		close(returnParent)
 	}
-	waitPanelOutput(t, &f.out, `"id":"parent",`)
+	testkit.WaitOutput(t, &f.out, `"id":"parent",`)
 	answers["second"] <- "answer-second"
-	waitPanelOutput(t, &f.out, `answer-second`)
+	testkit.WaitOutput(t, &f.out, `answer-second`)
 	answers["first"] <- "answer-first"
-	waitPanelOutput(t, &f.out, `answer-first`)
+	testkit.WaitOutput(t, &f.out, `answer-first`)
 	if strings.Contains(f.out.String(), "elicitation/create") {
 		t.Fatal("子职责连接直接打开了表单", f.out.String())
 	}

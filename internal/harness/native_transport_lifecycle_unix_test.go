@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 
 	proofcodec "formal-gates/internal/harness/proof"
@@ -52,7 +53,7 @@ func TestSupervisedTransportCleanup(t *testing.T) {
 			})
 			waitTransportFile(t, filepath.Join(root, "pids"))
 			if mode == "cancel" {
-				digest, err := proofcodec.CanonicalDigest(request)
+				digest, err := jsondoc.CanonicalDigest(request)
 				if err != nil {
 					t.Fatal(err)
 				}

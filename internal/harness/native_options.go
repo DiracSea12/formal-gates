@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // nativeOptionRule declares one option a platform accepts and its values: the
@@ -43,7 +45,7 @@ func (rule nativeOptionRule) String() string {
 
 // checkOptions refuses a request whose options the platform does not declare.
 func (implementation nativeImplementation) checkOptions(request any) error {
-	body, err := json.Marshal(getOf(request, "options"))
+	body, err := json.Marshal(jsondoc.Get(request, "options"))
 	if err != nil {
 		return err
 	}
@@ -64,5 +66,5 @@ func (implementation nativeImplementation) checkOptions(request any) error {
 
 // requestOption is the option selected in a checked request, or "".
 func requestOption(request any, name string) string {
-	return nativeSelectionString(getOf(getOf(request, "options"), name))
+	return nativeSelectionString(jsondoc.Get(jsondoc.Get(request, "options"), name))
 }

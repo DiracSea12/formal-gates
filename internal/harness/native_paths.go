@@ -9,6 +9,7 @@ import (
 
 	"formal-gates/internal/engine/worker"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 const nativePathsFile = "native-paths.json"
@@ -30,17 +31,17 @@ func nativePathRequest(directory string, requestOf func(string) (any, string, er
 	if err != nil {
 		return nil, "", false, err
 	}
-	request := objectOrEmpty(value)
-	return request, digest, getOf(request, "engine") != nil && getOf(request, "read_only") == false, nil
+	request := jsondoc.Object(value)
+	return request, digest, jsondoc.Get(request, "engine") != nil && jsondoc.Get(request, "read_only") == false, nil
 }
 
 func nativePathEvidence(directory, raw string, capture bool, services ExecutionServices) (*nativePathFacts, error) {
 	request, digest, writable, err := nativePathRequest(directory, services.nativeRequest)
-	if err != nil || request == nil || getOf(request, "engine") == nil {
+	if err != nil || request == nil || jsondoc.Get(request, "engine") == nil {
 		return nil, err
 	}
 	rawSum := sha256.Sum256([]byte(raw))
-	expected := nativePathFacts{RequestDigest: digest, RawDigest: fmt.Sprintf("%x", rawSum), Workspace: textOf(getOf(request, "workspace"))}
+	expected := nativePathFacts{RequestDigest: digest, RawDigest: fmt.Sprintf("%x", rawSum), Workspace: jsondoc.Text(jsondoc.Get(request, "workspace"))}
 	path := filepath.Join(directory, nativePathsFile)
 	body, err := os.ReadFile(path)
 	if err == nil {
@@ -80,7 +81,7 @@ func nativePathEvidence(directory, raw string, capture bool, services ExecutionS
 		if err != nil {
 			return nil, err
 		}
-		if refusal := proofcodec.VerifyProcess(directory, objectOrEmpty(process), objectOrEmpty(outer)); refusal != "" {
+		if refusal := proofcodec.VerifyProcess(directory, jsondoc.Object(process), jsondoc.Object(outer)); refusal != "" {
 			return nil, fmt.Errorf("%s", refusal)
 		}
 		owned = true
@@ -97,13 +98,13 @@ func nativePathEvidence(directory, raw string, capture bool, services ExecutionS
 		if err != nil {
 			return nil, err
 		}
-		owned = NativeJobStopped(directory) || intOf(getOf(process, "pid")) == os.Getpid()
-		if !owned && intOf(getOf(process, "pid")) == os.Getppid() && proofcodec.SupervisorAlive(directory) {
+		owned = NativeJobStopped(directory) || intOf(jsondoc.Get(process, "pid")) == os.Getpid()
+		if !owned && intOf(jsondoc.Get(process, "pid")) == os.Getppid() && proofcodec.SupervisorAlive(directory) {
 			outer, err := readJSONFile(filepath.Join(directory, "request.json"))
 			if err != nil {
 				return nil, err
 			}
-			argv := extractArgs(getOf(outer, "argv"))
+			argv := extractArgs(jsondoc.Get(outer, "argv"))
 			owned = nativeSupervisorCommand(argv, directory)
 		}
 	}

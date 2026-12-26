@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -80,7 +80,7 @@ func TestWorkerInterruptionPreservesCancellationBeforeAcknowledgement(t *testing
 			if err := decoder.Decode(&supervisor); err != nil {
 				t.Fatal(err)
 			}
-			digest, err := proofcodec.CanonicalDigest(supervisor)
+			digest, err := jsondoc.CanonicalDigest(supervisor)
 			if err != nil {
 				t.Fatal(err)
 			}

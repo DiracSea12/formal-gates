@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -72,9 +72,9 @@ func TestCursorWindowsRuntimePreservesOriginalNativeInvocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("APPDATA", t.TempDir())
-			launch := getOf(binding, "launch")
+			launch := jsondoc.Get(binding, "launch")
 			expectedNode := filepath.Join(runtimeRoot, "node.exe")
-			if getOf(launch, "executable") != expectedNode || getOf(launch, "script") != entry || len(objectOrEmpty(getOf(binding, "files"))) != 2 {
+			if jsondoc.Get(launch, "executable") != expectedNode || jsondoc.Get(launch, "script") != entry || len(jsondoc.Object(jsondoc.Get(binding, "files"))) != 2 {
 				t.Fatal("original Node and script were not frozen", binding)
 			}
 			if versioned {
@@ -95,7 +95,7 @@ func TestCursorWindowsRuntimePreservesOriginalNativeInvocation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				workspace := resolveNativePath(textOf(getOf(request, "workspace")))
+				workspace := resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace")))
 				identity, err := host.NewSessionID()
 				if err != nil {
 					t.Fatal(err)
@@ -105,7 +105,7 @@ func TestCursorWindowsRuntimePreservesOriginalNativeInvocation(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("FORMAL_GATES_CURSOR_CASE", string(body))
-				object := objectOrEmpty(request)
+				object := jsondoc.Object(request)
 				object["provider"], object["binding"], object["prompt"] = "cursor", binding, prompt
 				if prompt != "" {
 					object["probe"], object["selection_options"] = true, true
@@ -113,7 +113,7 @@ func TestCursorWindowsRuntimePreservesOriginalNativeInvocation(t *testing.T) {
 						t.Fatal(err)
 					}
 					result, err := runNativeJob(directory, ExecutionServices{})
-					catalogue, ok := getOf(result, "selection_options").(host.SelectionCatalogue)
+					catalogue, ok := jsondoc.Get(result, "selection_options").(host.SelectionCatalogue)
 					if err != nil || !ok || len(catalogue.Models) != 1 || catalogue.Models[0].Value != "portable" {
 						t.Fatal("native model catalogue changed", result, err)
 					}
@@ -133,7 +133,7 @@ func TestCursorWindowsRuntimePreservesOriginalNativeInvocation(t *testing.T) {
 					}
 					continue
 				}
-				if err != nil || getOf(source, "identity") != identity {
+				if err != nil || jsondoc.Get(source, "identity") != identity {
 					t.Fatal("actual multiline invocation did not finish", source, err)
 				}
 				log := filepath.Join(directory, "peer-calls.log")
@@ -142,7 +142,7 @@ func TestCursorWindowsRuntimePreservesOriginalNativeInvocation(t *testing.T) {
 					t.Fatal("unexpected native invocation sequence", calls)
 				}
 				observed, err := NativeJobSource("cursor", directory, ExecutionServices{})
-				if err != nil || !proofcodec.ValuesEqual(observed, source) || string(readBytes(t, log)) != calls {
+				if err != nil || !jsondoc.ValuesEqual(observed, source) || string(readBytes(t, log)) != calls {
 					t.Fatal("original native observation changed or replayed the worker", observed, err)
 				}
 			}
@@ -237,8 +237,8 @@ func TestCursorContinuationUsesTheOriginalChatAndNewTurn(t *testing.T) {
 		if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 			t.Fatal(err)
 		}
-		launch := getOf(binding, "launch")
-		fixture, err := json.Marshal(map[string]any{"directory": directory, "node": getOf(launch, "executable"), "entry": entry, "profile": profile,
+		launch := jsondoc.Get(binding, "launch")
+		fixture, err := json.Marshal(map[string]any{"directory": directory, "node": jsondoc.Get(launch, "executable"), "entry": entry, "profile": profile,
 			"root": root, "alias": alias, "cache": nativeBindingEnvironment(binding)["NODE_COMPILE_CACHE"], "workspace": workspace,
 			"identity": identity, "allocatedIdentity": allocated, "request": requestID, "prompt": prompt, "effort": "low", "mode": "ask"})
 		if err != nil {
@@ -253,7 +253,7 @@ func TestCursorContinuationUsesTheOriginalChatAndNewTurn(t *testing.T) {
 		return directory, source, err
 	}
 	first, initial, err := run("start", identity, firstRequest, nil)
-	if err != nil || getOf(initial, "native_request") != firstRequest {
+	if err != nil || jsondoc.Get(initial, "native_request") != firstRequest {
 		t.Fatalf("initial task: %v %v", initial, err)
 	}
 	original, err := cursorContinuationEvidence(first, identity)
@@ -267,12 +267,12 @@ func TestCursorContinuationUsesTheOriginalChatAndNewTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	continuation, err := decodeNativeJSON(body)
-	if err != nil || !proofcodec.ValuesEqual(getOf(continuation, "payload"), map[string]any{"sessionId": identity, "requestId": firstRequest, "store": store}) {
+	continuation, err := jsondoc.Decode(body)
+	if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(continuation, "payload"), map[string]any{"sessionId": identity, "requestId": firstRequest, "store": store}) {
 		t.Fatalf("continuation does not carry the original session, store and native request: %v %v", continuation, err)
 	}
 	second, completed, err := run("continue", fresh, secondRequest, continuation)
-	if err != nil || getOf(completed, "identity") != identity || getOf(completed, "native_request") != secondRequest {
+	if err != nil || jsondoc.Get(completed, "identity") != identity || jsondoc.Get(completed, "native_request") != secondRequest {
 		calls, _ := os.ReadFile(filepath.Join(second, "peer-calls.log"))
 		refusal, _ := os.ReadFile(filepath.Join(second, "host.stderr"))
 		t.Fatalf("continuation lost its original chat or new request: %v %v\noriginal calls: %s\nnative refusal: %s", completed, err, calls, refusal)
@@ -294,7 +294,7 @@ func TestCursorContinuationUsesTheOriginalChatAndNewTurn(t *testing.T) {
 		}
 	}
 	observed, err := cursorSource(second)
-	if err != nil || !proofcodec.ValuesEqual(completed, observed) || string(readBytes(t, filepath.Join(second, "peer-calls.log"))) != "print\n" {
+	if err != nil || !jsondoc.ValuesEqual(completed, observed) || string(readBytes(t, filepath.Join(second, "peer-calls.log"))) != "print\n" {
 		t.Fatalf("rereading replayed the new turn: %v %v", observed, err)
 	}
 	if _, _, err := run("stale terminal", fresh, firstRequest, continuation); err == nil || !strings.Contains(err.Error(), "resumed result repeats the original request") {

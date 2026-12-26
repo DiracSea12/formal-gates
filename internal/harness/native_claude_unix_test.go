@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,6 @@ import (
 
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 )
 
 type claudePeer struct {
@@ -92,7 +92,7 @@ func TestClaudeCLI(t *testing.T) {
 		os.Exit(91)
 	}
 	var initialization map[string]any
-	if err := json.Unmarshal(input.Bytes(), &initialization); err != nil || getOf(initialization, "type") != "control_request" || getOf(getOf(initialization, "request"), "subtype") != "initialize" {
+	if err := json.Unmarshal(input.Bytes(), &initialization); err != nil || jsondoc.Get(initialization, "type") != "control_request" || jsondoc.Get(jsondoc.Get(initialization, "request"), "subtype") != "initialize" {
 		fmt.Fprintln(os.Stderr, "unexpected original initialize", string(input.Bytes()))
 		os.Exit(91)
 	}
@@ -103,7 +103,7 @@ func TestClaudeCLI(t *testing.T) {
 			os.Exit(91)
 		}
 		var settings map[string]any
-		if err := json.Unmarshal(input.Bytes(), &settings); err != nil || settings["type"] != "control_request" || settings["request_id"] != "get_settings" || getOf(settings["request"], "subtype") != "get_settings" {
+		if err := json.Unmarshal(input.Bytes(), &settings); err != nil || settings["type"] != "control_request" || settings["request_id"] != "get_settings" || jsondoc.Get(settings["request"], "subtype") != "get_settings" {
 			fmt.Fprintln(os.Stderr, "unexpected original get_settings", string(input.Bytes()))
 			os.Exit(91)
 		}
@@ -116,13 +116,13 @@ func TestClaudeCLI(t *testing.T) {
 		os.Exit(91)
 	}
 	var user map[string]any
-	if err := json.Unmarshal(input.Bytes(), &user); err != nil || getOf(user, "type") != "user" || getOf(getOf(user, "message"), "role") != "user" || getOf(getOf(user, "message"), "content") != peer.Prompt || getOf(user, "session_id") != "" {
+	if err := json.Unmarshal(input.Bytes(), &user); err != nil || jsondoc.Get(user, "type") != "user" || jsondoc.Get(jsondoc.Get(user, "message"), "role") != "user" || jsondoc.Get(jsondoc.Get(user, "message"), "content") != peer.Prompt || jsondoc.Get(user, "session_id") != "" {
 		fmt.Fprintln(os.Stderr, "unexpected original user message", string(input.Bytes()))
 		os.Exit(91)
 	}
 	for _, event := range peer.Events {
-		if getOf(event, "type") == "result" && getOf(event, "is_error") == false && peer.Semantics != nil {
-			peerSubmitSemantics(textOf(listOf(getOf(getOf(getOf(decodeTestJSON(t, readTestFile(t, argsFlag(peer.Args, "--mcp-config"))), "mcpServers"), "gatetasks"), "args"))[2]), peer.Semantics)
+		if jsondoc.Get(event, "type") == "result" && jsondoc.Get(event, "is_error") == false && peer.Semantics != nil {
+			peerSubmitSemantics(jsondoc.Text(jsondoc.List(jsondoc.Get(jsondoc.Get(jsondoc.Get(decodeTestJSON(t, readTestFile(t, argsFlag(peer.Args, "--mcp-config"))), "mcpServers"), "gatetasks"), "args"))[2]), peer.Semantics)
 		}
 	}
 	for _, event := range peer.Events {
@@ -193,7 +193,7 @@ func newClaudeScenario(t *testing.T, identity string, readOnly bool) *claudeScen
 
 func (s *claudeScenario) save(t *testing.T, toolExecutable ...string) {
 	t.Helper()
-	s.peer.Prompt = textOf(s.request["prompt"])
+	s.peer.Prompt = jsondoc.Text(s.request["prompt"])
 	s.peer.Args = []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events", "--permission-prompt-tool", "stdio"}
 	executable, err := os.Executable()
 	if err != nil {
@@ -227,18 +227,18 @@ func (s *claudeScenario) save(t *testing.T, toolExecutable ...string) {
 
 func TestClaudeCaptureAndProbe(t *testing.T) {
 	s := newClaudeScenario(t, "probe", true)
-	executable := textOf(getOf(getOf(s.request["binding"], "launch"), "executable"))
+	executable := jsondoc.Text(jsondoc.Get(jsondoc.Get(s.request["binding"], "launch"), "executable"))
 	t.Setenv("PATH", filepath.Dir(executable)+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", s.peer.Environment["HOME"])
 	t.Setenv("CLAUDE_CONFIG_DIR", s.peer.Environment["CLAUDE_CONFIG_DIR"])
 	binding, err := claudePaths.capture()
-	if err != nil || !proofcodec.ValuesEqual(getOf(binding, "files"), getOf(s.request["binding"], "files")) {
+	if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(binding, "files"), jsondoc.Get(s.request["binding"], "files")) {
 		t.Fatalf("capture = %v, %v", binding, err)
 	}
 	s.request["probe"] = true
 	s.save(t)
 	source, err := runNativeJob(s.directory, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source["selection"], map[string]any{}) || !proofcodec.ValuesEqual(source["model_calls"], 0) || getOf(source["capabilities"], "selection_observed") != false {
+	if err != nil || !jsondoc.ValuesEqual(source["selection"], map[string]any{}) || !jsondoc.ValuesEqual(source["model_calls"], 0) || jsondoc.Get(source["capabilities"], "selection_observed") != false {
 		t.Fatalf("CLI-only probe = %v, %v", source, err)
 	}
 	if _, err := os.Stat(s.peer.Calls); !os.IsNotExist(err) {
@@ -268,15 +268,15 @@ func TestClaudeNativeCompletionAndObservation(t *testing.T) {
 			if _, err := verifyNativeSource(s.directory, source, "claude", ExecutionServices{}); err != nil {
 				t.Fatal(err)
 			}
-			if source["usage_evidence"] == nil || !proofcodec.ValuesEqual(getOf(source["native_result"], "uuid"), "result-"+identity) {
+			if source["usage_evidence"] == nil || !jsondoc.ValuesEqual(jsondoc.Get(source["native_result"], "uuid"), "result-"+identity) {
 				t.Fatalf("native metadata = %v", source)
 			}
 			nativeSource, _ := readJSONFile(filepath.Join(s.directory, "native-source.json"))
-			if !proofcodec.ValuesEqual(getOf(nativeSource, "process"), map[string]any{"exit_code": 0, "error": ""}) {
+			if !jsondoc.ValuesEqual(jsondoc.Get(nativeSource, "process"), map[string]any{"exit_code": 0, "error": ""}) {
 				t.Fatalf("native exit = %v", nativeSource)
 			}
 			answer, _ := readJSONFile(filepath.Join(s.directory, "answer.json"))
-			if getOf(listOf(getOf(answer, "findings"))[0], "message") != "native answer "+identity {
+			if jsondoc.Get(jsondoc.List(jsondoc.Get(answer, "findings"))[0], "message") != "native answer "+identity {
 				t.Fatalf("root answer = %v", answer)
 			}
 			body, _ := json.Marshal(answer)
@@ -285,7 +285,7 @@ func TestClaudeNativeCompletionAndObservation(t *testing.T) {
 			}
 			before := proofsOf(t, s.directory, nativeSourceFiles)
 			observed, err := streamObserve(claudeStream, s.directory, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(source, observed) || !proofcodec.ValuesEqual(before, proofsOf(t, s.directory, nativeSourceFiles)) {
+			if err != nil || !jsondoc.ValuesEqual(source, observed) || !jsondoc.ValuesEqual(before, proofsOf(t, s.directory, nativeSourceFiles)) {
 				t.Fatalf("original observation = %v, %v", observed, err)
 			}
 			if calls := bytes.Count(readBytes(t, s.peer.Calls), []byte("\n")); calls != 1 {
@@ -301,17 +301,17 @@ func TestClaudeNativeRefusals(t *testing.T) {
 		name, want string
 		change     func(*claudeScenario)
 	}{
-		{"native-error", "CLAUDE_RESULT", func(s *claudeScenario) { objectOrEmpty(s.peer.Events[1])["is_error"] = true }},
+		{"native-error", "CLAUDE_RESULT", func(s *claudeScenario) { jsondoc.Object(s.peer.Events[1])["is_error"] = true }},
 		{"nonzero-exit", "CLAUDE_PROCESS", func(s *claudeScenario) { s.peer.Exit = 7 }},
 		{"no-terminal", "terminal result is missing", func(s *claudeScenario) { s.peer.Events = s.peer.Events[:1] }},
 		{"no-native-identity", "identity is missing", func(s *claudeScenario) { s.peer.Events = nil }},
 		{"invalid-answer", "NATIVE_RESULT", func(s *claudeScenario) {
 			s.peer.Semantics = nil
-			objectOrEmpty(s.peer.Events[1])["result"] = "not role JSON"
+			jsondoc.Object(s.peer.Events[1])["result"] = "not role JSON"
 		}},
-		{"wrong-model", "model selection was not applied", func(s *claudeScenario) { objectOrEmpty(s.peer.Events[0])["model"] = "claude-different-model" }},
-		{"wrong-effort", "effort selection was not applied", func(s *claudeScenario) { objectOrEmpty(s.peer.Events[0])["effort"] = "low" }},
-		{"mixed-session", "mixed native session identities", func(s *claudeScenario) { objectOrEmpty(s.peer.Events[1])["session_id"] = "foreign-session" }},
+		{"wrong-model", "model selection was not applied", func(s *claudeScenario) { jsondoc.Object(s.peer.Events[0])["model"] = "claude-different-model" }},
+		{"wrong-effort", "effort selection was not applied", func(s *claudeScenario) { jsondoc.Object(s.peer.Events[0])["effort"] = "low" }},
+		{"mixed-session", "mixed native session identities", func(s *claudeScenario) { jsondoc.Object(s.peer.Events[1])["session_id"] = "foreign-session" }},
 		{"after-terminal", "root message after terminal", func(s *claudeScenario) { s.peer.Events = append(s.peer.Events, s.peer.Events[0]) }},
 		{"invalid-protocol", "terminal result is missing", func(s *claudeScenario) { s.peer.Events = append(s.peer.Events[:1], []any{1}) }},
 	}
@@ -340,14 +340,14 @@ func TestClaudeCompletedProcessReusesOriginalResultAndUsage(t *testing.T) {
 	const identity = "retained-session"
 	s := newClaudeScenario(t, identity, false)
 	usage := map[string]any{"input_tokens": 21, "output_tokens": 6}
-	objectOrEmpty(s.peer.Events[1])["usage"] = usage
+	jsondoc.Object(s.peer.Events[1])["usage"] = usage
 	s.save(t)
 	source, err := runNativeJob(s.directory, ExecutionServices{})
-	if err != nil || source["identity"] != identity || !proofcodec.ValuesEqual(getOf(getOf(source, "usage_evidence"), "usage"), usage) {
+	if err != nil || source["identity"] != identity || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(source, "usage_evidence"), "usage"), usage) {
 		t.Fatalf("original source = %v, %v", source, err)
 	}
 	raw, err := readJSONFile(filepath.Join(s.directory, "native-source.json"))
-	if err != nil || !proofcodec.ValuesEqual(getOf(raw, "process"), map[string]any{"exit_code": 0, "error": ""}) {
+	if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(raw, "process"), map[string]any{"exit_code": 0, "error": ""}) {
 		t.Fatalf("original process = %v, %v", raw, err)
 	}
 	published := filepath.Join(s.directory, "source.json")
@@ -355,8 +355,8 @@ func TestClaudeCompletedProcessReusesOriginalResultAndUsage(t *testing.T) {
 	if err := os.Remove(published); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := claudeNative.reconcile(s.directory, getOf(raw, "process"), ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(recovered, source) || !bytes.Equal(readTestFileBytes(t, published), original) {
+	recovered, err := claudeNative.reconcile(s.directory, jsondoc.Get(raw, "process"), ExecutionServices{})
+	if err != nil || !jsondoc.ValuesEqual(recovered, source) || !bytes.Equal(readTestFileBytes(t, published), original) {
 		t.Fatalf("recovered original source = %v, %v", recovered, err)
 	}
 	if calls := bytes.Count(readTestFileBytes(t, s.peer.Calls), []byte("\n")); calls != 1 {
@@ -382,7 +382,7 @@ func TestClaudeNativeProcessFailurePreservesOriginalDiagnostic(t *testing.T) {
 			writeNativeError(s.directory, err, &stderr)
 			want := "RuntimeBlocked: " + blocked.message + "\nhost.stderr:\n" + rejection
 			detail, readErr := readJSONFile(filepath.Join(s.directory, "native-error.json"))
-			if readErr != nil || !proofcodec.ValuesEqual(detail, map[string]any{"error": want}) || stderr.String() != want+"\n" ||
+			if readErr != nil || !jsondoc.ValuesEqual(detail, map[string]any{"error": want}) || stderr.String() != want+"\n" ||
 				readTestFile(t, filepath.Join(s.directory, "host.stderr")) != rejection+"\n" {
 				t.Fatalf("native diagnostic changed: %v, %v, %q", detail, readErr, stderr.String())
 			}
@@ -415,7 +415,7 @@ func TestClaudeOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 			if cancel {
 				waitForFile(t, filepath.Join(s.directory, "identity.json"))
 				identity, _ := readJSONFile(filepath.Join(s.directory, "identity.json"))
-				if getOf(identity, "identity") != "supervised" {
+				if jsondoc.Get(identity, "identity") != "supervised" {
 					t.Fatalf("live persisted identity = %v", identity)
 				}
 				if err := syscall.Kill(-command.Process.Pid, syscall.SIGTERM); err != nil {
@@ -427,14 +427,14 @@ func TestClaudeOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 			}
 			receipt := readReceipt(t, s.directory)
 			if cancel {
-				if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+				if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 					t.Fatalf("cancel receipt = %v", receipt)
 				}
 				if _, err := settleNativeReceipt(s.directory, receipt); err == nil {
 					t.Fatal("cancelled native invocation admitted")
 				}
 				process, _ := readJSONFile(filepath.Join(s.directory, "native-process.json"))
-				number, _ := getOf(process, "pid").(json.Number).Int64()
+				number, _ := jsondoc.Get(process, "pid").(json.Number).Int64()
 				pid := int(number)
 				assertNativeProcessTerminated(t, pid)
 			} else {
@@ -445,7 +445,7 @@ func TestClaudeOriginalSupervisorReceiptAndCancellation(t *testing.T) {
 				// Recovering a lost caller response reads the original receipt;
 				// the same admission path neither launches nor meters a new call.
 				second, err := settleNativeReceipt(s.directory, readReceipt(t, s.directory))
-				if err != nil || !proofcodec.ValuesEqual(first, second) || bytes.Count(readBytes(t, s.peer.Calls), []byte("\n")) != 1 {
+				if err != nil || !jsondoc.ValuesEqual(first, second) || bytes.Count(readBytes(t, s.peer.Calls), []byte("\n")) != 1 {
 					t.Fatalf("receipt replay = %v, %v", second, err)
 				}
 			}
@@ -457,7 +457,7 @@ func TestClaudeSemanticSubmissionUsageUnavailableAndRoleValidation(t *testing.T)
 	t.Parallel()
 	for _, invalidRole := range []bool{false, true} {
 		s := newClaudeScenario(t, "text-session", true)
-		terminal := objectOrEmpty(s.peer.Events[1])
+		terminal := jsondoc.Object(s.peer.Events[1])
 		delete(terminal, "usage")
 		delete(terminal, "modelUsage")
 		s.peer.Semantics = map[string]any{"findings": []any{}}
@@ -515,13 +515,13 @@ func TestClaudeReconcileOriginalEvidence(t *testing.T) {
 		t.Fatalf("reconcile = %v, %v", source, err)
 	}
 	second, err := claudeNative.reconcile(s.directory, process, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, second) || !bytes.Equal(before, readBytes(t, filepath.Join(s.directory, "native-source.json"))) || !bytes.Equal(stream.Bytes(), readBytes(t, filepath.Join(s.directory, "native-events.jsonl"))) || !bytes.Equal(toolsBefore, readBytes(t, filepath.Join(s.directory, worker.ToolCallsFile))) {
+	if err != nil || !jsondoc.ValuesEqual(source, second) || !bytes.Equal(before, readBytes(t, filepath.Join(s.directory, "native-source.json"))) || !bytes.Equal(stream.Bytes(), readBytes(t, filepath.Join(s.directory, "native-events.jsonl"))) || !bytes.Equal(toolsBefore, readBytes(t, filepath.Join(s.directory, worker.ToolCallsFile))) {
 		t.Fatalf("repeat observation = %v, %v", second, err)
 	}
 	if _, err := os.Stat(s.peer.Calls); !os.IsNotExist(err) {
 		t.Fatal("reconcile launched a CLI")
 	}
-	if !proofcodec.ValuesEqual(process, map[string]any{"exit_code": 0, "error": ""}) {
+	if !jsondoc.ValuesEqual(process, map[string]any{"exit_code": 0, "error": ""}) {
 		t.Fatal("reconcile rewrote the supervisor result")
 	}
 }
@@ -549,7 +549,7 @@ func TestClaudeConcurrentSessionsDrainTheirOwnStream(t *testing.T) {
 		if result.err != nil {
 			t.Fatal(result.err)
 		}
-		seen[textOf(result.source["identity"])] = true
+		seen[jsondoc.Text(result.source["identity"])] = true
 	}
 	if !seen["parallel-first"] || !seen["parallel-second"] {
 		t.Fatalf("native identities crossed: %v", seen)
@@ -587,10 +587,10 @@ func TestClaudeNativeStreamProvidesMeteredSourceBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if textOf(source["transcript"]) != filepath.Join(s.directory, "native-events.jsonl") {
+	if jsondoc.Text(source["transcript"]) != filepath.Join(s.directory, "native-events.jsonl") {
 		t.Fatalf("original metering path unbound: %#v", source)
 	}
-	got, err := parseUsageFiles("claude", textOf(source["transcript"]))
+	got, err := parseUsageFiles("claude", jsondoc.Text(source["transcript"]))
 	if err != nil || got != (host.Usage{InputCacheMissTokens: 13, InputCacheHitTokens: 4, OutputTokens: 3}) {
 		t.Fatalf("original Claude stream usage=%+v err=%v", got, err)
 	}

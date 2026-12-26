@@ -6,7 +6,7 @@ import (
 	"maps"
 
 	"formal-gates/internal/engine/vcs"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 const (
@@ -16,7 +16,7 @@ const (
 
 func workbuddyCommandHooks(request any) map[string]any {
 	handoff := signedGrant(request).Handoff
-	if handoff == nil || getOf(request, "nativeCommands") != true {
+	if handoff == nil || jsondoc.Get(request, "nativeCommands") != true {
 		return nil
 	}
 	matcher := nativeCommandTool
@@ -34,25 +34,25 @@ type workbuddyCommandHook struct {
 }
 
 func workbuddyIsCommandHook(frame any) bool {
-	request := getOf(frame, "request")
-	return getOf(frame, "type") == "control_request" && getOf(request, "subtype") == "hook_callback" &&
-		getOf(request, "callback_id") == workbuddyCommandCallback
+	request := jsondoc.Get(frame, "request")
+	return jsondoc.Get(frame, "type") == "control_request" && jsondoc.Get(request, "subtype") == "hook_callback" &&
+		jsondoc.Get(request, "callback_id") == workbuddyCommandCallback
 }
 
 func (journal *workbuddyTurnJournal) commandHook(frame any) (workbuddyCommandHook, error) {
-	request := getOf(frame, "request")
-	input := getOf(request, "input")
-	tool, owned := taskToolName(nativeSelectionString(getOf(input, "tool_name")))
-	frameID := nativeSelectionString(getOf(frame, "request_id"))
-	callID := nativeSelectionString(getOf(request, "tool_use_id"))
-	arguments, object := getOf(input, "tool_input").(map[string]any)
+	request := jsondoc.Get(frame, "request")
+	input := jsondoc.Get(request, "input")
+	tool, owned := taskToolName(nativeSelectionString(jsondoc.Get(input, "tool_name")))
+	frameID := nativeSelectionString(jsondoc.Get(frame, "request_id"))
+	callID := nativeSelectionString(jsondoc.Get(request, "tool_use_id"))
+	arguments, object := jsondoc.Get(input, "tool_input").(map[string]any)
 	current := journal.current()
 	controller := signedGrant(journal.request).Handoff
-	if controller == nil || getOf(journal.request, "nativeCommands") != true ||
+	if controller == nil || jsondoc.Get(journal.request, "nativeCommands") != true ||
 		!owned || tool != nativeCommandTool && (tool != nativeWorkspaceTool || !controller.EditChecks) ||
-		frameID == "" || callID == "" || getOf(input, "tool_use_id") != callID || !object ||
-		getOf(input, "hook_event_name") != "PreToolUse" || getOf(input, "session_id") != journal.session ||
-		!vcs.SamePath(nativeSelectionString(getOf(input, "cwd")), journal.cwd) ||
+		frameID == "" || callID == "" || jsondoc.Get(input, "tool_use_id") != callID || !object ||
+		jsondoc.Get(input, "hook_event_name") != "PreToolUse" || jsondoc.Get(input, "session_id") != journal.session ||
+		!vcs.SamePath(nativeSelectionString(jsondoc.Get(input, "cwd")), journal.cwd) ||
 		current == nil || !current.started || current.terminal != nil || journal.interrupt != "" {
 		return workbuddyCommandHook{}, &bindingError{message: "WORKBUDDY_BINDING: command hook differs from the current original session, input or tool"}
 	}
@@ -63,7 +63,7 @@ func (journal *workbuddyTurnJournal) commandHook(frame any) (workbuddyCommandHoo
 
 func (live *workbuddyLiveTurns) answerCommandHook(client *nativeClient, frame any) error {
 	hook, err := live.journal.commandHook(frame)
-	id := nativeSelectionString(getOf(frame, "request_id"))
+	id := nativeSelectionString(jsondoc.Get(frame, "request_id"))
 	if id == "" {
 		return err
 	}
@@ -79,11 +79,11 @@ func (live *workbuddyLiveTurns) answerCommandHook(client *nativeClient, frame an
 }
 
 func workbuddyCommandToolCall(ctx context.Context, directory, tool string, metadata, raw json.RawMessage) (json.RawMessage, string, string, error) {
-	value, err := decodeNativeJSON(raw)
+	value, err := jsondoc.Decode(raw)
 	if err != nil {
 		return nil, "", "", err
 	}
-	input := objectOrEmpty(value)
+	input := jsondoc.Object(value)
 	receipt := workbuddyCommandHook{request: nativeSelectionString(input[workbuddyHookRequestField]), tool: tool, input: input}
 	delete(input, workbuddyHookRequestField)
 	if receipt.request == "" {
@@ -96,7 +96,7 @@ func workbuddyCommandToolCall(ctx context.Context, directory, tool string, metad
 	if turn == "" || call == "" {
 		return nil, "", "", &bindingError{message: "WORKBUDDY_BINDING: command lacks its original live tool use"}
 	}
-	arguments, err := proofcodec.CanonicalBody(input)
+	arguments, err := jsondoc.CanonicalBody(input)
 	return arguments, turn, call, err
 }
 
@@ -106,7 +106,7 @@ func (turn *workbuddyNativeTurn) commandUse(message string, receipt workbuddyCom
 			if hook.request != receipt.request {
 				continue
 			}
-			if hook.tool != receipt.tool || !proofcodec.ValuesEqual(hook.input, receipt.input) ||
+			if hook.tool != receipt.tool || !jsondoc.ValuesEqual(hook.input, receipt.input) ||
 				use.message != "" && (use.message != message || use.name != taskToolPrefix+receipt.tool) {
 				return "", &bindingError{message: "WORKBUDDY_BINDING: command hook differs from its original MCP tool use or input"}
 			}

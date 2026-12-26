@@ -8,6 +8,7 @@ package harness
 
 import (
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,7 @@ func TestSuperviseRecordsOperatingSystemCreationTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := objectOrEmpty(process)
+	record := jsondoc.Object(process)
 	wantStarted := float64(created.UnixNano()) / 1e9
 	if intOf(record["pid"]) != os.Getpid() || floatOf(record["started_at"]) != wantStarted {
 		t.Fatalf("process identity = %v, want pid=%d started_at=%v", record, os.Getpid(), wantStarted)
@@ -277,7 +278,7 @@ func TestSuperviseEnvironmentMerge(t *testing.T) {
 				environment[key] = value
 			}
 			environment["MYVAR"] = "overridden"
-			digest, err := proofcodec.CanonicalDigest(environment)
+			digest, err := jsondoc.CanonicalDigest(environment)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -450,7 +451,7 @@ func TestNativeJobStoppedRequiresBothOriginalProcessGroups(t *testing.T) {
 		t.Fatal("process creation unavailable")
 	}
 	request := map[string]any{"kind": "native", "engine": map[string]any{"action_id": "original"}}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		t.Fatal(err)
 	}

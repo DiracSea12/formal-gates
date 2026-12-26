@@ -28,8 +28,9 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 var codexNative = nativeImplementation{
@@ -90,7 +91,7 @@ func codexToolArguments(directory string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	command := commandline.QuoteArg(textOf(server["command"])) + " harness codex-tool-permission " + commandline.QuoteArg(directory)
+	command := commandline.QuoteArg(jsondoc.Text(server["command"])) + " harness codex-tool-permission " + commandline.QuoteArg(directory)
 	return []string{"-c", codexPreToolUse(command)}, nil
 }
 
@@ -153,7 +154,7 @@ func codexToolPermission(args []string, input codexToolHook, reply func(string) 
 	if _, err := tools.loadIssuedMaterial(request, false); err != nil {
 		return err
 	}
-	original := objectOrEmpty(request)
+	original := jsondoc.Object(request)
 	release, err := admitExecution(directory, original, services)
 	if err != nil {
 		return err
@@ -185,13 +186,13 @@ func codexToolPermission(args []string, input codexToolHook, reply func(string) 
 }
 
 func codexWorkspaceReply(ctx context.Context, tools *nativeWorkspaceTools, params any, thread, turn string) (*nativeReply, error) {
-	callID, _ := getOf(params, "callId").(string)
-	namespace := getOf(params, "namespace")
-	name := textOf(getOf(params, "tool"))
-	if getOf(params, "threadId") != thread || getOf(params, "turnId") != turn || callID == "" || (name != nativeWorkspaceTool && name != nativeSemanticTool && !(tools.controllerCommands && name == nativeCommandTool)) || (namespace != nil && namespace != "") {
+	callID, _ := jsondoc.Get(params, "callId").(string)
+	namespace := jsondoc.Get(params, "namespace")
+	name := jsondoc.Text(jsondoc.Get(params, "tool"))
+	if jsondoc.Get(params, "threadId") != thread || jsondoc.Get(params, "turnId") != turn || callID == "" || (name != nativeWorkspaceTool && name != nativeSemanticTool && !(tools.controllerCommands && name == nativeCommandTool)) || (namespace != nil && namespace != "") {
 		return nil, &blockedError{message: "CODEX_BINDING: dynamic tool differs from original thread/turn/registration"}
 	}
-	raw, err := json.Marshal(getOf(params, "arguments"))
+	raw, err := json.Marshal(jsondoc.Get(params, "arguments"))
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +208,7 @@ func codexWorkspaceReply(ctx context.Context, tools *nativeWorkspaceTools, param
 	content := ""
 	if callErr != nil {
 		content = callErr.Error()
-		if rejection, ok := value.(semanticContractRejection); ok {
+		if rejection, ok := value.(mcp.SemanticContractRejection); ok {
 			body, err := json.Marshal(map[string]any{"error": content, "requirementRejected": rejection.RequirementRejected})
 			if err != nil {
 				return nil, err
@@ -317,7 +318,7 @@ func codexProgram(native map[string]string) (nativeFound, error) {
 // with app-server; no credentials are copied.
 func codexBind(_ map[string]string, binding map[string]any) error {
 	if profile := os.Getenv("CODEX_PERMISSION_PROFILE"); profile != "" {
-		objectOrEmpty(binding["environment"])["CODEX_PERMISSION_PROFILE"] = profile
+		jsondoc.Object(binding["environment"])["CODEX_PERMISSION_PROFILE"] = profile
 	}
 	return nil
 }
@@ -336,10 +337,10 @@ func codexVerifySource(directory string, source any, services ExecutionServices)
 		return nil, err
 	}
 	turn := turns[id]
-	evidence := getOf(source, "selection_evidence")
-	if getOf(source, "identity") != getOf(original, "threadId") || getOf(source, "native_turn") != id ||
-		getOf(turn.terminal, "status") != "completed" || !proofcodec.ValuesEqual(getOf(source, "native_result"), turn.terminal) ||
-		!proofcodec.ValuesEqual(getOf(evidence, "turn_request"), turn.request) {
+	evidence := jsondoc.Get(source, "selection_evidence")
+	if jsondoc.Get(source, "identity") != jsondoc.Get(original, "threadId") || jsondoc.Get(source, "native_turn") != id ||
+		jsondoc.Get(turn.terminal, "status") != "completed" || !jsondoc.ValuesEqual(jsondoc.Get(source, "native_result"), turn.terminal) ||
+		!jsondoc.ValuesEqual(jsondoc.Get(evidence, "turn_request"), turn.request) {
 		return nil, &blockedError{message: "CODEX_BINDING: result differs from its original completed turn"}
 	}
 	if turn.retryOf != "" && submission.fact().TurnID != id {
@@ -355,7 +356,7 @@ func codexUsageSource(directory, identity string, _ any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := textOf(getOf(getOf(source, "thread"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(source, "thread"), "path"))
 	thread, err := host.ReadCodexIdentity(path)
 	if err != nil {
 		return "", err
@@ -382,7 +383,7 @@ func codexApprovalDecisions(params map[string]any, command bool) []any {
 		if proposal := params["proposedExecpolicyAmendment"]; proposal != nil {
 			decisions = append(decisions, map[string]any{"acceptWithExecpolicyAmendment": map[string]any{"execpolicy_amendment": proposal}})
 		}
-		for _, proposal := range listOf(params["proposedNetworkPolicyAmendments"]) {
+		for _, proposal := range jsondoc.List(params["proposedNetworkPolicyAmendments"]) {
 			decisions = append(decisions, map[string]any{"applyNetworkPolicyAmendment": map[string]any{"network_policy_amendment": proposal}})
 		}
 	}
@@ -393,7 +394,7 @@ var codexInteractions = codexInteractionDeclarations()
 
 func codexInteractionSpecs(thread string, turn *string) nativeInteractionSpecs {
 	identity := func(params map[string]any, frameID any) (string, error) {
-		if !proofcodec.ValuesEqual(params["threadId"], thread) || (params["turnId"] != nil && !proofcodec.ValuesEqual(params["turnId"], *turn)) {
+		if !jsondoc.ValuesEqual(params["threadId"], thread) || (params["turnId"] != nil && !jsondoc.ValuesEqual(params["turnId"], *turn)) {
 			return "", &blockedError{message: "CODEX_BINDING: interaction differs from original thread/turn"}
 		}
 		return codexInteractionID(frameID)
@@ -414,7 +415,7 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 		command := method == "item/commandExecution/requestApproval"
 		specs = append(specs, nativeInteractionSpec{method: method, body: body, project: nativeDecisionPermission,
 			summary: func(parameters map[string]any) string {
-				return textOf(getOrOf(parameters, "reason", getOrOf(parameters, "command", "Codex approval")))
+				return jsondoc.Text(jsondoc.GetOr(parameters, "reason", jsondoc.GetOr(parameters, "command", "Codex approval")))
 			},
 			options: func(parameters map[string]any) any {
 				return nativeDecisionOptions(codexApprovalDecisions(parameters, command))
@@ -424,7 +425,7 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 					return map[string]any{"result": map[string]any{"decision": "cancel"}}, nil
 				}
 				for _, decision := range codexApprovalDecisions(parameters, command) {
-					if textOf(decision) == choice.OptionID {
+					if jsondoc.Text(decision) == choice.OptionID {
 						return map[string]any{"result": map[string]any{"decision": decision}}, nil
 					}
 				}
@@ -434,17 +435,17 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 	}
 	specs = append(specs, nativeInteractionSpec{method: "item/tool/requestUserInput", body: body,
 		project: func(record map[string]any) nativeInteractionProjection {
-			questions := listOf(record["questions"])
+			questions := jsondoc.List(record["questions"])
 			return nativeInteractionProjection{
 				questions: questions, optionKey: "label",
 				freeText: func(question any) bool {
-					return getOf(question, "options") == nil || getOf(question, "isOther") == true
+					return jsondoc.Get(question, "options") == nil || jsondoc.Get(question, "isOther") == true
 				},
 				encode: func(values []nativeQuestionAnswer) any { return nativeInputAnswers(questions, values) },
 			}
 		},
 		summary: func(parameters map[string]any) string {
-			return textOf(parameters["questions"])
+			return jsondoc.Text(parameters["questions"])
 		},
 		options: func(parameters map[string]any) any {
 			return parameters["questions"]
@@ -452,12 +453,12 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 		reply: func(parameters map[string]any, choice nativeAnswerChoice) (map[string]any, error) {
 			answers := map[string]any{}
 			if !choice.Cancel {
-				answers = objectOrEmpty(choice.Answers)
-				if len(answers) != len(listOf(parameters["questions"])) {
+				answers = jsondoc.Object(choice.Answers)
+				if len(answers) != len(jsondoc.List(parameters["questions"])) {
 					return nil, &blockedError{message: "CODEX_INPUT: answer each original question"}
 				}
-				for _, question := range listOf(parameters["questions"]) {
-					questionID := textOf(getOf(question, "id"))
+				for _, question := range jsondoc.List(parameters["questions"]) {
+					questionID := jsondoc.Text(jsondoc.Get(question, "id"))
 					answer, ok := answers[questionID].(map[string]any)
 					if !ok {
 						return nil, &blockedError{message: "CODEX_INPUT: missing question " + questionID}
@@ -471,9 +472,9 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 						if !ok {
 							return nil, &blockedError{message: "CODEX_INPUT: answer must be a string"}
 						}
-						offered := getOf(question, "options") == nil || getOf(question, "isOther") == true
-						for _, option := range listOf(getOf(question, "options")) {
-							offered = offered || proofcodec.ValuesEqual(getOf(option, "label"), text)
+						offered := jsondoc.Get(question, "options") == nil || jsondoc.Get(question, "isOther") == true
+						for _, option := range jsondoc.List(jsondoc.Get(question, "options")) {
+							offered = offered || jsondoc.ValuesEqual(jsondoc.Get(option, "label"), text)
 						}
 						if !offered {
 							return nil, &blockedError{message: "CODEX_INPUT: answer was not offered for " + questionID}
@@ -486,7 +487,7 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 	})
 	specs = append(specs, nativeInteractionSpec{method: "item/permissions/requestApproval", body: body, project: nativeDecisionPermission,
 		summary: func(parameters map[string]any) string {
-			return textOf(parameters["reason"])
+			return jsondoc.Text(parameters["reason"])
 		},
 		options: func(parameters map[string]any) any {
 			return nativeDecisionOptions([]any{"accept", "decline"})
@@ -503,7 +504,7 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 	})
 	specs = append(specs, nativeInteractionSpec{method: "mcpServer/elicitation/request", body: body, project: nativeElicitationProjection,
 		summary: func(parameters map[string]any) string {
-			return textOf(parameters["message"])
+			return jsondoc.Text(parameters["message"])
 		},
 		options: func(parameters map[string]any) any {
 			return nativeDecisionOptions([]any{"accept", "decline", "cancel"})
@@ -518,20 +519,20 @@ func codexInteractionDeclarations() nativeInteractionSpecs {
 // read-only roles constrain the sandbox. Execution and recovery check the same
 // native response against the original issued request.
 func codexCheckConfiguration(request, configuration any, thread string) error {
-	workspace := resolveNativePath(textOf(getOf(request, "workspace")))
-	sandboxType, _ := getOf(getOf(configuration, "sandbox"), "type").(string)
-	reviewer, _ := getOf(configuration, "approvalsReviewer").(string)
-	nativeThread := getOf(configuration, "thread")
-	if !proofcodec.ValuesEqual(getOf(nativeThread, "id"), thread) || !proofcodec.ValuesEqual(getOf(nativeThread, "ephemeral"), false) || !proofcodec.ValuesEqual(resolveNativePath(textOf(getOf(configuration, "cwd"))), resolveNativePath(workspace)) || sandboxType == "" || getOf(configuration, "approvalPolicy") == nil || reviewer == "" || (getOf(request, "read_only") == true && sandboxType != "readOnly") {
+	workspace := resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace")))
+	sandboxType, _ := jsondoc.Get(jsondoc.Get(configuration, "sandbox"), "type").(string)
+	reviewer, _ := jsondoc.Get(configuration, "approvalsReviewer").(string)
+	nativeThread := jsondoc.Get(configuration, "thread")
+	if !jsondoc.ValuesEqual(jsondoc.Get(nativeThread, "id"), thread) || !jsondoc.ValuesEqual(jsondoc.Get(nativeThread, "ephemeral"), false) || !jsondoc.ValuesEqual(resolveNativePath(jsondoc.Text(jsondoc.Get(configuration, "cwd"))), resolveNativePath(workspace)) || sandboxType == "" || jsondoc.Get(configuration, "approvalPolicy") == nil || reviewer == "" || (jsondoc.Get(request, "read_only") == true && sandboxType != "readOnly") {
 		return &blockedError{message: "CODEX_CONFIG: native workspace/persistence/permissions differ"}
 	}
-	profile := nativeBindingEnvironment(getOf(request, "binding"))["CODEX_PERMISSION_PROFILE"]
-	if getOf(request, "read_only") != true && profile != "" && !proofcodec.ValuesEqual(getOf(getOf(configuration, "activePermissionProfile"), "id"), profile) {
+	profile := nativeBindingEnvironment(jsondoc.Get(request, "binding"))["CODEX_PERMISSION_PROFILE"]
+	if jsondoc.Get(request, "read_only") != true && profile != "" && !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(configuration, "activePermissionProfile"), "id"), profile) {
 		return &blockedError{message: "CODEX_CONFIG: native permission profile differs or is missing"}
 	}
-	selected, _ := getOf(configuration, "model").(string)
-	requested, _ := getOf(request, "model").(string)
-	if tier := requestOption(request, "service_tier"); tier != "" && !proofcodec.ValuesEqual(tier, getOf(configuration, "serviceTier")) {
+	selected, _ := jsondoc.Get(configuration, "model").(string)
+	requested, _ := jsondoc.Get(request, "model").(string)
+	if tier := requestOption(request, "service_tier"); tier != "" && !jsondoc.ValuesEqual(tier, jsondoc.Get(configuration, "serviceTier")) {
 		return &blockedError{message: "CODEX_CONFIG: native service tier differs"}
 	}
 	if selected == "" || (requested != "" && selected != requested) {
@@ -586,7 +587,7 @@ func codexThreadParams(dispatch *nativeDispatch, commands bool) map[string]any {
 	} else if profile := dispatch.environment["CODEX_PERMISSION_PROFILE"]; profile != "" {
 		params["permissions"] = profile
 	}
-	if model, _ := getOf(dispatch.request, "model").(string); model != "" {
+	if model, _ := jsondoc.Get(dispatch.request, "model").(string); model != "" {
 		params["model"] = model
 	}
 	return params
@@ -624,7 +625,7 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 			if method == "item/tool/call" && tools != nil {
 				return codexWorkspaceReply(turnContext, tools, params, thread, turn)
 			}
-			return nil, &blockedError{message: "CODEX_INTERACTION: unsupported native request " + method + ": " + textOf(params)}
+			return nil, &blockedError{message: "CODEX_INTERACTION: unsupported native request " + method + ": " + jsondoc.Text(params)}
 		},
 		observeError: func(params map[string]any) bool {
 			id, _ := params["turnId"].(string)
@@ -634,9 +635,9 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 			return message["method"] == "turn/start" || message["method"] == "turn/steer"
 		},
 		deferReverse: func(message map[string]any) bool {
-			params := getOf(message, "params")
-			id, _ := getOf(params, "turnId").(string)
-			if !starting || getOf(params, "threadId") != thread || id == "" || id == turn {
+			params := jsondoc.Get(message, "params")
+			id, _ := jsondoc.Get(params, "turnId").(string)
+			if !starting || jsondoc.Get(params, "threadId") != thread || id == "" || id == turn {
 				return false
 			}
 			earlyRequests = append(earlyRequests, message)
@@ -669,7 +670,7 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 	}
 	defer client.close()
 	if probe {
-		if getOf(request, "selection_options") == true {
+		if jsondoc.Get(request, "selection_options") == true {
 			catalogue, err := codexSelectionOptions(client, workspace)
 			return map[string]any{"selection_options": catalogue, "model_calls": 0}, err
 		}
@@ -678,7 +679,7 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 		}
 		return map[string]any{"provider": "codex", "binding": binding, "initialize": initialized, "selection": map[string]any{}, "capabilities": map[string]any{"source": "app-server-initialize-and-local-schema", "selection_observed": false}, "model_calls": 0}, nil
 	}
-	_, ok := getOf(request, "prompt").(string)
+	_, ok := jsondoc.Get(request, "prompt").(string)
 	if !ok {
 		return nil, fmt.Errorf("prompt must be a string")
 	}
@@ -720,12 +721,12 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 	if err != nil {
 		return nil, err
 	}
-	nativeThread := getOf(opened, "thread")
-	thread, _ = getOf(nativeThread, "id").(string)
+	nativeThread := jsondoc.Get(opened, "thread")
+	thread, _ = jsondoc.Get(nativeThread, "id").(string)
 	if thread == "" {
 		return nil, &blockedError{message: "CODEX_BINDING: native thread identity is missing"}
 	}
-	selection := map[string]any{"model": getOf(opened, "model"), "reasoning_effort": getOf(opened, "reasoningEffort")}
+	selection := map[string]any{"model": jsondoc.Get(opened, "model"), "reasoning_effort": jsondoc.Get(opened, "reasoningEffort")}
 	nativeSource = map[string]any{"threadId": thread, "workspace": workspace, "thread": nativeThread, "configuration": opened, "selection": selection, "thread_request": params}
 	if err = writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{"identity": thread, "workspace": workspace, "selection": selection, "acknowledgement": opened}); err != nil {
 		return nil, err
@@ -753,8 +754,8 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 	if err != nil {
 		return nil, err
 	}
-	nativeTurn := getOf(started, "turn")
-	turn, _ = getOf(nativeTurn, "id").(string)
+	nativeTurn := jsondoc.Get(started, "turn")
+	turn, _ = jsondoc.Get(nativeTurn, "id").(string)
 	if turn == "" {
 		return nil, &blockedError{message: "CODEX_BINDING: native turn id is missing"}
 	}
@@ -800,7 +801,7 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 	for {
 		if evidence := turns[turn]; evidence != nil && evidence.terminal != nil {
 			class, failure := evidence.failure()
-			if !codexContinuableTurn(class) || services.TurnBoundary == nil || getOf(request, "engine") == nil {
+			if !codexContinuableTurn(class) || services.TurnBoundary == nil || jsondoc.Get(request, "engine") == nil {
 				break
 			}
 			if err := client.awaitTurnContinuation(turnContext, &nativeTurnError{turnID: turn, err: failure, failureClass: class}, services); err != nil {
@@ -811,7 +812,7 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 			if err != nil {
 				return nil, nativeTurnTransportFailure(previous, err)
 			}
-			turn, _ = getOf(getOf(started, "turn"), "id").(string)
+			turn, _ = jsondoc.Get(jsondoc.Get(started, "turn"), "id").(string)
 			if turn == "" || turn == previous {
 				return nil, fmt.Errorf("CODEX_BINDING: continuation acknowledgement must name a new native turn")
 			}
@@ -826,7 +827,7 @@ func codexExecute(request any, directory string, probe bool, services ExecutionS
 			continue
 		}
 		wait := poll
-		if inflight == nil && services.ClaimMessage != nil && services.ReceiptMessage != nil && getOf(request, "engine") != nil {
+		if inflight == nil && services.ClaimMessage != nil && services.ReceiptMessage != nil && jsondoc.Get(request, "engine") != nil {
 			wait = time.Until(nextMessagePoll)
 		}
 		if wait <= 0 {
@@ -874,14 +875,14 @@ func codexSelectionOptions(client *nativeClient, workspace string) (host.Selecti
 	if err != nil {
 		return catalogue, err
 	}
-	config := getOf(configuration, "config")
-	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(getOf(config, "model")), Effort: nativeSelectionString(getOf(config, "model_reasoning_effort"))}
+	config := jsondoc.Get(configuration, "config")
+	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(jsondoc.Get(config, "model")), Effort: nativeSelectionString(jsondoc.Get(config, "model_reasoning_effort"))}
 	for _, key := range []string{"service_tier", "model_context_window"} {
-		if value := getOf(config, key); value != nil {
+		if value := jsondoc.Get(config, key); value != nil {
 			if catalogue.Current.Options == nil {
 				catalogue.Current.Options = map[string]string{}
 			}
-			catalogue.Current.Options[key] = textOf(value)
+			catalogue.Current.Options[key] = jsondoc.Text(value)
 		}
 	}
 	cursor := ""
@@ -894,42 +895,42 @@ func codexSelectionOptions(client *nativeClient, workspace string) (host.Selecti
 		if err != nil {
 			return catalogue, err
 		}
-		for _, entry := range listOf(getOf(page, "data")) {
-			value := nativeSelectionString(getOf(entry, "model"))
+		for _, entry := range jsondoc.List(jsondoc.Get(page, "data")) {
+			value := nativeSelectionString(jsondoc.Get(entry, "model"))
 			if value == "" {
-				value = nativeSelectionString(getOf(entry, "id"))
+				value = nativeSelectionString(jsondoc.Get(entry, "id"))
 			}
-			if catalogue.Current.Model == "" && getOf(entry, "isDefault") == true {
+			if catalogue.Current.Model == "" && jsondoc.Get(entry, "isDefault") == true {
 				catalogue.Current.Model = value
 			}
-			catalogue.Models = append(catalogue.Models, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "displayName"))})
+			catalogue.Models = append(catalogue.Models, host.ModelOption{Value: value, Label: nativeSelectionString(jsondoc.Get(entry, "displayName"))})
 
 			option := &catalogue.Models[len(catalogue.Models)-1]
-			option.Efforts = nativeStringValues(getOf(entry, "supportedReasoningEfforts"), "reasoningEffort")
-			option.DefaultEffort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
+			option.Efforts = jsondoc.Strings(jsondoc.Get(entry, "supportedReasoningEfforts"), "reasoningEffort")
+			option.DefaultEffort = nativeSelectionString(jsondoc.Get(entry, "defaultReasoningEffort"))
 			tiers := []host.SelectionOptionValue{}
-			for _, tier := range listOf(getOf(entry, "serviceTiers")) {
-				if id := nativeSelectionString(getOf(tier, "id")); id != "" {
-					tiers = append(tiers, host.SelectionOptionValue{Value: id, Label: nativeSelectionString(getOf(tier, "name"))})
+			for _, tier := range jsondoc.List(jsondoc.Get(entry, "serviceTiers")) {
+				if id := nativeSelectionString(jsondoc.Get(tier, "id")); id != "" {
+					tiers = append(tiers, host.SelectionOptionValue{Value: id, Label: nativeSelectionString(jsondoc.Get(tier, "name"))})
 				}
 			}
 			if len(tiers) > 0 {
-				option.Options = []host.SelectionOption{{ID: "service_tier", Label: "速度 / 服务档位", Kind: "select", Choices: tiers, Current: nativeSelectionString(getOf(config, "service_tier"))}}
+				option.Options = []host.SelectionOption{{ID: "service_tier", Label: "速度 / 服务档位", Kind: "select", Choices: tiers, Current: nativeSelectionString(jsondoc.Get(config, "service_tier"))}}
 			}
 
 			if value == catalogue.Current.Model && catalogue.Current.Effort == "" {
-				catalogue.Current.Effort = nativeSelectionString(getOf(entry, "defaultReasoningEffort"))
+				catalogue.Current.Effort = nativeSelectionString(jsondoc.Get(entry, "defaultReasoningEffort"))
 			}
 		}
-		cursor = nativeSelectionString(getOf(page, "nextCursor"))
+		cursor = nativeSelectionString(jsondoc.Get(page, "nextCursor"))
 		if cursor == "" {
 			break
 		}
 	}
 	catalogue.Default = catalogue.Current
 	contextWindow := ""
-	if value := getOf(config, "model_context_window"); value != nil {
-		contextWindow = textOf(value)
+	if value := jsondoc.Get(config, "model_context_window"); value != nil {
+		contextWindow = jsondoc.Text(value)
 	}
 	catalogue.Options = []host.SelectionOption{{ID: "model_context_window", Label: "上下文窗口（tokens）", Kind: "integer", Current: contextWindow}}
 	return catalogue, nil
@@ -944,8 +945,8 @@ func codexOriginalTurn(directory string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	thread, _ := getOf(source, "threadId").(string)
-	turn, _ := getOf(source, "turnId").(string)
+	thread, _ := jsondoc.Get(source, "threadId").(string)
+	turn, _ := jsondoc.Get(source, "turnId").(string)
 	if thread == "" || turn == "" {
 		return nil, &blockedError{message: "CODEX_RECONCILE: original thread/turn is missing"}
 	}
@@ -953,26 +954,26 @@ func codexOriginalTurn(directory string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !proofcodec.ValuesEqual(expected, getOf(source, "turn_request")) {
+	if !jsondoc.ValuesEqual(expected, jsondoc.Get(source, "turn_request")) {
 		return nil, &blockedError{message: "CODEX_BINDING: original turn request differs"}
 	}
-	if err := codexVerifyOptions(request, getOf(source, "thread_request")); err != nil {
+	if err := codexVerifyOptions(request, jsondoc.Get(source, "thread_request")); err != nil {
 		return nil, err
 	}
-	if !proofcodec.ValuesEqual(getOf(getOf(getOf(request, "continuation"), "payload"), "threadId"), getOf(getOf(source, "thread_request"), "threadId")) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "continuation"), "payload"), "threadId"), jsondoc.Get(jsondoc.Get(source, "thread_request"), "threadId")) {
 		return nil, &blockedError{message: "CODEX_BINDING: original thread request differs from the signed continuation"}
 	}
-	if err = codexCheckConfiguration(request, getOf(source, "configuration"), thread); err != nil {
+	if err = codexCheckConfiguration(request, jsondoc.Get(source, "configuration"), thread); err != nil {
 		return nil, err
 	}
-	if !proofcodec.ValuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) || !proofcodec.ValuesEqual(getOf(source, "thread"), getOf(getOf(source, "configuration"), "thread")) || !proofcodec.ValuesEqual(getOf(getOf(source, "turn_ack"), "id"), turn) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(source, "workspace"), jsondoc.Get(request, "workspace")) || !jsondoc.ValuesEqual(jsondoc.Get(source, "thread"), jsondoc.Get(jsondoc.Get(source, "configuration"), "thread")) || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(source, "turn_ack"), "id"), turn) {
 		return nil, &blockedError{message: "CODEX_BINDING: original configuration/turn acknowledgment differs"}
 	}
-	selection := map[string]any{"model": getOf(getOf(source, "configuration"), "model"), "reasoning_effort": getOf(getOf(source, "configuration"), "reasoningEffort")}
+	selection := map[string]any{"model": jsondoc.Get(jsondoc.Get(source, "configuration"), "model"), "reasoning_effort": jsondoc.Get(jsondoc.Get(source, "configuration"), "reasoningEffort")}
 	if effort := expected["effort"]; effort != nil {
 		selection["reasoning_effort"] = effort
 	}
-	if !proofcodec.ValuesEqual(selection, getOf(source, "selection")) {
+	if !jsondoc.ValuesEqual(selection, jsondoc.Get(source, "selection")) {
 		return nil, &blockedError{message: "CODEX_BINDING: recorded selection differs from native provenance"}
 	}
 	return source, nil
@@ -997,7 +998,7 @@ func codexObserve(directory string, services ExecutionServices) (map[string]any,
 	if class, failure := turn.terminalFailure(); failure != nil {
 		return nil, &nativeTurnError{turnID: id, err: failure, failureClass: class}
 	}
-	thread := textOf(getOf(source, "threadId"))
+	thread := jsondoc.Text(jsondoc.Get(source, "threadId"))
 	semanticTurn := ""
 	if turn.retryOf != "" {
 		semanticTurn = id
@@ -1006,29 +1007,29 @@ func codexObserve(directory string, services ExecutionServices) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	return submission.evidenceSource(directory, "codex", thread, map[string]any{"native_turn": id, "native_result": turn.terminal, "selection": getOf(source, "selection"), "selection_evidence": map[string]any{"configuration": getOf(source, "configuration"), "turn_request": turn.request}, "transcript": getOf(getOf(source, "thread"), "path"), "usage_evidence": turn.usage}, services)
+	return submission.evidenceSource(directory, "codex", thread, map[string]any{"native_turn": id, "native_result": turn.terminal, "selection": jsondoc.Get(source, "selection"), "selection_evidence": map[string]any{"configuration": jsondoc.Get(source, "configuration"), "turn_request": turn.request}, "transcript": jsondoc.Get(jsondoc.Get(source, "thread"), "path"), "usage_evidence": turn.usage}, services)
 }
 
 const codexMessageIDPrefix = "message:"
 
 func codexMessageID(frame any) string {
-	id, matched := strings.CutPrefix(textOf(getOf(frame, "id")), codexMessageIDPrefix)
-	if !matched || isLiveMethod(getOf(frame, "method")) {
+	id, matched := strings.CutPrefix(jsondoc.Text(jsondoc.Get(frame, "id")), codexMessageIDPrefix)
+	if !matched || isLiveMethod(jsondoc.Get(frame, "method")) {
 		return ""
 	}
 	return id
 }
 
 func recordCodexMessageReceipt(directory, id, turn string, execution workflow.ExecutionRef, frame any, services ExecutionServices) error {
-	digest, err := proofcodec.CanonicalDigest(frame)
+	digest, err := jsondoc.CanonicalDigest(frame)
 	if err != nil {
 		return err
 	}
-	receipt := workflow.TaskMessageDelivery{Execution: execution, DeliveryID: textOf(getOf(frame, "id")), Status: "ACCEPTED",
+	receipt := workflow.TaskMessageDelivery{Execution: execution, DeliveryID: jsondoc.Text(jsondoc.Get(frame, "id")), Status: "ACCEPTED",
 		Source: filepath.Join(directory, "native-message-"+digest+".json")}
-	if failure := getOf(frame, "error"); failure != nil {
-		receipt.Status, receipt.Reason = "FAILED", textOf(failure)
-	} else if getOf(getOf(frame, "result"), "turnId") != turn {
+	if failure := jsondoc.Get(frame, "error"); failure != nil {
+		receipt.Status, receipt.Reason = "FAILED", jsondoc.Text(failure)
+	} else if jsondoc.Get(jsondoc.Get(frame, "result"), "turnId") != turn {
 		receipt.Status, receipt.Reason = "FAILED", "native delivery acknowledgement differs from original turn"
 	}
 	original, err := json.Marshal(frame)
@@ -1054,14 +1055,14 @@ func codexMessageReceipts(operation workflow.ExecutionOperation, services Execut
 	found := false
 	sent := make(map[string]any)
 	err := forEachNativeLine(operation.Directory, func(_ string, line string) error {
-		frame, err := decodeNativeJSON([]byte(line))
+		frame, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			// An interrupted journal append cannot prove a reply.
 			return nil
 		}
-		if request := getOf(frame, "request"); getOf(request, "method") == "turn/steer" {
-			if id, ok := strings.CutPrefix(textOf(getOf(request, "id")), codexMessageIDPrefix); ok && id != "" {
-				sent[id] = getOf(request, "params")
+		if request := jsondoc.Get(frame, "request"); jsondoc.Get(request, "method") == "turn/steer" {
+			if id, ok := strings.CutPrefix(jsondoc.Text(jsondoc.Get(request, "id")), codexMessageIDPrefix); ok && id != "" {
+				sent[id] = jsondoc.Get(request, "params")
 			}
 		}
 		id := codexMessageID(frame)
@@ -1075,8 +1076,8 @@ func codexMessageReceipts(operation workflow.ExecutionOperation, services Execut
 				return err
 			}
 		}
-		turn := nativeSelectionString(getOf(sent[id], "expectedTurnId"))
-		if turn == "" || getOf(sent[id], "threadId") != getOf(original, "threadId") {
+		turn := nativeSelectionString(jsondoc.Get(sent[id], "expectedTurnId"))
+		if turn == "" || jsondoc.Get(sent[id], "threadId") != jsondoc.Get(original, "threadId") {
 			return nil
 		}
 		return recordCodexMessageReceipt(operation.Directory, id, turn, operation.Ref, frame, services)
@@ -1090,7 +1091,7 @@ func codexMessageReceipts(operation workflow.ExecutionOperation, services Execut
 func nativeInputAnswers(questions []any, values []nativeQuestionAnswer) any {
 	answers := map[string]any{}
 	for i, question := range questions {
-		answers[textOf(getOf(question, "id"))] = map[string]any{"answers": values[i].values()}
+		answers[jsondoc.Text(jsondoc.Get(question, "id"))] = map[string]any{"answers": values[i].values()}
 	}
 	return answers
 }

@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func nativeElicitationProjection(map[string]any) nativeInteractionProjection {
@@ -35,44 +36,13 @@ func nativeElicitationReply(params map[string]any, choice nativeAnswerChoice) (m
 }
 
 func nativeElicitationMessage(record map[string]any) string {
-	parts := []string{textOf(record["message"])}
+	parts := []string{jsondoc.Text(record["message"])}
 	for _, key := range []string{"title", "description"} {
-		if value, _ := getOf(record["requestedSchema"], key).(string); value != "" {
+		if value, _ := jsondoc.Get(record["requestedSchema"], key).(string); value != "" {
 			parts = append(parts, value)
 		}
 	}
 	return strings.Join(parts, "\n\n")
-}
-
-// FormOptions preserves enum values and titled const values in one codec.
-// Arrays use their original items.enum or items.anyOf options.
-func FormOptions(property map[string]any) []any {
-	key := "oneOf"
-	if property["type"] == "array" {
-		property, key = objectOrEmpty(property["items"]), "anyOf"
-	}
-	options := []any{}
-	for _, entry := range listOf(property[key]) {
-		options = append(options, map[string]any{"value": getOf(entry, "const"), "label": getOrOf(entry, "title", getOf(entry, "const")), "description": getOf(entry, "description")})
-	}
-	if len(options) != 0 {
-		return options
-	}
-	labels := nativeStringValues(property["enumNames"], "")
-	values := listOf(property["enum"])
-	if values == nil {
-		for _, value := range nativeStringValues(property["enum"], "") {
-			values = append(values, value)
-		}
-	}
-	for i, value := range values {
-		label := value
-		if i < len(labels) {
-			label = labels[i]
-		}
-		options = append(options, map[string]any{"value": value, "label": label})
-	}
-	return options
 }
 
 func readNativeElicitationForm(record map[string]any, projection nativeInteractionProjection, callback func(any) error) (nativeSelection, error) {
@@ -88,21 +58,21 @@ func readNativeElicitationForm(record map[string]any, projection nativeInteracti
 		return nativeSelection{}, err
 	}
 	names := nativeFormFields(record)
-	schema := objectOrEmpty(record["requestedSchema"])
-	properties := objectOrEmpty(schema["properties"])
-	logicalRequired := nativeStringValues(schema["required"], "")
+	schema := jsondoc.Object(record["requestedSchema"])
+	properties := jsondoc.Object(schema["properties"])
+	logicalRequired := jsondoc.Strings(schema["required"], "")
 	message := nativeElicitationMessage(record)
 	displayed := map[string]any{}
 	required := []string{}
 	arrayFields := map[string][]string{}
 	for _, name := range names {
-		property := objectOrEmpty(properties[name])
-		options := FormOptions(property)
+		property := jsondoc.Object(properties[name])
+		options := mcp.FormOptions(property)
 		if property["type"] == "array" {
 			if len(options) == 0 {
 				return nativeSelection{}, fmt.Errorf("native array form requires original enum options")
 			}
-			title := textOf(getOrOf(property, "title", name))
+			title := jsondoc.Text(jsondoc.GetOr(property, "title", name))
 			if description, _ := property["description"].(string); description != "" {
 				message += "\n\n" + title + "\n" + description
 			}
@@ -111,8 +81,8 @@ func readNativeElicitationForm(record map[string]any, projection nativeInteracti
 				for _, exists := properties[key]; exists; _, exists = properties[key] {
 					key += "_"
 				}
-				field := map[string]any{"type": "boolean", "title": title + " — " + textOf(getOf(option, "label"))}
-				if description, ok := getOf(option, "description").(string); ok {
+				field := map[string]any{"type": "boolean", "title": title + " — " + jsondoc.Text(jsondoc.Get(option, "label"))}
+				if description, ok := jsondoc.Get(option, "description").(string); ok {
 					field["description"] = description
 				}
 				displayed[key] = field
@@ -131,7 +101,7 @@ func readNativeElicitationForm(record map[string]any, projection nativeInteracti
 			}
 			field = maps.Clone(property)
 		}
-		field["title"] = getOrOf(property, "title", name)
+		field["title"] = jsondoc.GetOr(property, "title", name)
 		if description, ok := property["description"].(string); ok {
 			field["description"] = description
 		}
@@ -149,7 +119,7 @@ func readNativeElicitationForm(record map[string]any, projection nativeInteracti
 		if keys := arrayFields[name]; len(keys) != 0 {
 			selection.Values[i], err = nativeElicitationArraySelection(keys, answer, slices.Contains(logicalRequired, name))
 		} else if raw, present := answer[name]; present {
-			selection.Values[i], err = nativeElicitationScalarSelection(objectOrEmpty(properties[name]), raw)
+			selection.Values[i], err = nativeElicitationScalarSelection(jsondoc.Object(properties[name]), raw)
 		}
 		if err != nil {
 			return nativeSelection{}, err
@@ -159,7 +129,7 @@ func readNativeElicitationForm(record map[string]any, projection nativeInteracti
 }
 
 func nativeElicitationScalarSelection(property map[string]any, raw json.RawMessage) (any, error) {
-	if choices := FormOptions(property); len(choices) != 0 {
+	if choices := mcp.FormOptions(property); len(choices) != 0 {
 		position, err := nativeOrdinal(raw, len(choices))
 		if err != nil {
 			return nil, err
@@ -172,7 +142,7 @@ func nativeElicitationScalarSelection(property map[string]any, raw json.RawMessa
 			return nil, err
 		}
 	}
-	return nativeFormValue(property, text)
+	return mcp.FormValue(property, text)
 }
 
 func nativeElicitationArraySelection(keys []string, answer map[string]json.RawMessage, required bool) (any, error) {
@@ -197,20 +167,20 @@ func nativeElicitationArraySelection(keys []string, answer map[string]json.RawMe
 }
 
 func nativeFormSelectedValue(property map[string]any, selection any) (any, error) {
-	options := FormOptions(property)
+	options := mcp.FormOptions(property)
 	if len(options) == 0 {
 		return selection, nil
 	}
-	positions := []any{getOf(selection, "choice")}
+	positions := []any{jsondoc.Get(selection, "choice")}
 	multiple := property["type"] == "array"
 	if multiple {
 		var ok bool
-		positions, ok = getOf(selection, "choices").([]any)
+		positions, ok = jsondoc.Get(selection, "choices").([]any)
 		if !ok {
 			return nil, fmt.Errorf("form enum selects displayed numeric choices")
 		}
 	}
-	if len(objectOrEmpty(selection)) != 1 {
+	if len(jsondoc.Object(selection)) != 1 {
 		return nil, fmt.Errorf("form enum selects a displayed numeric choice")
 	}
 	values := []any{}
@@ -223,16 +193,16 @@ func nativeFormSelectedValue(property map[string]any, selection any) (any, error
 		case float64:
 			position = int(number)
 		}
-		if !proofcodec.ValuesEqual(raw, position) || position < 1 || position > len(options) || seen[position] {
+		if !jsondoc.ValuesEqual(raw, position) || position < 1 || position > len(options) || seen[position] {
 			return nil, fmt.Errorf("form enum selects a displayed numeric choice")
 		}
 		seen[position] = true
-		values = append(values, getOf(options[position-1], "value"))
+		values = append(values, jsondoc.Get(options[position-1], "value"))
 	}
 	if multiple {
 		for _, constraint := range []string{"minItems", "maxItems"} {
 			if bound, present := property[constraint]; present && bound != nil {
-				limit, _ := strconv.ParseFloat(textOf(bound), 64)
+				limit, _ := strconv.ParseFloat(jsondoc.Text(bound), 64)
 				if constraint == "minItems" && float64(len(values)) < limit || constraint == "maxItems" && float64(len(values)) > limit {
 					return nil, fmt.Errorf("native form selection violates %s", constraint)
 				}

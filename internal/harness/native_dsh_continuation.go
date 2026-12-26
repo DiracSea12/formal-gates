@@ -7,19 +7,19 @@ import (
 	"strconv"
 
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func dshContinuationBinding(request any) (map[string]any, error) {
-	handle := getOf(request, "continuation")
+	handle := jsondoc.Get(request, "continuation")
 	if handle == nil {
 		return nil, nil
 	}
-	value := objectOrEmpty(getOf(handle, "payload"))
-	if getOf(request, "engine") == nil || getOf(handle, "provider") != host.DeepSeek ||
+	value := jsondoc.Object(jsondoc.Get(handle, "payload"))
+	if jsondoc.Get(request, "engine") == nil || jsondoc.Get(handle, "provider") != host.DeepSeek ||
 		nativeSelectionString(value["sessionId"]) == "" || nativeSelectionString(value["inputId"]) == "" ||
-		!isIntegerLiteral(value["turn"]) || nativeSelectionString(getOf(value["selection"], "model")) == "" {
+		!isIntegerLiteral(value["turn"]) || nativeSelectionString(jsondoc.Get(value["selection"], "model")) == "" {
 		return nil, &blockedError{message: "DSH_BINDING: continuation requires its issued original session, input, turn and selection"}
 	}
 	return value, nil
@@ -37,14 +37,14 @@ func dshContinuationEvidence(directory, identity string) (workflow.NativeHandle,
 		return workflow.NativeHandle{}, err
 	}
 	last := turns[len(turns)-1]
-	if getOf(last.end, "kind") != "completed" || nativeSelectionString(selection["model"]) == "" {
+	if jsondoc.Get(last.end, "kind") != "completed" || nativeSelectionString(selection["model"]) == "" {
 		return workflow.NativeHandle{}, &blockedError{message: "DSH_BINDING: continuation differs from the original completed turn"}
 	}
 	payload := map[string]any{
 		"sessionId": identity, "inputId": last.inputID, "turn": last.number,
 		"selection": dshContinuationSelection(selection),
 	}
-	if getOf(request, "read_only") == true && signedGrant(request).Method == host.GrantExecutor {
+	if jsondoc.Get(request, "read_only") == true && signedGrant(request).Method == host.GrantExecutor {
 		payload["preparedReadOnly"] = true
 	}
 	body, err := json.Marshal(payload)
@@ -52,7 +52,7 @@ func dshContinuationEvidence(directory, identity string) (workflow.NativeHandle,
 }
 
 func dshContinuationSelection(selection any) map[string]any {
-	return nativePickParams(objectOrEmpty(selection), "model", "reasoning_effort")
+	return nativePickParams(jsondoc.Object(selection), "model", "reasoning_effort")
 }
 
 func dshVerifyStart(request, acknowledgement any, identity string) error {
@@ -63,19 +63,19 @@ func dshVerifyStart(request, acknowledgement any, identity string) error {
 	if continuation == nil {
 		return acpVerifyStart(request, acknowledgement, identity)
 	}
-	acknowledgedID := getOf(acknowledgement, "sessionId")
+	acknowledgedID := jsondoc.Get(acknowledgement, "sessionId")
 	if continuation["sessionId"] != identity || acknowledgedID != nil && acknowledgedID != identity {
 		return &blockedError{message: "DSH_BINDING: ACP resume refers to a different session"}
 	}
 	selection, err := acpSelection(acknowledgement)
-	if err != nil || !proofcodec.ValuesEqual(continuation["selection"], dshContinuationSelection(selection)) {
+	if err != nil || !jsondoc.ValuesEqual(continuation["selection"], dshContinuationSelection(selection)) {
 		return &blockedError{message: "DSH_CONFIG: ACP resume did not preserve the original model and reasoning"}
 	}
 	return nil
 }
 
 func dshFollowingClaim(continuation map[string]any, current dshTurn) error {
-	prior, priorErr := strconv.ParseInt(textOf(continuation["turn"]), 10, 64)
+	prior, priorErr := strconv.ParseInt(jsondoc.Text(continuation["turn"]), 10, 64)
 	next, nextErr := strconv.ParseInt(current.id(), 10, 64)
 	if priorErr != nil || nextErr != nil || next <= prior || current.inputID == continuation["inputId"] {
 		return fmt.Errorf("DSH_BINDING: resumed input does not follow its original completed turn")

@@ -20,6 +20,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 )
 
 func workflowDisplayFrom(err error) *workflowInlineDisplay {
@@ -99,7 +100,7 @@ func nativeConfirmationFixture(t *testing.T) (*app.Application, string, map[stri
 	}
 	init := map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{
 		"elicitation":  map[string]any{"form": map[string]any{}},
-		"experimental": map[string]any{harness.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 2}},
+		"experimental": map[string]any{mcp.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 2}},
 	}}
 	return f, admission.Target, init
 }
@@ -146,7 +147,7 @@ func nativeConfirmationDisplay(t *testing.T, frame map[string]any, want string) 
 	params, _ := frame["params"].(map[string]any)
 	receipt, _ := params["receipt"].(string)
 	body, _ := params["body"].(string)
-	if frame["method"] != harness.NativeConfirmationDisplay || frame["id"] == nil || len(params) != 3 ||
+	if frame["method"] != mcp.NativeConfirmationDisplay || frame["id"] == nil || len(params) != 3 ||
 		params["session"] != feedbackParent || receipt == "" || !strings.Contains(body, want) {
 		t.Fatal("missing original private display request", frame["method"], frame["id"], params)
 	}
@@ -487,7 +488,7 @@ func followAcceptedReview(t *testing.T, detached bool) {
 		t.Helper()
 		params, _ := next["params"].(map[string]any)
 		nextReceipt, _ := params["receipt"].(string)
-		if next["method"] != harness.NativeConfirmationDisplay || next["id"] == nil || nextReceipt == "" || nextReceipt == receipt || params["session"] != feedbackParent ||
+		if next["method"] != mcp.NativeConfirmationDisplay || next["id"] == nil || nextReceipt == "" || nextReceipt == receipt || params["session"] != feedbackParent ||
 			!strings.Contains(fmt.Sprint(params["body"]), "重置") {
 			t.Fatal("the next original decision did not reach the same conversation", next["method"], next["id"], params)
 		}
@@ -661,7 +662,7 @@ func TestInlineControllerKeepsAdmissionAndInterruptedOriginalInput(t *testing.T)
 			// The foreground reply detaches while the original interaction is still saving the response.
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			receipt.complete(ctx, harness.MCPToolResult{}, context.Canceled)
+			receipt.complete(ctx, mcp.ToolResult{}, context.Canceled)
 			if receipt.finished() {
 				t.Fatal("the foreground interruption lost the active native interaction")
 			}
@@ -730,7 +731,7 @@ func TestInlineDisplayRetainsOriginalReceiptAcrossRunProgress(t *testing.T) {
 	}
 	receipts := workflowInlineReceipts{}
 	arguments := json.RawMessage(`{"ask":1,"choice":"fresh","reason":"Transfer unfinished work"}`)
-	published := receipts.publish(before, "workflow_next", arguments, nil, caller, harness.MCPToolResult{Text: "body pending"}, true)
+	published := receipts.publish(before, "workflow_next", arguments, nil, caller, mcp.ToolResult{Text: "body pending"}, true)
 	original := published.Metadata[workflowConfirmationMetadata].(map[string]string)["receipt"]
 
 	other, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlAbort})
@@ -770,7 +771,7 @@ func TestInlineDisplayRetainsOriginalReceiptAcrossRunProgress(t *testing.T) {
 	if after.marker != before.marker || after.body != before.body {
 		t.Fatal("unrelated progress changed the prepared confirmation")
 	}
-	republished := receipts.publish(after, "workflow_next", arguments, nil, caller, harness.MCPToolResult{Text: "body pending"}, true)
+	republished := receipts.publish(after, "workflow_next", arguments, nil, caller, mcp.ToolResult{Text: "body pending"}, true)
 	if token := republished.Metadata[workflowConfirmationMetadata].(map[string]string)["receipt"]; token != original {
 		t.Fatal("unrelated progress replaced the original receipt")
 	}
@@ -800,7 +801,7 @@ func TestConfirmationDisplayReceiptsUseTheSameOriginalConversation(t *testing.T)
 			view := feedback.display
 			caller := host.Call{Provider: provider, Session: "original", CallID: "original-call"}
 			arguments := json.RawMessage("{\"candidate\":2}")
-			reply := receipts.publish(view, "confirm_control", arguments, nil, caller, harness.MCPToolResult{Text: "body pending"}, provider == host.Codex)
+			reply := receipts.publish(view, "confirm_control", arguments, nil, caller, mcp.ToolResult{Text: "body pending"}, provider == host.Codex)
 			private := reply.Metadata[workflowConfirmationMetadata].(map[string]string)
 			if reply.Text != "body pending" || private["body"] != body || private["receipt"] == "" {
 				t.Fatalf("the public result and private display differ from the original: %#v", reply)

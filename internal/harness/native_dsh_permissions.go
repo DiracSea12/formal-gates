@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type dshRunnerPermissions struct {
@@ -23,10 +24,10 @@ func dshRequestedPermissions(request any, continuation map[string]any) (*dshRunn
 	if grant.Method != host.GrantExecutor {
 		return nil, nil
 	}
-	if grant.Executor == nil || getOf(request, "engine") == nil || grant.Executor.Sandbox == "" || grant.Executor.Approval == "" {
+	if grant.Executor == nil || jsondoc.Get(request, "engine") == nil || grant.Executor.Sandbox == "" || grant.Executor.Approval == "" {
 		return nil, fmt.Errorf("DSH_PERMISSION_UNAVAILABLE: the signed runner level has no DSH sandbox and approval")
 	}
-	readOnly := getOf(request, "read_only") == true
+	readOnly := jsondoc.Get(request, "read_only") == true
 	return &dshRunnerPermissions{Sandbox: grant.Executor.Sandbox, Approval: grant.Executor.Approval, Launch: rand.Text(), Resume: continuation != nil, UnlockRole: !readOnly && continuation["preparedReadOnly"] == true}, nil
 }
 
@@ -38,9 +39,9 @@ func verifyDSHPermissions(directory, session string, want *dshRunnerPermissions)
 	if err != nil {
 		return fmt.Errorf("DSH_PERMISSION_UNAVAILABLE: reading the original session's applied policy: %w", err)
 	}
-	applied := getOf(toolPolicy, "permissions")
-	if getOf(applied, "launch") != want.Launch ||
-		getOf(applied, "session") != session || getOf(applied, "sandbox") != want.Sandbox || getOf(applied, "approval") != want.Approval {
+	applied := jsondoc.Get(toolPolicy, "permissions")
+	if jsondoc.Get(applied, "launch") != want.Launch ||
+		jsondoc.Get(applied, "session") != session || jsondoc.Get(applied, "sandbox") != want.Sandbox || jsondoc.Get(applied, "approval") != want.Approval {
 		return fmt.Errorf("DSH_PERMISSION_UNAVAILABLE: the original session did not apply the signed sandbox and approval policy")
 	}
 	return nil

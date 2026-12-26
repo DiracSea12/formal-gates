@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestZcodeCredentialHelperReadsOnlyValuesItsKeyOpens(t *testing.T) {
@@ -78,7 +79,7 @@ func TestZcodeCredentialHelperReadsOnlyValuesItsKeyOpens(t *testing.T) {
 			if tc.code != 0 && len(body) != 0 {
 				t.Error("unavailable credential produced helper stdout")
 			}
-			if tc.code == 0 && getOf(decodeTestJSON(t, string(body)), "secret") != tc.secret {
+			if tc.code == 0 && jsondoc.Get(decodeTestJSON(t, string(body)), "secret") != tc.secret {
 				t.Error("readable credential changed")
 			}
 			if readTestFile(t, store) != before {
@@ -135,7 +136,7 @@ func TestZcodeRuntimeRequestReportsLostLogin(t *testing.T) {
 			}
 			result, err := client.request("session/send", send)
 			if tc.message == "" {
-				if err != nil || getOf(result, "accepted") != true {
+				if err != nil || jsondoc.Get(result, "accepted") != true {
 					t.Fatal("native successful acknowledgement was lost", result, err)
 				}
 			} else {
@@ -154,13 +155,13 @@ func TestZcodeRuntimeRequestReportsLostLogin(t *testing.T) {
 			reply := decodeTestJSON(t, frames[1])
 			want := map[string]any{"headersApplied": true, "requestAuth": map[string]any{"apiKey": "fixture-key"}}
 			if tc.message != "" {
-				message := textOf(getOf(getOf(reply, "result"), "errorMessage"))
+				message := jsondoc.Text(jsondoc.Get(jsondoc.Get(reply, "result"), "errorMessage"))
 				if !strings.HasPrefix(message, tc.message) {
 					t.Fatalf("lost login = %q", message)
 				}
 				want = map[string]any{"headersApplied": false, "errorMessage": message}
 			}
-			if getOf(reply, "id") != "auth-request" || mustCanonical(t, getOf(reply, "result")) != mustCanonical(t, want) {
+			if jsondoc.Get(reply, "id") != "auth-request" || mustCanonical(t, jsondoc.Get(reply, "result")) != mustCanonical(t, want) {
 				t.Fatal("native response changed identity or authorization")
 			}
 			if tc.name == "protected" {
@@ -290,7 +291,7 @@ child.on('exit', code => process.exit(code ?? 1));
 					if len(catalogue.Models) != 1 || catalogue.Models[0].Value != mustCanonical(t, ref) {
 						t.Fatal("native available provider changed", catalogue)
 					}
-				} else if getOf(getOf(result, "selection"), "model") != request["model"] {
+				} else if jsondoc.Get(jsondoc.Get(result, "selection"), "model") != request["model"] {
 					t.Fatal("explicit provider changed", result)
 				}
 			}
@@ -306,7 +307,7 @@ child.on('exit', code => process.exit(code ?? 1));
 			}
 			if tc.account && !tc.blocked {
 				overlay, err := readJSONFile(filepath.Join(directory, "account-provider.json"))
-				if err != nil || mustCanonical(t, getOf(overlay, "providers")) != `["p2"]` || getOf(overlay, "current") != "p2" {
+				if err != nil || mustCanonical(t, jsondoc.Get(overlay, "providers")) != `["p2"]` || jsondoc.Get(overlay, "current") != "p2" {
 					t.Fatal("available account overlay changed", overlay, err)
 				}
 			}

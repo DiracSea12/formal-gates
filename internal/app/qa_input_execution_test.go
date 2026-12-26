@@ -20,7 +20,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func nativeQACheckDriver(t *testing.T, configure func(*qa.AcceptanceManifest)) (*validationDriver, qa.AcceptanceManifest) {
@@ -663,7 +663,7 @@ func TestPublishedQACaseRequestSurvivesResumeAndTerminalCleanup(t *testing.T) {
 	if err := readCheckDocument(requestPath, &originalDocument); err != nil {
 		t.Fatal(err)
 	}
-	originalDigest, err := proofcodec.CanonicalDigest(originalDocument)
+	originalDigest, err := jsondoc.CanonicalDigest(originalDocument)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestRunCommandNativeRequiresDirectory(t *testing.T) {
@@ -33,13 +34,13 @@ func settleNativeReceipt(jobDir string, receipt map[string]any) (map[string]any,
 	if refusal := proofcodec.VerifyProcess(jobDir, receipt, request); refusal != "" {
 		return nil, fmt.Errorf("%s: %s", jobDir, refusal)
 	}
-	if !proofcodec.ValuesEqual(getOf(receipt, "exit_code"), 0) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(receipt, "exit_code"), 0) {
 		detail := ""
 		if body, err := readJSONFile(filepath.Join(jobDir, "native-error.json")); err == nil {
-			detail = textOf(getOf(body, "error"))
+			detail = jsondoc.Text(jsondoc.Get(body, "error"))
 		}
 		if detail == "" {
-			detail = "native job exited " + textOf(getOf(receipt, "exit_code"))
+			detail = "native job exited " + jsondoc.Text(jsondoc.Get(receipt, "exit_code"))
 		}
 		return nil, fmt.Errorf("%s: %s", jobDir, detail)
 	}

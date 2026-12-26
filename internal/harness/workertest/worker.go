@@ -10,6 +10,7 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func Tool(directory, operation, session string, arguments json.RawMessage, service harness.ExecutionServices) (any, error) {
@@ -47,7 +48,7 @@ func Input(ctx context.Context, run, directory string, caller host.Call, argumen
 	var callErr error
 	go func() {
 		defer close(done)
-		harness.ServeToolsWithContext(ctx, in, io.Discard, io.Discard, nil, func(callCtx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
+		mcp.ServeToolsWithContext(ctx, in, io.Discard, io.Discard, nil, func(callCtx context.Context, _ string, _ json.RawMessage, _ func(any) error, _ json.RawMessage) (any, error) {
 			defer cancel()
 			value, callErr = read.InvokeInput(callCtx, arguments, testkit.ReloadWorkerAfterInput(directory, service.Reference, verify), service)
 			return value, callErr

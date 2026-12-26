@@ -12,6 +12,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func readQACheckpoint(t *testing.T, directory, body string, services ExecutionServices) (*workflow.ValidationResult, []nativeToolFact) {
@@ -55,7 +56,7 @@ func TestQACommandPreparationCorrectsUnfinishedCallsBeforePublication(t *testing
 	directory := nativeSchemaToolFixture(t, "", host.Codex, input)
 	for range 2 {
 		reply := semanticAdmissionCall(t, directory, `{"interruptionReason":"未能准备完整观察器，未执行"}`)
-		if getOf(reply, "isError") != true || getOf(getOf(reply, "structuredContent"), "requirementRejected") != true {
+		if jsondoc.Get(reply, "isError") != true || jsondoc.Get(jsondoc.Get(reply, "structuredContent"), "requirementRejected") != true {
 			t.Fatal("the original invocation could not correct unfinished preparation", reply)
 		}
 	}
@@ -65,7 +66,7 @@ func TestQACommandPreparationCorrectsUnfinishedCallsBeforePublication(t *testing
 	submit := func(directory, raw, caseID string, argv []string) []nativeToolFact {
 		t.Helper()
 		for range 2 {
-			if reply := semanticAdmissionCall(t, directory, raw); getOf(reply, "isError") != false {
+			if reply := semanticAdmissionCall(t, directory, raw); jsondoc.Get(reply, "isError") != false {
 				t.Fatal("the original invocation rejected a prepared call", reply)
 			}
 		}
@@ -85,7 +86,7 @@ func TestQACommandPreparationCorrectsUnfinishedCallsBeforePublication(t *testing
 	input.Validation.CommandSources = []string{"case:first"}
 	input.Validation.SourceResult = "accepted-command-checkpoint"
 	remaining := nativeSchemaToolFixture(t, filepath.Join(filepath.Dir(directory), "remaining"), host.Codex, input)
-	if reply := semanticAdmissionCall(t, remaining, partial); getOf(reply, "isError") != true {
+	if reply := semanticAdmissionCall(t, remaining, partial); jsondoc.Get(reply, "isError") != true {
 		t.Fatal("the remaining invocation accepted an already prepared call", reply)
 	}
 	const complete = `{"commands":[{"case":1,"operations":[{"argv":["go","env","GOVERSION"],"kind":"ARGV"}]}]}`
@@ -111,8 +112,8 @@ func TestNativeQACommandBindingAllowsCorrectingRejectedCalls(t *testing.T) {
 	directory := nativeSchemaToolFixture(t, "", input.Provider, input)
 	const rejected = `{"commands":[{"operations":[{"argv":["go","build","-o","produced","."],"kind":"ARGV"}],"sharedStep":1},{"case":2,"operations":[{"argv":["./produced","  input  "],"kind":"ARGV","stdin":"original\n"},{"command":"go version","kind":"SHELL"}]},{"case":1,"operations":[{"argv":["go","version"],"kind":"ARGV"}]}]}`
 	reply := semanticAdmissionCall(t, directory, rejected)
-	feedback := textOf(getOf(listOf(getOf(reply, "content"))[0], "text"))
-	if getOf(reply, "isError") != true || !strings.Contains(feedback, "commands") {
+	feedback := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text"))
+	if jsondoc.Get(reply, "isError") != true || !strings.Contains(feedback, "commands") {
 		t.Errorf("an unissued command requires immediate feedback: %v", reply)
 	}
 	if facts := semanticAdmissionFacts(t, directory); len(facts) != 0 {
@@ -122,7 +123,7 @@ func TestNativeQACommandBindingAllowsCorrectingRejectedCalls(t *testing.T) {
 	const corrected = `{"commands":[{"operations":[{"argv":["go","build","-o","produced","."],"kind":"ARGV"}],"sharedStep":1},{"case":2,"operations":[{"argv":["./produced","  input  "],"kind":"ARGV","stdin":"original\n"},{"command":"go version","kind":"SHELL"}]}]}`
 	for range 2 {
 		reply := semanticAdmissionCall(t, directory, corrected)
-		if getOf(reply, "isError") != false {
+		if jsondoc.Get(reply, "isError") != false {
 			t.Errorf("same invocation must accept the corrected command binding: %v", reply)
 		}
 	}
@@ -186,14 +187,14 @@ func TestNativeQACommandBindingPublishesAndEnforcesNumberedCalls(t *testing.T) {
 		SharedSteps: []qa.SharedStep{{ID: "prepare-fixture"}},
 	}
 	directory := nativeSchemaToolFixture(t, "", input.Provider, input)
-	declared := listOf(getOf(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
-	if len(declared) != 2 || getOf(declared[1], "name") != nativeSemanticTool {
+	declared := jsondoc.List(jsondoc.Get(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
+	if len(declared) != 2 || jsondoc.Get(declared[1], "name") != nativeSemanticTool {
 		t.Fatalf("missing public semantic tool: %v", declared)
 	}
-	schema := getOf(declared[1], "inputSchema")
-	commands := getOf(getOf(schema, "properties"), "commands")
-	call := getOf(getOf(commands, "items"), "properties")
-	if getOf(commands, "type") != "array" || getOf(getOf(call, "case"), "type") != "integer" || getOf(getOf(call, "sharedStep"), "type") != "integer" || getOf(getOf(call, "operations"), "type") != "array" {
+	schema := jsondoc.Get(declared[1], "inputSchema")
+	commands := jsondoc.Get(jsondoc.Get(schema, "properties"), "commands")
+	call := jsondoc.Get(jsondoc.Get(commands, "items"), "properties")
+	if jsondoc.Get(commands, "type") != "array" || jsondoc.Get(jsondoc.Get(call, "case"), "type") != "integer" || jsondoc.Get(jsondoc.Get(call, "sharedStep"), "type") != "integer" || jsondoc.Get(jsondoc.Get(call, "operations"), "type") != "array" {
 		t.Fatalf("each call must name its approved case or shared step and its operations: %v", commands)
 	}
 
@@ -202,8 +203,8 @@ func TestNativeQACommandBindingPublishesAndEnforcesNumberedCalls(t *testing.T) {
 		`{"commands":["node test.mjs"]}`,
 	} {
 		reply := semanticAdmissionCall(t, directory, malformed)
-		feedback := textOf(getOf(listOf(getOf(reply, "content"))[0], "text"))
-		if getOf(reply, "isError") != true || !strings.Contains(feedback, "commands 第 1 项：类型不对。") {
+		feedback := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text"))
+		if jsondoc.Get(reply, "isError") != true || !strings.Contains(feedback, "commands 第 1 项：类型不对。") {
 			t.Errorf("flat submission must reject with its position: %v", reply)
 		}
 	}
@@ -215,7 +216,7 @@ func TestNativeQACommandBindingPublishesAndEnforcesNumberedCalls(t *testing.T) {
 		{`{"commands":[{"case":1,"operations":[{"argv":["node"],"kind":"ARGV"}]}],"interruptionReason":"source missing"}`, "commands：这里没有这个字段，请删除。"},
 	} {
 		reply := semanticAdmissionCall(t, directory, check.body)
-		if getOf(reply, "isError") != true || !strings.Contains(textOf(getOf(listOf(getOf(reply, "content"))[0], "text")), check.failure) {
+		if jsondoc.Get(reply, "isError") != true || !strings.Contains(jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text")), check.failure) {
 			t.Errorf("existing rejection changed for %s: %v", check.body, reply)
 		}
 	}
@@ -225,7 +226,7 @@ func TestNativeQACommandBindingPublishesAndEnforcesNumberedCalls(t *testing.T) {
 
 	const nested = `{"commands":[{"case":1,"operations":[{"argv":["node","test.mjs","  Aa b  "],"kind":"ARGV"},{"argv":["node","inspect.mjs"],"kind":"ARGV","stdin":"原文\n"}]},{"operations":[{"argv":["node","prepare.mjs"],"kind":"ARGV"}],"sharedStep":1}]}`
 	for range 2 {
-		if reply := semanticAdmissionCall(t, directory, nested); getOf(reply, "isError") != false {
+		if reply := semanticAdmissionCall(t, directory, nested); jsondoc.Get(reply, "isError") != false {
 			t.Fatalf("valid binding or its identical replay rejected: %v", reply)
 		}
 	}
@@ -249,7 +250,7 @@ func TestNativeQACommandBindingPublishesAndEnforcesNumberedCalls(t *testing.T) {
 	input.Validation = &workflow.ValidationInput{PendingCases: []string{"public-entry"}}
 	judgments := nativeSchemaToolFixture(t, "", input.Provider, input)
 	reply := semanticAdmissionCall(t, judgments, `{"records":{}}`)
-	if getOf(reply, "isError") != true || !strings.Contains(textOf(getOf(listOf(getOf(reply, "content"))[0], "text")), "records：类型不对。") {
+	if jsondoc.Get(reply, "isError") != true || !strings.Contains(jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text")), "records：类型不对。") {
 		t.Fatalf("judgment decode error changed: %v", reply)
 	}
 }

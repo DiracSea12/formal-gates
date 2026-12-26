@@ -15,7 +15,7 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
@@ -77,7 +77,7 @@ func TestProductionWorkerNativeInputAndCoreResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if event.Result.PayloadDigest != "sha256:"+textOf(callsProof["sha256"]) || !bytes.Equal(answerBytes, readTestFileBytes(t, filepath.Join(s.directory, "answer.json"))) {
+	if event.Result.PayloadDigest != "sha256:"+jsondoc.Text(callsProof["sha256"]) || !bytes.Equal(answerBytes, readTestFileBytes(t, filepath.Join(s.directory, "answer.json"))) {
 		t.Fatal("final event lost its original semantic call proof or canonical bytes")
 	}
 	encoded, err := json.Marshal(event.Result.Review)
@@ -106,16 +106,16 @@ func TestReadinessNativeTransportPreservesTierContracts(t *testing.T) {
 			}
 			payload := worker.Review{GranularityReview: plan, Findings: []worker.Finding{}}
 			body, _ := json.Marshal(payload)
-			domain, err := decodeNativeJSON(body)
+			domain, err := jsondoc.Decode(body)
 			if err != nil {
 				t.Fatal(err)
 			}
 			wire := codexPlain(t, domain)
-			if getOf(getOf(wire, "granularityReview"), "verificationTier") != tier || len(listOf(getOf(getOf(wire, "granularityReview"), "batches"))) != len(plan.Batches) {
+			if jsondoc.Get(jsondoc.Get(wire, "granularityReview"), "verificationTier") != tier || len(jsondoc.List(jsondoc.Get(jsondoc.Get(wire, "granularityReview"), "batches"))) != len(plan.Batches) {
 				t.Fatal("peer erased native plan fields")
 			}
 			projected, err := nativeSemanticToolRoundTrip(t, wire)
-			if err != nil || !proofcodec.ValuesEqual(projected, domain) {
+			if err != nil || !jsondoc.ValuesEqual(projected, domain) {
 				t.Fatalf("tier transport changed domain evidence: %v", err)
 			}
 			raw, _ := json.Marshal(projected)
@@ -165,13 +165,13 @@ func TestQANativeTransportPreservesFiniteMachineValues(t *testing.T) {
 				}
 			}
 			body, _ := json.Marshal(payload)
-			domain, err := decodeNativeJSON(body)
+			domain, err := jsondoc.Decode(body)
 			if err != nil {
 				t.Fatal(err)
 			}
 			wire := codexPlain(t, domain)
 			projected, err := nativeSemanticToolRoundTrip(t, wire)
-			if err != nil || !proofcodec.ValuesEqual(projected, domain) {
+			if err != nil || !jsondoc.ValuesEqual(projected, domain) {
 				t.Fatalf("native machine values changed: got=%#v expected=%#v error=%v", projected, domain, err)
 			}
 			actual, _ := json.Marshal(projected)

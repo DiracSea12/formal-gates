@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // Input identities project original protocol subjects, not workflow control state.
@@ -29,7 +31,7 @@ func verifyNativeInput(directory string) error {
 	if err != nil {
 		return err
 	}
-	provider := nativeSelectionString(getOf(request, "provider"))
+	provider := nativeSelectionString(jsondoc.Get(request, "provider"))
 	if provider == "" {
 		return nil
 	}
@@ -44,7 +46,7 @@ func verifyNativeInput(directory string) error {
 	if err != nil {
 		return err
 	}
-	failures, err := implementation.inputFailures(directory, nativeSelectionString(getOf(identity, "identity")))
+	failures, err := implementation.inputFailures(directory, nativeSelectionString(jsondoc.Get(identity, "identity")))
 	if err != nil || len(failures) == 0 {
 		return err
 	}
@@ -60,7 +62,7 @@ func verifyNativeInput(directory string) error {
 	for _, failure := range failures {
 		matched, settled := false, false
 		for _, raw := range records {
-			record := objectOrEmpty(raw)
+			record := jsondoc.Object(raw)
 			projection := implementation.projectInteraction(record)
 			if projection.inputIdentity != failure.Identity {
 				continue

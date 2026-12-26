@@ -14,8 +14,8 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
 )
@@ -30,7 +30,7 @@ func (call *toolCall) settingsCommand(raw json.RawMessage, packageRoot string) (
 		Platform      string `json:"platform"`
 		Model         string `json:"model"`
 	}
-	if err := harness.StrictDecode(raw, &input); err != nil {
+	if err := jsondoc.StrictDecode(raw, &input); err != nil {
 		return confirmationCommand{}, err
 	}
 	root, err := call.root(input.Root)

@@ -18,6 +18,8 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/validate"
 )
 
@@ -400,17 +402,17 @@ func (p *codexParent) confirmInterruptedStart(op workflow.ExecutionOperation, or
 	if err != nil {
 		return err
 	}
-	thread := getOf(result, "thread")
-	turns := listOf(getOf(thread, "turns"))
-	if getOf(thread, "id") != p.id || !vcs.SamePath(original.Transcript, p.transcript) ||
-		!vcs.SamePath(textOf(getOf(thread, "path")), p.transcript) ||
-		getOf(getOf(thread, "status"), "type") != "idle" || len(turns) == 0 {
+	thread := jsondoc.Get(result, "thread")
+	turns := jsondoc.List(jsondoc.Get(thread, "turns"))
+	if jsondoc.Get(thread, "id") != p.id || !vcs.SamePath(original.Transcript, p.transcript) ||
+		!vcs.SamePath(jsondoc.Text(jsondoc.Get(thread, "path")), p.transcript) ||
+		jsondoc.Get(jsondoc.Get(thread, "status"), "type") != "idle" || len(turns) == 0 {
 		return fmt.Errorf("Codex parent %s did not confirm an idle original thread: %w", p.id, host.ErrInvocationPending)
 	}
 	last := turns[len(turns)-1]
-	items := listOf(getOf(last, "items"))
-	if getOf(last, "id") != original.Turn.ID || getOf(last, "status") != "interrupted" ||
-		len(items) != 1 || getOf(items[0], "type") != "userMessage" {
+	items := jsondoc.List(jsondoc.Get(last, "items"))
+	if jsondoc.Get(last, "id") != original.Turn.ID || jsondoc.Get(last, "status") != "interrupted" ||
+		len(items) != 1 || jsondoc.Get(items[0], "type") != "userMessage" {
 		return fmt.Errorf("Codex turn %s did not confirm interruption before tool delivery: %w", original.Turn.ID, host.ErrInvocationPending)
 	}
 	return codexChildAbsent(codexBindingHome(p.runtime), op)
@@ -430,8 +432,8 @@ func (p *codexParent) drive(task *codexDispatch, replaced *codexParentReceipt) (
 	if err != nil {
 		return err
 	}
-	turn := getOf(opened, "turn")
-	task.turn = nativeSelectionString(getOf(turn, "id"))
+	turn := jsondoc.Get(opened, "turn")
+	task.turn = nativeSelectionString(jsondoc.Get(turn, "id"))
 	if task.turn == "" {
 		return fmt.Errorf("Codex did not acknowledge the parent operation turn")
 	}
@@ -458,16 +460,16 @@ func (p *codexParent) drive(task *codexDispatch, replaced *codexParentReceipt) (
 		if codexEventTurn(message, p.id, task.turn) != task.turn {
 			continue
 		}
-		body := getOf(message, "params")
-		switch getOf(message, "method") {
+		body := jsondoc.Get(message, "params")
+		switch jsondoc.Get(message, "method") {
 		case "hook/completed":
-			run := getOf(body, "run")
-			if nativeSelectionString(getOf(run, "id")) == "" ||
-				getOf(run, "eventName") != "preToolUse" || getOf(run, "status") != "blocked" {
+			run := jsondoc.Get(body, "run")
+			if nativeSelectionString(jsondoc.Get(run, "id")) == "" ||
+				jsondoc.Get(run, "eventName") != "preToolUse" || jsondoc.Get(run, "status") != "blocked" {
 				continue
 			}
-			for _, entry := range listOf(getOf(run, "entries")) {
-				if text := nativeSelectionString(getOf(entry, "text")); getOf(entry, "kind") == "feedback" && text != "" {
+			for _, entry := range jsondoc.List(jsondoc.Get(run, "entries")) {
+				if text := nativeSelectionString(jsondoc.Get(entry, "text")); jsondoc.Get(entry, "kind") == "feedback" && text != "" {
 					blocked = append(blocked, text)
 				}
 			}
@@ -483,7 +485,7 @@ func (p *codexParent) drive(task *codexDispatch, replaced *codexParentReceipt) (
 			if task.answered {
 				return nil
 			}
-			if _, err := codexTurnFailure(getOf(body, "turn")); err != nil {
+			if _, err := codexTurnFailure(jsondoc.Get(body, "turn")); err != nil {
 				return err
 			}
 			err := errors.New("Codex parent turn ended without a native operation receipt")
@@ -496,14 +498,14 @@ func (p *codexParent) drive(task *codexDispatch, replaced *codexParentReceipt) (
 }
 
 func codexBindingHome(binding map[string]any) string {
-	return nativeSelectionString(getOf(binding["environment"], "CODEX_HOME"))
+	return nativeSelectionString(jsondoc.Get(binding["environment"], "CODEX_HOME"))
 }
 
 func (task *codexDispatch) finish(p *codexParent, receipt workflow.ExecutionObservation, cause error) error {
 	op := task.operation
 	if cause != nil {
 		if !task.loaded {
-			cause = nativeChildBeforeWrite(op, cause)
+			cause = mcp.NativeChildBeforeWrite(op, cause)
 		}
 		receipt = ExecutionOperationErrorFact(op, cause)
 	}
@@ -552,11 +554,11 @@ func (parents *CodexParents) dispatch(ctx context.Context, op workflow.Execution
 	if op.Provider != host.Codex || op.Parent == "" || op.Locator == "" || op.Material.Path == "" {
 		return none, fmt.Errorf("Codex operation requires its original native parent and worker material")
 	}
-	decoded, err := decodeNativeJSON(op.Request)
+	decoded, err := jsondoc.Decode(op.Request)
 	if err != nil {
 		return none, err
 	}
-	request := objectOrEmpty(decoded)
+	request := jsondoc.Object(decoded)
 	prompt, ok := request["prompt"].(string)
 	if !ok && request["prompt"] != nil {
 		return none, fmt.Errorf("Codex operation requires a text prompt")
@@ -569,8 +571,8 @@ func (parents *CodexParents) dispatch(ctx context.Context, op workflow.Execution
 		return none, err
 	}
 	stateDir := filepath.Dir(filepath.Dir(op.Material.Path))
-	root := nativeSelectionString(getOf(request["engine"], "root"))
-	binding := objectOrEmpty(request["binding"])
+	root := nativeSelectionString(jsondoc.Get(request["engine"], "root"))
+	binding := jsondoc.Object(request["binding"])
 	delete(binding, host.ExecutionGrantField)
 	task := &codexDispatch{operation: op, descriptor: descriptor, services: parents.Services, prompt: prompt, accept: accept}
 	if !op.Reference.Empty() || accept != nil {

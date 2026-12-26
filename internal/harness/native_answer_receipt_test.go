@@ -16,6 +16,8 @@ import (
 	"time"
 
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // Exercise receipts from actual held requests and the unique native answer sender.
@@ -127,7 +129,7 @@ func cloneAnswerReceiptCandidate(t *testing.T, candidate NativeAnswerCandidate) 
 		t.Fatal(err)
 	}
 	var copy NativeAnswerCandidate
-	if err := StrictDecode(body, &copy); err != nil {
+	if err := jsondoc.StrictDecode(body, &copy); err != nil {
 		t.Fatal(err)
 	}
 	return copy
@@ -272,7 +274,7 @@ func TestNativeAnswerReceiptRetainsDeclinedUserInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"decline"}`)}, value.(*Form))
+		return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"decline"}`))
 	}, nil)
 	if !changed || err != nil {
 		t.Fatal(changed, err)
@@ -381,7 +383,7 @@ func TestNativeAnswerReceiptSeparatesReconnectedTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	newPath, newCandidate := f.prepare(1, 1, 1)
-	if proofcodec.ValuesEqual(oldCandidate.Pending["connection"], newCandidate.Pending["connection"]) {
+	if jsondoc.ValuesEqual(oldCandidate.Pending["connection"], newCandidate.Pending["connection"]) {
 		t.Fatal("transport fixture did not advance actual pending connection")
 	}
 	prior := readAnswerReceiptRecords(t, f.job)

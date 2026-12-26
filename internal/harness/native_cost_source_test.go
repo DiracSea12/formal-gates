@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,6 @@ import (
 
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 )
 
 func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript string, configured ...map[string]any) (workflow.WorkerMaterial, string) {
@@ -53,7 +53,7 @@ func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript str
 			request[key] = value
 		}
 	}
-	bound := objectOrEmpty(request["binding"])
+	bound := jsondoc.Object(request["binding"])
 	bound["provider"] = provider
 	request["binding"] = bound
 	write(filepath.Join(directory, "native-request.json"), request)
@@ -72,7 +72,7 @@ func meteredNativeJob(t *testing.T, root, provider, turn, events, transcript str
 		t.Fatal(err)
 	}
 	write(filepath.Join(directory, "native-source.json"), map[string]any{"sessionId": "session", "turnId": turn})
-	if result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}}); getOf(result, "isError") != false {
+	if result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}}); jsondoc.Get(result, "isError") != false {
 		t.Fatalf("issued cost fixture submission failed: %v", result)
 	}
 	if _, err := writeSubmittedAnswer(directory, "", ExecutionServices{}); err != nil {
@@ -97,8 +97,8 @@ func workbuddyMeteredNativeJob(t *testing.T, root, invocation, id string, usage,
 		printUsage["cache_creation_input_tokens"] = rawUsage["cache_creation_input_tokens"]
 	} else {
 		var cached int
-		for _, detail := range listOf(usage["inputTokensDetails"]) {
-			cached += intOf(getOf(detail, "cached_tokens"))
+		for _, detail := range jsondoc.List(usage["inputTokensDetails"]) {
+			cached += intOf(jsondoc.Get(detail, "cached_tokens"))
 		}
 		printUsage["cache_read_input_tokens"] = cached
 	}
@@ -192,7 +192,7 @@ func TestManagedWorkBuddyCostSourcesUseInvocationSDKUsageAndSharedRecovery(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := proofcodec.CanonicalBody(recovered)
+	encoded, err := jsondoc.CanonicalBody(recovered)
 	if err != nil || !bytes.Equal(encoded, receipt) {
 		t.Fatalf("recovery changed source bytes: %s != %s (%v)", encoded, receipt, err)
 	}
@@ -228,8 +228,8 @@ func TestWorkBuddyMissingSDKUsageRetainsSourceReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reason := getOf(getOf(source, "usage_evidence"), "unavailableReason")
-	if source["transcript"] != nil || textOf(reason) == "" {
+	reason := jsondoc.Get(jsondoc.Get(source, "usage_evidence"), "unavailableReason")
+	if source["transcript"] != nil || jsondoc.Text(reason) == "" {
 		t.Fatalf("missing SDK source fabricated usage or lost reason: %#v", source)
 	}
 	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), source); err != nil {
@@ -239,7 +239,7 @@ func TestWorkBuddyMissingSDKUsageRetainsSourceReason(t *testing.T) {
 		t.Fatalf("missing SDK source fabricated metering: %s %v", path, err)
 	}
 	observed, err := streamObserve(workbuddyStream, directory, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(source, observed) {
+	if err != nil || !jsondoc.ValuesEqual(source, observed) {
 		t.Fatalf("missing SDK source changed its original evidence: %#v %v", observed, err)
 	}
 	if _, err := workbuddyVerifySource(directory, source, ExecutionServices{}); err != nil {
@@ -255,14 +255,14 @@ func TestNativeUsageSourcePreservesFailedExecutionWithoutSemanticResult(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["binding"] = map[string]any{"provider": "zcode", "files": map[string]any{}}
+	jsondoc.Object(request)["binding"] = map[string]any{"provider": "zcode", "files": map[string]any{}}
 	if err := writeAtomicJSON(requestPath, request); err != nil {
 		t.Fatal(err)
 	}
 	ack := map[string]any{"session": map[string]any{"sessionId": zcodeSchemaSession},
 		"protocol": map[string]any{"name": zcodeProtocolName, "version": zcodeProtocolVersion}}
 	if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), map[string]any{
-		"identity": zcodeSchemaSession, "workspace": getOf(request, "workspace"), "acknowledgement": ack,
+		"identity": zcodeSchemaSession, "workspace": jsondoc.Get(request, "workspace"), "acknowledgement": ack,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestNativeUsageSourcePreservesFailedExecutionWithoutSemanticResult(t *testi
 	}
 	frame := mustJSON(t, map[string]any{"method": "session/event", "params": map[string]any{
 		"sessionId": zcodeSchemaSession, "turnId": zcodeSchemaTurnID(directory), "seq": 2, "type": "turn.failed",
-		"payload": map[string]any{"inputId": getOf(binding, "inputId"), "error": map[string]any{"code": "upstream_error"},
+		"payload": map[string]any{"inputId": jsondoc.Get(binding, "inputId"), "error": map[string]any{"code": "upstream_error"},
 			"usage": map[string]any{"source": "provider", "modelRequestCount": 1, "inputTokens": 80, "cacheReadTokens": 20, "outputTokens": 5}},
 	}})
 	journal := filepath.Join(directory, "native-events.jsonl")

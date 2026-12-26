@@ -11,6 +11,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeChildRejectsRunnerPermissionChoices(t *testing.T) {
@@ -44,13 +45,13 @@ func TestCursorPermissionAlwaysRestrictsActualMCPServerAndTool(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			objectOrEmpty(request)["provider"] = "cursor"
-			objectOrEmpty(request)["read_only"] = role.readOnly
-			objectOrEmpty(request)["options"] = map[string]any{"force": "true", "trust": "true"}
+			jsondoc.Object(request)["provider"] = "cursor"
+			jsondoc.Object(request)["read_only"] = role.readOnly
+			jsondoc.Object(request)["options"] = map[string]any{"force": "true", "trust": "true"}
 			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 				t.Fatal(err)
 			}
-			path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+			path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 			body, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

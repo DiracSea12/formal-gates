@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 
 	"formal-gates/internal/engine/worker"
 )
@@ -596,7 +596,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(overlay, "current") != "p2" || getOf(overlay, "current_source") != "provisioning-order" {
+	if jsondoc.Get(overlay, "current") != "p2" || jsondoc.Get(overlay, "current_source") != "provisioning-order" {
 		t.Fatalf("provisioning-order = %v", overlay)
 	}
 	want := `{"based_on":"` + base + `","configuration":{"basedOnZCodeBuiltinRevision":"` + base +
@@ -617,7 +617,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(overlay, "current") != "p1" || getOf(overlay, "current_source") != "requested" {
+	if jsondoc.Get(overlay, "current") != "p1" || jsondoc.Get(overlay, "current_source") != "requested" {
 		t.Fatalf("requested = %v", overlay)
 	}
 	// A provider the host has not provisioned is not chosen.
@@ -629,7 +629,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(overlay, "current") != "p2" {
+	if jsondoc.Get(overlay, "current") != "p2" {
 		t.Fatalf("unprovisioned request = %v", overlay)
 	}
 
@@ -643,7 +643,7 @@ func TestZcodeAccountProviderConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(overlay, "current") != "p1" || getOf(overlay, "current_source") != "host-selected-plan" {
+	if jsondoc.Get(overlay, "current") != "p1" || jsondoc.Get(overlay, "current_source") != "host-selected-plan" {
 		t.Fatalf("host-selected-plan = %v", overlay)
 	}
 
@@ -685,7 +685,7 @@ func TestZcodeAccountProvisioningFollowsActiveIdentity(t *testing.T) {
 				if configuration != nil {
 					t.Fatalf("logged-out retained key granted account availability: %v", configuration)
 				}
-			} else if !proofcodec.ValuesEqual(getOf(configuration, "providers"), []any{"p1"}) || !proofcodec.ValuesEqual(getOf(getOf(getOf(getOf(configuration, "configuration"), "providers"), "p1"), "access"), map[string]any{"type": zcodeAccountAccessType, "entitled": true}) {
+			} else if !jsondoc.ValuesEqual(jsondoc.Get(configuration, "providers"), []any{"p1"}) || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(jsondoc.Get(jsondoc.Get(configuration, "configuration"), "providers"), "p1"), "access"), map[string]any{"type": zcodeAccountAccessType, "entitled": true}) {
 				t.Fatalf("current account is missing from the overlay: %v", configuration)
 			}
 		})
@@ -739,7 +739,7 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if configuration == nil || !proofcodec.ValuesEqual(getOf(configuration, "providers"), []any{"p1"}) {
+	if configuration == nil || !jsondoc.ValuesEqual(jsondoc.Get(configuration, "providers"), []any{"p1"}) {
 		t.Fatalf("desktop login is missing from the overlay: %v", configuration)
 	}
 	// The runtime-headers answer spends the same account's credential, from
@@ -752,7 +752,7 @@ func TestZcodeAccountProvisioningFollowsDesktopLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if reply.status != "provider-runtime-headers-applied" ||
-		getOf(getOf(getOf(reply.payload, "result"), "requestAuth"), "apiKey") != "credential-b" {
+		jsondoc.Get(jsondoc.Get(jsondoc.Get(reply.payload, "result"), "requestAuth"), "apiKey") != "credential-b" {
 		t.Fatalf("runtime headers = %v %v", reply, err)
 	}
 	// The request carries no family and no identity entry names the account:
@@ -841,7 +841,7 @@ func zcodeWriteEvidence(t *testing.T, directory, source string, events []string)
 	body := ""
 	if len(events) != 0 {
 		binding := decodeTestJSON(t, source)
-		for _, frame := range zcodeInputFrames(getOf(binding, "sessionId"), getOf(binding, "inputId")) {
+		for _, frame := range zcodeInputFrames(jsondoc.Get(binding, "sessionId"), jsondoc.Get(binding, "inputId")) {
 			body += mustCanonical(t, frame) + "\n"
 		}
 	}
@@ -866,17 +866,17 @@ func TestZcodeMaterializeSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if textOf(receipt["provider"]) != "zcode" || textOf(receipt["identity"]) != "s-1" ||
-		textOf(receipt["native_turn"]) != "t-1" || textOf(receipt["input_id"]) != "in-1" {
+	if jsondoc.Text(receipt["provider"]) != "zcode" || jsondoc.Text(receipt["identity"]) != "s-1" ||
+		jsondoc.Text(receipt["native_turn"]) != "t-1" || jsondoc.Text(receipt["input_id"]) != "in-1" {
 		t.Fatalf("receipt = %v", receipt)
 	}
-	if !proofcodec.ValuesEqual(receipt["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) {
+	if !jsondoc.ValuesEqual(receipt["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) {
 		t.Fatalf("selection = %v", receipt["selection"])
 	}
-	if !proofcodec.ValuesEqual(receipt["usage_evidence"], map[string]any{"inputTokens": jsonNumber("9"), "outputTokens": jsonNumber("2")}) {
+	if !jsondoc.ValuesEqual(receipt["usage_evidence"], map[string]any{"inputTokens": jsonNumber("9"), "outputTokens": jsonNumber("2")}) {
 		t.Fatalf("usage = %v", receipt["usage_evidence"])
 	}
-	if !proofcodec.ValuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) {
+	if !jsondoc.ValuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), worker.ToolCallsFile, nativeToolContextFile))) {
 		t.Fatalf("files = %v", receipt["files"])
 	}
 	if _, err := os.Stat(filepath.Join(directory, "answer.raw.txt")); !os.IsNotExist(err) {
@@ -982,7 +982,7 @@ func TestZcodeReconcileEligibility(t *testing.T) {
 	if err != nil || source["identity"] != "s-1" || source["native_turn"] != "t-1" || source["input_id"] != "in-1" {
 		t.Fatalf("recovered source = %v %v", source, err)
 	}
-	if !proofcodec.ValuesEqual(source["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) || !proofcodec.ValuesEqual(originalProofs, proofsOf(t, directory, names)) {
+	if !jsondoc.ValuesEqual(source["selection"], map[string]any{"model": "ref", "reasoning_effort": "low"}) || !jsondoc.ValuesEqual(originalProofs, proofsOf(t, directory, names)) {
 		t.Fatal("recovery changed original selection or semantic evidence")
 	}
 	if string(readTestFileBytes(t, filepath.Join(directory, "answer.json"))) != `{"status":"PASS","summary":"observed"}` {
@@ -1132,11 +1132,11 @@ func TestZcodeNotificationFilter(t *testing.T) {
 	for _, message := range messages {
 		z.notification(decodeTestJSON(t, message))
 	}
-	if len(z.events) != 1 || textOf(z.events[0]["turnId"]) != "t-1" {
+	if len(z.events) != 1 || jsondoc.Text(z.events[0]["turnId"]) != "t-1" {
 		t.Fatalf("events = %v", z.events)
 	}
 	want := decodeTestJSON(t, messages[1]).(map[string]any)["params"]
-	if !proofcodec.ValuesEqual(z.events[0], want) {
+	if !jsondoc.ValuesEqual(z.events[0], want) {
 		t.Fatalf("buffered event=%v, want %v", z.events[0], want)
 	}
 	if _, err := os.Stat(filepath.Join(directory, "native-events.jsonl")); !os.IsNotExist(err) {
@@ -1253,7 +1253,7 @@ func TestZcodeEventsReleasedUnderLongStream(t *testing.T) {
 	for seq := 1; seq <= events; seq++ {
 		feed(retained, events+seq)
 		if cursor < len(retained.events) {
-			_ = textOf(getOf(retained.events[cursor], "sessionId"))
+			_ = jsondoc.Text(jsondoc.Get(retained.events[cursor], "sessionId"))
 			cursor++
 		}
 	}
@@ -1318,7 +1318,7 @@ func TestZcodeValidateBindingAndVerifySource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proofs := objectOrEmpty(receipt["files"])
+	proofs := jsondoc.Object(receipt["files"])
 	if _, err := verifyNativeSource(directory, map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}, "zcode", ExecutionServices{}); err != nil {
 		t.Fatalf("valid source: %v", err)
 	}

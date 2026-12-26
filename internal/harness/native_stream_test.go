@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestClaudeStreamChecksTheCompletedCommandAfterItsResult(t *testing.T) {
@@ -23,11 +23,11 @@ func TestClaudeStreamChecksTheCompletedCommandAfterItsResult(t *testing.T) {
 		return streamObserve(claudeStream, job, ExecutionServices{})
 	}
 	want, err := observe(result, finished)
-	if err != nil || !proofcodec.ValuesEqual(want["native_result"], result) {
+	if err != nil || !jsondoc.ValuesEqual(want["native_result"], result) {
 		t.Fatalf("lost the original successful result: %v, %v", want, err)
 	}
 	again, err := streamObserve(claudeStream, job, ExecutionServices{})
-	if err != nil || !proofcodec.ValuesEqual(want, again) {
+	if err != nil || !jsondoc.ValuesEqual(want, again) {
 		t.Fatalf("read back a different result: %v, %v", again, err)
 	}
 
@@ -73,7 +73,7 @@ func TestWorkBuddyStreamChecksRepeatedInitializationAfterItsResult(t *testing.T)
 	repeated := maps.Clone(init)
 	repeated["__timestamp"] = "native acknowledgement replay timestamp"
 	saveNativeStreamFrames(t, job, init, result, repeated)
-	if source, err := streamObserve(workbuddyStream, job, ExecutionServices{}); err != nil || !proofcodec.ValuesEqual(source["native_result"], result) {
+	if source, err := streamObserve(workbuddyStream, job, ExecutionServices{}); err != nil || !jsondoc.ValuesEqual(source["native_result"], result) {
 		t.Fatalf("matching initialisation did not preserve the result: %v, %v", source, err)
 	}
 	repeated["model"] = "another model"
@@ -90,7 +90,7 @@ func nativeStreamResultFixture(t *testing.T, adapter streamAdapter) (string, map
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := getOf(request, "workspace")
+	workspace := jsondoc.Get(request, "workspace")
 	const session = "b2dd5f5d-8b6e-40d5-9ded-7239b603e190"
 	init := map[string]any{
 		"type": "system", "subtype": "init", "session_id": session, "cwd": workspace,

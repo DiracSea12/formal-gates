@@ -8,18 +8,18 @@ import (
 	"time"
 
 	"formal-gates/internal/atomicfile"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 const devinNativeCallField = "formal_gates_native_call"
 
 func devinControllerToolCall(ctx context.Context, directory, tool string, _ json.RawMessage, raw json.RawMessage) (json.RawMessage, string, string, error) {
-	value, err := decodeNativeJSON(raw)
+	value, err := jsondoc.Decode(raw)
 	if err != nil {
 		return nil, "", "", err
 	}
-	input := objectOrEmpty(value)
+	input := jsondoc.Object(value)
 	call := nativeSelectionString(input[devinNativeCallField])
 	if call == "" {
 		return nil, "", "", &bindingError{message: "DEVIN_BINDING: controlled tool requires its original native call"}
@@ -32,8 +32,8 @@ func devinControllerToolCall(ctx context.Context, directory, tool string, _ json
 	if err != nil {
 		return nil, "", "", err
 	}
-	session := nativeSelectionString(getOf(identity, "identity"))
-	if session == "" || getOf(source, "sessionId") != session || !proofcodec.ValuesEqual(getOf(source, "workspace"), getOf(request, "workspace")) {
+	session := nativeSelectionString(jsondoc.Get(identity, "identity"))
+	if session == "" || jsondoc.Get(source, "sessionId") != session || !jsondoc.ValuesEqual(jsondoc.Get(source, "workspace"), jsondoc.Get(request, "workspace")) {
 		return nil, "", "", &bindingError{message: "DEVIN_BINDING: controlled tool differs from the original session or workspace"}
 	}
 	for {
@@ -49,7 +49,7 @@ func devinControllerToolCall(ctx context.Context, directory, tool string, _ json
 		}
 		if turn != "" {
 			delete(input, devinNativeCallField)
-			arguments, err := proofcodec.CanonicalBody(input)
+			arguments, err := jsondoc.CanonicalBody(input)
 			return arguments, turn, call, err
 		}
 		// The original ACP tool frame and the MCP request arrive on separate pipes.
@@ -69,14 +69,14 @@ func devinLiveCommandTurn(directory, session, tool, call string, input map[strin
 	var prompt any
 	matched := false
 	err = forEachEventLineReader(bytes.NewReader(host.CompleteTranscriptPrefix(body)), func(line string) error {
-		frame, err := decodeNativeJSON([]byte(line))
+		frame, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			return err
 		}
-		request := getOf(frame, "request")
-		if getOf(request, "method") == "session/prompt" {
-			id := getOf(request, "id")
-			if prompt != nil || id == nil || getOf(getOf(request, "params"), "sessionId") != session {
+		request := jsondoc.Get(frame, "request")
+		if jsondoc.Get(request, "method") == "session/prompt" {
+			id := jsondoc.Get(request, "id")
+			if prompt != nil || id == nil || jsondoc.Get(jsondoc.Get(request, "params"), "sessionId") != session {
 				return &bindingError{message: "DEVIN_BINDING: controlled tool requires the single original session prompt"}
 			}
 			prompt = id
@@ -85,21 +85,21 @@ func devinLiveCommandTurn(directory, session, tool, call string, input map[strin
 		if prompt == nil {
 			return nil
 		}
-		method := getOf(frame, "method")
-		if method == nil && proofcodec.ValuesEqual(getOf(frame, "id"), prompt) {
+		method := jsondoc.Get(frame, "method")
+		if method == nil && jsondoc.ValuesEqual(jsondoc.Get(frame, "id"), prompt) {
 			return &bindingError{message: "DEVIN_BINDING: the original prompt is no longer active"}
 		}
 		if method != "session/update" {
 			return nil
 		}
-		params := getOf(frame, "params")
+		params := jsondoc.Get(frame, "params")
 		update := acpToolUpdate(params)
 		if update["toolCallId"] != call || update["sessionUpdate"] != "tool_call" {
 			return nil
 		}
-		meta := getOf(update, "_meta")
-		if getOf(params, "sessionId") != session || getOf(meta, "cognition.ai/eventType") != "mcp_tool_call" ||
-			getOf(meta, "cognition.ai/toolName") != tool || !proofcodec.ValuesEqual(update["rawInput"], input) {
+		meta := jsondoc.Get(update, "_meta")
+		if jsondoc.Get(params, "sessionId") != session || jsondoc.Get(meta, "cognition.ai/eventType") != "mcp_tool_call" ||
+			jsondoc.Get(meta, "cognition.ai/toolName") != tool || !jsondoc.ValuesEqual(update["rawInput"], input) {
 			return &bindingError{message: "DEVIN_BINDING: controlled tool differs from its original ACP tool call or input"}
 		}
 		matched = true

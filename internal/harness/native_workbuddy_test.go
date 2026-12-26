@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -61,11 +61,11 @@ if (JSON.stringify(args) === JSON.stringify(["config", "get", "autoCompactWindow
 	if err != nil {
 		t.Fatal(err)
 	}
-	if textOf(getOf(launch, "executable")) != node || textOf(getOf(launch, "script")) != script {
+	if jsondoc.Text(jsondoc.Get(launch, "executable")) != node || jsondoc.Text(jsondoc.Get(launch, "script")) != script {
 		t.Fatalf("binding launch = %v, want node + script", launch)
 	}
-	files := objectOrEmpty(getOf(binding, "files"))
-	if getOf(files, node) == nil || getOf(files, script) == nil {
+	files := jsondoc.Object(jsondoc.Get(binding, "files"))
+	if jsondoc.Get(files, node) == nil || jsondoc.Get(files, script) == nil {
 		t.Fatalf("binding file proofs = %v, want node and script", files)
 	}
 	environment := nativeBindingEnvironment(binding)
@@ -272,7 +272,7 @@ func TestWorkBuddyCLIAndDesktopKeepTheirOriginalConfiguration(t *testing.T) {
 			t.Setenv("CODEBUDDY_CONFIG_DIR", t.TempDir())
 			t.Setenv("WORKBUDDY_CONFIG_DIR", t.TempDir())
 			binding, err := NativeBinding("workbuddy", frozen.Values)
-			if err != nil || getOf(getOf(binding, "environment"), "CODEBUDDY_CONFIG_DIR") != cli {
+			if err != nil || jsondoc.Get(jsondoc.Get(binding, "environment"), "CODEBUDDY_CONFIG_DIR") != cli {
 				t.Fatal("issued CLI did not retain its original configuration", binding, err)
 			}
 		})
@@ -286,7 +286,7 @@ func TestWorkBuddyRuntimeArgumentsPreserveCapturedLaunch(t *testing.T) {
 		"executable": "desktop-runtime", "script": "original-cli",
 		"bundle": "original-bundle", "archive": "original-archive",
 	}
-	before, err := proofcodec.CanonicalJSON(launch)
+	before, err := jsondoc.CanonicalJSON(launch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestWorkBuddyRuntimeArgumentsPreserveCapturedLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		argv, workspace, err := workbuddyArguments(request, directory, objectOrEmpty(dispatch.binding["launch"]), dispatch.workspace, dispatch.environment, "prompt")
+		argv, workspace, err := workbuddyArguments(request, directory, jsondoc.Object(dispatch.binding["launch"]), dispatch.workspace, dispatch.environment, "prompt")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,7 +323,7 @@ func TestWorkBuddyRuntimeArgumentsPreserveCapturedLaunch(t *testing.T) {
 		}
 		sessions[identity] = true
 	}
-	after, err := proofcodec.CanonicalJSON(launch)
+	after, err := jsondoc.CanonicalJSON(launch)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("runtime arguments changed captured host identity: before=%s after=%s err=%v", before, after, err)
 	}
@@ -337,8 +337,8 @@ func TestWorkBuddyCompletedSourceRecoveryReleasesInvocationWorkspace(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			objectOrEmpty(request)["provider"] = "workbuddy"
-			objectOrEmpty(request)["binding"] = map[string]any{
+			jsondoc.Object(request)["provider"] = "workbuddy"
+			jsondoc.Object(request)["binding"] = map[string]any{
 				"launch":      map[string]any{"executable": "original-runtime", "script": "original-cli", "archive": "original-archive"},
 				"environment": map[string]any{"CODEBUDDY_CONFIG_DIR": t.TempDir()},
 			}
@@ -357,7 +357,7 @@ func TestWorkBuddyCompletedSourceRecoveryReleasesInvocationWorkspace(t *testing.
 			t.Cleanup(func() { workbuddyCleanup(workspace) })
 			peerSubmitSemantics(directory, map[string]any{"done": true})
 			process := map[string]any{"exit_code": 0, "error": ""}
-			sourceRecord := map[string]any{"sessionId": "recovered-session", "workspace": getOf(request, "workspace"), "nativeWorkspace": workspace, "selection": map[string]any{"model": nil, "reasoning_effort": nil}, "process": process}
+			sourceRecord := map[string]any{"sessionId": "recovered-session", "workspace": jsondoc.Get(request, "workspace"), "nativeWorkspace": workspace, "selection": map[string]any{"model": nil, "reasoning_effort": nil}, "process": process}
 			if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), sourceRecord); err != nil {
 				t.Fatal(err)
 			}
@@ -376,10 +376,10 @@ func TestWorkBuddyCompletedSourceRecoveryReleasesInvocationWorkspace(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if observed["transcript"] != nil || getOf(getOf(observed, "usage_evidence"), "unavailableReason") != "workbuddy native usage record unavailable" {
+			if observed["transcript"] != nil || jsondoc.Get(jsondoc.Get(observed, "usage_evidence"), "unavailableReason") != "workbuddy native usage record unavailable" {
 				t.Fatal("missing native usage changed its original availability", observed)
 			}
-			original, err := proofcodec.CanonicalBody(observed)
+			original, err := jsondoc.CanonicalBody(observed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -393,7 +393,7 @@ func TestWorkBuddyCompletedSourceRecoveryReleasesInvocationWorkspace(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !proofcodec.ValuesEqual(source, observed) {
+				if !jsondoc.ValuesEqual(source, observed) {
 					t.Fatal("recovery changed original source", source)
 				}
 				if actual := readTestFileBytes(t, filepath.Join(directory, "source.json")); !bytes.Equal(actual, original) {

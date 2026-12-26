@@ -8,7 +8,7 @@ import (
 	"formal-gates/internal/app"
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func TestHostControlRequestWindowContainsOnlyTitleAndSummary(t *testing.T) {
@@ -19,7 +19,7 @@ func TestHostControlRequestWindowContainsOnlyTitleAndSummary(t *testing.T) {
 	called := false
 	confirm := hostControlConfirmation(IO{Application: testDependencies(), Services: testExecutionServices(), confirmation: func(value any) error {
 		called = true
-		form, ok := value.(*harness.Form)
+		form, ok := value.(*mcp.Form)
 		if !ok {
 			t.Fatal("request confirmation is not a native form", value)
 		}

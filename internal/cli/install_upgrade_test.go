@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,6 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/coordination"
-	"formal-gates/internal/harness"
 )
 
 func TestInstallationConfirmationReadsProjectConversation(t *testing.T) {
@@ -70,7 +70,7 @@ func TestInstallationConfirmationReadsProjectConversation(t *testing.T) {
 		t.Fatalf("installation did not use the displayed project conversation: forms=%d err=%v", forms, err)
 	}
 	streams.nativeForm = func(value any) error {
-		value.(*harness.Form).Action = "cancel"
+		value.(*mcp.Form).Action = "cancel"
 		return errors.New("host closed the form")
 	}
 	if _, err := confirmInstallUpgrade(streams, root, position, false); !errors.Is(err, errUserControlCancelled) || strings.Contains(err.Error(), "host closed the form") {

@@ -4,8 +4,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,7 +132,7 @@ func fakeMCPService() {
 	display := func(id json.RawMessage, session, receipt string) {
 		key := "display:" + string(id)
 		displays[key] = id
-		send(map[string]any{"id": key, "method": harness.NativeConfirmationDisplay, "params": map[string]any{
+		send(map[string]any{"id": key, "method": mcp.NativeConfirmationDisplay, "params": map[string]any{
 			"session": session, "receipt": receipt, "body": "完整正文。\n\n下一段。",
 		}})
 	}
@@ -202,7 +203,7 @@ func fakeMCPService() {
 				}
 			}
 			_ = json.Unmarshal(frame.Params, &init)
-			if capability := init.Capabilities.Experimental[harness.NativeConfirmationDisplay]; capability.Provider == host.DeepSeek && capability.Version == 2 {
+			if capability := init.Capabilities.Experimental[mcp.NativeConfirmationDisplay]; capability.Provider == host.DeepSeek && capability.Version == 2 {
 				log("NATIVE_DISPLAY advertised")
 			}
 			ping("ping-initialize", func() {
@@ -302,7 +303,7 @@ func fakeMCPService() {
 					Arguments json.RawMessage `json:"arguments"`
 				}
 				_ = json.Unmarshal(frame.Params, &original)
-				if err := harness.StrictDecode(original.Arguments, &struct{}{}); err != nil {
+				if err := jsondoc.StrictDecode(original.Arguments, &struct{}{}); err != nil {
 					fail(frame.ID, err.Error())
 					continue
 				}

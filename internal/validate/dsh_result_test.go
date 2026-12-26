@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"testing"
 
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func init() {
@@ -49,7 +49,7 @@ func dshResultPeer() {
 	for _, name := range []string{"worker", "ordinary"} {
 		tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"root": map[string]any{"type": "string"}}}})
 	}
-	code := harness.ServeToolsWithContext(context.Background(), io.TeeReader(os.Stdin, input), io.MultiWriter(output, os.Stdout), os.Stderr, tools, func(_ context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
+	code := mcp.ServeToolsWithContext(context.Background(), io.TeeReader(os.Stdin, input), io.MultiWriter(output, os.Stdout), os.Stderr, tools, func(_ context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
 		var args struct{ Operation, Token, Outcome, Root string }
 		var meta struct {
 			CallID string `json:"formal-gates/call-id"`
@@ -67,9 +67,9 @@ func dshResultPeer() {
 		}
 		reply := dshResultReply{Operation: args.Operation, Token: args.Token, Caller: meta.Owner.Session, Submitted: args.Operation == "submit" && args.Outcome == "success", UserReply: map[string]any{"requestId": "question-" + args.Token, "choice": args.Outcome, "reason": "  原话\n保留空白  ", "accepted": args.Outcome == "success"}}
 		if args.Outcome == "error" {
-			return harness.MCPToolResult{Program: reply}, fmt.Errorf("original %s failure for %s", args.Operation, args.Token)
+			return mcp.ToolResult{Program: reply}, fmt.Errorf("original %s failure for %s", args.Operation, args.Token)
 		}
-		return harness.MCPToolResult{Text: "Original " + args.Operation + " response for " + args.Token, Program: reply}, nil
+		return mcp.ToolResult{Text: "Original " + args.Operation + " response for " + args.Token, Program: reply}, nil
 	}, nil, nil)
 	if code != 0 {
 		os.Exit(code)

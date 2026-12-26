@@ -14,7 +14,7 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -182,7 +182,7 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.(harness.MCPToolResult).Text
+		return result.(mcp.ToolResult).Text
 	}
 	recordConfirmationProof(t, project, *caller, "select_intake", selectIntake())
 	if forms != 0 {
@@ -218,7 +218,7 @@ func TestPublicStartupRequiresIndependentIntakeSelection(t *testing.T) {
 }
 
 func acceptIntakeForm(value any) error {
-	form, ok := value.(*harness.Form)
+	form, ok := value.(*mcp.Form)
 	if !ok {
 		return fmt.Errorf("expected an intake selection form, got %T", value)
 	}

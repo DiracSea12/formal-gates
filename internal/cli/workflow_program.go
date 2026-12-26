@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 const (
@@ -34,9 +34,9 @@ type workflowProgramCall struct {
 
 // workflowProgramReply reads the reply of the program that ran a call. A
 // failure keeps the facts its reply carries.
-func workflowProgramReply(raw json.RawMessage, err error) (harness.MCPToolResult, error) {
+func workflowProgramReply(raw json.RawMessage, err error) (mcp.ToolResult, error) {
 	if err != nil {
-		return harness.MCPToolResult{}, err
+		return mcp.ToolResult{}, err
 	}
 	var result struct {
 		Content []struct {
@@ -47,9 +47,9 @@ func workflowProgramReply(raw json.RawMessage, err error) (harness.MCPToolResult
 		IsError    bool            `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return harness.MCPToolResult{}, err
+		return mcp.ToolResult{}, err
 	}
-	reply := harness.MCPToolResult{Metadata: result.Metadata}
+	reply := mcp.ToolResult{Metadata: result.Metadata}
 	for _, part := range result.Content {
 		reply.Text += part.Text
 	}
@@ -64,7 +64,7 @@ func workflowProgramReply(raw json.RawMessage, err error) (harness.MCPToolResult
 	return reply, nil
 }
 
-func workflowProgramRelaysDisplay(channel *harness.HostChannel) bool {
+func workflowProgramRelaysDisplay(channel *mcp.HostChannel) bool {
 	var params map[string]json.RawMessage
 	return json.Unmarshal(channel.Initialization(), &params) == nil &&
 		string(params[workflowProgramDisplayRelay]) == "true"
@@ -80,7 +80,7 @@ type workflowProgramOwner struct {
 // another serve. A replaced image stays attached while it owns work.
 type workflowPrograms struct {
 	ctx          context.Context
-	channel      *harness.HostChannel
+	channel      *mcp.HostChannel
 	hostProcess  int
 	diagnostics  io.Writer
 	root, target string
@@ -353,7 +353,7 @@ func (p *workflowProgram) read(output io.Reader) {
 				response := map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": value}
 				if err != nil {
 					delete(response, "result")
-					response["error"] = harness.ForwardedHostError(err)
+					response["error"] = mcp.ForwardedHostError(err)
 				}
 				_ = p.send(response)
 			}(frame)

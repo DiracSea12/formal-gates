@@ -15,6 +15,8 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func sourceExecutionFixture(directory string) workflow.ExecutionRef {
@@ -27,7 +29,7 @@ func sourceRefFixture(t *testing.T, directory string, ref workflow.ExecutionRef,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return workflow.WorkerSourceRef{Execution: ref, Directory: directory, RequestDigest: "sha256:" + textOf(proof["sha256"]), Reference: handle, ToolCalls: true}
+	return workflow.WorkerSourceRef{Execution: ref, Directory: directory, RequestDigest: "sha256:" + jsondoc.Text(proof["sha256"]), Reference: handle, ToolCalls: true}
 }
 
 func sourceContextFixture(t *testing.T, refs ...workflow.WorkerSourceRef) *nativeWorkspaceTools {
@@ -38,9 +40,9 @@ func sourceContextFixture(t *testing.T, refs ...workflow.WorkerSourceRef) *nativ
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
-	reference := objectOrEmpty(getOf(getOf(request, "engine"), "workerMaterial"))
-	materialPath := textOf(reference["path"])
+	request := jsondoc.Object(value)
+	reference := jsondoc.Object(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"))
+	materialPath := jsondoc.Text(reference["path"])
 	var material worker.Material
 	if err := json.Unmarshal(readBytes(t, materialPath), &material); err != nil {
 		t.Fatal(err)
@@ -115,7 +117,7 @@ func TestWorkerContextReadsOriginalInputAndPublicCallRecords(t *testing.T) {
 	appendCall("before-input", `{"cmd":"check original"}`, "tests=5 pass=5 exit=0")
 	appendCommand(0)
 	requestValue, _ := readJSONFile(filepath.Join(directory, "native-request.json"))
-	request := objectOrEmpty(requestValue)
+	request := jsondoc.Object(requestValue)
 	request["provider"] = "codex"
 	materialPath := filepath.Join(directory, "material.json")
 	material := worker.Material{Input: workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.review.worker.v3", Provider: "codex", Pending: workflow.PendingAction{ActionID: "source-action", AttemptID: ref.AttemptID}, Review: &workflow.WorkerReviewInput{Action: review.ProductReview, RequirementRevision: "confirmed"}}, ReadOnly: true}
@@ -133,7 +135,7 @@ func TestWorkerContextReadsOriginalInputAndPublicCallRecords(t *testing.T) {
 	answerCalls := 0
 	if _, err := InvokeHostWorkerInput(t.Context(), directory, host.Call{Session: session, CallID: "question"}, question, func(value any) error {
 		answerCalls++
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		form.RequestID, form.Action, form.HostAction = "original-question", "accept", "accept"
 		form.Content, form.RawContent = json.RawMessage(`{"demoText":"North dock"}`), json.RawMessage(`{"demoText":"North dock"}`)
 		return nil
@@ -153,7 +155,7 @@ func TestWorkerContextReadsOriginalInputAndPublicCallRecords(t *testing.T) {
 	}
 	privateJSON, _ := json.Marshal(map[string]any{"status": "fulfilled", "value": privateResult})
 	structuredJSON, _ := json.Marshal(privateResult["structuredContent"])
-	for i, text := range []string{string(privateJSON), "Original context reply:\n" + string(privateJSON), "Context body:\n" + getOf(listOf(privateResult["content"])[0], "text").(string) + "\nEnd of context", string(structuredJSON), "Original structured reply:\n" + string(structuredJSON)} {
+	for i, text := range []string{string(privateJSON), "Original context reply:\n" + string(privateJSON), "Context body:\n" + jsondoc.Get(jsondoc.List(privateResult["content"])[0], "text").(string) + "\nEnd of context", string(structuredJSON), "Original structured reply:\n" + string(structuredJSON)} {
 		appendWrapper(fmt.Sprintf("private-wrapper-%d", i+1), "await tools.worker(...)", []any{map[string]any{"type": "input_text", "text": text}})
 	}
 	ack := map[string]any{"content": []any{map[string]any{"type": "text", "text": `{"fact":63,"submitted":true}`}}, "isError": false}
@@ -179,8 +181,8 @@ func TestWorkerContextReadsOriginalInputAndPublicCallRecords(t *testing.T) {
 		if err := json.Unmarshal([]byte(joined), &original); err != nil {
 			t.Fatal(err)
 		}
-		form := getOf(original["result"], "form")
-		if getOf(form, "Action") != "accept" || getOf(form, "HostAction") != "accept" || getOf(getOf(form, "Content"), "note") != nil {
+		form := jsondoc.Get(original["result"], "form")
+		if jsondoc.Get(form, "Action") != "accept" || jsondoc.Get(form, "HostAction") != "accept" || jsondoc.Get(jsondoc.Get(form, "Content"), "note") != nil {
 			t.Fatal("answer action or absent optional note changed", original)
 		}
 		return original
@@ -249,7 +251,7 @@ func TestWorkerContextReadsOriginalInputAndPublicCallRecords(t *testing.T) {
 	if err := json.Unmarshal(frozenSource, &invalidSource); err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(getOf(invalidSource, "files"))[worker.ToolCallsFile] = map[string]any{"sha256": "different-original-proof", "bytes": 1}
+	jsondoc.Object(jsondoc.Get(invalidSource, "files"))[worker.ToolCallsFile] = map[string]any{"sha256": "different-original-proof", "bytes": 1}
 	if err := writeAtomicJSON(filepath.Join(directory, "source.json"), invalidSource); err != nil {
 		t.Fatal(err)
 	}
@@ -281,10 +283,10 @@ func TestWorkerContextReadsRunnerManagedCallAndDeliveredAnswer(t *testing.T) {
 	directory := tools.directory
 	ref := sourceExecutionFixture(directory)
 	requestValue, _ := readJSONFile(filepath.Join(directory, "native-request.json"))
-	request := objectOrEmpty(requestValue)
+	request := jsondoc.Object(requestValue)
 	request["provider"] = "claude"
 	request["binding"] = map[string]any{"provider": "claude", "files": map[string]any{}}
-	objectOrEmpty(request["engine"])["execution"] = ref
+	jsondoc.Object(request["engine"])["execution"] = ref
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -306,14 +308,14 @@ func TestWorkerContextReadsRunnerManagedCallAndDeliveredAnswer(t *testing.T) {
 	if err != nil || len(pending) != 2 {
 		t.Fatal("missing original permission or input", pending, err)
 	}
-	candidate, err := prepareNativeAnswerTest(t, nativeHeldQuestion{Directory: directory, Record: objectOrEmpty(pending[1])}, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1}}}})
+	candidate, err := prepareNativeAnswerTest(t, nativeHeldQuestion{Directory: directory, Record: jsondoc.Object(pending[1])}, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := submitNativeAnswer(candidate, "original-runner"); err != nil || !client.deliverOneAnswer() {
 		t.Fatal("runner answer was not actually sent", err)
 	}
-	if reply := getOf(getOf(decodeTestJSON(t, sent.String()), "response"), "response"); getOf(reply, "behavior") != "allow" || getOf(getOf(getOf(reply, "updatedInput"), "answers"), "Runner label?") != "East pier" {
+	if reply := jsondoc.Get(jsondoc.Get(decodeTestJSON(t, sent.String()), "response"), "response"); jsondoc.Get(reply, "behavior") != "allow" || jsondoc.Get(jsondoc.Get(jsondoc.Get(reply, "updatedInput"), "answers"), "Runner label?") != "East pier" {
 		t.Fatal("sender did not preserve this runner's distinct answer", sent.String())
 	}
 	raw := json.RawMessage(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workspace","arguments":{"action":"create","name":"runner.txt","content":"runner payload"}}}`)

@@ -20,6 +20,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"golang.org/x/sys/windows"
@@ -167,7 +168,7 @@ func TestWorkflowTerminalConsole(t *testing.T) {
 			}()
 			streams := IO{Context: ctx, Stdin: input, Stderr: output, terminal: session}
 			session.pending = []uv.Event{uv.PasteEvent{Content: "2\nnote-" + tc.name + "\n"}}
-			form := harness.ConfirmationForm("Decision " + tc.name)
+			form := mcp.ConfirmationForm("Decision " + tc.name)
 			action, note, err := workflowConfirmationAnswer(&form, readTerminalWorkflowForm(streams, &form, []string{"reason"}))
 			if err != nil || action != "decline" || note != "note-"+tc.name {
 				t.Fatal("changed confirmation input", err, action, note)
@@ -438,7 +439,7 @@ func checkTerminalChildForms(t *testing.T, streams IO) {
 	}
 	confirmed := make(chan error, 1)
 	go func() { confirmed <- confirmTerminalChoice(streams, "Next child") }()
-	form := harness.Form{Message: "First child", RequestedSchema: map[string]any{
+	form := mcp.Form{Message: "First child", RequestedSchema: map[string]any{
 		"properties": map[string]any{
 			"choice": map[string]any{"type": "string", "title": "范围", "enum": []string{"here", "other"}, "enumNames": []string{"当前", "其他"}},
 			"reason": map[string]any{"type": "string", "title": "理由", "description": "简要说明"},
@@ -458,7 +459,7 @@ func checkTerminalChildForms(t *testing.T, streams IO) {
 	if err := <-confirmed; err != nil {
 		t.Fatal("lost the next child's confirmation", err)
 	}
-	cancel := harness.ConfirmationForm("Cancel")
+	cancel := mcp.ConfirmationForm("Cancel")
 	if err := readTerminalWorkflowForm(streams, &cancel, []string{"reason"}); !errors.Is(err, errUserControlCancelled) || cancel.Action != "cancel" {
 		t.Fatal("lost cancellation", err, cancel.Action)
 	}

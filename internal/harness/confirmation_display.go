@@ -3,15 +3,18 @@ package harness
 import (
 	"fmt"
 	"strings"
+
+	"formal-gates/internal/jsondoc"
 )
 
-func confirmationMessage(candidate NativeAnswerCandidate) string {
+// ConfirmationMessage states the decision and the operation it permits.
+func (candidate NativeAnswerCandidate) ConfirmationMessage() string {
 	record := candidate.Pending
 	decision := "取消"
 	if !candidate.Selection.Cancel {
 		choice := candidate.Selection.Choice
 		option, _ := nativeOption(record["options"], choice)
-		decision = textOf(nativeOptionLabel(option, choice))
+		decision = jsondoc.Text(nativeOptionLabel(option, choice))
 	}
 	request := "提交权限决定「" + decision + "」（请求 " + strings.Join(strings.Fields(fmt.Sprint(record["request_id"])), " ") + "）"
 	projection, err := readNativeInteractionProjection(candidate.Directory, record)
@@ -45,7 +48,7 @@ func confirmationMessage(candidate NativeAnswerCandidate) string {
 
 func nativePermissionField(input any, keys ...string) string {
 	for _, key := range keys {
-		if text := strings.TrimSpace(nativeSelectionString(getOf(input, key))); text != "" {
+		if text := strings.TrimSpace(nativeSelectionString(jsondoc.Get(input, key))); text != "" {
 			return text
 		}
 	}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func TestClaudePermissionSemanticPeer(t *testing.T) {
@@ -115,8 +117,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 			wait(func() bool {
 				records, _ := readNativePendings(job)
 				for _, r := range records {
-					if getOf(r, "request_id") == "original-permission" && getOf(r, "status") == "pending" {
-						pending = objectOrEmpty(r)
+					if jsondoc.Get(r, "request_id") == "original-permission" && jsondoc.Get(r, "status") == "pending" {
+						pending = jsondoc.Object(r)
 						return true
 					}
 				}
@@ -135,7 +137,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				wait(func() bool {
 					records, _ := readNativePendings(job)
 					for _, r := range records {
-						if getOf(r, "request_id") == "original-permission" && getOf(r, "status") == "invalidated" {
+						if jsondoc.Get(r, "request_id") == "original-permission" && jsondoc.Get(r, "status") == "invalidated" {
 							return true
 						}
 					}
@@ -222,7 +224,7 @@ func TestClaudeBusinessQuestionCannotBecomePermission(t *testing.T) {
 	if err != nil || len(records) != 1 {
 		t.Fatal(records, err)
 	}
-	if nativeTestProjection(t, f.job, objectOrEmpty(records[0])).permission {
+	if nativeTestProjection(t, f.job, jsondoc.Object(records[0])).permission {
 		t.Fatal("business question became ordinary permission")
 	}
 }
@@ -236,7 +238,7 @@ func TestClaudeWithdrawalPreservesAnotherOriginalPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	records, err := readNativePendings(client.directory)
-	if err != nil || len(records) != 2 || getOf(records[0], "status") != "invalidated" || getOf(records[1], "status") != "pending" || getOf(records[1], "tool_use_id") != "other-tool" {
+	if err != nil || len(records) != 2 || jsondoc.Get(records[0], "status") != "invalidated" || jsondoc.Get(records[1], "status") != "pending" || jsondoc.Get(records[1], "tool_use_id") != "other-tool" {
 		t.Fatal("withdrawal changed another original pending request", records, err)
 	}
 }

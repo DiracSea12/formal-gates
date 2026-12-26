@@ -10,8 +10,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 const workflowCancelledText = "用户已取消，决定未提交，原待办保留。需要作答时用原参数再次执行，会重新打开表单。"
@@ -219,7 +219,7 @@ func workflowReviewInvalidation(candidate app.ControlCandidate) string {
 	return ""
 }
 
-func workflowUserFormResponse(streams IO, original app.ControlCandidate, form *harness.Form) error {
+func workflowUserFormResponse(streams IO, original app.ControlCandidate, form *mcp.Form) error {
 	err := workflowInteractionConfirmation(streams, streams.nativeForm)(form)
 	if captureErr := captureWorkflowFormResponse(streams, original, form, err); captureErr != nil {
 		return errors.Join(err, captureErr)

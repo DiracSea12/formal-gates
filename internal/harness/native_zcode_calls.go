@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func zcodeNativeCalls(directory, identity string) ([]host.InvocationToolCall, error) {
@@ -14,8 +14,8 @@ func zcodeNativeCalls(directory, identity string) ([]host.InvocationToolCall, er
 	if err != nil {
 		return nil, err
 	}
-	inputID, _ := getOf(binding, "inputId").(string)
-	if getOf(binding, "sessionId") != identity || inputID == "" {
+	inputID, _ := jsondoc.Get(binding, "inputId").(string)
+	if jsondoc.Get(binding, "sessionId") != identity || inputID == "" {
 		return nil, fmt.Errorf("ZCode tool source input/session differs from its original start")
 	}
 	turn, err := zcodeObservedTurn(directory, binding)
@@ -33,7 +33,7 @@ func zcodeNativeCalls(directory, identity string) ([]host.InvocationToolCall, er
 	lastSeq := int64(-1)
 	err = forEachNativeEvent(directory, func(frame any) error {
 		event := zcodeRootEvent(frame, identity)
-		if event == nil || turn.turn == "" || !proofcodec.ValuesEqual(event["turnId"], turn.turn) {
+		if event == nil || turn.turn == "" || !jsondoc.ValuesEqual(event["turnId"], turn.turn) {
 			return nil
 		}
 		seq, ok := zcodeRevision(event["seq"])
@@ -41,7 +41,7 @@ func zcodeNativeCalls(directory, identity string) ([]host.InvocationToolCall, er
 			return nil
 		}
 		lastSeq = seq
-		payload := objectOrEmpty(event["payload"])
+		payload := jsondoc.Object(event["payload"])
 		streamed := event["type"] == "model.streaming" && payload["kind"] == "tool_call"
 		if !streamed && event["type"] != "tool.updated" {
 			return nil

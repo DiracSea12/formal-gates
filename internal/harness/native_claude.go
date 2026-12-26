@@ -21,8 +21,8 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var claudeNative = nativeImplementation{
@@ -123,7 +123,7 @@ func claudeProgram(native map[string]string) (nativeFound, error) {
 func claudeBind(native map[string]string, binding map[string]any) error {
 	// Claude resolves its default configuration from the bound user home.
 	if vcs.SamePath(filepath.Join(native["claudeHome"], claudeConfigRoot.directory), native[claudeConfigRoot.name]) {
-		objectOrEmpty(binding["environment"])[claudeConfigRoot.variable] = ""
+		jsondoc.Object(binding["environment"])[claudeConfigRoot.variable] = ""
 	}
 	return nil
 }
@@ -140,9 +140,9 @@ func claudeCheckSelection(request any, selection map[string]any) error {
 		return err
 	}
 	if requestOption(request, "autoCompactWindow") != "" {
-		state := getOf(selection, "auto_compact_state")
-		window, err := strconv.ParseFloat(textOf(getOf(state, "effective_window")), 64)
-		if err != nil || window <= 0 || nativeSelectionString(getOf(state, "source")) == "" {
+		state := jsondoc.Get(selection, "auto_compact_state")
+		window, err := strconv.ParseFloat(jsondoc.Text(jsondoc.Get(state, "effective_window")), 64)
+		if err != nil || window <= 0 || nativeSelectionString(jsondoc.Get(state, "source")) == "" {
 			return &blockedError{message: "CLAUDE_CONFIG: native auto-compaction state is missing"}
 		}
 	}
@@ -150,27 +150,27 @@ func claudeCheckSelection(request any, selection map[string]any) error {
 }
 
 func claudeCheckEffort(request, applied any) error {
-	if effort := claudeRequestedEffort(request); effort != "" && !proofcodec.ValuesEqual(applied, effort) {
+	if effort := claudeRequestedEffort(request); effort != "" && !jsondoc.ValuesEqual(applied, effort) {
 		return &blockedError{message: "CLAUDE_CONFIG: effort selection was not applied"}
 	}
 	return nil
 }
 
 func claudeAppliedEffort(settings any) string {
-	return nativeSelectionString(getOf(getOf(settings, "applied"), "effort"))
+	return nativeSelectionString(jsondoc.Get(jsondoc.Get(settings, "applied"), "effort"))
 }
 
 var claudeStream = streamAdapter{provider: "claude", prefix: "CLAUDE", capture: claudePaths.capture, probe: claudeProbe, selectionOptions: claudeSelectionOptions, arguments: claudeArguments, selection: claudeSelection, checkSelection: claudeCheckSelection, checkResult: claudeCheckResult, prepareInput: claudePrepareInput, hooks: claudeStreamHooks, interaction: claudeHoldPermission, afterTerminal: claudeCompletedLifecycle, readFrames: claudeReadFrames}
 
 func claudeSelection(request, event any) map[string]any {
-	if requestOption(request, "autoCompactWindow") != "" && getOf(event, "type") == "autocompact_state" {
-		return map[string]any{"auto_compact_state": getOf(event, "value")}
+	if requestOption(request, "autoCompactWindow") != "" && jsondoc.Get(event, "type") == "autocompact_state" {
+		return map[string]any{"auto_compact_state": jsondoc.Get(event, "value")}
 	}
 	selection := streamSelection(request, event)
 	if claudeRequestedEffort(request) != "" {
-		response := getOf(event, "response")
-		if getOf(event, "type") == "control_response" && getOf(response, "subtype") == "success" && getOf(response, "request_id") == nativeSettingsControl {
-			return map[string]any{"reasoning_effort": claudeAppliedEffort(getOf(response, "response"))}
+		response := jsondoc.Get(event, "response")
+		if jsondoc.Get(event, "type") == "control_response" && jsondoc.Get(response, "subtype") == "success" && jsondoc.Get(response, "request_id") == nativeSettingsControl {
+			return map[string]any{"reasoning_effort": claudeAppliedEffort(jsondoc.Get(response, "response"))}
 		}
 		if selection["reasoning_effort"] == nil {
 			delete(selection, "reasoning_effort")
@@ -187,11 +187,11 @@ func claudeCheckFastMode(request, response any) error {
 	if mode == "" {
 		return nil
 	}
-	state := nativeSelectionString(getOf(response, "fast_mode_state"))
+	state := nativeSelectionString(jsondoc.Get(response, "fast_mode_state"))
 	if mode == "off" && state == "off" || mode == "on" && (state == "on" || state == "cooldown") {
 		return nil
 	}
-	return &blockedError{message: fmt.Sprintf("CLAUDE_CONFIG: fast mode %s was not applied (state=%s, reason=%s)", mode, state, nativeSelectionString(getOf(response, "fast_mode_disabled_reason")))}
+	return &blockedError{message: fmt.Sprintf("CLAUDE_CONFIG: fast mode %s was not applied (state=%s, reason=%s)", mode, state, nativeSelectionString(jsondoc.Get(response, "fast_mode_disabled_reason")))}
 }
 
 func claudeSelectionOptions(launch map[string]any, workspace, directory string, environment map[string]string) (host.SelectionCatalogue, error) {
@@ -209,29 +209,29 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 	if err != nil {
 		return catalogue, err
 	}
-	effective := getOf(settings, "effective")
-	applied := getOf(settings, "applied")
-	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(getOf(applied, "model")), Effort: claudeAppliedEffort(settings)}
+	effective := jsondoc.Get(settings, "effective")
+	applied := jsondoc.Get(settings, "applied")
+	catalogue.Current = host.ModelSelection{Model: nativeSelectionString(jsondoc.Get(applied, "model")), Effort: claudeAppliedEffort(settings)}
 	if catalogue.Current.Model == "" {
-		catalogue.Current.Model = nativeSelectionString(getOf(effective, "model"))
+		catalogue.Current.Model = nativeSelectionString(jsondoc.Get(effective, "model"))
 	}
 	if catalogue.Current.Effort == "" {
-		catalogue.Current.Effort = nativeSelectionString(getOf(effective, "effortLevel"))
+		catalogue.Current.Effort = nativeSelectionString(jsondoc.Get(effective, "effortLevel"))
 	}
 	modelValue := func(entry any) string {
-		value := nativeSelectionString(getOf(entry, "resolvedModel"))
+		value := nativeSelectionString(jsondoc.Get(entry, "resolvedModel"))
 		if value == "" {
-			value = nativeSelectionString(getOf(entry, "value"))
+			value = nativeSelectionString(jsondoc.Get(entry, "value"))
 		}
 		return value
 	}
-	entries := listOf(getOf(initialized, "models"))
+	entries := jsondoc.List(jsondoc.Get(initialized, "models"))
 	for _, entry := range entries {
 		value := modelValue(entry)
-		if catalogue.Current.Model == "" && getOf(entry, "value") == "default" {
+		if catalogue.Current.Model == "" && jsondoc.Get(entry, "value") == "default" {
 			catalogue.Current.Model = value
 		}
-		if getOf(entry, "value") == catalogue.Current.Model {
+		if jsondoc.Get(entry, "value") == catalogue.Current.Model {
 			catalogue.Current.Model = value
 		}
 	}
@@ -242,10 +242,10 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 			continue
 		}
 		seen[value] = true
-		option := host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "displayName"))}
-		if getOf(entry, "supportsFastMode") == true {
+		option := host.ModelOption{Value: value, Label: nativeSelectionString(jsondoc.Get(entry, "displayName"))}
+		if jsondoc.Get(entry, "supportsFastMode") == true {
 			mode := "off"
-			if getOf(effective, "fastMode") == true {
+			if jsondoc.Get(effective, "fastMode") == true {
 				mode = "on"
 			}
 			option.Options = []host.SelectionOption{{ID: "fast_mode", Label: "速度", Kind: "select", Current: mode, Choices: []host.SelectionOptionValue{{Value: "off", Label: "标准"}, {Value: "on", Label: "快速"}}}}
@@ -255,8 +255,8 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 			}
 		}
 
-		option.Efforts = nativeStringValues(getOf(entry, "supportedEffortLevels"), "")
-		if getOf(entry, "supportsEffort") == false {
+		option.Efforts = jsondoc.Strings(jsondoc.Get(entry, "supportedEffortLevels"), "")
+		if jsondoc.Get(entry, "supportsEffort") == false {
 			option.Efforts = []string{}
 		}
 		if value == catalogue.Current.Model {
@@ -268,8 +268,8 @@ func claudeSelectionOptions(launch map[string]any, workspace, directory string, 
 	catalogue.Default.Model = catalogue.Current.Model
 	catalogue.Default.Effort = catalogue.Current.Effort
 	catalogue.Options = []host.SelectionOption{{ID: "autoCompactWindow", Label: fmt.Sprintf("自动压缩阈值（auto 或 %d–%d）", claudeAutoCompactMin, claudeAutoCompactMax), Kind: "text"}}
-	if window := getOf(effective, "autoCompactWindow"); window != nil {
-		value := textOf(window)
+	if window := jsondoc.Get(effective, "autoCompactWindow"); window != nil {
+		value := jsondoc.Text(window)
 		catalogue.Options[0].Current = value
 		if catalogue.Current.Options == nil {
 			catalogue.Current.Options = map[string]string{}
@@ -316,7 +316,7 @@ func claudePrecheckFastMode(request any, directory string) error {
 	if model := claudeRequestedModel(request); model != "" {
 		args = append(args, "--model", model)
 	}
-	client, err := nativeSelectionControl(objectOrEmpty(getOf(binding, "launch")), nativeSelectionString(getOf(request, "workspace")), directory, nativeBindingEnvironment(binding), args...)
+	client, err := nativeSelectionControl(jsondoc.Object(jsondoc.Get(binding, "launch")), nativeSelectionString(jsondoc.Get(request, "workspace")), directory, nativeBindingEnvironment(binding), args...)
 	if err != nil {
 		return err
 	}
@@ -333,7 +333,7 @@ func claudeObserve(directory string, services ExecutionServices) (map[string]any
 }
 
 func claudeProbe(launch map[string]any, workspace string, environment map[string]string) (map[string]any, error) {
-	executable, _ := getOf(launch, "executable").(string)
+	executable, _ := jsondoc.Get(launch, "executable").(string)
 	command := nativeCommand(nativeArgv(launch, "--version"), workspace, environment)
 	version, err := command.Output()
 	if err != nil {
@@ -376,7 +376,7 @@ func claudeArguments(request any, directory string, launch map[string]any, works
 	}
 	argv = append(argv, nativeToolArguments(request)...)
 	argv = append(argv, "--strict-mcp-config", "--mcp-config", config)
-	if nativeCommands(request) && getOf(request, "engine") != nil {
+	if nativeCommands(request) && jsondoc.Get(request, "engine") != nil {
 		plugin, err := claudeWriteCheckPlugin(directory)
 		if err != nil {
 			return nil, "", err

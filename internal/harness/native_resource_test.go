@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // The process peer exits on EOF. Its real claim, streams and exit receipt
@@ -27,7 +28,7 @@ func nativeResourceOwner(t *testing.T, directory string, exitCode int) func() {
 	if err := writeAtomicJSON(filepath.Join(directory, "request.json"), request); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +109,9 @@ func nativeResourceFixture(t *testing.T, provider string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["provider"] = provider
-	workspace := resolveNativePath(textOf(getOf(request, "workspace")))
-	objectOrEmpty(request)["workspace"] = workspace
+	jsondoc.Object(request)["provider"] = provider
+	workspace := resolveNativePath(jsondoc.Text(jsondoc.Get(request, "workspace")))
+	jsondoc.Object(request)["workspace"] = workspace
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +120,7 @@ func nativeResourceFixture(t *testing.T, provider string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["binding"] = binding
+	jsondoc.Object(request)["binding"] = binding
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +250,7 @@ func TestStoppedCursorResourcesRetireAfterAcceptedResult(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if original != nil && !proofcodec.ValuesEqual(source, original) {
+		if original != nil && !jsondoc.ValuesEqual(source, original) {
 			t.Fatal("resource retirement changed the original accepted result")
 		}
 		original = source
@@ -290,8 +291,8 @@ func TestNativeResourceCleanupPreservesSemanticFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := textOf(getOf(source, "workspace"))
-	objectOrEmpty(source)["pluginRoot"] = workspace
+	workspace := jsondoc.Text(jsondoc.Get(source, "workspace"))
+	jsondoc.Object(source)["pluginRoot"] = workspace
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), source); err != nil {
 		t.Fatal(err)
 	}

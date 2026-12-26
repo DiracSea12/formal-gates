@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func TestWorkBuddyPermissionSemanticPeer(t *testing.T) {
@@ -25,7 +27,7 @@ func cleanupNativePermissionPeer(t *testing.T, directory string, done <-chan err
 			return
 		}
 		if process, err := readJSONFile(filepath.Join(directory, "native-process.json")); err == nil {
-			if child, err := os.FindProcess(intOf(getOf(process, "pid"))); err == nil {
+			if child, err := os.FindProcess(intOf(jsondoc.Get(process, "pid"))); err == nil {
 				_ = child.Kill()
 			}
 		}
@@ -133,13 +135,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				case <-time.After(10 * time.Millisecond):
 					records, _ := readNativePendings(job)
 					for _, record := range records {
-						if getOf(record, "request_id") == "original-permission" && getOf(record, "status") == "pending" {
-							pending = objectOrEmpty(record)
+						if jsondoc.Get(record, "request_id") == "original-permission" && jsondoc.Get(record, "status") == "pending" {
+							pending = jsondoc.Object(record)
 						}
 					}
 				}
 			}
-			if getOf(pending, "method") != "can_use_tool" || getOf(pending, "tool_name") != tool || getOf(pending, "tool_use_id") != "original-tool" || !reflect.DeepEqual(pending["input"], input) {
+			if jsondoc.Get(pending, "method") != "can_use_tool" || jsondoc.Get(pending, "tool_name") != tool || jsondoc.Get(pending, "tool_use_id") != "original-tool" || !reflect.DeepEqual(pending["input"], input) {
 				t.Fatal("permission lost original request", pending)
 			}
 			if _, err := os.Stat(effect); !os.IsNotExist(err) {
@@ -153,7 +155,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				wait(func() bool {
 					records, _ := readNativePendings(job)
 					for _, record := range records {
-						if getOf(record, "request_id") == "original-permission" && getOf(record, "status") == "invalidated" {
+						if jsondoc.Get(record, "request_id") == "original-permission" && jsondoc.Get(record, "status") == "invalidated" {
 							return true
 						}
 					}
@@ -317,7 +319,7 @@ func TestWorkBuddyBusinessQuestionCannotBecomePermission(t *testing.T) {
 	if err != nil || len(records) != 1 {
 		t.Fatal(records, err)
 	}
-	if nativeTestProjection(t, f.job, objectOrEmpty(records[0])).permission {
+	if nativeTestProjection(t, f.job, jsondoc.Object(records[0])).permission {
 		t.Fatal("business question became ordinary permission")
 	}
 }

@@ -14,8 +14,8 @@ import (
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestCodexRequiredReadContinuesOnOriginalConnection(t *testing.T) {
@@ -138,14 +138,14 @@ func testCodexRequiredRead(t *testing.T, blockingFact string, sameTurn bool) {
 	}
 	operation.Request = []byte(readTestFile(t, requestPath))
 	operation.RequestDigest = definition.Digest(operation.Request)
-	original, err := decodeNativeJSON(operation.Request)
+	original, err := jsondoc.Decode(operation.Request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var observations []workflow.ExecutionObservation
 	services := ExecutionServices{
 		AdmitWorkspace: func(dir string, actual map[string]any) (worker.WorkspaceAccess, error) {
-			if dir != directory || !proofcodec.ValuesEqual(actual, original) {
+			if dir != directory || !jsondoc.ValuesEqual(actual, original) {
 				t.Fatal("the original tool request changed")
 			}
 			return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -190,14 +190,14 @@ func testCodexRequiredRead(t *testing.T, blockingFact string, sameTurn bool) {
 		t.Fatalf("the result did not come from the continued turn: %+v, %v", source, err)
 	}
 	answer, err := readJSONFile(filepath.Join(directory, "answer.json"))
-	if err != nil || !proofcodec.ValuesEqual(answer, result) {
+	if err != nil || !jsondoc.ValuesEqual(answer, result) {
 		t.Fatalf("recovered answer does not match the corrected submission: %v, %v", answer, err)
 	}
 	if _, err := codexVerifySource(directory, source, ExecutionServices{}); err != nil {
 		t.Fatal(err)
 	}
 	replayed, err := codexNative.reconcile(directory, map[string]any{"exit_code": 0}, services)
-	if err != nil || !proofcodec.ValuesEqual(source, replayed) || readTestFile(t, frames) != wire {
+	if err != nil || !jsondoc.ValuesEqual(source, replayed) || readTestFile(t, frames) != wire {
 		t.Fatalf("reopen changed the accepted turn or resent native input: %+v, %v", replayed, err)
 	}
 }

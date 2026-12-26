@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestHostedDriveWaitsForOriginalGroupReply(t *testing.T) {
@@ -77,13 +77,13 @@ func checkHostedGroupReplyDelivery(t *testing.T, detach, extended bool) {
 			frames <- frame
 		}
 	}()
-	channel := &harness.HostChannel{}
+	channel := &mcp.HostChannel{}
 	formPending, allowForm := make(chan struct{}), make(chan struct{})
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
 		defer sink.Close()
-		harness.ServeToolsWithContext(ctx, input, sink, io.Discard, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		mcp.ServeToolsWithContext(ctx, input, sink, io.Discard, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			current := streams
 			current.Context, current.nativeConfirmation = callCtx, channel.Confirm
 			if detach {

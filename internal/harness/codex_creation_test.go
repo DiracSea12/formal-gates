@@ -11,6 +11,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 const (
@@ -360,7 +361,7 @@ func TestCodexResultSourceRetainsNativeApprovalType(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := objectOrEmpty(value)
+			request := jsondoc.Object(value)
 			request["provider"], request["model"], request["reasoning_effort"] = "codex", "worker-model", "high"
 			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 				t.Fatal(err)
@@ -410,7 +411,7 @@ func TestCodexWorkerToolsWaitForNativeSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"], request["model"], request["reasoning_effort"] = "codex", "", ""
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)

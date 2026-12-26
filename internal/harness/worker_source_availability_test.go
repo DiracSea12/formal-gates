@@ -10,6 +10,7 @@ import (
 
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 
 	"formal-gates/internal/engine/worker"
 )
@@ -58,8 +59,8 @@ func TestWorkerSourceIndexReportsMissingOriginalEvidence(t *testing.T) {
 					if err != nil {
 						t.Fatal("missing historical source was reported as a current caller failure", err)
 					}
-					result := objectOrEmpty(value)
-					reason := textOf(result["unavailable"])
+					result := jsondoc.Object(value)
+					reason := jsondoc.Text(result["unavailable"])
 					if !strings.Contains(reason, source.Directory) || !strings.Contains(reason, source.Execution.ExecutionID) || result["records"] != nil || result["model"] != nil || len(result) != 1 {
 						t.Fatal("source index lost the original location or manufactured source facts", value)
 					}
@@ -143,7 +144,7 @@ func TestWorkerSourceInputReceiptsRequireTheirOriginalEvidence(t *testing.T) {
 	if err := os.WriteFile(path, append(body, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := workerSourceRecords(source, "inputs", 0, false); err != nil || objectOrEmpty(value)["unavailable"] == nil || objectOrEmpty(value)["records"] != nil {
+	if value, err := workerSourceRecords(source, "inputs", 0, false); err != nil || jsondoc.Object(value)["unavailable"] == nil || jsondoc.Object(value)["records"] != nil {
 		t.Fatal("unproved native source exposed a managed input receipt", value, err)
 	}
 	if _, err := workerSourceRecords(source, "inputs", 1, false); err == nil {
@@ -154,7 +155,7 @@ func TestWorkerSourceInputReceiptsRequireTheirOriginalEvidence(t *testing.T) {
 	}
 	for range 2 {
 		index, err := workerSourceRecords(source, "inputs", 0, false)
-		if err != nil || len(objectOrEmpty(index)["records"].([]any)) != 1 || objectOrEmpty(index)["unavailable"] != nil {
+		if err != nil || len(jsondoc.Object(index)["records"].([]any)) != 1 || jsondoc.Object(index)["unavailable"] != nil {
 			t.Fatal("original source did not recover through the same read path", index, err)
 		}
 		value, err := workerSourceRecords(source, "inputs", 1, false)

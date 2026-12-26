@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"formal-gates/internal/engine/vcs"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,7 +18,6 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/requirement"
 )
 
@@ -39,7 +39,7 @@ func TestCodexNativeObservationPreservesSemanticContract(t *testing.T) {
 	if err := json.Unmarshal(raw, &actual); err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(actual, domain) {
+	if !jsondoc.ValuesEqual(actual, domain) {
 		t.Fatalf("native semantic submission changed semantic values: %s", raw)
 	}
 	event, err := worker.DecodeResultWithFacts(input, "result", raw, digest, nil, nil)
@@ -99,7 +99,7 @@ func TestCodexNativeSemanticSubmissionsAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer, err := readJSONFile(filepath.Join(scenario.directory, "answer.json"))
-			if err != nil || !proofcodec.ValuesEqual(answer, domain) {
+			if err != nil || !jsondoc.ValuesEqual(answer, domain) {
 				t.Fatalf("domain result = %v %v", answer, err)
 			}
 			expectedSemantic, _ := json.Marshal(scenario.peer.Answer)
@@ -156,7 +156,7 @@ func TestCodexNativeSemanticSubmissionsAndRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			recovered, err := codexNative.reconcile(scenario.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(recovered, source) {
+			if err != nil || !jsondoc.ValuesEqual(recovered, source) {
 				t.Fatalf("recovered source = %v %v", recovered, err)
 			}
 			repeated, _ := os.ReadFile(filepath.Join(scenario.config, "rpc.jsonl"))
@@ -164,7 +164,7 @@ func TestCodexNativeSemanticSubmissionsAndRecovery(t *testing.T) {
 			if !bytes.Equal(rpc, repeated) || !bytes.Equal(semantic, repeatedSemantic) {
 				t.Fatal("recovery replayed work or changed canonical semantics")
 			}
-			if getOf(source, "usage_evidence") == nil {
+			if jsondoc.Get(source, "usage_evidence") == nil {
 				t.Fatal("original native usage evidence missing")
 			}
 		})
@@ -200,7 +200,7 @@ func TestCodexNativeRepairCompletionAlternatives(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer, err := readJSONFile(filepath.Join(s.directory, "answer.json"))
-			if err != nil || !proofcodec.ValuesEqual(answer, domain) {
+			if err != nil || !jsondoc.ValuesEqual(answer, domain) {
 				t.Fatalf("native repair altered its semantic branch: %v %v", answer, err)
 			}
 			normalized, digest, _, err := NativeResultEvidence("codex", s.directory, source, ExecutionServices{})
@@ -228,7 +228,7 @@ func TestCodexNativeRepairCompletionAlternatives(t *testing.T) {
 				t.Fatal(err)
 			}
 			recovered, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(recovered, source) {
+			if err != nil || !jsondoc.ValuesEqual(recovered, source) {
 				t.Fatalf("native repair recovery changed source: %v %v", recovered, err)
 			}
 			after, err := os.ReadFile(filepath.Join(s.directory, "answer.json"))
@@ -263,7 +263,7 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 		s.save(t)
 		originalRequest := codexPlain(t, s.request)
 		services := ExecutionServices{AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
-			if directory != s.directory || !proofcodec.ValuesEqual(request, originalRequest) {
+			if directory != s.directory || !jsondoc.ValuesEqual(request, originalRequest) {
 				return worker.WorkspaceAccess{}, fmt.Errorf("fixture admission differs from the current issued request")
 			}
 			return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -290,7 +290,7 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 	if err != nil || commandEvent.Result.ActionID != input.Pending.ActionID || len(commandEvent.Result.Validation.QACommands) != 1 {
 		t.Fatalf("original command submission lost its issued action: %v %v", commandEvent, err)
 	}
-	toolPath := filepath.Join(s.config, textOf(original["identity"])+".tools.json")
+	toolPath := filepath.Join(s.config, jsondoc.Text(original["identity"])+".tools.json")
 	declaration, err := os.ReadFile(toolPath)
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tools []any
-	if err := json.Unmarshal(declaration, &tools); err != nil || len(tools) != 2 || !proofcodec.ValuesEqual(getOf(tools[1], "inputSchema"), codexPlain(t, format)) {
+	if err := json.Unmarshal(declaration, &tools); err != nil || len(tools) != 2 || !jsondoc.ValuesEqual(jsondoc.Get(tools[1], "inputSchema"), codexPlain(t, format)) {
 		t.Fatalf("original native declaration lost the format of its duty: %s %v", declaration, err)
 	}
 	s.directory = filepath.Join(filepath.Dir(originalDirectory), "comparison")
@@ -320,16 +320,16 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 	s.peer.Replies = []any{map[string]any{"success": false, "contentItems": []any{map[string]any{"type": "inputText", "text": string(errorBody)}}}}
 	s.peer.Answer = map[string]any{"records": []any{map[string]any{"case": 1, "result": "EXECUTED_PASS", "comparison": "Original stdout accepted and exit zero match the approved oracle"}}}
 	comparison := execute()
-	if comparison["identity"] == original["identity"] || proofcodec.ValuesEqual(comparison["native_turn"], original["native_turn"]) {
+	if comparison["identity"] == original["identity"] || jsondoc.ValuesEqual(comparison["native_turn"], original["native_turn"]) {
 		t.Fatal("the independently opened comparison reused another execution's native identity")
 	}
 	retained, err := os.ReadFile(toolPath)
 	if err != nil || !bytes.Equal(declaration, retained) {
 		t.Fatal("the comparison rewrote the original tool declaration", err)
 	}
-	comparisonTools := filepath.Join(s.config, textOf(comparison["identity"])+".tools.json")
+	comparisonTools := filepath.Join(s.config, jsondoc.Text(comparison["identity"])+".tools.json")
 	comparisonDeclaration := readBytes(t, comparisonTools)
-	if err := json.Unmarshal(comparisonDeclaration, &tools); err != nil || len(tools) != 2 || !proofcodec.ValuesEqual(getOf(tools[1], "inputSchema"), codexPlain(t, format)) {
+	if err := json.Unmarshal(comparisonDeclaration, &tools); err != nil || len(tools) != 2 || !jsondoc.ValuesEqual(jsondoc.Get(tools[1], "inputSchema"), codexPlain(t, format)) {
 		t.Fatalf("the comparison changed the format of its duty: %s %v", comparisonDeclaration, err)
 	}
 	evidence, err := NativeWorkerResultEvidence("codex", s.directory, comparison, ExecutionServices{})
@@ -340,16 +340,16 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 	if err != nil || event.Result.ActionID != input.Pending.ActionID || len(event.Result.Validation.Execution.Records) != 1 || event.Result.Validation.Execution.Records[0].CaseID != "normal" || event.Result.Validation.Execution.Records[0].Result != qa.ExecutedPass {
 		t.Fatalf("current semantic result lost its original duty: %+v %v", event, err)
 	}
-	comparisonTurn := textOf(comparison["native_turn"])
+	comparisonTurn := jsondoc.Text(comparison["native_turn"])
 	calls := bytes.Split(bytes.TrimSpace(readBytes(t, filepath.Join(s.directory, worker.ToolCallsFile))), []byte{'\n'})
 	if len(calls) != 2 {
 		t.Fatalf("expected one rejected and one accepted comparison call, got %d", len(calls))
 	}
-	rejection, err := decodeNativeJSON(calls[0])
-	params := getOf(getOf(rejection, "request"), "params")
-	if err != nil || getOf(params, "callId") != "old-command" || getOf(params, "tool") != nativeSemanticTool ||
-		getOf(params, "turnId") != comparisonTurn || !proofcodec.ValuesEqual(getOf(params, "arguments"), commands) ||
-		getOf(getOf(rejection, "result"), "success") != false {
+	rejection, err := jsondoc.Decode(calls[0])
+	params := jsondoc.Get(jsondoc.Get(rejection, "request"), "params")
+	if err != nil || jsondoc.Get(params, "callId") != "old-command" || jsondoc.Get(params, "tool") != nativeSemanticTool ||
+		jsondoc.Get(params, "turnId") != comparisonTurn || !jsondoc.ValuesEqual(jsondoc.Get(params, "arguments"), commands) ||
+		jsondoc.Get(jsondoc.Get(rejection, "result"), "success") != false {
 		t.Fatalf("original comparison call did not reject the previous command: %v %v", rejection, err)
 	}
 	facts, err := nativeToolFacts(s.directory, readNativeRequest)
@@ -360,7 +360,7 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 		directory, turn string
 		answer          []byte
 	}{
-		{originalDirectory, textOf(original["native_turn"]), originalEvidence.Answer},
+		{originalDirectory, jsondoc.Text(original["native_turn"]), originalEvidence.Answer},
 		{s.directory, comparisonTurn, evidence.Answer},
 	} {
 		fact := facts[index]
@@ -372,7 +372,7 @@ func TestCodexQAEvidenceComparisonFollowsTheCurrentDuty(t *testing.T) {
 	before, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
 	recovered, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
 	after, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
-	if err != nil || !proofcodec.ValuesEqual(comparison, recovered) || !bytes.Equal(before, after) || nativePeerTurns(t, s) != 2 {
+	if err != nil || !jsondoc.ValuesEqual(comparison, recovered) || !bytes.Equal(before, after) || nativePeerTurns(t, s) != 2 {
 		t.Fatal("comparison recovery replayed work or changed its original source", err)
 	}
 	t.Log("the comparison duty rejected command authoring without another result fact; the declared format and the original source remained unchanged")

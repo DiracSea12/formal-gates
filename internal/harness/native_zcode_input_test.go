@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestZcodeQuestionDecisionPreservesOriginalValues(t *testing.T) {
@@ -42,16 +43,16 @@ func TestZcodeQuestionDecisionPreservesOriginalValues(t *testing.T) {
 			projection := registeredNativeImplementation(t, "zcode").projectInteraction(record)
 			view := nativeQuestionView(record, projection, 1)
 			for i, raw := range tc.questions {
-				row := listOf(view["questions"])[i]
-				if !proofcodec.ValuesEqual(getOf(row, "multiSelect"), getOf(raw, "multiSelect")) {
+				row := jsondoc.List(view["questions"])[i]
+				if !jsondoc.ValuesEqual(jsondoc.Get(row, "multiSelect"), jsondoc.Get(raw, "multiSelect")) {
 					t.Fatal("displayed selection cardinality differs from the original question")
 				}
 			}
 			answer, err := assembleNativeAnswer(record, projection, nativeSelection{Responses: tc.responses, Cancel: tc.cancel})
-			if err != nil || getOf(answer, "request_id") != "question" {
+			if err != nil || jsondoc.Get(answer, "request_id") != "question" {
 				t.Fatal("original question binding lost", err)
 			}
-			payload, err := spec.reply(params, nativeAnswerChoice{Cancel: getOf(answer, "cancel") == true, OptionID: textOf(getOf(answer, "option")), Answers: getOf(answer, "answers")})
+			payload, err := spec.reply(params, nativeAnswerChoice{Cancel: jsondoc.Get(answer, "cancel") == true, OptionID: jsondoc.Text(jsondoc.Get(answer, "option")), Answers: jsondoc.Get(answer, "answers")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +60,7 @@ func TestZcodeQuestionDecisionPreservesOriginalValues(t *testing.T) {
 			if tc.cancel {
 				wanted = map[string]any{"action": "cancel"}
 			}
-			if !proofcodec.ValuesEqual(getOf(payload, "result"), wanted) {
+			if !jsondoc.ValuesEqual(jsondoc.Get(payload, "result"), wanted) {
 				t.Fatalf("original protocol reply=%s want=%s", mustCanonical(t, payload), mustCanonical(t, wanted))
 			}
 		})
@@ -83,8 +84,8 @@ func TestZcodeNativeQuestionRelaysSelectionAndNote(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAnswerReceiptFixture(t, "zcode")
-			params := objectOrEmpty(decodeTestJSON(t, request))
-			objectOrEmpty(listOf(params["questions"])[0])["multiSelect"] = tc.multiSelect
+			params := jsondoc.Object(decodeTestJSON(t, request))
+			jsondoc.Object(jsondoc.List(params["questions"])[0])["multiSelect"] = tc.multiSelect
 			frame := map[string]any{"id": "original-frame", "method": "interaction/requestUserInput", "params": params}
 			spec := zcodeInteractions.lookup(frame["method"].(string), params)
 			if err := f.client.holdInteraction(spec, frame, params); err != nil {
@@ -93,7 +94,7 @@ func TestZcodeNativeQuestionRelaysSelectionAndNote(t *testing.T) {
 			forms := 0
 			changed, err := RelayNativeInteractions(f.run, "test-host", nil, func(value any) error {
 				forms++
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				if form.Message != "Which dock?" || len(form.Questions) != 1 || form.Questions[0].Text != "text" {
 					t.Fatalf("original options and note must share one question: %+v", form)
 				}
@@ -111,7 +112,7 @@ func TestZcodeNativeQuestionRelaysSelectionAndNote(t *testing.T) {
 				t.Fatal("resumed request did not deliver exactly one reply")
 			}
 			want := decodeTestJSON(t, `{"id":"resumed-frame","result":`+tc.want+`}`)
-			if got := decodeTestJSON(t, f.sent.String()); !proofcodec.ValuesEqual(got, want) {
+			if got := decodeTestJSON(t, f.sent.String()); !jsondoc.ValuesEqual(got, want) {
 				t.Fatalf("original protocol reply=%s want=%s", f.sent.String(), mustCanonical(t, want))
 			}
 		})

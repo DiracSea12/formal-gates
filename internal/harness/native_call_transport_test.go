@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -58,12 +60,12 @@ func TestRegisteredNativeCallRoutesWorkersAndObservers(t *testing.T) {
 	input, feed := io.Pipe()
 	defer input.Close()
 	defer feed.Close()
-	var output, diagnostics panelWaitBuffer
+	var output, diagnostics testkit.OutputBuffer
 	started, finished := make(chan string, 5), make(chan string, 5)
 	done := make(chan int, 1)
 	go func() {
-		done <- ServeToolsWithContext(ctx, input, &output, &diagnostics, nil, func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
-			caller, known := NativeCall(callCtx)
+		done <- mcp.ServeToolsWithContext(ctx, input, &output, &diagnostics, nil, func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
+			caller, known := mcp.NativeCall(callCtx)
 			var expected struct {
 				Call host.Call `json:"peer/call"`
 			}
@@ -118,7 +120,7 @@ func TestRegisteredNativeCallRoutesWorkersAndObservers(t *testing.T) {
 	}
 	for _, operation := range []string{"workspace", "submit"} {
 		send(operation, "worker", host.Call{Session: "one", Agent: "child", Turn: "child-turn", CallID: operation}, map[string]any{"execution": fixtureOperation("").Ref, "operation": operation})
-		waitPanelOutput(t, &output, operation+"-"+operation)
+		testkit.WaitOutput(t, &output, operation+"-"+operation)
 	}
 	send("new-one", "drive", host.Call{Session: "one", Turn: "new-turn", CallID: "new-one"}, map[string]any{"root": "project", "run": 1})
 	await(finished, "one")
@@ -129,26 +131,12 @@ func TestRegisteredNativeCallRoutesWorkersAndObservers(t *testing.T) {
 	default:
 	}
 	fmt.Fprintln(feed, `{"id":"generic-worker","method":"tools/call","params":{"name":"worker","arguments":{"material":"child-material"},"_meta":{"thread_id":"one","callId":"ordinary"}}}`)
-	waitPanelOutput(t, &output, `"id":"generic-worker",`)
+	testkit.WaitOutput(t, &output, `"id":"generic-worker",`)
 	if !strings.Contains(output.String(), `"code":-32000`) || decoded.Load() != 5 {
 		t.Fatal("generic metadata gained a worker slot or native calls were decoded repeatedly", decoded.Load(), output.String())
 	}
 	feed.Close()
 	if code := <-done; code != 0 || diagnostics.String() != "" {
 		t.Fatal(code, diagnostics.String())
-	}
-}
-
-func TestServeNativeMetadataErrorRetainsOriginalToolResponse(t *testing.T) {
-	var called atomic.Bool
-	fixture := startServeFixture(t, func(context.Context, string, json.RawMessage, func(any) error, json.RawMessage) (any, error) {
-		called.Store(true)
-		return "unexpected", nil
-	})
-	fixture.send(`{"id":"invalid-native-call","method":"tools/call","params":{"name":"worker","arguments":{},"_meta":{"thread_id":42}}}`)
-	waitPanelOutput(t, &fixture.out, `"id":"invalid-native-call",`)
-	output := fixture.out.String()
-	if called.Load() || !strings.Contains(output, `"isError":true`) || !strings.Contains(output, "cannot unmarshal number") {
-		t.Fatal("native decoding changed the original tool error contract", output)
 	}
 }

@@ -10,8 +10,8 @@ import (
 
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type claudeContinuation struct {
@@ -25,23 +25,23 @@ type claudeContinuation struct {
 var claudeUUID = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
 
 func claudeContinuationBinding(request any) (*claudeContinuation, error) {
-	handle := getOf(request, "continuation")
+	handle := jsondoc.Get(request, "continuation")
 	if handle == nil {
 		return nil, nil
 	}
-	value := getOf(handle, "payload")
+	value := jsondoc.Get(handle, "payload")
 	continuation := claudeContinuation{
-		Session:        nativeSelectionString(getOf(value, "sessionId")),
-		Workspace:      nativeSelectionString(getOf(value, "workspace")),
-		Model:          nativeSelectionString(getOf(value, "model")),
-		Effort:         nativeSelectionString(getOf(value, "effort")),
-		PermissionMode: nativeSelectionString(getOf(value, "permissionMode")),
+		Session:        nativeSelectionString(jsondoc.Get(value, "sessionId")),
+		Workspace:      nativeSelectionString(jsondoc.Get(value, "workspace")),
+		Model:          nativeSelectionString(jsondoc.Get(value, "model")),
+		Effort:         nativeSelectionString(jsondoc.Get(value, "effort")),
+		PermissionMode: nativeSelectionString(jsondoc.Get(value, "permissionMode")),
 	}
-	workspace := nativeSelectionString(getOf(request, "workspace"))
-	if getOf(handle, "provider") != host.Claude || claudeExecutionID(request) == "" ||
-		nativeSelectionString(getOf(request, "sourceResult")) == "" || !claudeUUID.MatchString(continuation.Session) ||
+	workspace := nativeSelectionString(jsondoc.Get(request, "workspace"))
+	if jsondoc.Get(handle, "provider") != host.Claude || claudeExecutionID(request) == "" ||
+		nativeSelectionString(jsondoc.Get(request, "sourceResult")) == "" || !claudeUUID.MatchString(continuation.Session) ||
 		workspace == "" || continuation.Workspace == "" || !vcs.SamePath(workspace, continuation.Workspace) ||
-		!host.ClaudeModelMatches(nativeSelectionString(getOf(request, "model")), continuation.Model) {
+		!host.ClaudeModelMatches(nativeSelectionString(jsondoc.Get(request, "model")), continuation.Model) {
 		return nil, &blockedError{message: "CLAUDE_BINDING: continuation requires the original session, workspace and model"}
 	}
 	if err := claudeCheckEffort(request, continuation.Effort); err != nil {
@@ -51,21 +51,21 @@ func claudeContinuationBinding(request any) (*claudeContinuation, error) {
 }
 
 func claudeExecutionID(request any) string {
-	return nativeSelectionString(getOf(getOf(getOf(request, "engine"), "execution"), "executionId"))
+	return nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "execution"), "executionId"))
 }
 
 func claudeRequestedEffort(request any) string {
-	if effort := nativeSelectionString(getOf(request, "reasoning_effort")); effort != "" {
+	if effort := nativeSelectionString(jsondoc.Get(request, "reasoning_effort")); effort != "" {
 		return effort
 	}
-	return nativeSelectionString(getOf(getOf(getOf(request, "continuation"), "payload"), "effort"))
+	return nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "continuation"), "payload"), "effort"))
 }
 
 func claudeRequestedModel(request any) string {
-	if model := nativeSelectionString(getOf(getOf(getOf(request, "continuation"), "payload"), "model")); model != "" {
+	if model := nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "continuation"), "payload"), "model")); model != "" {
 		return model
 	}
-	return nativeSelectionString(getOf(request, "model"))
+	return nativeSelectionString(jsondoc.Get(request, "model"))
 }
 
 // The native result echoes this user UUID. The new signed execution already
@@ -86,8 +86,8 @@ func claudeContinuationEvidence(directory, identity string) (workflow.NativeHand
 	if err != nil {
 		return workflow.NativeHandle{}, err
 	}
-	acknowledgement := getOf(start, "acknowledgement")
-	workspace := nativeSelectionString(getOf(start, "workspace"))
+	acknowledgement := jsondoc.Get(start, "acknowledgement")
+	workspace := nativeSelectionString(jsondoc.Get(start, "workspace"))
 	original, err := runnerStartEvidence("claude", directory)
 	if err != nil {
 		return workflow.NativeHandle{}, err
@@ -96,15 +96,15 @@ func claudeContinuationEvidence(directory, identity string) (workflow.NativeHand
 	if err != nil {
 		return workflow.NativeHandle{}, err
 	}
-	selection := getOf(source, "selection")
+	selection := jsondoc.Get(source, "selection")
 	continuation := claudeContinuation{
 		Session: identity, Workspace: workspace,
-		Model:          nativeSelectionString(getOf(selection, "model")),
-		Effort:         nativeSelectionString(getOf(selection, "reasoning_effort")),
-		PermissionMode: nativeSelectionString(getOf(acknowledgement, "permissionMode")),
+		Model:          nativeSelectionString(jsondoc.Get(selection, "model")),
+		Effort:         nativeSelectionString(jsondoc.Get(selection, "reasoning_effort")),
+		PermissionMode: nativeSelectionString(jsondoc.Get(acknowledgement, "permissionMode")),
 	}
 	if identity != original || !claudeUUID.MatchString(identity) ||
-		getOf(source, "sessionId") != identity || continuation.Model == "" ||
+		jsondoc.Get(source, "sessionId") != identity || continuation.Model == "" ||
 		!claudeInitWorkspace(acknowledgement, workspace) {
 		return workflow.NativeHandle{}, &blockedError{message: "CLAUDE_BINDING: continuation differs from the verified original session"}
 	}
@@ -113,7 +113,7 @@ func claudeContinuationEvidence(directory, identity string) (workflow.NativeHand
 }
 
 func claudeInitWorkspace(acknowledgement any, workspace string) bool {
-	actual := nativeSelectionString(getOf(acknowledgement, "cwd"))
+	actual := nativeSelectionString(jsondoc.Get(acknowledgement, "cwd"))
 	return actual != "" && workspace != "" && vcs.SamePath(actual, workspace)
 }
 
@@ -125,8 +125,8 @@ func claudeVerifyStart(request, acknowledgement any, identity string) error {
 		if err := verifyTaskTools("CLAUDE", request, acknowledgement); err != nil {
 			return err
 		}
-		for _, entry := range listOf(getOf(acknowledgement, "tools")) {
-			name := textOf(entry)
+		for _, entry := range jsondoc.List(jsondoc.Get(acknowledgement, "tools")) {
+			name := jsondoc.Text(entry)
 			if _, owned := taskToolName(name); !owned && name != "AskUserQuestion" && name != "EndConversation" {
 				return &blockedError{message: "CLAUDE_BINDING: the original controlled runner exposed an unexpected tool: " + name}
 			}
@@ -137,8 +137,8 @@ func claudeVerifyStart(request, acknowledgement any, identity string) error {
 		return err
 	}
 	if identity != continuation.Session || !claudeInitWorkspace(acknowledgement, continuation.Workspace) ||
-		getOf(acknowledgement, "model") != continuation.Model ||
-		continuation.PermissionMode != "" && getOf(acknowledgement, "permissionMode") != continuation.PermissionMode {
+		jsondoc.Get(acknowledgement, "model") != continuation.Model ||
+		continuation.PermissionMode != "" && jsondoc.Get(acknowledgement, "permissionMode") != continuation.PermissionMode {
 		return &blockedError{message: "CLAUDE_BINDING: resumed session configuration differs from the original"}
 	}
 	return nil
@@ -148,9 +148,9 @@ func claudeResumeInteraction(request any, continuation *claudeContinuation) func
 	initialized := false
 	return func(client *nativeClient, frame any) error {
 		if !streamSubagent(frame) {
-			switch getOf(frame, "type") {
+			switch jsondoc.Get(frame, "type") {
 			case "system":
-				if getOf(frame, "subtype") == "init" {
+				if jsondoc.Get(frame, "subtype") == "init" {
 					if err := claudeVerifyStart(request, frame, continuation.Session); err != nil {
 						return err
 					}
@@ -161,7 +161,7 @@ func claudeResumeInteraction(request any, continuation *claudeContinuation) func
 					return &blockedError{message: "CLAUDE_BINDING: permission request precedes the resumed session acknowledgement"}
 				}
 			case "result":
-				if getOf(frame, "is_error") == false {
+				if jsondoc.Get(frame, "is_error") == false {
 					if !initialized {
 						return &blockedError{message: "CLAUDE_BINDING: successful result lacks the resumed session acknowledgement"}
 					}
@@ -187,14 +187,14 @@ func claudeCheckResult(request, response any) error {
 }
 
 func claudeMatchesResult(request any, continuation *claudeContinuation, frame any) bool {
-	return !streamSubagent(frame) && getOf(frame, "type") == "result" && getOf(frame, "session_id") == continuation.Session &&
-		getOf(frame, "user_message_uuid") == claudeContinuationInputID(request)
+	return !streamSubagent(frame) && jsondoc.Get(frame, "type") == "result" && jsondoc.Get(frame, "session_id") == continuation.Session &&
+		jsondoc.Get(frame, "user_message_uuid") == claudeContinuationInputID(request)
 }
 
 func claudeCompletedLifecycle(_, terminal, event map[string]any) bool {
 	input := nativeSelectionString(terminal["user_message_uuid"])
 	return claudeUUID.MatchString(input) && event["type"] == "command_lifecycle" && event["state"] == "completed" &&
-		event["command_uuid"] == input && proofcodec.ValuesEqual(event["session_id"], terminal["session_id"])
+		event["command_uuid"] == input && jsondoc.ValuesEqual(event["session_id"], terminal["session_id"])
 }
 
 func claudeExecutionUsage(directory string, transcript []byte, read func(string) ([]byte, error)) (host.Usage, error) {
@@ -202,7 +202,7 @@ func claudeExecutionUsage(directory string, transcript []byte, read func(string)
 	if err != nil {
 		return host.Usage{}, err
 	}
-	request, err := decodeNativeJSON(body)
+	request, err := jsondoc.Decode(body)
 	if err != nil {
 		return host.Usage{}, err
 	}
@@ -244,14 +244,14 @@ func claudeExecutionUsage(directory string, transcript []byte, read func(string)
 	// history, and assistant lines only carry the API's initial output count.
 	var usage *host.Usage
 	err = forEachEventLineReader(bytes.NewReader(transcript), func(line string) error {
-		frame, err := decodeNativeJSON([]byte(line))
+		frame, err := jsondoc.Decode([]byte(line))
 		if err != nil || !claudeMatchesResult(request, continuation, frame) {
 			return err
 		}
 		if usage != nil {
 			return fmt.Errorf("Claude returned repeated usage for this continuation input")
 		}
-		measured, err := claudeResultUsage(getOf(frame, "usage"))
+		measured, err := claudeResultUsage(jsondoc.Get(frame, "usage"))
 		if err != nil {
 			return err
 		}
@@ -268,7 +268,7 @@ func claudeExecutionUsage(directory string, transcript []byte, read func(string)
 }
 
 func claudeResultUsage(frame any) (host.Usage, error) {
-	if getOf(frame, "input_tokens") == nil || getOf(frame, "output_tokens") == nil {
+	if jsondoc.Get(frame, "input_tokens") == nil || jsondoc.Get(frame, "output_tokens") == nil {
 		return host.Usage{}, fmt.Errorf("Claude has no complete original turn usage")
 	}
 	body, err := json.Marshal(frame)

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -93,13 +93,13 @@ func assertSelectionMethods(t *testing.T, path string, expected []string) {
 	methods := []string{}
 	for _, line := range strings.Split(strings.TrimSpace(readTestFile(t, path)), "\n") {
 		frame := decodeTestJSON(t, line)
-		method := nativeSelectionString(getOf(frame, "method"))
+		method := nativeSelectionString(jsondoc.Get(frame, "method"))
 		if method == "" {
-			if getOf(frame, "type") != "control_request" {
+			if jsondoc.Get(frame, "type") != "control_request" {
 				t.Fatalf("unexpected selection frame: %s", line)
 			}
-			method = nativeSelectionString(getOf(getOf(frame, "request"), "subtype"))
-			if !proofcodec.ValuesEqual(getOf(frame, "request"), map[string]any{"subtype": method}) {
+			method = nativeSelectionString(jsondoc.Get(jsondoc.Get(frame, "request"), "subtype"))
+			if !jsondoc.ValuesEqual(jsondoc.Get(frame, "request"), map[string]any{"subtype": method}) {
 				t.Fatalf("selection control carried additional input: %s", line)
 			}
 		}
@@ -232,7 +232,7 @@ func TestDSHSelectionOptionsQueryOnlyTargetFreshSession(t *testing.T) {
 					map[string]any{"id": "reasoning_effort", "currentValue": effort, "options": []any{map[string]any{"value": effort, "name": "Effort"}}},
 				}})
 			}
-			created := objectOrEmpty(decodeTestJSON(t, options(`["provider","original"]`, "native-small")))
+			created := jsondoc.Object(decodeTestJSON(t, options(`["provider","original"]`, "native-small")))
 			created["sessionId"] = "fresh-session"
 			steps := []peerStep{
 				{On: `"method":"initialize"`, Params: map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}}, Send: `{"id":"@ID@","result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}`},
@@ -288,23 +288,23 @@ func TestDSHSelectionOptionsUseAdmittedRuntimePlugin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := listOf(getOf(command, "argv"))
-	if len(args) != 3 || args[0] != "harness" || args[1] != "native" || getOf(command, "executable") != filepath.Join(runtimeTarget, "bin", "native.test") || getOf(command, "sourceAbsent") != true {
+	args := jsondoc.List(jsondoc.Get(command, "argv"))
+	if len(args) != 3 || args[0] != "harness" || args[1] != "native" || jsondoc.Get(command, "executable") != filepath.Join(runtimeTarget, "bin", "native.test") || jsondoc.Get(command, "sourceAbsent") != true {
 		t.Fatalf("DSH did not use the admitted native probe: %v", command)
 	}
-	request := getOf(command, "request")
-	if getOf(request, "provider") != "dsh" || getOf(request, "workspace") != root || getOf(request, "probe") != true || getOf(request, "read_only") != true || getOf(request, "selection_options") != true || getOf(request, "selection_model") != "native-model" || getOf(request, "engine") != nil || getOf(request, "prompt") != nil {
+	request := jsondoc.Get(command, "request")
+	if jsondoc.Get(request, "provider") != "dsh" || jsondoc.Get(request, "workspace") != root || jsondoc.Get(request, "probe") != true || jsondoc.Get(request, "read_only") != true || jsondoc.Get(request, "selection_options") != true || jsondoc.Get(request, "selection_model") != "native-model" || jsondoc.Get(request, "engine") != nil || jsondoc.Get(request, "prompt") != nil {
 		t.Fatalf("selection probe changed the native request boundary: %v", request)
 	}
 	profile := []any{
 		map[string]any{"insert": []any{map[string]any{
 			"id": "harness-native", "name": filepath.Join(runtimeTarget, "internal", "harness", "native_dsh.mjs"), "inject": []any{"tools", "agentDefaultModel", "sandboxPolicy"},
-			"config": map[string]any{"directory": resolveNativePath(textOf(args[2])), "read_only": true, "executable": filepath.Join(runtimeTarget, "bin", "native.test"), "tools": nil, "managed_tools": false, "native_commands": false},
+			"config": map[string]any{"directory": resolveNativePath(jsondoc.Text(args[2])), "read_only": true, "executable": filepath.Join(runtimeTarget, "bin", "native.test"), "tools": nil, "managed_tools": false, "native_commands": false},
 		}}},
 		map[string]any{"id": "acp", "inject": []any{"acpAppStartup", "harnessNativeReady", "agentDefaultModel"}, "config": map[string]any{"provider": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().provider"}, "model": map[string]any{"__jsExpr": "ctx.agentDefaultModel.currentSelection().model"}}},
 		map[string]any{"id": "session-title-llm", "disabled": true},
 	}
-	if !proofcodec.ValuesEqual(getOf(command, "profile"), profile) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(command, "profile"), profile) {
 		t.Fatalf("DSH native plugin did not belong to the admitted runtime: %v", command)
 	}
 	assertSelectionMethods(t, echo, []string{"initialize", "session/new", "session/close"})
@@ -382,7 +382,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			objectOrEmpty(getOf(s.request["binding"], "launch"))["script"] = script
+			jsondoc.Object(jsondoc.Get(s.request["binding"], "launch"))["script"] = script
 			binding := zcodeTestNodePeer(t, s, data, filepath.Join(runtimeTarget, "internal", "harness", zcodeCredentialHelper))
 			peerPath := filepath.Join(filepath.Dir(s.echoPath), "peer.json")
 			peerBody, err := os.ReadFile(peerPath)
@@ -405,7 +405,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 			t.Setenv(zcodeBuiltinCatalogueEnv, " "+cataloguePath+" ")
 			t.Setenv(zcodePersonalConfigEnv, " "+personalPath+" ")
 			t.Setenv(zcodeCredentialHelperEnv, store)
-			native := map[string]string{"zcodeExecutable": textOf(getOf(binding["launch"], "executable")), "zcodeScript": script, "zcodeHome": data}
+			native := map[string]string{"zcodeExecutable": jsondoc.Text(jsondoc.Get(binding["launch"], "executable")), "zcodeScript": script, "zcodeHome": data}
 			adapter, err := host.LookupAdapter("zcode")
 			if err != nil {
 				t.Fatal(err)
@@ -433,7 +433,7 @@ func TestZCodeSelectionOptionsKeepNativeProviderPairAcrossLaunches(t *testing.T)
 				}
 			}
 			command, err := readJSONFile(trace)
-			if err != nil || getOf(command, "executable") != filepath.Join(runtimeTarget, "bin", "native.test") || getOf(command, "sourceAbsent") != true || getOf(getOf(command, "request"), "probe") != true || getOf(getOf(command, "request"), "selection_options") != true {
+			if err != nil || jsondoc.Get(command, "executable") != filepath.Join(runtimeTarget, "bin", "native.test") || jsondoc.Get(command, "sourceAbsent") != true || jsondoc.Get(jsondoc.Get(command, "request"), "probe") != true || jsondoc.Get(jsondoc.Get(command, "request"), "selection_options") != true {
 				t.Fatalf("selection did not use the admitted runtime probe: %v %v", command, err)
 			}
 			frozen, err := zcodePaths.binding(settings.Values{Native: native})

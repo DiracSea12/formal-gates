@@ -1,4 +1,4 @@
-package proof
+package jsondoc
 
 import (
 	"crypto/sha256"

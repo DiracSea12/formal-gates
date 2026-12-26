@@ -12,7 +12,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestDSHFailedTurnContinuesOnOriginalACPConnection(t *testing.T) {
@@ -96,7 +96,7 @@ func TestDSHFailedTurnContinuesOnOriginalACPConnection(t *testing.T) {
 			var decisions, started int
 			var process []byte
 			services := ExecutionServices{AdmitWorkspace: func(dir string, actual map[string]any) (worker.WorkspaceAccess, error) {
-				if dir != directory || !proofcodec.ValuesEqual(getOf(actual, "engine"), getOf(bound, "engine")) {
+				if dir != directory || !jsondoc.ValuesEqual(jsondoc.Get(actual, "engine"), jsondoc.Get(bound, "engine")) {
 					t.Fatal("semantic call lost its original execution")
 				}
 				return nativeToolAdmission(dir, actual)
@@ -217,11 +217,11 @@ func TestDSHFailedTurnContinuesOnOriginalACPConnection(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || source["identity"] != session || !proofcodec.ValuesEqual(source["native_turn"], 2) || len(listOf(source["usage_evidence"])) != 1 {
+			if err != nil || source["identity"] != session || !jsondoc.ValuesEqual(source["native_turn"], 2) || len(jsondoc.List(source["usage_evidence"])) != 1 {
 				t.Fatalf("successful continuation lost its source or usage: %v, %v", source, err)
 			}
 			reopened, err := dshNative.reconcile(directory, map[string]any{"exit_code": 0}, services)
-			if err != nil || !proofcodec.ValuesEqual(reopened, source) || readTestFile(t, wire) != frames {
+			if err != nil || !jsondoc.ValuesEqual(reopened, source) || readTestFile(t, wire) != frames {
 				t.Fatalf("read-only recovery changed the original ACP result or resent input: %v, %v", reopened, err)
 			}
 		})

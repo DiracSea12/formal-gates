@@ -17,6 +17,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -374,7 +375,7 @@ func TestCodexParentLimitsNativeCallsToTheOriginalCell(t *testing.T) {
 		if code := RunCommand([]string{"codex-parent-permission"}, bytes.NewReader(raw), &result, &diagnostic, ExecutionServices{}); code != 0 {
 			t.Fatal(code, diagnostic.String())
 		}
-		denied := getOf(getOf(decodeTestJSON(t, result.String()), "hookSpecificOutput"), "permissionDecision") == "deny"
+		denied := jsondoc.Get(jsondoc.Get(decodeTestJSON(t, result.String()), "hookSpecificOutput"), "permissionDecision") == "deny"
 		if denied == tc.allow {
 			t.Fatalf("wrong permission for %s by %q: %s", tc.tool, tc.agent, result.String())
 		}
@@ -446,14 +447,14 @@ func TestCodexParentReportsOnlyItsOwnBlockedToolFeedback(t *testing.T) {
 			t.Fatal("the original parent diagnostic or launch status was lost", fact.Kind, fact.Reason, err)
 		}
 		var start map[string]any
-		if err := json.Unmarshal(wire.Bytes(), &start); err != nil || start["method"] != "turn/start" || getOf(start["params"], "threadId") != op.Parent {
+		if err := json.Unmarshal(wire.Bytes(), &start); err != nil || start["method"] != "turn/start" || jsondoc.Get(start["params"], "threadId") != op.Parent {
 			t.Fatal("expected exactly one turn on the issued parent", err)
 		}
-		input := listOf(getOf(start["params"], "input"))
-		if len(input) != 1 || getOf(input[0], "type") != "text" {
+		input := jsondoc.List(jsondoc.Get(start["params"], "input"))
+		if len(input) != 1 || jsondoc.Get(input[0], "type") != "text" {
 			t.Fatal("expected a single parent instruction")
 		}
-		instruction, cell, ok := strings.Cut(textOf(getOf(input[0], "text")), "\n\n")
+		instruction, cell, ok := strings.Cut(jsondoc.Text(jsondoc.Get(input[0], "text")), "\n\n")
 		if !ok || cell != codexDispatchCell || !strings.Contains(instruction, "authorized native subagent operation") ||
 			!strings.Contains(instruction, "No other tools, file changes or work on the child task") || !strings.Contains(instruction, "without retrying") {
 			t.Fatal("the parent did not receive its restricted duty and exact dispatch cell")
@@ -480,7 +481,7 @@ func TestCodexParentRejectsWorkerBeforeThreadRegistration(t *testing.T) {
 	frames := json.NewDecoder(bytes.NewReader(wire.Bytes()))
 	var request, response map[string]any
 	if frames.Decode(&request) != nil || request["method"] != "initialize" || frames.Decode(&response) != nil ||
-		response["id"] != "early" || getOf(response["result"], "success") != false {
+		response["id"] != "early" || jsondoc.Get(response["result"], "success") != false {
 		t.Fatal("unregistered worker was not rejected on its original connection", wire.String())
 	}
 }
@@ -505,7 +506,7 @@ func TestCodexParentKeepsOnlyTheAcceptedReceipt(t *testing.T) {
 			"namespace": "gates", "tool": "dispatch", "threadId": p.id, "turnId": turn, "callId": call.id,
 			"arguments": map[string]any{"receipt": call.receipt},
 		})
-		if err != nil || getOf(reply.payload["result"], "success") != call.accepted {
+		if err != nil || jsondoc.Get(reply.payload["result"], "success") != call.accepted {
 			t.Fatal(call.id, reply, err)
 		}
 	}
@@ -543,8 +544,8 @@ func TestCodexParentRejectsEarlyRequestOnStartFailure(t *testing.T) {
 	}
 	frames := json.NewDecoder(&wire)
 	var start, reply map[string]any
-	if frames.Decode(&start) != nil || start["method"] != "turn/start" || getOf(start["params"], "threadId") != p.id ||
-		frames.Decode(&reply) != nil || reply["id"] != "load" || getOf(reply["result"], "success") != false {
+	if frames.Decode(&start) != nil || start["method"] != "turn/start" || jsondoc.Get(start["params"], "threadId") != p.id ||
+		frames.Decode(&reply) != nil || reply["id"] != "load" || jsondoc.Get(reply["result"], "success") != false {
 		t.Fatal("unacknowledged loader did not receive a refusal", start, reply)
 	}
 }
@@ -562,10 +563,10 @@ func TestCodexParentRejectsAllPendingCallsAfterFailedStart(t *testing.T) {
 		if err := json.Unmarshal(body, &frame); err != nil {
 			t.Fatal(err)
 		}
-		if frame["method"] == "turn/start" && getOf(frame["params"], "threadId") == op.Parent {
+		if frame["method"] == "turn/start" && jsondoc.Get(frame["params"], "threadId") == op.Parent {
 			return len(body), nil
 		}
-		if getOf(frame["result"], "success") != false {
+		if jsondoc.Get(frame["result"], "success") != false {
 			t.Fatal("an unacknowledged parent call did not receive a rejection", frame)
 		}
 		rejected = append(rejected, nativeSelectionString(frame["id"]))
@@ -602,11 +603,11 @@ func TestCodexParentBindsEarlyRequestsAndPreservesNativeReceipts(t *testing.T) {
 	client.messages = newNativeQueue()
 	var wire bytes.Buffer
 	client.stdin = immediateReplyWriter{write: wire.Write}
-	request, err := decodeNativeJSON(op.Request)
+	request, err := jsondoc.Decode(op.Request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["binding"] = map[string]any{"environment": map[string]string{"CODEX_HOME": home}}
+	jsondoc.Object(request)["binding"] = map[string]any{"environment": map[string]string{"CODEX_HOME": home}}
 	op.Request = mustJSON(t, request)
 	op.RequestDigest = definition.Digest(op.Request)
 	if err := os.WriteFile(filepath.Join(op.Directory, "native-request.json"), op.Request, 0600); err != nil {
@@ -616,7 +617,7 @@ func TestCodexParentBindsEarlyRequestsAndPreservesNativeReceipts(t *testing.T) {
 	p.services = registeredWorkerParent(p.ctx, op, child, services).services
 	p.root, p.runID = op.Workspace, op.Ref.RunID
 	descriptor, _ := host.Lookup(op.Provider)
-	task := &codexDispatch{operation: op, descriptor: descriptor, done: make(chan error, 1), prompt: getOf(request, "prompt").(string)}
+	task := &codexDispatch{operation: op, descriptor: descriptor, done: make(chan error, 1), prompt: jsondoc.Get(request, "prompt").(string)}
 	toolCall := func(id string, params map[string]any) {
 		client.messages.put(map[string]any{"id": id, "method": "item/tool/call", "params": params})
 	}
@@ -643,8 +644,8 @@ func TestCodexParentBindsEarlyRequestsAndPreservesNativeReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := start["params"]
-	if start["method"] != "turn/start" || getOf(params, "threadId") != p.id || getOf(params, "cwd") != op.Workspace ||
-		getOf(params, "model") != op.Choice.Model || getOf(params, "effort") != op.Choice.ReasoningEffort {
+	if start["method"] != "turn/start" || jsondoc.Get(params, "threadId") != p.id || jsondoc.Get(params, "cwd") != op.Workspace ||
+		jsondoc.Get(params, "model") != op.Choice.Model || jsondoc.Get(params, "effort") != op.Choice.ReasoningEffort {
 		t.Fatal("the parent did not receive the issued workspace and execution choice", start)
 	}
 	pending := map[string]bool{"load": true, "receipt": true, "context": true}
@@ -653,12 +654,12 @@ func TestCodexParentBindsEarlyRequestsAndPreservesNativeReceipts(t *testing.T) {
 		if err := frames.Decode(&response); err != nil {
 			t.Fatal(err)
 		}
-		id := textOf(response["id"])
-		if !pending[id] || getOf(response["result"], "success") != true {
+		id := jsondoc.Text(response["id"])
+		if !pending[id] || jsondoc.Get(response["result"], "success") != true {
 			t.Fatal("a native result did not reach its original request", id, err, response)
 		}
 		delete(pending, id)
-		content := textOf(getOf(listOf(getOf(response["result"], "contentItems"))[0], "text"))
+		content := jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(response["result"], "contentItems"))[0], "text"))
 		if id == "load" && (!strings.Contains(content, "Perform the issued duty.") || strings.Contains(content, "CODEX_HOME")) {
 			t.Fatal("the dispatch program did not carry only the issued public prompt")
 		}
@@ -774,7 +775,7 @@ func TestCodexParentRechecksChildRegistrationsAfterReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := decodeTestJSON(t, string(op.Request))
-	_, candidate, _ := codexParentStartEvidence(op, op.Workspace, getOf(request, "prompt").(string))
+	_, candidate, _ := codexParentStartEvidence(op, op.Workspace, jsondoc.Get(request, "prompt").(string))
 	if candidate == nil || candidate.Turn.ID != turn {
 		t.Fatal("missing original reconnect candidate")
 	}
@@ -783,8 +784,8 @@ func TestCodexParentRechecksChildRegistrationsAfterReconnect(t *testing.T) {
 	p := &codexParent{id: op.Parent, check: checkIssuedOperation(op), transcript: path, client: client, runtime: runtime}
 	client.stdin = immediateReplyWriter{write: func(body []byte) (int, error) {
 		frame := decodeTestJSON(t, string(body))
-		id, params := getOf(frame, "id"), getOf(frame, "params")
-		if id == nil || getOf(frame, "method") != "thread/read" || getOf(params, "threadId") != op.Parent || getOf(params, "includeTurns") != true {
+		id, params := jsondoc.Get(frame, "id"), jsondoc.Get(frame, "params")
+		if id == nil || jsondoc.Get(frame, "method") != "thread/read" || jsondoc.Get(params, "threadId") != op.Parent || jsondoc.Get(params, "includeTurns") != true {
 			t.Fatal("expected a read of the original parent and its turns", frame)
 		}
 		client.messages.put(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{
@@ -910,14 +911,14 @@ func checkInterruptedParentStart(t *testing.T, deferred bool, priorDelivery uint
 			t.Fatal(err)
 		}
 		params := frame["params"]
-		if getOf(params, "threadId") != p.id {
+		if jsondoc.Get(params, "threadId") != p.id {
 			t.Fatal(frame)
 		}
 		if i == 4 {
-			if frame["method"] != "turn/start" || getOf(params, "cwd") != op.Workspace {
+			if frame["method"] != "turn/start" || jsondoc.Get(params, "cwd") != op.Workspace {
 				t.Fatal(frame)
 			}
-		} else if frame["method"] != "thread/read" || getOf(params, "includeTurns") != true {
+		} else if frame["method"] != "thread/read" || jsondoc.Get(params, "includeTurns") != true {
 			t.Fatal(frame)
 		}
 	}
@@ -955,7 +956,7 @@ func TestCodexParentReleasesRunWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		objectOrEmpty(binding["environment"])["FORMAL_GATES_CODEX_PROFILE_PEER"] = filepath.Join(stateDir, "peer.jsonl")
+		jsondoc.Object(binding["environment"])["FORMAL_GATES_CODEX_PROFILE_PEER"] = filepath.Join(stateDir, "peer.jsonl")
 		p, err := parents.connect(t.Context(), workspace, stateDir, previous, binding, "profile-model", "low")
 		if err != nil {
 			t.Fatal(err)
@@ -969,15 +970,15 @@ func TestCodexParentReleasesRunWorkspace(t *testing.T) {
 		return parents.runs[stateDir]
 	}
 	parent := open(stateDir, workspace, "")
-	signed, err := decodeNativeJSON(mustJSON(t, parent.runtime))
+	signed, err := jsondoc.Decode(mustJSON(t, parent.runtime))
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := objectOrEmpty(signed)
+	binding := jsondoc.Object(signed)
 	if live, err := parents.connect(t.Context(), workspace, stateDir, parent.id, binding, "profile-model", "low"); err != nil || live != parent {
 		t.Fatal("re-reading the signed executable proof displaced the live parent", err)
 	}
-	objectOrEmpty(binding["environment"])["CODEX_HOME"] = t.TempDir()
+	jsondoc.Object(binding["environment"])["CODEX_HOME"] = t.TempDir()
 	if _, err := parents.connect(t.Context(), workspace, stateDir, parent.id, binding, "profile-model", "low"); err == nil {
 		t.Fatal("the live parent accepted a different configuration directory")
 	}
@@ -1210,20 +1211,20 @@ func TestCodexParentSettlesDeliveryBeforeTurnEnds(t *testing.T) {
 					return nil
 				}
 				request := next()
-				if getOf(request, "method") != "turn/start" || getOf(getOf(request, "params"), "threadId") != op.Parent {
+				if jsondoc.Get(request, "method") != "turn/start" || jsondoc.Get(jsondoc.Get(request, "params"), "threadId") != op.Parent {
 					t.Fatal(request)
 				}
-				client.messages.put(map[string]any{"id": getOf(request, "id"), "result": map[string]any{"turn": map[string]any{"id": turn, "status": "inProgress"}}})
+				client.messages.put(map[string]any{"id": jsondoc.Get(request, "id"), "result": map[string]any{"turn": map[string]any{"id": turn, "status": "inProgress"}}})
 				call := func(id string, args map[string]any, ok bool) string {
 					t.Helper()
 					client.messages.put(map[string]any{"id": id, "method": "item/tool/call", "params": map[string]any{
 						"threadId": p.id, "turnId": turn, "callId": "exec-" + id, "namespace": "gates", "tool": "dispatch", "arguments": args,
 					}})
 					frame := next()
-					if getOf(frame, "id") != id || getOf(getOf(frame, "result"), "success") != ok {
+					if jsondoc.Get(frame, "id") != id || jsondoc.Get(jsondoc.Get(frame, "result"), "success") != ok {
 						t.Fatal(frame)
 					}
-					return textOf(getOf(listOf(getOf(getOf(frame, "result"), "contentItems"))[0], "text"))
+					return jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(jsondoc.Get(frame, "result"), "contentItems"))[0], "text"))
 				}
 				script := call("load", map[string]any{}, true)
 				line, _, _ := strings.Cut(script, "\n")
@@ -1235,7 +1236,7 @@ func TestCodexParentSettlesDeliveryBeforeTurnEnds(t *testing.T) {
 				} else {
 					expected["messageId"], expected["message"] = op.MessageID, op.Message
 				}
-				if getOf(input, "sourceTool") != "gates__dispatch" || !hostEvidenceEqual(getOf(input, "operation"), expected) {
+				if jsondoc.Get(input, "sourceTool") != "gates__dispatch" || !hostEvidenceEqual(jsondoc.Get(input, "operation"), expected) {
 					t.Fatal("incorrect parent projection", line)
 				}
 				if detach {
@@ -1309,7 +1310,7 @@ func TestCodexParentReissuesAStartItsTurnNeverRan(t *testing.T) {
 			p := &codexParent{id: op.Parent, check: checkIssuedOperation(op), transcript: path, client: client, runtime: runtime, ctx: t.Context(), tasks: make(chan *codexDispatch), opened: openedConnection()}
 			var starts int
 			client.stdin = immediateReplyWriter{write: func(frame []byte) (int, error) {
-				if getOf(decodeTestJSON(t, string(frame)), "method") != "turn/start" {
+				if jsondoc.Get(decodeTestJSON(t, string(frame)), "method") != "turn/start" {
 					t.Errorf("a finished turn needs no further confirmation: %s", frame)
 				}
 				starts++

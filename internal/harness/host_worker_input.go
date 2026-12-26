@@ -8,8 +8,9 @@ import (
 	"os"
 
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // HostWorkerInputSchema exposes the existing form payload on the worker entry.
@@ -37,23 +38,23 @@ func (read *hostWorkerRead) InvokeInput(ctx context.Context, arguments json.RawM
 	var request struct {
 		Message         string
 		RequestedSchema map[string]any
-		Questions       []FormChoiceText
+		Questions       []mcp.FormChoiceText
 	}
-	if err := StrictDecode(arguments, &request); err != nil {
+	if err := jsondoc.StrictDecode(arguments, &request); err != nil {
 		return nil, err
 	}
-	if request.Message == "" || request.RequestedSchema["type"] != "object" || len(objectOrEmpty(request.RequestedSchema["properties"])) == 0 {
+	if request.Message == "" || request.RequestedSchema["type"] != "object" || len(jsondoc.Object(request.RequestedSchema["properties"])) == 0 {
 		return nil, fmt.Errorf("worker input requires its original message and object schema fields")
 	}
-	invocation, _ := ctx.Value(dutyKey{}).(*toolCall)
+	invocation, _ := ctx.Value(mcp.ToolCallKey{}).(*mcp.ToolCall)
 	if invocation == nil {
 		return nil, fmt.Errorf("original worker call connection is unavailable")
 	}
-	form := &Form{Message: request.Message, RequestedSchema: request.RequestedSchema, Questions: request.Questions}
-	if _, err := form.standardSchema(); err != nil {
+	form := &mcp.Form{Message: request.Message, RequestedSchema: request.RequestedSchema, Questions: request.Questions}
+	if _, err := form.StandardSchema(); err != nil {
 		return nil, err
 	}
-	if err := form.checkTitles(); err != nil {
+	if err := form.CheckTitles(); err != nil {
 		return nil, err
 	}
 	tools, err := newNativeWorkspaceTools(read.directory, withHostWorkerRead(*read, services))
@@ -67,8 +68,8 @@ func (read *hostWorkerRead) InvokeInput(ctx context.Context, arguments json.RawM
 	tools.leaveExecutionWindow()
 	tools.services = services
 	var answer map[string]json.RawMessage
-	afterReply, callErr := read.holdHostWorkerForm(ctx, caller, form, invocation.connectionDone)
-	invocation.afterReply = afterReply
+	afterReply, callErr := read.holdHostWorkerForm(ctx, caller, form, invocation.ConnectionDone)
+	invocation.AfterReply = afterReply
 	if callErr == nil {
 		answer, callErr = nativeFormAnswer(form)
 	}
@@ -113,7 +114,7 @@ const hostWorkerFormMethod = "workflow/worker/input"
 type hostWorkerFormOwner struct {
 	Caller host.Call `json:"caller"`
 	processIdentity
-	Form Form `json:"form"`
+	Form mcp.Form `json:"form"`
 }
 
 var hostWorkerFormSpec = nativeInteractionSpec{
@@ -124,12 +125,14 @@ var hostWorkerFormSpec = nativeInteractionSpec{
 		}
 		return "", fmt.Errorf("original worker call identity is unavailable")
 	},
-	summary: func(params map[string]any) string { return textOf(getOf(getOf(params, "form"), "Message")) },
+	summary: func(params map[string]any) string {
+		return jsondoc.Text(jsondoc.Get(jsondoc.Get(params, "form"), "Message"))
+	},
 	options: func(map[string]any) any { return nil },
 	body:    func(params map[string]any) map[string]any { return map[string]any{"workerForm": params} },
 	reply: func(_ map[string]any, choice nativeAnswerChoice) (map[string]any, error) {
-		answer := objectOrEmpty(choice.Answers)
-		if action := getOf(answer, "Action"); action == "accept" || action == "decline" {
+		answer := jsondoc.Object(choice.Answers)
+		if action := jsondoc.Get(answer, "Action"); action == "accept" || action == "decline" {
 			return map[string]any{"form": answer}, nil
 		}
 		return nil, fmt.Errorf("expected the original worker form response")
@@ -138,7 +141,7 @@ var hostWorkerFormSpec = nativeInteractionSpec{
 
 // The original child tool call remains open while the controller presents its form
 // through the same answer owner used by other live native requests.
-func (read *hostWorkerRead) holdHostWorkerForm(ctx context.Context, caller host.Call, form *Form, connectionDone <-chan struct{}) (func(error, error), error) {
+func (read *hostWorkerRead) holdHostWorkerForm(ctx context.Context, caller host.Call, form *mcp.Form, connectionDone <-chan struct{}) (func(error, error), error) {
 	connection, ok := identifyProcess(os.Getpid())
 	if !ok {
 		return nil, fmt.Errorf("original worker form connection identity is unavailable")
@@ -162,10 +165,10 @@ func (read *hostWorkerRead) holdHostWorkerForm(ctx context.Context, caller host.
 		finish(err)
 		close(settled)
 	}
-	responses := make(chan Form)
+	responses := make(chan mcp.Form)
 	written := make(chan error, 1)
 	if err := client.holdInteractionWithReply(&hostWorkerFormSpec, map[string]any{"id": caller.CallID, "method": hostWorkerFormMethod}, params, func(payload map[string]any) (func(error), error) {
-		var answered Form
+		var answered mcp.Form
 		body, err := json.Marshal(payload["form"])
 		if err == nil {
 			err = json.Unmarshal(body, &answered)
@@ -201,7 +204,7 @@ func (read *hostWorkerRead) holdHostWorkerForm(ctx context.Context, caller host.
 		*form = answered
 		// The original call ends only after its answer's delivery is recorded.
 		return func(callErr, writeErr error) {
-			var action formActionError
+			var action mcp.FormActionError
 			if answered.Action == "decline" && errors.As(callErr, &action) && action == "decline" {
 				callErr = nil
 			}
@@ -222,15 +225,15 @@ func readHostWorkerFormOwner(record map[string]any) (hostWorkerFormOwner, error)
 
 func validateNativeInputValues(schema map[string]any, answer map[string]json.RawMessage) error {
 	for name, raw := range answer {
-		property := objectOrEmpty(objectOrEmpty(schema["properties"])[name])
-		if options := FormOptions(property); len(options) != 0 {
-			value, err := decodeNativeJSON(raw)
+		property := jsondoc.Object(jsondoc.Object(schema["properties"])[name])
+		if options := mcp.FormOptions(property); len(options) != 0 {
+			value, err := jsondoc.Decode(raw)
 			if err != nil {
 				return err
 			}
 			offered := false
 			for _, option := range options {
-				offered = offered || proofcodec.ValuesEqual(value, getOf(option, "value"))
+				offered = offered || jsondoc.ValuesEqual(value, jsondoc.Get(option, "value"))
 			}
 			if !offered {
 				return fmt.Errorf("native response for %q does not select an original option", name)
@@ -243,7 +246,7 @@ func validateNativeInputValues(schema map[string]any, answer map[string]json.Raw
 				return err
 			}
 		}
-		if _, err := nativeFormValue(property, text); err != nil {
+		if _, err := mcp.FormValue(property, text); err != nil {
 			return err
 		}
 	}

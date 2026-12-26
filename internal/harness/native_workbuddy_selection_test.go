@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestWorkBuddyNativeModeUsesStrictMCPAndOriginalReadback(t *testing.T) {
@@ -76,7 +76,7 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,sessi
 				if sourceErr != nil {
 					t.Fatal(sourceErr)
 				}
-				if cwd := textOf(getOf(nativeSource, "nativeWorkspace")); cwd == "" || filepath.Dir(cwd) != filepath.Join(root, "formal-gates-workbuddy") {
+				if cwd := jsondoc.Text(jsondoc.Get(nativeSource, "nativeWorkspace")); cwd == "" || filepath.Dir(cwd) != filepath.Join(root, "formal-gates-workbuddy") {
 					t.Fatalf("native source lost its workspace: %v", nativeSource)
 				} else if _, statErr := os.Stat(cwd); !os.IsNotExist(statErr) {
 					t.Fatalf("execution retained its native workspace: %v", statErr)
@@ -93,13 +93,13 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,sessi
 				if err != nil {
 					t.Fatal(err)
 				}
-				if choice.requested != "" && getOf(getOf(result, "selection"), "permission_mode") != choice.requested {
+				if choice.requested != "" && jsondoc.Get(jsondoc.Get(result, "selection"), "permission_mode") != choice.requested {
 					t.Fatal("native mode readback lost", result)
 				}
 				original := readTestFile(t, trace)
 				for range 2 {
 					recovered, err := workbuddyNative.reconcile(directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(result, recovered) {
+					if err != nil || !jsondoc.ValuesEqual(result, recovered) {
 						t.Fatalf("native recovery changed selection: %v %v", recovered, err)
 					}
 				}

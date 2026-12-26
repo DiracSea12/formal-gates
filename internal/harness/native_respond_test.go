@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 func readCLIFile(t *testing.T, path string) string {
@@ -98,13 +99,13 @@ func respondWithHostCall(t *testing.T, meta map[string]any, display func(string)
 		}
 	}
 	if body, err := os.ReadFile(decision); err == nil {
-		if err := StrictDecode(body, &candidate); err != nil {
+		if err := jsondoc.StrictDecode(body, &candidate); err != nil {
 			t.Fatal(err)
 		}
 	} else {
 		t.Fatal(err)
 	}
-	expected := confirmationMessage(candidate)
+	expected := candidate.ConfirmationMessage()
 	input, client, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +128,7 @@ func respondWithHostCall(t *testing.T, meta map[string]any, display func(string)
 	go func() {
 		served := serveContextTools(input, output, &transportErrors, nil, func(name string, arguments json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			var identity any
-			if name != "answer" || json.Unmarshal(arguments, &identity) != nil || !proofcodec.ValuesEqual(identity, candidate.Pending["request_id"]) {
+			if name != "answer" || json.Unmarshal(arguments, &identity) != nil || !jsondoc.ValuesEqual(identity, candidate.Pending["request_id"]) {
 				return nil, fmt.Errorf("unexpected original answer call: %s %s", name, arguments)
 			}
 			code = runNativeRespondFlags(args, &errors, "", confirm)
@@ -155,15 +156,15 @@ func respondWithHostCall(t *testing.T, meta map[string]any, display func(string)
 		if frame["method"] == nil {
 			break
 		}
-		params := objectOrEmpty(frame["params"])
+		params := jsondoc.Object(frame["params"])
 		if display != nil {
-			display(textOf(params["message"]))
+			display(jsondoc.Text(params["message"]))
 		}
-		schema := objectOrEmpty(params["requestedSchema"])
+		schema := jsondoc.Object(params["requestedSchema"])
 		if frame["method"] != "elicitation/create" || frame["id"] == nil || params["mode"] != "form" || params["message"] != expected {
 			t.Fatal("confirmation differs from the original native answer", frame)
 		}
-		properties := objectOrEmpty(schema["properties"])
+		properties := jsondoc.Object(schema["properties"])
 		if len(properties) != 0 || schema["required"] != nil {
 			t.Fatal("permission confirmation must follow the host's tool policy", frame)
 		}
@@ -194,7 +195,7 @@ func prepareHeldTest(t *testing.T, directory string, position int, selection nat
 	}
 	pending := []map[string]any{}
 	for _, raw := range records {
-		record := objectOrEmpty(raw)
+		record := jsondoc.Object(raw)
 		if record["status"] == "pending" {
 			pending = append(pending, record)
 		}
@@ -255,7 +256,7 @@ func TestNativeRespondPreparesAndConfirmsOriginalAnswer(t *testing.T) {
 	if code, errors := respondWithHost(t, "--decision-file", file); code != 0 {
 		t.Fatal(code, errors)
 	}
-	answer := objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
+	answer := jsondoc.Object(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
 	if answer["request_id"] != "41" || answer["option"] != "allow-once" || answer["cancel"] != false || answer["written_at"] == nil {
 		t.Fatal(answer)
 	}
@@ -269,7 +270,7 @@ func TestNativeRespondRejectsDecisionReplacedDuringConfirmation(t *testing.T) {
 	path, original := f.prepare(1, 1, 1)
 	var stderr bytes.Buffer
 	code := runNativeRespondFlags([]string{"--decision-file", path}, &stderr, "original-host", func(value any) error {
-		if !proofcodec.ValuesEqual(value, original) {
+		if !jsondoc.ValuesEqual(value, original) {
 			t.Fatal("host received a different decision", value)
 		}
 		if code, message := respondCLI(t, "--run", f.run, "--choice", "2", "--save-decision", path); code != 0 {
@@ -318,7 +319,7 @@ func TestNativeRespondHostStreamPreservesJSONReadBoundary(t *testing.T) {
 			if code, message := respondWithHostCall(t, meta, nil, "--decision-file", path); code != 0 {
 				t.Fatal(code, message)
 			}
-			answer := objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
+			answer := jsondoc.Object(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
 			if answer["request_id"] != "41" || answer["option"] != "allow-once" || answer["cancel"] != false || answer["written_at"] == nil {
 				t.Fatal(answer)
 			}
@@ -334,7 +335,7 @@ func TestNativeRespondCancelAndChangedQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	records, _ := readNativePendings(job)
-	record := objectOrEmpty(records[0])
+	record := jsondoc.Object(records[0])
 	record["updated_at"] = "later reannouncement"
 	if err := writeAtomicJSON(nativePendingPath(job), records); err != nil {
 		t.Fatal(err)
@@ -342,7 +343,7 @@ func TestNativeRespondCancelAndChangedQuestion(t *testing.T) {
 	if err := submitNativeAnswer(candidate, ""); err != nil {
 		t.Fatal("reannouncement lost original binding", err)
 	}
-	answer := objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
+	answer := jsondoc.Object(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
 	if answer["cancel"] != true || answer["option"] != nil {
 		t.Fatal(answer)
 	}
@@ -367,7 +368,7 @@ func TestNativeAnswerRecordsConfirmationChannel(t *testing.T) {
 	if err := submitNativeAnswer(candidate, "host-permission"); err != nil {
 		t.Fatal(err)
 	}
-	answer := objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
+	answer := jsondoc.Object(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
 	if answer["request_id"] != "41" || answer["option"] != "allow-once" || answer["confirmation"] != "host-permission" {
 		t.Fatal(answer)
 	}
@@ -377,7 +378,7 @@ func TestNativeAnswerRecordsConfirmationChannel(t *testing.T) {
 	if err := submitNativeAnswer(candidate, ""); err != nil {
 		t.Fatal(err)
 	}
-	answer = objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
+	answer = jsondoc.Object(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
 	if answer["request_id"] != "41" || answer["option"] != "allow-once" || answer["confirmation"] != nil {
 		t.Fatal(answer)
 	}
@@ -414,7 +415,7 @@ func TestNativeShowUsesSemanticQuestionNumbers(t *testing.T) {
 	options := []any{map[string]any{"choice": 1, "label": "Allow once"}, map[string]any{"choice": 2, "label": "Reject"}}
 	if err := json.Unmarshal(output.Bytes(), &questions); err != nil || len(questions) != 1 ||
 		questions[0]["question"] != float64(1) || questions[0]["summary"] != "permission for tool call call-9" ||
-		!proofcodec.ValuesEqual(questions[0]["options"], options) || questions[0]["request_id"] != nil || strings.Contains(output.String(), "allow-once") {
+		!jsondoc.ValuesEqual(questions[0]["options"], options) || questions[0]["request_id"] != nil || strings.Contains(output.String(), "allow-once") {
 		t.Fatal(output.String())
 	}
 	if _, err := os.Stat(nativeAnswerPath(job)); !os.IsNotExist(err) {
@@ -426,15 +427,15 @@ func TestNativeFormEnumsUseOriginalFieldAndOptionValues(t *testing.T) {
 	record := map[string]any{"request_id": "original", "method": "mcpServer/elicitation/request", "mode": "form", "options": []any{map[string]any{"value": "accept"}}, "requestedSchema": map[string]any{"properties": map[string]any{"original-field": map[string]any{"type": "string", "title": "Choose a color", "enum": []any{"red", "blue"}}}}}
 	projection := registeredNativeImplementation(t, "codex").projectInteraction(record)
 	answer, err := assembleNativeAnswer(record, projection, nativeSelection{Choice: 1, Values: []any{map[string]any{"choice": 2}}})
-	if err != nil || !proofcodec.ValuesEqual(answer["answers"], map[string]any{"original-field": "blue"}) {
+	if err != nil || !jsondoc.ValuesEqual(answer["answers"], map[string]any{"original-field": "blue"}) {
 		t.Fatal(answer, err)
 	}
 	if _, err := assembleNativeAnswer(record, projection, nativeSelection{Choice: 1, Values: []any{"blue"}}); err == nil {
 		t.Fatal("raw known form value accepted")
 	}
 	view := nativeQuestionView(record, projection, 1)
-	field := objectOrEmpty(listOf(view["fields"])[0])
-	if field["label"] != "Choose a color" || !proofcodec.ValuesEqual(field["options"], []any{map[string]any{"choice": 1, "label": "red"}, map[string]any{"choice": 2, "label": "blue"}}) {
+	field := jsondoc.Object(jsondoc.List(view["fields"])[0])
+	if field["label"] != "Choose a color" || !jsondoc.ValuesEqual(field["options"], []any{map[string]any{"choice": 1, "label": "red"}, map[string]any{"choice": 2, "label": "blue"}}) {
 		t.Fatal("form choices were not displayed", view)
 	}
 }
@@ -559,17 +560,17 @@ func TestInteractionReplyBuilders(t *testing.T) {
 // question verbatim with its own options, and such a hold offers no single
 // option list for a single numeric choice.
 func TestInteractionUserInputPresentation(t *testing.T) {
-	params := objectOrEmpty(decodeTestJSON(t, `{"requestId": "ui-2", "prompt": "Pick two", "questions": [`+
+	params := jsondoc.Object(decodeTestJSON(t, `{"requestId": "ui-2", "prompt": "Pick two", "questions": [`+
 		`{"question": "First?", "header": "A", "options": [{"value": "1", "label": "One"}]},`+
 		`{"question": "Second?", "header": "B", "options": [{"value": "2", "label": "Two"}]}]}`))
 	if got := zcodeUserInputInteraction.summary(params); got != "Pick two: First?; Second?" {
 		t.Fatalf("summary = %q", got)
 	}
-	if !proofcodec.ValuesEqual(zcodeUserInputInteraction.body(params), map[string]any{
-		"prompt": "Pick two", "questions": getOf(params, "questions")}) {
+	if !jsondoc.ValuesEqual(zcodeUserInputInteraction.body(params), map[string]any{
+		"prompt": "Pick two", "questions": jsondoc.Get(params, "questions")}) {
 		t.Fatalf("body = %s", mustCanonical(t, zcodeUserInputInteraction.body(params)))
 	}
-	if options := listOf(zcodeUserInputInteraction.options(params)); len(options) != 0 {
+	if options := jsondoc.List(zcodeUserInputInteraction.options(params)); len(options) != 0 {
 		t.Fatalf("a multi-question hold answers no single option list: %s", mustCanonical(t, options))
 	}
 	empty := map[string]any{}

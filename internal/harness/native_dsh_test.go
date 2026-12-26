@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 
 	"formal-gates/internal/engine/worker"
@@ -194,20 +194,20 @@ func TestObserveNative(t *testing.T) {
 	if got := mustCanonical(t, usage); got != want {
 		t.Fatalf("usage_evidence:\n got %s\nwant %s", got, want)
 	}
-	if transcript := textOf(receipt["transcript"]); transcript != filepath.Join(directory, "native-events.jsonl") {
+	if transcript := jsondoc.Text(receipt["transcript"]); transcript != filepath.Join(directory, "native-events.jsonl") {
 		t.Fatalf("transcript = %v", transcript)
 	}
-	if turn := textOf(receipt["native_turn"]); turn != "1" {
+	if turn := jsondoc.Text(receipt["native_turn"]); turn != "1" {
 		t.Fatalf("native_turn = %v", turn)
 	}
-	if !proofcodec.ValuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), "session-events.jsonl", worker.ToolCallsFile, nativeToolContextFile))) {
+	if !jsondoc.ValuesEqual(receipt["files"], proofsOf(t, directory, append(append([]string{}, nativeSourceFiles...), "session-events.jsonl", worker.ToolCallsFile, nativeToolContextFile))) {
 		t.Fatalf("files = %v", receipt["files"])
 	}
 }
 
 // peerEvent renders one native-events.jsonl line.
 func peerEvent(sessionID, eventType string, data map[string]any) string {
-	encoded, err := proofcodec.CanonicalJSON(map[string]any{
+	encoded, err := jsondoc.CanonicalJSON(map[string]any{
 		"sessionId": sessionID,
 		"event":     map[string]any{"type": eventType, "data": data},
 	})
@@ -225,15 +225,15 @@ func openDSHTurn(t *testing.T, directory, session string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["provider"] = "dsh"
+	jsondoc.Object(request)["provider"] = "dsh"
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
 	ack := map[string]any{"sessionId": session}
-	params := acpPromptParams(session, nativeSelectionString(getOf(request, "prompt")))
+	params := acpPromptParams(session, nativeSelectionString(jsondoc.Get(request, "prompt")))
 	identity := filepath.Join(directory, "identity.json")
 	if _, err := os.Stat(identity); os.IsNotExist(err) {
-		if err := writeAtomicJSON(identity, map[string]any{"identity": session, "workspace": getOf(request, "workspace"), "acknowledgement": ack}); err != nil {
+		if err := writeAtomicJSON(identity, map[string]any{"identity": session, "workspace": jsondoc.Get(request, "workspace"), "acknowledgement": ack}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -334,7 +334,7 @@ func TestObserveNativeRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			maps.Copy(objectOrEmpty(source), tc.claim)
+			maps.Copy(jsondoc.Object(source), tc.claim)
 			if err := writeAtomicJSON(path, source); err != nil {
 				t.Fatal(err)
 			}
@@ -393,17 +393,17 @@ func TestDSHReconcile(t *testing.T) {
 	names := []string{"native-source.json", "native-events.jsonl", worker.ToolCallsFile, nativeToolContextFile}
 	originalProofs := proofsOf(t, directory, names)
 	source, err := dshNative.reconcile(directory, map[string]any{"exit_code": 0, "error": ""}, ExecutionServices{})
-	if err != nil || source["identity"] != "s-1" || !proofcodec.ValuesEqual(source["selection"], map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
+	if err != nil || source["identity"] != "s-1" || !jsondoc.ValuesEqual(source["selection"], map[string]any{"model": "test-model", "reasoning_effort": "high"}) {
 		t.Fatalf("successful original process: %v %v", source, err)
 	}
 	if source["transcript"] != filepath.Join(directory, "native-events.jsonl") {
 		t.Fatalf("recovered metering source = %v", source["transcript"])
 	}
-	if !proofcodec.ValuesEqual(originalProofs, proofsOf(t, directory, names)) || string(readTestFileBytes(t, filepath.Join(directory, "answer.json"))) != `{"status":"PASS","summary":"ok"}` {
+	if !jsondoc.ValuesEqual(originalProofs, proofsOf(t, directory, names)) || string(readTestFileBytes(t, filepath.Join(directory, "answer.json"))) != `{"status":"PASS","summary":"ok"}` {
 		t.Fatal("recovery changed original native or semantic evidence")
 	}
 	stored, err := readJSONFile(filepath.Join(directory, "source.json"))
-	if err != nil || !proofcodec.ValuesEqual(stored, source) {
+	if err != nil || !jsondoc.ValuesEqual(stored, source) {
 		t.Fatal("recovered receipt differs from original source", err)
 	}
 	for _, process := range []map[string]any{{"exit_code": 1, "error": ""}, {"exit_code": 0, "error": "interrupted"}} {
@@ -451,10 +451,10 @@ func TestDSHConfiguredExecutableBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolved := resolveNativePath(fake)
-	if got := textOf(objectOrEmpty(binding["launch"])["executable"]); got != resolved {
+	if got := jsondoc.Text(jsondoc.Object(binding["launch"])["executable"]); got != resolved {
 		t.Fatalf("executable = %v, want %v", got, resolved)
 	}
-	files := objectOrEmpty(binding["files"])
+	files := jsondoc.Object(binding["files"])
 	proof, present := files[resolved]
 	if !present {
 		t.Fatalf("files must proof the resolved executable: %v", files)
@@ -463,7 +463,7 @@ func TestDSHConfiguredExecutableBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(proof, bound) {
+	if !jsondoc.ValuesEqual(proof, bound) {
 		t.Fatalf("proof = %v", proof)
 	}
 
@@ -529,7 +529,7 @@ func TestDSHVerifySource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proofs := objectOrEmpty(receipt["files"])
+	proofs := jsondoc.Object(receipt["files"])
 
 	source := map[string]any{"provider": "zcode", "identity": "s-1", "files": proofs}
 	_, err = verifyNativeSource(directory, source, "dsh", ExecutionServices{})
@@ -649,7 +649,7 @@ func nativeRecordError(t *testing.T, directory string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return textOf(objectOrEmpty(record)["error"])
+	return jsondoc.Text(jsondoc.Object(record)["error"])
 }
 
 func captureNativeStdout(t *testing.T, fn func()) string {

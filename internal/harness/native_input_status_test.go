@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 const nativeInputProgress = `{"summary":"Prepared the confirmed command","remainingWork":"Finish the original demonstration"}`
@@ -25,8 +26,8 @@ func nativeInputAdmissionFixture(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["binding"] = map[string]any{"provider": "devin", "files": map[string]any{}}
-	workspace := getOf(request, "workspace")
+	jsondoc.Object(request)["binding"] = map[string]any{"provider": "devin", "files": map[string]any{}}
+	workspace := jsondoc.Get(request, "workspace")
 	for name, value := range map[string]any{
 		"native-request.json": request,
 		"identity.json":       map[string]any{"identity": "original-session", "workspace": workspace, "acknowledgement": map[string]any{"sessionId": "original-session"}},
@@ -94,7 +95,7 @@ func TestNativeInputFailureRejectsSemanticPublication(t *testing.T) {
 	appendDevinInputCall(t, directory, "original-question", "ask_user_question", "failed")
 	for range 2 {
 		reply := semanticAdmissionCall(t, directory, nativeInputProgress)
-		if getOf(reply, "isError") != true || !strings.Contains(string(mustJSON(t, reply)), "NATIVE_INPUT_UNAVAILABLE") {
+		if jsondoc.Get(reply, "isError") != true || !strings.Contains(string(mustJSON(t, reply)), "NATIVE_INPUT_UNAVAILABLE") {
 			t.Fatal("failed original input became accepted continuation", reply)
 		}
 	}
@@ -108,7 +109,7 @@ func TestNativeInputFailureRejectsSemanticPublication(t *testing.T) {
 
 func TestNativeInputFailureUsesSameSubmissionAndRecoveryAdmission(t *testing.T) {
 	directory := nativeInputAdmissionFixture(t)
-	if getOf(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != false {
+	if jsondoc.Get(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != false {
 		t.Fatal("ordinary original continuation was rejected")
 	}
 	tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})
@@ -127,22 +128,22 @@ func TestNativeInputFailureUsesSameSubmissionAndRecoveryAdmission(t *testing.T) 
 	frozen := readTestFileBytes(t, sourcePath)
 	appendDevinInputCall(t, directory, "original-question", "ask_user_question", "failed")
 	appendNativeInputEvent(t, directory, map[string]any{"id": 3, "result": map[string]any{"stopReason": "end_turn"}})
-	if getOf(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != true {
+	if jsondoc.Get(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != true {
 		t.Fatal("repeat success branch bypassed the current input failure")
 	}
 	for name, check := range map[string]func() error{
 		"original semantic call": func() error { return verifySemanticCall(directory, tools.facts[0].Content, "", ExecutionServices{}) },
 		"persistent semantics":   func() error { _, err := submittedSemantics(directory, ExecutionServices{}); return err },
 		"submission source": func() error {
-			_, err := nativeSubmissionEvidence("devin", directory, objectOrEmpty(source), ExecutionServices{})
+			_, err := nativeSubmissionEvidence("devin", directory, jsondoc.Object(source), ExecutionServices{})
 			return err
 		},
 		"public source": func() error {
-			_, _, _, err := NativeResultEvidence("devin", directory, objectOrEmpty(source), ExecutionServices{})
+			_, _, _, err := NativeResultEvidence("devin", directory, jsondoc.Object(source), ExecutionServices{})
 			return err
 		},
 		"worker source": func() error {
-			_, err := NativeWorkerResultEvidence("devin", directory, objectOrEmpty(source), ExecutionServices{})
+			_, err := NativeWorkerResultEvidence("devin", directory, jsondoc.Object(source), ExecutionServices{})
 			return err
 		},
 		"native observation": func() error { _, err := devinObserve(directory, ExecutionServices{}); return err },
@@ -215,7 +216,7 @@ func TestNativeInputFailurePreservesDeliveredDeclineAndCancel(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					record = objectOrEmpty(records[0])
+					record = jsondoc.Object(records[0])
 				}
 				selection, err := nativeFormActionSelection(record, nativeTestProjection(t, f.job, record), action)
 				if transport == "hook" && action == "accept" {
@@ -260,7 +261,7 @@ func TestNativeInputAdmissionKeepsOrdinaryToolFailuresAndContinuations(t *testin
 	directory := nativeInputAdmissionFixture(t)
 	appendDevinInputCall(t, directory, "original-command", "exec", "failed")
 	for range 2 {
-		if getOf(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != false {
+		if jsondoc.Get(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != false {
 			t.Fatal("ordinary tool failure changed the continuation contract")
 		}
 	}
@@ -293,7 +294,7 @@ func TestDevinFailedQuestionStopsOriginalTurnWithUserAction(t *testing.T) {
 
 func TestNativeInputFailureKeepsUserActionInCompletedProcessRecovery(t *testing.T) {
 	directory := nativeInputAdmissionFixture(t)
-	if getOf(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != false {
+	if jsondoc.Get(semanticAdmissionCall(t, directory, nativeInputProgress), "isError") != false {
 		t.Fatal("ordinary original progress was not recorded")
 	}
 	appendDevinInputCall(t, directory, "original-question", "ask_user_question", "failed")

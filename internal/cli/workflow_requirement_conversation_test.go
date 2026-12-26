@@ -14,8 +14,8 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -335,7 +335,7 @@ func TestConversationRoutesCompletedNodeDecisionToOriginalUserWindow(t *testing.
 			forms := 0
 			form := func(value any) error {
 				forms++
-				actual := value.(*harness.Form)
+				actual := value.(*mcp.Form)
 				if !strings.HasPrefix(actual.Message, "重置流程\n") || !strings.Contains(actual.Message, "清理当前进度，重新确认需求后继续。") || len(actual.RequestedSchema["properties"].(map[string]any)) != 1 {
 					t.Fatal("window lost its operation, adopted effects or optional note", actual.Message, actual.RequestedSchema)
 				}
@@ -356,7 +356,7 @@ func TestConversationRoutesCompletedNodeDecisionToOriginalUserWindow(t *testing.
 			arguments := map[string]any{"root": root, "candidate": position}
 			caller := IO{Application: testDependencies(), Services: testExecutionServices(), nativeCall: intakeFixtureCaller(t)}
 			result, err := callConfirmationTool("confirm_conversation", mustJSON(t, arguments), caller, form, root, "")
-			shown, ok := result.(harness.MCPToolResult)
+			shown, ok := result.(mcp.ToolResult)
 			if err != nil || !ok || forms != 0 || !reflect.DeepEqual(before, snapshotEngineRunTree(t, root, pending.RunID)) {
 				t.Fatal("the original effects did not return to chat before the window", result, err)
 			}
@@ -377,7 +377,7 @@ func TestConversationRoutesCompletedNodeDecisionToOriginalUserWindow(t *testing.
 				// Rejecting settles the Ask with its keep-current option and
 				// returns the user's note to the agent.
 				current, showErr := f.Show()
-				if err != nil || showErr != nil || len(current.PendingAsks) != 0 || current.Status != "ACTIVE" || !strings.Contains(decided.(harness.MCPToolResult).Text, "先不重置") {
+				if err != nil || showErr != nil || len(current.PendingAsks) != 0 || current.Status != "ACTIVE" || !strings.Contains(decided.(mcp.ToolResult).Text, "先不重置") {
 					t.Fatal("the user's rejection did not keep the current run", err, showErr)
 				}
 				return

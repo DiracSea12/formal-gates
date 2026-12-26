@@ -9,6 +9,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func pendingWorkflowDecisions(streams IO, f *app.Application, run app.Run) (*app.DecisionGroup, error) {
@@ -46,7 +47,7 @@ func workflowDecisionActions(f *app.Application) (map[string]string, error) {
 
 // dismissedWorkflowQuestions returns the forms the user closed and the
 // questions they identify.
-func dismissedWorkflowQuestions(f *app.Application) ([]*harness.Form, []app.DismissedQuestion, error) {
+func dismissedWorkflowQuestions(f *app.Application) ([]*mcp.Form, []app.DismissedQuestion, error) {
 	forms, err := harness.DismissedNativeForms(filepath.Join(f.Root(), app.EngineNamespace, f.RunID()))
 	if err != nil {
 		return nil, nil, err
@@ -58,10 +59,10 @@ func dismissedWorkflowQuestions(f *app.Application) ([]*harness.Form, []app.Dism
 	return forms, questions, nil
 }
 
-func workflowReopenWork(run app.Run, group *app.DecisionGroup, choice app.WorkItem, forms []*harness.Form) workflowWorkItem {
+func workflowReopenWork(run app.Run, group *app.DecisionGroup, choice app.WorkItem, forms []*mcp.Form) workflowWorkItem {
 	var message string
 	if choice.Material != "" {
-		closed := slices.IndexFunc(forms, func(form *harness.Form) bool { return form.RequestMaterial == choice.Material })
+		closed := slices.IndexFunc(forms, func(form *mcp.Form) bool { return form.RequestMaterial == choice.Material })
 		message = "用户已关闭提问表单，问题仍在等用户作答，再次调用 drive 不会重新打开它。原问题：\n" + workflowNativeQuestion(run, forms[closed]).problem + "\n"
 	} else {
 		title := "流程决定"

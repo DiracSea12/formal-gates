@@ -10,26 +10,26 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func zcodeTurnJournal(directory string, binding any) ([]*zcodeTurnEvidence, error) {
-	identity, input := getOf(binding, "sessionId"), getOf(binding, "inputId")
+	identity, input := jsondoc.Get(binding, "sessionId"), jsondoc.Get(binding, "inputId")
 	if nativeSelectionString(identity) == "" || nativeSelectionString(input) == "" {
 		return nil, &blockedError{message: "ZCODE_BINDING: missing original session or input"}
 	}
-	previous := nativeSelectionString(getOf(binding, "previousTurn"))
+	previous := nativeSelectionString(jsondoc.Get(binding, "previousTurn"))
 	var turns []*zcodeTurnEvidence
 	var current *zcodeTurnEvidence
 	var pending any
 	seen := map[string]bool{previous: true}
 	err := forEachNativeEvent(directory, func(frame any) error {
-		request := getOf(frame, "request")
-		if getOf(request, "method") == "session/send" {
-			params := getOf(request, "params")
-			id := nativeSelectionString(getOf(params, "inputId"))
-			if pending != nil || id == "" || getOf(params, "sessionId") != identity || getOf(request, "id") == nil {
+		request := jsondoc.Get(frame, "request")
+		if jsondoc.Get(request, "method") == "session/send" {
+			params := jsondoc.Get(request, "params")
+			id := nativeSelectionString(jsondoc.Get(params, "inputId"))
+			if pending != nil || id == "" || jsondoc.Get(params, "sessionId") != identity || jsondoc.Get(request, "id") == nil {
 				return &blockedError{message: "ZCODE_BINDING: original input request differs"}
 			}
 			if current == nil {
@@ -44,13 +44,13 @@ func zcodeTurnJournal(directory string, binding any) ([]*zcodeTurnEvidence, erro
 			}
 			current = newZcodeTurnEvidence(identity, id, nil)
 			current.previousTurn = previous
-			current.content, _ = getOf(params, "content").(string)
-			pending = getOf(request, "id")
+			current.content, _ = jsondoc.Get(params, "content").(string)
+			pending = jsondoc.Get(request, "id")
 			turns = append(turns, current)
 			return nil
 		}
-		if pending != nil && proofcodec.ValuesEqual(getOf(frame, "id"), pending) && !isLiveMethod(getOf(frame, "method")) {
-			current.accept(getOf(frame, "result"))
+		if pending != nil && jsondoc.ValuesEqual(jsondoc.Get(frame, "id"), pending) && !isLiveMethod(jsondoc.Get(frame, "method")) {
+			current.accept(jsondoc.Get(frame, "result"))
 			pending = nil
 			return nil
 		}
@@ -81,14 +81,14 @@ func zcodeIssuedTurnJournal(directory, identity string, request any) ([]*zcodeTu
 	if err != nil {
 		return nil, err
 	}
-	if getOf(binding, "sessionId") != identity {
+	if jsondoc.Get(binding, "sessionId") != identity {
 		return nil, &blockedError{message: "ZCODE_BINDING: turn journal differs from the original session"}
 	}
 	turns, err := zcodeTurnJournal(directory, binding)
 	if err != nil {
 		return nil, err
 	}
-	if getOf(request, "engine") != nil && turns[0].content != getOf(request, "prompt") {
+	if jsondoc.Get(request, "engine") != nil && turns[0].content != jsondoc.Get(request, "prompt") {
 		return nil, &blockedError{message: "ZCODE_BINDING: original input differs from the issued execution"}
 	}
 	return turns, nil
@@ -111,7 +111,7 @@ func zcodeSemanticTurn(directory string, turn *zcodeTurnEvidence) (string, error
 	if err != nil {
 		return "", err
 	}
-	if getOf(request, "engine") == nil {
+	if jsondoc.Get(request, "engine") == nil {
 		return "", nil
 	}
 	if turn.ack == nil {
@@ -140,20 +140,20 @@ func zcodeTurnFailure(directory string, turn *zcodeTurnEvidence, services Execut
 	if errors.As(err, &malformed) {
 		return &nativeTurnError{turnID: turnID, err: malformed, failureClass: definition.FailureAgentRecoverable}
 	}
-	if getOf(turn.end, "type") == "turn.failed" && zcodeExternalFailure(getOf(getOf(turn.end, "payload"), "error")) {
+	if jsondoc.Get(turn.end, "type") == "turn.failed" && zcodeExternalFailure(jsondoc.Get(jsondoc.Get(turn.end, "payload"), "error")) {
 		return &nativeTurnError{turnID: turnID, err: err, failureClass: definition.FailureTransientEngine}
 	}
 	return err
 }
 
 func zcodeExternalFailure(failure any) bool {
-	attribution := getOf(failure, "attribution")
-	status, ok := zcodeRevision(getOf(attribution, "statusCode"))
-	if getOf(attribution, "source") == "provider" && ok {
-		return (status == 401 || status == 403) && getOf(attribution, "reason") == "auth_failed" ||
+	attribution := jsondoc.Get(failure, "attribution")
+	status, ok := zcodeRevision(jsondoc.Get(attribution, "statusCode"))
+	if jsondoc.Get(attribution, "source") == "provider" && ok {
+		return (status == 401 || status == 403) && jsondoc.Get(attribution, "reason") == "auth_failed" ||
 			status == 429 || status >= 500 && status <= 599
 	}
-	return getOf(attribution, "source") == "network" && nativeSelectionString(getOf(attribution, "reason")) != ""
+	return jsondoc.Get(attribution, "source") == "network" && nativeSelectionString(jsondoc.Get(attribution, "reason")) != ""
 }
 
 func zcodeReadTurn(operation workflow.ExecutionOperation, fact workflow.ExecutionObservation, services ExecutionServices) (workflow.ExecutionObservation, error) {
@@ -212,23 +212,23 @@ func zcodeCommandToolCall(_ context.Context, directory, _ string, metadata, argu
 
 func zcodeToolScope(directory string, metadata json.RawMessage, expectedTurn string) (string, string, error) {
 	request, err := readJSONFile(filepath.Join(directory, "native-request.json"))
-	if err != nil || getOf(request, "engine") == nil {
+	if err != nil || jsondoc.Get(request, "engine") == nil {
 		return "", "", err
 	}
-	params, err := decodeNativeJSON(metadata)
+	params, err := jsondoc.Decode(metadata)
 	if err != nil {
 		return "", "", err
 	}
-	if scope, present := entryOf(params, "com.zcode/request-context"); present {
+	if scope, present := jsondoc.Entry(params, "com.zcode/request-context"); present {
 		params = scope
 	}
-	identity, turnID := nativeSelectionString(getOf(params, "session_id")), nativeSelectionString(getOf(params, "turn_id"))
+	identity, turnID := nativeSelectionString(jsondoc.Get(params, "session_id")), nativeSelectionString(jsondoc.Get(params, "turn_id"))
 	if expectedTurn != "" && expectedTurn != turnID {
 		return "", "", nil
 	}
-	workspace := nativeSelectionString(getOf(request, "workspace"))
-	actual, key := nativeSelectionString(getOf(params, "workspace_path")), nativeSelectionString(getOf(params, "workspace_key"))
-	if turnID == "" || identity == "" || getOf(params, "runtime_scope") != "main" ||
+	workspace := nativeSelectionString(jsondoc.Get(request, "workspace"))
+	actual, key := nativeSelectionString(jsondoc.Get(params, "workspace_path")), nativeSelectionString(jsondoc.Get(params, "workspace_key"))
+	if turnID == "" || identity == "" || jsondoc.Get(params, "runtime_scope") != "main" ||
 		!filepath.IsAbs(actual) || !filepath.IsAbs(key) || !vcs.SamePath(actual, workspace) || !vcs.SamePath(key, workspace) {
 		return "", "", &blockedError{message: "ZCODE_BINDING: tool metadata differs from its original workspace and turn"}
 	}
@@ -243,7 +243,7 @@ func zcodeToolScope(directory string, metadata json.RawMessage, expectedTurn str
 	for index, turn := range turns {
 		if turn.ack != nil && turn.identity == identity && turn.turn == turnID &&
 			(expectedTurn != "" || index == len(turns)-1 && turn.end == nil) {
-			return turnID, nativeSelectionString(getOf(params, "span_id")), nil
+			return turnID, nativeSelectionString(jsondoc.Get(params, "span_id")), nil
 		}
 	}
 	return "", "", &blockedError{message: "ZCODE_BINDING: tool did not come from the original native turn"}
@@ -253,14 +253,14 @@ func (s *zcodeSession) runTurn(request any, services ExecutionServices) error {
 	if err := s.sendTurn(request); err != nil {
 		return err
 	}
-	managed := getOf(request, "engine") != nil && services.TurnBoundary != nil
+	managed := jsondoc.Get(request, "engine") != nil && services.TurnBoundary != nil
 	ctx := context.Background()
 	var previous string
 	for {
 		var onStart func() error
 		if previous != "" {
 			onStart = func() error {
-				_, err := services.TurnBoundary(ctx, s.directory, workflow.ExecutionObservation{Kind: workflow.ExecutionTurnStarted, TurnID: textOf(s.turn.turn), RetryOf: previous})
+				_, err := services.TurnBoundary(ctx, s.directory, workflow.ExecutionObservation{Kind: workflow.ExecutionTurnStarted, TurnID: jsondoc.Text(s.turn.turn), RetryOf: previous})
 				return err
 			}
 		}

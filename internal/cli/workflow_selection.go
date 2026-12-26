@@ -14,7 +14,7 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 )
@@ -327,7 +327,7 @@ func selectIntakeConfiguration(streams IO, entry intakeEntry) (configuration, no
 		ctx = context.Background()
 	}
 	result, err := panel.WaitOpenIntake(ctx, entry.root, entry.path, func() {
-		harness.NoteDuty(ctx, openPanelNotice)
+		mcp.NoteDuty(ctx, openPanelNotice)
 		if streams.Stderr != nil {
 			fmt.Fprintln(streams.Stderr, openPanelNotice)
 		}
@@ -391,7 +391,7 @@ func confirmIntakeSelection(streams IO, choice app.IntakeSelection, original str
 	if err != nil {
 		return "", err
 	}
-	form := harness.ConfirmationForm(message)
+	form := mcp.ConfirmationForm(message)
 	action, note, err := workflowConfirmationAnswer(&form, workflowNativeForm(streams)(&form))
 	if err != nil {
 		return "", err

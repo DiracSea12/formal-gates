@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestDeveloperNativeToolsFollowIssuedRole(t *testing.T) {
@@ -25,7 +26,7 @@ func TestDeveloperNativeToolsFollowIssuedRole(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+			materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 			body, err := os.ReadFile(materialPath)
 			if err != nil {
 				t.Fatal(err)
@@ -44,7 +45,7 @@ func TestDeveloperNativeToolsFollowIssuedRole(t *testing.T) {
 				if job != directory {
 					t.Fatal("native hook changed its original job")
 				}
-				if writeRefusal == nil && payload["tool_input"] != nil || writeRefusal != nil && getOf(payload["tool_input"], "command") != "git add app.go" {
+				if writeRefusal == nil && payload["tool_input"] != nil || writeRefusal != nil && jsondoc.Get(payload["tool_input"], "command") != "git add app.go" {
 					t.Fatal("native hook changed its original tool input")
 				}
 				return writeRefusal
@@ -88,9 +89,9 @@ func TestDeveloperNativeToolsFollowIssuedRole(t *testing.T) {
 				if err := json.Unmarshal(output.Bytes(), &blocked); err != nil {
 					t.Fatal(err)
 				}
-				nested := getOf(blocked, "hookSpecificOutput")
-				if provider == "codex" && (getOf(nested, "hookEventName") != "PreToolUse" ||
-					getOf(nested, "permissionDecision") != "deny" || getOf(nested, "permissionDecisionReason") != writeRefusal.Error()) ||
+				nested := jsondoc.Get(blocked, "hookSpecificOutput")
+				if provider == "codex" && (jsondoc.Get(nested, "hookEventName") != "PreToolUse" ||
+					jsondoc.Get(nested, "permissionDecision") != "deny" || jsondoc.Get(nested, "permissionDecisionReason") != writeRefusal.Error()) ||
 					provider == "cursor" && (blocked["permission"] != "deny" || blocked["user_message"] != writeRefusal.Error() || blocked["agent_message"] != writeRefusal.Error()) {
 					t.Fatalf("%s lost the original write refusal: %s", provider, &output)
 				}
@@ -128,7 +129,7 @@ func TestDeveloperCommandsSurvivePreparationAndContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	for _, readOnly := range []bool{true, false} {
 		material := worker.Material{ReadOnly: readOnly}
 		material.Input.Handler = definition.HandlerDevelopmentBatch
@@ -159,12 +160,12 @@ func TestCodexNativeQuestionHookUsesIssuedCapability(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := objectOrEmpty(value)
+			request := jsondoc.Object(value)
 			request["provider"] = "codex"
 			if test.capability == "" {
 				delete(request, "engine")
 			} else {
-				path := textOf(getOf(getOf(request["engine"], "workerMaterial"), "path"))
+				path := jsondoc.Text(jsondoc.Get(jsondoc.Get(request["engine"], "workerMaterial"), "path"))
 				batch := plan.DevelopmentBatch{ID: "issued-batch", ExecutionRequirements: []string{test.capability}}
 				material := worker.Material{Input: workflow.WorkerInput{
 					Handler:    definition.HandlerDevelopmentBatch,
@@ -180,10 +181,10 @@ func TestCodexNativeQuestionHookUsesIssuedCapability(t *testing.T) {
 			}
 			var observed []string
 			services := ExecutionServices{AdmitWorkspace: nativeToolAdmission, RecordToolWrite: func(job string, original, payload map[string]any) error {
-				if job != directory || getOf(getOf(original["engine"], "workerMaterial"), "actionId") != "issued-action" || payload["cwd"] != workspace {
+				if job != directory || jsondoc.Get(jsondoc.Get(original["engine"], "workerMaterial"), "actionId") != "issued-action" || payload["cwd"] != workspace {
 					t.Fatal("native hook changed the original tool identity")
 				}
-				observed = append(observed, textOf(payload["tool_name"]))
+				observed = append(observed, jsondoc.Text(payload["tool_name"]))
 				return nil
 			}}
 			if test.capability == "" {
@@ -204,8 +205,8 @@ func TestCodexNativeQuestionHookUsesIssuedCapability(t *testing.T) {
 					if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
 						t.Fatal(err)
 					}
-					decision := objectOrEmpty(envelope["hookSpecificOutput"])
-					if decision["hookEventName"] != "PreToolUse" || decision["permissionDecision"] != "deny" || !strings.Contains(textOf(decision["permissionDecisionReason"]), "request_user_input ") {
+					decision := jsondoc.Object(envelope["hookSpecificOutput"])
+					if decision["hookEventName"] != "PreToolUse" || decision["permissionDecision"] != "deny" || !strings.Contains(jsondoc.Text(decision["permissionDecisionReason"]), "request_user_input ") {
 						t.Errorf("asynchronous question was not redirected to the original question tool: %s", &out)
 					}
 				} else if out.String() != "{}\n" {

@@ -16,6 +16,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func readCheckDocument(path string, value any) error {
@@ -112,11 +113,11 @@ func (f *Application) readCheck(s *workflow.State, intent workflow.HostActionInt
 	if err != nil {
 		return check, err
 	}
-	if check.digest, err = proofcodec.CanonicalDigest(document); err != nil {
+	if check.digest, err = jsondoc.CanonicalDigest(document); err != nil {
 		return check, err
 	}
 	if check.requested {
-		actual, err := proofcodec.CanonicalDigest(recorded)
+		actual, err := jsondoc.CanonicalDigest(recorded)
 		if err != nil || actual != check.digest {
 			return check, fmt.Errorf("check request differs from its approved inputs")
 		}

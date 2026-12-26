@@ -21,14 +21,14 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 )
 
 func TestDelegatedEditCheckBindsPhysicalStreamsAndEnvironment(t *testing.T) {
 	directory := t.TempDir()
 	request := map[string]any{"native_call_id": "original-native-edit", "source_digest": "original-source"}
-	requestDigest, err := proofcodec.CanonicalDigest(request)
+	requestDigest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func nativeEditCheckFixture(t *testing.T) (*nativeWorkspaceTools, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := textOf(getOf(getOf(getOf(original, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(original, "engine"), "workerMaterial"), "path"))
 	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestNativeWorkspaceRunsDeclaredEditChecks(t *testing.T) {
 	tools, workspace := nativeEditCheckFixture(t)
 	first := callWorkspace(t, tools, `{"action":"create","name":"first.txt","content":"original"}`)
 	checks := first["checks"].([]any)
-	if len(checks) != 1 || !proofcodec.ValuesEqual(getOf(checks[0], "exitCode"), 0) || getOf(checks[0], "stdout") != "edit" || getOf(checks[0], "stderr") != "diagnostic" || getOf(checks[0], "directory") != nil || getOf(checks[0], "requestDigest") != nil {
+	if len(checks) != 1 || !jsondoc.ValuesEqual(jsondoc.Get(checks[0], "exitCode"), 0) || jsondoc.Get(checks[0], "stdout") != "edit" || jsondoc.Get(checks[0], "stderr") != "diagnostic" || jsondoc.Get(checks[0], "directory") != nil || jsondoc.Get(checks[0], "requestDigest") != nil {
 		t.Fatal(first)
 	}
 	callWorkspace(t, tools, `{"action":"create","name":"second.txt","content":"another source"}`)
@@ -158,7 +158,7 @@ func TestNativeWorkspaceRunsDeclaredEditChecks(t *testing.T) {
 			t.Fatalf("actual check streams %q %q", stdout, stderr)
 		}
 		request, _ := readJSONFile(filepath.Join(directory, "request.json"))
-		if textOf(getOf(request, "source_digest")) == "" || textOf(getOf(request, "environment_digest")) == "" {
+		if jsondoc.Text(jsondoc.Get(request, "source_digest")) == "" || jsondoc.Text(jsondoc.Get(request, "environment_digest")) == "" {
 			t.Fatal(request)
 		}
 	}
@@ -193,7 +193,7 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+		path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 		publish := func(input workflow.WorkerInput) *nativeWorkspaceTools {
 			t.Helper()
 			material, err := worker.Render(input, catalog, nil)
@@ -236,7 +236,7 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 		if strings.Contains(command, "exit 7") {
 			wantExit = 7
 		}
-		if len(checks) != 1 || !proofcodec.ValuesEqual(getOf(checks[0], "exitCode"), wantExit) {
+		if len(checks) != 1 || !jsondoc.ValuesEqual(jsondoc.Get(checks[0], "exitCode"), wantExit) {
 			t.Fatal("prepared invocation did not preserve its actual exit", checks)
 		}
 		for number, fact := range tools.facts {
@@ -244,7 +244,7 @@ func TestNativeWorkspacePreparesDeclaredEditCallsBeforeMutation(t *testing.T) {
 				continue
 			}
 			checkRequest, err := readJSONFile(filepath.Join(editCheckDirectory(fact, number+1, 0), "request.json"))
-			if err != nil || getOf(getOf(checkRequest, "check"), "command") != command || getOf(getOf(checkRequest, "check"), "goal") != nil {
+			if err != nil || jsondoc.Get(jsondoc.Get(checkRequest, "check"), "command") != command || jsondoc.Get(jsondoc.Get(checkRequest, "check"), "goal") != nil {
 				t.Fatal("native edit did not consume the accepted original command", err)
 			}
 		}
@@ -286,10 +286,10 @@ func TestNativeEditCheckResumesAnUnfinishedOriginalRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(request, "source_digest") != expected {
+	if jsondoc.Get(request, "source_digest") != expected {
 		t.Fatal("recovered guard did not bind the complete original current workspace", request)
 	}
-	if _, err := editCheckReceipt(directory, objectOrEmpty(request)); err != nil {
+	if _, err := editCheckReceipt(directory, jsondoc.Object(request)); err != nil {
 		t.Fatal(err)
 	}
 	callWorkspace(t, resumed, `{"action":"list"}`)
@@ -327,8 +327,8 @@ func TestNativeEditChecksCoverEveryWorkspaceMutation(t *testing.T) {
 		t.Helper()
 		list := callWorkspace(t, tools, `{"action":"list"}`)
 		for _, entry := range list["entries"].([]any) {
-			if getOf(entry, "name") == name {
-				return list["listing"].(int), getOf(entry, "entry").(int)
+			if jsondoc.Get(entry, "name") == name {
+				return list["listing"].(int), jsondoc.Get(entry, "entry").(int)
 			}
 		}
 		t.Fatal("missing original listing entry", name)
@@ -368,10 +368,10 @@ func TestNativeEditCheckProcess(t *testing.T) {
 	}
 	signalled, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	if err := claimJob(directory, objectOrEmpty(request)); err != nil {
+	if err := claimJob(directory, jsondoc.Object(request)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := executeRequest(directory, objectOrEmpty(request), signalled.Done()); err != nil {
+	if _, err := executeRequest(directory, jsondoc.Object(request), signalled.Done()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -385,7 +385,7 @@ func TestNativeEditCheckObservesInterruptedOriginalProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := textOf(getOf(getOf(getOf(originalRequest, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(originalRequest, "engine"), "workerMaterial"), "path"))
 	material := *tools.material
 	material.Input.Validation.Development.Batch.Checks[0].Command = nativeEditFixtureCommand(`printf x >> "$FORMAL_GATES_WORKSPACE/.gates/tmp/check-count"; printf started > "$FORMAL_GATES_WORKSPACE/.gates/tmp/check-started"; while :; do sleep 1; done`)
 	if err := writeAtomicJSON(path, material); err != nil {
@@ -461,7 +461,7 @@ func TestNativeEditCheckObservesInterruptedOriginalProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proofcodec.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
+	if !jsondoc.ValuesEqual(receipt["exit_code"], 130) || receipt["error"] != "owned job was cancelled" {
 		t.Fatal(receipt)
 	}
 	callWorkspace(t, resumed, `{"action":"list"}`)
@@ -477,7 +477,7 @@ func TestNativeEditCheckEvidenceBindsSemanticSubmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	material := *tools.material
 	material.Input.InputCodec = workflow.WorkerInputCodec
 	material.Input.OutputCodec = worker.OutputCodec
@@ -500,12 +500,12 @@ func TestNativeEditCheckEvidenceBindsSemanticSubmission(t *testing.T) {
 		if code := NativeTools(tools.directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("MCP: %d %s", code, &errout)
 		}
-		response, err := decodeNativeJSON(out.Bytes())
-		if err != nil || getOf(getOf(response, "result"), "isError") != false {
+		response, err := jsondoc.Decode(out.Bytes())
+		if err != nil || jsondoc.Get(jsondoc.Get(response, "result"), "isError") != false {
 			t.Fatalf("MCP %s: %s %v", name, &out, err)
 		}
 	}
-	if err := claimJob(tools.directory, objectOrEmpty(request)); err != nil {
+	if err := claimJob(tools.directory, jsondoc.Object(request)); err != nil {
 		t.Fatal(err)
 	}
 	call(nativeWorkspaceTool, map[string]any{"action": "create", "name": "created.txt", "content": "original"})
@@ -560,7 +560,7 @@ func TestNativeEditCheckFailureDiagnosticsReachTheWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	material := *tools.material
 	material.Input.Validation.Development.Batch.Checks[0].Command = "printf original-output; printf 'exact failure: source line 3' >&2; exit 7"
 	if runtime.GOOS == "windows" {
@@ -580,22 +580,22 @@ func TestNativeEditCheckFailureDiagnosticsReachTheWorker(t *testing.T) {
 		if code := NativeTools(tools.directory, bytes.NewReader(wire), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("MCP %d: %s", code, &errout)
 		}
-		response, err := decodeNativeJSON(out.Bytes())
-		if err != nil || getOf(getOf(response, "result"), "isError") != false {
+		response, err := jsondoc.Decode(out.Bytes())
+		if err != nil || jsondoc.Get(jsondoc.Get(response, "result"), "isError") != false {
 			t.Fatalf("MCP reply %s %v", &out, err)
 		}
-		content := listOf(getOf(getOf(response, "result"), "content"))
-		value, err := decodeNativeJSON([]byte(textOf(getOf(content[0], "text"))))
+		content := jsondoc.List(jsondoc.Get(jsondoc.Get(response, "result"), "content"))
+		value, err := jsondoc.Decode([]byte(jsondoc.Text(jsondoc.Get(content[0], "text"))))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return objectOrEmpty(value)
+		return jsondoc.Object(value)
 	}
 	first := call(map[string]any{"action": "create", "name": "source.txt", "content": "current"})
 	recovered := call(map[string]any{"action": "list"})
 	for _, reply := range []map[string]any{first} {
-		checks := listOf(reply["checks"])
-		if len(checks) != 1 || !proofcodec.ValuesEqual(getOf(checks[0], "exitCode"), 7) || getOf(checks[0], "stdout") != "original-output" || getOf(checks[0], "stderr") != "exact failure: source line 3" || getOf(checks[0], "directory") != nil || getOf(checks[0], "requestDigest") != nil {
+		checks := jsondoc.List(reply["checks"])
+		if len(checks) != 1 || !jsondoc.ValuesEqual(jsondoc.Get(checks[0], "exitCode"), 7) || jsondoc.Get(checks[0], "stdout") != "original-output" || jsondoc.Get(checks[0], "stderr") != "exact failure: source line 3" || jsondoc.Get(checks[0], "directory") != nil || jsondoc.Get(checks[0], "requestDigest") != nil {
 			t.Fatalf("worker diagnostic: %+v", reply)
 		}
 	}
@@ -631,8 +631,8 @@ func TestNativeWorkspaceAuthorsExecutableFiles(t *testing.T) {
 	list := callWorkspace(t, tools, `{"action":"list"}`)
 	entry := 0
 	for _, value := range list["entries"].([]any) {
-		if getOf(value, "name") == "hello.sh" {
-			entry = getOf(value, "entry").(int)
+		if jsondoc.Get(value, "name") == "hello.sh" {
+			entry = jsondoc.Get(value, "entry").(int)
 		}
 	}
 	if entry == 0 {
@@ -663,7 +663,7 @@ func TestNativeWorkspaceAuthorsExecutableFiles(t *testing.T) {
 func TestNativeWorkspaceDoesNotAttachPriorChecksToRead(t *testing.T) {
 	tools, _ := nativeEditCheckFixture(t)
 	edited := callWorkspace(t, tools, `{"action":"create","name":"saved.txt","content":"text"}`)
-	if len(listOf(edited["checks"])) != 1 {
+	if len(jsondoc.List(edited["checks"])) != 1 {
 		t.Fatal(edited)
 	}
 	listed := callWorkspace(t, tools, `{"action":"list"}`)

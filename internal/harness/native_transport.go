@@ -44,6 +44,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 )
 
@@ -97,20 +98,15 @@ func (e *modelOutputError) Error() string { return e.prefix + "_OUTPUT: " + e.ou
 // nativeModelOutputFailure recognizes the platform's explicit malformed-output
 // diagnostics only on failed protocol/result channels; it never repairs JSON.
 func nativeModelOutputFailure(prefix string, failure any) error {
-	raw := textOf(failure)
-	if getOf(failure, "code") == "MALFORMED_RESPONSE" ||
-		getOf(getOf(failure, "data"), "code") == "MALFORMED_RESPONSE" ||
-		getOf(getOf(failure, "error"), "code") == "MALFORMED_RESPONSE" ||
+	raw := jsondoc.Text(failure)
+	if jsondoc.Get(failure, "code") == "MALFORMED_RESPONSE" ||
+		jsondoc.Get(jsondoc.Get(failure, "data"), "code") == "MALFORMED_RESPONSE" ||
+		jsondoc.Get(jsondoc.Get(failure, "error"), "code") == "MALFORMED_RESPONSE" ||
 		strings.Contains(raw, "tool input is invalid JSON") {
 		return &modelOutputError{prefix: prefix, output: raw}
 	}
 	return nil
 }
-
-// duplicateKeyError reports a repeated object key in a native document.
-type duplicateKeyError struct{ key string }
-
-func (e *duplicateKeyError) Error() string { return "duplicate JSON field: " + e.key }
 
 // nativeErrorText records a typed error family once, followed by its message.
 // Untyped request, file and spawn errors retain their own text.
@@ -153,7 +149,7 @@ func readJSONFileBytes(path string) (any, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	value, err := decodeNativeJSON(data)
+	value, err := jsondoc.Decode(data)
 	if err != nil {
 		return nil, data, fmt.Errorf("invalid JSON in %s: %w", path, err)
 	}
@@ -183,171 +179,19 @@ func readSignedNativeRequest(directory string) (any, string, error) {
 	return value, definition.Digest(body), err
 }
 
-// decodeNativeJSON decodes one JSON document: number literals keep their text
-// (json.Number) so the canonical encoder re-renders them exactly, and
-// anything after the document is an error.
-func decodeNativeJSON(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
-	}
-	if err := expectDocumentEnd(decoder); err != nil {
-		return nil, err
-	}
-	return value, nil
-}
-
-// decodeUniqueKeys is decodeNativeJSON with a repeated
-// object key is refused instead of collapsed.
-func decodeUniqueKeys(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	value, err := decodeUniqueValue(decoder)
-	if err != nil {
-		return nil, err
-	}
-	if err := expectDocumentEnd(decoder); err != nil {
-		return nil, err
-	}
-	return value, nil
-}
-
-func expectDocumentEnd(decoder *json.Decoder) error {
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("extra data after the JSON document")
-	}
-	return nil
-}
-
-// decodeUniqueValue walks one decoder token stream building plain values and
-// refusing repeated object keys.
-func decodeUniqueValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, isDelim := token.(json.Delim)
-	if !isDelim {
-		return token, nil // string, json.Number, bool or nil
-	}
-	switch delim {
-	case '{':
-		object := map[string]any{}
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, fmt.Errorf("invalid object key %v", keyToken)
-			}
-			if _, exists := object[key]; exists {
-				return nil, &duplicateKeyError{key: key}
-			}
-			value, err := decodeUniqueValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if _, err := decoder.Token(); err != nil { // consume '}'
-			return nil, err
-		}
-		return object, nil
-	case '[':
-		array := []any{}
-		for decoder.More() {
-			item, err := decodeUniqueValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, item)
-		}
-		if _, err := decoder.Token(); err != nil { // consume ']'
-			return nil, err
-		}
-		return array, nil
-	}
-	return nil, fmt.Errorf("unexpected delimiter %v", delim)
-}
-
-// entryOf is v[key] over a decoded object; the second result reports presence
-// (null counts).
-func entryOf(v any, key string) (any, bool) {
-	if object, ok := v.(map[string]any); ok {
-		value, present := object[key]
-		return value, present
-	}
-	return nil, false
-}
-
-// getOf returns nil when the key is absent.
-func getOf(v any, key string) any {
-	value, _ := entryOf(v, key)
-	return value
-}
-
-// getOrOf uses the fallback only when the key is absent.
-func getOrOf(v any, key string, fallback any) any {
-	if value, ok := entryOf(v, key); ok {
-		return value
-	}
-	return fallback
-}
-
 // mustEntry is a required field of a decoded object; a missing key is a
 // malformed document, not a business refusal.
 func mustEntry(v any, key string) (any, error) {
-	if value, ok := entryOf(v, key); ok {
+	if value, ok := jsondoc.Entry(v, key); ok {
 		return value, nil
 	}
 	return nil, fmt.Errorf("missing JSON field %q", key)
 }
 
-// listOf is v as an array; anything else (absent included) is empty.
-func listOf(v any) []any {
-	if list, ok := v.([]any); ok {
-		return list
-	}
-	return nil
-}
-
-// objectOrEmpty coerces a decoded value to an object: anything but an object
-// (absent and null included) is empty. The live host always answers objects
-// where this is used.
-func objectOrEmpty(v any) map[string]any {
-	if object, ok := v.(map[string]any); ok {
-		return object
-	}
-	return map[string]any{}
-}
-
-// textOf renders a decoded JSON value as text: a string verbatim, every other
-// value as its canonical JSON. Error texts embed host-controlled values
-// (a stop reason, a turn-end reason), and canonical JSON is this
-// implementation's value rendering.
-func textOf(v any) string {
-	switch typed := v.(type) {
-	case nil:
-		return "null"
-	case string:
-		return typed
-	default:
-		encoded, err := proofcodec.CanonicalJSON(typed)
-		if err != nil {
-			return fmt.Sprintf("%v", v)
-		}
-		return string(encoded)
-	}
-}
-
-// Equality at decision points is verify.go's proofcodec.ValuesEqual: two decoded JSON
-// values are equal when they denote the same value, numbers compared exactly
-// across representations (this package's int counters and proof sizes meet the
-// host's decoded literals). A bool is never equal to a number.
+// Equality at decision points is jsondoc.ValuesEqual: two decoded JSON values
+// are equal when they denote the same value, numbers compared exactly across
+// representations (this package's int counters and proof sizes meet the host's
+// decoded literals). A bool is never equal to a number.
 
 // isIntegerLiteral reports a decoded integer literal of any magnitude. The
 // native turn number is an integer counter; a float literal, a string or a
@@ -566,9 +410,9 @@ func nativeFileProofs(directory string, names []string) (map[string]any, error) 
 // nativeArgv is the spawn argv for a captured launch: the executable, its
 // script operand when the binding names one, then the command's arguments.
 func nativeArgv(launch map[string]any, args ...string) []string {
-	executable, _ := getOf(launch, "executable").(string)
+	executable, _ := jsondoc.Get(launch, "executable").(string)
 	argv := []string{executable}
-	if script, _ := getOf(launch, "script").(string); script != "" {
+	if script, _ := jsondoc.Get(launch, "script").(string); script != "" {
 		argv = append(argv, script)
 	}
 	return append(argv, args...)
@@ -591,7 +435,7 @@ func verifyNativeSource(directory string, source any, provider string, services 
 	if err != nil {
 		return nil, err
 	}
-	if facts != nil && !proofcodec.ValuesEqual(getOf(source, "effects"), facts) {
+	if facts != nil && !jsondoc.ValuesEqual(jsondoc.Get(source, "effects"), facts) {
 		return nil, &blockedError{message: "EVIDENCE_CHANGED: native terminal path facts"}
 	}
 	return submission, nil
@@ -602,11 +446,11 @@ func verifyNativeSourceFiles(directory string, source any, provider string) ([]n
 	if !ok {
 		return nil, fmt.Errorf("source must be a JSON object")
 	}
-	identity, _ := getOf(object, "identity").(string)
-	if !proofcodec.ValuesEqual(getOf(object, "provider"), provider) || identity == "" {
+	identity, _ := jsondoc.Get(object, "identity").(string)
+	if !jsondoc.ValuesEqual(jsondoc.Get(object, "provider"), provider) || identity == "" {
 		return nil, &blockedError{message: "NATIVE_BINDING: missing or different provider/identity"}
 	}
-	proofs := objectOrEmpty(getOrOf(object, "files", nil))
+	proofs := jsondoc.Object(jsondoc.GetOr(object, "files", nil))
 	facts, err := nativeToolFacts(directory, readNativeRequest)
 	if err != nil {
 		return nil, err
@@ -623,12 +467,12 @@ func verifyNativeSourceFiles(directory string, source any, provider string) ([]n
 
 func verifyNativeSourceProofs(directory string, proofs map[string]any) error {
 	for name, bound := range proofs {
-		proof, err := fileProofOf(filepath.Join(directory, textOf(name)))
+		proof, err := fileProofOf(filepath.Join(directory, jsondoc.Text(name)))
 		if err != nil {
 			return err
 		}
-		if !proofcodec.ValuesEqual(proof, bound) {
-			return &blockedError{message: "EVIDENCE_CHANGED: " + textOf(name)}
+		if !jsondoc.ValuesEqual(proof, bound) {
+			return &blockedError{message: "EVIDENCE_CHANGED: " + jsondoc.Text(name)}
 		}
 	}
 	return nil
@@ -636,7 +480,7 @@ func verifyNativeSourceProofs(directory string, proofs map[string]any) error {
 
 func forEachNativeEvent(directory string, handle func(any) error) error {
 	return forEachNativeLine(directory, func(_, line string) error {
-		value, err := decodeNativeJSON([]byte(line))
+		value, err := jsondoc.Decode([]byte(line))
 		if err != nil {
 			return err
 		}
@@ -1103,7 +947,7 @@ func (c *nativeClient) collect(stdout io.Reader) {
 
 // handleLine traces and queues one inbound line; false means stop reading.
 func (c *nativeClient) handleLine(line string) bool {
-	value, err := decodeNativeJSON([]byte(line))
+	value, err := jsondoc.Decode([]byte(line))
 	if err != nil {
 		// A non-JSON line is a transport failure; reading stops here (the
 		// deferred EOF closure still lands behind this one).
@@ -1128,7 +972,7 @@ func (c *nativeClient) traceLine(value any) {
 			record["method"] = method
 		}
 	}
-	text, err := proofcodec.CanonicalJSON(record)
+	text, err := jsondoc.CanonicalJSON(record)
 	if err != nil {
 		return
 	}
@@ -1158,7 +1002,7 @@ func (c *nativeClient) closureOf(message map[string]any) string {
 // interaction's reply from its own goroutine while the request loop may be
 // sending, and two interleaved lines would corrupt the stream.
 func (c *nativeClient) send(value map[string]any) error {
-	encoded, err := proofcodec.CanonicalBody(value)
+	encoded, err := jsondoc.CanonicalBody(value)
 	if err != nil {
 		return err
 	}
@@ -1223,7 +1067,7 @@ func (c *nativeClient) receive(wait *time.Duration) (any, error) {
 				(eventType == "" || eventType == "error" || object["jsonrpc"] != nil) {
 				return nil, c.requestFailure("", object["error"], nil)
 			}
-			params := objectOrEmpty(object["params"])
+			params := jsondoc.Object(object["params"])
 			if object["method"] == "error" && params["error"] != nil && params["willRetry"] != true &&
 				(c.hooks.observeError == nil || !c.hooks.observeError(params)) {
 				return nil, c.requestFailure("error", params["error"], params)
@@ -1330,8 +1174,8 @@ func isLiveMethod(v any) bool {
 // request id. A respond hook error (a required user decision) propagates
 // without any reply; a nil reply is the base class's default refusal.
 func (c *nativeClient) answerReverse(message map[string]any) error {
-	method := textOf(message["method"])
-	params := objectOrEmpty(message["params"])
+	method := jsondoc.Text(message["method"])
+	params := jsondoc.Object(message["params"])
 	if spec := c.hooks.interactions.lookup(method, params); spec != nil {
 		return c.holdInteraction(spec, message, params)
 	}
@@ -1382,7 +1226,7 @@ func nativeSerializeID(value any) string {
 	if text, ok := value.(string); ok {
 		return text
 	}
-	if encoded, err := proofcodec.CanonicalJSON(value); err == nil {
+	if encoded, err := jsondoc.CanonicalJSON(value); err == nil {
 		return string(encoded)
 	}
 	return fmt.Sprintf("%v", value)
@@ -1436,7 +1280,7 @@ func (c *nativeClient) holdInteractionWithReply(spec *nativeInteractionSpec, mes
 	}
 	hold := &nativePendingHold{
 		requestID: requestID,
-		method:    textOf(message["method"]),
+		method:    jsondoc.Text(message["method"]),
 		frameID:   frameID,
 		params:    params,
 		spec:      spec,
@@ -1516,7 +1360,7 @@ func (c *nativeClient) deliverOneAnswer() bool {
 		if err != nil {
 			return false
 		}
-		value, err := decodeUniqueKeys(body)
+		value, err := jsondoc.DecodeUnique(body)
 		c.stateMu.Lock()
 		defer c.stateMu.Unlock()
 		record, isObject := value.(map[string]any)
@@ -1527,7 +1371,7 @@ func (c *nativeClient) deliverOneAnswer() bool {
 		}
 		requestID, _ := record["request_id"].(string)
 		hold = c.holdByIDLocked(requestID)
-		ownsAnswer := hold != nil && hold.status == "pending" && proofcodec.ValuesEqual(record["connection"], c.generation)
+		ownsAnswer := hold != nil && hold.status == "pending" && jsondoc.ValuesEqual(record["connection"], c.generation)
 		if !ownsAnswer {
 			// A live transport may hold another call on this execution. Only its
 			// owner may claim the queued answer; a withdrawn reply is still archived.
@@ -1536,8 +1380,8 @@ func (c *nativeClient) deliverOneAnswer() bool {
 				return false
 			}
 			for _, raw := range pending {
-				original := objectOrEmpty(raw)
-				if original["status"] == "pending" && original["request_id"] == requestID && proofcodec.ValuesEqual(original["connection"], record["connection"]) {
+				original := jsondoc.Object(raw)
+				if original["status"] == "pending" && original["request_id"] == requestID && jsondoc.ValuesEqual(original["connection"], record["connection"]) {
 					active, err := (nativeHeldQuestion{c.directory, original}).active()
 					if err != nil || active {
 						return false
@@ -1563,8 +1407,8 @@ func (c *nativeClient) deliverOneAnswer() bool {
 				"request_id": requestID, "method": "native-answer", "status": "answer-refused-no-pending-request"})
 			return true
 		}
-		option, _ := getOrOf(record, "option", "").(string)
-		choice := nativeAnswerChoice{Cancel: getOf(record, "cancel") == true, Decline: getOf(record, "decline") == true, OptionID: option, Answers: getOf(record, "answers")}
+		option, _ := jsondoc.GetOr(record, "option", "").(string)
+		choice := nativeAnswerChoice{Cancel: jsondoc.Get(record, "cancel") == true, Decline: jsondoc.Get(record, "decline") == true, OptionID: option, Answers: jsondoc.Get(record, "answers")}
 		payload, err := hold.spec.reply(hold.params, choice)
 		if err != nil {
 			c.recordInteraction(map[string]any{
@@ -1666,7 +1510,7 @@ func nativeInteractionStatus(directory string) ([]any, error) {
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
-	return listOf(value), err
+	return jsondoc.List(value), err
 }
 
 func appendNativeInteraction(directory string, entry map[string]any) error {
@@ -1717,7 +1561,7 @@ func (h *nativePendingHold) pendingRecord(generation int) map[string]any {
 func nativePickParams(params map[string]any, keys ...string) map[string]any {
 	picked := map[string]any{}
 	for _, key := range keys {
-		if _, present := entryOf(params, key); present {
+		if _, present := jsondoc.Entry(params, key); present {
 			picked[key] = params[key]
 		}
 	}
@@ -1733,7 +1577,7 @@ func (c *nativeClient) writePendingsLocked() error {
 	}
 	records := make([]any, 0, len(current)+len(c.holdings))
 	for _, raw := range current {
-		if !proofcodec.ValuesEqual(getOf(raw, "connection"), c.generation) || c.holdByIDLocked(textOf(getOf(raw, "request_id"))) == nil {
+		if !jsondoc.ValuesEqual(jsondoc.Get(raw, "connection"), c.generation) || c.holdByIDLocked(jsondoc.Text(jsondoc.Get(raw, "request_id"))) == nil {
 			records = append(records, raw)
 		}
 	}
@@ -1801,7 +1645,7 @@ func (c *nativeClient) request(method string, params map[string]any, timeout ...
 			return nil, err
 		}
 		object, isObject := message.(map[string]any)
-		if !isObject || !proofcodec.ValuesEqual(object["id"], ident) || isLiveMethod(object["method"]) {
+		if !isObject || !jsondoc.ValuesEqual(object["id"], ident) || isLiveMethod(object["method"]) {
 			continue
 		}
 		// JSON-RPC: an error member that is present and non-null is an error
@@ -1826,7 +1670,7 @@ func (c *nativeClient) requestFailure(method string, value any, params map[strin
 	if malformed := nativeModelOutputFailure(c.hooks.requestPrefix, value); malformed != nil {
 		return malformed
 	}
-	embedded, err := proofcodec.CanonicalJSON(value)
+	embedded, err := jsondoc.CanonicalJSON(value)
 	if err != nil {
 		return err
 	}
@@ -2052,7 +1896,7 @@ func nativePackageRoot(directory string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, _ := getOf(request, "package_root").(string)
+	root, _ := jsondoc.Get(request, "package_root").(string)
 	if !filepath.IsAbs(root) {
 		return "", fmt.Errorf("native request requires its admitted package root")
 	}
@@ -2076,9 +1920,9 @@ func nativeEffects(directory string, raw []byte, services ExecutionServices) (an
 	if err != nil || facts == nil {
 		return nil, err
 	}
-	body, err := proofcodec.CanonicalBody(facts)
+	body, err := jsondoc.CanonicalBody(facts)
 	if err != nil {
 		return nil, err
 	}
-	return decodeNativeJSON(body)
+	return jsondoc.Decode(body)
 }

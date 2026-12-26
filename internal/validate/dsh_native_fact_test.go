@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 // SDK request errors settle an attempt before request-error can retry the same turn.
@@ -154,7 +155,7 @@ func TestDSHUnmeteredAttemptKeepsWorkerQualification(t *testing.T) {
 				answers := 0
 				input, err := workertest.Input(t.Context(), run, directory, host.Call{Session: ref.Session, CallID: "original-input"}, question, func(value any) error {
 					answers++
-					form := value.(*harness.Form)
+					form := value.(*mcp.Form)
 					form.RequestID, form.Action, form.HostAction = "original-question", "accept", "accept"
 					form.Content, form.RawContent = json.RawMessage(`{"label":"DSH"}`), json.RawMessage(`{"label":"DSH"}`)
 					return nil

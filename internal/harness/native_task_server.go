@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 // taskToolServer names the MCP server that carries an execution's task tools.
@@ -60,13 +61,13 @@ func (n nativeImplementation) toolCalls(directory, identity string) ([]host.Invo
 // verifyTaskTools checks that a controlled runner started with the task tool
 // server alone and offers exactly the command tool it was issued.
 func verifyTaskTools(prefix string, request, acknowledgement any) error {
-	servers := listOf(getOf(acknowledgement, "mcp_servers"))
-	if len(servers) != 1 || getOf(servers[0], "name") != taskToolServer || getOf(servers[0], "status") != "connected" {
+	servers := jsondoc.List(jsondoc.Get(acknowledgement, "mcp_servers"))
+	if len(servers) != 1 || jsondoc.Get(servers[0], "name") != taskToolServer || jsondoc.Get(servers[0], "status") != "connected" {
 		return &blockedError{message: prefix + "_BINDING: the original controlled runner requires its exclusive Formal Gates MCP server"}
 	}
-	tools := listOf(getOf(acknowledgement, "tools"))
+	tools := jsondoc.List(jsondoc.Get(acknowledgement, "tools"))
 	offers := func(tool string) bool { return slices.Contains(tools, any(taskToolPrefix+tool)) }
-	if !offers(nativeWorkspaceTool) || !offers(nativeSemanticTool) || offers(nativeCommandTool) != (getOf(request, "nativeCommands") == true) {
+	if !offers(nativeWorkspaceTool) || !offers(nativeSemanticTool) || offers(nativeCommandTool) != (jsondoc.Get(request, "nativeCommands") == true) {
 		return &blockedError{message: prefix + "_BINDING: the original controlled runner did not expose its issued Formal Gates tools"}
 	}
 	return nil

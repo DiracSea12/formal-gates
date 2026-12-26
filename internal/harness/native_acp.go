@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var acpInteractions = nativeInteractionSpecs{acpPermissionInteraction}
@@ -45,10 +45,10 @@ var acpPermissionInteraction = nativeInteractionSpec{
 	project: func(record map[string]any) nativeInteractionProjection {
 		projection := nativeInteractionProjection{
 			permission: true,
-			operation:  nativePickParams(objectOrEmpty(record["toolCall"]), "toolCallId", "name", "title", "kind", "rawInput"),
+			operation:  nativePickParams(jsondoc.Object(record["toolCall"]), "toolCallId", "name", "title", "kind", "rawInput"),
 		}
-		for i, option := range listOf(record["options"]) {
-			switch kind := getOf(option, "kind"); {
+		for i, option := range jsondoc.List(record["options"]) {
+			switch kind := jsondoc.Get(option, "kind"); {
 			case kind == "allow_once" && projection.allowOnce == 0:
 				projection.allowOnce = i + 1
 			case kind == "reject_once" && projection.rejectOnce == 0:
@@ -64,13 +64,13 @@ var acpPermissionInteraction = nativeInteractionSpec{
 		return nativeSerializeID(frameID), nil
 	},
 	summary: func(params map[string]any) string {
-		toolCall := objectOrEmpty(getOf(params, "toolCall"))
-		if id := textOf(getOf(toolCall, "toolCallId")); id != "" && id != "null" {
+		toolCall := jsondoc.Object(jsondoc.Get(params, "toolCall"))
+		if id := jsondoc.Text(jsondoc.Get(toolCall, "toolCallId")); id != "" && id != "null" {
 			return "permission for tool call " + id
 		}
 		return "permission request"
 	},
-	options: func(params map[string]any) any { return getOf(params, "options") },
+	options: func(params map[string]any) any { return jsondoc.Get(params, "options") },
 	body: func(params map[string]any) map[string]any {
 		// The toolCall names the operation being approved (its toolCallId and
 		// whatever else the host put in it) and persists verbatim.
@@ -81,8 +81,8 @@ var acpPermissionInteraction = nativeInteractionSpec{
 			return map[string]any{"result": map[string]any{
 				"outcome": map[string]any{"outcome": "cancelled"}}}, nil
 		}
-		for _, option := range listOf(getOf(params, "options")) {
-			if proofcodec.ValuesEqual(getOf(option, "optionId"), choice.OptionID) {
+		for _, option := range jsondoc.List(jsondoc.Get(params, "options")) {
+			if jsondoc.ValuesEqual(jsondoc.Get(option, "optionId"), choice.OptionID) {
 				return map[string]any{"result": map[string]any{"outcome": map[string]any{
 					"outcome": "selected", "optionId": choice.OptionID}}}, nil
 			}
@@ -101,7 +101,7 @@ func acpEnvelope(value map[string]any) map[string]any {
 }
 
 func acpSessionCapabilities(initialize any) map[string]any {
-	return objectOrEmpty(getOf(getOf(initialize, "agentCapabilities"), "sessionCapabilities"))
+	return jsondoc.Object(jsondoc.Get(jsondoc.Get(initialize, "agentCapabilities"), "sessionCapabilities"))
 }
 
 func acpSupportsSessionClose(initialize any) bool {
@@ -119,12 +119,12 @@ func acpResumeParams(session, workspace string, servers []any) map[string]any {
 // currentValue becoming null.
 func acpSelection(raw any) (map[string]any, error) {
 	out := map[string]any{}
-	for _, option := range listOf(getOf(raw, "configOptions")) {
+	for _, option := range jsondoc.List(jsondoc.Get(raw, "configOptions")) {
 		id, err := mustEntry(option, "id")
 		if err != nil {
 			return nil, err
 		}
-		out[textOf(id)] = getOf(option, "currentValue")
+		out[jsondoc.Text(id)] = jsondoc.Get(option, "currentValue")
 	}
 	return out, nil
 }
@@ -132,7 +132,7 @@ func acpSelection(raw any) (map[string]any, error) {
 // acpVerifyStart is verify_start for ACP adapters: the persisted session
 // acknowledgement must name the recorded identity.
 func acpVerifyStart(_ any, acknowledgement any, identity string) error {
-	if getOf(acknowledgement, "sessionId") != identity {
+	if jsondoc.Get(acknowledgement, "sessionId") != identity {
 		return fmt.Errorf("native session acknowledgement differs")
 	}
 	return nil
@@ -157,7 +157,7 @@ func readACPRecoveryInputs(directory, prefix string) (any, any, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if !proofcodec.ValuesEqual(workspace, requestWorkspace) {
+	if !jsondoc.ValuesEqual(workspace, requestWorkspace) {
 		return nil, nil, &blockedError{message: prefix + "_RECONCILE: workspace changed"}
 	}
 	return identity, request, nil
@@ -200,8 +200,8 @@ type acpSession struct {
 func (d *nativeDispatch) connect(spec acpSessionSpec) (*acpSession, error) {
 	classify := spec.hooks.classify
 	spec.hooks.classify = func(method string, value any, params map[string]any) error {
-		if method == "session/set_config_option" && params["configId"] == "model" && proofcodec.ValuesEqual(getOf(value, "code"), -32002) {
-			uri, _ := getOf(getOf(value, "data"), "uri").(string)
+		if method == "session/set_config_option" && params["configId"] == "model" && jsondoc.ValuesEqual(jsondoc.Get(value, "code"), -32002) {
+			uri, _ := jsondoc.Get(jsondoc.Get(value, "data"), "uri").(string)
 			_, available, found := strings.Cut(uri, ". Available models:")
 			if strings.HasPrefix(uri, "Model not found: ") && found && strings.TrimSpace(available) == "" {
 				return &blockedError{message: spec.prefix + "_MODEL_UNAVAILABLE: " + uri, host: true}
@@ -259,12 +259,12 @@ func (s *acpSession) open() error {
 		if notification != nil {
 			notification(message)
 		}
-		if getOf(message, "method") != "session/update" {
+		if jsondoc.Get(message, "method") != "session/update" {
 			return
 		}
-		params := objectOrEmpty(getOf(message, "params"))
-		update := getOf(params, "update")
-		if getOf(update, "sessionUpdate") != "config_option_update" {
+		params := jsondoc.Object(jsondoc.Get(message, "params"))
+		update := jsondoc.Get(params, "update")
+		if jsondoc.Get(update, "sessionUpdate") != "config_option_update" {
 			return
 		}
 		if s.identity == "" {
@@ -278,7 +278,7 @@ func (s *acpSession) open() error {
 	if err != nil {
 		return err
 	}
-	observed, _ := getOf(created, "sessionId").(string)
+	observed, _ := jsondoc.Get(created, "sessionId").(string)
 	if s.spec.resumeSession != "" {
 		if observed != "" && observed != s.spec.resumeSession {
 			return &blockedError{message: s.spec.prefix + "_BINDING: ACP resume returned a different session"}
@@ -291,7 +291,7 @@ func (s *acpSession) open() error {
 	s.identity = observed
 	s.attached = true
 	// Preserve the raw host response. ACP resume does not report a sessionId.
-	s.created = objectOrEmpty(created)
+	s.created = jsondoc.Object(created)
 	s.options = s.created
 	for _, params := range openingUpdates {
 		if params["sessionId"] == s.identity {
@@ -319,7 +319,7 @@ func (s *acpSession) persistIdentity() error {
 // create acknowledgement.
 func (s *acpSession) configure() error {
 	for _, name := range []string{"model", "reasoning_effort"} {
-		requested, _ := getOrOf(s.dispatch.request, name, "").(string)
+		requested, _ := jsondoc.GetOr(s.dispatch.request, name, "").(string)
 		if name != "model" && requested == "" {
 			continue
 		}
@@ -333,11 +333,11 @@ func (s *acpSession) configure() error {
 // acpOptionChoices reads ACP's flat or grouped choices, preserving labels.
 func acpOptionChoices(options any) []host.ModelOption {
 	var choices []host.ModelOption
-	for _, entry := range listOf(options) {
-		if nested, ok := entryOf(entry, "options"); ok {
+	for _, entry := range jsondoc.List(options) {
+		if nested, ok := jsondoc.Entry(entry, "options"); ok {
 			choices = append(choices, acpOptionChoices(nested)...)
-		} else if value := nativeSelectionString(getOf(entry, "value")); value != "" {
-			choices = append(choices, host.ModelOption{Value: value, Label: nativeSelectionString(getOf(entry, "name"))})
+		} else if value := nativeSelectionString(jsondoc.Get(entry, "value")); value != "" {
+			choices = append(choices, host.ModelOption{Value: value, Label: nativeSelectionString(jsondoc.Get(entry, "name"))})
 		}
 	}
 	return choices
@@ -345,12 +345,12 @@ func acpOptionChoices(options any) []host.ModelOption {
 
 // acpOptionSnapshot reads the current value and flat or grouped ACP choices.
 func acpOptionSnapshot(raw any, name string) nativeSelectionSnapshot {
-	for _, option := range listOf(getOf(raw, "configOptions")) {
-		if getOf(option, "id") != name {
+	for _, option := range jsondoc.List(jsondoc.Get(raw, "configOptions")) {
+		if jsondoc.Get(option, "id") != name {
 			continue
 		}
-		current, currentReported := entryOf(option, "currentValue")
-		options, availableReported := entryOf(option, "options")
+		current, currentReported := jsondoc.Entry(option, "currentValue")
+		options, availableReported := jsondoc.Entry(option, "options")
 		snapshot := nativeSelectionSnapshot{current: nativeSelectionString(current), currentReported: currentReported, availableReported: availableReported}
 		for _, choice := range acpOptionChoices(options) {
 			snapshot.available = append(snapshot.available, choice.Value)
@@ -438,9 +438,9 @@ func acpPromptParams(identity, text string) map[string]any {
 // endTurn is the host's turn-end verdict: anything but its own end_turn stop
 // reason is the run's refusal.
 func (s *acpSession) endTurn(response any) error {
-	if !proofcodec.ValuesEqual(getOf(response, "stopReason"), "end_turn") {
-		reason, _ := getOf(response, "stopReason").(string)
-		return &blockedError{message: s.spec.prefix + "_STOP: " + textOf(getOf(response, "stopReason")), model: reason != "" && reason != "cancelled"}
+	if !jsondoc.ValuesEqual(jsondoc.Get(response, "stopReason"), "end_turn") {
+		reason, _ := jsondoc.Get(response, "stopReason").(string)
+		return &blockedError{message: s.spec.prefix + "_STOP: " + jsondoc.Text(jsondoc.Get(response, "stopReason")), model: reason != "" && reason != "cancelled"}
 	}
 	return nil
 }
@@ -468,13 +468,13 @@ func (s *acpSession) close() {
 
 func acpSelectionCatalogue(raw any) host.SelectionCatalogue {
 	catalogue := host.SelectionCatalogue{Source: "ACP configOptions"}
-	for _, option := range listOf(getOf(raw, "configOptions")) {
-		switch getOf(option, "id") {
+	for _, option := range jsondoc.List(jsondoc.Get(raw, "configOptions")) {
+		switch jsondoc.Get(option, "id") {
 		case "model":
-			catalogue.Current.Model = nativeSelectionString(getOf(option, "currentValue"))
-			catalogue.Models = append(catalogue.Models, acpOptionChoices(getOf(option, "options"))...)
+			catalogue.Current.Model = nativeSelectionString(jsondoc.Get(option, "currentValue"))
+			catalogue.Models = append(catalogue.Models, acpOptionChoices(jsondoc.Get(option, "options"))...)
 		case "reasoning_effort":
-			catalogue.Current.Effort = nativeSelectionString(getOf(option, "currentValue"))
+			catalogue.Current.Effort = nativeSelectionString(jsondoc.Get(option, "currentValue"))
 		}
 	}
 	catalogue.Default = catalogue.Current
@@ -484,9 +484,9 @@ func acpSelectionCatalogue(raw any) host.SelectionCatalogue {
 		}
 		catalogue.Models[i].Efforts = []string{}
 		catalogue.Models[i].DefaultEffort = catalogue.Current.Effort
-		for _, option := range listOf(getOf(raw, "configOptions")) {
-			if getOf(option, "id") == "reasoning_effort" {
-				catalogue.Models[i].Efforts = nativeStringValues(getOf(option, "options"), "value")
+		for _, option := range jsondoc.List(jsondoc.Get(raw, "configOptions")) {
+			if jsondoc.Get(option, "id") == "reasoning_effort" {
+				catalogue.Models[i].Efforts = jsondoc.Strings(jsondoc.Get(option, "options"), "value")
 			}
 		}
 	}
@@ -515,8 +515,8 @@ func acpHooks(prefix string, startupTimeout time.Duration) nativeHooks {
 
 func checkACPSelection(request, selection any, refusal string) error {
 	for _, option := range []string{"model", "reasoning_effort"} {
-		requested := nativeSelectionString(getOf(request, option))
-		if requested != "" && nativeSelectionString(getOf(selection, option)) != requested {
+		requested := nativeSelectionString(jsondoc.Get(request, option))
+		if requested != "" && nativeSelectionString(jsondoc.Get(selection, option)) != requested {
 			return &blockedError{message: refusal}
 		}
 	}

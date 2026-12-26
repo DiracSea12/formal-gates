@@ -14,6 +14,7 @@ import (
 
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -98,7 +99,7 @@ func newCodexConnectionFixture(t *testing.T, gate string) codexConnectionFixture
 	if err != nil {
 		t.Fatal(err)
 	}
-	environment := objectOrEmpty(fixture.binding["environment"])
+	environment := jsondoc.Object(fixture.binding["environment"])
 	environment["FORMAL_GATES_CODEX_PROFILE_PEER"] = filepath.Join(fixture.stateDir, "peer.jsonl")
 	if gate != "" {
 		environment["FORMAL_GATES_CODEX_PROFILE_GATE"] = gate

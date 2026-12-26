@@ -18,6 +18,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func init() {
@@ -28,7 +29,7 @@ func init() {
 		fmt.Print("{}")
 		os.Exit(0)
 	}
-	channel := &harness.HostChannel{}
+	channel := &mcp.HostChannel{}
 	feedbackFixture := os.Getenv("FORMAL_GATES_DSH_FEEDBACK_FIXTURE")
 	type childReference struct {
 		operation workflow.ExecutionOperation
@@ -53,7 +54,7 @@ func init() {
 		}
 		return result, nil
 	}
-	code := harness.ServeToolsWithContext(context.Background(), os.Stdin, os.Stdout, os.Stderr, []any{map[string]any{"name": "worker", "description": "Original native observation", "inputSchema": map[string]any{"type": "object"}}, map[string]any{"name": "drive", "description": "Original native-child protocol request", "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
+	code := mcp.ServeToolsWithContext(context.Background(), os.Stdin, os.Stdout, os.Stderr, []any{map[string]any{"name": "worker", "description": "Original native observation", "inputSchema": map[string]any{"type": "object"}}, map[string]any{"name": "drive", "description": "Original native-child protocol request", "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
 		if !channel.SupportsNativeChild(host.DeepSeek) || !channel.SupportsNativeWake(host.DeepSeek) {
 			return nil, fmt.Errorf("native dispatch and wake capabilities were not negotiated together")
 		}
@@ -143,9 +144,9 @@ func init() {
 						return nil, fmt.Errorf("%s: %s", value.Event, answer.Error)
 					}
 					if !scripted {
-						return harness.MCPToolResult{Program: map[string]any{}}, nil
+						return mcp.ToolResult{Program: map[string]any{}}, nil
 					}
-					return harness.MCPToolResult{Program: map[string]any{"decision": answer.Decision, "reason": answer.Reason}}, nil
+					return mcp.ToolResult{Program: map[string]any{"decision": answer.Decision, "reason": answer.Reason}}, nil
 				}
 				if value.Operation == "operations" {
 					reply := dshFeedbackView{"operations": []any{}, "runs": fixture.Runs, "feedbackDeliveries": fixture.FeedbackDeliveries}
@@ -157,7 +158,7 @@ func init() {
 					if fixture.Pending != nil && json.Unmarshal(fixture.Pending.Request, &request) != nil {
 						return nil, fmt.Errorf("pending request lost original project")
 					}
-					if fixture.Pending != nil && filepath.Clean(request.Engine.Root) == root && ready && harness.NativeChildStartReady(ctx) {
+					if fixture.Pending != nil && filepath.Clean(request.Engine.Root) == root && ready && mcp.NativeChildStartReady(ctx) {
 						if _, already := started.LoadOrStore(fixture.Pending.Ref, true); !already {
 							if _, err := dispatch(ctx, *fixture.Pending); err != nil {
 								started.Delete(fixture.Pending.Ref)
@@ -166,7 +167,7 @@ func init() {
 							reply["startedExecution"] = fixture.Pending.Ref
 						}
 					}
-					return harness.MCPToolResult{Program: reply}, nil
+					return mcp.ToolResult{Program: reply}, nil
 				}
 				if value.Observation.Kind == workflow.ExecutionEnded {
 					_, already := terminal.LoadOrStore(value.Execution.ExecutionID, true)
@@ -180,15 +181,15 @@ func init() {
 							return nil, fmt.Errorf("missing original reverse-wake qualification")
 						}
 						wake := map[string]string{"root": root, "runId": value.RunID, "provider": owner.Owner.Provider, "parent": "unrelated-parent"}
-						if _, err := channel.Forward(ctx, harness.NativeWakeMethod, wake); err == nil || !strings.Contains(err.Error(), "original parent or ready work") {
+						if _, err := channel.Forward(ctx, mcp.NativeWakeMethod, wake); err == nil || !strings.Contains(err.Error(), "original parent or ready work") {
 							return nil, fmt.Errorf("another parent received the original wake: %v", err)
 						}
 						wake["parent"] = owner.Owner.Session
-						if _, err := channel.Forward(ctx, harness.NativeWakeMethod, wake); err != nil {
+						if _, err := channel.Forward(ctx, mcp.NativeWakeMethod, wake); err != nil {
 							return nil, err
 						}
 					}
-					return harness.MCPToolResult{Program: reply}, nil
+					return mcp.ToolResult{Program: reply}, nil
 				}
 			}
 			return map[string]any{"operations": []any{}, "run": map[string]any{"runId": value.Execution.RunID}}, nil

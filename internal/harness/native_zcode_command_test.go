@@ -17,8 +17,8 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 const zcodeCommandSession = "sess_3b54c41a-e927-4939-954f-aa3fb8d18e83"
@@ -31,7 +31,7 @@ func zcodeControllerFixture(t *testing.T, directory string, editChecks bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(original)
+	request := jsondoc.Object(original)
 	request["provider"] = host.ZCode
 	signTestHandoff(request, map[string]any{"provider": host.DeepSeek, "parent": "original-controller", "editChecks": editChecks})
 	input := "formal-gates-" + filepath.Base(directory)
@@ -90,19 +90,19 @@ func TestZcodeDelegatedCommandsPreserveOriginalCallsAndControllerOutcomes(t *tes
 			metadata = map[string]any{"com.zcode/request-context": metadata}
 		}
 		raw := callManagedNativeMCP(t, directory, nativeCommandTool, map[string]any{"command": command}, metadata, services)
-		result := getOf(decodeTestJSON(t, raw), "result")
+		result := jsondoc.Get(decodeTestJSON(t, raw), "result")
 		if span == refused {
-			if getOf(result, "isError") != true || !strings.Contains(raw, "original controlling host refused this command") {
+			if jsondoc.Get(result, "isError") != true || !strings.Contains(raw, "original controlling host refused this command") {
 				t.Fatalf("original refusal did not reach the requesting tool: %s", raw)
 			}
 			continue
 		}
-		content := listOf(getOf(result, "content"))
-		if getOf(result, "isError") != false || len(content) != 1 {
+		content := jsondoc.List(jsondoc.Get(result, "content"))
+		if jsondoc.Get(result, "isError") != false || len(content) != 1 {
 			t.Fatalf("original command %s returned %s", span, raw)
 		}
-		body := decodeTestJSON(t, textOf(getOf(content[0], "text")))
-		if !proofcodec.ValuesEqual(body, map[string]any{"exit_code": 7, "stdout": span, "stderr": "original diagnostic"}) {
+		body := decodeTestJSON(t, jsondoc.Text(jsondoc.Get(content[0], "text")))
+		if !jsondoc.ValuesEqual(body, map[string]any{"exit_code": 7, "stdout": span, "stderr": "original diagnostic"}) {
 			t.Fatalf("original result streams or status changed: %s", raw)
 		}
 	}
@@ -188,7 +188,7 @@ func TestZcodeDelegatedEditRecoversTheOriginalCheckedMutation(t *testing.T) {
 		t.Fatal("the original unresolved check was not reported on the original connection", reply)
 	}
 	reply = callManagedNativeMCP(t, directory, nativeWorkspaceTool, map[string]any{"action": "list"}, zcodeControllerMetadata(workspace, readSpan), services)
-	if getOf(getOf(decodeTestJSON(t, reply), "result"), "isError") != false {
+	if jsondoc.Get(jsondoc.Get(decodeTestJSON(t, reply), "result"), "isError") != false {
 		t.Fatal("reading after the original check returned did not resume the same job", reply)
 	}
 	checkCall := editSpan + ":edit:1:1"
@@ -204,7 +204,7 @@ func TestZcodeDelegatedEditRecoversTheOriginalCheckedMutation(t *testing.T) {
 	}
 	var fact nativeToolFact
 	evidence := json.NewDecoder(bytes.NewReader(readTestFileBytes(t, tools.evidence)))
-	if err := evidence.Decode(&fact); err != nil || fact.Kind != "edit" || fact.CallID != editSpan || !proofcodec.ValuesEqual(decodeTestJSON(t, string(fact.Content)), edit) {
+	if err := evidence.Decode(&fact); err != nil || fact.Kind != "edit" || fact.CallID != editSpan || !jsondoc.ValuesEqual(decodeTestJSON(t, string(fact.Content)), edit) {
 		t.Fatal("persisted source does not show the original span and mutation bytes", fact, err)
 	}
 	if err := evidence.Decode(&fact); err != nil || fact.Kind != "listing" {
@@ -228,7 +228,7 @@ func TestZcodeDelegatedSessionRetainsTheManagedToolsAndNativeMode(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			fields := objectOrEmpty(request)
+			fields := jsondoc.Object(request)
 			fields["options"] = map[string]any{"permission_mode": "guarded"}
 			server, err := nativeToolServer(directory)
 			if err != nil {
@@ -246,7 +246,7 @@ func TestZcodeDelegatedSessionRetainsTheManagedToolsAndNativeMode(t *testing.T) 
 				{On: `"method":"session/setMode"`, Params: map[string]any{"sessionId": "s-1", "mode": "guarded"}, Send: `{"id":"@ID@","result":{"settings":{"mode":{"current":"guarded"}}}}`},
 				{On: `"method":"session/close"`, Params: map[string]any{"sessionId": "s-1"}, Send: `{"id":"@ID@","result":{}}`},
 			}})
-			objectOrEmpty(fields["binding"])["launch"] = map[string]any{"executable": executable}
+			jsondoc.Object(fields["binding"])["launch"] = map[string]any{"executable": executable}
 			req, err := zcodeParseRequest(fields, directory)
 			if err != nil {
 				t.Fatal(err)

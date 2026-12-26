@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestDSHPluginReadsNativeDefaultBeforeReady(t *testing.T) {
@@ -83,7 +83,7 @@ func TestDSHProfileSelectionUsesNativeConfiguration(t *testing.T) {
 			created := options(initialModel, tc.initialEffort)
 			created["sessionId"] = "native-session"
 			if tc.deferredModel {
-				created["configOptions"] = listOf(created["configOptions"])[1:]
+				created["configOptions"] = jsondoc.List(created["configOptions"])[1:]
 			}
 			method := "session/new"
 			params := map[string]any{"cwd": workspace, "mcpServers": []any{}}
@@ -124,14 +124,14 @@ func TestDSHProfileSelectionUsesNativeConfiguration(t *testing.T) {
 					t.Fatalf("native defaults: %+v", catalogue)
 				}
 			} else {
-				if getOf(result["selection"], "model") != wantModel || getOf(result["selection"], "reasoning_effort") != tc.wantEffort {
+				if jsondoc.Get(result["selection"], "model") != wantModel || jsondoc.Get(result["selection"], "reasoning_effort") != tc.wantEffort {
 					t.Fatalf("native selection: %v", result)
 				}
 				identity, err := readJSONFile(filepath.Join(directory, "identity.json"))
-				if err != nil || getOf(getOf(identity, "selection"), "model") != wantModel || getOf(getOf(identity, "selection"), "reasoning_effort") != tc.wantEffort {
+				if err != nil || jsondoc.Get(jsondoc.Get(identity, "selection"), "model") != wantModel || jsondoc.Get(jsondoc.Get(identity, "selection"), "reasoning_effort") != tc.wantEffort {
 					t.Fatalf("persisted selection differs from native acknowledgement: %v %v", identity, err)
 				}
-				if !proofcodec.ValuesEqual(getOf(identity, "acknowledgement"), created) {
+				if !jsondoc.ValuesEqual(jsondoc.Get(identity, "acknowledgement"), created) {
 					t.Fatalf("original native create acknowledgement was replaced: %v", identity)
 				}
 			}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func codexNativeCalls(directory, identity string) ([]host.InvocationToolCall, error) {
@@ -13,22 +14,22 @@ func codexNativeCalls(directory, identity string) ([]host.InvocationToolCall, er
 	if err != nil {
 		return nil, err
 	}
-	turn, _ := getOf(binding, "turnId").(string)
-	if getOf(binding, "threadId") != identity || turn == "" || getOf(getOf(binding, "turn_ack"), "id") != turn {
+	turn, _ := jsondoc.Get(binding, "turnId").(string)
+	if jsondoc.Get(binding, "threadId") != identity || turn == "" || jsondoc.Get(jsondoc.Get(binding, "turn_ack"), "id") != turn {
 		return nil, fmt.Errorf("Codex tool source thread/turn differs from its original start")
 	}
 	calls := []host.InvocationToolCall{}
 	byID := map[string]int{}
 	_, _, err = readCodexTurnJournal(directory, binding, func(frame any, turns map[string]*codexTurnEvidence) error {
-		if getOf(frame, "method") != "item/completed" {
+		if jsondoc.Get(frame, "method") != "item/completed" {
 			return nil
 		}
-		params := getOf(frame, "params")
-		turn := textOf(getOf(params, "turnId"))
-		if getOf(params, "threadId") != identity || turns[turn] == nil {
+		params := jsondoc.Get(frame, "params")
+		turn := jsondoc.Text(jsondoc.Get(params, "turnId"))
+		if jsondoc.Get(params, "threadId") != identity || turns[turn] == nil {
 			return nil
 		}
-		item := objectOrEmpty(getOf(params, "item"))
+		item := jsondoc.Object(jsondoc.Get(params, "item"))
 		typeName, _ := item["type"].(string)
 		id, _ := item["id"].(string)
 		call := host.InvocationToolCall{Type: typeName, ItemID: id}

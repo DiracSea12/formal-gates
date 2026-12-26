@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 )
@@ -118,7 +118,7 @@ func TestMCPPrecheckPublishesTheCLIIntake(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.(harness.MCPToolResult).Text
+		return result.(mcp.ToolResult).Text
 	}
 
 	viaMCP, mcpIntake := repliedIntake(t, root, precheckMCP(map[string]any{"clarificationComplete": true}))
@@ -193,7 +193,7 @@ func TestMCPPrecheckOpensControllerPanelForIntakeSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := result.(harness.MCPToolResult).Text
+	text := result.(mcp.ToolResult).Text
 	preview, intake := repliedIntake(t, root, text)
 	if intake != 1 || preview.IntakeCandidate.ClarificationDigest == "" {
 		t.Fatalf("MCP precheck result: %+v", preview)

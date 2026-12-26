@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // answerWhenPending blocks until one request id is pending in the job's
@@ -66,9 +66,9 @@ func pendingStatus(t *testing.T, directory, requestID string) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range listOf(value) {
-		entry := objectOrEmpty(record)
-		if textOf(getOf(entry, "request_id")) == requestID {
+	for _, record := range jsondoc.List(value) {
+		entry := jsondoc.Object(record)
+		if jsondoc.Text(jsondoc.Get(entry, "request_id")) == requestID {
 			return entry
 		}
 	}
@@ -147,7 +147,7 @@ func TestInteractionDSHAnswerContinuesSameTurn(t *testing.T) {
 		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
 	record := pendingStatus(t, directory, "41")
-	if record == nil || textOf(record["status"]) != "delivered" {
+	if record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	if body := readTestFile(t, filepath.Join(directory, "answer.json")); body != `{"check_reviews":{},"findings":[],"status":"PASS","summary":"observed"}` {
@@ -158,7 +158,7 @@ func TestInteractionDSHAnswerContinuesSameTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if textOf(getOf(consumed, "request_id")) != "41" || textOf(getOf(consumed, "option")) != "allow-once" {
+	if jsondoc.Text(jsondoc.Get(consumed, "request_id")) != "41" || jsondoc.Text(jsondoc.Get(consumed, "option")) != "allow-once" {
 		t.Fatalf("consumed answer = %s", mustCanonical(t, consumed))
 	}
 }
@@ -175,7 +175,7 @@ func TestInteractionDSHRejectOption(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d", code)
 	}
-	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, directory, "41"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }
@@ -191,7 +191,7 @@ func TestInteractionDSHCancel(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d", code)
 	}
-	if record := pendingStatus(t, directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, directory, "41"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }
@@ -217,10 +217,10 @@ func TestInteractionDSHDualRequest(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %s", code, errout.String())
 	}
-	if record := pendingStatus(t, scenario.directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "41"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("A record = %v", record)
 	}
-	if record := pendingStatus(t, scenario.directory, "42"); record == nil || textOf(record["status"]) != "invalidated" {
+	if record := pendingStatus(t, scenario.directory, "42"); record == nil || jsondoc.Text(record["status"]) != "invalidated" {
 		t.Fatalf("B must stay unanswered and become invalidated: %v", record)
 	}
 	echo := readTestFile(t, scenario.echoPath)
@@ -271,7 +271,7 @@ func TestInteractionDSHJobRefusesBadAnswers(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code = %d stderr = %s", code, errout.String())
 	}
-	if record := pendingStatus(t, scenario.directory, "41"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "41"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	status := readTestFile(t, filepath.Join(scenario.directory, "interaction-status.json"))
@@ -365,7 +365,7 @@ func TestInteractionZcodePermissionAnswer(t *testing.T) {
 	if strings.Count(echo, `"method":"session/send"`) != 1 {
 		t.Fatalf("the prompt must never be re-sent:\n%s", echo)
 	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != `{"status":"PASS","summary":"observed"}` {
@@ -390,7 +390,7 @@ func TestInteractionZcodePermissionCancel(t *testing.T) {
 	if !strings.Contains(echo, wantReply) {
 		t.Fatalf("cancel reply missing:\n%s", echo)
 	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }
@@ -427,7 +427,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 		if !strings.Contains(echo, wantReply) {
 			t.Fatalf("accept reply missing:\n%s", echo)
 		}
-		if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || textOf(record["status"]) != "delivered" {
+		if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 			t.Fatalf("pending record = %v", record)
 		}
 	})
@@ -473,7 +473,7 @@ func TestInteractionZcodeReannounceReAimsFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listOf(pendings)) != 1 {
+	if len(jsondoc.List(pendings)) != 1 {
 		t.Fatalf("a re-announced request is one hold: %s", mustCanonical(t, pendings))
 	}
 }
@@ -492,10 +492,10 @@ func TestInteractionZcodeDualRequest(t *testing.T) {
 	if code != 0 || errout != "" {
 		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
-	if record := pendingStatus(t, scenario.directory, "a-1"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "a-1"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("A record = %v", record)
 	}
-	if record := pendingStatus(t, scenario.directory, "b-2"); record == nil || textOf(record["status"]) != "invalidated" {
+	if record := pendingStatus(t, scenario.directory, "b-2"); record == nil || jsondoc.Text(record["status"]) != "invalidated" {
 		t.Fatalf("B must stay unanswered and become invalidated: %v", record)
 	}
 	echo := readTestFile(t, scenario.echoPath)
@@ -530,7 +530,7 @@ func TestInteractionZcodeWaitsForUserAndTerminal(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("the original turn must survive the held decision: %d %s", code, errout.String())
 	}
-	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "req-1"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 	if body := readTestFile(t, filepath.Join(scenario.directory, "answer.json")); body != `{"status":"PASS","summary":"observed"}` {
@@ -549,7 +549,7 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 			var out bytes.Buffer
 			pending := pendingStatus(t, directory, "ui-1")
 			view := nativeQuestionView(pending, nativeTestProjection(t, directory, pending), 1)
-			body, err := proofcodec.CanonicalJSON(view)
+			body, err := jsondoc.CanonicalJSON(view)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -561,10 +561,10 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 			if record == nil {
 				t.Fatal("pending record missing")
 			}
-			if summary := textOf(record["summary"]); summary != "Pick one: Which database should be used?" {
+			if summary := jsondoc.Text(record["summary"]); summary != "Pick one: Which database should be used?" {
 				t.Fatalf("summary = %q", summary)
 			}
-			if !proofcodec.ValuesEqual(record["questions"], []any{map[string]any{
+			if !jsondoc.ValuesEqual(record["questions"], []any{map[string]any{
 				"question": "Which database should be used?", "header": "Choice",
 				"options": []any{
 					map[string]any{"value": "yes", "label": "Yes"},
@@ -572,7 +572,7 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 				}}}) {
 				t.Fatalf("questions must persist verbatim: %s", mustCanonical(t, record["questions"]))
 			}
-			if textOf(record["prompt"]) != "Pick one" {
+			if jsondoc.Text(record["prompt"]) != "Pick one" {
 				t.Fatalf("prompt = %v", record["prompt"])
 			}
 			return submitHeldQuestion(t, directory, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1}}}}, errout)
@@ -580,7 +580,7 @@ func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
 	if code != 0 || errout != "" {
 		t.Fatalf("code = %d stderr = %q", code, errout)
 	}
-	if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || textOf(record["status"]) != "delivered" {
+	if record := pendingStatus(t, scenario.directory, "ui-1"); record == nil || jsondoc.Text(record["status"]) != "delivered" {
 		t.Fatalf("pending record = %v", record)
 	}
 }

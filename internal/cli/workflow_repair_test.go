@@ -9,8 +9,8 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -72,7 +72,7 @@ func TestSelectionStartsAndContinuesARepair(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return value.(harness.MCPToolResult).Text
+		return value.(mcp.ToolResult).Text
 	}
 	blocked := repliedRun(t, start(original))
 	mustWriteCLI(t, filepath.Join(root, "findings.md"), "1. The blocked run needs this repair.\n")

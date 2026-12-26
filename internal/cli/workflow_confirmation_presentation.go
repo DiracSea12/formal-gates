@@ -10,6 +10,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -62,7 +63,7 @@ func workflowReopenText(call string) string {
 	return "原待办保留。" + call + "，程序会重新打开表单。"
 }
 
-func workflowUnansweredText(form *harness.FormUnanswered, call string) string {
+func workflowUnansweredText(form *mcp.FormUnanswered, call string) string {
 	return form.Error() + "，决定未提交，" + workflowReopenText(call)
 }
 

@@ -15,9 +15,9 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
 )
@@ -176,7 +176,7 @@ func TestClaudeConfirmationContinuesUntilWorkerQuestion(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	shown := reply.(harness.MCPToolResult)
+	shown := reply.(mcp.ToolResult)
 	run, err := f.Show()
 	if err != nil {
 		t.Fatal(err)

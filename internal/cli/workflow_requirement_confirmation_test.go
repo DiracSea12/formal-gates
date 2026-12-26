@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,7 +19,6 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 // reviewRequirementCandidate confirms the route again, which the adopted finding
@@ -178,7 +178,7 @@ func TestReviewRequirementNativeConfirmationRejectsChangesWhileAwaitingUser(t *t
 			defer cancel()
 			streams.Context = ctx
 			streams.nativeForm = func(value any) error {
-				value.(*harness.Form).Action, value.(*harness.Form).Content = "accept", json.RawMessage(`{}`)
+				value.(*mcp.Form).Action, value.(*mcp.Form).Content = "accept", json.RawMessage(`{}`)
 				switch change {
 				case "candidate file":
 					paths, err := app.OriginalPayloadPaths(workflowPayloadDirectory(root, request.Run.RunID, "control"))
@@ -557,7 +557,7 @@ func TestReviewRequirementSubmissionRetainsOriginalEvidenceAcrossPublicInputs(t 
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if properties := form.RequestedSchema["properties"].(map[string]any); len(properties) != 1 || properties["reason"] == nil {
 			t.Fatal("public submit added decision fields", form.RequestedSchema)
 		}
@@ -624,7 +624,7 @@ func TestReviewRequirementEvidenceIsRetainedOnlyAfterActualConfirmation(t *testi
 			forms := 0
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				if refusal == "cancel" {
 					form.Action, form.UnacceptedContent = "decline", json.RawMessage(`{}`)
 					return errors.New("native confirmation decline")
@@ -736,7 +736,7 @@ func TestReviewRequirementConsumerDisplaysOriginalPackageBeforeSemanticChoice(t 
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		value.(*harness.Form).Content = json.RawMessage(`{"choice":"proceed","reason":"Actual original user material decision"}`)
+		value.(*mcp.Form).Content = json.RawMessage(`{"choice":"proceed","reason":"Actual original user material decision"}`)
 		return nil
 	}
 	consumed, err := consumeWorkflow(streams, f, root, run.RunID)
@@ -798,7 +798,7 @@ func TestReviewRequirementNativeConfirmationReturnsCompleteUnshownCandidate(t *t
 		t.Fatal("unshown package did not return its complete feedback boundary", err, forms)
 	}
 	expected := workflowControlFeedbackText(candidate, false)
-	if text := result.(harness.MCPToolResult).Text; quotedText(text) != strings.TrimSpace(expected) || !strings.Contains(text, "Documented command explanation") {
+	if text := result.(mcp.ToolResult).Text; quotedText(text) != strings.TrimSpace(expected) || !strings.Contains(text, "Documented command explanation") {
 		t.Fatal("feedback lost the original complete material projection", result)
 	}
 	current, err := f.Show()
@@ -850,7 +850,7 @@ func TestReviewRequirementPendingChoiceSurvivesFurtherMaterialEdits(t *testing.T
 			forms := 0
 			respond := func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				if strings.Contains(form.Message, "Documented command explanation") {
 					t.Fatal("native choice contains the original material body")
 				}

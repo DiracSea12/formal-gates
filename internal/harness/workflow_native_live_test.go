@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -366,7 +367,7 @@ func runAutomaticNativeFlow(t *testing.T, packageRoot, provider, topology string
 			}
 		}
 		if selected.RunID == "" {
-			t.Fatalf("actual automatic boundary needs a decision outside the declared test choices: %s", textOf(boundary))
+			t.Fatalf("actual automatic boundary needs a decision outside the declared test choices: %s", jsondoc.Text(boundary))
 		}
 		f.decide(selected)
 		boundary = f.drive("engine-canary")
@@ -457,7 +458,7 @@ func (f *automaticNativeFlow) drive(runID string) automaticNativeBoundary {
 func (f *automaticNativeFlow) requireUnblocked(boundary automaticNativeBoundary) {
 	f.t.Helper()
 	if len(boundary.Blocked) != 0 || boundary.Boundary == "BLOCKED" {
-		f.t.Fatalf("actual automatic execution blocked; no verdict or source substituted: %s", textOf(boundary))
+		f.t.Fatalf("actual automatic execution blocked; no verdict or source substituted: %s", jsondoc.Text(boundary))
 	}
 	for _, child := range boundary.Children {
 		f.requireUnblocked(child)
@@ -479,7 +480,7 @@ func (f *automaticNativeFlow) decide(run app.Run) {
 	case workflow.ControlSelectRoute:
 		input.Choice = "approve"
 	default:
-		f.t.Fatalf("actual typed Ask needs Root's semantic disposition beyond declared test choices: %s", textOf(ask))
+		f.t.Fatalf("actual typed Ask needs Root's semantic disposition beyond declared test choices: %s", jsondoc.Text(ask))
 	}
 	draft, err := json.Marshal(input)
 	if err != nil {
@@ -504,7 +505,7 @@ func (f *automaticNativeFlow) decide(run app.Run) {
 	var response automaticNativeBoundary
 	f.decode(f.command(nil, "workflow", "submit", "--root", f.project, "--run-id", run.RunID, "--confirmation", path), &response)
 	if response.Acceptance == nil || strings.Contains(response.Acceptance.Status, "REJECTED") {
-		f.t.Fatalf("original test-participant decision not accepted: %s", textOf(response))
+		f.t.Fatalf("original test-participant decision not accepted: %s", jsondoc.Text(response))
 	}
 	f.requireUnblocked(response)
 }
@@ -631,7 +632,7 @@ func (f *automaticNativeFlow) assertTerminal(base string) {
 	}
 	for _, target := range last.Targets {
 		if target.Status != workflow.OutcomePass {
-			f.t.Fatal("required final target did not pass through actual execution or legal inheritance", textOf(target))
+			f.t.Fatal("required final target did not pass through actual execution or legal inheritance", jsondoc.Text(target))
 		}
 	}
 	f.save("terminal-proof.json", map[string]any{"run": f.run, "actualFinal": head, "nativeTreesEqual": true, "resourcesActuallyAbsent": true, "modelEvidence": "original native jobs and transcripts"})

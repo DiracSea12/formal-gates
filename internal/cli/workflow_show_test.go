@@ -11,8 +11,8 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestDriveResumesOriginalAnswerAndReasksInvalidChoice(t *testing.T) {
@@ -33,7 +33,7 @@ func TestDriveResumesOriginalAnswerAndReasksInvalidChoice(t *testing.T) {
 			caller.Context, disconnect = context.WithCancel(context.Background())
 			defer disconnect()
 			caller.nativeForm = func(value any) error {
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				var choice any = true
 				if invalid {
 					choice = "invalid"
@@ -46,7 +46,7 @@ func TestDriveResumesOriginalAnswerAndReasksInvalidChoice(t *testing.T) {
 			}
 			displayReviewFixture(t, &caller, f, run)
 			_, err := confirmPendingWorkflowDecisions(caller, f, run)
-			var rejected *harness.FormReplyRequired
+			var rejected *mcp.FormReplyRequired
 			if invalid && !errors.As(err, &rejected) || !invalid && !errors.Is(err, context.Canceled) {
 				t.Fatal("未留存实际表单答复", err)
 			}
@@ -54,7 +54,7 @@ func TestDriveResumesOriginalAnswerAndReasksInvalidChoice(t *testing.T) {
 			forms := 0
 			confirm := func(value any) error {
 				forms++
-				value.(*harness.Form).Action = "cancel"
+				value.(*mcp.Form).Action = "cancel"
 				return nil
 			}
 			view := showDriveView(t, root, caller, nil, confirm)
@@ -92,7 +92,7 @@ func driveReply(t *testing.T, root string, caller IO, args map[string]any, confi
 		args = map[string]any{}
 	}
 	result, err := callConfirmationTool("drive", mustJSON(t, args), caller, confirm, root, "")
-	reply, typed := result.(harness.MCPToolResult)
+	reply, typed := result.(mcp.ToolResult)
 	if err != nil || !typed {
 		t.Fatal(err, result)
 	}
@@ -140,7 +140,7 @@ func TestDriveShowsCompletedFindingBeforeConfirmation(t *testing.T) {
 		}
 		return showDriveView(t, root, caller, args, func(value any) error {
 			forms++
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			if !strings.HasPrefix(form.Message, "处置审查意见\n\n") || strings.Contains(form.Message, fix) {
 				t.Error("表单应只显示意见摘要", form.Message)
 			}

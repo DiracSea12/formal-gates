@@ -18,6 +18,8 @@ import (
 	"formal-gates/internal/harness"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // The controlling program carries only the exact original registered tool call.
@@ -70,7 +72,7 @@ func confirmWorkflowPendingAsk(streams IO, f *app.Application, offer app.Prepare
 	defer func() { finish(err) }()
 	ask := run.PendingAsks[preview.Input.Ask-1]
 	var input app.ControlInput
-	var form *harness.Form
+	var form *mcp.Form
 	if offer.Control == workflow.ControlRequestRequirementChange {
 		selected := false
 		if workflowReviewRequirementPackage(run, run.PendingRequirementAsk.Package) {
@@ -189,10 +191,10 @@ func readWorkflowRequirementEvidence(streams IO, f *app.Application, root string
 	if err != nil {
 		return app.ControlInput{}, false, err
 	}
-	form := harness.Form{Questions: []harness.FormChoiceText{{Choice: "action", Text: "reason"}}, Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
+	form := mcp.Form{Questions: []mcp.FormChoiceText{{Choice: "action", Text: "reason"}}, Message: message, RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{
 		"action": map[string]any{"type": "string", "title": "本次操作", "enum": choices, "enumNames": labels},
 		"file":   map[string]any{"type": "string", "title": "原候选文件路径（选择恢复时必填）"},
-		"reason": harness.ConfirmationNoteField(),
+		"reason": mcp.ConfirmationNoteField(),
 	}, "required": []string{"action"}}}
 	candidate := app.ControlCandidate{Root: root, Run: run, Event: workflow.Event{Decide: &workflow.DecidePayload{Request: workflow.RequestID(ask.RequestID)}}}
 	if err := workflowInteractionConfirmation(streams, streams.nativeForm)(&form); err != nil {
@@ -206,7 +208,7 @@ func readWorkflowRequirementEvidence(streams IO, f *app.Application, root string
 		File   string `json:"file"`
 		Reason string `json:"reason"`
 	}
-	if err := harness.StrictDecode(form.Content, &answer); err != nil {
+	if err := jsondoc.StrictDecode(form.Content, &answer); err != nil {
 		return app.ControlInput{}, false, err
 	}
 	if !slices.Contains(choices, answer.Action) {
@@ -283,7 +285,7 @@ func relayWorkflowNativeInteractions(streams IO, root string, run app.Run) (chan
 		}
 	} else {
 		form = func(value any) error {
-			question := value.(*harness.Form)
+			question := value.(*mcp.Form)
 			item := workflowNativeQuestion(run, question)
 			if channel == app.DecisionConversation {
 				return workflowFormUnavailable(streams, "执行者的提问仍待回答。请用户在支持表单的主会话中继续推进流程并亲自作答。", item)
@@ -305,7 +307,7 @@ func relayWorkflowNativeInteractions(streams IO, root string, run app.Run) (chan
 	return changed, err
 }
 
-func workflowNativeQuestion(run app.Run, form *harness.Form) workflowConfirmationItem {
+func workflowNativeQuestion(run app.Run, form *mcp.Form) workflowConfirmationItem {
 	directory, origin := filepath.Base(proofcodec.NativeInputExecutionDirectory(form.RequestMaterial)), "执行者"
 	for task, attempt := range run.Attempts {
 		if execution, ok := attempt.CurrentExecution(); ok && filepath.Base(execution.Directory) == directory {
@@ -359,7 +361,7 @@ func executeWorkflowNativeAnswer(streams IO, root string, run app.Run, candidate
 		if err != nil {
 			return receipt, err
 		}
-		message := harness.NativeAnswerConfirmationMessage(candidate)
+		message := candidate.ConfirmationMessage()
 		callErr := callWorkflowHostConfirmation(streams, ctx, "confirm_native", map[string]any{"root": root, "run": position, "material": material, "summary": message})
 		receipt, recorded, err = harness.RecordedNativeAnswer(candidate)
 		if err != nil || recorded {
@@ -463,7 +465,7 @@ func readWorkflowControlConfirmation(streams IO, run app.Run, ask app.PendingAsk
 	return input, err
 }
 
-func readWorkflowControlAnswer(streams IO, candidate app.ControlCandidate, accept, keep *workflow.AskOption) (app.ControlInput, *harness.Form, error) {
+func readWorkflowControlAnswer(streams IO, candidate app.ControlCandidate, accept, keep *workflow.AskOption) (app.ControlInput, *mcp.Form, error) {
 	form, err := workflowControlForm(candidate)
 	if err != nil {
 		return app.ControlInput{}, nil, err
@@ -499,7 +501,7 @@ func readWorkflowControlAnswer(streams IO, candidate app.ControlCandidate, accep
 // ("accept", "decline" or "cancel") with its note as entered; the note of a
 // declined or cancelled form is kept when the host returns it. Any other
 // failure never reached the user's decision.
-func workflowConfirmationAnswer(form *harness.Form, err error) (action, reason string, _ error) {
+func workflowConfirmationAnswer(form *mcp.Form, err error) (action, reason string, _ error) {
 	var note struct {
 		Reason string `json:"reason"`
 	}
@@ -510,14 +512,14 @@ func workflowConfirmationAnswer(form *harness.Form, err error) (action, reason s
 	if err != nil {
 		return "", "", err
 	}
-	if err := harness.StrictDecode(form.Content, &note); err != nil {
+	if err := jsondoc.StrictDecode(form.Content, &note); err != nil {
 		return "", "", err
 	}
 	return form.Action, note.Reason, nil
 }
 
 // All fields for one semantic decision share the original native form.
-func readWorkflowNativeControlForm(native func(any) error, form *harness.Form, order []string) (err error) {
+func readWorkflowNativeControlForm(native func(any) error, form *mcp.Form, order []string) (err error) {
 	properties := form.RequestedSchema["properties"].(map[string]any)
 	requiredFields, declared := form.RequestedSchema["required"].([]string)
 	if !declared {
@@ -571,7 +573,7 @@ func readWorkflowNativeControlForm(native func(any) error, form *harness.Form, o
 	return nil
 }
 
-func readTerminalWorkflowForm(streams IO, form *harness.Form, order []string) (err error) {
+func readTerminalWorkflowForm(streams IO, form *mcp.Form, order []string) (err error) {
 	reader, finish, err := workflowTerminalReader(streams)
 	if err != nil {
 		return fmt.Errorf("NATIVE_CONFIRMATION_UNAVAILABLE: 当前交互入口暂不可用，本次决定未提交；原待办保留，恢复当前宿主的交互能力后可重试：%w", err)
@@ -583,11 +585,11 @@ func readTerminalWorkflowForm(streams IO, form *harness.Form, order []string) (e
 	return readWorkflowTerminalFields(streams, reader, form, order)
 }
 
-func workflowFormOrder(form *harness.Form) []string {
+func workflowFormOrder(form *mcp.Form) []string {
 	return slices.Sorted(maps.Keys(form.RequestedSchema["properties"].(map[string]any)))
 }
 
-func workflowFormHeading(form *harness.Form) string {
+func workflowFormHeading(form *mcp.Form) string {
 	heading := form.Message
 	if title, _ := form.RequestedSchema["title"].(string); title != "" && title != heading {
 		heading = title + "\n" + heading
@@ -608,7 +610,7 @@ func workflowFormField(key string, field map[string]any) (title, text string, ch
 		text += " — " + description
 	}
 	lines := []string{text}
-	options := harness.FormOptions(field)
+	options := mcp.FormOptions(field)
 	if _, offered := field["default"].(bool); offered {
 		options = []any{map[string]any{"value": true, "label": "勾选"}, map[string]any{"value": false, "label": "不勾选"}}
 	}
@@ -631,7 +633,7 @@ func workflowFormField(key string, field map[string]any) (title, text string, ch
 // there what to change in the development plan or the requirement when the
 // question offers that.
 func workflowNoteField(decidesPlan, offersRevision bool) map[string]any {
-	field := harness.ConfirmationNoteField()
+	field := mcp.ConfirmationNoteField()
 	var changes string
 	if offersRevision {
 		changes += "选修订需求时，在这里写要改什么。"
@@ -654,7 +656,7 @@ func readWorkflowTerminalNote(streams IO, reader *workflowTerminal, field map[st
 	return readWorkflowTerminalLine(streams, reader, prompt+": ")
 }
 
-func readWorkflowTerminalFields(streams IO, reader *workflowTerminal, form *harness.Form, order []string) error {
+func readWorkflowTerminalFields(streams IO, reader *workflowTerminal, form *mcp.Form, order []string) error {
 	if form.IsConfirmation() {
 		if _, err := fmt.Fprintln(streams.Stderr, form.Message, "\n1 接受 / 2 拒绝 / 0 取消"); err != nil {
 			return err
@@ -785,7 +787,7 @@ func workflowNativeForm(streams IO) func(any) error {
 		return workflowInteractionConfirmation(streams, streams.nativeForm)
 	}
 	return func(value any) (err error) {
-		form, ok := value.(*harness.Form)
+		form, ok := value.(*mcp.Form)
 		if !ok {
 			return fmt.Errorf("当前输入缺少原表单，决定未提交")
 		}

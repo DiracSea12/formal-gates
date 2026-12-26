@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,7 +18,6 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 )
@@ -51,7 +51,7 @@ func TestReviewGroupAcceptsOriginalRepliesAcrossIndependentProgress(t *testing.T
 	streams.nativeForm = func(value any) error {
 		forms++
 		observeReviewExecution(t, f)
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]any{workflowReviewField(0): false, workflowReviewField(1): false}
 		form.Action, form.Content = "accept", mustJSON(t, answer)
 		return nil
@@ -140,7 +140,7 @@ func TestReviewGroupChecksOnlyItsConfiguration(t *testing.T) {
 						t.Fatal("the run did not see the saved change", current.Configuration, current.Revision, err)
 					}
 				}
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action, form.Content = "accept", json.RawMessage(answer)
 				return nil
 			}
@@ -240,7 +240,7 @@ func TestReviewDispositionTracksRouteForThePlan(t *testing.T) {
 				if !scenario.proposed {
 					answer[workflowReviewField(0)], answer[workflowReviewField(1)] = false, false
 				}
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action, form.Content = "accept", mustJSON(t, answer)
 				return nil
 			}
@@ -290,7 +290,7 @@ func TestReviewGroupUsesOneFormAndOneSubmission(t *testing.T) {
 			var displayed string
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				fields := form.RequestedSchema["properties"].(map[string]any)
 				if len(form.Questions) != 0 || len(fields) != 3 || fields[workflowReviewGroupNote] == nil {
 					t.Fatal("not one grouped request with one shared note", form)
@@ -416,7 +416,7 @@ func TestReviewWindowsFollowVerifiedConversationOrder(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		fields := form.RequestedSchema["properties"].(map[string]any)
 		if len(fields) != 3 || !strings.HasPrefix(fields[workflowReviewField(1)].(map[string]any)["title"].(string), "第2项：") {
 			t.Fatal("window did not group the declared findings", fields)
@@ -444,7 +444,7 @@ func TestReviewWindowsFollowVerifiedConversationOrder(t *testing.T) {
 
 const workflowReviewGroupNote = "note"
 
-func workflowReviewGroupForm(pending []workflowPendingFinding) harness.Form {
+func workflowReviewGroupForm(pending []workflowPendingFinding) mcp.Form {
 	decisions := make([]workflowPendingDecision, len(pending))
 	for index := range pending {
 		decisions[index] = workflowPendingDecision{review: &pending[index], title: pending[index].title(), options: []workflow.AskOption{{ID: "CONFIRM", Label: "采纳"}, {ID: "DISMISS", Label: "不采纳"}}}

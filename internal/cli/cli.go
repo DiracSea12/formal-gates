@@ -9,6 +9,8 @@ import (
 	"flag"
 	"fmt"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,7 +24,6 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
 	"formal-gates/internal/prompts"
@@ -708,7 +709,7 @@ func runWorkflowDrive(args []string, streams IO) (int, error) {
 	var reply workflowReplyInput
 	var kind string
 	if *replyJSON != "" {
-		if err := harness.StrictDecode([]byte(*replyJSON), &reply); err != nil {
+		if err := jsondoc.StrictDecode([]byte(*replyJSON), &reply); err != nil {
 			return 1, err
 		}
 		id, k, err := app.WorkIdentity(reply.Item)
@@ -958,7 +959,7 @@ func runWorkflowSubmit(args []string, streams IO) (int, error) {
 		return 1, err
 	}
 	acceptance, run, err := submitSavedControl(streams, f, *saved, *confirmationPath, *conversation)
-	var replyRequired *harness.FormReplyRequired
+	var replyRequired *mcp.FormReplyRequired
 	if errors.As(err, &replyRequired) && streams.userReply.RunID != "" && !streams.userReply.Accepted {
 		return printWorkflowControlSnapshot(streams, f, app.AdvanceResult{
 			InteractionErrors: map[string]error{streams.userReply.RunID: replyRequired},
@@ -1045,7 +1046,7 @@ func submitWorkerResultFiles(f *app.Application, materialPath, sourcePath, nativ
 	if err := readJSONFileInto(sourcePath, &source); err != nil {
 		return workflow.Acceptance{}, app.Run{}, err
 	}
-	sourceDigest, err := proofcodec.CanonicalDigest(source)
+	sourceDigest, err := jsondoc.CanonicalDigest(source)
 	if err != nil {
 		return workflow.Acceptance{}, app.Run{}, err
 	}
@@ -1073,7 +1074,7 @@ func submitSavedControl(streams IO, f *app.Application, saved app.ControlCandida
 		return submitWorkflowNativeControlReply(streams, f, saved)
 	}
 	if streams.userReply.hasPendingControl() {
-		return acceptance, run, &harness.FormReplyRequired{Problem: "请先处理已返回的原生回复；当前候选尚未提交。"}
+		return acceptance, run, &mcp.FormReplyRequired{Problem: "请先处理已返回的原生回复；当前候选尚未提交。"}
 	}
 	caller, _ := workflowCaller(streams)
 	userControl, err := f.UserControlPreview(&saved)

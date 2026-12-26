@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // The peer's exact launch and session contract use the native resolved workspace.
@@ -20,13 +20,13 @@ func TestCanaryLocalPeerUsesResolvedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.request["workspace"] = alias
-	c := &engineCanary{t: t, nativeHost: canaryProvider, home: resolveNativePath(t.TempDir()), binding: objectOrEmpty(s.request["binding"])}
+	c := &engineCanary{t: t, nativeHost: canaryProvider, home: resolveNativePath(t.TempDir()), binding: jsondoc.Object(s.request["binding"])}
 	writeCanaryHostFixture(t, c.home, "peer-provider")
 	environment := map[string]any{}
 	for key, value := range c.hostEnvironment() {
 		environment[key] = value
 	}
-	objectOrEmpty(s.request["binding"])["environment"] = environment
+	jsondoc.Object(s.request["binding"])["environment"] = environment
 	e := &canaryLocalExecutor{t: t, canary: c}
 	if err := e.prepareNativePeer(s.request, s.directory, map[string]any{"ok": true}); err != nil {
 		t.Fatal(err)
@@ -36,11 +36,11 @@ func TestCanaryLocalPeerUsesResolvedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := resolveNativePath(alias)
-	launch := objectOrEmpty(getOf(s.request["binding"], "launch"))
-	if !slices.Equal(peer.Args, []string{textOf(launch["script"]), "--cwd", workspace, "app-server"}) || peer.Workspace != workspace {
+	launch := jsondoc.Object(jsondoc.Get(s.request["binding"], "launch"))
+	if !slices.Equal(peer.Args, []string{jsondoc.Text(launch["script"]), "--cwd", workspace, "app-server"}) || peer.Workspace != workspace {
 		t.Fatalf("peer differs from native resolved launch: %q cwd=%q", peer.Args, peer.Workspace)
 	}
-	if textOf(s.request["workspace"]) != alias {
+	if jsondoc.Text(s.request["workspace"]) != alias {
 		t.Fatal("fixture rewrote the issued workspace")
 	}
 	found := false
@@ -49,7 +49,7 @@ func TestCanaryLocalPeerUsesResolvedWorkspace(t *testing.T) {
 			continue
 		}
 		found = true
-		if !proofcodec.ValuesEqual(getOf(step.Params, "workspace"), map[string]any{"workspacePath": workspace, "workspaceKey": workspace}) {
+		if !jsondoc.ValuesEqual(jsondoc.Get(step.Params, "workspace"), map[string]any{"workspacePath": workspace, "workspaceKey": workspace}) {
 			t.Fatalf("session identity differs from native resolved request: %#v", step.Params)
 		}
 	}

@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func repairProgramPeer() int {
-	channel := &harness.HostChannel{}
-	return harness.ServeToolsWithContext(context.Background(), os.Stdin, os.Stdout, os.Stderr, []any{map[string]any{"name": "resume_installed_run", "inputSchema": map[string]any{"type": "object"}}, map[string]any{"name": "worker", "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (value any, callErr error) {
+	channel := &mcp.HostChannel{}
+	return mcp.ServeToolsWithContext(context.Background(), os.Stdin, os.Stdout, os.Stderr, []any{map[string]any{"name": "resume_installed_run", "inputSchema": map[string]any{"type": "object"}}, map[string]any{"name": "worker", "inputSchema": map[string]any{"type": "object"}}}, func(ctx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (value any, callErr error) {
 		defer func() { value, callErr = workflowTypedReply(value, callErr) }()
 		if name == "fixture_program_owner" {
 			return channel.Forward(ctx, workflowProgramOwnerMethod, raw)
@@ -25,7 +25,7 @@ func repairProgramPeer() int {
 			return workflowProgramReply(channel.Forward(ctx, workflowProgramCallMethod, raw))
 		}
 		if name == "fixture_private_result" {
-			return harness.MCPToolResult{
+			return mcp.ToolResult{
 				Text:     string(raw),
 				Metadata: map[string]any{"display": "private candidate"},
 			}, nil
@@ -49,7 +49,7 @@ func repairProgramPeer() int {
 		}
 		if input["runId"] == "native-permission" {
 			_, err := channel.NativeControl(ctx, map[string]any{"root": "original-project", "run": 1, "material": "original-material", "summary": "worker permission"})
-			if !errors.Is(err, harness.ErrHostPermissionRejected) {
+			if !errors.Is(err, mcp.ErrHostPermissionRejected) {
 				return nil, fmt.Errorf("successor lost the host's permission decision: %v", err)
 			}
 			return map[string]any{"rejection": err.Error()}, nil
@@ -83,12 +83,12 @@ func TestRepairProgramForwardsOriginalNativeOwnerAndKeepsConnection(t *testing.T
 	outReader, outWriter := io.Pipe()
 	defer inWriter.Close()
 	defer outReader.Close()
-	channel := &harness.HostChannel{}
+	channel := &mcp.HostChannel{}
 	serverDone := make(chan int, 1)
 	successor := make(chan *workflowProgram, 1)
 	go func() {
 		defer outWriter.Close()
-		serverDone <- harness.ServeToolsWithContext(ctx, inReader, outWriter, io.Discard, []any{map[string]any{"name": "run", "inputSchema": map[string]any{"type": "object"}}}, func(callCtx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
+		serverDone <- mcp.ServeToolsWithContext(ctx, inReader, outWriter, io.Discard, []any{map[string]any{"name": "run", "inputSchema": map[string]any{"type": "object"}}}, func(callCtx context.Context, name string, raw json.RawMessage, _ func(any) error, metadata json.RawMessage) (any, error) {
 			if name == "confirm_control" {
 				return workflowProgramReply(callSuccessor(callCtx, <-successor, name, raw, metadata))
 			}

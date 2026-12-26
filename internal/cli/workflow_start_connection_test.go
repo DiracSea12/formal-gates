@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 )
 
 func TestStartUsesRegisteredProjectAndControllerProfile(t *testing.T) {
@@ -62,7 +63,7 @@ func TestStartUsesRegisteredProjectAndControllerProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID := repliedRun(t, value.(harness.MCPToolResult).Text)
+	runID := repliedRun(t, value.(mcp.ToolResult).Text)
 	var request app.StartRequest
 	if err := readJSONFileInto(filepath.Join(root, app.EngineNamespace, runID, "request.json"), &request); err != nil {
 		t.Fatal(err)

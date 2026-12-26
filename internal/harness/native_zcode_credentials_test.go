@@ -22,7 +22,7 @@ import (
 
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/vcs"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -138,14 +138,14 @@ func TestZcodeCredentialsKeepBoundEnvironmentAndActiveAccount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result := getOf(reply.payload, "result")
-			if reply.status != "provider-runtime-headers-applied" || getOf(getOf(result, "requestAuth"), "apiKey") != wanted {
+			result := jsondoc.Get(reply.payload, "result")
+			if reply.status != "provider-runtime-headers-applied" || jsondoc.Get(jsondoc.Get(result, "requestAuth"), "apiKey") != wanted {
 				t.Fatal("bound environment or selected account was lost")
 			}
 		}
 		reopened := &zcodeClient{executable: node, hostData: nativeHome, environment: environment, directory: directory}
 		reply, err := reopened.respond(zcodeRuntimeHeadersMethod, map[string]any{"providerId": "p1"})
-		if err != nil || getOf(getOf(getOf(reply.payload, "result"), "requestAuth"), "apiKey") != "local-native-credential" {
+		if err != nil || jsondoc.Get(jsondoc.Get(jsondoc.Get(reply.payload, "result"), "requestAuth"), "apiKey") != "local-native-credential" {
 			t.Fatal("recreated client changed its native environment")
 		}
 		value["account-provider:p1:identity"] = encrypt(secret, "new@example.test")
@@ -158,7 +158,7 @@ func TestZcodeCredentialsKeepBoundEnvironmentAndActiveAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 		reply, err = reopened.respond(zcodeRuntimeHeadersMethod, map[string]any{"providerId": "p1"})
-		if err != nil || getOf(getOf(getOf(reply.payload, "result"), "requestAuth"), "apiKey") != "current-native-credential" {
+		if err != nil || jsondoc.Get(jsondoc.Get(jsondoc.Get(reply.payload, "result"), "requestAuth"), "apiKey") != "current-native-credential" {
 			t.Fatal("native account switch reused a historical credential", err)
 		}
 		delete(value, "account-provider:p1:identity")
@@ -236,7 +236,7 @@ func TestZcodeConfiguredExecutableOwnsCredentialHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := newZcodeClient(objectOrEmpty(binding["launch"]), directory, directory, zcodeLaunchEnvironment(binding))
+	client, err := newZcodeClient(jsondoc.Object(binding["launch"]), directory, directory, zcodeLaunchEnvironment(binding))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestZcodeConfiguredExecutableOwnsCredentialHelper(t *testing.T) {
 	t.Setenv("ZCODE_DATA_BASE_DIR", t.TempDir())
 	for range 2 {
 		reply, err := client.respond(zcodeRuntimeHeadersMethod, map[string]any{"providerId": "provider"})
-		if err != nil || reply.status != "provider-runtime-headers-applied" || getOf(getOf(getOf(reply.payload, "result"), "requestAuth"), "apiKey") != "offline-dummy" {
+		if err != nil || reply.status != "provider-runtime-headers-applied" || jsondoc.Get(jsondoc.Get(jsondoc.Get(reply.payload, "result"), "requestAuth"), "apiKey") != "offline-dummy" {
 			t.Fatal("configured executable or provider lost in credential helper", err, reply)
 		}
 		t.Log("PATH has no node; original configured launch and credential helper both succeeded")
@@ -331,7 +331,7 @@ func TestZcodePathFreezeKeepsIndependentPathsAndFreshProofs(t *testing.T) {
 		if err := registeredNativeImplementation(t, "zcode").validateBinding(binding); err != nil {
 			t.Fatal(err)
 		}
-		if getOf(getOf(binding, "launch"), "executable") != a.executable || getOf(getOf(binding, "launch"), "script") != a.script {
+		if jsondoc.Get(jsondoc.Get(binding, "launch"), "executable") != a.executable || jsondoc.Get(jsondoc.Get(binding, "launch"), "script") != a.script {
 			t.Fatal("invocation selected current parent paths", binding)
 		}
 		env := zcodeLaunchEnvironment(binding)
@@ -340,7 +340,7 @@ func TestZcodePathFreezeKeepsIndependentPathsAndFreshProofs(t *testing.T) {
 		}
 		for _, path := range []string{a.executable, a.script} {
 			proof, err := fileProofOf(path)
-			if err != nil || !proofcodec.ValuesEqual(getOf(getOf(binding, "files"), path), proof) {
+			if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(jsondoc.Get(binding, "files"), path), proof) {
 				t.Fatal("invocation file proof differs from actual selected file", path, err)
 			}
 		}
@@ -353,7 +353,7 @@ func TestZcodePathFreezeKeepsIndependentPathsAndFreshProofs(t *testing.T) {
 		t.Fatal("original invocation proof accepted a changed script")
 	}
 	current, err := zcodePaths.binding(reopened.Values)
-	if err != nil || proofcodec.ValuesEqual(current["files"], original["files"]) {
+	if err != nil || jsondoc.ValuesEqual(current["files"], original["files"]) {
 		t.Fatal("new invocation reused old file proof", err)
 	}
 	fresh, sources := loadedNativeValues(t).Native, map[string]string{}
@@ -623,9 +623,9 @@ func TestZcodeLaunchPrefersConfiguredThenStandaloneThenDesktop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		launch := getOf(binding, "launch")
-		if !vcs.SamePath(textOf(getOf(launch, "executable")), desktop) || !vcs.SamePath(textOf(getOf(launch, "script")), bundle) ||
-			getOf(getOf(binding, "environment"), "ELECTRON_RUN_AS_NODE") != "1" {
+		launch := jsondoc.Get(binding, "launch")
+		if !vcs.SamePath(jsondoc.Text(jsondoc.Get(launch, "executable")), desktop) || !vcs.SamePath(jsondoc.Text(jsondoc.Get(launch, "script")), bundle) ||
+			jsondoc.Get(jsondoc.Get(binding, "environment"), "ELECTRON_RUN_AS_NODE") != "1" {
 			t.Fatalf("desktop launch = %v", binding)
 		}
 		t.Setenv("FORMAL_GATES_ZCODE_SCRIPT", filepath.Join(cliDir, "missing.cjs"))
@@ -658,8 +658,8 @@ func TestZcodeExplicitScriptAndFrozenBindingKeepOriginalLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch := getOf(binding, "launch")
-	if getOf(launch, "executable") != node || getOf(launch, "script") != script || sources["zcodeScript"] != "FORMAL_GATES_ZCODE_SCRIPT" {
+	launch := jsondoc.Get(binding, "launch")
+	if jsondoc.Get(launch, "executable") != node || jsondoc.Get(launch, "script") != script || sources["zcodeScript"] != "FORMAL_GATES_ZCODE_SCRIPT" {
 		t.Fatalf("explicit script launch or source was lost: %v, %v", launch, sources)
 	}
 	t.Setenv("FORMAL_GATES_ZCODE_SCRIPT", filepath.Join(root, "missing.cjs"))
@@ -668,7 +668,7 @@ func TestZcodeExplicitScriptAndFrozenBindingKeepOriginalLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened, err := zcodePaths.binding(settings.Values{Native: native})
-	if err != nil || !proofcodec.ValuesEqual(reopened, binding) {
+	if err != nil || !jsondoc.ValuesEqual(reopened, binding) {
 		t.Fatalf("frozen binding followed current discovery: %v, %v", reopened, err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var zcodeLogin = nativeLogin{signedIn: zcodeSignedIn, commands: zcodeLoginCommands}
@@ -48,7 +49,7 @@ func zcodeNeededAccount(request map[string]any, directory string) (*zcodeLoginAc
 	if err != nil {
 		return nil, err
 	}
-	provider := nativeSelectionString(getOf(req.wanted, "providerId"))
+	provider := nativeSelectionString(jsondoc.Get(req.wanted, "providerId"))
 	if provider == "" {
 		data := zcodeLaunchEnvironment(req.binding)["ZCODE_DATA_BASE_DIR"]
 		if provider, err = zcodeHostSelectedAccountProvider(rules, slices.Collect(maps.Keys(rules)), data); err != nil {
@@ -56,11 +57,11 @@ func zcodeNeededAccount(request map[string]any, directory string) (*zcodeLoginAc
 		}
 	}
 	access, declared := rules[provider]
-	mode := textOf(getOf(access, zcodeAccessModeKey))
+	mode := jsondoc.Text(jsondoc.Get(access, zcodeAccessModeKey))
 	if !declared || req.wanted == nil && mode != zcodeLoginPlan {
 		return nil, nil
 	}
-	return &zcodeLoginAccount{req, provider, nativeSelectionString(getOf(access, zcodeAccessFamilyKey)), mode}, nil
+	return &zcodeLoginAccount{req, provider, nativeSelectionString(jsondoc.Get(access, zcodeAccessFamilyKey)), mode}, nil
 }
 
 func zcodeSignedIn(request map[string]any, directory string) (bool, error) {
@@ -68,8 +69,8 @@ func zcodeSignedIn(request map[string]any, directory string) (bool, error) {
 	if err != nil || account == nil {
 		return err == nil, err
 	}
-	launch, environment := getOf(account.binding, "launch"), zcodeLaunchEnvironment(account.binding)
-	client := &zcodeClient{executable: textOf(getOf(launch, "executable")), script: nativeSelectionString(getOf(launch, "script")),
+	launch, environment := jsondoc.Get(account.binding, "launch"), zcodeLaunchEnvironment(account.binding)
+	client := &zcodeClient{executable: jsondoc.Text(jsondoc.Get(launch, "executable")), script: nativeSelectionString(jsondoc.Get(launch, "script")),
 		environment: environment, hostData: environment["ZCODE_DATA_BASE_DIR"], directory: directory}
 	secret, err := client.requestAuth(account.provider, account.family, account.mode)
 	// A failed token request says nothing against the login it was made with.
@@ -102,7 +103,7 @@ func zcodeLoginCommands(request map[string]any, directory string) ([]nativeLogin
 	environment["ZCODE_DATA_BASE_DIR"], environment[zcodeCredentialSecretEnv] = store.data(), secret
 	// The login also saves its default model, which must not become the user's.
 	environment[zcodePersonalConfigEnv] = store.native(zcodePersonalConfig)
-	launch := objectOrEmpty(getOf(account.binding, "launch"))
+	launch := jsondoc.Object(jsondoc.Get(account.binding, "launch"))
 	return []nativeLoginCommand{
 		// On Windows the command itself opens its page's address cut at the first "&".
 		{argv: nativeArgv(launch, "login", account.family, "--no-browser"), directory: store.data(), environment: environment,

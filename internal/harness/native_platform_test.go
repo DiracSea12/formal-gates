@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -74,7 +75,7 @@ func TestNativePlatformRegistrationCarriesAllPublicCapabilities(t *testing.T) {
 			return nativeFound{"native-platform-peerExecutable": {resolveNativePath(path), "configured"}}, err
 		}},
 		verifyStart: func(request, ack any, identity string) error {
-			if getOf(ack, "identity") != identity || getOf(ack, valueKey()) != getOf(request, "prompt") {
+			if jsondoc.Get(ack, "identity") != identity || jsondoc.Get(ack, valueKey()) != jsondoc.Get(request, "prompt") {
 				return fmt.Errorf("peer acknowledgement differs")
 			}
 			return nil
@@ -94,7 +95,7 @@ func TestNativePlatformRegistrationCarriesAllPublicCapabilities(t *testing.T) {
 			if probe {
 				return map[string]any{"protocol": version}, nil
 			}
-			command := exec.Command(textOf(getOf(getOf(getOf(request, "binding"), "launch"), "executable")), textOf(getOf(request, "prompt")))
+			command := exec.Command(jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "binding"), "launch"), "executable")), jsondoc.Text(jsondoc.Get(request, "prompt")))
 			command.Dir = root
 			var stdout, stderr bytes.Buffer
 			command.Stdout = &stdout
@@ -143,7 +144,7 @@ func TestNativePlatformRegistrationCarriesAllPublicCapabilities(t *testing.T) {
 		t.Fatal("selected native path freeze", err)
 	}
 	binding, err := NativeBinding(descriptor.InstallName, frozen.Values)
-	if err != nil || getOf(binding["launch"], "executable") != binary {
+	if err != nil || jsondoc.Get(binding["launch"], "executable") != binary {
 		t.Fatal("configured native capture", binding, err)
 	}
 	run := func(prompt string, probe bool) (string, map[string]any) {

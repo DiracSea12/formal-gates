@@ -13,6 +13,7 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 
 	"formal-gates/internal/engine/worker"
 )
@@ -123,7 +124,7 @@ func TestClaudeLiveTurnBusinessFailureRequiresOriginalContractProof(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAtomicJSON(filepath.Join(directory, nativeToolContextFile), nativeToolContext{Workspace: resolveNativePath(directory), RequestDigest: textOf(proof["sha256"])}); err != nil {
+	if err := writeAtomicJSON(filepath.Join(directory, nativeToolContextFile), nativeToolContext{Workspace: resolveNativePath(directory), RequestDigest: jsondoc.Text(proof["sha256"])}); err != nil {
 		t.Fatal(err)
 	}
 	current := claudeTurn{input: "current", started: true, init: true, terminal: map[string]any{"is_error": false}}

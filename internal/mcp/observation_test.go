@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"formal-gates/internal/engine/testkit"
 )
 
 func TestServeConfigureBesidePendingConfirmation(t *testing.T) {
@@ -21,9 +23,9 @@ func TestServeConfigureBesidePendingConfirmation(t *testing.T) {
 		return "original-answer:" + string(form.Content), nil
 	})
 	f.send(`{"id":2,"method":"tools/call","params":{"name":"confirm_conversation","arguments":{"root":"project","run":1}}}`)
-	waitPanelOutput(t, &f.out, `"message":"original-confirmation"`)
+	testkit.WaitOutput(t, &f.out, `"message":"original-confirmation"`)
 	f.send(`{"id":3,"method":"tools/call","params":{"name":"configure","arguments":{"root":"project","run":1}}}`)
-	waitPanelOutput(t, &f.out, `"id":3,`)
+	testkit.WaitOutput(t, &f.out, `"id":3,`)
 	if !strings.Contains(f.out.String(), "panel-opened") {
 		t.Fatalf("configuration was refused: %s", f.out.String())
 	}
@@ -31,8 +33,8 @@ func TestServeConfigureBesidePendingConfirmation(t *testing.T) {
 		t.Fatal("configuration ended the original confirmation")
 	}
 	f.send(`{"id":"formal-gates-confirmation-1","result":{"action":"accept","content":{"value":"own-answer"}}}`)
-	waitPanelOutput(t, &f.out, "original-answer:")
-	waitPanelOutput(t, &f.out, "own-answer")
+	testkit.WaitOutput(t, &f.out, "original-answer:")
+	testkit.WaitOutput(t, &f.out, "own-answer")
 }
 
 func TestServeIndependentObservationTakeover(t *testing.T) {
@@ -90,24 +92,24 @@ func TestServeIndependentObservationTakeover(t *testing.T) {
 				f.send(`{"method":"notifications/cancelled","params":{"requestId":4}}`)
 			}
 			f.send(`{"id":5,"method":"ping"}`)
-			waitPanelOutput(t, &f.out, `"id":5,`)
+			testkit.WaitOutput(t, &f.out, `"id":5,`)
 			select {
 			case got := <-started:
 				t.Fatalf("replacement started before original observer unwound: %d", got)
 			default:
 			}
 			close(unwind)
-			waitPanelOutput(t, &f.out, `"id":3,"jsonrpc":"2.0","result"`)
+			testkit.WaitOutput(t, &f.out, `"id":3,"jsonrpc":"2.0","result"`)
 			if cancelled {
 				f.send(`{"id":6,"method":"ping"}`)
-				waitPanelOutput(t, &f.out, `"id":6,`)
+				testkit.WaitOutput(t, &f.out, `"id":6,`)
 				select {
 				case got := <-started:
 					t.Fatalf("cancelled replacement started: %d", got)
 				default:
 				}
 			} else {
-				waitPanelOutput(t, &f.out, "replacement-observed")
+				testkit.WaitOutput(t, &f.out, "replacement-observed")
 				if got := <-started; got != 3 {
 					t.Fatal(got)
 				}
@@ -143,23 +145,23 @@ func TestServeBusyNamesStableIndependentCall(t *testing.T) {
 		}
 	}
 	f.send(`{"method":"notifications/cancelled","params":{"requestId":"active"}}`)
-	waitPanelOutput(t, &f.out, `"id":"active","jsonrpc":"2.0","result"`)
+	testkit.WaitOutput(t, &f.out, `"id":"active","jsonrpc":"2.0","result"`)
 	for request := 10; request < 42; request++ {
 		f.send(fmt.Sprintf(`{"id":%d,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`, request))
-		waitPanelOutput(t, &f.out, fmt.Sprintf(`"id":%d,`, request))
+		testkit.WaitOutput(t, &f.out, fmt.Sprintf(`"id":%d,`, request))
 		if !strings.Contains(f.out.String(), fmt.Sprintf(`"message":"the previous drive call is still waiting for its result; retry this request after it returns"},"id":%d,`, request)) {
 			t.Fatalf("busy selected another independent call: %s", f.out.String())
 		}
 	}
 	f.send(`{"method":"notifications/cancelled","params":{"requestId":"a"}}`)
-	waitPanelOutput(t, &f.out, `"id":"a","jsonrpc":"2.0","result"`)
+	testkit.WaitOutput(t, &f.out, `"id":"a","jsonrpc":"2.0","result"`)
 	f.send(`{"id":42,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
-	waitPanelOutput(t, &f.out, `"id":42,`)
+	testkit.WaitOutput(t, &f.out, `"id":42,`)
 	if !strings.Contains(f.out.String(), `"message":"the previous confirm_control call is still waiting for its result; retry this request after it returns"},"id":42,`) {
 		t.Fatalf("busy did not select the remaining workflow call: %s", f.out.String())
 	}
 	f.send(`{"method":"notifications/cancelled","params":{"requestId":"b"}}`)
-	waitPanelOutput(t, &f.out, `"id":"b","jsonrpc":"2.0","result"`)
+	testkit.WaitOutput(t, &f.out, `"id":"b","jsonrpc":"2.0","result"`)
 	f.send(`{"id":43,"method":"tools/call","params":{"name":"ordinary_control","arguments":{}}}`)
 	if got := <-started; got != "ordinary_control" {
 		t.Fatalf("slot-free calls held the ordinary slot: %s", got)

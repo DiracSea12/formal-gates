@@ -12,6 +12,7 @@ import (
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/requirement"
 )
 
@@ -91,10 +92,10 @@ func TestNativeComparisonPublishesDeletedSourceLocation(t *testing.T) {
 	comparison := callWorkspace(t, tools, `{"action":"comparison"}`)
 	t.Logf("normal frozen comparison: %+v", comparison)
 	for _, row := range comparison["changes"].([]any) {
-		if getOf(row, "path") != "removed.go" {
+		if jsondoc.Get(row, "path") != "removed.go" {
 			continue
 		}
-		number := getOf(getOf(row, "before"), "read").(int)
+		number := jsondoc.Get(jsondoc.Get(row, "before"), "read").(int)
 		facts := []worker.LocationFact{}
 		for _, fact := range tools.facts {
 			facts = append(facts, worker.LocationFact{Kind: fact.Kind, Paths: fact.Paths, Content: fact.Content})

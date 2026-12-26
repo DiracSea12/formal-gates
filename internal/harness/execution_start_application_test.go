@@ -19,8 +19,8 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestConcurrentRunnerStartsReuseOneOriginalSupervisor(t *testing.T) {
@@ -210,7 +210,7 @@ func TestRunnerStopSealsOriginalClaimBeforeLateSupervisor(t *testing.T) {
 	if err := decoder.Decode(&originalSupervisor); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(originalSupervisor)
+	digest, err := jsondoc.CanonicalDigest(originalSupervisor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestNativeCommandPreservesIssuedRunnerAfterRejectedInvocation(t *testing.T)
 	if err := decoder.Decode(&outer); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(outer)
+	digest, err := jsondoc.CanonicalDigest(outer)
 	if err != nil || recorded.PID <= 0 || recorded.Started <= 0 || recorded.RequestDigest != digest || recorded.ChildStartAttempted == nil || *recorded.ChildStartAttempted {
 		t.Fatal("correct start lost its unentered original supervisor identity", recorded, err)
 	}

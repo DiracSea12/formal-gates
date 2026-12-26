@@ -16,9 +16,9 @@ import (
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness/proof"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
 )
@@ -98,7 +98,7 @@ func TestWorkflowHostRequestProjectsOriginalExecutionCapability(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if listing, _ := page.(map[string]any); !proof.ValuesEqual(listing["onDemand"], []string{"inputs"}) {
+		if listing, _ := page.(map[string]any); !jsondoc.ValuesEqual(listing["onDemand"], []string{"inputs"}) {
 			t.Fatal("registered source is missing from the records read on demand", page)
 		}
 		if !bytes.Equal(original, readNativeConsumerFile(t, path)) ||

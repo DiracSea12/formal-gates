@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"strings"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -130,7 +130,7 @@ func (paths nativePaths) binding(config settings.Values) (map[string]any, error)
 			return nil, err
 		}
 	}
-	captured, err := buildCaptureBinding(paths.provider, objectOrEmpty(binding["launch"]))
+	captured, err := buildCaptureBinding(paths.provider, jsondoc.Object(binding["launch"]))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func nativeUserHome(home string) (string, string, error) {
 func buildCaptureBinding(provider string, launch map[string]any) (map[string]any, error) {
 	files := map[string]any{}
 	for _, target := range launch {
-		path := textOf(target)
+		path := jsondoc.Text(target)
 		proof, err := fileProofOf(path)
 		if err != nil {
 			return nil, err
@@ -183,18 +183,18 @@ func (paths nativePaths) validateBinding(binding any) error {
 	if !ok {
 		return fmt.Errorf("binding must be a JSON object")
 	}
-	if !proofcodec.ValuesEqual(getOf(object, "provider"), paths.provider) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(object, "provider"), paths.provider) {
 		return &bindingError{message: "HOST_BINDING: provider differs"}
 	}
-	files := objectOrEmpty(getOrOf(object, "files", nil))
+	files := jsondoc.Object(jsondoc.GetOr(object, "files", nil))
 	for name, bound := range files {
-		proof, err := fileProofOf(textOf(name))
+		proof, err := fileProofOf(jsondoc.Text(name))
 		if err != nil {
 			return err
 		}
-		if !proofcodec.ValuesEqual(proof, bound) {
+		if !jsondoc.ValuesEqual(proof, bound) {
 			return &blockedError{
-				message: "HOST_CHANGED: bound native executable/script changed: " + textOf(name),
+				message: "HOST_CHANGED: bound native executable/script changed: " + jsondoc.Text(name),
 			}
 		}
 	}

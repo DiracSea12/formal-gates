@@ -20,7 +20,7 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
@@ -87,7 +87,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 				service := ExecutionServices{
 					WorkspacePaths: fixtureWorkspacePaths,
 					AdmitWorkspace: func(directory string, request map[string]any) (worker.WorkspaceAccess, error) {
-						if directory != s.directory || !proofcodec.ValuesEqual(request, original) {
+						if directory != s.directory || !jsondoc.ValuesEqual(request, original) {
 							return worker.WorkspaceAccess{}, fmt.Errorf("execution differs from its original issued request")
 						}
 						return worker.WorkspaceAccess{Release: func() {}, CheckSubmission: checkFixtureSubmission}, nil
@@ -116,13 +116,13 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 					t.Fatal("preparation performed a write or check", name, err)
 				}
 			}
-			toolPath := filepath.Join(s.config, textOf(first["identity"])+".tools.json")
+			toolPath := filepath.Join(s.config, jsondoc.Text(first["identity"])+".tools.json")
 			declaration, err := os.ReadFile(toolPath)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var tools []any
-			if err := json.Unmarshal(declaration, &tools); err != nil || len(tools) != 2 || getOf(tools[0], "name") != nativeWorkspaceTool {
+			if err := json.Unmarshal(declaration, &tools); err != nil || len(tools) != 2 || jsondoc.Get(tools[0], "name") != nativeWorkspaceTool {
 				t.Fatalf("original workspace declaration: %s %v", declaration, err)
 			}
 			actions := declaredWorkspaceActions(tools[0])
@@ -138,7 +138,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 				t.Fatal("preparation did not retain the original unfinished development duty", err)
 			}
 			input.Validation.Development.Result = &workflow.WorkerResult{WorkerResultPayload: workflow.WorkerResultPayload{ActionID: prepared.Result.ActionID, Outcome: prepared.Result.Outcome, Validation: prepared.Result.Validation}, Digest: evidence.Digest}
-			continuation, err := codexContinuationEvidence(s.directory, textOf(first["identity"]))
+			continuation, err := codexContinuationEvidence(s.directory, jsondoc.Text(first["identity"]))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			}
 			s.peer.Replies = []any{map[string]any{"success": true, "contentItems": []any{map[string]any{"type": "inputText", "text": string(result)}}}}
 			second, current := execute(map[string]any{"summary": "Created the confirmed app.go", "remainingWork": "Complete the confirmed development duty"})
-			if current.ReadOnly || current.Input.Pending != initial.Input.Pending || second["identity"] != first["identity"] || proofcodec.ValuesEqual(second["native_turn"], first["native_turn"]) {
+			if current.ReadOnly || current.Input.Pending != initial.Input.Pending || second["identity"] != first["identity"] || jsondoc.ValuesEqual(second["native_turn"], first["native_turn"]) {
 				t.Fatal("prepared development did not continue its original writable action and thread")
 			}
 			retained, err := os.ReadFile(toolPath)
@@ -166,17 +166,17 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			edits := 0
 			facts := readTestFile(t, filepath.Join(filepath.Dir(s.directory), "tool-facts.jsonl"))
 			for number, fact := range strings.Split(strings.TrimSpace(facts), "\n") {
-				if getOf(decodeTestJSON(t, fact), "kind") != "edit" {
+				if jsondoc.Get(decodeTestJSON(t, fact), "kind") != "edit" {
 					continue
 				}
 				edits++
 				directory := filepath.Join(s.directory, "edit-checks", fmt.Sprint(number+1), "1")
 				request, err := readJSONFile(filepath.Join(directory, "request.json"))
-				if err != nil || getOf(getOf(request, "check"), "command") != command || getOf(getOf(request, "check"), "goal") != nil {
+				if err != nil || jsondoc.Get(jsondoc.Get(request, "check"), "command") != command || jsondoc.Get(jsondoc.Get(request, "check"), "goal") != nil {
 					t.Fatal("edit did not execute the accepted original command", err)
 				}
-				receipt, err := editCheckReceipt(directory, objectOrEmpty(request))
-				if err != nil || !proofcodec.ValuesEqual(getOf(receipt, "exit_code"), sample.exit) {
+				receipt, err := editCheckReceipt(directory, jsondoc.Object(request))
+				if err != nil || !jsondoc.ValuesEqual(jsondoc.Get(receipt, "exit_code"), sample.exit) {
 					t.Fatal("original edit check receipt changed its actual exit", err, receipt)
 				}
 				for name, expected := range map[string]string{"stdout.log": "checked", "stderr.log": "diagnostic"} {
@@ -191,7 +191,7 @@ func TestCodexDevelopmentContinuationRetainsWorkspaceContract(t *testing.T) {
 			}
 			rpc, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
 			recovered, err := codexNative.reconcile(s.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-			if err != nil || !proofcodec.ValuesEqual(recovered, second) {
+			if err != nil || !jsondoc.ValuesEqual(recovered, second) {
 				t.Fatal("recovery changed the original source", err)
 			}
 			repeated, _ := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))

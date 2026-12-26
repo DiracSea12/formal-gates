@@ -28,8 +28,8 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/settings"
 	"formal-gates/internal/validate/nativefixture"
@@ -247,19 +247,19 @@ func workflowDSHTurnPeer(profilePath string) error {
 		reply := map[string]any{"jsonrpc": "2.0", "id": frame.ID}
 		switch frame.Method {
 		case "initialize":
-			if !proofcodec.ValuesEqual(frame.Params["protocolVersion"], 1) {
+			if !jsondoc.ValuesEqual(frame.Params["protocolVersion"], 1) {
 				return errors.New("DSH ACP initialization lost its protocol version")
 			}
 			reply["result"] = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"close": map[string]any{}}}}
 		case "session/new":
-			if !proofcodec.ValuesEqual(frame.Params, map[string]any{"cwd": request.Workspace, "mcpServers": []any{}}) {
+			if !jsondoc.ValuesEqual(frame.Params, map[string]any{"cwd": request.Workspace, "mcpServers": []any{}}) {
 				return errors.New("DSH session creation lost its original workspace")
 			}
 			reply["result"] = map[string]any{"sessionId": workflowDSHSession, "configOptions": []any{map[string]any{"id": "model", "currentValue": model, "options": []any{map[string]any{"value": model}}}}}
 		case "session/prompt":
 			turn++
 			content := []any{map[string]any{"type": "text", "text": wantPrompt}}
-			if !proofcodec.ValuesEqual(frame.Params, map[string]any{"sessionId": workflowDSHSession, "prompt": content}) {
+			if !jsondoc.ValuesEqual(frame.Params, map[string]any{"sessionId": workflowDSHSession, "prompt": content}) {
 				return fmt.Errorf("DSH turn %d received a different prompt or session", turn)
 			}
 			claim := map[string]any{"sessionId": workflowDSHSession, "turn": turn, "inputId": fmt.Sprint("input-", turn), "content": content}
@@ -310,7 +310,7 @@ func workflowDSHTurnPeer(profilePath string) error {
 			}
 			reply["result"] = map[string]any{"stopReason": "end_turn"}
 		case "session/close":
-			if !proofcodec.ValuesEqual(frame.Params, map[string]any{"sessionId": workflowDSHSession}) {
+			if !jsondoc.ValuesEqual(frame.Params, map[string]any{"sessionId": workflowDSHSession}) {
 				return errors.New("DSH closed a different native session")
 			}
 			reply["result"] = map[string]any{}
@@ -691,7 +691,7 @@ func TestWorkflowSelectedPlatformFreezesNewBindingAndRetainsClaimedBinding(t *te
 					// The signed binding carries the controller's grant when its host lends one.
 					grant := saved.Binding[host.ExecutionGrantField]
 					delete(saved.Binding, host.ExecutionGrantField)
-					if (grant != nil) != (descriptor.LendsSandbox || descriptor.DirectCommandTurn != nil) || !proofcodec.ValuesEqual(saved.Binding, nativeBinding) {
+					if (grant != nil) != (descriptor.LendsSandbox || descriptor.DirectCommandTurn != nil) || !jsondoc.ValuesEqual(saved.Binding, nativeBinding) {
 						t.Fatal("controller execution recaptured native binding", saved.Binding, grant)
 					}
 				}

@@ -9,17 +9,17 @@ import (
 	"formal-gates/internal/atomicfile"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // Turn identity and host selection come from the issued native request.
 func codexTurnParameters(request any, thread string) (map[string]any, error) {
-	prompt, ok := getOf(request, "prompt").(string)
+	prompt, ok := jsondoc.Get(request, "prompt").(string)
 	if !ok {
 		return nil, fmt.Errorf("prompt must be a string")
 	}
-	model, _ := getOf(request, "model").(string)
-	effort, _ := getOf(request, "reasoning_effort").(string)
+	model, _ := jsondoc.Get(request, "model").(string)
+	effort, _ := jsondoc.Get(request, "reasoning_effort").(string)
 	return codexTextTurn(thread, prompt, model, effort), nil
 }
 
@@ -42,15 +42,15 @@ func codexContinuationParameters(original map[string]any, failedTurn, reason str
 }
 
 func codexTurnFailure(terminal any) (definition.FailureClass, error) {
-	if getOf(terminal, "status") == "completed" {
+	if jsondoc.Get(terminal, "status") == "completed" {
 		return "", nil
 	}
-	err := &blockedError{message: "CODEX_RESULT: original turn did not complete: " + textOf(terminal)}
-	if getOf(terminal, "status") != "failed" {
+	err := &blockedError{message: "CODEX_RESULT: original turn did not complete: " + jsondoc.Text(terminal)}
+	if jsondoc.Get(terminal, "status") != "failed" {
 		return definition.FailureUserActionRequired, err
 	}
-	diagnostic := getOf(terminal, "error")
-	info := getOf(diagnostic, "codexErrorInfo")
+	diagnostic := jsondoc.Get(terminal, "error")
+	info := jsondoc.Get(diagnostic, "codexErrorInfo")
 	switch info {
 	case "internalServerError", "serverOverloaded", "flexUnavailable", "policyCapacityUnavailable":
 		return definition.FailureTransientEngine, err
@@ -58,8 +58,8 @@ func codexTurnFailure(terminal any) (definition.FailureClass, error) {
 		return definition.FailureUserActionRequired, err
 	}
 	for _, variant := range []string{"httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"} {
-		if details := getOf(info, variant); details != nil {
-			status := getOf(details, "httpStatusCode")
+		if details := jsondoc.Get(info, variant); details != nil {
+			status := jsondoc.Get(details, "httpStatusCode")
 			if code := intOf(status); status == nil || code == 408 || code >= 500 {
 				return definition.FailureTransientEngine, err
 			}
@@ -95,19 +95,19 @@ type codexSemanticCall struct {
 }
 
 func codexEventTurn(frame any, thread, current string) string {
-	params := getOf(frame, "params")
-	if thread == "" || getOf(params, "threadId") != thread {
+	params := jsondoc.Get(frame, "params")
+	if thread == "" || jsondoc.Get(params, "threadId") != thread {
 		return ""
 	}
-	method := textOf(getOf(frame, "method"))
+	method := jsondoc.Text(jsondoc.Get(frame, "method"))
 	switch method {
 	case "turn/completed":
-		return nativeSelectionString(getOf(getOf(params, "turn"), "id"))
+		return nativeSelectionString(jsondoc.Get(jsondoc.Get(params, "turn"), "id"))
 	case "thread/tokenUsage/updated", "item/tool/call", "item/completed", "hook/completed":
-		return nativeSelectionString(getOf(params, "turnId"))
+		return nativeSelectionString(jsondoc.Get(params, "turnId"))
 	default:
-		if codexInteractions.lookup(method, objectOrEmpty(params)) != nil {
-			if turn := nativeSelectionString(getOf(params, "turnId")); turn != "" {
+		if codexInteractions.lookup(method, jsondoc.Object(params)) != nil {
+			if turn := nativeSelectionString(jsondoc.Get(params, "turnId")); turn != "" {
 				return turn
 			}
 			return current
@@ -117,14 +117,14 @@ func codexEventTurn(frame any, thread, current string) string {
 }
 
 func codexSubmissionOffered(source any) bool {
-	request := getOf(source, "thread_request")
+	request := jsondoc.Get(source, "thread_request")
 	// thread/resume uses the original declarations after codexExecute checks
 	// their digest against the issued continuation.
-	if thread := nativeSelectionString(getOf(request, "threadId")); thread != "" {
-		return thread == getOf(source, "threadId")
+	if thread := nativeSelectionString(jsondoc.Get(request, "threadId")); thread != "" {
+		return thread == jsondoc.Get(source, "threadId")
 	}
-	for _, tool := range listOf(getOf(request, "dynamicTools")) {
-		if getOf(tool, "name") == nativeSemanticTool && getOf(tool, "namespace") == nil {
+	for _, tool := range jsondoc.List(jsondoc.Get(request, "dynamicTools")) {
+		if jsondoc.Get(tool, "name") == nativeSemanticTool && jsondoc.Get(tool, "namespace") == nil {
 			return true
 		}
 	}
@@ -132,52 +132,52 @@ func codexSubmissionOffered(source any) bool {
 }
 
 func (t *codexTurnEvidence) observe(frame, source any) error {
-	params := getOf(frame, "params")
-	method := getOf(frame, "method")
+	params := jsondoc.Get(frame, "params")
+	method := jsondoc.Get(frame, "method")
 	if t.terminal != nil && method != "turn/completed" && method != "thread/tokenUsage/updated" {
 		return nil
 	}
 	toolSucceeded := t.reads.observe(frame)
 	switch method {
 	case "turn/completed":
-		terminal := getOf(params, "turn")
-		if t.terminal != nil && !proofcodec.ValuesEqual(t.terminal, terminal) {
+		terminal := jsondoc.Get(params, "turn")
+		if t.terminal != nil && !jsondoc.ValuesEqual(t.terminal, terminal) {
 			return fmt.Errorf("CODEX_BINDING: original native turn has conflicting terminal evidence")
 		}
 		t.terminal = terminal
 	case "thread/tokenUsage/updated":
-		t.usage = getOf(params, "tokenUsage")
+		t.usage = jsondoc.Get(params, "tokenUsage")
 	case "item/tool/call":
-		namespace := getOf(params, "namespace")
-		if id := nativeSelectionString(getOf(params, "callId")); getOf(params, "tool") == nativeSemanticTool && id != "" && (namespace == nil || namespace == "") {
+		namespace := jsondoc.Get(params, "namespace")
+		if id := nativeSelectionString(jsondoc.Get(params, "callId")); jsondoc.Get(params, "tool") == nativeSemanticTool && id != "" && (namespace == nil || namespace == "") {
 			if t.semantic == nil {
 				t.semantic = make(map[string]codexSemanticCall)
 			}
-			t.semantic[id] = codexSemanticCall{arguments: getOf(params, "arguments")}
+			t.semantic[id] = codexSemanticCall{arguments: jsondoc.Get(params, "arguments")}
 		}
 	case "item/completed":
-		item := getOf(params, "item")
-		if getOf(item, "type") == "agentMessage" {
-			t.finalAnswer = getOf(item, "phase") == "final_answer" &&
-				nativeSelectionString(getOf(item, "text")) != "" && codexSubmissionOffered(source)
+		item := jsondoc.Get(params, "item")
+		if jsondoc.Get(item, "type") == "agentMessage" {
+			t.finalAnswer = jsondoc.Get(item, "phase") == "final_answer" &&
+				nativeSelectionString(jsondoc.Get(item, "text")) != "" && codexSubmissionOffered(source)
 			break
 		}
-		if getOf(item, "type") != "dynamicToolCall" {
-			t.blocked = t.blocked || getOf(item, "status") == "failed" || getOf(item, "status") == "declined"
+		if jsondoc.Get(item, "type") != "dynamicToolCall" {
+			t.blocked = t.blocked || jsondoc.Get(item, "status") == "failed" || jsondoc.Get(item, "status") == "declined"
 			break
 		}
-		namespace := getOf(item, "namespace")
-		if getOf(item, "tool") != nativeSemanticTool || (namespace != nil && namespace != "") {
+		namespace := jsondoc.Get(item, "namespace")
+		if jsondoc.Get(item, "tool") != nativeSemanticTool || (namespace != nil && namespace != "") {
 			t.blocked = t.blocked || !toolSucceeded
 			break
 		}
-		id := nativeSelectionString(getOf(item, "id"))
+		id := nativeSelectionString(jsondoc.Get(item, "id"))
 		call, called := t.semantic[id]
 		if t.semantic == nil {
 			t.semantic = make(map[string]codexSemanticCall)
 		}
 		call.rejected = false
-		if !t.blocked && called && proofcodec.ValuesEqual(call.arguments, getOf(item, "arguments")) {
+		if !t.blocked && called && jsondoc.ValuesEqual(call.arguments, jsondoc.Get(item, "arguments")) {
 			if rejection := codexContractRejection(item); rejection != "" {
 				call.rejected = true
 				t.rejection = rejection
@@ -192,18 +192,18 @@ func (t *codexTurnEvidence) observe(frame, source any) error {
 }
 
 func codexContractRejection(item any) string {
-	if getOf(item, "success") != false || getOf(item, "status") != "failed" {
+	if jsondoc.Get(item, "success") != false || jsondoc.Get(item, "status") != "failed" {
 		return ""
 	}
-	content := listOf(getOf(item, "contentItems"))
-	if len(content) != 1 || getOf(content[0], "type") != "inputText" {
+	content := jsondoc.List(jsondoc.Get(item, "contentItems"))
+	if len(content) != 1 || jsondoc.Get(content[0], "type") != "inputText" {
 		return ""
 	}
-	value, err := decodeUniqueKeys([]byte(nativeSelectionString(getOf(content[0], "text"))))
-	if err != nil || getOf(value, "requirementRejected") != true {
+	value, err := jsondoc.DecodeUnique([]byte(nativeSelectionString(jsondoc.Get(content[0], "text"))))
+	if err != nil || jsondoc.Get(value, "requirementRejected") != true {
 		return ""
 	}
-	reason, _ := getOf(value, "error").(string)
+	reason, _ := jsondoc.Get(value, "error").(string)
 	return reason
 }
 
@@ -226,7 +226,7 @@ func (t *codexTurnEvidence) failure() (definition.FailureClass, error) {
 	if err != nil || t.blocked {
 		return class, err
 	}
-	if t.finalAnswer && len(t.semantic) == 0 && len(t.reads.requests) == 0 && getOf(t.terminal, "error") == nil {
+	if t.finalAnswer && len(t.semantic) == 0 && len(t.reads.requests) == 0 && jsondoc.Get(t.terminal, "error") == nil {
 		return definition.FailureAgentRecoverable, ErrSemanticSubmissionMissing
 	}
 	if t.rejection == "" {
@@ -247,9 +247,9 @@ func readCodexTurnJournal(directory string, source any, visit func(any, map[stri
 }
 
 func parseCodexTurnJournal(source any, proveRead codexReadProof, events func(func(any) error) error, visit func(any, map[string]*codexTurnEvidence) error) (string, map[string]*codexTurnEvidence, error) {
-	thread := textOf(getOf(source, "threadId"))
-	first := textOf(getOf(source, "turnId"))
-	original := objectOrEmpty(getOf(source, "turn_request"))
+	thread := jsondoc.Text(jsondoc.Get(source, "threadId"))
+	first := jsondoc.Text(jsondoc.Get(source, "turnId"))
+	original := jsondoc.Object(jsondoc.Get(source, "turn_request"))
 	turns := make(map[string]*codexTurnEvidence)
 	current := ""
 	var pending any
@@ -277,7 +277,7 @@ func parseCodexTurnJournal(source any, proveRead codexReadProof, events func(fun
 		return early[id]
 	}
 	err := events(func(frame any) error {
-		if request := getOf(frame, "request"); getOf(request, "method") == "turn/start" {
+		if request := jsondoc.Get(frame, "request"); jsondoc.Get(request, "method") == "turn/start" {
 			expected := original
 			if previous := turns[current]; previous != nil {
 				class, failure := previous.failure()
@@ -286,24 +286,24 @@ func parseCodexTurnJournal(source any, proveRead codexReadProof, events func(fun
 				}
 				expected = codexContinuationParameters(original, current, nativeErrorText(failure))
 			}
-			if pending != nil || getOf(request, "id") == nil || !proofcodec.ValuesEqual(expected, getOf(request, "params")) {
+			if pending != nil || jsondoc.Get(request, "id") == nil || !jsondoc.ValuesEqual(expected, jsondoc.Get(request, "params")) {
 				return fmt.Errorf("CODEX_BINDING: native turn request differs from its original input")
 			}
 			pending = request
 		}
-		if result := getOf(frame, "result"); !isLiveMethod(getOf(frame, "method")) {
-			configured = configured || proofcodec.ValuesEqual(result, getOf(source, "configuration"))
-			ack := getOf(result, "turn")
-			matches := pending != nil && proofcodec.ValuesEqual(getOf(frame, "id"), getOf(pending, "id"))
+		if result := jsondoc.Get(frame, "result"); !isLiveMethod(jsondoc.Get(frame, "method")) {
+			configured = configured || jsondoc.ValuesEqual(result, jsondoc.Get(source, "configuration"))
+			ack := jsondoc.Get(result, "turn")
+			matches := pending != nil && jsondoc.ValuesEqual(jsondoc.Get(frame, "id"), jsondoc.Get(pending, "id"))
 			switch {
-			case configured && current == "" && matches && proofcodec.ValuesEqual(ack, getOf(source, "turn_ack")):
+			case configured && current == "" && matches && jsondoc.ValuesEqual(ack, jsondoc.Get(source, "turn_ack")):
 				accept(first, "", original)
 			case matches && current != "" && ack != nil:
-				id, _ := getOf(ack, "id").(string)
+				id, _ := jsondoc.Get(ack, "id").(string)
 				if id == "" || turns[id] != nil {
 					return fmt.Errorf("CODEX_BINDING: continuation acknowledgement must name a new native turn")
 				}
-				accept(id, current, objectOrEmpty(getOf(pending, "params")))
+				accept(id, current, jsondoc.Object(jsondoc.Get(pending, "params")))
 			}
 		}
 		if turn := observation(codexEventTurn(frame, thread, current)); turn != nil {

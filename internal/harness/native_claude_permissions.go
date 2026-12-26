@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func claudeInteractionSpec(method string, record map[string]any) *nativeInteractionSpec {
@@ -28,7 +30,7 @@ var claudePermissionInteraction = nativeInteractionSpec{
 		}
 		return id, nil
 	},
-	summary: func(params map[string]any) string { return "Permission for " + textOf(params["tool_name"]) },
+	summary: func(params map[string]any) string { return "Permission for " + jsondoc.Text(params["tool_name"]) },
 	options: func(map[string]any) any {
 		return []any{
 			map[string]any{"value": "allow", "label": "Allow once", "decision": "accept"},
@@ -125,9 +127,9 @@ func claudeStreamHooks(_ []string) nativeHooks {
 }
 
 func claudeHoldPermission(client *nativeClient, value any) error {
-	switch getOf(value, "type") {
+	switch jsondoc.Get(value, "type") {
 	case "control_cancel_request":
-		id := nativeSelectionString(getOf(value, "request_id"))
+		id := nativeSelectionString(jsondoc.Get(value, "request_id"))
 		if id == "" {
 			return &bindingError{message: "CLAUDE_INTERACTION: cancellation requires its original request identity"}
 		}
@@ -137,8 +139,8 @@ func claudeHoldPermission(client *nativeClient, value any) error {
 	default:
 		return nil
 	}
-	request := objectOrEmpty(getOf(value, "request"))
-	tool := textOf(request["tool_name"])
+	request := jsondoc.Object(jsondoc.Get(value, "request"))
+	tool := jsondoc.Text(request["tool_name"])
 	spec := claudeInteractionSpec(nativeSelectionString(request["subtype"]), request)
 	if spec == nil {
 		return &blockedError{message: "CLAUDE_INTERACTION_UNAVAILABLE: original request requires its native input contract: " + tool}
@@ -163,9 +165,9 @@ func claudeHoldPermission(client *nativeClient, value any) error {
 		return err
 	}
 	params := maps.Clone(request)
-	if metadata, ok := entryOf(value, "_meta"); ok {
+	if metadata, ok := jsondoc.Entry(value, "_meta"); ok {
 		params["_meta"] = metadata
 	}
-	params["session_id"] = getOf(identity, "identity")
-	return client.holdInteraction(spec, map[string]any{"id": getOf(value, "request_id"), "method": spec.method}, params)
+	params["session_id"] = jsondoc.Get(identity, "identity")
+	return client.holdInteraction(spec, map[string]any{"id": jsondoc.Get(value, "request_id"), "method": spec.method}, params)
 }

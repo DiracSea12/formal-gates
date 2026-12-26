@@ -9,6 +9,7 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 	"io"
 	"os"
@@ -42,7 +43,7 @@ func TestIntakeSelectionPresentsCompleteSavedConfiguration(t *testing.T) {
 	}
 	var shown []byte
 	form := func(value any) error {
-		f := value.(*harness.Form)
+		f := value.(*mcp.Form)
 		shown, _ = json.Marshal(f)
 		if err := acceptIntakeForm(f); err != nil {
 			return err
@@ -111,7 +112,7 @@ func codexHomeSettings(t *testing.T, root, home string) *settings.Effective {
 }
 
 func TestIntakeSelectionDeclineRecordsNothingAndKeepsNote(t *testing.T) {
-	var form *harness.Form
+	var form *mcp.Form
 	root := t.TempDir()
 	mustWriteCLI(t, filepath.Join(root, "requirements.md"), cliStructuredRequirement("Choose the saved configuration."))
 	preview, err := app.PrepareIntake(root, "requirements.md", "", nil, true)
@@ -120,7 +121,7 @@ func TestIntakeSelectionDeclineRecordsNothingAndKeepsNote(t *testing.T) {
 	}
 	choice := app.IntakeSelection{Configuration: "保存配置", Digest: "current-choice"}
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: func(value any) error {
-		form = value.(*harness.Form)
+		form = value.(*mcp.Form)
 		form.Action, form.UnacceptedContent = "decline", json.RawMessage(`{"reason":"换一套"}`)
 		return fmt.Errorf("native confirmation decline; operation was not executed")
 	}}
@@ -280,7 +281,7 @@ func presentIntakeSelection(t *testing.T, invoke func(IO) (any, error), streams 
 	var shown string
 	if errors.As(err, &required) {
 		shown = preparedReply(required)
-	} else if reply, ok := result.(harness.MCPToolResult); ok && quotedText(reply.Text) != "" {
+	} else if reply, ok := result.(mcp.ToolResult); ok && quotedText(reply.Text) != "" {
 		shown = reply.Text
 	} else {
 		return result, err
@@ -387,7 +388,7 @@ func TestCancelledReselectionReportsWhetherOriginalChoiceHolds(t *testing.T) {
 			recordPath := filepath.Join(root, ".gates", "tmp", "intake-selection", receipt.IntakeID)
 			before, beforeErr := os.ReadFile(recordPath)
 			streams := IO{Application: testDependencies(), Services: testExecutionServices(), Stdout: io.Discard, nativeForm: func(value any) error {
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				form.Action = "decline"
 				if test.note != "" {
 					form.UnacceptedContent = json.RawMessage(`{"reason":"` + test.note + `"}`)

@@ -10,7 +10,7 @@ import (
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // trials runs the named cases in turn in the review's own copy of the source.
@@ -103,15 +103,15 @@ func readTrialOutput(path string) ([]byte, error) {
 
 // runOwnedJob claims and runs one job of this service and reads its receipt.
 func runOwnedJob(ctx context.Context, directory string, job map[string]any, output func(string) ([]byte, error)) (worker.JobResult, error) {
-	body, err := proofcodec.CanonicalBody(job)
+	body, err := jsondoc.CanonicalBody(job)
 	if err != nil {
 		return worker.JobResult{}, err
 	}
-	value, err := decodeNativeJSON(body)
+	value, err := jsondoc.Decode(body)
 	if err != nil {
 		return worker.JobResult{}, err
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	if err := writeAtomicJSON(filepath.Join(directory, "request.json"), request); err != nil {
 		return worker.JobResult{}, err
 	}

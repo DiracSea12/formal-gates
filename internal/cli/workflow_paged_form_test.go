@@ -12,8 +12,8 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 type zcodeFormStep struct {
@@ -27,7 +27,7 @@ type zcodeFormStep struct {
 func zcodeNativeForm(t *testing.T, steps []zcodeFormStep, pages *int) func(any) error {
 	return func(value any) (formErr error) {
 		testkit.HostForms(t, "zcode", map[string]any{"elicitation": map[string]any{"form": map[string]any{}}}, func(in io.Reader, out io.Writer) {
-			harness.ServeToolsWithContext(context.Background(), in, out, io.Discard, nil, func(_ context.Context, _ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+			mcp.ServeToolsWithContext(context.Background(), in, out, io.Discard, nil, func(_ context.Context, _ string, _ json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 				formErr = confirm(value)
 				return nil, formErr
 			}, nil, nil)

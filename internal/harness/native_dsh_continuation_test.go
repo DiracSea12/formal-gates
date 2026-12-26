@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestDSHContinuationRequiresTheOriginalResumeAndFreshClaim(t *testing.T) {
@@ -36,7 +36,7 @@ func TestDSHContinuationRequiresTheOriginalResumeAndFreshClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 		var frames []any
-		if getOf(acknowledgement, "sessionId") == nil {
+		if jsondoc.Get(acknowledgement, "sessionId") == nil {
 			frames = append(frames, map[string]any{"request": map[string]any{"id": "open", "method": acpResumeMethod, "params": acpResumeParams(session, workspace, []any{})}})
 		}
 		frames = append(frames,
@@ -132,7 +132,7 @@ func TestDSHContinuationRequiresTheOriginalResumeAndFreshClaim(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(turns) != 1 || turns[0].inputID != tc.input || !proofcodec.ValuesEqual(turns[0].number, 2) {
+			if err != nil || len(turns) != 1 || turns[0].inputID != tc.input || !jsondoc.ValuesEqual(turns[0].number, 2) {
 				t.Fatalf("resumed turn = %v, %v", turns, err)
 			}
 		})

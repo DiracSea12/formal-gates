@@ -8,7 +8,7 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func TestReviewGroupAdoptsEveryUnchangedItem(t *testing.T) {
@@ -21,7 +21,7 @@ func TestReviewGroupAdoptsEveryUnchangedItem(t *testing.T) {
 	forms := 0
 	streams.nativeForm = func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if len(form.RequestedSchema["properties"].(map[string]any)) != 1+len(run.PendingAsks) || len(form.RequestedSchema["required"].([]string)) != 0 {
 			t.Fatal("expected one adopted item per finding and one note", form)
 		}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+
+	"formal-gates/internal/jsondoc"
 )
 
 const nativeInputPayloads = "input-payloads"
@@ -34,7 +36,7 @@ func NativeAnswerDigest(answer map[string]any) (string, error) {
 	if option, present := answer["option"]; present {
 		value, isText := option.(string)
 		if !isText {
-			body, err := CanonicalJSON(option)
+			body, err := jsondoc.CanonicalJSON(option)
 			if err != nil {
 				value = fmt.Sprintf("%v", option)
 			} else {
@@ -48,7 +50,7 @@ func NativeAnswerDigest(answer map[string]any) (string, error) {
 	if value := answer["answers"]; value != nil {
 		core["answers"] = value
 	}
-	return CanonicalDigest(core)
+	return jsondoc.CanonicalDigest(core)
 }
 
 var nativeExecutionPatterns = []string{filepath.Join("jobs", "*"), filepath.Join("native", "*", "*")}

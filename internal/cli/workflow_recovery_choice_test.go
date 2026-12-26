@@ -14,8 +14,8 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -31,7 +31,7 @@ func TestDriveDeliversOnlyWrittenRecoveryNotes(t *testing.T) {
 			forms := 0
 			confirm := func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				if forms == 1 && (response == "reopen" || response == "conversation") {
 					form.Action = "cancel"
 					return nil
@@ -126,13 +126,13 @@ func TestRecoveryQuestionUsesOriginalNativeChoices(t *testing.T) {
 			forms := 0
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				fields := form.RequestedSchema["properties"].(map[string]any)
 				choice := fields["choice"].(map[string]any)
 				if len(fields) != 2 || fields["reason"] == nil || !slices.Equal(form.RequestedSchema["required"].([]string), []string{"choice"}) ||
 					!slices.Equal(choice["enum"].([]string), []string{"fresh", "abort"}) || choice["default"] != "fresh" ||
 					!slices.Equal(choice["enumNames"].([]string), []string{ask.Options[0].Label, ask.Options[1].Label}) ||
-					!reflect.DeepEqual(form.Questions, []harness.FormChoiceText{{Choice: "choice", Text: "reason"}}) ||
+					!reflect.DeepEqual(form.Questions, []mcp.FormChoiceText{{Choice: "choice", Text: "reason"}}) ||
 					!strings.HasPrefix(form.Message, "恢复未完成工作\n\n「产品审」") || strings.Contains(form.Message, run.RecoveryRecords[0].InterruptionReason) {
 					t.Fatal("recovery must offer its continuing choice as the default beside an optional note", form)
 				}
@@ -283,7 +283,7 @@ func TestInterruptedWorksRestartFromOneUnchangedForm(t *testing.T) {
 	forms := 0
 	streams := IO{Application: testDependencies(), Services: testExecutionServices(), Context: t.Context(), Stderr: io.Discard, nativeForm: func(value any) error {
 		forms++
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		answer := map[string]any{}
 		var titles []string
 		for _, field := range form.RequestedSchema["required"].([]string) {
@@ -292,7 +292,7 @@ func TestInterruptedWorksRestartFromOneUnchangedForm(t *testing.T) {
 			answer[field] = choice["default"]
 		}
 		slices.Sort(titles)
-		if len(titles) != 2 || !harness.FormLabelFits(titles[0]) || !strings.HasPrefix(titles[0], "第 1/2 项：恢复「开发：core") || titles[1] != "第 2/2 项：恢复「黑盒用例设计」" {
+		if len(titles) != 2 || !mcp.FormLabelFits(titles[0]) || !strings.HasPrefix(titles[0], "第 1/2 项：恢复「开发：core") || titles[1] != "第 2/2 项：恢复「黑盒用例设计」" {
 			t.Error("each decision must name its own work", titles)
 		}
 		form.Action, form.Content = "accept", mustJSON(t, answer)

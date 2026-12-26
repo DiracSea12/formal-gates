@@ -15,7 +15,7 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/prompts"
 	"formal-gates/internal/requirement"
 )
@@ -46,7 +46,7 @@ func TestCodexQADeclarationKeepsOriginalThreadToolsAcrossCheckpoint(t *testing.T
 		Evidence:   workflow.CheckEvidence{ExitCode: 0, StdoutText: "original output"},
 	}}}}
 	resumed, err := tools.projectedSchemas(&comparison)
-	if err != nil || !proofcodec.ValuesEqual(original, resumed) {
+	if err != nil || !jsondoc.ValuesEqual(original, resumed) {
 		t.Fatalf("QA context progress changed the original Codex declaration: %v", err)
 	}
 	current, err := worker.ContextSections(tools.material.Input)
@@ -78,7 +78,7 @@ func TestCodexDesignDeclarationKeepsCheckpointStreamsAndPermissions(t *testing.T
 			v.SourceResult = "accepted design"
 			v.Manifest.Cases = []qa.AcceptanceCase{{CaseID: "case", Operations: []qa.Operation{{Kind: qa.OperationArgv, Argv: []string{"app"}, Stdin: "original input"}}}}
 			continued, err := tools.projectedSchemas(&next)
-			if err != nil || !proofcodec.ValuesEqual(original, continued) {
+			if err != nil || !jsondoc.ValuesEqual(original, continued) {
 				t.Fatal("a new design input stream replaced the registered tools", err)
 			}
 			sections, err := worker.ContextSections(tools.material.Input)
@@ -193,7 +193,7 @@ func nativeSchemaToolFixture(t *testing.T, directory, provider string, input wor
 			t.Fatal(err)
 		}
 		engine["root"], engine["runId"] = workspace, input.RunID
-		engine["workerMaterial"] = workflow.WorkerMaterial{Path: materialPath, Digest: "sha256:" + textOf(proof["sha256"]), ReadOnly: true,
+		engine["workerMaterial"] = workflow.WorkerMaterial{Path: materialPath, Digest: "sha256:" + jsondoc.Text(proof["sha256"]), ReadOnly: true,
 			ActionID: input.Pending.ActionID, AttemptID: input.Pending.AttemptID}
 		engine["execution"] = workflow.ExecutionRef{RunID: input.RunID, Task: workflow.TaskKey{Node: "validation", Step: "worker", Scope: input.Handler},
 			Generation: 1, AttemptID: input.Pending.AttemptID, ExecutionID: "execution-" + filepath.Base(directory)}
@@ -245,8 +245,8 @@ func nativeSchemaSemanticRequest(t *testing.T, directory string, arguments any) 
 		t.Fatal(err)
 	}
 	params := map[string]any{"name": nativeSemanticTool, "arguments": arguments}
-	if getOf(request, "provider") == "zcode" {
-		workspace := getOf(request, "workspace")
+	if jsondoc.Get(request, "provider") == "zcode" {
+		workspace := jsondoc.Get(request, "workspace")
 		params["_meta"] = map[string]any{"session_id": zcodeSchemaSession, "turn_id": zcodeSchemaTurnID(directory),
 			"runtime_scope": "main", "workspace_path": workspace, "workspace_key": workspace}
 	}
@@ -264,11 +264,11 @@ func nativeSchemaToolRequest(t *testing.T, directory, method string, params any)
 	if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, services); code != 0 {
 		t.Fatalf("original MCP exit %d: %s", code, &errout)
 	}
-	reply, err := decodeNativeJSON(out.Bytes())
-	if err != nil || getOf(reply, "jsonrpc") != "2.0" || !proofcodec.ValuesEqual(getOf(reply, "id"), 1) || getOf(reply, "error") != nil {
+	reply, err := jsondoc.Decode(out.Bytes())
+	if err != nil || jsondoc.Get(reply, "jsonrpc") != "2.0" || !jsondoc.ValuesEqual(jsondoc.Get(reply, "id"), 1) || jsondoc.Get(reply, "error") != nil {
 		t.Fatalf("original MCP response: %s %v", out.Bytes(), err)
 	}
-	return getOf(reply, "result")
+	return jsondoc.Get(reply, "result")
 }
 
 func TestEveryHostDeclaresTheSameFlatToolsForADuty(t *testing.T) {
@@ -283,22 +283,22 @@ func TestEveryHostDeclaresTheSameFlatToolsForADuty(t *testing.T) {
 					directory := nativeSchemaToolFixture(t, "", provider, input)
 					materialBefore := readTestFileBytes(t, filepath.Join(directory, "material.json"))
 					requestBefore := readTestFileBytes(t, filepath.Join(directory, "native-request.json"))
-					declared := listOf(getOf(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
-					if len(declared) != 2 || getOf(declared[0], "name") != nativeWorkspaceTool || getOf(declared[1], "name") != nativeSemanticTool {
+					declared := jsondoc.List(jsondoc.Get(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
+					if len(declared) != 2 || jsondoc.Get(declared[0], "name") != nativeWorkspaceTool || jsondoc.Get(declared[1], "name") != nativeSemanticTool {
 						t.Fatal("original tool surface changed")
 					}
 					for _, tool := range declared {
-						schema := objectOrEmpty(getOf(tool, "inputSchema"))
-						if getOf(schema, "type") != "object" || getOf(schema, "additionalProperties") != false {
-							t.Fatal("a tool does not declare one closed object", getOf(tool, "name"))
+						schema := jsondoc.Object(jsondoc.Get(tool, "inputSchema"))
+						if jsondoc.Get(schema, "type") != "object" || jsondoc.Get(schema, "additionalProperties") != false {
+							t.Fatal("a tool does not declare one closed object", jsondoc.Get(tool, "name"))
 						}
 						for _, branch := range []string{"anyOf", "oneOf", "allOf", "if", "then"} {
 							if schema[branch] != nil {
-								t.Fatal("a tool repeats its fields in branches", getOf(tool, "name"), branch)
+								t.Fatal("a tool repeats its fields in branches", jsondoc.Get(tool, "name"), branch)
 							}
 						}
 					}
-					if !proofcodec.ValuesEqual(getOf(declared[1], "inputSchema"), decodeTestJSON(t, string(mustJSON(t, format)))) {
+					if !jsondoc.ValuesEqual(jsondoc.Get(declared[1], "inputSchema"), decodeTestJSON(t, string(mustJSON(t, format)))) {
 						t.Fatal("a host changed the format of its duty")
 					}
 					if !bytes.Equal(materialBefore, readTestFileBytes(t, filepath.Join(directory, "material.json"))) || !bytes.Equal(requestBefore, readTestFileBytes(t, filepath.Join(directory, "native-request.json"))) {
@@ -322,27 +322,27 @@ func TestClaudeManagedToolsUseOriginalFlatRoleArguments(t *testing.T) {
 	}
 	input.RequirementDocument.Content = "# Issued requirement\nThe public behavior is available.\n"
 	directory := nativeSchemaToolFixture(t, "", "claude", input)
-	tools := listOf(getOf(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
-	if len(tools) != 2 || getOf(tools[0], "name") != nativeWorkspaceTool || getOf(tools[1], "name") != nativeSemanticTool {
+	tools := jsondoc.List(jsondoc.Get(nativeSchemaToolRequest(t, directory, "tools/list", nil), "tools"))
+	if len(tools) != 2 || jsondoc.Get(tools[0], "name") != nativeWorkspaceTool || jsondoc.Get(tools[1], "name") != nativeSemanticTool {
 		t.Fatalf("original tool surface changed: %v", tools)
 	}
-	workspaceName, submitName := textOf(getOf(tools[0], "name")), textOf(getOf(tools[1], "name"))
+	workspaceName, submitName := jsondoc.Text(jsondoc.Get(tools[0], "name")), jsondoc.Text(jsondoc.Get(tools[1], "name"))
 	t.Logf("MCP discovers tools %q and %q", workspaceName, submitName)
 	call := func(tool, arguments string) any {
 		t.Helper()
 		return nativeSchemaToolRequest(t, directory, "tools/call", map[string]any{"name": tool, "arguments": json.RawMessage(arguments)})
 	}
 	for _, invalid := range []string{`{"action":"context","entry":1}`, `{"action":"create","name":"unexpected","content":"write"}`, `{"input":{"action":"context"}}`} {
-		if result := call(workspaceName, invalid); getOf(result, "isError") != true {
+		if result := call(workspaceName, invalid); jsondoc.Get(result, "isError") != true {
 			t.Fatalf("original workspace action should reject %s: %v", invalid, result)
 		}
 	}
 	read := call(workspaceName, `{"action":"context","section":"gate","entry":1}`)
-	if getOf(read, "isError") != false {
+	if jsondoc.Get(read, "isError") != false {
 		t.Fatalf("original flat workspace action failed: %v", read)
 	}
-	context := decodeTestJSON(t, textOf(getOf(listOf(getOf(read, "content"))[0], "text")))
-	if !strings.HasPrefix(nativeContextText(objectOrEmpty(context)), "# gate，共 1 项\n## gate 1\n") {
+	context := decodeTestJSON(t, jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(read, "content"))[0], "text")))
+	if !strings.HasPrefix(nativeContextText(jsondoc.Object(context)), "# gate，共 1 项\n## gate 1\n") {
 		t.Fatalf("workspace did not publish the original gate section: %v", context)
 	}
 	const rejection = `{"findings":[{"title":"Result is missing","severity":"P1","actualError":"The command stops before writing its result","deferralImpact":"The result is missing","suggestedChange":"Write the result before exiting","message":"The documented command leaves no result"}],"requirements":[{"status":"FAIL","evidence":"observed","findings":[1]}]`
@@ -350,16 +350,16 @@ func TestClaudeManagedToolsUseOriginalFlatRoleArguments(t *testing.T) {
 		t.Fatal("the reported problem is refused without its interruption", err)
 	}
 	for _, invalid := range []string{`{"findings":[]}`, `{"findings":[],"requirements":[{"status":7,"evidence":"observed"}]}`, rejection + `,"interruptionReason":"mixed branches"}`, `{"input":{"findings":[]}}`} {
-		if result := call(submitName, invalid); getOf(result, "isError") != true {
+		if result := call(submitName, invalid); jsondoc.Get(result, "isError") != true {
 			t.Fatalf("original role should reject %s: %v", invalid, result)
 		}
 	}
 	valid := `{"findings":[],"requirements":[{"evidence":"observed","status":"PASS"}]}`
-	if result := call("submit", valid); getOf(result, "isError") != true || getOf(listOf(getOf(result, "content"))[0], "text") != "unknown native tool" {
+	if result := call("submit", valid); jsondoc.Get(result, "isError") != true || jsondoc.Get(jsondoc.List(jsondoc.Get(result, "content"))[0], "text") != "unknown native tool" {
 		t.Fatalf("host operation became an MCP tool: %v", result)
 	}
 	for range 2 {
-		if result := call(submitName, valid); getOf(result, "isError") != false {
+		if result := call(submitName, valid); jsondoc.Get(result, "isError") != false {
 			t.Fatalf("original flat gate result or replay failed: %v", result)
 		}
 	}
@@ -383,7 +383,7 @@ func TestZcodeSemanticToolSubmissionKeepsOriginalRoleAcceptance(t *testing.T) {
 					t.Fatal("negative control is valid in the original role")
 				}
 				result := nativeSchemaSemanticRequest(t, directory, value)
-				if getOf(result, "isError") != true {
+				if jsondoc.Get(result, "isError") != true {
 					t.Fatal("transport bypassed original role rejection")
 				}
 			}
@@ -400,7 +400,7 @@ func TestZcodeSemanticToolSubmissionKeepsOriginalRoleAcceptance(t *testing.T) {
 			}
 			for range 2 {
 				result := nativeSchemaSemanticRequest(t, directory, value)
-				if getOf(result, "isError") != false {
+				if jsondoc.Get(result, "isError") != false {
 					t.Fatal("original result or identical replay rejected", result)
 				}
 			}
@@ -443,7 +443,7 @@ func TestZcodeSemanticToolContinuationRetainsOriginalFactsAndCompletedBody(t *te
 			partialBytes, _ := json.Marshal(partial)
 			nativeSchemaToolRequest(t, directory, "tools/list", nil)
 			result := nativeSchemaSemanticRequest(t, directory, partial)
-			if getOf(result, "isError") != false {
+			if jsondoc.Get(result, "isError") != false {
 				t.Fatal("original continuation rejected", result)
 			}
 			accepted, err := worker.DecodeResultWithFacts(input, "partial", partialBytes, "original-partial", []string{}, nil)
@@ -461,7 +461,7 @@ func TestZcodeSemanticToolContinuationRetainsOriginalFactsAndCompletedBody(t *te
 			final := map[string]any{"summary": "Completed the public command", "completion": map[string]any{"dod": []any{}, "handoff": "Ready for approved checks"}}
 			finalBytes, _ := json.Marshal(final)
 			result = nativeSchemaSemanticRequest(t, continued, final)
-			if getOf(result, "isError") != false {
+			if jsondoc.Get(result, "isError") != false {
 				t.Fatal("completed original continuation rejected", result)
 			}
 			event, err := worker.DecodeResultWithFacts(input, "final", finalBytes, "original-final", []string{}, nil)
@@ -483,7 +483,7 @@ func TestCodexTurnAndRejectionDoNotRepeatTheDeclaredFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["prompt"] = "Original task"
+	jsondoc.Object(request)["prompt"] = "Original task"
 	turn, err := codexTurnParameters(request, "worker")
 	if err != nil {
 		t.Fatal(err)

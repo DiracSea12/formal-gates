@@ -9,6 +9,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -176,11 +177,11 @@ func workflowSession(streams IO, f *app.Application) app.Session {
 	if streams.nativeTool != "" && requestCtx != nil {
 		session.ReportDuties = func(status string, duties []string) {
 			if len(duties) == 0 {
-				harness.NoteDuty(requestCtx, status)
+				mcp.NoteDuty(requestCtx, status)
 				return
 			}
 			slices.Sort(duties)
-			harness.NoteDuty(requestCtx, strings.Join(slices.Compact(duties), "、"))
+			mcp.NoteDuty(requestCtx, strings.Join(slices.Compact(duties), "、"))
 		}
 	}
 	if !session.ObserveOnly && !callback && streams.nativeSource != nil && streams.nativeSource.Agent == "" {
@@ -456,8 +457,8 @@ func (value *workflowConsumption) projectInteraction(err, failure error) {
 		err = commands.interaction
 	}
 	var confirmation *workflowHostConfirmation
-	var replyRequired *harness.FormReplyRequired
-	var unanswered *harness.FormUnanswered
+	var replyRequired *mcp.FormReplyRequired
+	var unanswered *mcp.FormUnanswered
 	var control *workflowControlFeedbackRequired
 	switch {
 	case errors.Is(err, harness.ErrNativeFormDismissed):

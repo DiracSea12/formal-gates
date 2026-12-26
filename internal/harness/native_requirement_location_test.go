@@ -16,6 +16,7 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/requirement"
 )
 
@@ -64,14 +65,14 @@ func TestQACommandAttachmentKeepsOriginalReadAcrossContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := getOf(reply.payload, "result")
-	page := objectOrEmpty(decodeTestJSON(t, textOf(getOf(listOf(getOf(result, "contentItems"))[0], "text"))))
-	stdin := objectOrEmpty(page["stdin"])
+	result := jsondoc.Get(reply.payload, "result")
+	page := jsondoc.Object(decodeTestJSON(t, jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(result, "contentItems"))[0], "text"))))
+	stdin := jsondoc.Object(page["stdin"])
 	read := intOf(stdin["read"])
 	if read < 1 || len(stdin) != 3 || intOf(stdin["from"]) != 1 || intOf(stdin["to"]) != 3 || page["contentDigest"] != revision {
 		t.Fatal("material index did not carry a separate complete attachment selection", page)
 	}
-	if intOf(page["from"]) != 2 || intOf(page["to"]) != 2 || len(listOf(page["lines"])) != 1 || intOf(page["total"]) != 6 {
+	if intOf(page["from"]) != 2 || intOf(page["to"]) != 2 || len(jsondoc.List(page["lines"])) != 1 || intOf(page["total"]) != 6 {
 		t.Fatal("attachment selection changed index pagination", page)
 	}
 	input.Validation.Interruption = &workflow.RecoveryRecord{Class: definition.FailureAgentRecoverable, InterruptionReason: "input pending"}
@@ -90,7 +91,7 @@ func TestQACommandAttachmentKeepsOriginalReadAcrossContinuation(t *testing.T) {
 		}
 	}
 	other := nativeContextRPC(t, resumed, map[string]any{"action": "context", "section": "materials", "entry": 2})
-	if second := intOf(getOf(other["stdin"], "read")); second == 0 || second == read {
+	if second := intOf(jsondoc.Get(other["stdin"], "read")); second == 0 || second == read {
 		t.Fatal("different material paths shared a read because their content matched")
 	}
 	command := func(selection any) any {
@@ -100,12 +101,12 @@ func TestQACommandAttachmentKeepsOriginalReadAcrossContinuation(t *testing.T) {
 		map[string]any{"read": read + 5, "from": 1, "to": 1},
 		map[string]any{"read": read, "from": 1, "to": 4},
 	} {
-		if reply := nativeSchemaSemanticRequest(t, resumed, command(invalid)); getOf(reply, "isError") != true {
+		if reply := nativeSchemaSemanticRequest(t, resumed, command(invalid)); jsondoc.Get(reply, "isError") != true {
 			t.Fatal("submission accepted an unpublished read or an out-of-bounds range", reply)
 		}
 	}
 	for range 2 {
-		if reply := nativeSchemaSemanticRequest(t, resumed, command(stdin)); getOf(reply, "isError") != false {
+		if reply := nativeSchemaSemanticRequest(t, resumed, command(stdin)); jsondoc.Get(reply, "isError") != false {
 			t.Fatal("original selection did not survive continuation", reply)
 		}
 	}
@@ -140,7 +141,7 @@ func TestQACommandAttachmentKeepsOriginalReadAcrossContinuation(t *testing.T) {
 		t.Fatal("submission exposed attachment text or rewrote the original material")
 	}
 	explicit := nativeContextRPC(t, resumed, map[string]any{"action": "requirement", "material": 1, "from": 1, "to": 1})
-	if intOf(explicit["read"]) != read || !reflect.DeepEqual(listOf(explicit["lines"]), []any{"private first line\n"}) {
+	if intOf(explicit["read"]) != read || !reflect.DeepEqual(jsondoc.List(explicit["lines"]), []any{"private first line\n"}) {
 		t.Fatal("explicit source pagination changed or duplicated the frozen read", explicit)
 	}
 }
@@ -169,7 +170,7 @@ func TestQACommandAttachmentFollowsTheIssuedRoleAndMaterial(t *testing.T) {
 			for entry := 1; entry <= len(input.Materials); entry++ {
 				reply := nativeContextRPC(t, directory, map[string]any{"action": "context", "section": "materials", "entry": entry})
 				if author && entry == 4 {
-					if intOf(getOf(reply["stdin"], "to")) != 1 || reply["contentDigest"] != "revision" {
+					if intOf(jsondoc.Get(reply["stdin"], "to")) != 1 || reply["contentDigest"] != "revision" {
 						t.Fatal("nonempty ordinary attachment has no complete selection", reply)
 					}
 				} else if reply["stdin"] != nil || reply["contentDigest"] != nil {
@@ -219,22 +220,22 @@ func TestNativeRequirementFindingUsesOriginalReadAcrossSourceRecovery(t *testing
 		if code := NativeTools(directory, bytes.NewReader(request), &out, &errout, ExecutionServices{AdmitWorkspace: nativeToolAdmission}); code != 0 {
 			t.Fatalf("original MCP exit %d: %s", code, &errout)
 		}
-		reply, err := decodeNativeJSON(out.Bytes())
+		reply, err := jsondoc.Decode(out.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return getOf(reply, "result")
+		return jsondoc.Get(reply, "result")
 	}
 	read := call(nativeWorkspaceTool, map[string]any{"action": "requirement", "from": 2, "to": 2})
 	var published struct {
 		Read int `json:"read"`
 	}
-	if getOf(read, "isError") != false || json.Unmarshal([]byte(textOf(getOf(listOf(getOf(read, "content"))[0], "text"))), &published) != nil || published.Read != 1 {
+	if jsondoc.Get(read, "isError") != false || json.Unmarshal([]byte(jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(read, "content"))[0], "text"))), &published) != nil || published.Read != 1 {
 		t.Fatal("original requirement read was not published", read)
 	}
 	value := worker.Review{Findings: []worker.Finding{{Title: "Clarify wording", Severity: "P3", Message: "Frozen wording needs clarification", ActualError: "The frozen wording leaves the behavior ambiguous.", DeferralImpact: "Readers may interpret the behavior differently.", SuggestedChange: "Clarify the behavior in the original requirement.", Locations: []worker.Location{{Read: published.Read, Line: 3}}}}}
 	invalid := call(nativeSemanticTool, value)
-	if getOf(invalid, "isError") != true {
+	if jsondoc.Get(invalid, "isError") != true {
 		t.Fatal("invalid finding location was published before mechanical assembly", invalid)
 	}
 	if _, err := submittedSemantics(directory, ExecutionServices{}); err == nil {
@@ -242,7 +243,7 @@ func TestNativeRequirementFindingUsesOriginalReadAcrossSourceRecovery(t *testing
 	}
 	value.Findings[0].Locations[0].Line = 2
 	for range 2 {
-		if result := call(nativeSemanticTool, value); getOf(result, "isError") != false {
+		if result := call(nativeSemanticTool, value); jsondoc.Get(result, "isError") != false {
 			t.Fatal("original frozen finding or exact replay rejected", result)
 		}
 	}
@@ -301,8 +302,8 @@ func TestNativeRequirementBusinessViewKeepsSelectedMaterialBytesAndSourceLines(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(requestValue)
-	materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	request := jsondoc.Object(requestValue)
+	materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	prefix := "# 中文需求\r\n```json\r\n{\"manifest\":{\"runId\":\"业务🙂\"},\"formal-gates-plan\":\"业务键\"}\r\n```\r\n"
 	suffix := "重复原行\r\n末行🙂"
 	document := prefix + nativeRequirementPlanBlock(t) + suffix
@@ -359,16 +360,16 @@ func TestNativeRequirementBusinessViewKeepsSelectedMaterialBytesAndSourceLines(t
 			digest = "raw-example-digest"
 		}
 		lines := []string{}
-		for _, line := range listOf(full["lines"]) {
-			lines = append(lines, textOf(line))
+		for _, line := range jsondoc.List(full["lines"]) {
+			lines = append(lines, jsondoc.Text(line))
 		}
 		// Without sourceLines the lines keep the numbers of the original text.
 		numbersOf := func(page map[string]any) []int {
 			numbers := []int{}
-			for index := range listOf(page["lines"]) {
+			for index := range jsondoc.List(page["lines"]) {
 				number := intOf(page["from"]) + index
 				if page["sourceLines"] != nil {
-					number = intOf(listOf(page["sourceLines"])[index])
+					number = intOf(jsondoc.List(page["sourceLines"])[index])
 				}
 				numbers = append(numbers, number)
 			}
@@ -379,7 +380,7 @@ func TestNativeRequirementBusinessViewKeepsSelectedMaterialBytesAndSourceLines(t
 		}
 		args["from"], args["to"] = len(wantLines), len(wantLines)
 		page := nativeContextRPC(t, directory, args)
-		if len(listOf(page["lines"])) != 1 || textOf(listOf(page["lines"])[0]) != lines[len(lines)-1] || !reflect.DeepEqual(numbersOf(page), wantLines[len(wantLines)-1:]) {
+		if len(jsondoc.List(page["lines"])) != 1 || jsondoc.Text(jsondoc.List(page["lines"])[0]) != lines[len(lines)-1] || !reflect.DeepEqual(numbersOf(page), wantLines[len(wantLines)-1:]) {
 			t.Fatal("business-view pagination shifted physical source", selection, page)
 		}
 		tools, err := newNativeWorkspaceTools(directory, ExecutionServices{AdmitWorkspace: nativeToolAdmission})

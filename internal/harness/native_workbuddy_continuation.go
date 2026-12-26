@@ -12,6 +12,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type workbuddyContinuation struct {
@@ -25,20 +26,20 @@ type workbuddyContinuation struct {
 
 func workbuddyContinuationBinding(request any) (workbuddyContinuation, error) {
 	var continuation workbuddyContinuation
-	handle := getOf(request, "continuation")
+	handle := jsondoc.Get(request, "continuation")
 	if handle == nil {
 		return continuation, nil
 	}
-	body, err := json.Marshal(getOf(handle, "payload"))
+	body, err := json.Marshal(jsondoc.Get(handle, "payload"))
 	if err != nil {
 		return continuation, err
 	}
 	if err := json.Unmarshal(body, &continuation); err != nil {
 		return continuation, err
 	}
-	workspace := nativeSelectionString(getOf(request, "workspace"))
-	if getOf(handle, "provider") != host.WorkBuddy || workbuddyExecutionID(request) == "" ||
-		nativeSelectionString(getOf(request, "sourceResult")) == "" || !workbuddyResumeID(continuation.Session) ||
+	workspace := nativeSelectionString(jsondoc.Get(request, "workspace"))
+	if jsondoc.Get(handle, "provider") != host.WorkBuddy || workbuddyExecutionID(request) == "" ||
+		nativeSelectionString(jsondoc.Get(request, "sourceResult")) == "" || !workbuddyResumeID(continuation.Session) ||
 		workspace == "" || !vcs.SamePath(workspace, continuation.Workspace) ||
 		!filepath.IsAbs(continuation.NativeWorkspace) || filepath.Base(continuation.NativeWorkspace) != continuation.Session ||
 		!filepath.IsAbs(continuation.Record) || continuation.Model == "" || !workbuddyResumeID(continuation.PreviousResult) {
@@ -56,7 +57,7 @@ func workbuddyResumeID(id string) bool {
 }
 
 func workbuddyExecutionID(request any) string {
-	return nativeSelectionString(getOf(getOf(getOf(request, "engine"), "execution"), "executionId"))
+	return nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "execution"), "executionId"))
 }
 
 // Use the native boundary's UUID timestamp and the signed successor identity
@@ -85,7 +86,7 @@ func workbuddyInputClock(unixMillis int64) []byte {
 }
 
 func (continuation workbuddyContinuation) matchesRequest(request, frame any) bool {
-	return getOf(frame, "session_id") == continuation.Session && getOf(frame, "_requestId") == continuation.requestID(request)
+	return jsondoc.Get(frame, "session_id") == continuation.Session && jsondoc.Get(frame, "_requestId") == continuation.requestID(request)
 }
 
 func workbuddyContinuationEvidence(directory, identity string) (workflow.NativeHandle, error) {
@@ -110,16 +111,16 @@ func workbuddyContinuationEvidence(directory, identity string) (workflow.NativeH
 		return workflow.NativeHandle{}, err
 	}
 	continuation := workbuddyContinuation{
-		Session: identity, Workspace: nativeSelectionString(getOf(start, "workspace")),
-		NativeWorkspace: nativeSelectionString(getOf(start, "nativeWorkspace")),
-		Model:           nativeSelectionString(getOf(getOf(source, "selection"), "model")),
-		PreviousResult:  nativeSelectionString(getOf(getOf(source, "native_result"), "uuid")),
+		Session: identity, Workspace: nativeSelectionString(jsondoc.Get(start, "workspace")),
+		NativeWorkspace: nativeSelectionString(jsondoc.Get(start, "nativeWorkspace")),
+		Model:           nativeSelectionString(jsondoc.Get(jsondoc.Get(source, "selection"), "model")),
+		PreviousResult:  nativeSelectionString(jsondoc.Get(jsondoc.Get(source, "native_result"), "uuid")),
 		Record:          record,
 	}
-	if observed != identity || getOf(source, "identity") != identity || !workbuddyResumeID(identity) ||
+	if observed != identity || jsondoc.Get(source, "identity") != identity || !workbuddyResumeID(identity) ||
 		!workbuddyResumeID(continuation.PreviousResult) || continuation.Model == "" || record == "" ||
 		!workbuddyResumeWorkspace(continuation.NativeWorkspace) || filepath.Base(continuation.NativeWorkspace) != identity ||
-		!vcs.SamePath(continuation.NativeWorkspace, nativeSelectionString(getOf(getOf(start, "acknowledgement"), "cwd"))) {
+		!vcs.SamePath(continuation.NativeWorkspace, nativeSelectionString(jsondoc.Get(jsondoc.Get(start, "acknowledgement"), "cwd"))) {
 		return workflow.NativeHandle{}, &blockedError{message: "WORKBUDDY_BINDING: original session storage and native completion could not be verified"}
 	}
 	body, err := json.Marshal(continuation)
@@ -127,7 +128,7 @@ func workbuddyContinuationEvidence(directory, identity string) (workflow.NativeH
 }
 
 func workbuddySessionRecord(request any, identity string) (string, error) {
-	root := nativeSelectionString(getOf(getOf(getOf(request, "binding"), "environment"), "CODEBUDDY_CONFIG_DIR"))
+	root := nativeSelectionString(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "binding"), "environment"), "CODEBUDDY_CONFIG_DIR"))
 	return host.WorkBuddySessionRecordPath(root, identity)
 }
 
@@ -144,8 +145,8 @@ func workbuddyVerifyStart(request, acknowledgement any, identity string) error {
 	if err != nil || continuation.Session == "" {
 		return err
 	}
-	if identity != continuation.Session || !vcs.SamePath(continuation.NativeWorkspace, nativeSelectionString(getOf(acknowledgement, "cwd"))) ||
-		getOf(acknowledgement, "model") != continuation.Model || getOf(acknowledgement, "permissionMode") != workbuddyPermissionMode(request) {
+	if identity != continuation.Session || !vcs.SamePath(continuation.NativeWorkspace, nativeSelectionString(jsondoc.Get(acknowledgement, "cwd"))) ||
+		jsondoc.Get(acknowledgement, "model") != continuation.Model || jsondoc.Get(acknowledgement, "permissionMode") != workbuddyPermissionMode(request) {
 		return &blockedError{message: "WORKBUDDY_BINDING: resumed session, work directory, model or permissions differ"}
 	}
 	return nil
@@ -155,9 +156,9 @@ func workbuddyResumeFrames(request any, continuation workbuddyContinuation) func
 	initialized := false
 	return func(frame any) error {
 		if !streamSubagent(frame) {
-			switch getOf(frame, "type") {
+			switch jsondoc.Get(frame, "type") {
 			case "system":
-				if getOf(frame, "subtype") == "init" {
+				if jsondoc.Get(frame, "subtype") == "init" {
 					if err := workbuddyVerifyStart(request, frame, continuation.Session); err != nil {
 						return err
 					}
@@ -171,7 +172,7 @@ func workbuddyResumeFrames(request any, continuation workbuddyContinuation) func
 				if !initialized {
 					return &blockedError{message: "WORKBUDDY_BINDING: resumed execution lacks its original session acknowledgement"}
 				}
-				if getOf(frame, "type") == "result" && getOf(frame, "is_error") == false {
+				if jsondoc.Get(frame, "type") == "result" && jsondoc.Get(frame, "is_error") == false {
 					if err := workbuddyCheckResult(request, frame); err != nil {
 						return err
 					}

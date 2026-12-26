@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"formal-gates/internal/engine/definition"
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 // Actual relay answers remain readable after a failed original stdout and an
@@ -44,12 +45,12 @@ func TestNativeAnswerPayloadRetainsFailedHookAndIndependentDelivery(t *testing.T
 			calls := 0
 			answer := func(value any) error {
 				calls++
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				action, content := "accept", `{"choice_1":"1","choice_1-text_1":"","choice_2":"1","choice_2-text_2":""}`
 				if strings.Contains(form.Message, "Original?") {
 					action, content = scenario.action, scenario.content
 				}
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + action + `","content":` + content + `}`)}, form)
+				return answerForm(t, form, json.RawMessage(`{"action":"`+action+`","content":`+content+`}`))
 			}
 			if scenario.selection.Cancel {
 				if err := submitNativeAnswer(first, "original-host"); err != nil {
@@ -86,12 +87,12 @@ func TestNativeAnswerPayloadRetainsFailedHookAndIndependentDelivery(t *testing.T
 			want["confirmation"] = "original-host"
 			for range 2 {
 				value, err := workerNativeInputs(f.job, "devin", 1)
-				actual := objectOrEmpty(getOf(value, "answer"))
-				if err != nil || !proofcodec.ValuesEqual(nativeAnswerRequestBinding(objectOrEmpty(getOf(value, "request"))), nativeAnswerRequestBinding(first.Pending)) || getOf(getOf(value, "request"), "status") != "invalidated" {
+				actual := jsondoc.Object(jsondoc.Get(value, "answer"))
+				if err != nil || !jsondoc.ValuesEqual(nativeAnswerRequestBinding(jsondoc.Object(jsondoc.Get(value, "request"))), nativeAnswerRequestBinding(first.Pending)) || jsondoc.Get(jsondoc.Get(value, "request"), "status") != "invalidated" {
 					t.Fatal("source changed the original request", value, err)
 				}
 				want["written_at"] = actual["written_at"]
-				if actual["written_at"] == nil || !proofcodec.ValuesEqual(actual, want) || !strings.Contains(textOf(getOf(value, "deliveryError")), "NATIVE_ANSWER_SEND_FAILED") {
+				if actual["written_at"] == nil || !jsondoc.ValuesEqual(actual, want) || !strings.Contains(jsondoc.Text(jsondoc.Get(value, "deliveryError")), "NATIVE_ANSWER_SEND_FAILED") {
 					t.Fatal("source lost the actual decision or its original failure", value, want)
 				}
 				if body, err := os.ReadFile(consumedAnswerPath(t, first)); err != nil || !bytes.Equal(body, retained) {
@@ -126,17 +127,17 @@ func TestNativeAnswerPayloadPreservesSameLabelEnum(t *testing.T) {
 		t.Fatal(err)
 	}
 	if changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{"标记":"2"}}`)}, value.(*Form))
+		return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"accept","content":{"标记":"2"}}`))
 	}, nil); err != nil || !changed || !f.client.deliverOneAnswer() {
 		t.Fatal("original enum selection was not sent", changed, err)
 	}
 	frame := decodeTestJSON(t, f.sent.String())
-	if getOf(frame, "id") != "enum-frame" || getOf(getOf(getOf(frame, "result"), "content"), "标记") != "蓝 🐳" {
+	if jsondoc.Get(frame, "id") != "enum-frame" || jsondoc.Get(jsondoc.Get(jsondoc.Get(frame, "result"), "content"), "标记") != "蓝 🐳" {
 		t.Fatal("same labels changed the selected protocol value", frame)
 	}
 	for range 2 {
 		value, err := workerNativeInputs(f.job, "devin", 1)
-		if err != nil || getOf(getOf(getOf(value, "answer"), "answers"), "标记") != "蓝 🐳" {
+		if err != nil || jsondoc.Get(jsondoc.Get(jsondoc.Get(value, "answer"), "answers"), "标记") != "蓝 🐳" {
 			t.Fatal("source lost the exact same-label enum answer", value, err)
 		}
 	}
@@ -172,7 +173,7 @@ func TestNativeAnswerPayloadKeepsUnacknowledgedHook(t *testing.T) {
 		t.Fatal("missing stdout acknowledgement gained delivery", receipt, exact, err)
 	}
 	value, err := workerNativeInputs(f.job, "devin", 1)
-	if err != nil || !strings.Contains(mustCanonical(t, value), "exact original note") || !strings.Contains(textOf(getOf(value, "deliveryError")), "EOF") {
+	if err != nil || !strings.Contains(mustCanonical(t, value), "exact original note") || !strings.Contains(jsondoc.Text(jsondoc.Get(value, "deliveryError")), "EOF") {
 		t.Fatal("unacknowledged original payload or error was lost", value, err)
 	}
 }
@@ -196,7 +197,7 @@ func TestNativeAnswerPayloadReleasesWithdrawnConnectionQueue(t *testing.T) {
 		t.Fatal("withdrawn queued answer was discarded", answer, err)
 	}
 	questions, err := nativeRunQuestions(f.run)
-	if err != nil || len(questions) != 1 || !proofcodec.ValuesEqual(questions[0].Record["connection"], next.generation) {
+	if err != nil || len(questions) != 1 || !jsondoc.ValuesEqual(questions[0].Record["connection"], next.generation) {
 		t.Fatal("withdrawn queue hid a fresh original request", questions, err)
 	}
 	fresh, err := prepareNativeAnswerTest(t, questions[0], nativeSelection{Choice: 2})

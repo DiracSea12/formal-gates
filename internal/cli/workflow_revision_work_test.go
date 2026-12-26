@@ -16,8 +16,8 @@ import (
 	"formal-gates/internal/engine/review"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -325,7 +325,7 @@ func TestDriveKeepsAnsweredRevisionAcrossWindowAndProcess(t *testing.T) {
 		}
 		return showDriveView(t, root, caller, args, func(value any) error {
 			forms++
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			form.Action, form.Content = action, json.RawMessage(`{}`)
 			return nil
 		})
@@ -367,7 +367,7 @@ func TestDriveReturnsDeclinedRevisionToMainAgent(t *testing.T) {
 			args["reply"] = reply
 		}
 		return showDriveView(t, root, caller, args, func(value any) error {
-			value.(*harness.Form).Action = "decline"
+			value.(*mcp.Form).Action = "decline"
 			return nil
 		})
 	}
@@ -428,7 +428,7 @@ func decidedFindings(t *testing.T, root string, caller IO) map[string]decidedFin
 		t.Fatal(err)
 	}
 	findings := map[string]decidedFinding{}
-	for _, line := range decidedFindingLine.FindAllStringSubmatch(result.(harness.MCPToolResult).Text, -1) {
+	for _, line := range decidedFindingLine.FindAllStringSubmatch(result.(mcp.ToolResult).Text, -1) {
 		findings[line[4]] = decidedFinding{line[1], line[2], line[3], line[5]}
 	}
 	return findings
@@ -446,12 +446,12 @@ func correctFinding(t *testing.T, root string, f *app.Application, title, choice
 		t.Helper()
 		result, err := callConfirmationTool(name, mustJSON(t, args), caller, func(value any) error {
 			forms++
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			card = form.Message
 			form.Action, form.Content = answer, json.RawMessage(`{}`)
 			return nil
 		}, root, "")
-		return result.(harness.MCPToolResult).Text, err
+		return result.(mcp.ToolResult).Text, err
 	}
 	finding, listed := decidedFindings(t, root, caller)[title]
 	if !listed {

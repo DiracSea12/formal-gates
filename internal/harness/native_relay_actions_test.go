@@ -13,6 +13,8 @@ import (
 
 	"formal-gates/internal/coordination"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestRelayNativeFormActionsRespectOriginalRequest(t *testing.T) {
@@ -47,11 +49,11 @@ func TestRelayNativeFormActionsRespectOriginalRequest(t *testing.T) {
 					original := readCLIFile(t, nativePendingPath(directory))
 					calls := 0
 					changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
-						form := value.(*Form)
+						form := value.(*mcp.Form)
 						calls++
 						response := `{"action":"` + action + `","content":{"unexpected":"must not be parsed"}}`
 						if method == "mcpServer/elicitation/request" {
-							fields := objectOrEmpty(form.RequestedSchema["properties"])
+							fields := jsondoc.Object(form.RequestedSchema["properties"])
 							if len(fields) != 3 || fields["first"] == nil || fields["second"] == nil || fields["third"] == nil {
 								t.Fatal("original fields were split into separate requests", fields)
 							}
@@ -61,7 +63,7 @@ func TestRelayNativeFormActionsRespectOriginalRequest(t *testing.T) {
 						} else if partial {
 							response = `{"action":"` + action + `","content":{"text_1":"first answer"}}`
 						}
-						return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(response)}, form)
+						return answerForm(t, form, json.RawMessage(response))
 					}, nil)
 					if calls != 1 {
 						t.Fatalf("asked %d times for one original form with action %s", calls, action)
@@ -79,7 +81,7 @@ func TestRelayNativeFormActionsRespectOriginalRequest(t *testing.T) {
 						t.Fatal("original action was not submitted", changed, err)
 					}
 					answer, err := readJSONFile(nativeAnswerPath(directory))
-					if err != nil || getOf(answer, "request_id") != "original-request" || textOf(getOf(answer, "connection")) != "1" || getOf(answer, "answers") != nil {
+					if err != nil || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Text(jsondoc.Get(answer, "connection")) != "1" || jsondoc.Get(answer, "answers") != nil {
 						t.Fatal("action lost its binding or retained accepted fields", answer, err)
 					}
 					changed, err = RelayNativeInteractions(run, "original-host", nil, func(any) error {
@@ -111,7 +113,7 @@ func TestRelayNativeTransportFailureDoesNotBecomeUserAction(t *testing.T) {
 			run, directory := nativeRelayFixture(t, "codex", map[string]any{"method": "mcpServer/elicitation/request", "options": nativeDecisionOptions([]any{"accept", "decline", "cancel"}), "requestedSchema": map[string]any{"properties": map[string]any{}}})
 			changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
 				// A cancelled wait may retain a reply as evidence without accepting it.
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				form.Action = action
 				form.UnacceptedContent = json.RawMessage(`{"reason":"retained"}`)
 				return io.ErrClosedPipe
@@ -123,7 +125,7 @@ func TestRelayNativeTransportFailureDoesNotBecomeUserAction(t *testing.T) {
 				t.Fatal("transport failure wrote a response", err)
 			}
 			changed, err = RelayNativeInteractions(run, "reconnected-host", nil, func(value any) error {
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{}}`)}, value.(*Form))
+				return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"accept","content":{}}`))
 			}, nil)
 			if !changed || err != nil {
 				t.Fatal("transport failure suppressed first valid presentation", changed, err)
@@ -144,24 +146,24 @@ func TestRelayNativeMultipleChoiceDeclineAndCancelKeepOriginalRequest(t *testing
 			calls := 0
 			changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
 				calls++
-				form := value.(*Form)
-				if len(objectOrEmpty(form.RequestedSchema["properties"])) != len(options) {
+				form := value.(*mcp.Form)
+				if len(jsondoc.Object(form.RequestedSchema["properties"])) != len(options) {
 					t.Fatal("native form omitted original options")
 				}
 				response := `{"action":"` + action + `"}`
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(response)}, form)
+				return answerForm(t, form, json.RawMessage(response))
 			}, nil)
 			if calls != 1 {
 				t.Fatal("native question did not use one request", action, calls)
 			}
 			answer, readErr := readJSONFile(nativeAnswerPath(directory))
 			if action == "cancel" {
-				if changed || !errors.Is(err, formActionError("cancel")) || !os.IsNotExist(readErr) || readCLIFile(t, nativePendingPath(directory)) != original {
+				if changed || !errors.Is(err, mcp.FormActionError("cancel")) || !os.IsNotExist(readErr) || readCLIFile(t, nativePendingPath(directory)) != original {
 					t.Fatal("cancellation did not leave the original question pending", changed, answer, err, readErr)
 				}
 				return
 			}
-			if !changed || err != nil || readErr != nil || getOf(answer, "request_id") != "original-request" || getOf(answer, "decline") != true || getOf(answer, "answers") != nil {
+			if !changed || err != nil || readErr != nil || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Get(answer, "decline") != true || jsondoc.Get(answer, "answers") != nil {
 				t.Fatal("decline did not preserve the original request and action", changed, answer, err, readErr)
 			}
 		})
@@ -175,19 +177,19 @@ func TestRelayNativeEmptyFormActionKeepsOriginalBinding(t *testing.T) {
 			run, directory := nativeRelayFixture(t, "codex", record)
 			original := readCLIFile(t, nativePendingPath(directory))
 			changed, err := RelayNativeInteractions(run, "original-host", nil, func(value any) error {
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + action + `"}`)}, value.(*Form))
+				return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"`+action+`"}`))
 			}, nil)
 			answer, readErr := readJSONFile(nativeAnswerPath(directory))
 			if action == "cancel" {
-				if changed || !errors.Is(err, formActionError("cancel")) || !os.IsNotExist(readErr) || readCLIFile(t, nativePendingPath(directory)) != original {
+				if changed || !errors.Is(err, mcp.FormActionError("cancel")) || !os.IsNotExist(readErr) || readCLIFile(t, nativePendingPath(directory)) != original {
 					t.Fatal("dismissed empty form changed the original question", changed, answer, err, readErr)
 				}
 				return
 			}
-			if !changed || err != nil || readErr != nil || getOf(answer, "request_id") != "original-request" || getOf(answer, "answers") != nil {
+			if !changed || err != nil || readErr != nil || jsondoc.Get(answer, "request_id") != "original-request" || jsondoc.Get(answer, "answers") != nil {
 				t.Fatal("empty form action was not preserved", changed, answer, err, readErr)
 			}
-			if getOf(answer, "option") != action {
+			if jsondoc.Get(answer, "option") != action {
 				t.Fatal("empty form action changed", answer)
 			}
 		})
@@ -202,7 +204,7 @@ func TestRelayNativeDeclineCannotAnswerWithdrawnRequest(t *testing.T) {
 	}
 	changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
 		f.client.invalidatePendings("original-request")
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"decline"}`)}, value.(*Form))
+		return answerForm(t, value.(*mcp.Form), json.RawMessage(`{"action":"decline"}`))
 	}, nil)
 	if changed || err == nil || !strings.Contains(err.Error(), "no longer pending") {
 		t.Fatal("withdrawn request accepted an action", changed, err)
@@ -220,7 +222,7 @@ func TestNativeFormReopenRequiresAnIdleCurrentRequest(t *testing.T) {
 	}
 	var material string
 	_, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		material = form.RequestMaterial
 		form.Action = "cancel"
 		return nil
@@ -243,7 +245,7 @@ func TestNativeFormReopenRequiresAnIdleCurrentRequest(t *testing.T) {
 		t.Fatal("reopened a withdrawn request")
 	}
 	records, err := nativeInteractionStatus(f.job)
-	if err != nil || len(records) != 1 || getOf(records[0], "status") != dismissedNativeForm || getOf(records[0], "request_id") != frame["request_id"] {
+	if err != nil || len(records) != 1 || jsondoc.Get(records[0], "status") != dismissedNativeForm || jsondoc.Get(records[0], "request_id") != frame["request_id"] {
 		t.Fatal("a failed reopen changed the original dismissal", records, err)
 	}
 }
@@ -256,7 +258,7 @@ func TestDismissedFormsIncludeABusyQuestion(t *testing.T) {
 	}
 	var shown string
 	if _, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		shown, form.Action = form.Message, "cancel"
 		return nil
 	}, nil); !errors.Is(err, ErrNativeFormDismissed) {
@@ -284,13 +286,13 @@ func TestParallelNativeRelaySharesOriginalPresentation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := RelayNativeInteractions(run, "first-parent", nil, func(value any) error {
-			form := value.(*Form)
+			form := value.(*mcp.Form)
 			if form.Message != "Original question?" {
 				t.Errorf("wrong original question: %q", form.Message)
 			}
 			close(started)
 			<-finish
-			return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"cancel"}`)}, form)
+			return answerForm(t, form, json.RawMessage(`{"action":"cancel"}`))
 		}, nil)
 		done <- err
 	}()
@@ -316,9 +318,9 @@ func TestParallelNativeRelaySharesOriginalPresentation(t *testing.T) {
 	}
 	client.recordInteraction(map[string]any{"status": "native-sender-continued"})
 	records, err := nativeInteractionStatus(directory)
-	if err != nil || len(records) != 3 || getOf(records[0], "status") != "native-sender-observed" ||
-		getOf(records[1], "status") != dismissedNativeForm || getOf(records[1], "request_id") != "original-request" ||
-		getOf(records[2], "status") != "native-sender-continued" {
+	if err != nil || len(records) != 3 || jsondoc.Get(records[0], "status") != "native-sender-observed" ||
+		jsondoc.Get(records[1], "status") != dismissedNativeForm || jsondoc.Get(records[1], "request_id") != "original-request" ||
+		jsondoc.Get(records[2], "status") != "native-sender-continued" {
 		t.Fatal("shared interaction evidence lost native or dismissal facts", records, err)
 	}
 	if _, err := os.Stat(nativeAnswerPath(directory)); !os.IsNotExist(err) {

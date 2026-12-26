@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"strings"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var workbuddyNative = nativeImplementation{
@@ -62,24 +62,24 @@ func workbuddySelectionOptions(launch map[string]any, workspace, directory strin
 	if err != nil {
 		return catalogue, err
 	}
-	catalogue.Current.Model = nativeSelectionString(getOf(initialized, "currentModelId"))
+	catalogue.Current.Model = nativeSelectionString(jsondoc.Get(initialized, "currentModelId"))
 	catalogue.Default.Model = catalogue.Current.Model
-	for _, entry := range listOf(getOf(models, "rawModels")) {
-		option := host.ModelOption{Value: nativeSelectionString(getOf(entry, "id")), Label: nativeSelectionString(getOf(entry, "name"))}
-		reasoning := getOf(entry, "reasoning")
-		effort := nativeSelectionString(getOf(reasoning, "defaultEffort"))
+	for _, entry := range jsondoc.List(jsondoc.Get(models, "rawModels")) {
+		option := host.ModelOption{Value: nativeSelectionString(jsondoc.Get(entry, "id")), Label: nativeSelectionString(jsondoc.Get(entry, "name"))}
+		reasoning := jsondoc.Get(entry, "reasoning")
+		effort := nativeSelectionString(jsondoc.Get(reasoning, "defaultEffort"))
 		if effort == "" {
-			effort = nativeSelectionString(getOf(reasoning, "effort"))
+			effort = nativeSelectionString(jsondoc.Get(reasoning, "effort"))
 		}
 		if option.Value == catalogue.Current.Model {
 			catalogue.Default.Effort = effort
 		}
 
-		option.Efforts = nativeStringValues(getOf(reasoning, "supportedEfforts"), "")
-		if option.Efforts == nil && getOf(entry, "supportsReasoning") == true {
+		option.Efforts = jsondoc.Strings(jsondoc.Get(reasoning, "supportedEfforts"), "")
+		if option.Efforts == nil && jsondoc.Get(entry, "supportsReasoning") == true {
 			option.Efforts = workbuddyCLIEfforts(help)
 		}
-		if getOf(entry, "supportsReasoning") == false {
+		if jsondoc.Get(entry, "supportsReasoning") == false {
 			option.Efforts = []string{}
 		}
 		option.DefaultEffort = effort
@@ -235,7 +235,7 @@ func workbuddyBind(native map[string]string, binding map[string]any) error {
 		return &blockedError{message: "WORKBUDDY_CONFIG: configured native product configuration unavailable"}
 	}
 	// The desktop's configuration directory must not reach the standalone CLI.
-	objectOrEmpty(binding["environment"])[workbuddyConfigRoot.variable] = ""
+	jsondoc.Object(binding["environment"])[workbuddyConfigRoot.variable] = ""
 	return nil
 }
 
@@ -269,7 +269,7 @@ func workbuddyVerifySource(directory string, source any, services ExecutionServi
 	if err != nil {
 		return nil, err
 	}
-	if !proofcodec.ValuesEqual(source, observed) {
+	if !jsondoc.ValuesEqual(source, observed) {
 		return nil, &blockedError{message: "WORKBUDDY_BINDING: receipt differs from original native evidence"}
 	}
 	return submission, nil
@@ -326,12 +326,12 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 	if err != nil {
 		return nil, "", err
 	}
-	effort, _ := getOf(request, "reasoning_effort").(string)
+	effort, _ := jsondoc.Get(request, "reasoning_effort").(string)
 	continuation, err := workbuddyContinuationBinding(request)
 	if err != nil {
 		return nil, "", err
 	}
-	model := nativeSelectionString(getOf(request, "model"))
+	model := nativeSelectionString(jsondoc.Get(request, "model"))
 	identity, sessionFlag := continuation.Session, "--resume"
 	if identity == "" {
 		identity, err = host.NewSessionID()
@@ -358,7 +358,7 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 	if err != nil {
 		return nil, "", err
 	}
-	config, err := proofcodec.CanonicalBody(servers)
+	config, err := jsondoc.CanonicalBody(servers)
 	if err != nil {
 		return nil, "", err
 	}
@@ -369,7 +369,7 @@ func workbuddyArguments(request any, directory string, launch map[string]any, wo
 	argv := nativeArgv(runtimeLaunch, "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json")
 	argv = append(argv, nativeToolArguments(request, "AskUserForStructuredInput")...)
 	hookSettings := `{"disableAllHooks":true}`
-	if nativeCommands(request) && getOf(request, "engine") != nil {
+	if nativeCommands(request) && jsondoc.Get(request, "engine") != nil {
 		hookSettings, err = nativeWriteSettings(directory)
 		if err != nil {
 			return nil, "", err
@@ -408,7 +408,7 @@ func workbuddyCleanup(path string) error {
 }
 func workbuddyCheckSelection(request any, selection map[string]any) error {
 	for _, key := range []string{"model", "reasoning_effort"} {
-		requested, _ := getOf(request, key).(string)
+		requested, _ := jsondoc.Get(request, key).(string)
 		observed, _ := selection[key].(string)
 		if requested != "" && observed != "" && requested != observed {
 			return &blockedError{message: "WORKBUDDY_CONFIG: native " + key + " differs from requested selection"}
@@ -423,19 +423,19 @@ func workbuddyCheckSelection(request any, selection map[string]any) error {
 func workbuddySelection(request, event any) map[string]any {
 	selection := streamSelection(request, event)
 	if selection != nil && requestOption(request, "permission_mode") != "" {
-		selection["permission_mode"] = getOf(event, "permissionMode")
+		selection["permission_mode"] = jsondoc.Get(event, "permissionMode")
 	}
 	return selection
 }
 func workbuddyCheckResult(request, result any) error {
-	if getOf(result, "subtype") != "success" || textOf(getOf(result, "uuid")) == "" {
+	if jsondoc.Get(result, "subtype") != "success" || jsondoc.Text(jsondoc.Get(result, "uuid")) == "" {
 		return &blockedError{message: "WORKBUDDY_RESULT: successful native result UUID required"}
 	}
 	continuation, err := workbuddyContinuationBinding(request)
 	if err != nil {
 		return err
 	}
-	if continuation.Session != "" && (!continuation.matchesRequest(request, result) || getOf(result, "uuid") == continuation.PreviousResult) {
+	if continuation.Session != "" && (!continuation.matchesRequest(request, result) || jsondoc.Get(result, "uuid") == continuation.PreviousResult) {
 		return &blockedError{message: "WORKBUDDY_RESULT: terminal result does not identify the new continuation input"}
 	}
 	return nil
@@ -448,18 +448,18 @@ func workbuddyRepeatedInit(initial, message map[string]any) bool {
 	first, repeated := maps.Clone(initial), maps.Clone(message)
 	delete(first, "__timestamp")
 	delete(repeated, "__timestamp")
-	return proofcodec.ValuesEqual(first, repeated)
+	return jsondoc.ValuesEqual(first, repeated)
 }
 
 func workbuddyCheckMessage(message any) error {
-	if getOf(message, "type") != "assistant" {
+	if jsondoc.Get(message, "type") != "assistant" {
 		return nil
 	}
-	content := listOf(getOf(getOf(message, "message"), "content"))
-	if len(content) != 1 || getOf(content[0], "type") != "text" {
+	content := jsondoc.List(jsondoc.Get(jsondoc.Get(message, "message"), "content"))
+	if len(content) != 1 || jsondoc.Get(content[0], "type") != "text" {
 		return nil
 	}
-	text, _ := getOf(content[0], "text").(string)
+	text, _ := jsondoc.Get(content[0], "text").(string)
 	if text == "Authentication required. Please use /login command to sign in to your account" || text == "Authentication failed. Please use /login command to sign in to your account" {
 		return &blockedError{message: "WORKBUDDY_AUTH: " + text}
 	}
@@ -480,13 +480,13 @@ func workbuddyInvocationCleanup(directory string) error {
 	}
 	// The runner releases cwd before its supervisor records a successful exit.
 	// Rereading that job can never remove the same session's later workspace.
-	if getOf(request, "engine") != nil {
+	if jsondoc.Get(request, "engine") != nil {
 		exit, err := readJSONFile(filepath.Join(directory, "exit.json"))
-		if err == nil && proofcodec.ValuesEqual(getOf(exit, "exit_code"), 0) {
+		if err == nil && jsondoc.ValuesEqual(jsondoc.Get(exit, "exit_code"), 0) {
 			return nil
 		}
 	}
-	return workbuddyCleanup(textOf(getOf(source, "nativeWorkspace")))
+	return workbuddyCleanup(jsondoc.Text(jsondoc.Get(source, "nativeWorkspace")))
 }
 
 // The print UUID is the SDK item ID. The original session's usage keeps the
@@ -494,16 +494,16 @@ func workbuddyInvocationCleanup(directory string) error {
 func workbuddyUsageTranscript(directory string, request map[string]any, identity string, assistantIDs []string) (string, error) {
 	path := filepath.Join(directory, "native-usage.json")
 	if source, err := readJSONFile(filepath.Join(directory, "source.json")); err == nil {
-		if getOf(source, "identity") != identity {
+		if jsondoc.Get(source, "identity") != identity {
 			return "", fmt.Errorf("WorkBuddy published usage differs from its original session")
 		}
 		if _, err := verifyNativeSourceFiles(directory, source, "workbuddy"); err != nil {
 			return "", err
 		}
-		if reason, _ := getOf(getOf(source, "usage_evidence"), "unavailableReason").(string); getOf(source, "transcript") == nil && reason != "" {
+		if reason, _ := jsondoc.Get(jsondoc.Get(source, "usage_evidence"), "unavailableReason").(string); jsondoc.Get(source, "transcript") == nil && reason != "" {
 			return "", fmt.Errorf("%s", reason)
 		}
-		if getOf(source, "transcript") != path {
+		if jsondoc.Get(source, "transcript") != path {
 			return "", fmt.Errorf("WorkBuddy published usage differs from its original session")
 		}
 		return path, nil
@@ -558,14 +558,14 @@ func workbuddyUsageTranscript(directory string, request map[string]any, identity
 	for {
 		line, readErr := readNativeLine(reader)
 		if line != "" {
-			raw, err := decodeNativeJSON([]byte(line))
+			raw, err := jsondoc.Decode([]byte(line))
 			if err != nil {
 				return "", err
 			}
-			item := objectOrEmpty(raw)
-			id := textOf(item["id"])
+			item := jsondoc.Object(raw)
+			id := jsondoc.Text(item["id"])
 			if _, selected := wanted[id]; selected {
-				data := objectOrEmpty(item["providerData"])
+				data := jsondoc.Object(item["providerData"])
 				if usage, ok := data["usage"].(map[string]any); ok {
 					wanted[id] = true
 					values := map[string]any{"usage": workbuddyUsageFields(usage)}
@@ -600,13 +600,13 @@ func workbuddyUsageSource(directory, identity string, request any) (string, erro
 		return "", err
 	}
 	if continuation.Session != "" {
-		return workbuddyUsageTranscript(directory, objectOrEmpty(request), identity, nil)
+		return workbuddyUsageTranscript(directory, jsondoc.Object(request), identity, nil)
 	}
 	ids, err := workbuddyAssistantIDs(directory, request, identity, continuation)
 	if err != nil {
 		return "", err
 	}
-	return workbuddyUsageTranscript(directory, objectOrEmpty(request), identity, ids)
+	return workbuddyUsageTranscript(directory, jsondoc.Object(request), identity, ids)
 }
 
 func workbuddyAssistantIDs(directory string, request any, identity string, continuation workbuddyContinuation) ([]string, error) {
@@ -615,11 +615,11 @@ func workbuddyAssistantIDs(directory string, request any, identity string, conti
 		if streamSubagent(event) {
 			return nil
 		}
-		if session := nativeSelectionString(getOf(event, "session_id")); session != "" && session != identity {
+		if session := nativeSelectionString(jsondoc.Get(event, "session_id")); session != "" && session != identity {
 			return fmt.Errorf("WorkBuddy usage stream contains another session")
 		}
-		if getOf(event, "type") == "assistant" && (continuation.Session == "" || continuation.matchesRequest(request, event)) {
-			ids = append(ids, nativeSelectionString(getOf(event, "uuid")))
+		if jsondoc.Get(event, "type") == "assistant" && (continuation.Session == "" || continuation.matchesRequest(request, event)) {
+			ids = append(ids, nativeSelectionString(jsondoc.Get(event, "uuid")))
 		}
 		return nil
 	})
@@ -633,7 +633,7 @@ func workbuddyUsageFields(value map[string]any) map[string]any {
 			if items, ok := details.([]any); ok {
 				filtered := []any{}
 				for _, item := range items {
-					filtered = append(filtered, nativePickParams(objectOrEmpty(item), "cached_tokens"))
+					filtered = append(filtered, nativePickParams(jsondoc.Object(item), "cached_tokens"))
 				}
 				result[key] = filtered
 			} else if item, ok := details.(map[string]any); ok {

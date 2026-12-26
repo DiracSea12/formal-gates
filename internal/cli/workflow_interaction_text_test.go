@@ -14,8 +14,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 // workflowConsumptionText is what the conversation that owns a run reads after
@@ -454,7 +454,7 @@ func TestNativeQuestionTerminalFieldsPreserveOriginalChoice(t *testing.T) {
 	}
 	var output bytes.Buffer
 	keyboard := interactionKeyboard("2\n")
-	form := harness.Form{Message: "original question", RequestedSchema: map[string]any{
+	form := mcp.Form{Message: "original question", RequestedSchema: map[string]any{
 		"title": "original title",
 		"properties": map[string]any{"choice": map[string]any{
 			"type": "string", "title": "original field", "oneOf": []any{
@@ -522,7 +522,7 @@ func TestWorkflowControlLabelsRetainCustomMeaningAndEnums(t *testing.T) {
 		calls := 0
 		streams := IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: func(value any) error {
 			calls++
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			choice := form.RequestedSchema["properties"].(map[string]any)["choice"].(map[string]any)
 			title, _, _ := strings.Cut(form.Message, "\n")
 			if !reflect.DeepEqual(choice["enum"], []string{"approve", "waive", "decline"}) || !reflect.DeepEqual(choice["enumNames"], []string{options[0].Label, options[1].Label, options[2].Label}) || choice["default"] != nil || title != workflowControlTitle(control) {
@@ -552,7 +552,7 @@ func TestWorkflowControlLabelsRetainCustomMeaningAndEnums(t *testing.T) {
 			t.Fatal("display label changed actual semantic choice", got)
 		}
 		streams := IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: func(value any) error {
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			if form.RequestedSchema["properties"].(map[string]any)["choice"] != nil {
 				t.Fatal("binary decision regained a choice field", form)
 			}
@@ -604,7 +604,7 @@ func TestWorkflowControlBinaryAskUsesNativeAcceptAndDecline(t *testing.T) {
 			run.PendingRequirementAsk = &run.PendingAsks[0]
 		}
 		streams := IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: func(value any) error {
-			form := value.(*harness.Form)
+			form := value.(*mcp.Form)
 			properties := form.RequestedSchema["properties"].(map[string]any)
 			title, _, _ := strings.Cut(form.Message, "\n")
 			if _, ok := properties["reason"]; !ok || len(properties) != 1 || len(form.RequestedSchema["required"].([]string)) != 0 || len(form.Questions) != 0 || title != item.title {
@@ -650,7 +650,7 @@ func TestReviewPresentationPreservesProblemMarkdownWithoutOriginalReportDump(t *
 
 func TestNativeControlRejectsMissingRequiredReason(t *testing.T) {
 	for _, reason := range []string{"", "  "} {
-		form := harness.Form{RequestedSchema: map[string]any{"properties": map[string]any{
+		form := mcp.Form{RequestedSchema: map[string]any{"properties": map[string]any{
 			"choice": map[string]any{"type": "string", "title": "本次操作", "enum": []string{"approve"}, "enumNames": []string{"授权本次处理"}},
 			"reason": map[string]any{"type": "string", "title": "决定理由"},
 			"remedy": map[string]any{"type": "string", "title": "后续措施"},
@@ -658,7 +658,7 @@ func TestNativeControlRejectsMissingRequiredReason(t *testing.T) {
 		calls := 0
 		err := readWorkflowNativeControlForm(func(value any) error {
 			calls++
-			page := value.(*harness.Form)
+			page := value.(*mcp.Form)
 			if _, ok := page.RequestedSchema["properties"].(map[string]any)["remedy"]; !ok {
 				t.Fatal("decision fields were split across forms")
 			}
@@ -673,7 +673,7 @@ func TestNativeControlRejectsMissingRequiredReason(t *testing.T) {
 
 func TestWorkflowConfirmationPreservesMessageAndOneOptionalNote(t *testing.T) {
 	const message = "当前决定\n\n原因和影响范围"
-	form := harness.ConfirmationForm(message)
+	form := mcp.ConfirmationForm(message)
 	if form.Message != message || len(form.Questions) != 0 || len(form.RequestedSchema["properties"].(map[string]any)) != 1 || len(form.RequestedSchema["required"].([]string)) != 0 {
 		t.Fatal(form)
 	}

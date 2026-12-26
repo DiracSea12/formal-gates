@@ -9,12 +9,12 @@ import (
 
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func codexToolDeclarationDigest(declarations any) (string, error) {
-	body, err := proofcodec.CanonicalBody(declarations)
+	body, err := jsondoc.CanonicalBody(declarations)
 	if err != nil {
 		return "", err
 	}
@@ -22,12 +22,12 @@ func codexToolDeclarationDigest(declarations any) (string, error) {
 }
 
 func codexContinuationBinding(request any) (map[string]any, error) {
-	handle := getOf(request, "continuation")
+	handle := jsondoc.Get(request, "continuation")
 	if handle == nil {
 		return nil, nil
 	}
-	value := objectOrEmpty(getOf(handle, "payload"))
-	if getOf(getOf(request, "engine"), "execution") == nil || nativeSelectionString(getOf(request, "sourceResult")) == "" || getOf(handle, "provider") != host.Codex || nativeSelectionString(value["threadId"]) == "" || nativeSelectionString(value["toolsDigest"]) == "" {
+	value := jsondoc.Object(jsondoc.Get(handle, "payload"))
+	if jsondoc.Get(jsondoc.Get(request, "engine"), "execution") == nil || nativeSelectionString(jsondoc.Get(request, "sourceResult")) == "" || jsondoc.Get(handle, "provider") != host.Codex || nativeSelectionString(value["threadId"]) == "" || nativeSelectionString(value["toolsDigest"]) == "" {
 		return nil, &blockedError{message: "CODEX_BINDING: continuation requires its original thread and tool declarations"}
 	}
 	return value, nil
@@ -44,7 +44,7 @@ func codexContinuationEvidence(directory, identity string) (workflow.NativeHandl
 	if err != nil {
 		return workflow.NativeHandle{}, err
 	}
-	if getOf(source, "threadId") != identity {
+	if jsondoc.Get(source, "threadId") != identity {
 		return workflow.NativeHandle{}, &blockedError{message: "CODEX_BINDING: continuation differs from the verified original thread"}
 	}
 	previous, err := codexContinuationBinding(request)
@@ -53,8 +53,8 @@ func codexContinuationEvidence(directory, identity string) (workflow.NativeHandl
 	}
 	digest := nativeSelectionString(previous["toolsDigest"])
 	if previous == nil {
-		declarations := getOf(getOf(source, "thread_request"), "dynamicTools")
-		if len(listOf(declarations)) == 0 {
+		declarations := jsondoc.Get(jsondoc.Get(source, "thread_request"), "dynamicTools")
+		if len(jsondoc.List(declarations)) == 0 {
 			return workflow.NativeHandle{}, &blockedError{message: "CODEX_BINDING: original thread did not record its dynamic tool declarations"}
 		}
 		digest, err = codexToolDeclarationDigest(declarations)
@@ -62,12 +62,12 @@ func codexContinuationEvidence(directory, identity string) (workflow.NativeHandl
 			return workflow.NativeHandle{}, err
 		}
 	}
-	configuration := getOf(source, "configuration")
+	configuration := jsondoc.Get(source, "configuration")
 	policy := map[string]any{}
 	for _, key := range []string{"approvalPolicy", "approvalsReviewer", "runtimeWorkspaceRoots", "model", "modelProvider", "sandbox", "activePermissionProfile"} {
-		policy[key] = getOf(configuration, key)
+		policy[key] = jsondoc.Get(configuration, key)
 	}
-	body, err := json.Marshal(map[string]any{"threadId": identity, "toolsDigest": digest, "readOnly": getOf(request, "read_only"), "policy": policy})
+	body, err := json.Marshal(map[string]any{"threadId": identity, "toolsDigest": digest, "readOnly": jsondoc.Get(request, "read_only"), "policy": policy})
 	return workflow.NativeHandle{Provider: host.Codex, Payload: body}, err
 }
 
@@ -79,18 +79,18 @@ func codexVerifyContinuation(request, configuration any, thread string) error {
 	if continuation["threadId"] != thread {
 		return &blockedError{message: "CODEX_BINDING: resume did not return the original thread"}
 	}
-	readOnly, originalReadOnly := getOf(request, "read_only"), continuation["readOnly"]
+	readOnly, originalReadOnly := jsondoc.Get(request, "read_only"), continuation["readOnly"]
 	if readOnly != originalReadOnly && (originalReadOnly != true || readOnly != false) {
 		return &blockedError{message: "CODEX_BINDING: continuation differs from the original role"}
 	}
-	profile := nativeBindingEnvironment(getOf(request, "binding"))["CODEX_PERMISSION_PROFILE"]
+	profile := nativeBindingEnvironment(jsondoc.Get(request, "binding"))["CODEX_PERMISSION_PROFILE"]
 	roleUnlocked := originalReadOnly == true && readOnly == false && profile != ""
-	policy := objectOrEmpty(continuation["policy"])
+	policy := jsondoc.Object(continuation["policy"])
 	for key, original := range policy {
 		if (key == "sandbox" || key == "activePermissionProfile") && roleUnlocked {
 			continue
 		}
-		if !proofcodec.ValuesEqual(original, getOf(configuration, key)) {
+		if !jsondoc.ValuesEqual(original, jsondoc.Get(configuration, key)) {
 			return &blockedError{message: "CODEX_CONFIG: resumed thread differs in " + key}
 		}
 	}
@@ -102,11 +102,11 @@ func codexExecutionUsage(directory string, transcript []byte, sample func(string
 	if err != nil {
 		return host.Usage{}, err
 	}
-	source, err := decodeNativeJSON(body)
+	source, err := jsondoc.Decode(body)
 	if err != nil {
 		return host.Usage{}, err
 	}
-	thread := nativeSelectionString(getOf(source, "threadId"))
+	thread := nativeSelectionString(jsondoc.Get(source, "threadId"))
 	if thread == "" {
 		return host.Usage{}, fmt.Errorf("Codex usage has no original native thread")
 	}
@@ -116,7 +116,7 @@ func codexExecutionUsage(directory string, transcript []byte, sample func(string
 	}
 	_, evidence, err := parseCodexTurnJournal(source, newCodexReadProof(directory, source, sample), func(handle func(any) error) error {
 		return forEachEventLineReader(bytes.NewReader(journal), func(line string) error {
-			frame, err := decodeNativeJSON([]byte(line))
+			frame, err := jsondoc.Decode([]byte(line))
 			if err != nil {
 				return err
 			}

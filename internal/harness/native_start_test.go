@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // A host failure before any session identity restarts the same job; the
@@ -118,7 +118,7 @@ func TestACPEndTurnCountsOnlyModelExecutionFailures(t *testing.T) {
 		directory := t.TempDir()
 		writeNativeError(directory, &nativeInvocationError{err}, &bytes.Buffer{})
 		record, readErr := readJSONFile(filepath.Join(directory, "native-error.json"))
-		if readErr != nil || getOf(record, "failure_class") != string(class) || getOf(record, "error") != "RuntimeBlocked: DEVIN_STOP: "+reason {
+		if readErr != nil || jsondoc.Get(record, "failure_class") != string(class) || jsondoc.Get(record, "error") != "RuntimeBlocked: DEVIN_STOP: "+reason {
 			t.Fatalf("failure record = %v %v", record, readErr)
 		}
 	}
@@ -194,7 +194,7 @@ func TestACPTurnReportsMalformedOutputAsModelFailure(t *testing.T) {
 		}
 		writeNativeError(directory, &nativeInvocationError{err}, &bytes.Buffer{})
 		record, err := readJSONFile(filepath.Join(directory, "native-error.json"))
-		if err != nil || getOf(record, "model_output") != malformed || getOf(record, "failure_class") != "AGENT_RECOVERABLE_SEMANTIC_ERROR" {
+		if err != nil || jsondoc.Get(record, "model_output") != malformed || jsondoc.Get(record, "failure_class") != "AGENT_RECOVERABLE_SEMANTIC_ERROR" {
 			t.Fatalf("failure record = %v %v", record, err)
 		}
 	}
@@ -380,7 +380,7 @@ func TestExecuteNativeKeepsTransportFailureDespiteHistoricalHostLog(t *testing.T
 	}
 	writeNativeError(directory, &nativeInvocationError{err}, &bytes.Buffer{})
 	record, readErr := readJSONFile(filepath.Join(directory, "native-error.json"))
-	if readErr != nil || getOf(record, "model_output") != nil || getOf(record, "failure_class") != "USER_ACTION_REQUIRED" || !strings.Contains(textOf(getOf(record, "error")), cause) {
+	if readErr != nil || jsondoc.Get(record, "model_output") != nil || jsondoc.Get(record, "failure_class") != "USER_ACTION_REQUIRED" || !strings.Contains(jsondoc.Text(jsondoc.Get(record, "error")), cause) {
 		t.Fatalf("historical log changed the failure class or lost its diagnostic: %v %v", record, readErr)
 	}
 }
@@ -431,7 +431,7 @@ func TestModelOutputFailureFromFailedStreamResult(t *testing.T) {
 					map[string]any{"type": "system", "subtype": "init", "session_id": "stream-session", "cwd": root},
 					map[string]any{"type": "result", "session_id": session, "is_error": true, "errors": []any{"tool input is invalid JSON"}},
 				} {
-					line, err := proofcodec.CanonicalBody(event)
+					line, err := jsondoc.CanonicalBody(event)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -475,7 +475,7 @@ func TestModelOutputFailureFromCursorResult(t *testing.T) {
 			map[string]any{"type": "system", "subtype": "init", "session_id": session, "cwd": root, "model": "native-model"},
 			map[string]any{"type": "result", "session_id": session, "request_id": "original-request", "subtype": "error", "is_error": true, "errors": []any{"tool input is invalid JSON"}},
 		} {
-			line, err := proofcodec.CanonicalBody(event)
+			line, err := jsondoc.CanonicalBody(event)
 			if err != nil {
 				t.Fatal(err)
 			}

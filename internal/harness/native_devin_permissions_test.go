@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/commandline"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func devinPermissionFixture(t *testing.T, handler string, readOnly bool) (string, string, string) {
@@ -26,10 +26,10 @@ func devinPermissionFixture(t *testing.T, handler string, readOnly bool) (string
 	if err != nil {
 		t.Fatal(err)
 	}
-	objectOrEmpty(request)["provider"] = "devin"
-	objectOrEmpty(request)["options"] = map[string]any{"permission_mode": "bypass"}
-	objectOrEmpty(request)["read_only"] = readOnly
-	path := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+	jsondoc.Object(request)["provider"] = "devin"
+	jsondoc.Object(request)["options"] = map[string]any{"permission_mode": "bypass"}
+	jsondoc.Object(request)["read_only"] = readOnly
+	path := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func devinPermissionFixture(t *testing.T, handler string, readOnly bool) (string
 	if err != nil {
 		t.Fatal(err)
 	}
-	return directory, workspace, textOf(server["name"])
+	return directory, workspace, jsondoc.Text(server["name"])
 }
 
 func devinPermissionInput(tool string, input map[string]any) map[string]any {
@@ -110,7 +110,7 @@ func TestDevinHookUsesActualServerAndRole(t *testing.T) {
 						return worker.WorkspaceAccess{Release: func() { admitted = false }}, nil
 					},
 					RecordToolWrite: func(job string, request, value map[string]any) error {
-						if !admitted || job != directory || request["provider"] != "devin" || value["cwd"] != resolveNativePath(workspace) || value["tool_name"] != input.tool || !proofcodec.ValuesEqual(value["tool_input"], input.args) || value["tool_use_id"] != "mcp_call_tool:0#original-call" {
+						if !admitted || job != directory || request["provider"] != "devin" || value["cwd"] != resolveNativePath(workspace) || value["tool_name"] != input.tool || !jsondoc.ValuesEqual(value["tool_input"], input.args) || value["tool_use_id"] != "mcp_call_tool:0#original-call" {
 							t.Fatal("write observer lost original hook facts", value)
 						}
 						recorded = true
@@ -126,7 +126,7 @@ func TestDevinHookUsesActualServerAndRole(t *testing.T) {
 						if code != 0 || strings.TrimSpace(out.String()) != "{}" || errout.Len() != 0 {
 							t.Fatalf("qualified tool %s did not retain native permission decision: %d %s %s", input.tool, code, &out, &errout)
 						}
-					} else if code != 2 || getOf(decodeTestJSON(t, out.String()), "decision") != "block" {
+					} else if code != 2 || jsondoc.Get(decodeTestJSON(t, out.String()), "decision") != "block" {
 						t.Fatalf("tool %s was not blocked natively: %d %s %s", input.tool, code, &out, &errout)
 					}
 					if admitted || recorded != input.recorded {
@@ -158,7 +158,7 @@ func TestDevinHookBlocksUnavailableAdmissionAndWriteObservation(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			body, _ := json.Marshal(test.payload)
 			var out, errout bytes.Buffer
-			if code := devinToolPermission([]string{directory, ""}, bytes.NewReader(body), &out, &errout, test.services); code != 2 || getOf(decodeTestJSON(t, out.String()), "decision") != "block" {
+			if code := devinToolPermission([]string{directory, ""}, bytes.NewReader(body), &out, &errout, test.services); code != 2 || jsondoc.Get(decodeTestJSON(t, out.String()), "decision") != "block" {
 				t.Fatalf("original hook failure was not a native block: %d %s %s", code, &out, &errout)
 			}
 		})
@@ -198,7 +198,7 @@ func TestDevinStandaloneCommandsFollowReadOnlyPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			delete(objectOrEmpty(request), "engine")
+			delete(jsondoc.Object(request), "engine")
 			if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestDevinStandaloneCommandsFollowReadOnlyPolicy(t *testing.T) {
 			var out, errout bytes.Buffer
 			code := RunCommand([]string{"devin-tool-permission", directory, "127.0.0.1:1"}, bytes.NewReader(payload), &out, &errout, ExecutionServices{})
 			if readOnly {
-				if code != 2 || getOf(decodeTestJSON(t, out.String()), "decision") != "block" {
+				if code != 2 || jsondoc.Get(decodeTestJSON(t, out.String()), "decision") != "block" {
 					t.Fatalf("standalone read-only command was admitted: %d %s %s", code, &out, &errout)
 				}
 			} else if code != 0 || strings.TrimSpace(out.String()) != "{}" || errout.Len() != 0 {
@@ -222,7 +222,7 @@ func TestDevinPermissionConfigLaunchesPluginCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(objectOrEmpty(request), "engine")
+	delete(jsondoc.Object(request), "engine")
 	if err := writeAtomicJSON(filepath.Join(directory, "native-request.json"), request); err != nil {
 		t.Fatal(err)
 	}
@@ -241,12 +241,12 @@ func TestDevinPermissionConfigLaunchesPluginCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	groups := listOf(getOf(getOf(config, "hooks"), "PreToolUse"))
-	if len(groups) != 1 || getOf(groups[0], "matcher") != "" || !proofcodec.ValuesEqual(getOf(config, "version"), 1) {
+	groups := jsondoc.List(jsondoc.Get(jsondoc.Get(config, "hooks"), "PreToolUse"))
+	if len(groups) != 1 || jsondoc.Get(groups[0], "matcher") != "" || !jsondoc.ValuesEqual(jsondoc.Get(config, "version"), 1) {
 		t.Fatal("native hook config malformed", config)
 	}
-	hooks := listOf(getOf(groups[0], "hooks"))
-	if len(hooks) != 1 || getOf(hooks[0], "type") != "command" || !proofcodec.ValuesEqual(getOf(hooks[0], "timeout"), 86400) {
+	hooks := jsondoc.List(jsondoc.Get(groups[0], "hooks"))
+	if len(hooks) != 1 || jsondoc.Get(hooks[0], "type") != "command" || !jsondoc.ValuesEqual(jsondoc.Get(hooks[0], "timeout"), 86400) {
 		t.Fatal("native command hook must preserve its 24-hour timeout", hooks)
 	}
 	for _, tool := range []string{"mcp__" + server + "__workspace", "mcp__unrelated__workspace"} {
@@ -260,12 +260,12 @@ func TestDevinPermissionConfigLaunchesPluginCommand(t *testing.T) {
 			if err != nil || strings.TrimSpace(string(output)) != "{}" {
 				t.Fatalf("plugin native hook failed: %s %v", output, err)
 			}
-		} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || getOf(decodeTestJSON(t, string(output)), "decision") != "block" {
+		} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || jsondoc.Get(decodeTestJSON(t, string(output)), "decision") != "block" {
 			t.Fatalf("plugin native hook did not block unrelated MCP: %s %v", output, err)
 		}
 	}
 	expected := commandline.QuoteArg(binary) + " harness devin-tool-permission " + commandline.QuoteArg(directory) + " " + commandline.QuoteArg(endpoint)
-	if getOf(hooks[0], "command") != expected {
+	if jsondoc.Get(hooks[0], "command") != expected {
 		t.Fatal("config did not reference original plugin command", expected, hooks)
 	}
 }
@@ -325,12 +325,12 @@ func TestDevinSelectedModeUsesOriginalReadbackAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(getOf(source, "selection"), "mode") != "bypass" {
+	if jsondoc.Get(jsondoc.Get(source, "selection"), "mode") != "bypass" {
 		t.Fatal("native mode readback missing", source)
 	}
 	for _, name := range []string{"identity.json", "native-source.json"} {
 		record, err := readJSONFile(filepath.Join(scenario.directory, name))
-		if err != nil || getOf(getOf(record, "selection"), "mode") != "bypass" {
+		if err != nil || jsondoc.Get(jsondoc.Get(record, "selection"), "mode") != "bypass" {
 			t.Fatal("native mode evidence not persisted", name, record, err)
 		}
 	}
@@ -341,7 +341,7 @@ func TestDevinSelectedModeUsesOriginalReadbackAndRecovery(t *testing.T) {
 	}
 	for range 2 {
 		recovered, err := devinNative.reconcile(scenario.directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-		if err != nil || !proofcodec.ValuesEqual(source, recovered) {
+		if err != nil || !jsondoc.ValuesEqual(source, recovered) {
 			t.Fatal("recovery changed original mode or result", recovered, err)
 		}
 	}
@@ -386,7 +386,7 @@ func TestDevinSelectedModeProbeReportsNativeModeWithoutPrompt(t *testing.T) {
 		request["probe"] = true
 	})
 	result, err := devinExecute(scenario.request, scenario.directory, true, ExecutionServices{})
-	if err != nil || getOf(getOf(result, "selection"), "mode") != "bypass" || getOf(result, "model_calls") != 0 {
+	if err != nil || jsondoc.Get(jsondoc.Get(result, "selection"), "mode") != "bypass" || jsondoc.Get(result, "model_calls") != 0 {
 		t.Fatal("probe did not retain original mode readback", result, err)
 	}
 	wire := readTestFile(t, scenario.echoPath)
@@ -437,7 +437,7 @@ func TestDevinBypassKeepsBusinessFormPendingForOriginalAnswer(t *testing.T) {
 			finished := false
 			cleanupNativePermissionPeer(t, scenario.directory, done, &finished)
 			pending := awaitRunnerQuestion(t, scenario.directory, done, &finished)
-			if getOf(pending, "method") != "elicitation/create" || getOf(pending, "request_id") != "original-business-form" || getOf(pending, "sessionId") != "d-1" || getOf(pending, "toolCallId") != "original-tool" || !proofcodec.ValuesEqual(getOf(pending, "requestId"), 72) {
+			if jsondoc.Get(pending, "method") != "elicitation/create" || jsondoc.Get(pending, "request_id") != "original-business-form" || jsondoc.Get(pending, "sessionId") != "d-1" || jsondoc.Get(pending, "toolCallId") != "original-tool" || !jsondoc.ValuesEqual(jsondoc.Get(pending, "requestId"), 72) {
 				t.Fatal("native mode changed original business identity", pending)
 			}
 			if strings.Contains(readTestFile(t, scenario.echoPath), `"id":"original-business-form"`) {
@@ -469,7 +469,7 @@ func TestDevinBypassKeepsBusinessFormPendingForOriginalAnswer(t *testing.T) {
 			wire := readTestFile(t, scenario.echoPath)
 			t.Logf("original business form protocol=%s", wire)
 			reply := devinFrameByID(t, wire, "original-business-form")
-			if getOf(getOf(reply, "result"), "action") != action {
+			if jsondoc.Get(jsondoc.Get(reply, "result"), "action") != action {
 				t.Fatal("native mode changed business answer", reply)
 			}
 			for range 2 {

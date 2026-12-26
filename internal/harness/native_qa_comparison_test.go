@@ -10,8 +10,8 @@ import (
 	"formal-gates/internal/engine/qa"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func qaComparisonInput(mode qa.ReviewKind) workflow.WorkerInput {
@@ -62,8 +62,8 @@ func TestNativeQAComparisonContextAndResultUseApprovedCaseNumbers(t *testing.T) 
 			}
 			readText := func(reference any, record int) string {
 				t.Helper()
-				ref := objectOrEmpty(reference)
-				if textOf(ref["section"]) == "" || intOf(ref["entry"]) == 0 || intOf(ref["record"]) != record {
+				ref := jsondoc.Object(reference)
+				if jsondoc.Text(ref["section"]) == "" || intOf(ref["entry"]) == 0 || intOf(ref["record"]) != record {
 					t.Fatalf("comparison did not identify its original stream receipt: %v", reference)
 				}
 				ref["action"] = "context"
@@ -71,7 +71,7 @@ func TestNativeQAComparisonContextAndResultUseApprovedCaseNumbers(t *testing.T) 
 				for {
 					page := nativeContextRPC(t, directory, ref)
 					body.WriteString(nativeContextText(page))
-					next := objectOrEmpty(page["next"])
+					next := jsondoc.Object(page["next"])
 					if len(next) == 0 {
 						return body.String()
 					}
@@ -84,9 +84,9 @@ func TestNativeQAComparisonContextAndResultUseApprovedCaseNumbers(t *testing.T) 
 				if strings.Contains(string(mustJSON(t, body)), "ECHO INPUT") {
 					t.Fatal("comparison replay inlined an original stream")
 				}
-				approved := listOf(getOf(body, "approvedCases"))
-				ops := listOf(getOf(body, "operations"))
-				if len(approved) != 1 || intOf(getOf(approved[0], "case")) != position || len(ops) != 1 {
+				approved := jsondoc.List(jsondoc.Get(body, "approvedCases"))
+				ops := jsondoc.List(jsondoc.Get(body, "operations"))
+				if len(approved) != 1 || intOf(jsondoc.Get(approved[0], "case")) != position || len(ops) != 1 {
 					t.Errorf("case %d did not publish its approved text and native operation together: %v", position, body)
 					continue
 				}
@@ -96,31 +96,31 @@ func TestNativeQAComparisonContextAndResultUseApprovedCaseNumbers(t *testing.T) 
 					fields["steps"], fields["preconditions"] = originalCase.Steps, originalCase.Preconditions
 				}
 				for key, want := range fields {
-					if getOf(approved[0], key) != want {
+					if jsondoc.Get(approved[0], key) != want {
 						t.Errorf("case %d %s differs from original value", position, key)
 					}
 				}
 				operation := fact.Operations[0]
-				evidence := getOf(ops[0], "evidence")
+				evidence := jsondoc.Get(ops[0], "evidence")
 				readOperation := func(value any) any {
-					recipe := objectOrEmpty(value)
+					recipe := jsondoc.Object(value)
 					if ref := recipe["stdin"]; ref != nil {
 						recipe["stdin"] = readText(ref, 1)
 					}
 					return recipe
 				}
-				if !proofcodec.ValuesEqual(readOperation(listOf(getOf(approved[0], "operations"))[0]), qaComparisonJSON(t, originalCase.Operations[0])) ||
-					!proofcodec.ValuesEqual(readOperation(getOf(ops[0], "operation")), qaComparisonJSON(t, operation.Parameters.QA.Operation)) ||
-					intOf(getOf(evidence, "exitCode")) != operation.Evidence.ExitCode ||
-					readText(getOf(evidence, "stdoutText"), 1) != operation.Evidence.StdoutText ||
-					readText(getOf(evidence, "stderrText"), 1) != operation.Evidence.StderrText {
+				if !jsondoc.ValuesEqual(readOperation(jsondoc.List(jsondoc.Get(approved[0], "operations"))[0]), qaComparisonJSON(t, originalCase.Operations[0])) ||
+					!jsondoc.ValuesEqual(readOperation(jsondoc.Get(ops[0], "operation")), qaComparisonJSON(t, operation.Parameters.QA.Operation)) ||
+					intOf(jsondoc.Get(evidence, "exitCode")) != operation.Evidence.ExitCode ||
+					readText(jsondoc.Get(evidence, "stdoutText"), 1) != operation.Evidence.StdoutText ||
+					readText(jsondoc.Get(evidence, "stderrText"), 1) != operation.Evidence.StderrText {
 					t.Errorf("case %d native operation or observed values differ from its receipt", position)
 				}
 			}
 
 			const judged = `{"records":[{"case":2,"comparison":"Invalid request exited 2 with the expected validation error","result":"EXECUTED_PASS"},{"case":1,"comparison":"Valid request exited 0 but only queued the request","result":"EXECUTED_FAIL"}]}`
 			for range 2 {
-				if reply := semanticAdmissionCall(t, directory, judged); getOf(reply, "isError") != false {
+				if reply := semanticAdmissionCall(t, directory, judged); jsondoc.Get(reply, "isError") != false {
 					t.Fatalf("the issued cases did not accept or replay its comparison: %v", reply)
 				}
 			}
@@ -171,7 +171,7 @@ func qaComparisonJSON(t *testing.T, operation qa.Operation) any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	value, err := decodeNativeJSON(raw)
+	value, err := jsondoc.Decode(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,12 +210,12 @@ func TestQAComparisonStreamKeepsManifestPositionAfterCheckpoint(t *testing.T) {
 	fact := func(number int) (any, map[string]any) {
 		t.Helper()
 		reply := call(map[string]any{"section": "facts", "entry": number})
-		row, err := decodeNativeJSON([]byte(nativeContextBody(t, reply.(map[string]any), "facts", number)))
+		row, err := jsondoc.Decode([]byte(nativeContextBody(t, reply.(map[string]any), "facts", number)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		op := listOf(getOf(row, "operations"))[0]
-		return getOf(listOf(getOf(row, "approvedCases"))[0], "case"), objectOrEmpty(getOf(getOf(op, "evidence"), "stdoutText"))
+		op := jsondoc.List(jsondoc.Get(row, "operations"))[0]
+		return jsondoc.Get(jsondoc.List(jsondoc.Get(row, "approvedCases"))[0], "case"), jsondoc.Object(jsondoc.Get(jsondoc.Get(op, "evidence"), "stdoutText"))
 	}
 	before, issued := fact(1)
 	if intOf(before) != 1 || intOf(issued["entry"]) != 1 || intOf(issued["record"]) != 1 {
@@ -223,11 +223,11 @@ func TestQAComparisonStreamKeepsManifestPositionAfterCheckpoint(t *testing.T) {
 	}
 	input.Validation.PendingCases = []string{"accept"}
 	after, current := fact(1)
-	if intOf(after) != 1 || !proofcodec.ValuesEqual(issued, current) {
+	if intOf(after) != 1 || !jsondoc.ValuesEqual(issued, current) {
 		t.Fatal("completion of a separate case changed the remaining receipt reference", after, issued, current)
 	}
 	reply := call(issued)
-	if got := strings.Join(getOf(reply, "lines").([]string), ""); got != input.Validation.ExecutionFacts[1].Operations[0].Evidence.StdoutText {
+	if got := strings.Join(jsondoc.Get(reply, "lines").([]string), ""); got != input.Validation.ExecutionFacts[1].Operations[0].Evidence.StdoutText {
 		t.Fatal("original stream reference returned a different case's actual bytes", got)
 	}
 }
@@ -254,8 +254,8 @@ func TestQAComparisonRejectsIncompleteObjectsBeforePublishing(t *testing.T) {
 					return ""
 				}
 				reply := semanticAdmissionCall(t, directory, body)
-				if getOf(reply, "isError") == true {
-					return textOf(getOf(listOf(getOf(reply, "content"))[0], "text"))
+				if jsondoc.Get(reply, "isError") == true {
+					return jsondoc.Text(jsondoc.Get(jsondoc.List(jsondoc.Get(reply, "content"))[0], "text"))
 				}
 				return ""
 			}

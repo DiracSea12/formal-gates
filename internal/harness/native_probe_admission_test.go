@@ -17,6 +17,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func engineOwnedProbeWorkspace(t *testing.T) string {
@@ -136,11 +137,11 @@ func TestNativeProbeDoesNotEnterWorkspaceExecutionAdmission(t *testing.T) {
 		return harnessDependencies().AdmitWorkspaceExecution(directory, request)
 	}}
 	result, err := runNativeJob(directory, services)
-	if err != nil || getOf(result, "model_calls") != 0 || admissions != 0 {
+	if err != nil || jsondoc.Get(result, "model_calls") != 0 || admissions != 0 {
 		t.Fatalf("probe entered workspace execution: result=%v admissions=%d error=%v", result, admissions, err)
 	}
 	frames := strings.Split(strings.TrimSpace(readTestFile(t, echo)), "\n")
-	if len(frames) != 2 || getOf(decodeTestJSON(t, frames[0]), "method") != "initialize" || getOf(decodeTestJSON(t, frames[1]), "method") != "session/new" {
+	if len(frames) != 2 || jsondoc.Get(decodeTestJSON(t, frames[0]), "method") != "initialize" || jsondoc.Get(decodeTestJSON(t, frames[1]), "method") != "session/new" {
 		t.Fatalf("probe issued work beyond its original metadata protocol: %v", frames)
 	}
 	for _, name := range []string{"source.json", "native-source.json", "answer.json", "mcp-config.json", "devin-config.json"} {

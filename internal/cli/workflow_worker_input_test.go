@@ -20,6 +20,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -50,9 +51,9 @@ func connectWorkerInput(t *testing.T, root string, streams IO, capabilities map[
 	done := make(chan int, 1)
 	go func() {
 		defer writer.Close()
-		done <- harness.ServeToolsWithContext(ctx, input, writer, &diagnostics, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		done <- mcp.ServeToolsWithContext(ctx, input, writer, &diagnostics, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			current := streams
-			caller, _ := harness.NativeCall(callCtx)
+			caller, _ := mcp.NativeCall(callCtx)
 			current.Context, current.nativeCall, current.nativeTool, current.nativeArguments = callCtx, &caller, name, raw
 			return callConfirmationTool(name, raw, current, confirm, root, "")
 		}, nil, nil)
@@ -133,7 +134,7 @@ const (
 
 // presentWorkerInput waits for the held question, shows its body in the
 // controlling conversation and then lets that conversation answer the form.
-func presentWorkerInput(t *testing.T, f *app.Application, root string, streams IO, wantBody []string, reply func(*harness.Form)) bool {
+func presentWorkerInput(t *testing.T, f *app.Application, root string, streams IO, wantBody []string, reply func(*mcp.Form)) bool {
 	t.Helper()
 	run, err := f.Show()
 	if err != nil {
@@ -145,7 +146,7 @@ func presentWorkerInput(t *testing.T, f *app.Application, root string, streams I
 		if !shown {
 			t.Fatal("正文进入主对话前打开了表单")
 		}
-		form := value.(*harness.Form)
+		form := value.(*mcp.Form)
 		if form.Message != workerInputFormMessage {
 			t.Fatal("原生表单携带了正文", form.Message)
 		}
@@ -179,8 +180,8 @@ func presentWorkerInput(t *testing.T, f *app.Application, root string, streams I
 	return changed
 }
 
-func originalWorkerReply(question, note string, position int) func(*harness.Form) {
-	return func(form *harness.Form) {
+func originalWorkerReply(question, note string, position int) func(*mcp.Form) {
+	return func(form *mcp.Form) {
 		form.RequestID, form.Action, form.HostAction = "form-"+question, "accept", "accept"
 		form.Content, _ = json.Marshal(map[string]string{question: []string{"North dock " + question, "Blue box " + question}[position], "note": note})
 		form.RawContent = form.Content
@@ -269,7 +270,7 @@ func TestWorkerInputOriginalMCPRoundTrip(t *testing.T) {
 			}
 			Result struct {
 				IsError bool
-				Form    harness.Form
+				Form    mcp.Form
 			}
 		}
 		if err := json.Unmarshal(scan.Bytes(), &receipt); err != nil {
@@ -401,7 +402,7 @@ func TestWorkerInputRejectsNonObjectFieldBeforeElicitation(t *testing.T) {
 	fields["path"] = map[string]any{"type": "string", "title": "路径"}
 	connection.call(t, "corrected", "input", op, ref, input)
 	answer := map[string]any{"action": "accept", "content": map[string]any{"path": "docs"}}
-	presentWorkerInput(t, f, root, streams, []string{"请输入路径"}, func(form *harness.Form) {
+	presentWorkerInput(t, f, root, streams, []string{"请输入路径"}, func(form *mcp.Form) {
 		if !reflect.DeepEqual(form.RequestedSchema["properties"], fields) {
 			t.Fatal("更正后的原字段未交给宿主", form.RequestedSchema)
 		}
@@ -427,7 +428,7 @@ func TestWorkerInputUnansweredCallsReuseOriginalExecution(t *testing.T) {
 				waitWorkerInputPending(t, op)
 				connection.send(t, map[string]any{"method": "notifications/cancelled", "params": map[string]any{"requestId": "unanswered"}})
 			default:
-				presentWorkerInput(t, f, root, streams, nil, func(form *harness.Form) {
+				presentWorkerInput(t, f, root, streams, nil, func(form *mcp.Form) {
 					originalWorkerReply("original", "  未采纳原话  ", 0)(form)
 					form.Action, form.HostAction = action, action
 				})
@@ -471,7 +472,7 @@ func TestDismissedWorkerInputReopensForItsOriginalCall(t *testing.T) {
 	connection := connectWorkerInput(t, root, streams, map[string]any{})
 	connection.call(t, "unanswered", "input", op, ref, originalWorkerInput("original"))
 	var material string
-	dismiss := func(form *harness.Form) {
+	dismiss := func(form *mcp.Form) {
 		if material == "" {
 			material = form.RequestMaterial
 		}
@@ -508,7 +509,7 @@ func TestDismissedWorkerInputReopensForItsOriginalCall(t *testing.T) {
 		t.Fatal("子代理重新打开了交给主会话的提问")
 	}
 	note := "  本人原备注\n第二行  "
-	for i, reply := range []func(*harness.Form){dismiss, originalWorkerReply("original", note, 1)} {
+	for i, reply := range []func(*mcp.Form){dismiss, originalWorkerReply("original", note, 1)} {
 		closed, err := harness.DismissedNativeForms(runDir)
 		if err != nil || len(closed) != 1 || material == "" || closed[0].RequestMaterial != material || closed[0].ReopenCount != i {
 			t.Fatal("未保留唯一关闭的原问题、材料和重开次数", i, closed, err)
@@ -538,7 +539,7 @@ func TestWorkerInputStoppedCallerRejectsLateAnswer(t *testing.T) {
 	connection.result(t, "foreign", true)
 	before := nativeConsumerState(t, f)
 	connection.call(t, "stopped", "input", op, ref, originalWorkerInput("late"))
-	presentWorkerInput(t, f, root, streams, nil, func(form *harness.Form) {
+	presentWorkerInput(t, f, root, streams, nil, func(form *mcp.Form) {
 		nativeConsumerRecord(t, ref.Transcript, map[string]any{"type": "event_msg", "payload": map[string]any{"type": "task_complete", "turn_id": "input-turn"}})
 		originalWorkerReply("late", "  迟到原话  ", 1)(form)
 	})
@@ -551,7 +552,7 @@ func TestWorkerInputStoppedCallerRejectsLateAnswer(t *testing.T) {
 		Result struct {
 			IsError bool
 			Value   any
-			Form    harness.Form
+			Form    mcp.Form
 		}
 	}
 	if err != nil || json.Unmarshal(body, &receipt) != nil || !receipt.Result.IsError || receipt.Result.Value != nil || string(receipt.Result.Form.Content) != "null" || !strings.Contains(string(receipt.Result.Form.UnacceptedContent), "迟到原话") {

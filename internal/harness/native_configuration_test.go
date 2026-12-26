@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 	"formal-gates/internal/validate/nativefixture"
 )
@@ -45,7 +46,7 @@ func TestNativeStandaloneCLIPrecedesEditorExtension(t *testing.T) {
 			}
 			t.Setenv("PATH", tc.bundle)
 			binding, err := NativeBinding(tc.provider, frozen.Values)
-			if err != nil || getOf(getOf(binding, "launch"), "executable") != cli {
+			if err != nil || jsondoc.Get(jsondoc.Get(binding, "launch"), "executable") != cli {
 				t.Fatalf("frozen standalone selection = %v, %v", binding, err)
 			}
 			if err := os.Remove(cli); err != nil {
@@ -101,13 +102,13 @@ func TestConfiguredPlatformPathsStayScopedToTheirOwnBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if getOf(getOf(binding, "launch"), "executable") != executable {
+			if jsondoc.Get(jsondoc.Get(binding, "launch"), "executable") != executable {
 				t.Fatalf("configured executable not bound: %v", binding)
 			}
-			if provider != "dsh" && getOf(getOf(binding, "environment"), "HOME") != home {
+			if provider != "dsh" && jsondoc.Get(jsondoc.Get(binding, "environment"), "HOME") != home {
 				t.Fatalf("configured native home not bound: %v", binding)
 			}
-			if provider == "zcode" && getOf(getOf(binding, "launch"), "script") != options["zcodeScript"] {
+			if provider == "zcode" && jsondoc.Get(jsondoc.Get(binding, "launch"), "script") != options["zcodeScript"] {
 				t.Fatal("configured script ignored")
 			}
 			if os.Getenv("HOME") != originalHome {

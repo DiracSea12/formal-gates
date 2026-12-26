@@ -19,6 +19,7 @@ import (
 	"time"
 
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // The scripted fake-host peer machinery (peerStep/peerScript/runScriptedPeer/
@@ -233,19 +234,19 @@ func TestTransportRequestPermissionIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records := listOf(pendings)
+	records := jsondoc.List(pendings)
 	if len(records) != 1 {
 		t.Fatalf("one pending record expected, got %s", mustCanonical(t, pendings))
 	}
-	record := objectOrEmpty(records[0])
-	if textOf(record["request_id"]) != "3" || textOf(record["method"]) != "session/request_permission" ||
-		textOf(record["status"]) != "pending" || textOf(record["summary"]) != "permission for tool call call-1" {
+	record := jsondoc.Object(records[0])
+	if jsondoc.Text(record["request_id"]) != "3" || jsondoc.Text(record["method"]) != "session/request_permission" ||
+		jsondoc.Text(record["status"]) != "pending" || jsondoc.Text(record["summary"]) != "permission for tool call call-1" {
 		t.Fatalf("pending record = %s", mustCanonical(t, record))
 	}
 	if !isIntegerLiteral(record["connection"]) {
 		t.Fatalf("connection generation missing: %s", mustCanonical(t, record))
 	}
-	if !proofcodec.ValuesEqual(record["options"], []any{
+	if !jsondoc.ValuesEqual(record["options"], []any{
 		map[string]any{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
 		map[string]any{"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
 	}) {
@@ -253,7 +254,7 @@ func TestTransportRequestPermissionIsHeld(t *testing.T) {
 	}
 	// The toolCall being approved persists verbatim, so the displayed record
 	// names the operation, not just its id.
-	if !proofcodec.ValuesEqual(record["toolCall"], map[string]any{"toolCallId": "call-1"}) {
+	if !jsondoc.ValuesEqual(record["toolCall"], map[string]any{"toolCallId": "call-1"}) {
 		t.Fatalf("toolCall must persist verbatim: %s", mustCanonical(t, record))
 	}
 	// ACP has no re-announce and the frame id is the request identity, so
@@ -320,7 +321,7 @@ func TestTransportResponseMatching(t *testing.T) {
 	if err != nil {
 		t.Fatalf("live-method lines must be consumed and wrong ids skipped, 1.0 must match 1: %v", err)
 	}
-	if objectOrEmpty(result)["right"] != true {
+	if jsondoc.Object(result)["right"] != true {
 		t.Fatalf("result = %v", result)
 	}
 
@@ -359,7 +360,7 @@ func TestTransportErrorEmbedding(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s must be success, got %v", line, err)
 		}
-		if objectOrEmpty(result)["ok"] != true {
+		if jsondoc.Object(result)["ok"] != true {
 			t.Fatalf("result = %v", result)
 		}
 	}
@@ -391,21 +392,21 @@ func TestTransportProcessRecordAndStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := objectOrEmpty(record)["pid"]
-	if !isIntegerLiteral(pid) || textOf(pid) == "0" {
+	pid := jsondoc.Object(record)["pid"]
+	if !isIntegerLiteral(pid) || jsondoc.Text(pid) == "0" {
 		t.Fatalf("pid = %v", pid)
 	}
-	pgid := objectOrEmpty(record)["pgid"]
+	pgid := jsondoc.Object(record)["pgid"]
 	if runtime.GOOS == "windows" {
 		if pgid != nil {
 			t.Fatalf("pgid = %v, want null on Windows", pgid)
 		}
 	} else {
-		if !isIntegerLiteral(pgid) || textOf(pgid) == "0" {
+		if !isIntegerLiteral(pgid) || jsondoc.Text(pgid) == "0" {
 			t.Fatalf("pgid = %v", pgid)
 		}
 		group, groupErr := proofcodec.NativeProcessGroupID(client.cmd.Process.Pid)
-		if groupErr != nil || fmt.Sprintf("%d", group) != textOf(pgid) {
+		if groupErr != nil || fmt.Sprintf("%d", group) != jsondoc.Text(pgid) {
 			t.Fatalf("pgid %v is not the spawn group (%d, %v)", pgid, group, groupErr)
 		}
 	}

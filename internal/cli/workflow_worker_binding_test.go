@@ -24,9 +24,9 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/lifecycle"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/panel"
 	"formal-gates/internal/settings"
 )
@@ -489,7 +489,7 @@ func TestClaudeStepObservationRetainsOriginalHeldNativeForm(t *testing.T) {
 	serverDone := make(chan int, 1)
 	go func() {
 		defer sink.Close()
-		serverDone <- harness.ServeToolsWithContext(ctx, input, sink, io.Discard, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
+		serverDone <- mcp.ServeToolsWithContext(ctx, input, sink, io.Discard, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, _ json.RawMessage) (any, error) {
 			return consumeHeldClaudeReview(callCtx, streams, f, name, raw, confirm)
 		}, nil, nil)
 	}()

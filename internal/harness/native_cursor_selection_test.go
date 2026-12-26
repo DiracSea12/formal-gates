@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 // The local CLI peer has no network client. Each selected value changes the
@@ -89,20 +89,20 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,sessi
 				}
 				peerSubmitSemantics(directory, map[string]any{"finding": model})
 				result, err := runNativeJob(directory, ExecutionServices{})
-				if err != nil || getOf(result, "identity") != identity || getOf(getOf(result, "selection"), "model") != model {
+				if err != nil || jsondoc.Get(result, "identity") != identity || jsondoc.Get(jsondoc.Get(result, "selection"), "model") != model {
 					t.Fatalf("native result=%v error=%v", result, err)
 				}
 				nativeSource, err := readJSONFile(filepath.Join(directory, "native-source.json"))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := os.Stat(textOf(getOf(nativeSource, "pluginRoot"))); !os.IsNotExist(err) {
+				if _, err := os.Stat(jsondoc.Text(jsondoc.Get(nativeSource, "pluginRoot"))); !os.IsNotExist(err) {
 					t.Fatalf("completed invocation retained its plugin assets: %v", err)
 				}
 				originalCalls := readTestFile(t, calls)
 				for range 2 {
 					recovered, err := cursorNative.reconcile(directory, map[string]any{"exit_code": 0}, ExecutionServices{})
-					if err != nil || !proofcodec.ValuesEqual(result, recovered) {
+					if err != nil || !jsondoc.ValuesEqual(result, recovered) {
 						t.Fatalf("original execution changed during recovery: %v %v", recovered, err)
 					}
 				}

@@ -6,7 +6,7 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
+	"formal-gates/internal/mcp"
 )
 
 func TestWorkflowDecisionAcceptsOmittedNoteWithoutAddingChoiceField(t *testing.T) {
@@ -32,7 +32,7 @@ func TestWorkflowDecisionAcceptsOmittedNoteWithoutAddingChoiceField(t *testing.T
 					t.Fatal("the original choices did not form a native confirmation", ask)
 				}
 				input, err := readWorkflowControlConfirmation(IO{Application: testDependencies(), Services: testExecutionServices(), nativeForm: func(value any) error {
-					form := value.(*harness.Form)
+					form := value.(*mcp.Form)
 					properties := form.RequestedSchema["properties"].(map[string]any)
 					if !form.IsConfirmation() || len(properties) != 1 || properties["reason"] == nil || len(form.RequestedSchema["required"].([]string)) != 0 || len(form.Questions) != 0 {
 						t.Fatal("decision must use native buttons and one optional note", form)

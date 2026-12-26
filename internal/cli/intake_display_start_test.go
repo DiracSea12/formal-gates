@@ -9,8 +9,8 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 // The conversation's own card opens the selection form after its call has
@@ -57,7 +57,7 @@ func TestSelectionFromADisplayedCardStartsTheConversationsRun(t *testing.T) {
 		request, read, send, finish := workflowConfirmationWire(t, root, target, map[string]any{
 			"protocolVersion": "2025-11-25", "capabilities": map[string]any{
 				"elicitation":  map[string]any{"form": map[string]any{}},
-				"experimental": map[string]any{harness.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 2}},
+				"experimental": map[string]any{mcp.NativeConfirmationDisplay: map[string]any{"provider": host.DeepSeek, "version": 2}},
 			},
 		})
 		call := func(id int, name string, args map[string]any) {

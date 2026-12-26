@@ -7,13 +7,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/jsondoc"
 )
 
 // The original host can accept an input and report only prompt_failed, without
 // assigning a turn ID or sending a turn terminal event.
 func TestZcodePromptFailureEndsAcceptedInput(t *testing.T) {
 	frames := strings.Split(strings.TrimSpace(readTestFile(t, "testdata/zcode-prompt-failure.jsonl")), "\n")
-	identity := textOf(getOf(getOf(decodeTestJSON(t, frames[0]), "params"), "sessionId"))
+	identity := jsondoc.Text(jsondoc.Get(jsondoc.Get(decodeTestJSON(t, frames[0]), "params"), "sessionId"))
 	directory := t.TempDir()
 	const inputID = "formal-gates-zcode"
 	zcodeWriteEvidence(t, directory, mustCanonical(t, map[string]any{"sessionId": identity, "inputId": inputID, "selection": map[string]any{}}), nil)
@@ -27,9 +29,9 @@ func TestZcodePromptFailureEndsAcceptedInput(t *testing.T) {
 	z.client = c
 	c.stdin = immediateReplyWriter{write: func(body []byte) (int, error) {
 		request := decodeTestJSON(t, string(body))
-		if getOf(request, "method") != "session/send" || getOf(request, "id") != "native-5" ||
-			getOf(getOf(request, "params"), "sessionId") != identity || getOf(getOf(request, "params"), "inputId") != inputID ||
-			getOf(getOf(request, "params"), "content") != "Review the requirement." {
+		if jsondoc.Get(request, "method") != "session/send" || jsondoc.Get(request, "id") != "native-5" ||
+			jsondoc.Get(jsondoc.Get(request, "params"), "sessionId") != identity || jsondoc.Get(jsondoc.Get(request, "params"), "inputId") != inputID ||
+			jsondoc.Get(jsondoc.Get(request, "params"), "content") != "Review the requirement." {
 			t.Fatalf("unexpected send: %s", body)
 		}
 		for _, frame := range frames {
@@ -65,7 +67,7 @@ func TestZcodePromptFailureEndsAcceptedInput(t *testing.T) {
 		})
 	}
 	binding, err := readJSONFile(filepath.Join(directory, "native-source.json"))
-	if err != nil || mustCanonical(t, getOf(binding, "sendAcknowledgement")) != mustCanonical(t, getOf(decodeTestJSON(t, frames[1]), "result")) {
+	if err != nil || mustCanonical(t, jsondoc.Get(binding, "sendAcknowledgement")) != mustCanonical(t, jsondoc.Get(decodeTestJSON(t, frames[1]), "result")) {
 		t.Fatalf("original acceptance not retained: %v %v", binding, err)
 	}
 	for _, name := range []string{"source.json", "answer.json"} {
@@ -123,10 +125,10 @@ func TestZcodePromptFailureBinding(t *testing.T) {
 			}
 			c.stdin = immediateReplyWriter{write: func(body []byte) (int, error) {
 				request := decodeTestJSON(t, string(body))
-				if getOf(request, "method") != "session/send" || getOf(getOf(request, "params"), "sessionId") != "s-1" || getOf(getOf(request, "params"), "inputId") != "in-1" {
+				if jsondoc.Get(request, "method") != "session/send" || jsondoc.Get(jsondoc.Get(request, "params"), "sessionId") != "s-1" || jsondoc.Get(jsondoc.Get(request, "params"), "inputId") != "in-1" {
 					t.Fatalf("unexpected send: %s", body)
 				}
-				c.messages.put(map[string]any{"id": getOf(request, "id"), "result": decodeTestJSON(t, ack)})
+				c.messages.put(map[string]any{"id": jsondoc.Get(request, "id"), "result": decodeTestJSON(t, ack)})
 				return len(body), nil
 			}}
 			session := &zcodeSession{client: z, directory: directory, identity: "s-1", inputID: "in-1"}
@@ -167,7 +169,7 @@ func TestZcodePromptFailureBinding(t *testing.T) {
 
 func TestZcodePromptFailureRecoveryNeedsAcceptanceBinding(t *testing.T) {
 	frames := strings.Split(strings.TrimSpace(readTestFile(t, "testdata/zcode-prompt-failure.jsonl")), "\n")
-	identity := getOf(getOf(decodeTestJSON(t, frames[0]), "params"), "sessionId")
+	identity := jsondoc.Get(jsondoc.Get(decodeTestJSON(t, frames[0]), "params"), "sessionId")
 	directory := t.TempDir()
 	binding := map[string]any{"sessionId": identity, "inputId": "formal-gates-zcode", "selection": map[string]any{}}
 	if err := writeAtomicJSON(filepath.Join(directory, "native-source.json"), binding); err != nil {
@@ -182,8 +184,8 @@ func TestZcodePromptFailureRecoveryNeedsAcceptanceBinding(t *testing.T) {
 	if err == nil || err.Error() != "ZCODE_BINDING: original input request is missing" {
 		t.Fatalf("unbound acceptance attributed a failure: %v", err)
 	}
-	request := objectOrEmpty(zcodeInputFrames(identity, "formal-gates-zcode")[0])
-	objectOrEmpty(request["request"])["id"] = getOf(decodeTestJSON(t, frames[1]), "id")
+	request := jsondoc.Object(zcodeInputFrames(identity, "formal-gates-zcode")[0])
+	jsondoc.Object(request["request"])["id"] = jsondoc.Get(decodeTestJSON(t, frames[1]), "id")
 	frames = append([]string{mustCanonical(t, request)}, frames...)
 	if err := os.WriteFile(filepath.Join(directory, "native-events.jsonl"), []byte(strings.Join(frames, "\n")+"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -199,7 +201,7 @@ func TestZcodePromptFailureRecoveryNeedsAcceptanceBinding(t *testing.T) {
 
 func TestZcodeExecutePromptFailureClosesSession(t *testing.T) {
 	frames := strings.Split(strings.TrimSpace(readTestFile(t, "testdata/zcode-prompt-failure.jsonl")), "\n")
-	identity := textOf(getOf(getOf(decodeTestJSON(t, frames[0]), "params"), "sessionId"))
+	identity := jsondoc.Text(jsondoc.Get(jsondoc.Get(decodeTestJSON(t, frames[0]), "params"), "sessionId"))
 	directory, workspace := resolveNativePath(t.TempDir()), resolveNativePath(t.TempDir())
 	inputID := "formal-gates-" + filepath.Base(directory)
 	settings := `{"model":{"current":{"providerId":"provider","modelId":"native-model"},"available":[{"ref":{"providerId":"provider","modelId":"native-model"}}]}}`
@@ -268,7 +270,7 @@ func TestZcodeRootCompletionIgnoresChildFramesAcrossRecovery(t *testing.T) {
 	}
 	var childRecorded bool
 	if err := forEachNativeEvent(directory, func(frame any) error {
-		childRecorded = childRecorded || getOf(getOf(frame, "params"), "sessionId") == "child-1"
+		childRecorded = childRecorded || jsondoc.Get(jsondoc.Get(frame, "params"), "sessionId") == "child-1"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -335,7 +337,7 @@ func TestZcodeSessionKeepsTaskToolsBesideProjectControlServer(t *testing.T) {
 		t.Fatal("the worker could not submit through its task tools", err)
 	}
 	answer, err := readJSONFile(filepath.Join(directory, "answer.json"))
-	if err != nil || getOf(answer, "status") != "PASS" {
+	if err != nil || jsondoc.Get(answer, "status") != "PASS" {
 		t.Fatal("the submitted answer was not delivered", answer, err)
 	}
 }

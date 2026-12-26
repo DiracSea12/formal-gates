@@ -13,6 +13,8 @@ import (
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 type workflowWorkerInput struct {
@@ -70,7 +72,7 @@ func runWorkflowWorker(args []string, streams IO) (int, error) {
 	}
 	input.Arguments = json.RawMessage(*arguments)
 	value, err := callWorkflowWorker(input, streams)
-	if reply, prepared := value.(harness.MCPToolResult); prepared {
+	if reply, prepared := value.(mcp.ToolResult); prepared {
 		value = reply.Program
 	}
 	return printValue(streams.Stdout, value, err)
@@ -103,7 +105,7 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 				return nil, fmt.Errorf("native evidence run differs from its original execution")
 			}
 			var record harness.NativeEvidenceRecord
-			if err := harness.StrictDecode(input.Arguments, &record); err != nil {
+			if err := jsondoc.StrictDecode(input.Arguments, &record); err != nil {
 				return nil, err
 			}
 			operation, err := f.ExecutionOperation(input.Execution)
@@ -136,7 +138,7 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 			value.Acceptance.Kind == string(workflow.KindExecutionObservation) && value.Acceptance.Status == "ACCEPTED" {
 			binding, bindingErr := f.ExecutionBinding(input.Execution, event.Execution.Kind)
 			if bindingErr != nil {
-				return harness.MCPToolResult{Program: facts}, bindingErr
+				return mcp.ToolResult{Program: facts}, bindingErr
 			}
 			facts.Binding = &binding
 		}
@@ -154,7 +156,7 @@ func callWorkflowWorker(input workflowWorkerInput, streams IO) (any, error) {
 			reply = value.conversation(nil, runID)
 			facts.FeedbackDeliveries, facts.Answers = reply.deliveries, reply.answers
 		}
-		return harness.MCPToolResult{Text: reply.text(), Program: facts}, err
+		return mcp.ToolResult{Text: reply.text(), Program: facts}, err
 	}
 	if !harness.IsHostWorkerOperation(input.Operation) {
 		return nil, fmt.Errorf("unknown worker operation %s", input.Operation)
@@ -311,7 +313,7 @@ func receiveWorkflowOperations(input workflowWorkerInput, streams IO, caller hos
 	}
 	reply := workflowRunsConversation(runs)
 	facts.FeedbackDeliveries, facts.Answers = reply.deliveries, reply.answers
-	value := harness.MCPToolResult{Text: reply.text(), Program: facts}
+	value := mcp.ToolResult{Text: reply.text(), Program: facts}
 	if len(operations) != 0 {
 		return value, nil
 	}

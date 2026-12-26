@@ -6,6 +6,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func TestNativeRelayOriginalReplyOracle(t *testing.T) {
@@ -18,10 +21,10 @@ func TestNativeRelayOriginalReplyOracle(t *testing.T) {
 			changed, err := RelayNativeInteractions(run, "original-mcp", nil, func(value any) error {
 				calls++
 				result, _ := json.Marshal(map[string]any{"action": action})
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: result}, value.(*Form))
+				return answerForm(t, value.(*mcp.Form), result)
 			}, nil)
 			if action == "cancel" {
-				if changed || !errors.Is(err, formActionError("cancel")) || calls != 1 {
+				if changed || !errors.Is(err, mcp.FormActionError("cancel")) || calls != 1 {
 					t.Fatal("dismissal did not remain pending", changed, calls, err)
 				}
 				if _, err := os.Stat(nativeAnswerPath(directory)); !os.IsNotExist(err) {
@@ -50,8 +53,8 @@ func TestNativeRelayOriginalReplyOracle(t *testing.T) {
 				if spec.method != record["method"] {
 					continue
 				}
-				wire, err := spec.reply(record, nativeAnswerChoice{Cancel: getOf(answer, "cancel") == true, OptionID: textOf(getOf(answer, "option")), Answers: getOf(answer, "answers")})
-				if err != nil || getOf(getOf(wire, "result"), "action") != action || getOf(getOf(wire, "result"), "content") != nil {
+				wire, err := spec.reply(record, nativeAnswerChoice{Cancel: jsondoc.Get(answer, "cancel") == true, OptionID: jsondoc.Text(jsondoc.Get(answer, "option")), Answers: jsondoc.Get(answer, "answers")})
+				if err != nil || jsondoc.Get(jsondoc.Get(wire, "result"), "action") != action || jsondoc.Get(jsondoc.Get(wire, "result"), "content") != nil {
 					t.Fatalf("original action changed at wire boundary: %v %v", wire, err)
 				}
 			}
@@ -66,7 +69,7 @@ func TestNativeRelayOriginalQuestionOracle(t *testing.T) {
 	record := map[string]any{"method": "item/tool/requestUserInput", "questions": []any{map[string]any{"id": "choice", "question": message, "options": []any{map[string]any{"label": label, "description": description}}}}}
 	run, _ := nativeRelayFixture(t, "codex", record)
 	_, err := RelayNativeInteractions(run, "original-mcp", nil, func(value any) error {
-		form := value.(*Form)
+		form := value.(*mcp.Form)
 		if form.Message != message {
 			t.Error("original question whitespace or text was changed")
 		}
@@ -74,7 +77,7 @@ func TestNativeRelayOriginalQuestionOracle(t *testing.T) {
 		if !strings.Contains(string(schema), label) || !strings.Contains(string(schema), description) {
 			t.Error("original option label or description was omitted")
 		}
-		return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"accept","content":{"choice":"1"}}`)}, form)
+		return answerForm(t, form, json.RawMessage(`{"action":"accept","content":{"choice":"1"}}`))
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

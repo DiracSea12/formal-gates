@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"formal-gates/internal/commandline"
+	"formal-gates/internal/jsondoc"
 )
 
 var devinPermissionModes = []string{"accept-edits", "ask", "plan", "bypass"}
@@ -18,7 +19,7 @@ func devinConfigurePermission(session *acpSession) error {
 	if mode == "" {
 		return nil
 	}
-	available := nativeStringValues(getOf(getOf(session.created, "modes"), "availableModes"), "id")
+	available := jsondoc.Strings(jsondoc.Get(jsondoc.Get(session.created, "modes"), "availableModes"), "id")
 	if !slices.Contains(available, mode) {
 		return &blockedError{message: "DEVIN_CONFIG: host does not offer session mode " + mode}
 	}
@@ -45,7 +46,7 @@ func devinConfigurePermission(session *acpSession) error {
 }
 
 func devinToolConfiguration(directory string, server map[string]any, endpoint string) (string, error) {
-	command := commandline.QuoteArg(textOf(server["command"])) + " harness devin-tool-permission " + commandline.QuoteArg(directory) + " " + commandline.QuoteArg(endpoint)
+	command := commandline.QuoteArg(jsondoc.Text(server["command"])) + " harness devin-tool-permission " + commandline.QuoteArg(directory) + " " + commandline.QuoteArg(endpoint)
 	path := filepath.Join(directory, "devin-config.json")
 	config := map[string]any{"version": 1, "hooks": map[string]any{"PreToolUse": []any{map[string]any{
 		"matcher": "", "hooks": []any{map[string]any{"type": "command", "command": command, "timeout": 86400}},
@@ -79,7 +80,7 @@ func devinToolPermission(args []string, in io.Reader, out, errout io.Writer, ser
 	}
 	defer tools.leaveExecutionWindow()
 	tool := nativeSelectionString(input["tool_name"])
-	arguments := objectOrEmpty(input["tool_input"])
+	arguments := jsondoc.Object(input["tool_input"])
 	if tool == "ask_user_question" {
 		tools.leaveExecutionWindow()
 		code := 0
@@ -134,7 +135,7 @@ func devinToolPermission(args []string, in io.Reader, out, errout io.Writer, ser
 	}
 	if commands {
 		payload := map[string]any{"tool_name": tool, "tool_input": input["tool_input"], "tool_use_id": input["tool_use_id"], "cwd": tools.workspace}
-		if err := recordNativeToolWrite(directory, objectOrEmpty(request), payload, services); err != nil {
+		if err := recordNativeToolWrite(directory, jsondoc.Object(request), payload, services); err != nil {
 			return block(err)
 		}
 	}
@@ -167,7 +168,7 @@ func devinHookRequest(directory string, input map[string]any) (any, error) {
 		return nil, err
 	}
 	session := nativeSelectionString(input["session_id"])
-	if getOf(request, "provider") != "devin" || session == "" || getOf(identity, "identity") != session {
+	if jsondoc.Get(request, "provider") != "devin" || session == "" || jsondoc.Get(identity, "identity") != session {
 		return nil, fmt.Errorf("DEVIN_PERMISSION: original provider and session are required")
 	}
 	return request, nil

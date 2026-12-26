@@ -11,8 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/jsondoc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -379,15 +379,15 @@ func TestEngineNativeRejectsChangedInputsBeforeTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			value, err := decodeNativeJSON(body)
+			value, err := jsondoc.Decode(body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := objectOrEmpty(value)
+			request := jsondoc.Object(value)
 			switch field {
 			case "attempt":
-				engine := objectOrEmpty(request["engine"])
-				material := objectOrEmpty(engine["workerMaterial"])
+				engine := jsondoc.Object(request["engine"])
+				material := jsondoc.Object(engine["workerMaterial"])
 				material["attemptId"] = "different-attempt"
 				engine["workerMaterial"] = material
 				request["engine"] = engine
@@ -503,8 +503,8 @@ func TestWorkflowFailedNativeReachesRecoveryAndKeepsOriginalProof(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		thread := textOf(getOf(source, "threadId"))
-		if thread == "" || textOf(getOf(getOf(source, "turn_ack"), "id")) == "" {
+		thread := jsondoc.Text(jsondoc.Get(source, "threadId"))
+		if thread == "" || jsondoc.Text(jsondoc.Get(jsondoc.Get(source, "turn_ack"), "id")) == "" {
 			t.Fatal("missing original thread and turn acknowledgement")
 		}
 		return thread
@@ -514,11 +514,11 @@ func TestWorkflowFailedNativeReachesRecoveryAndKeepsOriginalProof(t *testing.T) 
 		counts := map[string]int{}
 		for _, line := range bytes.Split(readTestFileBytes(t, filepath.Join(s.config, "rpc.jsonl")), []byte{'\n'}) {
 			if len(line) != 0 {
-				frame, err := decodeNativeJSON(line)
+				frame, err := jsondoc.Decode(line)
 				if err != nil {
 					t.Fatal(err)
 				}
-				counts[textOf(getOf(frame, "method"))]++
+				counts[jsondoc.Text(jsondoc.Get(frame, "method"))]++
 			}
 		}
 		return counts
@@ -586,7 +586,7 @@ func TestWorkflowFailedNativeReachesRecoveryAndKeepsOriginalProof(t *testing.T) 
 		t.Fatalf("the sent back work did not settle in the original attempt: %+v terminal=%+v blocked=%+v", attempt, terminal, after.Blocked)
 	}
 	result, err := readJSONFile(filepath.Join(operation.Directory, "source.json"))
-	if err != nil || textOf(getOf(result, "native_turn")) != retry.StartedTurn {
+	if err != nil || jsondoc.Text(jsondoc.Get(result, "native_turn")) != retry.StartedTurn {
 		t.Fatal("final result did not come from the acknowledged continuation", err)
 	}
 	reviews := after.Run.ReviewVerifications
@@ -702,7 +702,7 @@ func TestEngineNativeUnknownOwnerNeverStartsTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -799,7 +799,7 @@ func TestWorkflowReportsRejectedSupervisorBeforeNativeTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(supervised)
+	request := jsondoc.Object(supervised)
 	request["environment"] = map[string]any{"UNISSUED": "value"}
 	if err := writeAtomicJSON(filepath.Join(directory, "request.json"), request); err != nil {
 		t.Fatal(err)
@@ -919,8 +919,8 @@ func nativeFixtureTurnIdentity(operation workflow.ExecutionOperation) (string, e
 	if err != nil {
 		return "", err
 	}
-	turn, _ := getOf(getOf(source, "turn_ack"), "id").(string)
-	if getOf(source, "threadId") != identity || turn == "" {
+	turn, _ := jsondoc.Get(jsondoc.Get(source, "turn_ack"), "id").(string)
+	if jsondoc.Get(source, "threadId") != identity || turn == "" {
 		return "", fmt.Errorf("original native turn acknowledgement is missing")
 	}
 	return identity, nil
@@ -1168,11 +1168,11 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 		if err := json.Unmarshal(body, &req); err != nil {
 			t.Fatal(err)
 		}
-		material := objectOrEmpty(getOf(getOf(req, "engine"), "workerMaterial"))
+		material := jsondoc.Object(jsondoc.Get(jsondoc.Get(req, "engine"), "workerMaterial"))
 		if material["actionId"] != ref.ActionID || material["attemptId"] != ref.AttemptID {
 			t.Fatal("continuation changed original action or attempt")
 		}
-		digests[textOf(material["digest"])] = true
+		digests[jsondoc.Text(material["digest"])] = true
 	}
 	if len(digests) != 1 || nativePeerTurns(t, s) != 2 {
 		t.Fatalf("native task progress differs: materials=%d turns=%d", len(digests), nativePeerTurns(t, s))
@@ -1315,7 +1315,7 @@ func TestWorkflowCarriesOriginalLiveNativeTask(t *testing.T) {
 			t.Fatal("original development did not reach its checks", advanced.Blocked, err)
 		}
 		recovered, err := NativeJobSource("codex", directory, ExecutionServices{})
-		if err != nil || recovered["identity"] != identity || source != nil && !proofcodec.ValuesEqual(recovered, source) {
+		if err != nil || recovered["identity"] != identity || source != nil && !jsondoc.ValuesEqual(recovered, source) {
 			t.Fatal("collection or replay changed the original source", err)
 		}
 		source = recovered
@@ -1437,7 +1437,7 @@ func TestWorkflowExecutesOnlyOriginalSignedResumeAndTermination(t *testing.T) {
 				t.Fatal("repeated drive duplicated the native effect", wantTurns, len(turns))
 			}
 			for _, frame := range turns {
-				if getOf(getOf(frame, "params"), "threadId") != thread {
+				if jsondoc.Get(jsondoc.Get(frame, "params"), "threadId") != thread {
 					t.Fatal("decision started a turn in a different native thread", frame)
 				}
 			}
@@ -1450,12 +1450,12 @@ func TestWorkflowExecutesOnlyOriginalSignedResumeAndTermination(t *testing.T) {
 				t.Fatal("decision did not settle the original session once", unsubscribes, interrupts)
 			}
 			for _, frame := range unsubscribes {
-				if !proofcodec.ValuesEqual(getOf(frame, "params"), map[string]any{"threadId": thread}) {
+				if !jsondoc.ValuesEqual(jsondoc.Get(frame, "params"), map[string]any{"threadId": thread}) {
 					t.Fatal("session close targeted another native thread", frame)
 				}
 			}
 			for _, frame := range interrupts {
-				if !proofcodec.ValuesEqual(getOf(frame, "params"), map[string]any{"threadId": thread, "turnId": pending.TurnRetry.Failure.TurnID}) {
+				if !jsondoc.ValuesEqual(jsondoc.Get(frame, "params"), map[string]any{"threadId": thread, "turnId": pending.TurnRetry.Failure.TurnID}) {
 					t.Fatal("interrupt targeted another native turn", frame)
 				}
 			}
@@ -1584,11 +1584,11 @@ func nativeFixtureRPCRequests(t *testing.T, s *codexScenario, method string) []a
 		if len(line) == 0 {
 			continue
 		}
-		frame, err := decodeNativeJSON(line)
+		frame, err := jsondoc.Decode(line)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if getOf(frame, "method") == method {
+		if jsondoc.Get(frame, "method") == method {
 			requests = append(requests, frame)
 		}
 	}
@@ -1729,7 +1729,7 @@ func TestNativeStartEvidenceUsesActualAcknowledgement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			delete(objectOrEmpty(start), "acknowledgement")
+			delete(jsondoc.Object(start), "acknowledgement")
 			if err := writeAtomicJSON(filepath.Join(directory, "identity.json"), start); err != nil {
 				t.Fatal(err)
 			}
@@ -1910,11 +1910,11 @@ func TestWorkflowSupplementaryDeliveryRetainsAcknowledgementAfterResultFailure(t
 	foreground := startNativeFixtureDrive(t, s, binary)
 	thread := awaitNativeFixtureTurn(t, operation)
 	originalAck := readTestFileBytes(t, filepath.Join(operation.Directory, "native-source.json"))
-	source, err := decodeNativeJSON(originalAck)
+	source, err := jsondoc.Decode(originalAck)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn := textOf(getOf(getOf(source, "turn_ack"), "id"))
+	turn := jsondoc.Text(jsondoc.Get(jsondoc.Get(source, "turn_ack"), "id"))
 	out, err := s.command(binary, "workflow", "message", "--root", f.Root(), "--run-id", s.runID, "--worker", "1", "--text", message).CombinedOutput()
 	var queued workflow.TaskMessage
 	if err != nil || json.Unmarshal(out, &queued) != nil || queued.ID == "" || queued.Text != message ||
@@ -1937,20 +1937,20 @@ func TestWorkflowSupplementaryDeliveryRetainsAcknowledgementAfterResultFailure(t
 		t.Fatal("failed native turns changed the original supplementary delivery", accepted)
 	}
 	reply := readTestFileBytes(t, receipt.Source)
-	frame, err := decodeNativeJSON(reply)
+	frame, err := jsondoc.Decode(reply)
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(frame)
+	digest, err := jsondoc.CanonicalDigest(frame)
 	if err != nil || resolveNativePath(receipt.Source) != resolveNativePath(filepath.Join(operation.Directory, "native-message-"+digest+".json")) ||
-		getOf(frame, "id") != receipt.DeliveryID || getOf(getOf(frame, "result"), "turnId") != turn {
+		jsondoc.Get(frame, "id") != receipt.DeliveryID || jsondoc.Get(jsondoc.Get(frame, "result"), "turnId") != turn {
 		t.Fatalf("receipt does not prove the original native acknowledgement: source=%q directory=%q receipt id=%q initial turn=%q frame=%v err=%v", receipt.Source, operation.Directory, receipt.DeliveryID, turn, frame, err)
 	}
 	steer := nativeFixtureRPCRequests(t, s, "turn/steer")
 	params := map[string]any{"threadId": thread, "expectedTurnId": turn, "input": []any{
 		map[string]any{"type": "text", "text": message, "text_elements": []any{}},
 	}}
-	if len(steer) != 1 || getOf(steer[0], "id") != receipt.DeliveryID || !proofcodec.ValuesEqual(getOf(steer[0], "params"), params) {
+	if len(steer) != 1 || jsondoc.Get(steer[0], "id") != receipt.DeliveryID || !jsondoc.ValuesEqual(jsondoc.Get(steer[0], "params"), params) {
 		t.Fatal("native message changed the original recipient or original text", steer)
 	}
 	journal := readTestFileBytes(t, filepath.Join(operation.Directory, "native-events.jsonl"))
@@ -1959,8 +1959,8 @@ func TestWorkflowSupplementaryDeliveryRetainsAcknowledgementAfterResultFailure(t
 		if bytes.Contains(line, []byte("original review failure 1")) {
 			break
 		}
-		event, err := decodeNativeJSON(line)
-		if err == nil && proofcodec.ValuesEqual(event, frame) {
+		event, err := jsondoc.Decode(line)
+		if err == nil && jsondoc.ValuesEqual(event, frame) {
 			acknowledged = true
 		}
 	}

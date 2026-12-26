@@ -17,8 +17,8 @@ import (
 	developmentplan "formal-gates/internal/engine/plan"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/requirement"
 	"formal-gates/internal/settings"
 )
@@ -189,7 +189,7 @@ func TestTextWrittenWithTheRevisionChoiceIsItsRequest(t *testing.T) {
 			streams := reviewCodeModeCaller(t, run)
 			streams.replyRoot, streams.userReply = f.Root(), &workflowUserReply{}
 			streams.nativeForm = func(value any) error {
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				hint := form.RequestedSchema["properties"].(map[string]any)["reason"].(map[string]any)["description"].(string)
 				if !strings.Contains(hint, "选修订需求时，在这里写要改什么") || !strings.HasPrefix(hint, "可留空。") {
 					t.Error("the note does not say where to write the change", hint)
@@ -262,7 +262,7 @@ func TestValidationQuestionUsesTheOriginalNativeChoices(t *testing.T) {
 			forms := 0
 			streams.nativeForm = func(value any) error {
 				forms++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				properties := form.RequestedSchema["properties"].(map[string]any)
 				field := properties["choice"].(map[string]any)
 				var choices, labels []string
@@ -272,7 +272,7 @@ func TestValidationQuestionUsesTheOriginalNativeChoices(t *testing.T) {
 				}
 				if len(properties) != 2 || !slices.Equal(form.RequestedSchema["required"].([]string), []string{"choice"}) ||
 					!slices.Equal(field["enum"].([]string), choices) || !slices.Equal(field["enumNames"].([]string), labels) ||
-					field["default"] != nil || !reflect.DeepEqual(form.Questions, []harness.FormChoiceText{{Choice: "choice", Text: "reason"}}) {
+					field["default"] != nil || !reflect.DeepEqual(form.Questions, []mcp.FormChoiceText{{Choice: "choice", Text: "reason"}}) {
 					t.Fatal("the form changed the original choices or note", form.RequestedSchema)
 				}
 				reply := map[string]string{"choice": selected}

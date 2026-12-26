@@ -16,6 +16,7 @@ import (
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func fixtureOperation(directory string) workflow.ExecutionOperation {
@@ -132,7 +133,7 @@ func TestExecutionObservationsKeepStableIdentityAcrossNativeTermination(t *testi
 	}
 	request := map[string]any{"argv": []any{executable}, "cwd": directory}
 	writeRequest(t, directory, request)
-	digest, err := proofcodec.CanonicalDigest(request)
+	digest, err := jsondoc.CanonicalDigest(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,10 +217,10 @@ func TestSuperviseCheckKeepsAdapterCompletionOwner(t *testing.T) {
 		t.Fatalf("original check supervisor exit=%d", code)
 	}
 	receipt, err := readJSONFile(filepath.Join(directory, "exit.json"))
-	if err != nil || intOf(getOf(receipt, "exit_code")) != 0 {
+	if err != nil || intOf(jsondoc.Get(receipt, "exit_code")) != 0 {
 		t.Fatalf("original check receipt=%v %v", receipt, err)
 	}
-	if refusal := proofcodec.VerifyProcess(directory, objectOrEmpty(receipt), request); refusal != "" {
+	if refusal := proofcodec.VerifyProcess(directory, jsondoc.Object(receipt), request); refusal != "" {
 		t.Fatal(refusal)
 	}
 }
@@ -352,10 +353,10 @@ func TestStoppedNativeExecutionRetainsSubmittedResult(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := objectOrEmpty(value)
+			request := jsondoc.Object(value)
 			request["provider"], request["read_only"] = "claude", !writable
 			request["binding"] = map[string]any{"provider": "claude", "files": map[string]any{}}
-			materialPath := textOf(getOf(getOf(getOf(request, "engine"), "workerMaterial"), "path"))
+			materialPath := jsondoc.Text(jsondoc.Get(jsondoc.Get(jsondoc.Get(request, "engine"), "workerMaterial"), "path"))
 			material := worker.Material{ReadOnly: !writable, Input: workflow.WorkerInput{InputCodec: workflow.WorkerInputCodec, OutputCodec: worker.OutputCodec, Handler: "engine.gate.v3", Provider: "claude", Pending: workflow.PendingAction{ActionID: "issued-action"}, Validation: &workflow.ValidationInput{Workspace: &workflow.NativeResource{Path: workspace}}}}
 			if err := writeAtomicJSON(materialPath, material); err != nil {
 				t.Fatal(err)
@@ -392,7 +393,7 @@ func TestStoppedNativeExecutionRetainsSubmittedResult(t *testing.T) {
 			}
 			outer := map[string]any{"argv": []any{executable, "-test.run=^TestExecutionProcessPeer$"}, "cwd": workspace}
 			writeRequest(t, directory, outer)
-			digest, err := proofcodec.CanonicalDigest(outer)
+			digest, err := jsondoc.CanonicalDigest(outer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -410,7 +411,7 @@ func TestStoppedNativeExecutionRetainsSubmittedResult(t *testing.T) {
 				paths++
 				return []string{"original.txt"}, nil
 			}}
-			if result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}}); getOf(result, "isError") != false {
+			if result := nativeSchemaSemanticRequest(t, directory, map[string]any{"findings": []any{}}); jsondoc.Get(result, "isError") != false {
 				t.Fatalf("issued execution submission failed: %v", result)
 			}
 			if _, err := NativeJobSource("claude", directory, services); err == nil {
@@ -554,8 +555,8 @@ func TestExecutionFailedRunnerPreservesNativeFailureClassification(t *testing.T)
 				t.Fatalf("supervisor=%d", code)
 			}
 			original, err := readJSONFile(filepath.Join(directory, "native-error.json"))
-			originalTurn, _ := getOf(original, "turn_id").(string)
-			if err != nil || getOf(original, "failure_class") != test.class || getOf(original, "invoked") != true ||
+			originalTurn, _ := jsondoc.Get(original, "turn_id").(string)
+			if err != nil || jsondoc.Get(original, "failure_class") != test.class || jsondoc.Get(original, "invoked") != true ||
 				originalTurn != test.turn {
 				t.Fatal(original, err)
 			}
@@ -569,7 +570,7 @@ func TestExecutionFailedRunnerPreservesNativeFailureClassification(t *testing.T)
 			if err := json.Unmarshal(body, &value); err != nil {
 				t.Fatal(err)
 			}
-			if value["failureClass"] != test.class || !strings.Contains(fact.Reason, textOf(getOf(original, "error"))) {
+			if value["failureClass"] != test.class || !strings.Contains(fact.Reason, jsondoc.Text(jsondoc.Get(original, "error"))) {
 				t.Fatalf("original native class/reason lost: original=%v observation=%s", original, body)
 			}
 			again, err := PerformExecution(context.Background(), op, ExecutionServices{})

@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeAnswerSubmissionPeer(t *testing.T) {
@@ -53,7 +55,7 @@ func TestNativeAnswerSubmissionRejectsRepeatDuringDelivery(t *testing.T) {
 		}
 	}()
 	consumed, err := readJSONFile(consumedAnswerPath(t, candidate))
-	if err != nil || getOf(consumed, "request_id") != "41" {
+	if err != nil || jsondoc.Get(consumed, "request_id") != "41" {
 		t.Fatal("sender did not reach the original consume boundary", consumed, err)
 	}
 	executable, err := os.Executable()
@@ -150,7 +152,7 @@ func TestNativeAnswerSubmissionKeepsOneConcurrentSelection(t *testing.T) {
 	requireAnswerReceipt(t, candidates[winner], "delivered")
 	frame := decodeTestJSON(t, f.sent.String())
 	option := []string{"allow-once", "reject-once"}[winner]
-	if getOf(getOf(getOf(frame, "result"), "outcome"), "optionId") != option {
+	if jsondoc.Get(jsondoc.Get(jsondoc.Get(frame, "result"), "outcome"), "optionId") != option {
 		t.Fatal("concurrent answer replaced the accepted choice", frame)
 	}
 }

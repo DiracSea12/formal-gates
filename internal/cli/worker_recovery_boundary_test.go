@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/harness/workertest"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -150,19 +151,19 @@ func TestCodexWorkerReturnsOriginalRecoveryBoundary(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		defer wire.Close()
-		code := harness.ServeToolsWithContext(ctx, input, wire, &diagnostics, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
+		code := mcp.ServeToolsWithContext(ctx, input, wire, &diagnostics, confirmationTools(), func(callCtx context.Context, name string, raw json.RawMessage, confirm func(any) error, metadata json.RawMessage) (any, error) {
 			body, source, owner, err := workflowRequestSource(callCtx, name, raw, metadata)
 			if err != nil {
 				return nil, err
 			}
 			current := streams
-			caller, _ := harness.NativeCall(callCtx)
+			caller, _ := mcp.NativeCall(callCtx)
 			current.Context, current.nativeCall, current.nativeSource, current.owner = callCtx, &caller, source, owner
 			if name == "drive" {
 				var selection struct {
 					Root string `json:"root"`
 				}
-				if err := harness.StrictDecode(body, &selection); err != nil {
+				if err := jsondoc.StrictDecode(body, &selection); err != nil {
 					return nil, err
 				}
 				if selection.Root != f.Root() {
@@ -175,7 +176,7 @@ func TestCodexWorkerReturnsOriginalRecoveryBoundary(t *testing.T) {
 				if _, printErr := printCurrentWorkflowConsumption(current, f, value, false, nil); printErr != nil {
 					return nil, printErr
 				}
-				return harness.MCPToolResult{Text: text.String(), Program: facts}, err
+				return mcp.ToolResult{Text: text.String(), Program: facts}, err
 			}
 			return callConfirmationTool(name, body, current, confirm, f.Root(), "")
 		}, nil, nil)

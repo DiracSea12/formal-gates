@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"time"
 
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 var dshNative = nativeImplementation{
@@ -116,14 +116,14 @@ func dshObserve(directory string, services ExecutionServices) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	if err := checkACPSelection(request, getOf(acknowledged, "selection"), "DSH_RECONCILE: original model selection differs"); err != nil {
+	if err := checkACPSelection(request, jsondoc.Get(acknowledged, "selection"), "DSH_RECONCILE: original model selection differs"); err != nil {
 		return nil, err
 	}
-	source, err := observeNative(directory, getOf(acknowledged, "identity"), services)
+	source, err := observeNative(directory, jsondoc.Get(acknowledged, "identity"), services)
 	if err != nil {
 		return nil, err
 	}
-	source["selection"] = getOrOf(acknowledged, "selection", map[string]any{})
+	source["selection"] = jsondoc.GetOr(acknowledged, "selection", map[string]any{})
 	return source, nil
 }
 
@@ -133,13 +133,13 @@ func observeNative(directory string, identity any, services ExecutionServices) (
 	if err != nil {
 		return nil, err
 	}
-	turn := getOf(source, "turn")
+	turn := jsondoc.Get(source, "turn")
 	// The source must belong to this session, and the turn must be the host's
 	// integer turn counter.
-	if !proofcodec.ValuesEqual(getOf(source, "sessionId"), identity) || !isIntegerLiteral(turn) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(source, "sessionId"), identity) || !isIntegerLiteral(turn) {
 		return nil, &blockedError{message: "DSH_BINDING: native source does not match the session"}
 	}
-	turns, _, _, err := dshAcknowledgedTurns(directory, textOf(identity), source)
+	turns, _, _, err := dshAcknowledgedTurns(directory, jsondoc.Text(identity), source)
 	if err != nil {
 		return nil, err
 	}
@@ -147,8 +147,8 @@ func observeNative(directory string, identity any, services ExecutionServices) (
 	if current.end == nil {
 		return nil, &blockedError{message: "DSH_RESULT: committed turn/end evidence is missing"}
 	}
-	if getOf(current.end, "kind") != "completed" {
-		return nil, &blockedError{message: "DSH_RESULT: turn was not completed: " + textOf(current.end)}
+	if jsondoc.Get(current.end, "kind") != "completed" {
+		return nil, &blockedError{message: "DSH_RESULT: turn was not completed: " + jsondoc.Text(current.end)}
 	}
 	// Keep original bytes; reconciliation never rewrites the native evidence.
 	submission, err := writeSubmittedAnswer(directory, current.id(), services)
@@ -176,7 +176,7 @@ func dshUsageSource(directory, identity string, _ any) (string, error) {
 // dshCapable is DSH's handshake gate over the host's initialize answer: this
 // adapter requires native close under ACP protocol version 1.
 func dshCapable(initialize any) error {
-	if !proofcodec.ValuesEqual(getOf(initialize, "protocolVersion"), 1) || !acpSupportsSessionClose(initialize) {
+	if !jsondoc.ValuesEqual(jsondoc.Get(initialize, "protocolVersion"), 1) || !acpSupportsSessionClose(initialize) {
 		return &blockedError{message: "DSH_CAPABILITY: ACP v1 close required"}
 	}
 	return nil
@@ -196,10 +196,10 @@ func dshExecute(request any, directory string, probe bool, services ExecutionSer
 	if err != nil {
 		return nil, err
 	}
-	profilePatch := nativeSelectionString(getOf(dispatch.binding, "profilePatch"))
+	profilePatch := nativeSelectionString(jsondoc.Get(dispatch.binding, "profilePatch"))
 	var listener net.Listener
 	var endpoint string
-	if !probe && getOf(request, "selection_options") != true {
+	if !probe && jsondoc.Get(request, "selection_options") != true {
 		listener, err = net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return nil, err
@@ -213,7 +213,7 @@ func dshExecute(request any, directory string, probe bool, services ExecutionSer
 	}
 	session, err := dispatch.connect(acpSessionSpec{
 		prefix: "DSH",
-		argv:   dshArgv(objectOrEmpty(getOf(dispatch.binding, "launch")), patch, profilePatch),
+		argv:   dshArgv(jsondoc.Object(jsondoc.Get(dispatch.binding, "launch")), patch, profilePatch),
 		hooks:  dshHooks(),
 		// The tool surface mounts in the agent scope through the profile
 		// patch; the empty list removes nothing from the native profile.
@@ -232,7 +232,7 @@ func dshExecute(request any, directory string, probe bool, services ExecutionSer
 	if err := verifyDSHPermissions(directory, session.identity, permissions); err != nil {
 		return nil, err
 	}
-	options := objectOrEmpty(session.options)
+	options := jsondoc.Object(session.options)
 	if continuation == nil {
 		options, err = dshApplyDefault(session, directory)
 		if err != nil {
@@ -242,16 +242,16 @@ func dshExecute(request any, directory string, probe bool, services ExecutionSer
 		if err := dshVerifyStart(request, session.created, session.identity); err != nil {
 			return nil, err
 		}
-		if !proofcodec.ValuesEqual(continuation["selection"], dshContinuationSelection(session.configured)) {
+		if !jsondoc.ValuesEqual(continuation["selection"], dshContinuationSelection(session.configured)) {
 			return nil, &blockedError{message: "DSH_CONFIG: resumed model and reasoning changed after acknowledgement"}
 		}
 		if err := checkACPSelection(request, session.configured, "DSH_CONFIG: resumed selection differs from its issued continuation"); err != nil {
 			return nil, err
 		}
 	}
-	if getOf(request, "selection_options") == true {
+	if jsondoc.Get(request, "selection_options") == true {
 		catalogue := acpSelectionCatalogue(options)
-		target := nativeSelectionString(getOf(request, "selection_model"))
+		target := nativeSelectionString(jsondoc.Get(request, "selection_model"))
 		for _, option := range catalogue.Models {
 			if option.Value != target || target == catalogue.Current.Model {
 				continue
@@ -304,17 +304,17 @@ func dshApplyDefault(session *acpSession, directory string) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	effort := nativeSelectionString(getOf(selection, "reasoningEffort"))
-	if effort == "" || nativeSelectionString(getOf(session.dispatch.request, "reasoning_effort")) != "" {
-		return objectOrEmpty(session.options), nil
+	effort := nativeSelectionString(jsondoc.Get(selection, "reasoningEffort"))
+	if effort == "" || nativeSelectionString(jsondoc.Get(session.dispatch.request, "reasoning_effort")) != "" {
+		return jsondoc.Object(session.options), nil
 	}
 	if err := session.configureOption("model", "", fmt.Errorf("DSH_CONFIG: native default model was not applied")); err != nil {
 		return nil, err
 	}
 	current := session.configured
-	requestedModel := nativeSelectionString(getOf(session.dispatch.request, "model"))
+	requestedModel := nativeSelectionString(jsondoc.Get(session.dispatch.request, "model"))
 	if current["reasoning_effort"] == effort || requestedModel != "" && requestedModel != current["model"] {
-		return objectOrEmpty(session.options), nil
+		return jsondoc.Object(session.options), nil
 	}
 	if err := session.configureOption("reasoning_effort", effort, fmt.Errorf("DSH_CONFIG: native default effort was not applied")); err != nil {
 		return nil, err
@@ -322,7 +322,7 @@ func dshApplyDefault(session *acpSession, directory string) (map[string]any, err
 	if session.configured["model"] != current["model"] {
 		return nil, fmt.Errorf("DSH_CONFIG: native default effort was not applied")
 	}
-	return objectOrEmpty(session.options), nil
+	return jsondoc.Object(session.options), nil
 }
 
 // dshMalformedOutput is DSH's model-output verdict for the recorded turn: the
@@ -334,14 +334,14 @@ func dshMalformedOutput(directory string) string {
 	if err != nil {
 		return ""
 	}
-	turns, err := dshCommittedTurns(directory, textOf(getOf(source, "sessionId")))
+	turns, err := dshCommittedTurns(directory, jsondoc.Text(jsondoc.Get(source, "sessionId")))
 	if err != nil {
 		return ""
 	}
 	ending := turns[len(turns)-1].end
-	failure := getOf(ending, "error")
-	if getOf(ending, "kind") == "error" && getOf(failure, "code") == "MALFORMED_RESPONSE" {
-		message, _ := getOf(failure, "message").(string)
+	failure := jsondoc.Get(ending, "error")
+	if jsondoc.Get(ending, "kind") == "error" && jsondoc.Get(failure, "code") == "MALFORMED_RESPONSE" {
+		message, _ := jsondoc.Get(failure, "message").(string)
 		return message
 	}
 	return ""
@@ -417,7 +417,7 @@ func dshLocate(native map[string]string, _ bool) (nativeFound, error) {
 
 func dshBind(native map[string]string, binding map[string]any) error {
 	if native["dshArchive"] != "" {
-		objectOrEmpty(binding["environment"])["ELECTRON_RUN_AS_NODE"] = "1"
+		jsondoc.Object(binding["environment"])["ELECTRON_RUN_AS_NODE"] = "1"
 	}
 	if patch := native["dshProfilePatch"]; patch != "" {
 		binding["profilePatch"] = patch

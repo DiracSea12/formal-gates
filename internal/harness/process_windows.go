@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"formal-gates/internal/coordination"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/processowner"
 	"golang.org/x/sys/windows"
 )
@@ -133,7 +134,7 @@ func nativeProcessTreeStopped(directory string, _ int) bool {
 	if err != nil {
 		return false
 	}
-	pid := intOf(getOf(process, "pid"))
+	pid := intOf(jsondoc.Get(process, "pid"))
 	return pid > 0 && !coordination.ProcessAlive(pid)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 	"reflect"
 	"slices"
 	"testing"
@@ -11,7 +12,6 @@ import (
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 )
 
 func TestNativeContinuationReplySurvivesUnrelatedControl(t *testing.T) {
@@ -50,7 +50,7 @@ func TestNativeContinuationReplySurvivesUnrelatedControl(t *testing.T) {
 			body := mustJSON(t, map[string]string{"reason": reason})
 			initial.nativeForm = func(value any) error {
 				windows++
-				form := value.(*harness.Form)
+				form := value.(*mcp.Form)
 				if !form.IsConfirmation() {
 					t.Fatal("completed node did not use its native confirmation")
 				}

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -63,9 +65,9 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 		method:  "peer/input",
 		project: nativeElicitationProjection,
 		requestID: func(_ map[string]any, id any) (string, error) {
-			return textOf(id), nil
+			return jsondoc.Text(id), nil
 		},
-		summary: func(params map[string]any) string { return textOf(params["message"]) },
+		summary: func(params map[string]any) string { return jsondoc.Text(params["message"]) },
 		options: func(map[string]any) any { return nativeDecisionOptions([]any{"accept", "cancel"}) },
 		body:    func(params map[string]any) map[string]any { return params },
 		reply:   nativeElicitationReply,
@@ -95,7 +97,7 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 			return nil, nil
 		},
 		verifyStart: func(request, acknowledgement any, identity string) error {
-			if getOf(request, "prompt") != "exact prompt" || acknowledgement != "native-ack" || identity != "session-identity" {
+			if jsondoc.Get(request, "prompt") != "exact prompt" || acknowledgement != "native-ack" || identity != "session-identity" {
 				t.Fatalf("start = %#v %#v %s", request, acknowledgement, identity)
 			}
 			calls = append(calls, "start")
@@ -109,7 +111,7 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 			return source, nil
 		},
 		execute: func(got any, dir string, probe bool, services ExecutionServices) (map[string]any, error) {
-			if dir != directory || !probe || getOf(got, "prompt") != "exact prompt" {
+			if dir != directory || !probe || jsondoc.Get(got, "prompt") != "exact prompt" {
 				t.Fatalf("execute input = %#v %s %v", got, dir, probe)
 			}
 			calls = append(calls, "execute")
@@ -128,7 +130,7 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding, err := adapter.binding(frozen.Values)
-	if err != nil || binding["identity"] != "binary-identity" || getOf(binding["launch"], "executable") != executable {
+	if err != nil || binding["identity"] != "binary-identity" || jsondoc.Get(binding["launch"], "executable") != executable {
 		t.Fatalf("binding = %#v %v", binding, err)
 	}
 	raw := func(v any) json.RawMessage {
@@ -164,13 +166,13 @@ func TestNativeAdapterRegistrationRoutesExecutionAndRecovery(t *testing.T) {
 	}
 	f := newAnswerReceiptFixture(t, entry.InstallName)
 	f.client.hooks.interactions = interactions
-	params := objectOrEmpty(decodeTestJSON(t, `{"message":"Original input?","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}`))
+	params := jsondoc.Object(decodeTestJSON(t, `{"message":"Original input?","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}`))
 	if err := f.client.answerReverse(map[string]any{"id": "original-frame", "method": "peer/input", "params": params}); err != nil {
 		t.Fatal(err)
 	}
 	changed, err := RelayNativeInteractions(f.run, "original-host", nil, func(value any) error {
-		form := value.(*Form)
-		if form.Message != "Original input?" || getOf(getOf(form.RequestedSchema["properties"], "answer"), "type") != "string" {
+		form := value.(*mcp.Form)
+		if form.Message != "Original input?" || jsondoc.Get(jsondoc.Get(form.RequestedSchema["properties"], "answer"), "type") != "string" {
 			t.Fatal("original peer form changed", form)
 		}
 		form.Action, form.Content = "accept", json.RawMessage(`{"answer":"exact peer answer"}`)

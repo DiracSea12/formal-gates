@@ -13,8 +13,8 @@ import (
 
 	"formal-gates/internal/app"
 	"formal-gates/internal/engine/workflow"
-	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
+	"formal-gates/internal/mcp"
 )
 
 func TestIdleParentWakesForQuestionAndExternalCompletion(t *testing.T) {
@@ -123,7 +123,7 @@ func TestIdleParentWakesForQuestionAndExternalCompletion(t *testing.T) {
 			return nil
 		}
 	}
-	const wakeMethod = harness.NativeWakeMethod
+	const wakeMethod = mcp.NativeWakeMethod
 	capability := map[string]any{"provider": parent.Provider, "version": 1}
 	send(map[string]any{"id": "initialize", "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{
 		"elicitation":  map[string]any{"form": map[string]any{}},

@@ -19,6 +19,7 @@ import (
 	"formal-gates/internal/harness"
 	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 	"formal-gates/internal/settings"
 )
 
@@ -210,7 +211,7 @@ func TestExecutionPreparationCannotOverwriteAClaimedSelection(t *testing.T) {
 	if err := decoder.Decode(&supervisor); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := proofcodec.CanonicalDigest(supervisor)
+	digest, err := jsondoc.CanonicalDigest(supervisor)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,8 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
+	"formal-gates/internal/mcp"
 )
 
 func nativeCommandPermissionFixture(t *testing.T, provider, handler string, readOnly bool) (*answerReceiptFixture, func(*nativeClient, any) error) {
@@ -238,8 +240,8 @@ func TestClaudeManagedToolPermissionKeepsOriginalInput(t *testing.T) {
 			if err := json.Unmarshal(f.sent.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			reply := getOf(getOf(response, "response"), "response")
-			if getOf(reply, "behavior") != "allow" || !reflect.DeepEqual(getOf(reply, "updatedInput"), operation.input) || f.client.deliverOneAnswer() {
+			reply := jsondoc.Get(jsondoc.Get(response, "response"), "response")
+			if jsondoc.Get(reply, "behavior") != "allow" || !reflect.DeepEqual(jsondoc.Get(reply, "updatedInput"), operation.input) || f.client.deliverOneAnswer() {
 				t.Fatal("managed operation changed its original response", reply)
 			}
 		})
@@ -299,11 +301,11 @@ func TestClaudeQuestionUsesOriginalFormAndResponse(t *testing.T) {
 				return nil
 			}, func(value any) error {
 				calls++
-				form := value.(*Form)
+				form := value.(*mcp.Form)
 				if form.Message != "Original choice?" {
 					t.Fatal("question changed", form.Message)
 				}
-				return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + action + `","content":{"choice":"2","choice-text":"  original note\n  "}}`)}, form)
+				return answerForm(t, form, json.RawMessage(`{"action":"`+action+`","content":{"choice":"2","choice-text":"  original note\n  "}}`))
 			}, nil)
 			if err != nil || !changed || calls != 1 || !f.client.deliverOneAnswer() {
 				t.Fatal(changed, calls, err)
@@ -312,7 +314,7 @@ func TestClaudeQuestionUsesOriginalFormAndResponse(t *testing.T) {
 			if err != nil || len(records) != 1 {
 				t.Fatal(records, err)
 			}
-			pending := objectOrEmpty(records[0])
+			pending := jsondoc.Object(records[0])
 			if pending["session_id"] != "original-session" || pending["agent_id"] != "original-agent" || !reflect.DeepEqual(pending["_meta"], metadata) || !reflect.DeepEqual(pending["input"], input) {
 				t.Fatal("original question context changed", pending)
 			}
@@ -320,16 +322,16 @@ func TestClaudeQuestionUsesOriginalFormAndResponse(t *testing.T) {
 			if err := json.Unmarshal(f.sent.Bytes(), &response); err != nil {
 				t.Fatal(err)
 			}
-			if getOf(response, "type") != "control_response" || getOf(getOf(response, "response"), "request_id") != "original-question" || getOf(getOf(response, "response"), "subtype") != "success" {
+			if jsondoc.Get(response, "type") != "control_response" || jsondoc.Get(jsondoc.Get(response, "response"), "request_id") != "original-question" || jsondoc.Get(jsondoc.Get(response, "response"), "subtype") != "success" {
 				t.Fatal("original question envelope changed", response)
 			}
-			reply := getOf(getOf(response, "response"), "response")
+			reply := jsondoc.Get(jsondoc.Get(response, "response"), "response")
 			if action == "accept" {
 				want := map[string]any{"questions": input["questions"], "metadata": input["metadata"], "annotations": input["annotations"], "answers": map[string]any{"Original choice?": "Second,   original note\n  "}}
-				if getOf(reply, "behavior") != "allow" || !reflect.DeepEqual(getOf(reply, "updatedInput"), want) {
+				if jsondoc.Get(reply, "behavior") != "allow" || !reflect.DeepEqual(jsondoc.Get(reply, "updatedInput"), want) {
 					t.Fatal("original answers/input changed", reply)
 				}
-			} else if getOf(reply, "behavior") != "deny" || getOf(reply, "updatedInput") != nil || getOf(reply, "interrupt") == true {
+			} else if jsondoc.Get(reply, "behavior") != "deny" || jsondoc.Get(reply, "updatedInput") != nil || jsondoc.Get(reply, "interrupt") == true {
 				t.Fatal("original question action changed", reply)
 			}
 			if f.client.deliverOneAnswer() {

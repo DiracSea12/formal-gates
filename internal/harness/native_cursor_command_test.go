@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 const cursorCommandTestSession = "9dafe8d8-cc63-4ec9-b39c-15926b4ea315"
@@ -25,7 +26,7 @@ func cursorCommandTestSource(t *testing.T, directory, workspace string, editChec
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"] = "cursor"
 	request["options"] = map[string]any{"force": "true", "trust": "true"}
 	signTestHandoff(request, map[string]any{"provider": "deepseek-harness", "parent": "original-controller", "editChecks": editChecks})
@@ -58,8 +59,8 @@ func cursorCommandTestHook(t *testing.T, directory string, hook cursorToolHook, 
 	if code := cursorToolPermission([]string{directory}, bytes.NewReader(mustJSON(t, wire)), &out, &errout, services); code != 0 {
 		return nil, errors.New(errout.String())
 	}
-	value, err := decodeNativeJSON(out.Bytes())
-	return objectOrEmpty(value), err
+	value, err := jsondoc.Decode(out.Bytes())
+	return jsondoc.Object(value), err
 }
 
 func cursorCommandTestBefore(t *testing.T, directory, root, workspace, tool, call string, arguments map[string]any, services ExecutionServices) (cursorToolHook, map[string]any) {
@@ -67,14 +68,14 @@ func cursorCommandTestBefore(t *testing.T, directory, root, workspace, tool, cal
 	pre := cursorToolHook{Event: "preToolUse", Session: cursorCommandTestSession, Workspaces: []string{workspace}, CallID: call,
 		Tool: "MCP:" + tool, Input: arguments}
 	output, err := cursorCommandTestHook(t, directory, pre, services)
-	if err != nil || output["permission"] != "allow" || getOf(output["updated_input"], cursorHookCallField) != call {
+	if err != nil || output["permission"] != "allow" || jsondoc.Get(output["updated_input"], cursorHookCallField) != call {
 		t.Fatalf("original pre tool hook: %v %v", output, err)
 	}
 	updated := map[string]any{}
 	for key, value := range arguments {
 		updated[key] = value
 	}
-	updated[cursorHookCallField] = getOf(output["updated_input"], cursorHookCallField)
+	updated[cursorHookCallField] = jsondoc.Get(output["updated_input"], cursorHookCallField)
 	before := cursorToolHook{Event: "beforeMCPExecution", Session: pre.Session, Workspaces: pre.Workspaces, CallID: call,
 		Tool: tool, Server: cursorPluginQualifier(root) + taskToolServer, Input: string(mustJSON(t, updated))}
 	return before, updated
@@ -174,7 +175,7 @@ func TestCursorDelegatedEditCheckUsesOriginalWorkspaceHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemas, err := declaration.projectedSchemas(nil)
-	if err != nil || getOf(getOf(getOf(schemas[0], "inputSchema"), "properties"), cursorHookCallField) == nil {
+	if err != nil || jsondoc.Get(jsondoc.Get(jsondoc.Get(schemas[0], "inputSchema"), "properties"), cursorHookCallField) == nil {
 		t.Fatal("workspace schema cannot carry its original tool hook identity", err)
 	}
 	var checkID string
@@ -247,8 +248,8 @@ func TestCursorDelegatedEditCheckUsesOriginalWorkspaceHook(t *testing.T) {
 		t.Fatal("follow-up did not recover the original typed check", checkCalls, reply)
 	}
 	receipt, err := readJSONFile(filepath.Join(workflow.NativeEditCheckDirectory(job, 1, 1), "exit.json"))
-	if err != nil || getOf(receipt, "callId") != checkID || getOf(getOf(receipt, "result"), "error") != refused ||
-		getOf(getOf(receipt, "result"), "dispatched") != false {
+	if err != nil || jsondoc.Get(receipt, "callId") != checkID || jsondoc.Get(jsondoc.Get(receipt, "result"), "error") != refused ||
+		jsondoc.Get(jsondoc.Get(receipt, "result"), "dispatched") != false {
 		t.Fatal("original typed denial was lost", receipt, err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".gates", "tmp", "check-count")); !os.IsNotExist(err) {

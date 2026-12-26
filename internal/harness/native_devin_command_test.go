@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 const devinCommandSession = "original-session"
@@ -28,7 +28,7 @@ func issueDevinController(t *testing.T, directory, workspace, provider string, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"] = "devin"
 	request["nativeCommands"] = true
 	signTestHandoff(request, map[string]any{"provider": provider, "parent": "original-controller", "editChecks": editChecks})
@@ -75,10 +75,10 @@ func devinControllerHookInput(t *testing.T, directory, tool, call string, argume
 	var out, errout bytes.Buffer
 	code := RunCommand([]string{"devin-tool-permission", directory, "127.0.0.1:1"}, bytes.NewReader(mustJSON(t, input)), &out, &errout, services)
 	want := map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse", "updatedInput": map[string]any{devinNativeCallField: call}}}
-	if code != 0 || errout.Len() != 0 || !proofcodec.ValuesEqual(decodeTestJSON(t, out.String()), want) {
+	if code != 0 || errout.Len() != 0 || !jsondoc.ValuesEqual(decodeTestJSON(t, out.String()), want) {
 		t.Fatalf("hook changed the original permission decision or tool identity: %d %s %s", code, &out, &errout)
 	}
-	updated := objectOrEmpty(getOf(getOf(decodeTestJSON(t, out.String()), "hookSpecificOutput"), "updatedInput"))
+	updated := jsondoc.Object(jsondoc.Get(jsondoc.Get(decodeTestJSON(t, out.String()), "hookSpecificOutput"), "updatedInput"))
 	arguments[devinNativeCallField] = updated[devinNativeCallField]
 	return arguments
 }
@@ -121,13 +121,13 @@ func TestDevinDelegatedCommandUsesOriginalACPToolCalls(t *testing.T) {
 	for i, args := range payloads {
 		call := args[devinNativeCallField].(string)
 		reply := callManagedNativeMCP(t, directory, nativeCommandTool, args, map[string]any{"progressToken": i + 1}, services)
-		result := getOf(decodeTestJSON(t, reply), "result")
-		content := listOf(getOf(result, "content"))
-		if getOf(result, "isError") != false || len(content) != 1 {
+		result := jsondoc.Get(decodeTestJSON(t, reply), "result")
+		content := jsondoc.List(jsondoc.Get(result, "content"))
+		if jsondoc.Get(result, "isError") != false || len(content) != 1 {
 			t.Fatalf("the original command result was not returned to %s: %s", call, reply)
 		}
-		body := decodeTestJSON(t, textOf(getOf(content[0], "text")))
-		if getOf(body, "output") != call || !proofcodec.ValuesEqual(getOf(body, "exit_code"), 7) {
+		body := decodeTestJSON(t, jsondoc.Text(jsondoc.Get(content[0], "text")))
+		if jsondoc.Get(body, "output") != call || !jsondoc.ValuesEqual(jsondoc.Get(body, "exit_code"), 7) {
 			t.Fatalf("the original exit and output were not returned to %s: %s", call, reply)
 		}
 	}
@@ -138,7 +138,7 @@ func TestDevinDelegatedCommandUsesOriginalACPToolCalls(t *testing.T) {
 		var out, errout bytes.Buffer
 		input := devinPermissionInput(unrelated, map[string]any{"command": command})
 		code := RunCommand([]string{"devin-tool-permission", directory, "127.0.0.1:1"}, bytes.NewReader(mustJSON(t, input)), &out, &errout, services)
-		if code != 2 || getOf(decodeTestJSON(t, out.String()), "decision") != "block" {
+		if code != 2 || jsondoc.Get(decodeTestJSON(t, out.String()), "decision") != "block" {
 			t.Fatalf("the target host could execute outside the issued controller: %d %s", code, &out)
 		}
 	}
@@ -227,7 +227,7 @@ func TestDevinDelegatedEditCheckUsesOriginalWorkspaceTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	const call = "original-edit"
-	name := "mcp__" + textOf(server["name"]) + "__workspace"
+	name := "mcp__" + jsondoc.Text(server["name"]) + "__workspace"
 	input := devinControllerHookInput(t, directory, name, call, map[string]any{"action": "create", "name": "created.txt", "content": "Original edit"},
 		ExecutionServices{AdmitWorkspace: nativeToolAdmission})
 	saveDevinCommandJournal(t, directory, devinCommandPrompt(3, devinCommandSession),
@@ -273,9 +273,9 @@ func TestDevinDelegatedPromptIsRecordedByNativeExecution(t *testing.T) {
 	echo := devinFrameByID(t, readTestFile(t, scenario.echoPath), 3)
 	count := 0
 	if err := forEachNativeEvent(scenario.directory, func(value any) error {
-		if request := getOf(value, "request"); request != nil {
+		if request := jsondoc.Get(value, "request"); request != nil {
 			count++
-			if !proofcodec.ValuesEqual(request, echo) {
+			if !jsondoc.ValuesEqual(request, echo) {
 				t.Errorf("the journal did not retain the exact issued request: %v", request)
 			}
 		}

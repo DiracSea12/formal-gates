@@ -14,6 +14,7 @@ import (
 	"formal-gates/internal/harness"
 	"formal-gates/internal/host"
 	"formal-gates/internal/installation"
+	"formal-gates/internal/mcp"
 	"formal-gates/internal/settings"
 )
 
@@ -127,7 +128,7 @@ type workflowPresentation struct {
 type workflowNativeSource = host.CallSource
 
 func workflowRequestSource(ctx context.Context, name string, raw, metadata json.RawMessage) (json.RawMessage, *workflowNativeSource, *app.OwnerBinding, error) {
-	caller, _ := harness.NativeCall(ctx)
+	caller, _ := mcp.NativeCall(ctx)
 	return workflowRequestSourceForCaller(name, raw, metadata, caller)
 }
 

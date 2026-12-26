@@ -1,4 +1,4 @@
-package harness
+package mcp
 
 import (
 	"bytes"
@@ -12,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeDisplayNegotiationBindsPrivateCallbackToHost(t *testing.T) {
 	channel := &HostChannel{}
-	server := &mcpServer{channel: channel}
+	server := &server{channel: channel}
 	for _, test := range []struct {
 		provider      string
 		version, want int
@@ -36,7 +38,7 @@ func TestNativeDisplayNegotiationBindsPrivateCallbackToHost(t *testing.T) {
 			channel.NativeConfirmationDisplayVersion(host.Claude) != 0 || channel.SupportsConfirmationDisplay() != (test.want != 0) || channel.SupportsMCPApp() {
 			t.Fatal("the connection negotiated a different host or display contract", test, version)
 		}
-		callback := mcpFrame{Method: "tools/call", Params: json.RawMessage(`{"name":"record_confirmation_display","_meta":{"formal-gates/owner":{"provider":"deepseek-harness","session":"parent"}}}`)}
+		callback := inboundFrame{Method: "tools/call", Params: json.RawMessage(`{"name":"record_confirmation_display","_meta":{"formal-gates/owner":{"provider":"deepseek-harness","session":"parent"}}}`)}
 		if server.slotFreeCall(callback) != (test.want == 2) {
 			t.Fatal("only the negotiated reverse-display callback can overlap the original tool", test)
 		}
@@ -49,14 +51,14 @@ func TestNativeConfirmationKeepsRoutedResponseWhenTransportEnds(t *testing.T) {
 			t.Run(timing+"/"+ending, func(t *testing.T) {
 				ctx, stop := context.WithCancelCause(context.Background())
 				defer stop(context.Canceled)
-				call := &toolCall{scope: "original-run", cancel: stop, earlyReplies: map[string]mcpFrame{}}
-				s := &mcpServer{ctx: context.Background(), errout: io.Discard,
-					formSupported: true, active: call, pendingConfirm: map[string]chan mcpFrame{}, pendingOutbound: map[string]outboundCall{}}
-				response := mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)}
+				call := &ToolCall{scope: "original-run", cancel: stop, earlyReplies: map[string]inboundFrame{}}
+				s := &server{ctx: context.Background(), errout: io.Discard,
+					formSupported: true, active: call, pendingConfirm: map[string]chan inboundFrame{}, pendingOutbound: map[string]outboundCall{}}
+				response := inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)}
 				if timing == "buffered" {
 					s.routeResponse(response)
 				}
-				s.encoder = json.NewEncoder(immediateReplyWriter{write: func(body []byte) (int, error) {
+				s.encoder = json.NewEncoder(writerFunc(func(body []byte) (int, error) {
 					if bytes.Contains(body, []byte(`"method":"elicitation/create"`)) {
 						if timing == "during-request" {
 							s.routeResponse(response)
@@ -68,10 +70,10 @@ func TestNativeConfirmationKeepsRoutedResponseWhenTransportEnds(t *testing.T) {
 						}
 					}
 					return len(body), nil
-				}})
+				}))
 				form := &Form{Message: "original operation", RequestedSchema: map[string]any{"type": "object"}}
 				done := make(chan error, 1)
-				go func() { done <- s.confirmation(context.WithValue(ctx, dutyKey{}, call))(form) }()
+				go func() { done <- s.confirmation(context.WithValue(ctx, ToolCallKey{}, call))(form) }()
 				select {
 				case err := <-done:
 					if ending == "cancel" {
@@ -94,22 +96,22 @@ func TestNativeConfirmationDoesNotSendKnownRejections(t *testing.T) {
 		for _, kind := range []string{"ordinary", "standard", "extended"} {
 			t.Run(failure+"/"+kind, func(t *testing.T) {
 				var out bytes.Buffer
-				call := &toolCall{scope: "original-run", cancel: func(error) {}, earlyReplies: map[string]mcpFrame{}}
-				s := &mcpServer{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
+				call := &ToolCall{scope: "original-run", cancel: func(error) {}, earlyReplies: map[string]inboundFrame{}}
+				s := &server{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
 					formSupported: kind != "extended", extendedFormSupported: kind == "extended", active: call,
-					pendingConfirm: map[string]chan mcpFrame{}, pendingOutbound: map[string]outboundCall{}}
+					pendingConfirm: map[string]chan inboundFrame{}, pendingOutbound: map[string]outboundCall{}}
 				problem := "another request"
 				if failure == "foreign" {
-					s.routeResponse(mcpFrame{ID: json.RawMessage(`"foreign"`), Result: json.RawMessage(`{"action":"accept"}`)})
+					s.routeResponse(inboundFrame{ID: json.RawMessage(`"foreign"`), Result: json.RawMessage(`{"action":"accept"}`)})
 				} else {
 					s.closeTransport()
 					problem = "transport closed"
 				}
-				var value any = NativeAnswerCandidate{Pending: map[string]any{"request_id": "original operation"}}
+				var value any = operationConfirmation("original operation")
 				if kind != "ordinary" {
 					value = &Form{Message: "original operation", RequestedSchema: map[string]any{"type": "object"}}
 				}
-				err := s.confirmation(context.WithValue(context.Background(), dutyKey{}, call))(value)
+				err := s.confirmation(context.WithValue(context.Background(), ToolCallKey{}, call))(value)
 				if err == nil || !strings.Contains(err.Error(), problem) {
 					t.Fatalf("known rejection was lost: %v", err)
 				}
@@ -125,19 +127,23 @@ func TestNativeControlPermissionError(t *testing.T) {
 	for _, code := range []string{"HOST_PERMISSION_REJECTED", "APPROVAL_CANCELLED", "APPROVAL_UNAVAILABLE", "ABORTED_BEFORE_DISPATCH", "AUTO_REVIEW_DENIED"} {
 		t.Run(code, func(t *testing.T) {
 			params := map[string]any{"root": "project", "run": 1, "material": "original", "summary": "permission"}
+			wantParams, err := json.Marshal(params)
+			if err != nil {
+				t.Fatal(err)
+			}
 			failure := json.RawMessage(fmt.Sprintf(`{"code":-32000,"message":"original host detail","data":{"code":%q}}`, code))
-			var server *mcpServer
-			peer := immediateReplyWriter{write: func(body []byte) (int, error) {
-				var request mcpFrame
+			var server *server
+			peer := writerFunc(func(body []byte) (int, error) {
+				var request inboundFrame
 				if err := json.Unmarshal(body, &request); err != nil || request.Method != "formal-gates/nativeControl" ||
-					string(request.ID) != `"formal-gates-request-1"` || !bytes.Equal(request.Params, mustJSON(t, params)) {
+					string(request.ID) != `"formal-gates-request-1"` || !bytes.Equal(request.Params, wantParams) {
 					t.Fatal("wrong control request", string(body), err)
 				}
-				server.routeResponse(mcpFrame{ID: request.ID, Error: failure})
+				server.routeResponse(inboundFrame{ID: request.ID, Error: failure})
 				return len(body), nil
-			}}
-			server = newMCPServer(t.Context(), peer, io.Discard, nil, nil, nil, false, nil)
-			_, err := server.outboundRequest(t.Context(), nativeControlMethod, params)
+			})
+			server = newServer(t.Context(), peer, io.Discard, nil, nil, nil, false, nil)
+			_, err = server.outboundRequest(t.Context(), nativeControlMethod, params)
 			if err == nil || err.Error() != "host formal-gates/nativeControl failed: "+string(failure) ||
 				errors.Is(err, ErrHostPermissionRejected) != (code == "HOST_PERMISSION_REJECTED") {
 				t.Fatal("host decision or error text changed", err)
@@ -153,12 +159,12 @@ func TestNativeControlKeepsRoutedResponseWhenTransportEnds(t *testing.T) {
 			defer stop(context.Canceled)
 			serverCtx, stopServer := context.WithCancel(context.Background())
 			defer stopServer()
-			call := &toolCall{scope: "original-run", cancel: stop, earlyReplies: map[string]mcpFrame{}}
-			s := &mcpServer{ctx: serverCtx, errout: io.Discard, active: call,
-				pendingConfirm: map[string]chan mcpFrame{}, pendingOutbound: map[string]outboundCall{}}
-			var sent []mcpFrame
-			s.encoder = json.NewEncoder(immediateReplyWriter{write: func(body []byte) (int, error) {
-				var request mcpFrame
+			call := &ToolCall{scope: "original-run", cancel: stop, earlyReplies: map[string]inboundFrame{}}
+			s := &server{ctx: serverCtx, errout: io.Discard, active: call,
+				pendingConfirm: map[string]chan inboundFrame{}, pendingOutbound: map[string]outboundCall{}}
+			var sent []inboundFrame
+			s.encoder = json.NewEncoder(writerFunc(func(body []byte) (int, error) {
+				var request inboundFrame
 				if err := json.Unmarshal(body, &request); err != nil {
 					t.Fatal(err)
 				}
@@ -167,7 +173,7 @@ func TestNativeControlKeepsRoutedResponseWhenTransportEnds(t *testing.T) {
 					if string(request.ID) != `"formal-gates-request-1"` || !bytes.Contains(request.Params, []byte(`"operation":"original"`)) {
 						t.Fatalf("unexpected host request: %s", body)
 					}
-					s.routeResponse(mcpFrame{ID: request.ID, Result: json.RawMessage(`{"accepted":true,"owner":"original"}`)})
+					s.routeResponse(inboundFrame{ID: request.ID, Result: json.RawMessage(`{"accepted":true,"owner":"original"}`)})
 					switch ending {
 					case "eof":
 						s.closeTransport()
@@ -178,8 +184,8 @@ func TestNativeControlKeepsRoutedResponseWhenTransportEnds(t *testing.T) {
 					}
 				}
 				return len(body), nil
-			}})
-			reply, err := s.outboundRequest(context.WithValue(ctx, dutyKey{}, call), "formal-gates/nativeControl", map[string]any{"operation": "original"})
+			}))
+			reply, err := s.outboundRequest(context.WithValue(ctx, ToolCallKey{}, call), "formal-gates/nativeControl", map[string]any{"operation": "original"})
 			if ending == "eof" {
 				if err != nil || string(reply) != `{"accepted":true,"owner":"original"}` || len(sent) != 1 {
 					t.Fatalf("exact routed response lost at EOF: %s %v %+v", reply, err, sent)
@@ -253,8 +259,8 @@ func TestNativeControlAdmitsOnlyItsOriginalPendingTool(t *testing.T) {
 		t.Helper()
 		tool(id, "drive", original, id)
 		frame := read()
-		relation := getOf(getOf(frame["params"], "_meta"), relatedRequestKey)
-		if frame["method"] != nativeControlMethod || getOf(relation, "request") != float64(id) || getOf(relation, "control") != frame["id"] {
+		relation := jsondoc.Get(jsondoc.Get(frame["params"], "_meta"), relatedRequestKey)
+		if frame["method"] != nativeControlMethod || jsondoc.Get(relation, "request") != float64(id) || jsondoc.Get(relation, "control") != frame["id"] {
 			t.Fatal("permission request lost its origin", frame)
 		}
 		return frame["id"], relation
@@ -262,7 +268,7 @@ func TestNativeControlAdmitsOnlyItsOriginalPendingTool(t *testing.T) {
 	refusal := func(id int, message string) {
 		t.Helper()
 		frame := read()
-		if frame["id"] != float64(id) || getOf(frame["error"], "message") != message {
+		if frame["id"] != float64(id) || jsondoc.Get(frame["error"], "message") != message {
 			t.Fatal("request left its original permission scope", frame)
 		}
 	}
@@ -279,21 +285,21 @@ func TestNativeControlAdmitsOnlyItsOriginalPendingTool(t *testing.T) {
 	tool(45, "confirm_native", changed, relation)
 	refusal(45, errNativeControlRequestUnavailable.Error())
 	tool(46, "confirm_native", original, relation)
-	if accepted := read(); accepted["id"] != float64(46) || getOf(accepted["result"], "isError") != false || !strings.Contains(fmt.Sprint(accepted["result"]), "exact original body") {
+	if accepted := read(); accepted["id"] != float64(46) || jsondoc.Get(accepted["result"], "isError") != false || !strings.Contains(fmt.Sprint(accepted["result"]), "exact original body") {
 		t.Fatal("original pending tool was not admitted", accepted)
 	}
 	tool(47, "confirm_native", original, relation)
 	refusal(47, errNativeControlRequestUnavailable.Error())
 	send(map[string]any{"id": reverse, "result": map[string]any{"accepted": true}})
-	if original := read(); original["id"] != float64(41) || getOf(original["result"], "isError") != false {
+	if original := read(); original["id"] != float64(41) || jsondoc.Get(original["result"], "isError") != false {
 		t.Fatal("original request lost the accepted result", original)
 	}
 	cancelled, pending := begin(48)
 	send(map[string]any{"method": "notifications/cancelled", "params": map[string]any{"requestId": 48}})
-	if note := read(); note["method"] != "notifications/cancelled" || getOf(note["params"], "requestId") != cancelled {
+	if note := read(); note["method"] != "notifications/cancelled" || jsondoc.Get(note["params"], "requestId") != cancelled {
 		t.Fatal("cancellation lost the original reverse request", note)
 	}
-	if result := read(); result["id"] != float64(48) || getOf(result["result"], "isError") != true {
+	if result := read(); result["id"] != float64(48) || jsondoc.Get(result["result"], "isError") != true {
 		t.Fatal("cancelled original request completed", result)
 	}
 	tool(49, "confirm_native", original, pending)
@@ -311,13 +317,13 @@ func TestNativeCommandUsesTheOriginalLiveToolAndCancelsItsReverseRequest(t *test
 	source := host.DeepSeek
 	channel := &HostChannel{}
 	channel.commandProvider.Store(&source)
-	active := &toolCall{relatedRequestID: json.RawMessage(related), caller: host.Call{Provider: source, DirectCommands: true}, earlyReplies: map[string]mcpFrame{}}
-	server := &mcpServer{ctx: context.Background(), errout: io.Discard, active: active, pendingOutbound: map[string]outboundCall{}}
+	active := &ToolCall{relatedRequestID: json.RawMessage(related), caller: host.Call{Provider: source, DirectCommands: true}, earlyReplies: map[string]inboundFrame{}}
+	server := &server{ctx: context.Background(), errout: io.Discard, active: active, pendingOutbound: map[string]outboundCall{}}
 	forward := server.outboundRequest
 	channel.forward.Store(&forward)
-	var requests []mcpFrame
-	server.encoder = json.NewEncoder(immediateReplyWriter{write: func(body []byte) (int, error) {
-		var frame mcpFrame
+	var requests []inboundFrame
+	server.encoder = json.NewEncoder(writerFunc(func(body []byte) (int, error) {
+		var frame inboundFrame
 		if err := json.Unmarshal(body, &frame); err != nil {
 			t.Fatal(err)
 		}
@@ -326,13 +332,13 @@ func TestNativeCommandUsesTheOriginalLiveToolAndCancelsItsReverseRequest(t *test
 			cancel()
 		}
 		return len(body), nil
-	}})
+	}))
 	command := map[string]any{"command": "original command", "callId": "original-source-native-call"}
-	foreign := &toolCall{relatedRequestID: json.RawMessage(`42`), caller: host.Call{Provider: host.Codex, DirectCommands: true}}
-	if _, err := channel.Forward(context.WithValue(ctx, dutyKey{}, foreign), NativeCommandMethod, command); err == nil || len(requests) != 0 {
+	foreign := &ToolCall{relatedRequestID: json.RawMessage(`42`), caller: host.Call{Provider: host.Codex, DirectCommands: true}}
+	if _, err := channel.Forward(context.WithValue(ctx, ToolCallKey{}, foreign), NativeCommandMethod, command); err == nil || len(requests) != 0 {
 		t.Fatalf("foreign tool reached the command source: %v %+v", err, requests)
 	}
-	if _, err := channel.Forward(context.WithValue(ctx, dutyKey{}, active), NativeCommandMethod, command); err == nil || len(requests) != 2 {
+	if _, err := channel.Forward(context.WithValue(ctx, ToolCallKey{}, active), NativeCommandMethod, command); err == nil || len(requests) != 2 {
 		t.Fatalf("cancelled command did not cancel exactly its reverse request: %v %+v", err, requests)
 	}
 	var params map[string]any
@@ -343,8 +349,8 @@ func TestNativeCommandUsesTheOriginalLiveToolAndCancelsItsReverseRequest(t *test
 	if err := json.Unmarshal(requests[0].ID, &reverseID); err != nil {
 		t.Fatal(err)
 	}
-	relation := getOf(params["_meta"], relatedRequestKey)
-	if requests[0].Method != NativeCommandMethod || getOf(relation, "request") != float64(41) || getOf(relation, "control") != reverseID ||
+	relation := jsondoc.Get(params["_meta"], relatedRequestKey)
+	if requests[0].Method != NativeCommandMethod || jsondoc.Get(relation, "request") != float64(41) || jsondoc.Get(relation, "control") != reverseID ||
 		params["command"] != command["command"] || params["callId"] != command["callId"] {
 		t.Fatalf("native command lost its exact root and original request: %+v", params)
 	}
@@ -374,16 +380,16 @@ func TestNativeFormsWaitForTheirScope(t *testing.T) {
 			ending := scenario.ending
 			ctx, stop := context.WithCancelCause(context.Background())
 			defer stop(context.Canceled)
-			var out panelWaitBuffer
-			call := &toolCall{scope: "project-run", cancel: stop, earlyReplies: map[string]mcpFrame{}}
-			s := &mcpServer{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
-				formSupported: true, active: call, pendingConfirm: map[string]chan mcpFrame{}, pendingOutbound: map[string]outboundCall{}}
-			ctx = context.WithValue(ctx, dutyKey{}, call)
+			var out testkit.OutputBuffer
+			call := &ToolCall{scope: "project-run", cancel: stop, earlyReplies: map[string]inboundFrame{}}
+			s := &server{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
+				formSupported: true, active: call, pendingConfirm: map[string]chan inboundFrame{}, pendingOutbound: map[string]outboundCall{}}
+			ctx = context.WithValue(ctx, ToolCallKey{}, call)
 			first := make(chan error, 1)
 			go func() {
 				first <- s.confirmation(ctx)(&Form{Message: "first", RequestedSchema: map[string]any{"type": "object"}})
 			}()
-			waitPanelOutput(t, &out, `"message":"first"`)
+			testkit.WaitOutput(t, &out, `"message":"first"`)
 			secondCtx, cancelSecond := context.WithCancel(ctx)
 			defer cancelSecond()
 			queued := &confirmationWaitContext{Context: secondCtx, waiting: make(chan struct{})}
@@ -409,16 +415,16 @@ func TestNativeFormsWaitForTheirScope(t *testing.T) {
 			}
 			switch ending {
 			case "answer":
-				s.routeResponse(mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
+				s.routeResponse(inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
 				if err := <-first; err != nil {
 					t.Fatal(err)
 				}
-				waitPanelOutput(t, &out, token)
+				testkit.WaitOutput(t, &out, token)
 				id := json.RawMessage(`"formal-gates-confirmation-2"`)
 				if scenario.method == "nativeControl" {
 					id = json.RawMessage(`"formal-gates-request-1"`)
 				}
-				s.routeResponse(mcpFrame{ID: id, Result: json.RawMessage(`{"action":"accept","content":{}}`)})
+				s.routeResponse(inboundFrame{ID: id, Result: json.RawMessage(`{"action":"accept","content":{}}`)})
 			case "cancel":
 				cancelSecond()
 			case "disconnect":
@@ -437,7 +443,7 @@ func TestNativeFormsWaitForTheirScope(t *testing.T) {
 					t.Fatal("cancelled queued form reached the host", out.String())
 				}
 				if ending == "cancel" {
-					s.routeResponse(mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
+					s.routeResponse(inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
 				}
 				select {
 				case err := <-first:
@@ -455,33 +461,33 @@ func TestNativeFormsWaitForTheirScope(t *testing.T) {
 func TestNativeConcurrentRepliesKeepTheirRequestIdentity(t *testing.T) {
 	for _, scenario := range []string{"buffered", "pending", "one-pending"} {
 		t.Run(scenario, func(t *testing.T) {
-			var out panelWaitBuffer
-			a := &toolCall{scope: "first-run", earlyReplies: map[string]mcpFrame{}}
-			b := &toolCall{scope: "second-run", earlyReplies: map[string]mcpFrame{}}
-			s := &mcpServer{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
-				formSupported: true, active: a, independentCalls: map[string]*toolCall{"b": b}, pendingConfirm: map[string]chan mcpFrame{}, pendingOutbound: map[string]outboundCall{}}
+			var out testkit.OutputBuffer
+			a := &ToolCall{scope: "first-run", earlyReplies: map[string]inboundFrame{}}
+			b := &ToolCall{scope: "second-run", earlyReplies: map[string]inboundFrame{}}
+			s := &server{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
+				formSupported: true, active: a, independentCalls: map[string]*ToolCall{"b": b}, pendingConfirm: map[string]chan inboundFrame{}, pendingOutbound: map[string]outboundCall{}}
 			if scenario != "buffered" {
-				first, second := make(chan mcpFrame, 1), make(chan mcpFrame, 1)
+				first, second := make(chan inboundFrame, 1), make(chan inboundFrame, 1)
 				s.pendingConfirm["formal-gates-confirmation-1"] = first
 				if scenario == "pending" {
 					s.pendingConfirm["formal-gates-confirmation-2"] = second
 				}
-				s.routeResponse(mcpFrame{ID: json.RawMessage(`"foreign"`), Result: json.RawMessage(`{"action":"accept"}`)})
-				s.routeResponse(mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"owner":"first"}`)})
+				s.routeResponse(inboundFrame{ID: json.RawMessage(`"foreign"`), Result: json.RawMessage(`{"action":"accept"}`)})
+				s.routeResponse(inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"owner":"first"}`)})
 				if got := <-first; string(got.Result) != `{"owner":"first"}` {
 					t.Fatal("foreign reply replaced the first response", got)
 				}
 				if scenario == "pending" {
-					s.routeResponse(mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-2"`), Result: json.RawMessage(`{"owner":"second"}`)})
+					s.routeResponse(inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-2"`), Result: json.RawMessage(`{"owner":"second"}`)})
 					if got := <-second; string(got.Result) != `{"owner":"second"}` {
 						t.Fatal("foreign reply replaced the second response", got)
 					}
 				}
 				return
 			}
-			s.routeResponse(mcpFrame{ID: json.RawMessage(`"foreign"`), Result: json.RawMessage(`{"action":"accept"}`)})
-			s.routeResponse(mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
-			ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), dutyKey{}, b), 10*time.Second)
+			s.routeResponse(inboundFrame{ID: json.RawMessage(`"foreign"`), Result: json.RawMessage(`{"action":"accept"}`)})
+			s.routeResponse(inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
+			ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), ToolCallKey{}, b), 10*time.Second)
 			defer cancel()
 			if err := s.confirmation(ctx)(&Form{Message: "second-run", RequestedSchema: map[string]any{"type": "object"}}); err != nil {
 				t.Fatal("exact buffered reply lost its confirmation", err)
@@ -491,13 +497,13 @@ func TestNativeConcurrentRepliesKeepTheirRequestIdentity(t *testing.T) {
 }
 
 func TestNativeBufferedReplyEndsWithItsOriginalCalls(t *testing.T) {
-	var out panelWaitBuffer
-	a := &toolCall{id: json.RawMessage(`2`), scope: "first-run", earlyReplies: map[string]mcpFrame{}}
-	b := &toolCall{id: json.RawMessage(`3`), scope: "second-run", earlyReplies: map[string]mcpFrame{}}
-	s := &mcpServer{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
-		formSupported: true, active: a, independentCalls: map[string]*toolCall{"3": b}, pendingConfirm: map[string]chan mcpFrame{}}
-	s.routeResponse(mcpFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
-	result, err := mcpToolResult("done", nil)
+	var out testkit.OutputBuffer
+	a := &ToolCall{id: json.RawMessage(`2`), scope: "first-run", earlyReplies: map[string]inboundFrame{}}
+	b := &ToolCall{id: json.RawMessage(`3`), scope: "second-run", earlyReplies: map[string]inboundFrame{}}
+	s := &server{ctx: context.Background(), encoder: json.NewEncoder(&out), errout: io.Discard,
+		formSupported: true, active: a, independentCalls: map[string]*ToolCall{"3": b}, pendingConfirm: map[string]chan inboundFrame{}}
+	s.routeResponse(inboundFrame{ID: json.RawMessage(`"formal-gates-confirmation-1"`), Result: json.RawMessage(`{"action":"accept","content":{}}`)})
+	result, err := toolResult("done", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,9 +512,9 @@ func TestNativeBufferedReplyEndsWithItsOriginalCalls(t *testing.T) {
 			t.Fatalf("call %s did not end: %d", id, code)
 		}
 	}
-	current := &toolCall{scope: "later-run", earlyReplies: map[string]mcpFrame{}}
+	current := &ToolCall{scope: "later-run", earlyReplies: map[string]inboundFrame{}}
 	s.active, s.transportEOF = current, true
-	err = s.confirmation(context.WithValue(context.Background(), dutyKey{}, current))(&Form{Message: "later", RequestedSchema: map[string]any{"type": "object"}})
+	err = s.confirmation(context.WithValue(context.Background(), ToolCallKey{}, current))(&Form{Message: "later", RequestedSchema: map[string]any{"type": "object"}})
 	if err == nil || !strings.Contains(err.Error(), "not received") {
 		t.Fatal("reply from finished calls answered a later call", err)
 	}

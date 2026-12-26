@@ -1,6 +1,10 @@
 package harness
 
-import "fmt"
+import (
+	"fmt"
+
+	"formal-gates/internal/jsondoc"
+)
 
 // Devin PreToolUse merges hookSpecificOutput.updatedInput into the original
 // tool input. Question answers retain selected labels separately from custom_text.
@@ -13,7 +17,7 @@ var devinQuestionInteraction = nativeInteractionSpec{
 		if session == "" || tool == "" || params["hook_event_name"] != "PreToolUse" || params["tool_name"] != "ask_user_question" {
 			return "", fmt.Errorf("DEVIN_INTERACTION: original session and question tool identities are required")
 		}
-		if len(listOf(getOf(params["tool_input"], "questions"))) == 0 {
+		if len(jsondoc.List(jsondoc.Get(params["tool_input"], "questions"))) == 0 {
 			return "", fmt.Errorf("DEVIN_INTERACTION: original questions are required")
 		}
 		return nativeSerializeID([]any{session, tool}), nil
@@ -22,7 +26,7 @@ var devinQuestionInteraction = nativeInteractionSpec{
 	options: func(map[string]any) any { return nil },
 	body:    func(params map[string]any) map[string]any { return params },
 	project: func(record map[string]any) nativeInteractionProjection {
-		questions := listOf(getOf(record["tool_input"], "questions"))
+		questions := jsondoc.List(jsondoc.Get(record["tool_input"], "questions"))
 		return nativeInteractionProjection{
 			questions: questions, optionKey: "label", multiSelectKey: "multi_select", decline: true, allowSkip: true,
 			inputIdentity: nativeInputIdentity{Session: nativeSelectionString(record["session_id"]), Call: nativeSelectionString(record["tool_use_id"])},
@@ -38,7 +42,7 @@ var devinQuestionInteraction = nativeInteractionSpec{
 					if response.Text != "" {
 						answer["custom_text"] = response.Text
 					}
-					answers[textOf(getOf(question, "question"))] = answer
+					answers[jsondoc.Text(jsondoc.Get(question, "question"))] = answer
 				}
 				return answers
 			},
@@ -72,13 +76,13 @@ func devinInputFailures(directory, identity string) ([]nativeInputFailure, error
 		if call.Name != "ask_user_question" {
 			continue
 		}
-		updates, err := decodeNativeJSON(call.Output)
+		updates, err := jsondoc.Decode(call.Output)
 		if err != nil {
 			return nil, err
 		}
 		status, failed := "", false
-		for _, item := range listOf(updates) {
-			if original, ok := getOf(getOf(item, "update"), "status").(string); ok {
+		for _, item := range jsondoc.List(updates) {
+			if original, ok := jsondoc.Get(jsondoc.Get(item, "update"), "status").(string); ok {
 				status = original
 				failed = failed || original == "failed"
 			}

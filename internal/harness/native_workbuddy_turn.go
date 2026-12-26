@@ -15,8 +15,8 @@ import (
 	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/workflow"
-	proofcodec "formal-gates/internal/harness/proof"
 	"formal-gates/internal/host"
+	"formal-gates/internal/jsondoc"
 )
 
 type workbuddyNativeTurn struct {
@@ -83,22 +83,22 @@ func workbuddyTurnInputID(request any, prior string, stamp []byte) string {
 }
 
 func (journal *workbuddyTurnJournal) sent(frame any) error {
-	if getOf(frame, "type") == "control_request" && getOf(getOf(frame, "request"), "subtype") == "interrupt" {
-		if getOf(getOf(frame, "request"), "session_id") != journal.session || journal.interrupt != "" {
+	if jsondoc.Get(frame, "type") == "control_request" && jsondoc.Get(jsondoc.Get(frame, "request"), "subtype") == "interrupt" {
+		if jsondoc.Get(jsondoc.Get(frame, "request"), "session_id") != journal.session || journal.interrupt != "" {
 			return &bindingError{message: "WORKBUDDY_BINDING: interrupt differs from the original native session"}
 		}
-		journal.interrupt = nativeSelectionString(getOf(frame, "request_id"))
+		journal.interrupt = nativeSelectionString(jsondoc.Get(frame, "request_id"))
 		return nil
 	}
-	if getOf(frame, "type") != "user" {
+	if jsondoc.Get(frame, "type") != "user" {
 		return nil
 	}
-	input := nativeSelectionString(getOf(getOf(frame, "_meta"), "codebuddy.ai/conversationRequestId"))
+	input := nativeSelectionString(jsondoc.Get(jsondoc.Get(frame, "_meta"), "codebuddy.ai/conversationRequestId"))
 	raw, err := hex.DecodeString(input)
-	message := getOf(frame, "message")
-	prompt, promptOK := getOf(message, "content").(string)
-	session := nativeSelectionString(getOf(frame, "session_id"))
-	if err != nil || len(raw) != 16 || !promptOK || getOf(message, "role") != "user" ||
+	message := jsondoc.Get(frame, "message")
+	prompt, promptOK := jsondoc.Get(message, "content").(string)
+	session := nativeSelectionString(jsondoc.Get(frame, "session_id"))
+	if err != nil || len(raw) != 16 || !promptOK || jsondoc.Get(message, "role") != "user" ||
 		!workbuddyResumeID(session) || streamSubagent(frame) || workbuddyExecutionID(journal.request) == "" {
 		return &bindingError{message: "WORKBUDDY_BINDING: native input has no issued user request identity"}
 	}
@@ -109,7 +109,7 @@ func (journal *workbuddyTurnJournal) sent(frame any) error {
 		}
 		expected = workbuddyTurnInputID(journal.request, prior.id, workbuddyResultClock(nativeSelectionString(prior.terminal["uuid"])))
 	} else {
-		if prompt != getOf(journal.request, "prompt") || journal.continuation.Session != "" && journal.continuation.Session != session {
+		if prompt != jsondoc.Get(journal.request, "prompt") || journal.continuation.Session != "" && journal.continuation.Session != session {
 			return &bindingError{message: "WORKBUDDY_BINDING: first user input differs from the issued execution"}
 		}
 		expected = workbuddyTurnInputID(journal.request, "", raw[:6])
@@ -126,7 +126,7 @@ func (journal *workbuddyTurnJournal) sent(frame any) error {
 }
 
 func (journal *workbuddyTurnJournal) observe(frame any) error {
-	if outgoing := getOf(frame, "request"); outgoing != nil && getOf(frame, "type") == nil {
+	if outgoing := jsondoc.Get(frame, "request"); outgoing != nil && jsondoc.Get(frame, "type") == nil {
 		return journal.sent(outgoing)
 	}
 	turn := journal.current()
@@ -140,19 +140,19 @@ func (journal *workbuddyTurnJournal) observe(frame any) error {
 		}
 		return nil
 	}
-	if getOf(frame, "type") == "control_response" && journal.interrupt != "" {
-		response := getOf(frame, "response")
-		if getOf(response, "request_id") == journal.interrupt && getOf(response, "subtype") == "success" {
-			body := getOf(response, "response")
-			journal.stopped = getOf(body, "interrupted") == true && getOf(body, "session_id") == journal.session
+	if jsondoc.Get(frame, "type") == "control_response" && journal.interrupt != "" {
+		response := jsondoc.Get(frame, "response")
+		if jsondoc.Get(response, "request_id") == journal.interrupt && jsondoc.Get(response, "subtype") == "success" {
+			body := jsondoc.Get(response, "response")
+			journal.stopped = jsondoc.Get(body, "interrupted") == true && jsondoc.Get(body, "session_id") == journal.session
 		}
 		return nil
 	}
-	session := getOf(frame, "session_id")
+	session := jsondoc.Get(frame, "session_id")
 	if session != nil && session != journal.session {
 		return &bindingError{message: "WORKBUDDY_BINDING: native turn frame has another session"}
 	}
-	typ, subtype := getOf(frame, "type"), getOf(frame, "subtype")
+	typ, subtype := jsondoc.Get(frame, "type"), jsondoc.Get(frame, "subtype")
 	if typ == "system" && subtype == "init" {
 		if err := journal.initialize(frame); err != nil {
 			return err
@@ -162,7 +162,7 @@ func (journal *workbuddyTurnJournal) observe(frame any) error {
 		}
 		return nil
 	}
-	if session != journal.session || getOf(frame, "_requestId") != turn.id || turn.terminal != nil {
+	if session != journal.session || jsondoc.Get(frame, "_requestId") != turn.id || turn.terminal != nil {
 		return nil
 	}
 	if typ == "system" && subtype == "status" {
@@ -173,17 +173,17 @@ func (journal *workbuddyTurnJournal) observe(frame any) error {
 	}
 	switch typ {
 	case "assistant":
-		for _, block := range listOf(getOf(getOf(frame, "message"), "content")) {
-			if getOf(block, "type") != "tool_use" {
+		for _, block := range jsondoc.List(jsondoc.Get(jsondoc.Get(frame, "message"), "content")) {
+			if jsondoc.Get(block, "type") != "tool_use" {
 				continue
 			}
-			message, name := nativeSelectionString(getOf(frame, "_messageId")), nativeSelectionString(getOf(block, "name"))
+			message, name := nativeSelectionString(jsondoc.Get(frame, "_messageId")), nativeSelectionString(jsondoc.Get(block, "name"))
 			if message == "" || name == "" {
 				return &bindingError{message: "WORKBUDDY_BINDING: native tool has no original message identity"}
 			}
 			id := ""
 			if signedGrant(journal.request).Method == host.GrantHandoff {
-				id = nativeSelectionString(getOf(block, "id"))
+				id = nativeSelectionString(jsondoc.Get(block, "id"))
 			}
 			use := turn.toolUse(id, message, name)
 			if use.message != "" && (use.message != message || use.name != name) {
@@ -195,18 +195,18 @@ func (journal *workbuddyTurnJournal) observe(frame any) error {
 			use.name, use.message = name, message
 		}
 	case "result":
-		if _, ok := getOf(frame, "is_error").(bool); !ok || !workbuddyResumeID(nativeSelectionString(getOf(frame, "uuid"))) ||
-			getOf(getOf(frame, "_meta"), "codebuddy.ai/requestId") != turn.id {
+		if _, ok := jsondoc.Get(frame, "is_error").(bool); !ok || !workbuddyResumeID(nativeSelectionString(jsondoc.Get(frame, "uuid"))) ||
+			jsondoc.Get(jsondoc.Get(frame, "_meta"), "codebuddy.ai/requestId") != turn.id {
 			return &bindingError{message: "WORKBUDDY_BINDING: native terminal does not identify the acknowledged input"}
 		}
-		turn.terminal = objectOrEmpty(frame)
+		turn.terminal = jsondoc.Object(frame)
 	}
 	return nil
 }
 
 func (journal *workbuddyTurnJournal) initialize(frame any) error {
-	if getOf(frame, "session_id") != journal.session ||
-		!vcs.SamePath(journal.cwd, nativeSelectionString(getOf(frame, "cwd"))) {
+	if jsondoc.Get(frame, "session_id") != journal.session ||
+		!vcs.SamePath(journal.cwd, nativeSelectionString(jsondoc.Get(frame, "cwd"))) {
 		return &bindingError{message: "WORKBUDDY_BINDING: native init has another session or work directory"}
 	}
 	if err := workbuddyVerifyStart(journal.request, frame, journal.session); err != nil {
@@ -220,7 +220,7 @@ func (journal *workbuddyTurnJournal) initialize(frame any) error {
 		return nil
 	}
 	for _, option := range []string{"model", "effort", "permissionMode"} {
-		if !proofcodec.ValuesEqual(getOf(journal.initialization, option), getOf(frame, option)) {
+		if !jsondoc.ValuesEqual(jsondoc.Get(journal.initialization, option), jsondoc.Get(frame, option)) {
 			return &bindingError{message: "WORKBUDDY_BINDING: native continuation changed selection " + option}
 		}
 	}
@@ -232,7 +232,7 @@ func readWorkbuddyTurnJournal(directory string, request any, live bool) (*workbu
 	if err != nil {
 		return nil, err
 	}
-	cwd := nativeSelectionString(getOf(source, "nativeWorkspace"))
+	cwd := nativeSelectionString(jsondoc.Get(source, "nativeWorkspace"))
 	journal, err := newWorkbuddyTurnJournal(request, cwd)
 	if err != nil {
 		return nil, err
@@ -242,7 +242,7 @@ func readWorkbuddyTurnJournal(directory string, request any, live bool) (*workbu
 		body, err = atomicfile.ReadFile(filepath.Join(directory, "native-events.jsonl"))
 		if err == nil {
 			err = forEachEventLineReader(bytes.NewReader(host.CompleteTranscriptPrefix(body)), func(line string) error {
-				frame, decodeErr := decodeNativeJSON([]byte(line))
+				frame, decodeErr := jsondoc.Decode([]byte(line))
 				if decodeErr != nil {
 					return decodeErr
 				}
@@ -253,10 +253,10 @@ func readWorkbuddyTurnJournal(directory string, request any, live bool) (*workbu
 		err = forEachNativeEvent(directory, journal.observe)
 	}
 	if err == nil && journal.current() != nil {
-		published := nativeSelectionString(getOf(source, "sessionId"))
-		workspace := nativeSelectionString(getOf(source, "workspace"))
+		published := nativeSelectionString(jsondoc.Get(source, "sessionId"))
+		workspace := nativeSelectionString(jsondoc.Get(source, "workspace"))
 		if published != journal.session && (!live || published != "") ||
-			!vcs.SamePath(workspace, nativeSelectionString(getOf(request, "workspace"))) {
+			!vcs.SamePath(workspace, nativeSelectionString(jsondoc.Get(request, "workspace"))) {
 			err = &bindingError{message: "WORKBUDDY_BINDING: native turns differ from the original session or workspace"}
 		}
 	}
@@ -269,10 +269,10 @@ func workbuddyTurnFailure(directory, session string, turn *workbuddyNativeTurn, 
 	}
 	terminal := turn.terminal
 	if terminal["is_error"] == true {
-		raw := textOf(terminal["errors"])
+		raw := jsondoc.Text(terminal["errors"])
 		failed := &blockedError{message: "WORKBUDDY_RESULT: native result failed: " + raw}
-		for _, detail := range listOf(terminal["errors_info"]) {
-			if proofcodec.ValuesEqual(getOf(detail, "status"), 401) && getOf(detail, "category") == "custom_model_auth" {
+		for _, detail := range jsondoc.List(terminal["errors_info"]) {
+			if jsondoc.ValuesEqual(jsondoc.Get(detail, "status"), 401) && jsondoc.Get(detail, "category") == "custom_model_auth" {
 				failed.host = true
 				return &nativeTurnError{turnID: turn.id, err: failed, failureClass: definition.FailureTransientEngine}
 			}
@@ -291,9 +291,9 @@ func workbuddyTurnFailure(directory, session string, turn *workbuddyNativeTurn, 
 	}
 	if turn.semanticCalls > 0 {
 		reason, evidenceErr := nativeSemanticRejection(directory, turn.semanticCalls, func(params any) string {
-			meta := getOf(params, "_meta")
-			message := nativeSelectionString(getOf(meta, "workbuddy.ai/messageId"))
-			if getOf(meta, "workbuddy.ai/conversationId") == session && getOf(meta, "workbuddy.ai/requestId") == turn.id &&
+			meta := jsondoc.Get(params, "_meta")
+			message := nativeSelectionString(jsondoc.Get(meta, "workbuddy.ai/messageId"))
+			if jsondoc.Get(meta, "workbuddy.ai/conversationId") == session && jsondoc.Get(meta, "workbuddy.ai/requestId") == turn.id &&
 				workbuddyMCPMessage(*turn, message, nativeSemanticTool) {
 				return message
 			}
@@ -366,13 +366,13 @@ func workbuddyMCPToolTurn(ctx context.Context, directory, tool string, metadata 
 	if err != nil || journal.current() == nil {
 		return "", "", err
 	}
-	fields, err := decodeNativeJSON(metadata)
+	fields, err := jsondoc.Decode(metadata)
 	if err != nil {
 		return "", "", err
 	}
-	input := nativeSelectionString(getOf(fields, "workbuddy.ai/requestId"))
-	message := nativeSelectionString(getOf(fields, "workbuddy.ai/messageId"))
-	session := nativeSelectionString(getOf(fields, "workbuddy.ai/conversationId"))
+	input := nativeSelectionString(jsondoc.Get(fields, "workbuddy.ai/requestId"))
+	message := nativeSelectionString(jsondoc.Get(fields, "workbuddy.ai/messageId"))
+	session := nativeSelectionString(jsondoc.Get(fields, "workbuddy.ai/conversationId"))
 	if expectedTurn != "" && input != expectedTurn {
 		return "", "", nil
 	}
@@ -437,7 +437,7 @@ func (live *workbuddyLiveTurns) prepare(client *nativeClient, request any, _ str
 		return err
 	}
 	client.hooks.recordRequest = func(frame map[string]any) bool {
-		return frame["type"] == "user" || frame["type"] == "control_request" && getOf(frame["request"], "subtype") == "interrupt"
+		return frame["type"] == "user" || frame["type"] == "control_request" && jsondoc.Get(frame["request"], "subtype") == "interrupt"
 	}
 	id := workbuddyTurnInputID(request, "", workbuddyInputClock(time.Now().UnixMilli()))
 	if journal.continuation.Session != "" {
@@ -512,8 +512,8 @@ func workbuddyReadFrames(directory string, request any, visit func(any) error) (
 		return "", &bindingError{message: "WORKBUDDY_BINDING: native result has no original acknowledged input"}
 	}
 	if err := forEachNativeEvent(directory, func(frame any) error {
-		if getOf(frame, "type") == "result" ||
-			getOf(frame, "_requestId") != nil && getOf(frame, "_requestId") != turn.id {
+		if jsondoc.Get(frame, "type") == "result" ||
+			jsondoc.Get(frame, "_requestId") != nil && jsondoc.Get(frame, "_requestId") != turn.id {
 			return nil
 		}
 		return visit(frame)
@@ -539,15 +539,15 @@ func (journal *workbuddyTurnJournal) usage() ([]any, error) {
 		if turn.terminal == nil {
 			continue
 		}
-		snapshot := getOf(getOf(turn.terminal, "_meta"), "codebuddy.ai/turnUsage")
-		if getOf(snapshot, "requestId") != turn.id || !proofcodec.ValuesEqual(getOf(snapshot, "version"), 1) ||
-			getOf(snapshot, "scope") != "turn" || getOf(snapshot, "kind") != "snapshot" {
+		snapshot := jsondoc.Get(jsondoc.Get(turn.terminal, "_meta"), "codebuddy.ai/turnUsage")
+		if jsondoc.Get(snapshot, "requestId") != turn.id || !jsondoc.ValuesEqual(jsondoc.Get(snapshot, "version"), 1) ||
+			jsondoc.Get(snapshot, "scope") != "turn" || jsondoc.Get(snapshot, "kind") != "snapshot" {
 			return nil, fmt.Errorf("WorkBuddy native usage snapshot differs from its acknowledged input")
 		}
 		seen := make(map[string]bool)
-		for _, stage := range listOf(getOf(snapshot, "stages")) {
-			id := nativeSelectionString(getOf(stage, "id"))
-			usage := objectOrEmpty(getOf(stage, "usage"))
+		for _, stage := range jsondoc.List(jsondoc.Get(snapshot, "stages")) {
+			id := nativeSelectionString(jsondoc.Get(stage, "id"))
+			usage := jsondoc.Object(jsondoc.Get(stage, "usage"))
 			if id == "" || seen[id] || usage["input_tokens"] == nil || usage["output_tokens"] == nil {
 				return nil, fmt.Errorf("WorkBuddy native usage stage has no unique identity or token data")
 			}

@@ -15,6 +15,7 @@ import (
 	"formal-gates/internal/engine/vcs"
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
+	"formal-gates/internal/jsondoc"
 )
 
 const workbuddyCommandTestSession = "9dafe8d8-cc63-4ec9-b39c-15926b4ea315"
@@ -27,9 +28,9 @@ func workbuddyCommandTestRequest(t *testing.T, directory, workspace, nativeCWD s
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := objectOrEmpty(value)
+	request := jsondoc.Object(value)
 	request["provider"], request["prompt"] = "workbuddy", "Original development task"
-	objectOrEmpty(request["engine"])["execution"] = map[string]any{"executionId": "original-job"}
+	jsondoc.Object(request["engine"])["execution"] = map[string]any{"executionId": "original-job"}
 	signTestHandoff(request, map[string]any{"provider": "deepseek-harness", "parent": "original-controller", "editChecks": edits})
 	if err := writeAtomicJSON(path, request); err != nil {
 		t.Fatal(err)
@@ -94,8 +95,8 @@ func TestWorkBuddyDelegatesOnlyOriginalNativeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range schemas {
-		if bytes.Contains(mustJSON(t, tool), []byte(workbuddyHookRequestField)) != (getOf(tool, "name") == nativeCommandTool) {
-			t.Fatal("transport field escaped its issued command schema", getOf(tool, "name"))
+		if bytes.Contains(mustJSON(t, tool), []byte(workbuddyHookRequestField)) != (jsondoc.Get(tool, "name") == nativeCommandTool) {
+			t.Fatal("transport field escaped its issued command schema", jsondoc.Get(tool, "name"))
 		}
 	}
 	turn := workbuddyTurnInputID(request, "", workbuddyResultClock(workbuddyCommandTestMessage))
@@ -120,10 +121,10 @@ func TestWorkBuddyDelegatesOnlyOriginalNativeCommands(t *testing.T) {
 	if err := live.receive(client, firstHook); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := decodeNativeJSON(hookReply.Bytes())
-	output := getOf(getOf(getOf(parsed, "response"), "response"), "hookSpecificOutput")
-	if err != nil || getOf(getOf(parsed, "response"), "request_id") != "first-hook" || getOf(output, "hookEventName") != "PreToolUse" ||
-		!reflect.DeepEqual(getOf(output, "updatedInput"), map[string]any{"command": command, workbuddyHookRequestField: "first-hook"}) || getOf(output, "permissionDecision") != nil {
+	parsed, err := jsondoc.Decode(hookReply.Bytes())
+	output := jsondoc.Get(jsondoc.Get(jsondoc.Get(parsed, "response"), "response"), "hookSpecificOutput")
+	if err != nil || jsondoc.Get(jsondoc.Get(parsed, "response"), "request_id") != "first-hook" || jsondoc.Get(output, "hookEventName") != "PreToolUse" ||
+		!reflect.DeepEqual(jsondoc.Get(output, "updatedInput"), map[string]any{"command": command, workbuddyHookRequestField: "first-hook"}) || jsondoc.Get(output, "permissionDecision") != nil {
 		t.Fatal("hook changed the original permission or command", hookReply.String(), err)
 	}
 	writeWorkbuddyCommandEvents(t, job,
@@ -187,7 +188,7 @@ func TestWorkBuddyDelegatedEditCheckUsesOriginalWorkspaceCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemas, err := declaration.projectedSchemas(nil)
-	if err != nil || getOf(getOf(getOf(schemas[0], "inputSchema"), "properties"), workbuddyHookRequestField) == nil {
+	if err != nil || jsondoc.Get(jsondoc.Get(jsondoc.Get(schemas[0], "inputSchema"), "properties"), workbuddyHookRequestField) == nil {
 		t.Fatal("typed workspace schema cannot carry its original SDK callback", err)
 	}
 	turn := workbuddyTurnInputID(request, "", workbuddyResultClock(workbuddyCommandTestMessage))
@@ -279,8 +280,8 @@ func TestWorkBuddyDelegatedCommandKeepsOriginalPermission(t *testing.T) {
 				t.Fatal(err)
 			}
 			pending, err := readNativePendings(f.job)
-			if err != nil || len(pending) != 1 || getOf(pending[0], "tool_use_id") != call ||
-				!reflect.DeepEqual(getOf(pending[0], "input"), input) || f.client.deliverOneAnswer() || f.sent.Len() != 0 {
+			if err != nil || len(pending) != 1 || jsondoc.Get(pending[0], "tool_use_id") != call ||
+				!reflect.DeepEqual(jsondoc.Get(pending[0], "input"), input) || f.client.deliverOneAnswer() || f.sent.Len() != 0 {
 				t.Fatal("original permission was changed or granted by the hook", pending, err)
 			}
 			if action == "cancel" {
@@ -289,7 +290,7 @@ func TestWorkBuddyDelegatedCommandKeepsOriginalPermission(t *testing.T) {
 					t.Fatal(err)
 				}
 				pending, err := readNativePendings(f.job)
-				if err != nil || len(pending) != 1 || getOf(pending[0], "status") != "invalidated" || f.sent.Len() != 0 {
+				if err != nil || len(pending) != 1 || jsondoc.Get(pending[0], "status") != "invalidated" || f.sent.Len() != 0 {
 					t.Fatal("native withdrawal changed the issued request", pending, err)
 				}
 				return
@@ -303,10 +304,10 @@ func TestWorkBuddyDelegatedCommandKeepsOriginalPermission(t *testing.T) {
 			if !f.client.deliverOneAnswer() || f.client.deliverOneAnswer() {
 				t.Fatal("native response was not delivered exactly once")
 			}
-			response, err := decodeNativeJSON(f.sent.Bytes())
-			message := getOf(response, "response")
-			if err != nil || getOf(message, "request_id") != requestID || getOf(getOf(message, "response"), "allowed") != (action == "allow") ||
-				getOf(getOf(message, "response"), "updatedInput") != nil {
+			response, err := jsondoc.Decode(f.sent.Bytes())
+			message := jsondoc.Get(response, "response")
+			if err != nil || jsondoc.Get(message, "request_id") != requestID || jsondoc.Get(jsondoc.Get(message, "response"), "allowed") != (action == "allow") ||
+				jsondoc.Get(jsondoc.Get(message, "response"), "updatedInput") != nil {
 				t.Fatal("native permission reply was changed", f.sent.String(), err)
 			}
 		})

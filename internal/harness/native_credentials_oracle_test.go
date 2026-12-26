@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"formal-gates/internal/jsondoc"
 )
 
 func TestNativeInitializeEvidenceExcludesAccountCredential(t *testing.T) {
@@ -23,7 +25,7 @@ func TestNativeInitializeEvidenceExcludesAccountCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if getOf(getOf(getOf(message, "response"), "response"), "currentModelId") != "original-model" {
+	if jsondoc.Get(jsondoc.Get(jsondoc.Get(message, "response"), "response"), "currentModelId") != "original-model" {
 		t.Fatal("initialization lost the original model selection")
 	}
 	body, err := os.ReadFile(path)

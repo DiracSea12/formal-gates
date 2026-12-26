@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/jsondoc"
 )
 
 // Control metadata stays available to its caller; persisted evidence needs no
@@ -48,7 +48,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 				t.Fatal(err)
 			}
 			want := decodeTestJSON(t, `{"currentModelId":"original-model","settings":{"effort":"original-effort"},"account":{"token":"synthetic-account-token","id":"original-account"}}`)
-			if !proofcodec.ValuesEqual(result, want) {
+			if !jsondoc.ValuesEqual(result, want) {
 				t.Fatal("live control response changed", result)
 			}
 			for _, name := range []string{"native-events.jsonl", "protocol.jsonl"} {
@@ -59,7 +59,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 			}
 			event, err := readJSONFile(filepath.Join(directory, "native-events.jsonl"))
 			wantEvent := decodeTestJSON(t, `{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"currentModelId":"original-model","settings":{"effort":"original-effort"}}}}`)
-			if err != nil || !proofcodec.ValuesEqual(event, wantEvent) {
+			if err != nil || !jsondoc.ValuesEqual(event, wantEvent) {
 				t.Fatal("control evidence changed original business fields", event, err)
 			}
 		})
