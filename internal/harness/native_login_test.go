@@ -33,11 +33,12 @@ func TestNativeLoginProgram(t *testing.T) {
 	fmt.Print("Open this URL to sign in:\n" + loginTestAddress[:40])
 	time.Sleep(20 * time.Millisecond)
 	fmt.Print(loginTestAddress[40:] + "\nHelp: https://help.example.test/\n")
+	// Each login takes a decision of its own.
 	for {
-		if _, err := os.Stat(filepath.Join(directory, "authorized")); err == nil {
+		if os.Remove(filepath.Join(directory, "authorized")) == nil {
 			return
 		}
-		if _, err := os.Stat(filepath.Join(directory, "denied")); err == nil {
+		if os.Remove(filepath.Join(directory, "denied")) == nil {
 			fmt.Println("Login failed for someone@example.test: access_denied")
 			os.Exit(1)
 		}
@@ -48,8 +49,10 @@ func TestNativeLoginProgram(t *testing.T) {
 // loginTestPlatform is a platform whose session needs a login.
 type loginTestPlatform struct {
 	directory string
-	opened    chan string
-	shortcut  string
+	// page is held while the user has the opened page.
+	page     sync.Mutex
+	opened   chan string
+	shortcut string
 	// model is the one a request names.
 	model    string
 	silent   bool
@@ -67,10 +70,16 @@ func newLoginTestPlatform(t *testing.T, decide func(*loginTestPlatform) error) *
 	t.Setenv("USERPROFILE", home)
 	p := &loginTestPlatform{directory: t.TempDir(), opened: make(chan string, 8), model: "account-model"}
 	open := openNativeLoginPage
-	t.Cleanup(func() { openNativeLoginPage = open })
+	t.Cleanup(func() {
+		p.page.Lock()
+		defer p.page.Unlock()
+		openNativeLoginPage = open
+	})
 	openNativeLoginPage = func(address, shortcut string) error {
-		p.opened <- address
+		p.page.Lock()
+		defer p.page.Unlock()
 		p.shortcut = shortcut
+		p.opened <- address
 		if err := os.WriteFile(shortcut, []byte(address), 0o600); err != nil {
 			return err
 		}
@@ -144,10 +153,8 @@ func TestNativeExecutionSignsInBeforeItsSession(t *testing.T) {
 				t.Fatalf("signed-in run = %v, opened pages = %d", err, len(platform.opened))
 			}
 			// An expired one is signed in again.
-			for _, name := range []string{"tried", "authorized"} {
-				if err := os.Remove(filepath.Join(platform.directory, name)); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.Remove(filepath.Join(platform.directory, "tried")); err != nil {
+				t.Fatal(err)
 			}
 			if err := platform.run(t, probe); err != nil || platform.sessions.Load() != 3 || len(platform.opened) != 1 {
 				t.Fatalf("run after expiry = %v, opened pages = %d", err, len(platform.opened))

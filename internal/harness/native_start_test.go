@@ -237,7 +237,7 @@ func TestCatalogueFailuresFromDevinAreNotSuccessfulEmptyResults(t *testing.T) {
 	executable := filepath.Join(t.TempDir(), "missing-devin")
 	result, err := devinSelectionOptions(executable, t.TempDir(), nil)
 	var blocked *blockedError
-	if result != nil || !errors.As(err, &blocked) || !blocked.host || !strings.Contains(err.Error(), strconv.Quote(executable)) {
+	if result != nil || !errors.As(err, &blocked) || !blocked.host || !strings.Contains(err.Error(), filepath.Base(executable)) {
 		t.Fatalf("catalogue failure = %v, %v", result, err)
 	}
 }

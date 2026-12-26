@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,8 +231,9 @@ func TestWorkflowWaitingDriveIncludesEventSubscription(t *testing.T) {
 			f, root, streams := claudeConsumer(t)
 			if hosted {
 				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				streams.consumerContext = ctx
+				var consumers sync.WaitGroup
+				defer func() { cancel(); consumers.Wait() }()
+				streams.consumerContext, streams.consumerWaits = ctx, &consumers
 			}
 			result, err := consumeWorkflow(streams, f, root, "native-consumer")
 			if err != nil || result.Boundary != workflowHostActionBoundary || len(result.Operations) != 1 || result.Operations[0].Kind != workflow.ExecutionStart {

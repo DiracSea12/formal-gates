@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"formal-gates/internal/app"
+	"formal-gates/internal/engine/definition"
 	"formal-gates/internal/engine/testkit"
 	"formal-gates/internal/engine/workflow"
 	"formal-gates/internal/harness"
@@ -526,7 +527,7 @@ func TestOriginalParentOperationsIsolateReadOnlyHistory(t *testing.T) {
 		view := hostReply{replyFacts(t, response), replyText(t, response)}
 		_, listed := view.Runs[archived]
 		_, diagnosis, told := strings.Cut(view.text, archived)
-		if response["isError"] != false || !listed || !told || !strings.Contains(diagnosis, `stateSchemaVersion expected "9", got "4"`) {
+		if response["isError"] != false || !listed || !told || !strings.Contains(diagnosis, fmt.Sprintf(`stateSchemaVersion expected %q, got "4"`, definition.StateSchemaVersion)) {
 			t.Fatal("implicit parent discovery lost its independent historical diagnostic", view)
 		}
 		if current {

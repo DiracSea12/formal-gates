@@ -624,7 +624,7 @@ func TestNativeWorkspaceAuthorsExecutableFiles(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0755 {
 		t.Fatal(info, err)
 	}
-	changes, err := vcs.NewNative(workspace, "git", nil).CompareWorkingTree(tools.material.Input.Validation.Workspace.Source)
+	changes, err := vcs.NewNative(workspace, "git", nil).WithRuntimeFiles(tools.runtimeFiles).CompareWorkingTree(tools.material.Input.Validation.Workspace.Source)
 	if err != nil || len(changes) != 1 || changes[0].Path != "hello.sh" || changes[0].Mode != "100755" || !bytes.Equal(changes[0].Content, original) {
 		t.Fatalf("native executable candidate facts: %+v %v", changes, err)
 	}

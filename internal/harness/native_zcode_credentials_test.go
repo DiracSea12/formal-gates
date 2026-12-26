@@ -293,7 +293,7 @@ func TestZcodePathFreezeKeepsIndependentPathsAndFreshProofs(t *testing.T) {
 		t.Setenv(zcodeCredentialHelperEnv, p.credentials)
 	}
 	setPaths(a)
-	frozen := settings.Effective{Values: settings.Values{Model: "exact-native-model", ReasoningEffort: "high", Capacity: 3, QACapacity: 2, Native: map[string]string{}}, Sources: map[string]string{"zcodeExecutable": "default", "zcodeScript": "default", "zcodeHome": "default"}, Files: []string{"original-settings.json"}}
+	frozen := settings.Effective{Values: settings.Values{Model: "exact-native-model", ReasoningEffort: "high", Capacity: 3, QACapacity: 2, Native: map[string]string{"zcodeExecutable": "node"}}, Sources: map[string]string{"zcodeExecutable": "default", "zcodeScript": "default", "zcodeHome": "default"}, Files: []string{"original-settings.json"}}
 	if err := zcodePaths.resolve(frozen.Values.Native, frozen.Sources); err != nil {
 		t.Fatal(err)
 	}

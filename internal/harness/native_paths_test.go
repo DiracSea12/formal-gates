@@ -21,6 +21,7 @@ import (
 	"formal-gates/internal/engine/worker"
 	"formal-gates/internal/engine/workflow"
 	proofcodec "formal-gates/internal/harness/proof"
+	"formal-gates/internal/host"
 	"formal-gates/internal/settings"
 )
 
@@ -411,7 +412,8 @@ func TestNativePathFreezePreservesSelectedPathsAndCurrentProof(t *testing.T) {
 			t.Setenv("PATH", aBin)
 			t.Setenv("HOME", aHome)
 			t.Setenv(envKey, aRoot)
-			effective := settings.Effective{Values: settings.Values{Native: map[string]string{"cursorExecutable": "/missing/unselected", "zcodeExecutable": "/missing/unselected", "workbuddyExecutable": "/missing/unselected"}}, Sources: map[string]string{provider + "Executable": "default", provider + "Home": "default"}}
+			command := host.Configuration()[provider+"Executable"].Default
+			effective := settings.Effective{Values: settings.Values{Native: map[string]string{provider + "Executable": command, "cursorExecutable": "/missing/unselected", "zcodeExecutable": "/missing/unselected", "workbuddyExecutable": "/missing/unselected"}}, Sources: map[string]string{provider + "Executable": "default", provider + "Home": "default"}}
 			frozen, err := settings.Freeze(provider, effective)
 			if err != nil {
 				t.Fatal(err)
@@ -668,7 +670,7 @@ for line in sys.stdin:
         expected = {"cwd":expected_workspace,"mcpServers":[]}
         if method == "session/resume": expected["sessionId"] = identity
         assert params == expected
-        result = {"sessionId":identity,"configOptions":[{"id":"model","currentValue":"selected-native-model"}]}
+        result = {"sessionId":identity,"configOptions":[{"id":"model","currentValue":"selected-native-model","options":[{"value":"selected-native-model"}]}]}
     elif method == "session/close":
         assert params == {"sessionId":identity}
         result = {}
@@ -682,7 +684,7 @@ for line in sys.stdin:
 	t.Setenv("PATH", bin)
 	t.Setenv("HOME", home)
 	t.Setenv("DSH_HOME", config)
-	frozen, err := settings.Freeze("dsh", settings.Effective{})
+	frozen, err := settings.Freeze("dsh", settings.Effective{Values: settings.Values{Native: map[string]string{"dshExecutable": "dsh"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,13 +692,28 @@ for line in sys.stdin:
 	t.Setenv("DSH_HOME", filepath.Join(root, "root-b"))
 	t.Setenv("PATH", filepath.Join(root, "absent-bin"))
 	identity := resolveNativePath(config) + "/session"
-	for _, session := range []string{"", identity} {
+	for _, continued := range []bool{false, true} {
 		binding, err := NativeBinding("dsh", frozen.Values)
 		if err != nil {
 			t.Fatal(err)
 		}
+		issued := map[string]any{"package_root": nativeTestPackage(t), "binding": binding, "workspace": workspace, "read_only": true}
+		if continued {
+			issued["engine"] = map[string]any{}
+			issued["continuation"] = map[string]any{"provider": host.DeepSeek, "payload": map[string]any{
+				"sessionId": identity, "inputId": "original-input", "turn": 1, "selection": map[string]any{"model": "selected-native-model"},
+			}}
+		}
 		directory := t.TempDir()
-		result, err := dshExecute(map[string]any{"binding": binding, "workspace": workspace, "read_only": true, "identity": session}, directory, true, ExecutionServices{})
+		path := filepath.Join(directory, "native-request.json")
+		if err := writeAtomicJSON(path, issued); err != nil {
+			t.Fatal(err)
+		}
+		request, err := readJSONFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := dshExecute(request, directory, true, ExecutionServices{})
 		if err != nil || result["model_calls"] != 0 {
 			t.Fatal("native probe", result, err)
 		}

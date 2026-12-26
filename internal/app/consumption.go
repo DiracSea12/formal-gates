@@ -36,6 +36,8 @@ type consumption struct {
 	// the settlements still to run.
 	completed chan func()
 	pending   int
+	// steps are the goroutines that perform the issued steps.
+	steps sync.WaitGroup
 
 	files                            subscriptionFiles
 	settingsFiles, installationFiles []string
@@ -85,6 +87,7 @@ func (f *Application) AdmitAndAdvance(ctx context.Context, session Session, even
 		}
 		f = parent
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	c := &consumption{
 		ctx:            ctx,
 		primary:        f,
@@ -101,6 +104,10 @@ func (f *Application) AdmitAndAdvance(ctx context.Context, session Session, even
 		files:          subscriptionFiles{},
 	}
 	err := c.consume(input)
+	// An unfinished step can still write to the run. Its owner may stop serving
+	// or delete the run next, so no step outlives this call.
+	cancel()
+	c.steps.Wait()
 	c.projectBlocked()
 	var causes []error
 	for _, id := range slices.Sorted(maps.Keys(c.result.Failures)) {
@@ -154,7 +161,7 @@ func (c *consumption) consume(input AdvanceRequest) (err error) {
 		// callers that can still receive its result after immediate replies.
 		c.respond()
 		for _, interact := range interactions {
-			go interact()
+			c.start(interact)
 		}
 		if c.finished(input.Session) {
 			return nil
@@ -213,6 +220,15 @@ func (c *consumption) wait() (bool, error) {
 		return false, c.ctx.Err()
 	}
 	return false, nil
+}
+
+// start performs one issued step beside the consuming goroutine.
+func (c *consumption) start(step func()) {
+	c.steps.Add(1)
+	go func() {
+		defer c.steps.Done()
+		step()
+	}()
 }
 
 // complete returns an issued step's settlement to the consuming goroutine.

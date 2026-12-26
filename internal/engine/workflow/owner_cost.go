@@ -24,9 +24,6 @@ type OwnerCostBinding struct {
 // 线）。只在 bootstrap 调用：已绑定或 run 已推进时拒绝，防止运行中改写来源。
 func (e *Evaluation) BindCostSources(owner OwnerCostBinding, tokenCap *int64) error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if (state.OwnerTranscript != "" && state.OwnerTranscript != owner.Transcript) || (state.OwnerSession != "" && state.OwnerSession != owner.Session) || state.TokenCapMaxTokens != nil {
 		return &RejectedError{Code: CodeReceiptConflict, Detail: "run cost sources are already bound"}
 	}
@@ -54,9 +51,6 @@ func (e *Evaluation) BindCostSources(owner OwnerCostBinding, tokenCap *int64) er
 // 性，禁止。
 func (e *Evaluation) MarkOwnerOverlapped() error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if state.OwnerTranscript == "" || state.OwnerOverlapped {
 		return nil
 	}
@@ -69,9 +63,6 @@ func (e *Evaluation) MarkOwnerOverlapped() error {
 // 来源观察归 application，重复事实幂等，不参与 in-flight guard。
 func (e *Evaluation) RecordOwnerCost(entry OwnerCost) error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if state.OwnerTranscript == "" && !entry.Unmeasured() {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "run has no measured owner cost binding"}
 	}

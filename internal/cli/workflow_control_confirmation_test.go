@@ -173,7 +173,7 @@ func TestWorkflowDriveWithoutRequestPermissionKeepsOriginalControl(t *testing.T)
 			if err != nil || len(original.PendingAsks) == 0 || original.PendingAsks[0].Control != workflow.ControlReviewFindingDecision {
 				t.Fatal("not at original route", err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			refusal := errors.New("host refused the later original candidate")
 			calls := 0

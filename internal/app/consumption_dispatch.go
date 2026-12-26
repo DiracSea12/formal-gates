@@ -157,6 +157,15 @@ func (c *consumption) dispatchRun(owner *Application) {
 	for _, operation := range operations {
 		c.dispatchOperation(dispatch, operation)
 	}
+	// Another consumer can end the run meanwhile. That leaves nothing to issue,
+	// and the refused claims are no fault of the run.
+	if _, err := owner.engine.Load(); isMissingEngineState(err) {
+		c.run(owner.runID).blocked = nil
+		if ended, err := owner.Show(); err == nil {
+			c.setView(owner.runID, ended)
+		}
+		return
+	}
 	c.wakeParent(dispatch)
 }
 
@@ -268,7 +277,7 @@ func (c *consumption) perform(dispatch runDispatch, route operationRoute, operat
 	owner := dispatch.owner
 	c.pending++
 	c.active[keyFor(operation)] = true
-	go func() {
+	c.start(func() {
 		if route.deliver != nil {
 			err := route.deliver(c.ctx, operation, func(fact workflow.ExecutionObservation) error {
 				return owner.acceptDelivery(operation, fact)
@@ -278,7 +287,7 @@ func (c *consumption) perform(dispatch runDispatch, route operationRoute, operat
 		}
 		fact, err := route.perform(c.ctx, operation)
 		c.complete(func() { c.settleReply(owner, operation, fact, dispatch.revision, err) })
-	}()
+	})
 }
 
 // settleDelivery ends an operation whose replies its managed parent admitted.
@@ -355,10 +364,10 @@ func (c *consumption) wakeParent(dispatch runDispatch) {
 		run.woken[id] = parentWake{requirement: controller}
 	}
 	c.pending++
-	go func() {
+	c.start(func() {
 		err := wake(c.ctx, controller)
 		c.complete(func() { c.settleWake(run, controller, starts, err) })
-	}()
+	})
 }
 
 // settleWake schedules another wake for the starts of a failed one.

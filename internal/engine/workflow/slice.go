@@ -198,9 +198,6 @@ func (s *State) sliceValidationReceipt(wave *ValidationWave) SliceValidationRece
 // this transaction rechecks the existing validation/promotion admission owner.
 func (e *Evaluation) CheckpointSlice(snapshot, tree string, owner *OwnerCost, endedAt string) error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if state.SliceChild == nil {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "slice checkpoint requires a slice child run"}
 	}
@@ -316,9 +313,6 @@ func (r SliceReceipt) verify() error {
 // increments. Discovery supplies the frozen evidence of a loader-validated child.
 func (e *Evaluation) AcceptSliceReceipt(receipt SliceReceipt) error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if err := receipt.verify(); err != nil {
 		return err
 	}
@@ -497,7 +491,7 @@ func (s *State) inheritedReviewPass(series review.Series) bool {
 // in the ordinary terminal summary and is discovered through the same claim.
 func (e *Evaluation) FreezeAbortedSlice(endedAt string) error {
 	revision, s := e.before.Revision, e.before.State
-	if s == nil || s.SliceChild == nil {
+	if s.SliceChild == nil {
 		return nil
 	}
 	d, ok := s.AbortDecision()

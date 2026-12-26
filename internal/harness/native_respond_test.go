@@ -84,6 +84,11 @@ func respondWithHost(t *testing.T, args ...string) (int, string) {
 }
 
 func respondWithHostDisplay(t *testing.T, display func(string), args ...string) (int, string) {
+	return respondWithHostCall(t, nil, display, args...)
+}
+
+// respondWithHostCall sends meta, when there is any, with the answer call.
+func respondWithHostCall(t *testing.T, meta map[string]any, display func(string), args ...string) (int, string) {
 	t.Helper()
 	var candidate NativeAnswerCandidate
 	decision := ""
@@ -139,7 +144,7 @@ func respondWithHostDisplay(t *testing.T, display func(string), args ...string) 
 	if err := decoder.Decode(&initialized); err != nil {
 		t.Fatal(err)
 	}
-	if err := encoder.Encode(map[string]any{"id": 2, "method": "tools/call", "params": map[string]any{"name": "answer", "arguments": candidate.Pending["request_id"]}}); err != nil {
+	if err := encoder.Encode(answerCallFrame(candidate.Pending["request_id"], meta)); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -172,6 +177,14 @@ func respondWithHostDisplay(t *testing.T, display func(string), args ...string) 
 	}
 
 	return code, errors.String()
+}
+
+func answerCallFrame(requestID any, meta map[string]any) map[string]any {
+	params := map[string]any{"name": "answer", "arguments": requestID}
+	if meta != nil {
+		params["_meta"] = meta
+	}
+	return map[string]any{"id": 2, "method": "tools/call", "params": params}
 }
 func prepareHeldTest(t *testing.T, directory string, position int, selection nativeSelection) (NativeAnswerCandidate, error) {
 	t.Helper()
@@ -281,29 +294,32 @@ func TestNativeRespondRejectsDecisionReplacedDuringConfirmation(t *testing.T) {
 func TestNativeRespondHostStreamPreservesJSONReadBoundary(t *testing.T) {
 	for _, size := range []int{511, 1535} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			requestID := ""
-			frame, err := json.Marshal(map[string]any{"id": 2, "method": "tools/call", "params": map[string]any{"name": "answer", "arguments": requestID}})
+			// The size excludes the newline that ends the frame on the stream.
+			meta := map[string]any{"padding": ""}
+			frame, err := json.Marshal(answerCallFrame("41", meta))
 			if err != nil {
 				t.Fatal(err)
 			}
-			requestID = strings.Repeat("q", size-len(frame))
-			frame, err = json.Marshal(map[string]any{"id": 2, "method": "tools/call", "params": map[string]any{"name": "answer", "arguments": requestID}})
+			meta["padding"] = strings.Repeat("q", size-len(frame))
+			frame, err = json.Marshal(answerCallFrame("41", meta))
 			if err != nil || len(frame) != size {
 				t.Fatal(len(frame), err)
 			}
 			job := t.TempDir()
-			writeNativeTestRequest(t, job, "dsh")
-			pending := objectOrEmpty(decodeTestJSON(t, cliPendingPermission))
-			pending["request_id"] = requestID
-			if err := writeAtomicJSON(nativePendingPath(job), []any{pending}); err != nil {
+			writePendingsFile(t, job, "dsh", cliPendingPermission)
+			candidate, err := prepareHeldTest(t, job, 1, nativeSelection{Choice: 1})
+			if err != nil {
 				t.Fatal(err)
 			}
-			var errors bytes.Buffer
-			if code := confirmHeldQuestion(t, job, 1, nativeSelection{Choice: 1}, &errors); code != 0 {
-				t.Fatal(code, errors.String())
+			path := filepath.Join(job, "decision.json")
+			if err := writeAtomicJSON(path, candidate); err != nil {
+				t.Fatal(err)
+			}
+			if code, message := respondWithHostCall(t, meta, nil, "--decision-file", path); code != 0 {
+				t.Fatal(code, message)
 			}
 			answer := objectOrEmpty(decodeTestJSON(t, readCLIFile(t, nativeAnswerPath(job))))
-			if answer["request_id"] != requestID || answer["option"] != "allow-once" || answer["cancel"] != false || answer["written_at"] == nil {
+			if answer["request_id"] != "41" || answer["option"] != "allow-once" || answer["cancel"] != false || answer["written_at"] == nil {
 				t.Fatal(answer)
 			}
 		})

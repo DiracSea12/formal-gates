@@ -108,11 +108,24 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 						return (&mcpServer{}).confirmAnswer(mcpFrame{Result: json.RawMessage(`{"action":"` + formAction + `","content":` + content + `}`)}, form)
 					}
 				}
+				// The runner holds the answer lock while it publishes a question and
+				// while it looks for an answer; a relay then shows nothing and the
+				// drive asks again.
+				relay := func(formAction string) (changed bool, err error) {
+					shown := forms
+					for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+						changed, err = RelayNativeInteractions(run, "fixture-original-host", rejectPermission, replyToForm(formAction), nil)
+						if err != nil || changed || forms != shown {
+							break
+						}
+					}
+					return changed, err
+				}
 				formAction := action
 				if scenario.reopen {
 					formAction = "cancel"
 				}
-				changed, err := RelayNativeInteractions(run, "fixture-original-host", rejectPermission, replyToForm(formAction), nil)
+				changed, err := relay(formAction)
 				if formAction == "cancel" {
 					if changed || !errors.Is(err, ErrNativeFormDismissed) || forms != 1 || readTestFile(t, nativePendingPath(job)) != originalPending {
 						t.Fatal("closing the host form changed the original pending question", changed, forms, err)
@@ -128,7 +141,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 						if err := ReopenNativeForm(material, host.Call{}); err != nil {
 							t.Fatal(err)
 						}
-						changed, err = RelayNativeInteractions(run, "fixture-original-host", rejectPermission, replyToForm(action), nil)
+						changed, err = relay(action)
 						if err != nil || !changed || forms != 2 {
 							t.Fatal("the original form did not reopen and settle", changed, forms, err)
 						}

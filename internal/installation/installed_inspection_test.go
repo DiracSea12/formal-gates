@@ -140,9 +140,7 @@ func TestInstalledScriptRuntimeRejectsUndeclaredScripts(t *testing.T) {
 			root := installedScriptRuntimeFixture(t)
 			path := filepath.Join(root, filepath.FromSlash(rel))
 			if rel == "internal/harness/Native_dsh.mjs" {
-				if err := os.Remove(filepath.Join(root, "internal/harness/native_dsh.mjs")); err != nil {
-					t.Fatal(err)
-				}
+				renameDeclaredScript(t, filepath.Join(root, "internal/harness/native_dsh.mjs"), path)
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -155,6 +153,24 @@ func TestInstalledScriptRuntimeRejectsUndeclaredScripts(t *testing.T) {
 				t.Fatalf("undeclared script was not identified: %q", detail)
 			}
 		})
+	}
+}
+
+// renameDeclaredScript gives a declared script another spelling. A file system
+// that tells the two names apart keeps the declared file next to it.
+func renameDeclaredScript(t *testing.T, declared, renamed string) {
+	t.Helper()
+	body, err := os.ReadFile(declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(declared, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(declared); os.IsNotExist(err) {
+		if err := os.WriteFile(declared, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

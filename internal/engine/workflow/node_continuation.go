@@ -335,9 +335,6 @@ func (s *State) validateContinuationParent(preview NodeContinuationPreview, chan
 func (e *Evaluation) NodeContinuationPreview(target string) (NodeContinuationPreview, error) {
 	e.requiredFact.SnapshotUnchanged = true
 	revision, s := e.before.Revision, e.before.State
-	if s == nil {
-		return NodeContinuationPreview{}, &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	return e.nodeContinuationPreview(s, target, revision)
 }
 

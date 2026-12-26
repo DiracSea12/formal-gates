@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -301,21 +302,26 @@ func zcodeUserInputFrame(frameID, requestID, question string) string {
 		`", "header": "Choice", "options": [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]}]}}`
 }
 
-// zcodeInteractionSteps is the read-only zcode turn whose send hits one held
-// interaction; the continuation fires when the reply frame arrives.
-func zcodeInteractionSteps(heldFrame, continuationOn string) func(string) []peerStep {
+// zcodeInteractionSteps is the read-only zcode turn that asks its held requests
+// once its input is accepted; the continuation fires when the reply frame
+// arrives.
+func zcodeInteractionSteps(continuationOn string, heldFrames ...string) func(string) []peerStep {
 	return func(inputID string) []peerStep {
-		return []peerStep{
-			{Send: heldFrame},
+		steps := []peerStep{
 			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
 			{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
 			{On: `"method":"session/send"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "accepted": true}}`},
-			{On: continuationOn, Send: zcodeEventLine("s-1", 1, "turn.started", "t-1",
-				zcodeTurnPayload(inputID, ""))},
-			{On: continuationOn, Semantics: map[string]any{"status": "PASS", "summary": "observed"}, Send: zcodeEventLine("s-1", 2, "turn.completed", "t-1",
-				zcodeTurnPayload(inputID, `, "resultType": "success", "response": `+zcodeTestResponseJSON))},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
 		}
+		for _, frame := range heldFrames {
+			steps = append(steps, peerStep{On: `"method":"session/send"`, Send: frame})
+		}
+		return append(steps,
+			peerStep{On: continuationOn, Send: zcodeEventLine("s-1", 1, "turn.started", "t-1",
+				zcodeTurnPayload(inputID, ""))},
+			peerStep{On: continuationOn, Semantics: map[string]any{"status": "PASS", "summary": "observed"}, Send: zcodeEventLine("s-1", 2, "turn.completed", "t-1",
+				zcodeTurnPayload(inputID, `, "resultType": "success", "response": `+zcodeTestResponseJSON))},
+			peerStep{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
+		)
 	}
 }
 
@@ -343,8 +349,7 @@ func runZcodeWithAnswerer(t *testing.T, steps func(string) []peerStep, requestID
 // own response object verbatim under the original frame id, and the SAME turn
 // completes without any re-sent prompt.
 func TestInteractionZcodePermissionAnswer(t *testing.T) {
-	steps := zcodeInteractionSteps(zcodePermissionFrame("server-7", "req-1", "Bash"),
-		`"decision":"allow"`)
+	steps := zcodeInteractionSteps(`"decision":"allow"`, zcodePermissionFrame("server-7", "req-1", "Bash"))
 	code, errout, scenario := runZcodeWithAnswerer(t, steps, "req-1",
 		func(directory string, errout *bytes.Buffer) int {
 			return confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
@@ -372,8 +377,7 @@ func TestInteractionZcodePermissionAnswer(t *testing.T) {
 // shape: the error reply carrying the host's own client-request-cancelled
 // code (-32021), after which the same turn continues to completion.
 func TestInteractionZcodePermissionCancel(t *testing.T) {
-	steps := zcodeInteractionSteps(zcodePermissionFrame("server-7", "req-1", "Bash"),
-		`"code":-32021`)
+	steps := zcodeInteractionSteps(`"code":-32021`, zcodePermissionFrame("server-7", "req-1", "Bash"))
 	code, errout, scenario := runZcodeWithAnswerer(t, steps, "req-1",
 		func(directory string, errout *bytes.Buffer) int {
 			return confirmHeldQuestion(t, directory, 1, nativeSelection{Cancel: true}, errout)
@@ -398,7 +402,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 	t.Run("free text", func(t *testing.T) {
 		frame := zcodeUserInputFrame("server-9", "ui-1", "Explain the choice")
 		frame = strings.Replace(frame, `[{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]`, `[]`, 1)
-		steps := zcodeInteractionSteps(frame, `"action":"accept"`)
+		steps := zcodeInteractionSteps(`"action":"accept"`, frame)
 		code, errors, scenario := runZcodeWithAnswerer(t, steps, "ui-1", func(directory string, errout *bytes.Buffer) int {
 			return submitHeldQuestion(t, directory, nativeSelection{Responses: []nativeQuestionResponse{{Text: "Original explanation"}}}, errout)
 		})
@@ -410,8 +414,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 		}
 	})
 	t.Run("option accept", func(t *testing.T) {
-		steps := zcodeInteractionSteps(zcodeUserInputFrame("server-9", "ui-1", "Proceed?"),
-			`"action":"accept"`)
+		steps := zcodeInteractionSteps(`"action":"accept"`, zcodeUserInputFrame("server-9", "ui-1", "Proceed?"))
 		code, errout, scenario := runZcodeWithAnswerer(t, steps, "ui-1",
 			func(directory string, errout *bytes.Buffer) int {
 				return submitHeldQuestion(t, directory, nativeSelection{Responses: []nativeQuestionResponse{{Choices: []int{1}}}}, errout)
@@ -429,8 +432,7 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 		}
 	})
 	t.Run("cancel", func(t *testing.T) {
-		steps := zcodeInteractionSteps(zcodeUserInputFrame("server-9", "ui-1", "Proceed?"),
-			`"action":"cancel"`)
+		steps := zcodeInteractionSteps(`"action":"cancel"`, zcodeUserInputFrame("server-9", "ui-1", "Proceed?"))
 		code, errout, scenario := runZcodeWithAnswerer(t, steps, "ui-1",
 			func(directory string, errout *bytes.Buffer) int {
 				return submitHeldQuestion(t, directory, nativeSelection{Cancel: true}, errout)
@@ -450,20 +452,9 @@ func TestInteractionZcodeUserInput(t *testing.T) {
 // zcode host: the same logical request re-sent under a fresh frame id is one
 // hold, and the reply answers the FRESHEST frame id.
 func TestInteractionZcodeReannounceReAimsFrame(t *testing.T) {
-	steps := func(inputID string) []peerStep {
-		return []peerStep{
-			{Send: zcodePermissionFrame("server-7", "req-1", "Bash")},
-			{Send: zcodePermissionFrame("server-12", "req-1", "Bash")},
-			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
-			{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
-			{On: `"method":"session/send"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "accepted": true}}`},
-			{On: `"decision":"allow"`, Send: zcodeEventLine("s-1", 1, "turn.started", "t-1",
-				zcodeTurnPayload(inputID, ""))},
-			{On: `"decision":"allow"`, Semantics: map[string]any{"status": "PASS", "summary": "observed"}, Send: zcodeEventLine("s-1", 2, "turn.completed", "t-1",
-				zcodeTurnPayload(inputID, `, "resultType": "success", "response": `+zcodeTestResponseJSON))},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
-		}
-	}
+	steps := zcodeInteractionSteps(`"decision":"allow"`,
+		zcodePermissionFrame("server-7", "req-1", "Bash"),
+		zcodePermissionFrame("server-12", "req-1", "Bash"))
 	code, errout, scenario := runZcodeWithAnswerer(t, steps, "req-1",
 		func(directory string, errout *bytes.Buffer) int {
 			return confirmHeldQuestion(t, directory, 1, nativeSelection{Choice: 1}, errout)
@@ -490,20 +481,9 @@ func TestInteractionZcodeReannounceReAimsFrame(t *testing.T) {
 // TestInteractionZcodeDualRequest pins the zcode pairing rule: answering A
 // leaves B held, and B is invalidated when the transport closes.
 func TestInteractionZcodeDualRequest(t *testing.T) {
-	steps := func(inputID string) []peerStep {
-		return []peerStep{
-			{Send: zcodePermissionFrame("server-1", "a-1", "Bash")},
-			{Send: zcodePermissionFrame("server-2", "b-2", "Write")},
-			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
-			{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
-			{On: `"method":"session/send"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "accepted": true}}`},
-			{On: `"id":"server-1","result"`, Send: zcodeEventLine("s-1", 1, "turn.started", "t-1",
-				zcodeTurnPayload(inputID, ""))},
-			{On: `"id":"server-1","result"`, Semantics: map[string]any{"status": "PASS", "summary": "observed"}, Send: zcodeEventLine("s-1", 2, "turn.completed", "t-1",
-				zcodeTurnPayload(inputID, `, "resultType": "success", "response": `+zcodeTestResponseJSON))},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
-		}
-	}
+	steps := zcodeInteractionSteps(`"id":"server-1","result"`,
+		zcodePermissionFrame("server-1", "a-1", "Bash"),
+		zcodePermissionFrame("server-2", "b-2", "Write"))
 	code, errout, scenario := runZcodeWithAnswerer(t, steps, "b-2",
 		func(directory string, errout *bytes.Buffer) int {
 			// Both are pending by now; answer A only.
@@ -528,17 +508,10 @@ func TestInteractionZcodeDualRequest(t *testing.T) {
 // terminal event while preserving the interaction and raw answer evidence.
 func TestInteractionZcodeWaitsForUserAndTerminal(t *testing.T) {
 	steps := func(inputID string) []peerStep {
-		return []peerStep{
-			{Send: zcodePermissionFrame("server-7", "req-1", "Bash")},
-			{On: `"method":"session/create"`, Send: zcodeSnapshotFrame("s-1", zcodeSettings)},
-			{On: `"method":"session/subscribe"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1"}}`},
-			{On: `"method":"session/send"`, Send: `{"id": "@ID@", "result": {"sessionId": "s-1", "accepted": true}}`},
-			{On: `"decision":"allow"`, SleepSecs: 0.1, Send: zcodeEventLine("s-1", 1, "turn.started", "t-1",
-				zcodeTurnPayload(inputID, ""))},
-			{On: `"decision":"allow"`, Semantics: map[string]any{"status": "PASS", "summary": "observed"}, Send: zcodeEventLine("s-1", 2, "turn.completed", "t-1",
-				zcodeTurnPayload(inputID, `, "resultType": "success", "response": `+zcodeTestResponseJSON))},
-			{On: `"method":"session/close"`, Send: `{"id": "@ID@", "result": {}}`},
-		}
+		script := zcodeInteractionSteps(`"decision":"allow"`, zcodePermissionFrame("server-7", "req-1", "Bash"))(inputID)
+		started := slices.IndexFunc(script, func(step peerStep) bool { return step.On == `"decision":"allow"` })
+		script[started].SleepSecs = 0.1
+		return script
 	}
 	scenario := newZcodeScenario(t, steps, nil)
 	done := make(chan struct{})
@@ -570,8 +543,7 @@ func TestInteractionZcodeWaitsForUserAndTerminal(t *testing.T) {
 // prompt only titles it) and the pending record carries the host's questions
 // and prompt verbatim so native show can display the original request.
 func TestInteractionZcodeQuestionBodyShown(t *testing.T) {
-	steps := zcodeInteractionSteps(zcodeUserInputFrame("server-9", "ui-1", "Which database should be used?"),
-		`"action":"accept"`)
+	steps := zcodeInteractionSteps(`"action":"accept"`, zcodeUserInputFrame("server-9", "ui-1", "Which database should be used?"))
 	code, errout, scenario := runZcodeWithAnswerer(t, steps, "ui-1",
 		func(directory string, errout *bytes.Buffer) int {
 			var out bytes.Buffer

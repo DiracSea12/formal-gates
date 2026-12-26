@@ -131,6 +131,59 @@ func TestFinishedAbortRetainsOriginalEvidenceAcrossAnInFlightStopReply(t *testin
 	}
 }
 
+func TestAbortSettledElsewhereLeavesNoStopToClaim(t *testing.T) {
+	f, session := executionApplication(t, host.DeepSeek, host.DeepSeek)
+	original := onlyExecution(t, executionAdvance(t, f, session))
+	running := executionStarted(t, original)
+	executionAdvance(t, f, session, executionEvent(t, running))
+
+	request := testkit.RequestEvent("stop-run", workflow.ControlAbort, workflow.AskOption{ID: "abort", Label: "Abort"})
+	if _, _, _, err := f.submit(request, "USER_INTERACTION", true); err != nil {
+		t.Fatal(err)
+	}
+	token, err := f.Freshness(string(request.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve, err := testkit.NewDecideEvent("approve-stop", workflow.RequestID(request.ID), token, "abort")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := f.submit(approve, "USER_INTERACTION", true); err != nil {
+		t.Fatal(err)
+	}
+
+	ended := running
+	ended.Kind, ended.Cause, ended.EventID = workflow.ExecutionEnded, workflow.ExecutionCancelled, "original-supervisor-ended"
+	ended.Source = filepath.Join(original.Directory, "exit.json")
+	completion := executionEvent(t, ended)
+	other, err := f.dependencies.Open(f.root, f.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A consumer asks whether the parent still receives operations before it
+	// claims the stop. The other consumer settles the abort in between.
+	settled := false
+	session.ReceiveOperations = func() bool {
+		if !settled {
+			settled = true
+			if _, terminal, err := other.Submit(completion); err != nil || terminal.Status != "ABORTED" {
+				t.Fatal("the other consumer did not settle the original abort", terminal.Status, err)
+			}
+		}
+		return true
+	}
+	result := executionAdvance(t, f, session)
+	if !settled || result.Run.Status != "ABORTED" {
+		t.Fatal("the settled abort was not reported", settled, result.Run.Status)
+	}
+	for _, operation := range result.Operations {
+		if operation.Kind == workflow.ExecutionStop {
+			t.Fatal("the settled abort still issued its stop", operation)
+		}
+	}
+}
+
 func TestAbortRetriesOnlyUndeliveredOriginalStop(t *testing.T) {
 	f, session := executionApplication(t, host.DeepSeek, host.DeepSeek)
 	original := onlyExecution(t, executionAdvance(t, f, session))
@@ -279,5 +332,28 @@ func TestAbortRetriesOnlyUndeliveredOriginalStop(t *testing.T) {
 	if err != nil || loadErr != nil || calls.Load() != 3 || result.Run.Status != "ABORTED" ||
 		snapshot.State.ReconciledEffects[stopID].Status != "FULFILLED" {
 		t.Fatalf("same effect not fulfilled after reconnect: calls=%d second=%d status=%s err=%v load=%v", calls.Load(), second.StopDelivery, result.Run.Status, err, loadErr)
+	}
+}
+
+func TestEndedConsumptionLeavesNoStepRunning(t *testing.T) {
+	f, session := executionApplication(t, host.DeepSeek)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var working atomic.Bool
+	session.Subscribe = true
+	session.Interact = func(ctx context.Context, _ *Application, _ Run, _ func()) (bool, error) {
+		working.Store(true)
+		cancel()
+		<-ctx.Done()
+		// The step still has a file of its run to write.
+		time.Sleep(50 * time.Millisecond)
+		working.Store(false)
+		return false, ctx.Err()
+	}
+	if _, err := f.AdmitAndAdvance(ctx, session); !errors.Is(err, context.Canceled) {
+		t.Fatal("the closed connection did not end its consumption", err)
+	}
+	if working.Load() {
+		t.Fatal("a step outlived its consumption")
 	}
 }

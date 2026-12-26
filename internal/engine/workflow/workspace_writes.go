@@ -21,9 +21,6 @@ type WorkspaceWriter struct {
 // the writer's workspace root before the application qualifies the paths.
 func (e *Evaluation) WorkspaceWriteAuthority(developer bool) (*State, string, error) {
 	state := e.before.State
-	if state == nil {
-		return nil, "", fmt.Errorf("workspace write has no run state")
-	}
 	if state.Phase == PhaseTerminal {
 		return nil, "", nil
 	}

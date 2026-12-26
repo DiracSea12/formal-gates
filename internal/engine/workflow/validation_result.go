@@ -24,9 +24,6 @@ func validationError(message string) error { return validationReject(fmt.Errorf(
 // superseded duty or a pending review sequence, are settled when it finishes.
 func (e *Evaluation) CheckResult(result *WorkerResultPayload) error {
 	state := e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if !state.validationDispatchCurrent(result.ActionID, e.cfg.Definition) ||
 		result.Review != nil && state.reviewAdmission(result.Review, result.ActionID, state.DispatchIssueRevisions[result.ActionID]) != nil {
 		return nil

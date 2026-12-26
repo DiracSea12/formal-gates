@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,12 +159,13 @@ func stringsAsList(values []string) []any {
 }
 
 func TestZcodeOfficialLoginServesTheProtectedAccount(t *testing.T) {
-	status := http.StatusOK
+	var status atomic.Int32
+	status.Store(http.StatusOK)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/biz/v1/organization/org/projects/project/api_keys/key/access_tokens" || r.Header.Get("Authorization") != "Bearer fixture-login" {
 			t.Error("the login or its project changed")
 		}
-		w.WriteHeader(status)
+		w.WriteHeader(int(status.Load()))
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"accessToken": "fixture-token", "tokenType": "Bearer", "expiresIn": 600, "expiresAt": time.Now().Unix() + 600}})
 	}))
 	defer server.Close()
@@ -205,11 +207,11 @@ func TestZcodeOfficialLoginServesTheProtectedAccount(t *testing.T) {
 		t.Fatalf("providers of the plugin's login = %v %v", overlay, err)
 	}
 	// A platform outage leaves the login alone; a refused login needs a new one.
-	status = http.StatusBadGateway
+	status.Store(http.StatusBadGateway)
 	if !f.signedIn(t, "") {
 		t.Fatal("an outage was taken for a missing login")
 	}
-	status = http.StatusUnauthorized
+	status.Store(http.StatusUnauthorized)
 	if f.signedIn(t, "") {
 		t.Fatal("an expired login passed as usable")
 	}

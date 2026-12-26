@@ -252,7 +252,7 @@ func TestCommittedTransactionSurvivesUnfinishedCleanup(t *testing.T) {
 				registry, transaction := filepath.Join(root, "registry.json"), filepath.Join(root, "transaction")
 				release, retired := filepath.Join(root, "release"), filepath.Join(root, "retired")
 				for _, path := range []string{filepath.Join(transaction, "backup.md"), filepath.Join(release, "README.md"), filepath.Join(retired, "SKILL.md")} {
-					installWriteFile(t, path, []byte("original"), 0o600)
+					mustWriteValidateTest(t, path, "original")
 				}
 				journalPath := installOuterJournalPath(registry)
 				journal := outerInstallJournal{Operation: "install", RegistryPath: registry, TransactionRoot: transaction, Phase: "committed", Token: "install", Binary: outerFileSnapshot{Path: launcher}, Staged: []string{retired}, ReleaseToRetire: release}

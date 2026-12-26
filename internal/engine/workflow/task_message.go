@@ -168,7 +168,7 @@ func (s *State) HandoffMessageContext(message TaskMessage, ref ExecutionRef) err
 
 func (e *Evaluation) QueueTaskMessage(action, text string, revision uint64) (TaskMessage, error) {
 	current, state := e.before.Revision, e.before.State
-	if state == nil || current != revision {
+	if current != revision {
 		return TaskMessage{}, fmt.Errorf("MESSAGE_BINDING: current run revision required")
 	}
 	pending, active := state.PendingActions()[action]
@@ -193,7 +193,7 @@ func (e *Evaluation) QueueTaskMessage(action, text string, revision uint64) (Tas
 // of messages the user explicitly withdrew before they were claimed.
 func (e *Evaluation) WithdrawTaskMessages(action, attempt string, ids []string, reason string, revision uint64) error {
 	current, state := e.before.Revision, e.before.State
-	if state == nil || current != revision || strings.TrimSpace(reason) == "" || len(ids) == 0 {
+	if current != revision || strings.TrimSpace(reason) == "" || len(ids) == 0 {
 		return fmt.Errorf("MESSAGE_BINDING: current revision, original messages and user reason required")
 	}
 	if pending, ok := state.PendingActions()[action]; !ok || pending.AttemptID != attempt {
@@ -234,7 +234,7 @@ func (e *Evaluation) WithdrawTaskMessages(action, attempt string, ids []string, 
 func (e *Evaluation) PrepareTaskMessageClaim(ref ExecutionRef, begin bool, selected string) (*TaskMessage, error) {
 	revision, state := e.before.Revision, e.before.State
 	if _, err := state.WorkerExecutionIdentity(ref, e.cfg.Definition); err != nil {
-		if selected == "" && state.waitingForCheckpointTermination(ref) {
+		if selected == "" && state.awaitingTermination(ref) {
 			return nil, nil
 		}
 		return nil, err
@@ -281,10 +281,14 @@ func (e *Evaluation) PrepareTaskMessageClaim(ref ExecutionRef, begin bool, selec
 	return &messages[0], nil
 }
 
-// A checkpoint can leave no current business input while the original native
-// turn is still closing. Its next execution owns any messages still pending.
-func (s *State) waitingForCheckpointTermination(ref ExecutionRef) bool {
+// awaitingTermination reports a native turn that keeps running without current
+// business input: its stop was requested and has yet to arrive, or its accepted
+// checkpoint is closing it. A later execution owns any messages still pending.
+func (s *State) awaitingTermination(ref ExecutionRef) bool {
 	attempt, execution, err := s.Execution(ref)
+	if err == nil && execution.StopRequestID != "" && !execution.Stopped() {
+		return true
+	}
 	if err != nil || attempt.Work == nil || execution.ClaimRevision == 0 || execution.Reference.Provider == "" ||
 		!s.currentTurnWriter(ref, attempt, execution) || s.ResetPending() || !s.parentReviewReady() {
 		return false
@@ -328,9 +332,6 @@ func (e *Evaluation) ConfirmTaskMessageRead(ref ExecutionRef, id string) error {
 
 func (e *Evaluation) RecordTaskMessage(message TaskMessage) error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return fmt.Errorf("MESSAGE_BINDING: run unavailable")
-	}
 	original, found := state.TaskMessages[message.ID]
 	attempt, _, executionErr := state.Execution(message.Execution)
 	if !found || executionErr != nil || message.ActionID != attempt.ActionID || message.AttemptID != attempt.ID || message.Text != original.Text || message.Revision != original.Revision {

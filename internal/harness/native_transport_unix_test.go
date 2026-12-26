@@ -444,8 +444,8 @@ func TestTransportCloseTerminatesPeerSurvivingEOF(t *testing.T) {
 	t.Fatal("peer still alive after close")
 }
 
-// TestTransportSpawnFailures pins the failure texts of a host that cannot be
-// spawned at all (missing executable / missing workspace), in Go style.
+// TestTransportSpawnFailures covers a host that cannot be spawned at all: its
+// executable or its workspace is missing, and the failure names the program.
 func TestTransportSpawnFailures(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -457,7 +457,7 @@ func TestTransportSpawnFailures(t *testing.T) {
 	}
 	absentWorkspace := filepath.Join(directory, "absent-workspace")
 	_, err = newNativeClientWithEnv(dshHooks(), []string{"/bin/echo", "hi"}, absentWorkspace, directory, nil)
-	if err == nil || err.Error() != "workspace does not exist: "+absentWorkspace {
+	if err == nil || !strings.HasPrefix(err.Error(), "cannot start /bin/echo: ") {
 		t.Fatalf("missing cwd: %v", err)
 	}
 }

@@ -157,6 +157,8 @@ func checkSubscriberReplies(t *testing.T, interactionErr error) {
 	}
 	var interactions atomic.Int32
 	var recordedRevision atomic.Uint64
+	// The directory already changes while another process stages its reply.
+	var replying atomic.Bool
 	session.Interact = func(_ context.Context, _ *Application, run Run, _ func()) (bool, error) {
 		paths, err := OriginalPayloadPaths(replyDir)
 		if err != nil {
@@ -180,7 +182,7 @@ func checkSubscriberReplies(t *testing.T, interactionErr error) {
 			case external <- string(body):
 			default:
 			}
-		case run.Revision == recordedRevision.Load():
+		case !replying.Load() && run.Revision == recordedRevision.Load():
 			t.Error("subscriber interacted again for the reply its own interaction recorded")
 		}
 		return false, nil
@@ -196,6 +198,7 @@ func checkSubscriberReplies(t *testing.T, interactionErr error) {
 	// Several polling intervals pass without any input from another process.
 	time.Sleep(time.Second)
 	const reply = `{"original":"reply from another host"}`
+	replying.Store(true)
 	if _, _, err := SaveOriginalPayload(replyDir, []byte(reply)); err != nil {
 		t.Fatal(err)
 	}

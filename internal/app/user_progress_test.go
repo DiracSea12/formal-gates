@@ -154,6 +154,10 @@ func TestCancellationKeepsInFlightMessageDeliveryOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			d.submit(decision)
+			// The worker keeps polling until the stop reaches it.
+			if waiting, err := d.f.engine.ClaimTaskMessage(operation.Ref, runstate.Observation{}, false, "", nil); err != nil || waiting != nil {
+				t.Fatalf("a worker waiting for its stop lost its turn or claimed queued text: %+v %v", waiting, err)
+			}
 			d.submit(fixtureExecutionFact(t, d.f, operation, workflow.ExecutionEnded, workflow.ExecutionInterrupted, string(d.eventID())))
 			d.reopen()
 			snapshot, err := d.f.engine.Load()

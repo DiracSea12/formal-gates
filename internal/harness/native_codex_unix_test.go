@@ -928,8 +928,9 @@ func TestCodexManagedToolsRetainIssuedFactsAfterProcessLoss(t *testing.T) {
 		}
 		result, err := f.AdmitAndAdvance(ctx, app.Session{}, event)
 		lossDiagnostic := fact.Cause == engineWorkflow.ExecutionInterrupted && len(result.Blocked) == 1 && result.Blocked[fact.Ref.ExecutionID] == fact.Reason
-		if err != nil || !result.Admitted || len(result.Blocked) != 0 && !lossDiagnostic {
-			t.Fatalf("admit original execution observation: %v %v", result.Blocked, err)
+		// The supervisor registers the start as well, and may do so first.
+		if err != nil || result.Acceptance == nil || result.Acceptance.Status != "ACCEPTED" || len(result.Blocked) != 0 && !lossDiagnostic {
+			t.Fatalf("admit original execution observation: %+v %v %v", result.Acceptance, result.Blocked, err)
 		}
 	}
 	verifySource := func(operation engineWorkflow.ExecutionOperation) string {
@@ -1566,7 +1567,7 @@ func TestCodexNativeSupervisorAndInterrupt(t *testing.T) {
 				}
 				prompt := textOf(getOf(listOf(getOf(getOf(source, "turn_request"), "input"))[0], "text"))
 				history, err := readJSONFile(textOf(getOf(getOf(source, "thread"), "path")))
-				if err != nil || !proofcodec.ValuesEqual(history, []string{prompt}) {
+				if err != nil || !proofcodec.ValuesEqual(history, []any{prompt}) {
 					t.Fatalf("interruption lost the original native input: %v, %v", history, err)
 				}
 				logPath := filepath.Join(s.config, "rpc.jsonl")

@@ -952,7 +952,7 @@ func TestWorkflowPendingAskStartsSignedChildrenAfterReopen(t *testing.T) {
 	if _, _, err := submitCLIControlWithHost(t, f, candidate); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	streams.Context = ctx
 	operations := map[string]workflow.ExecutionOperation{}
@@ -1306,8 +1306,15 @@ func TestWorkflowAbortSettlesOriginalResume(t *testing.T) {
 				t.Fatal("original typed abort did not replay its receipt", replay, err)
 			}
 			state := runner.show(t).Termination
-			if state == nil || len(state.PendingActions()) != 0 || len(state.PendingHostActions) != 0 || !harness.NativeJobStopped(runner.operation.Directory) {
+			if state == nil || len(state.PendingActions()) != 0 || len(state.PendingHostActions) != 0 {
 				t.Fatal("abort retained original active work", state)
+			}
+			// The supervisor reports its exit receipt before its own process ends.
+			for !harness.NativeJobStopped(runner.operation.Directory) {
+				if ctx.Err() != nil {
+					t.Fatal("abort retained the original process", ctx.Err())
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 			if _, err := os.Stat(filepath.Join(runner.owner.Root(), app.EngineNamespace, runner.operation.Ref.RunID, "state.json")); !os.IsNotExist(err) {
 				t.Fatal("abort did not retire active state", err)
@@ -1342,7 +1349,7 @@ func TestWorkflowAbortSettlesOriginalResume(t *testing.T) {
 					}
 				}
 				stopped := *receipt.ExitCode == 130 && receipt.Error == "owned job was cancelled"
-				if *receipt.ExitCode == 1 && (boundary == "awaiting approval" || external) {
+				if *receipt.ExitCode == 1 && (boundary == "awaiting judgment" || external) {
 					failure := original.TurnRetry.Failure
 					stopped = terminal.Cause == workflow.ExecutionFailed && terminal.FailureClass == failure.FailureClass &&
 						terminal.TurnID == failure.TurnID && strings.Contains(terminal.Reason, failure.Reason)

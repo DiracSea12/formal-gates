@@ -144,15 +144,6 @@ func TestRouteCatalogueDoesNotRequestParentAuthority(t *testing.T) {
 	}
 }
 
-func TestNodeContinuationPreviewRequiresInitializedState(t *testing.T) {
-	work := (&Engine{}).Begin(Snapshot{}, Observation{})
-	_, err := work.NodeContinuationPreview("route")
-	var rejected *RejectedError
-	if !errors.As(err, &rejected) || rejected.Code != CodeNotInitialized || work.RequiredFact().Kind != 0 {
-		t.Fatal("uninitialized preview did not preserve its original rejection", err)
-	}
-}
-
 // checkSampledCalls repeats a check with the executables that it requests and
 // returns the number of evaluations with every program that was looked up.
 func checkSampledCalls(batch developmentplan.DevelopmentBatch) (evaluations int, sampled map[string]error, err error) {

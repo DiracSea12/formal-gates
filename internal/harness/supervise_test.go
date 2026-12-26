@@ -19,6 +19,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// These platforms serve the harness commands of their own processes.
+	if peer := os.Getenv("NATIVE_SILENT_PLATFORM"); peer != "" {
+		os.Exit(silentPlatformQuery(peer))
+	}
+	if role := os.Getenv(sampleRole); role != "" {
+		os.Exit(sampleProcess(role))
+	}
 	// Commands the program writes for a host name the running executable, which
 	// is this test binary.
 	if len(os.Args) > 1 && os.Args[1] == "harness" {
@@ -27,12 +34,6 @@ func TestMain(m *testing.M) {
 	if log := os.Getenv("FORMAL_GATES_CODEX_PROFILE_PEER"); log != "" {
 		codexProfilePeer(log)
 		return
-	}
-	if peer := os.Getenv("NATIVE_SILENT_PLATFORM"); peer != "" {
-		os.Exit(silentPlatformQuery(peer))
-	}
-	if role := os.Getenv(sampleRole); role != "" {
-		os.Exit(sampleProcess(role))
 	}
 	if log := os.Getenv("FORMAL_GATES_SANDBOX_LAUNCHER_LOG"); log != "" {
 		os.Exit(sandboxLauncherPeer(log))

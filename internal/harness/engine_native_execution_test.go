@@ -307,6 +307,24 @@ func engineNativeProject(t *testing.T, controller string, installed bool, qaMode
 	return f, operation.Material, s, binary
 }
 
+// endNativeFixtureJob stops a job that still runs and waits for its supervisor,
+// which writes the exit into the run's directory before it ends.
+func endNativeFixtureJob(t *testing.T, directory string) {
+	t.Helper()
+	if !NativeJobAlive(directory) {
+		return
+	}
+	if err := StopNativeJob(directory); err != nil {
+		t.Logf("stop native fixture job: %v", err)
+	}
+	for deadline := time.Now().Add(time.Minute); !NativeJobStopped(directory); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("the native fixture job did not end")
+			return
+		}
+	}
+}
+
 func nativePeerTurns(t *testing.T, s *codexScenario) int {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(s.config, "rpc.jsonl"))
@@ -459,11 +477,7 @@ func TestWorkflowFailedNativeReachesRecoveryAndKeepsOriginalProof(t *testing.T) 
 		if t.Failed() {
 			logNativeFixtureEvidence(t, operation.Directory)
 		}
-		if NativeJobAlive(operation.Directory) {
-			if err := StopNativeJob(operation.Directory); err != nil {
-				t.Logf("stop installed test process: %v", err)
-			}
-		}
+		endNativeFixtureJob(t, operation.Directory)
 	})
 	readState := func() workflow.State {
 		t.Helper()
@@ -738,9 +752,7 @@ func TestRunnerRereadsOnlyOriginalClaim(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
-			t.Cleanup(func() {
-				_ = StopNativeJob(operation.Directory)
-			})
+			t.Cleanup(func() { endNativeFixtureJob(t, operation.Directory) })
 			observed, err := PerformExecution(ctx, operation, ExecutionServices{})
 			if test.originalClaim {
 				if !errors.Is(err, os.ErrNotExist) || nativePeerTurns(t, scenario) != 0 {
@@ -1198,11 +1210,13 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 			t.Fatal("normal unfinished work was routed as a recovery attempt")
 		}
 	}
-	// Let the checks that follow the completed development finish.
-	for range 2 {
-		if advanced, err := f.AdmitAndAdvance(ctx, s.session); err != nil || len(advanced.Blocked) != 0 {
-			t.Fatal("completed development did not reach its checks", advanced.Blocked, err)
+	// The checks that follow the completed development run on their own.
+	for checking := true; checking; time.Sleep(20 * time.Millisecond) {
+		advanced, err := f.AdmitAndAdvance(ctx, s.session)
+		if err != nil || len(advanced.Blocked) != 0 {
+			t.Fatal("completed development did not finish its checks", advanced.Blocked, err)
 		}
+		checking = advanced.Run.Next.Kind == workflow.KindHostAction
 	}
 	t.Logf("original_action=%s original_attempt=%s native_identity=%s material_count=%d real_turns=%d", ref.ActionID, ref.AttemptID, identity, len(digests), nativePeerTurns(t, s))
 }
@@ -1211,7 +1225,7 @@ func TestWorkflowContinuesOriginalNativeTaskUntilComplete(t *testing.T) {
 // wanted fact and admits that fact.
 func consumeFixtureExecution(t *testing.T, ctx context.Context, f *app.Application, s *codexScenario, operation workflow.ExecutionOperation, wanted workflow.ExecutionObservationKind) app.AdvanceResult {
 	t.Helper()
-	t.Cleanup(func() { _ = StopNativeJob(operation.Directory) })
+	t.Cleanup(func() { endNativeFixtureJob(t, operation.Directory) })
 	for ; ; time.Sleep(20 * time.Millisecond) {
 		fact, err := PerformExecution(ctx, operation, ExecutionServices{})
 		if err != nil || fact.Ref != operation.Ref || fact.RequestDigest != operation.RequestDigest {
@@ -1429,8 +1443,10 @@ func TestWorkflowExecutesOnlyOriginalSignedResumeAndTermination(t *testing.T) {
 			}
 			unsubscribes := nativeFixtureRPCRequests(t, s, "thread/unsubscribe")
 			interrupts := nativeFixtureRPCRequests(t, s, "turn/interrupt")
+			// No turn runs while the judgment is awaited, so an aborted runner can
+			// end without a last request. The exit receipt settles it.
 			if choice == "send back" && (len(unsubscribes) != 1 || len(interrupts) != 0) ||
-				choice == "abort" && (len(unsubscribes) > 1 || len(interrupts) > 1 || len(unsubscribes)+len(interrupts) == 0) {
+				choice == "abort" && (len(unsubscribes) > 1 || len(interrupts) > 1) {
 				t.Fatal("decision did not settle the original session once", unsubscribes, interrupts)
 			}
 			for _, frame := range unsubscribes {
@@ -1453,11 +1469,7 @@ func retainOriginalNativeRetry(t *testing.T, operation workflow.ExecutionOperati
 		if t.Failed() {
 			logNativeFixtureEvidence(t, operation.Directory)
 		}
-		if NativeJobAlive(operation.Directory) {
-			if err := StopNativeJob(operation.Directory); err != nil {
-				t.Logf("stop installed test process: %v", err)
-			}
-		}
+		endNativeFixtureJob(t, operation.Directory)
 	})
 }
 
@@ -1590,7 +1602,7 @@ func TestWorkflowCancelsOriginalAcknowledgedNativeTurn(t *testing.T) {
 	s.useIssuedExecution(t, operation)
 	s.peer.Mode = "wait"
 	s.save(t)
-	t.Cleanup(func() { _ = StopNativeJob(operation.Directory) })
+	t.Cleanup(func() { endNativeFixtureJob(t, operation.Directory) })
 	foreground := startNativeFixtureDrive(t, s, binary)
 	identity := awaitNativeFixtureTurn(t, operation)
 	candidate, err := f.PrepareControl(app.ControlInput{Request: workflow.ControlAbort, Reason: "Abort the active native fixture"})
@@ -1749,7 +1761,7 @@ func TestWorkflowConsumesReleasedChildAndShowsOriginalPlan(t *testing.T) {
 		s.useIssuedExecution(t, operation)
 		s.workspace = operation.Workspace
 		s.save(t)
-		t.Cleanup(func() { _ = StopNativeJob(operation.Directory) })
+		t.Cleanup(func() { endNativeFixtureJob(t, operation.Directory) })
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		fact, err := PerformExecution(ctx, operation, ExecutionServices{})

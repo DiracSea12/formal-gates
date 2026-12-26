@@ -326,9 +326,6 @@ func (s *State) validateSplitPlan(proposal *developmentplan.GranularityReview) e
 
 func (e *Evaluation) ChildPlanPreview(gates []string) (*developmentplan.RouteDecision, error) {
 	s := e.before.State
-	if s == nil {
-		return nil, &RejectedError{Code: CodeNotInitialized}
-	}
 	if s.SliceChild == nil {
 		return nil, nil
 	}
@@ -402,9 +399,6 @@ func (e *Engine) routeRequestDue(s *State, explicit bool) (bool, error) {
 
 func (e *Evaluation) ChildPlanRequest(explicit bool) (*Event, error) {
 	s := e.before.State
-	if s == nil {
-		return nil, nil
-	}
 	if due, err := e.routeRequestDue(s, explicit); err != nil || !due {
 		return nil, err
 	}

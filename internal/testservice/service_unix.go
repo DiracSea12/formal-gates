@@ -138,7 +138,7 @@ func Start(cmd *exec.Cmd) (*Service, error) {
 		if result.Error != "" {
 			exitErr = errors.New(result.Error)
 		}
-		exitErr = errors.Join(exitErr, decodeErr, guardian.Wait(), read.Close(), process.Release())
+		exitErr = errors.Join(exitErr, decodeErr, guardian.Wait(), read.Close())
 		close(done)
 	}()
 	join := func() error {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	yaml "gopkg.in/yaml.v3"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -24,13 +25,19 @@ func validateCI(root string, result *Result) {
 	validateCIStructure(workflow, result)
 }
 
+// completeTestRun matches a CI command that executes every test of every
+// package afresh. Its time and parallelism budgets belong to the CI machines.
+var completeTestRun = regexp.MustCompile(`go test -json -count=1 .*"-tags=qastructure,e2e" .*\./cmd/\.\.\. \./internal/\.\.\.`)
+
 func validateCIText(text string, result *Result) {
+	if !completeTestRun.MatchString(text) {
+		result.add(".github/workflows/portable-validation.yml", "CI must run the complete Go test suite")
+	}
 	for _, required := range []string{
 		"windows-latest",
 		"macos-arm64",
 		"macos-amd64",
 		"ubuntu-latest",
-		`go test -json -count=1 -timeout=0 "-tags=qastructure,e2e" -parallel=20 ./cmd/... ./internal/...`,
 		"go vet ./cmd/... ./internal/...",
 		"go build -o",
 		"git archive --format=",

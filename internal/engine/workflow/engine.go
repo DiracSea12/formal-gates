@@ -215,9 +215,6 @@ func (e *Evaluation) InitWithMetadata(view *PlanningState, provider string, runI
 // a run can never acquire a second or altered intake confirmation.
 func (e *Evaluation) RecordIntakeReceipt(receipt IntakeReceipt) (uint64, error) {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return 0, &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if state.IntakeReceipt != nil {
 		if !sameIntakeReceipt(*state.IntakeReceipt, receipt) {
 			return 0, &RejectedError{Code: CodeDuplicateEventMismatch, Detail: "intake receipt already recorded with different digest"}
@@ -700,9 +697,6 @@ func (e *Engine) decide(state *State, nodes []ExecutionNodeState) (*Plan, error)
 // validating a plan before issuing work.
 func (e *Evaluation) Plan() (*Plan, uint64, error) {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return nil, 0, &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	plan, err := e.decide(state, nil)
 	if err != nil {
 		return nil, revision, err
@@ -771,9 +765,6 @@ func (s *State) settlesBeforeAdvancing() bool {
 // DriveStep prepares one local advancement or exposes the next external boundary.
 func (e *Evaluation) DriveStep() (plan *Plan, admission Admission, budgetWaiting bool, err error) {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return nil, Admission{}, false, &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if state.settlesBeforeAdvancing() {
 		_, err := e.commit(state, revision)
 		return nil, Admission{}, false, err
@@ -817,9 +808,6 @@ func (e *Evaluation) DriveStep() (plan *Plan, admission Admission, budgetWaiting
 // 有增量属状态变化，照常提交。
 func (e *Evaluation) IssueFromPlan(plan *Plan, adm Admission) (IssuedSet, uint64, error) {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return nil, 0, &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	// 修订屏障：未决的需求变化 Ask 期间冻结新的业务任务签发，
 	// 以可区分错误拒绝直接签发调用；Drive 经此同步受阻。
 	if err := state.errWriteBarrier("new task issuance"); err != nil {
@@ -1143,9 +1131,6 @@ func (s Submission) RequiresAdmission() bool {
 // requesting confirmation for a protected control.
 func (e *Evaluation) PrepareSubmission(ev Event) (Submission, Acceptance, error) {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return Submission{}, Acceptance{}, &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	ev, err := ev.executionReadEvent(state, revision)
 	if err != nil {
 		return Submission{}, Acceptance{}, err

@@ -90,8 +90,10 @@ func TestServeReportsProgressForALongCall(t *testing.T) {
 			if time.Since(started) < f.interval {
 				t.Fatal("progress arrived before its interval", f.out.String())
 			}
-			waitPanelOutput(t, &f.out, `"method":"notifications/progress","params":{"message":"`+tool+` has been running for `)
-			waitPanelOutput(t, &f.out, `; current duty: development.worker batch-1","progress":1,"progressToken":"wait-progress"`)
+			waitPanelOutput(t, &f.out, `"method":"notifications/progress","params":{"message":"`+tool+` has been running for 0s`)
+			waitPanelOutput(t, &f.out, `"progress":1,"progressToken":"wait-progress"`)
+			// Progress runs beside the call, so the first ones can precede its duty.
+			waitPanelOutput(t, &f.out, `; current duty: development.worker batch-1","progress":`)
 			stop()
 			waitPanelOutput(t, &f.out, `COMPLETE`)
 		})

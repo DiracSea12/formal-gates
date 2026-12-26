@@ -158,6 +158,17 @@ func TestPackageRejectsReleaseJobWithoutReleaseCondition(t *testing.T) {
 	requireWorkflowFailure(t, result)
 }
 
+func TestPackageRejectsAnIncompleteTestRun(t *testing.T) {
+	root := copyPackageFixture(t)
+	mutateWorkflow(t, root, `"-tags=qastructure,e2e"`, `"-tags=qastructure"`)
+
+	result := validateSourcePackage(root)
+	if result.OK() {
+		t.Fatal("expected package validation to reject a CI test run that leaves tests out")
+	}
+	requireWorkflowFailure(t, result)
+}
+
 func TestPackageAcceptsPermissionIndentAndCommentVariations(t *testing.T) {
 	root := copyPackageFixture(t)
 	mutateWorkflow(t, root, "permissions:\n  contents: read", "permissions:\n  # top-level workflow token stays read-only\n  contents: read")

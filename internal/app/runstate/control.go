@@ -76,7 +76,7 @@ func (r *Control) Load() (workflow.Snapshot, error) {
 		return workflow.Snapshot{}, err
 	}
 	if snapshot.State == nil {
-		return workflow.Snapshot{}, &workflow.RejectedError{Code: workflow.CodeNotInitialized, Detail: "engine state does not exist"}
+		return workflow.Snapshot{}, missingState()
 	}
 	return snapshot, nil
 }
@@ -132,9 +132,18 @@ func (r *Control) InitWithMetadata(view *workflow.PlanningState, provider string
 	if err := workflow.ValidateRunInitialization(view, provider); err != nil {
 		return err
 	}
-	return r.mutate(input, func(work *workflow.Evaluation) error {
+	before, err := r.read()
+	if err != nil {
+		return err
+	}
+	values := r.values(input)
+	work, err := r.evaluate(r.rules, before, nil, &values, func(work *workflow.Evaluation) error {
 		return work.InitWithMetadata(view, provider, id, receipt, base, initial, slice)
 	})
+	if err != nil {
+		return err
+	}
+	return r.save(work, input)
 }
 
 func (r *Control) Plan(input Observation) (*workflow.Plan, uint64, error) {

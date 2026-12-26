@@ -233,9 +233,6 @@ func (s *State) NativeWithdrawal(intent HostActionIntent, cd *definition.Compile
 // prefix. Completed operations are admitted through their typed EXECUTED receipt.
 func (e *Evaluation) WithdrawNativeEffect(actionID string, observation HostActionObservation) error {
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if _, settled := state.ReconciledEffects[actionID]; settled {
 		return nil
 	}

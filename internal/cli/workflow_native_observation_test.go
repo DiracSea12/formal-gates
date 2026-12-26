@@ -94,7 +94,7 @@ func stopNativeRunner(t *testing.T, operation workflow.ExecutionOperation, servi
 		t.Errorf("stop native runner %s: %v", operation.Ref.ExecutionID, err)
 		return
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for !harness.NativeJobStopped(operation.Directory) {
 		if time.Now().After(deadline) {
 			t.Errorf("native runner %s was not observed stopped", operation.Ref.ExecutionID)

@@ -1176,9 +1176,6 @@ func (s *State) ResourceCleanupPending(id string) bool {
 // a child receives its delivered master; a master receives its cleaned children.
 func (e *Evaluation) BeginCleanup(related ...*State) error {
 	revision, s := e.before.Revision, e.before.State
-	if s == nil {
-		return validationError("cleanup requires a run")
-	}
 	if s.ResourcesCleaned() {
 		return nil
 	}

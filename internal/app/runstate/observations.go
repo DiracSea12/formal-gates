@@ -125,7 +125,16 @@ func (r *Control) evaluate(rules *workflow.Engine, snapshot workflow.Snapshot, c
 	}
 }
 
+func missingState() error {
+	return &workflow.RejectedError{Code: workflow.CodeNotInitialized, Detail: "engine state does not exist"}
+}
+
+// evaluateStored evaluates an operation on an existing run. Another process
+// can end the run, and retire its State, after the operation was prepared.
 func (r *Control) evaluateStored(rules *workflow.Engine, stored persistence.Snapshot, values *workflow.Observation, change func(*workflow.Evaluation) error) (*workflow.Evaluation, error) {
+	if stored.Content == nil {
+		return nil, missingState()
+	}
 	snapshot, err := r.decode(stored)
 	if err != nil {
 		return nil, err

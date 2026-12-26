@@ -451,7 +451,7 @@ func mergedEnvMap(request map[string]any) map[string]string {
 	}
 	delete(merged, supervisedProcessGroupEnv)
 	// Native transports retain the wrapper group owned by this supervisor.
-	if request["kind"] == "native" && supervisedOwnedJob(request) {
+	if request["kind"] == "native" {
 		merged[supervisedProcessGroupEnv] = "true"
 	}
 	return merged
@@ -571,6 +571,5 @@ func supervisedCheck(request map[string]any) bool {
 }
 
 func supervisedOwnedJob(request map[string]any) bool {
-	_, managed := request["engine"]
-	return supervisedCheck(request) || request["kind"] == confinedCommandKind || request["kind"] == "native" && managed
+	return supervisedCheck(request) || request["kind"] == confinedCommandKind || request["kind"] == "native"
 }

@@ -31,9 +31,6 @@ func (s *State) AdmitPromotion(cd *definition.CompiledDefinition) error {
 // target prefix. A superseded responsibility remains pending until completion.
 func (e *Evaluation) OpenPromotion(p PromotionParameters) error {
 	revision, s := e.before.Revision, e.before.State
-	if s == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if err := s.AdmitPromotion(e.cfg.Definition); err != nil {
 		return err
 	}
@@ -98,9 +95,6 @@ func (e *Evaluation) CandidatePromotionEvent(actionID string, proof CandidatePro
 func (e *Evaluation) SealTerminal(delivered string) error {
 	delivered = strings.TrimSpace(delivered)
 	revision, state := e.before.Revision, e.before.State
-	if state == nil {
-		return &RejectedError{Code: CodeNotInitialized, Detail: "engine state does not exist"}
-	}
 	if state.SliceChild != nil {
 		return &RejectedError{Code: CodeEventSchemaInvalid, Detail: "terminal sealing requires an ordinary run; a slice child uses its recoverable checkpoint"}
 	}

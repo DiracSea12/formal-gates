@@ -485,8 +485,9 @@ func TestWorkflowHostedConsumerCarriesOriginalAcceptedReply(t *testing.T) {
 	}
 	reply := workflowUserReply{RunID: run.RunID, RequestID: "original-native-reply", Revision: run.Revision, Choice: "accept", Reason: "original user text", Accepted: true}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	result, err := consumeWorkflow(IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, consumerContext: ctx, userReply: &reply}, f, root, run.RunID)
+	var consumers sync.WaitGroup
+	defer func() { cancel(); consumers.Wait() }()
+	result, err := consumeWorkflow(IO{Application: testDependencies(), Services: testExecutionServices(), Context: ctx, consumerContext: ctx, consumerWaits: &consumers, userReply: &reply}, f, root, run.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
